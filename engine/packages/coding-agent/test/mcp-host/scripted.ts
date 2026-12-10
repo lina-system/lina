@@ -3,7 +3,6 @@
  * peers the test drives (pid, results, notifications, exit) and a session-side
  * link that speaks raw tunnel JSON-RPC.
  */
-import type { ModuleTunnel } from "@oh-my-pi/pi-coding-agent/daemon/module";
 import { createMCPJsonRpcError, MCPTransportError } from "@oh-my-pi/pi-coding-agent/mcp/errors";
 import {
 	encodeJsonLine,
@@ -14,6 +13,7 @@ import {
 	type McpStdioSpec,
 	type McpTunnel,
 	type McpUpstreamExit,
+	type ModuleTunnel,
 } from "@oh-my-pi/pi-coding-agent/mcp/host/contract";
 import { McpEndpoint } from "@oh-my-pi/pi-coding-agent/mcp/host/endpoint";
 import type {

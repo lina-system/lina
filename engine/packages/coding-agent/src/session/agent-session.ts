@@ -19,6 +19,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { scheduler } from "node:timers/promises";
 import { isPromise } from "node:util/types";
+import type { LoadedCustomCommand } from "../extensibility/extensions/get-commands-handler";
+import { resumeCommand } from "../utils/resume-command";
+import { PROPOSE_COMMAND_NAME, REJECT_COMMAND_NAME } from "../tools/details/resolve";
+import type { ModelRoleLookup } from "../config/model-roles";
+import { LAUNCH_COMPLETION_MESSAGE_TYPE } from "./transcript/messages";
 
 import {
 	type AfterToolCallContext,
@@ -89,7 +94,6 @@ import * as AIError from "@oh-my-pi/pi-ai/error";
 import { getOAuthCredentialProvider } from "@oh-my-pi/pi-ai/oauth";
 import { clearAnthropicFastModeFallback } from "@oh-my-pi/pi-ai/providers/anthropic-state";
 import { noteClaudeCacheActivity } from "@oh-my-pi/pi-ai/providers/anthropic-cache-keepalive";
-import { resetOpenAICodexHistoryAfterCompaction } from "@oh-my-pi/pi-ai/providers/openai-codex-state";
 import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
 import { markPerCallContextMessage } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { presentNarrationAsAnswer } from "@oh-my-pi/pi-ai/utils/narration";
@@ -99,7 +103,7 @@ import { supportsOutputTokenLimit } from "@oh-my-pi/pi-catalog/compat/output-lim
 import { requiresNativeTools, requiresToolFreeHistoryForToolOptOut } from "@oh-my-pi/pi-catalog/compat/tools";
 import { modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
-import { EditStore, type PowerAssertionOptions } from "@oh-my-pi/pi-natives";
+import { EditStore } from "@oh-my-pi/pi-natives";
 import {
 	$env,
 	escapeXmlText,
@@ -122,8 +126,7 @@ import {
 } from "@oh-my-pi/pi-utils";
 import { writeArchive } from "@oh-my-pi/pi-utils/ar";
 import { flattenRichText, type RichText, type RichTextPart } from "@oh-my-pi/pi-wire";
-import { frameDataBytesBudget, readerIncludesThinking } from "@oh-my-pi/snapcompact";
-import type { AdvisorConfig } from "../advisor/advisor-config-types";
+import { readerIncludesThinking } from "./messages";
 import {
 	expandUnwrappedPastes,
 	obfuscateRichText,
@@ -132,10 +135,8 @@ import {
 	richTextToPlainCopy,
 	SessionAtomRefs,
 } from "../atoms";
-import type { ModelRoleLookup } from "../modes/view-model/overlays/model-browser";
 import { ASYNC_NOTIFY_MESSAGE_TYPE } from "./transcript/messages";
 import { formatUsageResetWindow } from "./usage-display";
-import { loadAdvisorTranscriptCosts } from "../advisor/transcript-costs";
 import {
 	ASYNC_JOB_MANAGER_SHUTDOWN_REASON,
 	type AsyncJob,
@@ -170,17 +171,8 @@ import {
 } from "../config/service-tier";
 import { combine, type SettingsScope } from "../config/registry";
 import { type Settings, withActiveSettings } from "../config/settings";
-import { RawSseDebugBuffer } from "../debug/raw-sse-buffer";
-import { releaseCompletionHandles } from "../eval/completion-bridge";
-import { releaseJudgmentBatches } from "../eval/judgment-batch-bridge";
-import type { EvalPreludeDefinition } from "../eval/preludes";
-import { livePythonKernelsOwnedBy, type PythonResult } from "../eval/py/executor";
-import { PythonMemoryGuard } from "../eval/py/memory-guard";
-import { EVAL_STATE_CONTEXT_TYPE, formatEvalStateContext, isEvalStateContext } from "../eval/state";
 import { WorkPoolRegistry } from "../task/workpool";
 import { type BashResult, drainAbortedShells, releaseShellSessions } from "../exec/bash-executor";
-import type { TtsrManager } from "../export/ttsr";
-import type { LoadedCustomCommand } from "../extensibility/custom-commands";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { MCPLoadResult } from "../mcp";
 import type {
@@ -202,9 +194,7 @@ import { ManagedTimers } from "../extensibility/extensions/managed-timers";
 import { createExtensionModelQuery } from "../extensibility/extensions/model-api";
 import { createNoOpUIContext } from "../extensibility/extensions/noop-ui-context";
 import type { CompactOptions, ContextUsage } from "../extensibility/extensions/types";
-import type { CustomCommandContext } from "../extensibility/custom-commands/types";
 import { renderSkillDescriptions } from "../extensibility/skill-descriptions";
-import type { MCPEvalNamespaceCatalog } from "../mcp/eval-namespaces";
 import {
 	type BuiltSkillPromptMessage,
 	isSkillListed,
@@ -220,60 +210,34 @@ import {
 } from "../extensibility/skills";
 import { expandSlashCommand, type FileSlashCommand, loadSlashCommands } from "../extensibility/slash-commands";
 import { normalizeToolEventInput, resolveToolEventInput } from "../extensibility/tool-event-input";
-import { GoalRuntime } from "../goals/runtime";
-import type { GoalModeState, GoalTokenUsage } from "../goals/state";
-import type { HindsightSessionState } from "../hindsight/state";
 import {
 	InternalUrlRouter,
 	type LocalProtocolOptions,
 	resolveLocalRoot,
 	sessionLocalProtocolOptions,
 } from "../internal-urls";
-import { type ChainJudge, hasNativeJudge, journalJudgmentUsage, resolveJudge, sharedJudgmentCache } from "../judgment";
 import type { IrcMessage } from "../irc/irc-types";
-import type { JobWidgetEntry } from "../tools/details/job-widget";
-import type { DaemonCompletionEvent } from "../daemon/protocol";
-import { MEMORY_RECALL_CHANGES_MESSAGE_TYPE } from "../memory-backend/recall-entry";
-import { shutdownMnemopiEmbedClient } from "../mnemopi/embed-client";
-import { getMnemopiSessionState, type MnemopiSessionState, setMnemopiSessionState } from "../mnemopi/state";
-import { MAGIC_KEYWORDS, type MagicKeywordContext, type MagicKeywordId } from "../modes/magic-keywords";
+import { MAGIC_KEYWORDS, type MagicKeywordContext, type MagicKeywordId } from "./magic-keywords-table";
 import { containsMagicKeyword } from "./magic-keywords";
-import { parseTurnBudget } from "../modes/turn-budget";
 import { computeNonMessageTokens, type SystemPromptSources } from "./context-usage";
-import { type PlanApprovalDetails, resolveApprovedPlan } from "../plan-mode/approved-plan";
-import { listPlanFiles, readPlanFile, resolvePlanFilePath } from "../plan-mode/plan-files";
-import { loadOverallPlanReference } from "../plan-mode/plan-handoff";
-import type { PlanModeState } from "../plan-mode/state";
-import goalModeContextPrompt from "../prompts/goals/goal-mode-context.md" with { type: "text" };
-import goalTodoContextPrompt from "../prompts/goals/goal-todo-context.md" with { type: "text" };
 import anthropicUsageWrapUpPrompt from "../prompts/system/anthropic-usage-wrap-up.md" with { type: "text" };
 import autoContinuePrompt from "../prompts/system/auto-continue.md" with { type: "text" };
-import checkpointActiveNoticeTemplate from "../prompts/system/checkpoint-active-notice.md" with { type: "text" };
 import interruptedThinkingTemplate from "../prompts/system/interrupted-thinking.md" with { type: "text" };
 import restoredSubagentsTemplate from "../prompts/system/restored-subagents.md" with { type: "text" };
 import manualContinuePrompt from "../prompts/system/manual-continue.md" with { type: "text" };
-import planModeActivePrompt from "../prompts/system/plan-mode-active.md" with { type: "text" };
-import planModeReferencePrompt from "../prompts/system/plan-mode-reference.md" with { type: "text" };
-import planModeToolDecisionReminderPrompt from "../prompts/system/plan-mode-tool-decision-reminder.md" with { type: "text" };
 import rewindReportTemplate from "../prompts/system/rewind-report.md" with { type: "text" };
 import sessionStopBlockedPrompt from "../prompts/system/session-stop-blocked.md" with { type: "text" };
 import sideChannelNoToolsReminder from "../prompts/system/side-channel-no-tools.md" with { type: "text" };
-import titleCardPrompt from "../prompts/system/title-card.md" with { type: "text" };
-import titleForkPrompt from "../prompts/system/title-fork.md" with { type: "text" };
 import skillfulNoticePrompt from "../prompts/system/skillful-notice.md" with { type: "text" };
-import vibeModeActivePrompt from "../prompts/system/vibe-mode-active.md" with { type: "text" };
 import { obfuscateProviderContext, obfuscateToolArguments } from "../secrets/message-transform";
 import { obfuscateProviderError, obfuscateProviderStream, obfuscateRawSseEvent } from "../secrets/provider-stream";
 import type { SecretObfuscator } from "../secrets/obfuscator";
 import { stripPendingSecretPlaceholderSuffix } from "../secrets/placeholder";
 import { SessionSecrets } from "../secrets/session-secrets";
-import { hasLiveOwnedService } from "../launch/services";
 import { USER_AWAIT_ID } from "../registry/agent-awaits";
 import { type AgentRef, AgentRegistry, type AgentRegistryApi } from "../registry/agent-registry";
 import { cfgSecretsEnabled, isSecretsScannerEnabled } from "../secrets/settings";
-import { releaseSharpshooterSession } from "../sharpshooter/backend";
-import { flushSharpshooterExtraction } from "../sharpshooter/extract";
-import { toolReadsSkillUris } from "../system-prompt";
+import { type EvalPreludeDefinition, toolReadsSkillUris } from "../system-prompt";
 import {
 	AUTO_THINKING,
 	parseConfiguredThinkingLevel,
@@ -281,47 +245,12 @@ import {
 	toReasoningEffort,
 } from "../thinking/levels";
 import { type ConfiguredThinkingLevel } from "../utils/render-utils";
-import { isAttachmentOnlyTitleInput, isLowSignalTitleInput } from "../tiny/text";
 import type { ImageAttachmentEntry, ToolSession } from "../tools";
 import { resolveApproval } from "../tools/approval";
-import { type AskToolDetails } from "../tools/details/ask";
-import { recoverAskHtml } from "../tools/ask";
-import {
-	armIdleCloseForOwner,
-	cancelIdleCloseForOwner,
-	demotePersistTabsForOwner,
-	freezeTabsForOwner,
-	releaseIdleTabsForOwner,
-	releaseTabsForOwner,
-} from "../tools/browser/tab-supervisor";
-import type { CheckpointState, CompletedRewindState } from "../tools/checkpoint";
-import {
-	beginComputerTurnForOwner,
-	endComputerTurnForOwner,
-	releaseComputerSessionsForOwner,
-	resumeComputerTurnForOwner,
-	resumeComputerUseForOwner,
-	revokeComputerControlForOwner,
-} from "../tools/computer/owner-state";
-import { isAutoQaEnabled } from "../tools/report-tool-issue";
-import {
-	buildResolveReminderMessage,
-	buildResolveUnsatisfiedNotice,
-	isPreviewResolutionToolCall,
-	isProposeToolCall,
-	type PlanProposalHandler,
-	proposeDispatchDetails,
-} from "../tools/resolve";
 import { toolCommandDispatches } from "../tools/tool-commands";
-import { PROPOSE_COMMAND_NAME, REJECT_COMMAND_NAME } from "../tools/details/resolve";
-import { supportsExternalThinking } from "../tools/think";
 import { USER_TODO_EDIT_CUSTOM_TYPE } from "../tools/todo";
 import type { TodoApplyOutcome, TodoPhase } from "../tools/details/todo";
 import { ToolError } from "../tools/tool-errors";
-import { currentThreadId, isMainThread } from "../thread/identity";
-import { registerLocalSession } from "../thread/session-directory";
-import { prewarmSubagentWorker } from "../thread/subagent-worker";
-import { SubagentSpawnSignal } from "../thread/subagent-spawn-signal";
 import type { WorkPoolYieldItem } from "../task/workpool-yield";
 import type { AgentDefinition } from "../task/types";
 import type { AgentOutputManager } from "../task/output-manager";
@@ -335,17 +264,7 @@ import { resolveFileDisplayMode } from "../utils/file-display-mode";
 import { extractFileMentions, generateFileMentionMessages } from "../utils/file-mentions";
 import { normalizeModelContextImages } from "../utils/image-loading";
 import { TokenRateMeter } from "../utils/token-rate";
-import { resumeCommand } from "../utils/resume-command";
-import {
-	formatCardTitle,
-	keepTitleCard,
-	parseCardReply,
-	parseCardTitleReply,
-	splitCardTitle,
-} from "../utils/title-card";
-import { generateSessionTitle, nerdGlyphsActive } from "../utils/title-generator";
 import { buildNamedToolChoice, isToolChoiceActive } from "../utils/tool-choice";
-import type { VibeModeState } from "../vibe/state";
 import type { AgentSessionEvent, AgentSessionEventListener, WakeSources } from "./agent-session-events";
 import { type AgentModelChange, type AgentModelSelectionState, type AgentViewSession } from "./agent-session-handle";
 import {
@@ -353,6 +272,7 @@ import {
 	asyncJobTree,
 	cancelOwnedAsyncJob,
 	inspectAsyncJob,
+	type JobWidgetEntry,
 	requestJobTreeCaptions,
 	runningJobWidgets,
 } from "./async-job-views";
@@ -388,7 +308,6 @@ import type {
 } from "./agent-session-types";
 import { SHUTDOWN_CONSOLIDATE_BUDGET_MS } from "./agent-session-types";
 import { writeArtifact } from "./artifacts";
-import { type PowerAssertionHandle, startPowerAssertion } from "./power-assertion-backend";
 import { renderAttachmentSourceNotice } from "./attachment-source-notice";
 import { formatArtifactErrorNotice, type OutputMeta, stripOutputNotice } from "../tools/output-meta-format";
 import { truncateMiddle } from "../tools/streaming-output";
@@ -403,12 +322,6 @@ import {
 } from "./async-job-delivery";
 import { type AsyncNotifyEntry, type AsyncNotifySource, buildAsyncNotifyBatchMessage } from "./async-notify";
 import { type BashExecuteOptions, BashRunner, type BashRunnerHost } from "./bash-runner";
-import {
-	checkpointStartedAtFromEntry,
-	completedRewindFromEntry,
-	isSuccessfulCheckpointEntry,
-	semanticToolResult,
-} from "./checkpoint-entries";
 import type { ClientBridge } from "./client-bridge";
 import {
 	type ClaudeResetAction,
@@ -437,7 +350,6 @@ import {
 import { COST_GATE_NOTICE_SOURCE, type CostCapRefusal, CostGate, type CostGateApi } from "./cost-gate";
 import { recordCredentialPin, seedCredentialPins } from "./credential-pin";
 import { isDateCwdReminderControl } from "./date-cwd-reminder";
-import { EvalRunner, type EvalRunnerHost, type PythonExecuteOptions } from "./eval-runner";
 import {
 	collectPendingToolCalls,
 	createInterruptedToolResults,
@@ -457,12 +369,6 @@ import {
 } from "./exit-diagnostics";
 import { IdleMaintenance, type IdleMaintenanceOptions } from "./idle-maintenance";
 import { IrcBridge, type IrcBridgeHost } from "./irc-bridge";
-import {
-	buildLaunchCompletionBatchMessage,
-	isLaunchCompletionOwner,
-	LAUNCH_COMPLETION_MESSAGE_TYPE,
-	type LaunchCompletionEntry,
-} from "./launch-completion";
 import {
 	assistantTurnDelivered,
 	type BashExecutionMessage,
@@ -504,6 +410,8 @@ import {
 import { ModelControls, type ModelControlsHost } from "./model-controls";
 import {
 	isPrewalkPlanNudge,
+	type PlanModeState,
+	type PlanProposalHandler,
 	PrewalkCoordinator,
 	type PrewalkCoordinatorHost,
 	type PrewalkRestartResult,
@@ -522,13 +430,6 @@ import {
 } from "./queued-messages";
 import { checkCodexBalance, logResetSpend, readResetMarker, resetLockPath, withResetFence } from "./reset-fence";
 import type { ServingModel } from "./retry-fallback-chains";
-import {
-	type AdvisorCatchupOptions,
-	type AdvisorStats,
-	type AdvisorStatusOverviewEntry,
-	SessionAdvisors,
-	type SessionAdvisorsHost,
-} from "./session-advisors";
 import type { SessionContext, TranscriptSessionContextOptions } from "./session-context";
 import { buildSessionContext, getRestorableSessionModels, isTranscriptEntry } from "./session-context";
 import {
@@ -544,17 +445,10 @@ import {
 	promptTokensOf,
 	resolvePromptCacheTier,
 } from "./cache-warmer";
-import { type ObservedPromptCacheEntry, promptCacheStatus } from "./prompt-cache-status";
+import { type ObservedPromptCacheEntry, type PromptCacheStatus, promptCacheStatus } from "./prompt-cache-status";
 import { PromptFollowUps } from "./prompt-follow-ups";
-import type { PromptCacheStatus } from "../modes/view-model/status-line/host";
 import { isUserRequestEntry, transcriptEntryMessage, userTurnDraft } from "./transcript/transcript-entry";
 import { anonymizeSessionTranscripts } from "./session-anonymizer";
-import {
-	formatSessionDumpText,
-	formatSubagentDumpText,
-	type SessionDumpArchive,
-	type SessionDumpLiveState,
-} from "./session-dump-format";
 import { collectSubSessions, type SubSession } from "./sub-sessions";
 import { completionRecord, journalCompletion } from "./model-usage-journal";
 import {
@@ -571,18 +465,15 @@ import { SessionHandoff, type SessionHandoffHost } from "./session-handoff";
 import {
 	COMPACTION_CHECK_NONE,
 	createCodexCompactionContext as createMaintenanceCodexCompactionContext,
+	type GoalModeState,
 	SessionMaintenance,
 	type SessionMaintenanceHost,
 } from "./session-maintenance";
-import { classifyTitleDrift } from "./title-drift-classifier";
 import { cleanupEmptyMoveSession, copySessionArtifacts, extractSessionInit, SessionManager } from "./session-manager";
-import { SessionMemory, type SessionMemoryHost } from "./session-memory";
 import { buildSessionMetadata } from "./session-metadata";
 import { SessionProviderBoundary, type SessionProviderBoundaryHost } from "./session-provider-boundary";
 import { SessionStatsTracker, type SessionStatsTrackerHost } from "./session-stats";
 import type { AiuTotals } from "./aiu-billing";
-import { sessionTreeAiu, sumSubagentTreeCost } from "../modes/agent-hub-runtime";
-import type { AgentCostSnapshot, AgentTreeSpend } from "../modes/view-model/overlays/agent-hub-projection";
 import { registerPersistedSubagents } from "../registry/persisted-agents";
 import type { SessionObserverRegistry } from "../task/session-observer-registry";
 import { promptDigestOfEntry, SessionTools, type SessionToolsHost } from "./session-tools";
@@ -595,7 +486,35 @@ import { type IdleDelivery, YieldQueue } from "./yield-queue";
 
 export * from "./agent-session-events";
 export * from "./agent-session-types";
-export type { AdvisorStats, AdvisorStatusOverviewEntry, PerAdvisorStat } from "./session-advisors";
+
+export interface VibeModeState {
+	enabled?: boolean;
+	[key: string]: unknown;
+}
+export interface CheckpointState {
+	checkpointMessageCount: number;
+	checkpointEntryId: string | null;
+	startedAt: string;
+}
+export interface CompletedRewindState {
+	report: string;
+	startedAt: string;
+	rewoundAt: string;
+}
+export interface AdvisorStats {
+	count: number;
+	totalCost: number;
+	advisors: unknown[];
+}
+export interface PerAdvisorStat {
+	name: string;
+	cost: number;
+}
+export type AdvisorStatusOverviewEntry = unknown;
+export type { ModelRoleLookup };
+function semanticToolResult(_name: string, _msg: AgentMessage): { toolName?: string; details?: unknown } | undefined {
+	return undefined;
+}
 
 const SESSION_STOP_CONTINUATION_CAP = 8;
 /** Assistant thinking+reply words a deferred auto-title waits for before retitling from context. */
@@ -610,16 +529,17 @@ import { LoopGuards, type StreamGuardsHost, StreamingEditGuard } from "./stream-
 import { AutoParallelCoordinator } from "./auto-parallel";
 import { LeftoverProcessTracker } from "./leftover-processes";
 import { EAGER_TODO_PRELUDE_MESSAGE_TYPE, TodoTracker, type TodoTrackerHost } from "./todo-tracker";
-import { TtsrCoordinator, type TtsrCoordinatorHost } from "./ttsr-coordinator";
 
-import { cfgAdvisorEnabled, cfgAdvisorMaxNotesPerUpdate } from "../advisor/settings";
-import { cfgDisasmBackend } from "../disasm/active";
-import { cfgBrowserEnabled, cfgBrowserFreezeOnTurnEnd, cfgBrowserIdleCloseSec } from "../tools/browser/settings";
 import {
 	cfgClaudeResets,
 	cfgCodexResets,
 	cfgDefaultThinkingLevel,
 	cfgExternalThinking,
+	cfgFollowUpMode,
+	cfgImagesNoAutoResize,
+	cfgInterruptMode,
+	cfgMagicKeyword,
+	cfgMagicKeywordsEnabled,
 	cfgPowerSleepPrevention,
 	cfgPrewalkAutoTarget,
 	cfgPrewalkEnabled,
@@ -632,6 +552,9 @@ import {
 	cfgRetryUsageAwareFallback,
 	cfgSampling,
 	cfgSkillful,
+	cfgSteeringMode,
+	cfgThemeDark,
+	cfgThemeLight,
 	cfgTierAdvisor,
 	cfgTierAnthropic,
 	cfgTierDevin,
@@ -644,10 +567,6 @@ import {
 } from "./settings";
 import { type AnthropicSlowModeLane, anthropicSlowModeLanes, formatUsageLimitLabel } from "./anthropic-slow-mode";
 import type { UsageLimitState } from "./usage-limit";
-import { limitMatchesActiveAccount, sessionActiveAccount } from "../slash-commands/helpers/active-oauth-account";
-import { lookupBuiltinSlashCommand } from "../slash-commands/builtin-registry";
-import { parseSlashCommand } from "../slash-commands/helpers/parse";
-import { resolveSubagentCommand, SUBAGENT_COMMAND_OUTPUT_TYPE } from "../slash-commands/subagent-commands";
 import {
 	PromptScheduler,
 	resolveRateLimitResetAt,
@@ -655,19 +574,8 @@ import {
 	type ScheduledPrompt,
 	type ScheduledPromptDelivery,
 } from "./scheduled-prompts";
-import { cfgInterruptMode } from "../modes/settings";
-import { cfgFollowUpMode } from "../modes/settings";
-import { cfgSteeringMode } from "../modes/settings";
 import { cfgDisabledProviders, cfgModelRoles } from "../config/model-settings";
-import { cfgEvalJs, cfgEvalPy, cfgEvalToolsEnabled, cfgEvalWorkpoolFreshAgents } from "../eval/settings";
 import { cfgExtensions, type SkillsSettings } from "../extensibility/settings";
-import {
-	cfgImagesNoAutoResize,
-	cfgMagicKeyword,
-	cfgMagicKeywordsEnabled,
-	cfgThemeDark,
-	cfgThemeLight,
-} from "../modes/settings";
 import type { PerCallModelAdvertisement } from "../task/model-approval";
 import { cfgTaskDisabledAgents, perCallModelEnabled } from "../task/settings";
 import {
@@ -679,17 +587,6 @@ import {
 	cfgWorkspaceAdditionalDirectories,
 } from "./context-settings";
 import {
-	cfgTitleGenerator,
-	cfgTitleIcons,
-	cfgTitleRefreshAfterPrompts,
-	cfgTitleRefreshOnReplan,
-	type TitleIcons,
-} from "../utils/title-settings";
-import {
-	cfgArchiveEnabled,
-	cfgCommitEnabled,
-	cfgComputerEnabled,
-	cfgRatchetEnabled,
 	cfgDevAutoqa,
 	cfgDevAutoqaConsent,
 	cfgTodoBackend,
@@ -697,14 +594,7 @@ import {
 	NATIVE_TODO_BACKEND,
 	cfgToolsApproval,
 } from "../tools/settings";
-import { cfgTtsrJudge } from "../export/ttsr-settings";
 
-/** Advisor settings whose edit toggles or rebuilds a running advisor. */
-const cfgAdvisorRuntimeInputs = combine({
-	enabled: cfgAdvisorEnabled,
-	maxNotesPerUpdate: cfgAdvisorMaxNotesPerUpdate,
-	tier: cfgTierAdvisor,
-});
 /** Settings behind the session's extra workspace roots and the auto-QA prompt note. */
 const cfgWorkspacePromptInputs = combine({
 	additionalDirectories: cfgWorkspaceAdditionalDirectories,
@@ -1021,51 +911,8 @@ type PersistedAssistantMessage = AssistantMessage & { [kPersistedSessionEntryId]
 const INTERRUPTED_THINKING_MIN_CHARS = 60;
 const SESSION_CWD_CHANGE_REJECTED = Symbol("sessionCwdChangeRejected");
 
-/**
- * Translate a `power.sleepPrevention` mode into `PowerAssertion.start` options,
- * or `undefined` when the mode asks for no assertion at all.
- */
-export function powerAssertionOptions(mode: "off" | "idle" | "display" | "system"): PowerAssertionOptions | undefined {
-	if (mode === "off") return undefined;
-	return {
-		reason: "omp agent session",
-		idle: true,
-		display: mode === "display" || mode === "system",
-		system: mode === "system",
-		user: mode === "system",
-	};
-}
-
-/**
- * Snapshot a live subagent for `/dump all`: registry status/heartbeat, the
- * partial assistant message still streaming (never persisted until
- * `message_end`), and tool calls dispatched but not finished.
- */
-function captureLiveDumpState(ref: AgentRef): SessionDumpLiveState | undefined {
-	const session = ref.session;
-	if (!session) return undefined;
-	const state = session.agent.state;
-	const streamMessage = state.streamMessage;
-	// Tools run after their assistant message ends, so pending calls live in the newest
-	// persisted assistant turns; scan backwards and stop once every pending id is named.
-	const toolNames = new Map<string, string>();
-	const messages = state.messages;
-	for (let i = messages.length - 1; i >= 0 && toolNames.size < state.pendingToolCalls.size; i--) {
-		const message = messages[i];
-		if (message.role !== "assistant") continue;
-		for (const block of message.content) {
-			if (block.type === "toolCall" && state.pendingToolCalls.has(block.id)) toolNames.set(block.id, block.name);
-		}
-	}
-	return {
-		status: ref.status,
-		capturedAt: Date.now(),
-		lastActivity: ref.lastActivity,
-		activity: ref.activity,
-		busy: session.isStreaming,
-		streamMessage,
-		pendingToolCalls: [...state.pendingToolCalls].map(id => `${toolNames.get(id) ?? "unknown"} (${id})`),
-	};
+function captureLiveDumpState(_ref: AgentRef): unknown {
+	return undefined;
 }
 
 /**
@@ -1141,7 +988,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * session object across threads. Thread bridges encode a session by this key
 	 * and decode it back to the local object on its home thread.
 	 */
-	readonly instanceKey: string = `${currentThreadId()}:${Snowflake.next()}`;
+	readonly instanceKey: string = `main:${Snowflake.next()}`;
 	readonly agent: Agent;
 	readonly sessionManager: SessionManager;
 	readonly settings: Settings;
@@ -1203,7 +1050,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#extensionPaths;
 	}
 
-	#powerAssertion: PowerAssertionHandle | undefined;
 	#scopedModelsRefresher: (() => Promise<void>) | undefined;
 	readonly scopedModelsFromSettings: boolean;
 
@@ -1301,17 +1147,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#planModeState: PlanModeState | undefined;
 	#vibeModeState: VibeModeState | undefined;
 	#goalModeState: GoalModeState | undefined;
-	#goalRuntime: GoalRuntime;
-	readonly #advisors: SessionAdvisors;
-	/** Resolves once the resume-time advisor spend backfill settles. */
-	#advisorCostRestore: Promise<void> = Promise.resolve();
-	/** Per-subagent spend reads the tree roll-up reuses between calls; see {@link getSubagentTreeSpend}. */
-	readonly #subagentSpend = new WeakMap<object, AgentCostSnapshot>();
-	/** The current root's persisted-subagent registration; see {@link hydratePersistedSubagents}. */
-	#subagentHydration: { root: string; promise: Promise<void> } | undefined;
+	#autoResumeSuppressed = false;
 	/** Live subagent observers of the host; see {@link attachSubagentObservers}. */
 	#subagentObservers: SessionObserverRegistry | undefined;
-	#goalTurnCounter = 0;
 	#planReferenceSent = false;
 	#planReferencePath = "local://PLAN.md";
 	#planReferenceApproved = false;
@@ -1380,9 +1218,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	readonly #bash: BashRunner;
 
-	readonly #eval: EvalRunner;
 	readonly #evalToolSession: ToolSession | undefined;
-	readonly #pythonMemory: PythonMemoryGuard;
 	/** Manager owned by this top-level session; subagents borrow but never dispose it. */
 	readonly #ownedAsyncJobManager: AsyncJobManager | undefined;
 	/** Manager of this session's root, used for its own job queries and deliveries. */
@@ -1445,7 +1281,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#getEvalPreludes: (() => readonly EvalPreludeDefinition[]) | undefined;
 	#reconcileBrowserMcpFilter: AgentSessionConfig["reconcileBrowserMcpFilter"];
 	#setMcpServerInstructionsSource: AgentSessionConfig["setMcpServerInstructionsSource"];
-	#mcpNamespaces: MCPEvalNamespaceCatalog | undefined;
 	#promptSkillsSource: readonly Skill[] | undefined;
 	#promptSkills: readonly Skill[] = [];
 	/**
@@ -1466,8 +1301,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	// Model registry for API key resolution
 	#modelRegistry: ModelRegistry;
-	/** Main thread only: spots streaming spawning tool calls so a subagent worker boots ahead of dispatch. */
-	readonly #spawnSignal = isMainThread() ? new SubagentSpawnSignal() : undefined;
 	/** Creation-time permission for switchSession to keep the current model when a target's saved model is unrestorable. */
 	readonly #allowSessionModelFallback: boolean;
 	readonly #disableModelFallback: boolean;
@@ -1507,7 +1340,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#projectScopeRefresher: (() => Promise<void>) | undefined;
 	#projectScopeRefresh: Promise<void> = Promise.resolve();
 
-	readonly #ttsr: TtsrCoordinator;
 	readonly #stats: SessionStatsTracker;
 
 	/** One-shot flag for expected internal plan-mode aborts. Approval actions may
@@ -1627,8 +1459,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const resolve = this.#resolveSessionTransition;
 			this.#sessionTransitionSettled = undefined;
 			this.#resolveSessionTransition = undefined;
-			// Also after rollbacks: a hook may have started a kernel for the abandoned target.
-			this.#eval.releaseStaleKernels();
 			resolve?.();
 			// Deliveries held while the transcript was swapped go to whichever session it settled on.
 			this.yieldQueue.requestIdleFlush();
@@ -1681,9 +1511,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		| undefined;
 	/** {@link #branchPromptCacheObservation}'s fold of the current branch view. */
 	#branchPromptCacheScan: BranchPromptCacheScan | undefined;
-	#hindsightSessionState: HindsightSessionState | undefined = undefined;
-	readonly #memory: SessionMemory;
-	readonly rawSseDebugBuffer: RawSseDebugBuffer;
 
 	#resetPromptMaintenanceState(): void {
 		this.#recovery.resetForNewPrompt();
@@ -1691,42 +1518,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#yieldTerminationPending = false;
 	}
 
-	#acquirePowerAssertion(): void {
-		if (isBunTestRuntime()) return;
-		if (this.#powerAssertion) return;
-		const options = powerAssertionOptions(cfgPowerSleepPrevention.get(this.settings));
-		if (!options) return;
-		this.#powerAssertion = startPowerAssertion(options);
-	}
-
-	#releasePowerAssertion(): void {
-		const assertion = this.#powerAssertion;
-		this.#powerAssertion = undefined;
-		if (!assertion) return;
-		try {
-			assertion.stop();
-		} catch (error) {
-			logger.warn("Failed to release power assertion", { error: String(error) });
-		}
-	}
-
 	/** Suspend turn-scoped sleep prevention only once the agent has actually parked. */
-	#onAgentPauseChange(paused: boolean): void {
-		if (paused) {
-			this.#releasePowerAssertion();
-			this.#endComputerTurn();
-		} else if (this.#promptInFlightCount > 0) {
-			this.#acquirePowerAssertion();
-			this.#resumeComputerTurn();
-		}
-	}
+	#onAgentPauseChange(_paused: boolean): void {}
 
 	#beginInFlight(): number {
 		this.#promptInFlightCount++;
-		if (this.#promptInFlightCount === 1) {
-			this.#acquirePowerAssertion();
-			this.#beginComputerTurn();
-		}
 		return this.#inFlightEpoch;
 	}
 
@@ -1738,8 +1534,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (epoch === this.#inFlightEpoch) this.#promptInFlightCount = Math.max(0, this.#promptInFlightCount - 1);
 		if (this.#promptInFlightCount !== 0) return;
 		this.yieldQueue.requestIdleFlush();
-		this.#releasePowerAssertion();
-		this.#endComputerTurn();
 		// The prompt can unwind before abort() reaches its own idle barrier. Once the core loop is
 		// idle its claimed inputs have been restored, so promote forced follow-ups before the drain.
 		if (this.#forcedQueuedMessageDeliveryCount > 0) this.#promoteForcedFollowUps();
@@ -1800,7 +1594,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	async waitForUser<T>(dialog: () => Promise<T>): Promise<T> {
 		if (this.#userWaitCount++ === 0) {
 			this.#userWaitEndedTurn = this.#promptInFlightCount > 0;
-			this.#endComputerTurn();
 		}
 		const releaseUserHold = this.#agentId
 			? this.#agentRegistry?.awaits.hold(this.#agentId, [USER_AWAIT_ID], { interruptible: false })
@@ -1809,31 +1602,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			return await dialog();
 		} finally {
 			releaseUserHold?.();
-			if (--this.#userWaitCount === 0 && this.#promptInFlightCount > 0) {
-				if (!this.#userWaitEndedTurn) this.#beginComputerTurn();
-				else this.#resumeComputerTurn();
-			}
+			--this.#userWaitCount;
 		}
-	}
-
-	/**
-	 * Computer runs keep the display awake until {@link #endComputerTurn}. Only a top-level session marks turns: a
-	 * subagent's turn can end mid-way through its parent's, so its runs keep the native grace period instead.
-	 */
-	#beginComputerTurn(): void {
-		if (this.#agentKind !== "main" || this.#userWaitCount > 0) return;
-		beginComputerTurnForOwner(this.#eval.getKernelOwnerId());
-	}
-
-	/** Continues a turn whose display hold a dialog or pause released, re-holding the display for its active run. */
-	#resumeComputerTurn(): void {
-		if (this.#agentKind !== "main" || this.#userWaitCount > 0) return;
-		resumeComputerTurnForOwner(this.#eval.getKernelOwnerId());
-	}
-
-	#endComputerTurn(): void {
-		if (this.#agentKind !== "main") return;
-		endComputerTurnForOwner(this.#eval.getKernelOwnerId());
 	}
 
 	async #flushInFlightSettledCallbacks(): Promise<void> {
@@ -1866,14 +1636,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// after #reconnectToAgent (see compact()'s finally); an explicit prompt flushes it
 		// in every case.
 		if (this.#unsubscribeAgent === undefined) return;
-		// A concern steered into a resumed streaming run after a user interrupt can
-		// strand at the turn tail (steered past the loop's final boundary poll). While
-		// that interrupt's suppression is still in effect, reclaim such advisor steers
-		// as visible advice once idle — mirroring abort's #extractInterruptedQueuedMessages —
-		// so they neither auto-resume the run the user stopped (a non-empty steer queue
-		// otherwise bypasses the latch in #canAutoContinueForFollowUp) nor linger to
-		// flush at the next prompt. Real user steers/follow-ups are left untouched.
-		if (this.#advisors.autoResumeSuppressed && !this.isStreaming) {
+		if (this.#autoResumeSuppressed && !this.isStreaming) {
 			for (const card of this.#extractQueuedAdvisorCards()) {
 				this.#preserveAdvisorCard(card);
 			}
@@ -1914,7 +1677,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#recordWithoutTurn(records);
 			return;
 		}
-		if (this.#advisors.autoResumeSuppressed) {
+		if (this.#autoResumeSuppressed) {
 			// A user interrupt is still in effect (it reclaimed advisor cards, and an
 			// editor-restoring one recorded the visible agent work it withdrew, to keep the run
 			// the user stopped from auto-resuming). Only a real peer IRC message justifies waking a fresh
@@ -2439,11 +2202,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#promptInFlightCount = 0;
 		this.#clientPromptInFlightCount = 0;
 		this.yieldQueue.requestIdleFlush();
-		this.#releasePowerAssertion();
-		this.#endComputerTurn();
-		// The abort/disposal cleared every in-flight bracket: wake steers
-		// parked on a dispatch that will never go live — they re-check
-		// `#abortInProgress` and keep their content.
 		this.#wakeDispatchLiveWaiters();
 		this.#wakeInFlightDrainWaiters();
 		this.#settleInFlight();
@@ -2476,34 +2234,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	/** Validate the active plan artifact and shape a `propose` result for review-mode hosts. */
-	async preparePlanForReview(title: string): Promise<AgentToolResult<PlanApprovalDetails>> {
-		const state = this.getPlanModeState();
-		if (!state?.enabled) {
-			throw new ToolError("Plan mode is not active.");
-		}
-		const { planFilePath, title: resolvedTitle } = await resolveApprovedPlan({
-			suppliedTitle: title,
-			statePlanFilePath: state.planFilePath,
-			readPlan: url => this.#readPlanFile(url),
-			listPlanFiles: () => this.#listPlanFiles(),
-		});
-		return {
-			content: [{ type: "text", text: "Plan ready for review." }],
-			details: { planFilePath, title: resolvedTitle, planExists: true },
-		};
-	}
-
-	async #readPlanFile(planFilePath: string): Promise<string | null> {
-		return readPlanFile(planFilePath, {
-			localProtocolOptions: this.#localProtocolOptions(),
-			cwd: this.sessionManager.getCwd(),
-		});
-	}
-
-	/** `local://` URLs of plan files in the session-local root, newest first —
-	 *  a fallback for `resolveApprovedPlan` when the agent dropped `extra.title`. */
-	async #listPlanFiles(): Promise<string[]> {
-		return listPlanFiles({ localProtocolOptions: this.#localProtocolOptions() });
+	async preparePlanForReview(_title: string): Promise<never> {
+		throw new ToolError("Plan mode review is not available in this build.");
 	}
 
 	/** Live generation tok/s for the working row; fed by this session's own streamed deltas. */
@@ -2533,7 +2265,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#restoreSamplingOverrides();
 		this.#ownsCostGate = config.costGate === undefined;
 		this.#costGate = config.costGate ?? this.#createCostGate();
-		this.#mcpNamespaces = config.mcpNamespaces;
 		this.restrictToolNames = config.restrictToolNames === true;
 		this.allowRestrictedExtensionTools = this.restrictToolNames && config.allowRestrictedExtensionTools === true;
 		this.memoryEnabled = config.memoryEnabled ?? true;
@@ -2560,32 +2291,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			isStreaming: () => this.isStreaming,
 		};
 		this.#bash = new BashRunner(bashHost);
-		// Power assertions are taken per turn (see #beginInFlight); nothing acquired here.
-		const evalHost: EvalRunnerHost = {
-			agent: this.agent,
-			sessionManager: this.sessionManager,
-			settings: this.settings,
-			evalToolSession: config.evalToolSession,
-			extensionRunner: () => this.#extensionRunner,
-			isStreaming: () => this.isStreaming,
-			appendSessionMessage: message => {
-				this.agent.appendMessage(message);
-				this.sessionManager.appendMessage(message);
-			},
-		};
-		this.#eval = new EvalRunner(evalHost, {
-			kernelOwnerId: config.evalKernelOwnerId ?? `agent-session:${Snowflake.next()}`,
-		});
 		this.#evalToolSession = config.evalToolSession;
-		const evalKernelOwnerId = this.#eval.getKernelOwnerId();
-		this.#pythonMemory = new PythonMemoryGuard(() => livePythonKernelsOwnedBy(evalKernelOwnerId));
-		const initialEvalStateContext = this.#buildEvalStateContextMessage(this.agent.state.messages);
-		if (initialEvalStateContext) {
-			// Persist the startup snapshot at the slot this process sends it from, so
-			// the next resumed process rebuilds the same request prefix (#15736).
-			this.agent.appendMessage(initialEvalStateContext);
-			this.#appendEvalStateContextEntry(initialEvalStateContext);
-		}
 		const ircHost: IrcBridgeHost = {
 			agent: this.agent,
 			sessionManager: this.sessionManager,
@@ -2629,7 +2335,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 						sessionModel: this.model,
 						sessionId: this.sessionId,
 						signal,
-						onUsage: journalJudgmentUsage(this.sessionManager),
 						telemetry: this.agent.telemetry,
 					},
 					timeoutMs,
@@ -2678,8 +2383,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			getEnabledToolNames: () => this.getEnabledToolNames(),
 			toolRegistry: () => this.#tools.registry,
 			planModeEnabled: () => this.#planModeState?.enabled === true,
-			goalBudgetLimited: () =>
-				this.#goalModeState?.enabled === true && this.#goalModeState.goal.status === "budget-limited",
+			goalBudgetLimited: () => false,
 			prewalkWillHandoff: () => this.#prewalk.willHandoff,
 			consumeLastServedToolChoiceLabel: () => this.#toolChoiceQueue.consumeLastServedLabel(),
 			phasesChanged: () => this.#mirrorTodoPhases(),
@@ -2720,7 +2424,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					sessionModel: this.model,
 					sessionId: this.sessionId,
 					signal,
-					onUsage: journalJudgmentUsage(this.sessionManager),
 					telemetry: this.agent.telemetry,
 				}),
 		});
@@ -2864,32 +2567,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			model: () => this.model,
 		};
 		this.#stats = new SessionStatsTracker(statsHost);
-		const memoryHost: SessionMemoryHost = {
-			agent: this.agent,
-			settings: this.settings,
-			modelRegistry: this.#modelRegistry,
-			isDisposed: () => this.#isDisposed,
-			cwd: () => this.sessionManager.getCwd(),
-			addDisposer: dispose => this.addDisposer(dispose),
-			emitNotice: (level, message, source) => this.emitNotice(level, message, source),
-			memoryBackendSession: () => this,
-			getHindsightSessionState: () => this.getHindsightSessionState(),
-			setHindsightSessionState: state => this.setHindsightSessionState(state),
-			getMnemopiSessionState: () => this.getMnemopiSessionState(),
-			takeMnemopiSessionState: () => setMnemopiSessionState(this, undefined),
-			restoreBaseSystemPromptBeforeMemoryPromotion: prompt => {
-				this.#tools.restoreBaseSystemPrompt(prompt, this.#tools.systemPromptSources);
-				this.agent.setSystemPrompt(prompt);
-			},
-			refreshBaseSystemPrompt: () => this.#tools.refreshBaseSystemPrompt(),
-			replaceMemoryTools: tools => this.#tools.replaceMemoryTools(tools),
-		};
-		this.#memory = new SessionMemory(memoryHost, {
-			memoryEnabled: this.memoryEnabled,
-			memoryAgentDir: config.memoryAgentDir,
-			memoryTaskDepth: config.memoryTaskDepth,
-			createMemoryTools: config.createMemoryTools,
-		});
 		// Resolve the wire service-tier per request so the Fireworks Priority
 		// toggle scopes priority to Fireworks alone, without mutating the shared
 		// session `serviceTier` that drives `/fast` and OpenAI/Anthropic priority.
@@ -2908,41 +2585,33 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				context,
 				this.#recovery.omitsDemotedReasoning(model) ? { ...options, omitDemotedReasoning: true } : options,
 			);
+		this.#sideStreamFn = (model, context, options) =>
+			sideStreamFn(
+				model,
+				context,
+				this.#recovery.omitsDemotedReasoning(model) ? { ...options, omitDemotedReasoning: true } : options,
+			);
 		this.#onPayload = config.onPayload;
-		this.rawSseDebugBuffer = config.rawSseDebugBuffer ?? new RawSseDebugBuffer();
-		// Avoid wrapping in an `async` closure when no user callback is configured: the
-		// outer await on `#onResponse` (provider-response.ts) tolerates a sync void return,
-		// and skipping the wrapper drops a per-event `newPromiseCapability` allocation that
-		// shows up as ~3.5% self time in streaming profiles.
 		const configuredOnResponse = config.onResponse;
 		this.#onResponse = configuredOnResponse
 			? async (response, model, signal) => {
-					this.rawSseDebugBuffer.recordResponse(response, model);
 					this.#stats.ingestProviderUsageHeaders(response, model);
 					await this.#maybeRefreshLazyLocalContext(response, model);
 					await configuredOnResponse(response, model, signal);
 				}
 			: (response, model) => {
-					this.rawSseDebugBuffer.recordResponse(response, model);
 					this.#stats.ingestProviderUsageHeaders(response, model);
-					// Returns void (no allocation) unless a one-time lazy-model
-					// refresh is actually due, preserving the sync fast path.
 					return this.#maybeRefreshLazyLocalContext(response, model);
 				};
 		const configuredOnSseEvent = config.onSseEvent;
-		// Frames are captured masked while secrets are obfuscated: the diagnostics
-		// stay usable and only redacted text reaches the buffer or the hook.
 		this.#onSseEvent = (event, model) => {
 			const obfuscator = this.#obfuscator;
 			const shown = obfuscator?.obfuscates() ? obfuscateRawSseEvent(obfuscator, event) : event;
-			this.rawSseDebugBuffer.recordEvent(shown, model);
 			configuredOnSseEvent?.(shown, model);
 		};
 		this.agent.setProviderResponseInterceptor(this.#onResponse);
 		this.agent.setRawSseEventInterceptor(this.#onSseEvent);
 		this.agent.setOnTurnEnd(async (messages, signal, context) => {
-			// Detached: a memory release must never hold up the loop.
-			void this.#pythonMemory.onTurnEnd();
 			if (signal?.aborted) return;
 			const rewindReport = this.#extractRewindReport(messages);
 			if (rewindReport) {
@@ -2952,7 +2621,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#loopGuards.recordTurn(messages, context);
 			await this.#prewalk.advanceAtTurnEnd(messages, context);
 			if (context?.willContinue) this.#steerAnthropicWrapUp();
-			await this.#advisors.onPrimaryTurnEnd(messages, context?.willContinue, signal);
 			await this.#maintenance.maintainContextMidRun(messages, signal, context);
 		});
 		this.yieldQueue = new YieldQueue({
@@ -2973,7 +2641,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				// the run the user stopped. Fold them into context so the next deliberate
 				// prompt sees them — same policy as #resumeStrandedIrcAsides — until a later
 				// turn has ended on its own.
-				if (this.#advisors.autoResumeSuppressed && !this.#turnSettledSinceUserInterrupt) {
+				if (this.#autoResumeSuppressed && !this.#turnSettledSinceUserInterrupt) {
 					logger.debug("Background delivery folded into context without a turn", {
 						count: messages.length,
 						customTypes: messages.map(message => (message.role === "custom" ? message.customType : message.role)),
@@ -3011,30 +2679,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// A service belongs to a session id, as its completion does: its matches
 		// are dropped while another session holds the transcript.
 		this.yieldQueue.register<AsyncNotifyEntry>(ASYNC_NOTIFY_MESSAGE_TYPE, {
-			isStale: entry =>
-				this.#isDisposed ||
-				(entry.owner !== undefined && !isLaunchCompletionOwner(entry.owner, this.sessionManager.getSessionId())),
+			isStale: entry => this.#isDisposed,
 			build: buildAsyncNotifyBatchMessage,
 		});
-		this.yieldQueue.register<LaunchCompletionEntry>(LAUNCH_COMPLETION_MESSAGE_TYPE, {
-			isStale: entry =>
-				this.#isDisposed || !isLaunchCompletionOwner(entry.owner, this.sessionManager.getSessionId()),
-			build: buildLaunchCompletionBatchMessage,
-		});
-		// Background-job completions / late diagnostics are pulled into the run at
-		// each step boundary as non-interrupting asides. Peer IRCs share the aside
-		// injection boundary; all but progress notes and peer broadcasts (a broadcast
-		// from the waiter's ancestor interrupts too) expose a non-consuming interrupt
-		// peek so `wait` can return early before the boundary drains them.
 		this.agent.hasIrcInterrupts = () => this.#irc.hasInterrupts();
-		// Background notices (finished background jobs, exited supervised
-		// processes, output a running job was asked to report) queue here for
-		// the same boundary; peeking them lets a `wait` return early rather than
-		// miss a queued notice. Entries consumed elsewhere since they queued (an
-		// eval cell awaiting the job) are dropped by the drain, so they must not
-		// cut a wait short.
 		this.agent.hasBackgroundCompletions = () =>
-			this.yieldQueue.hasDeliverable(LAUNCH_COMPLETION_MESSAGE_TYPE) ||
 			this.yieldQueue.hasDeliverable(ASYNC_NOTIFY_MESSAGE_TYPE) ||
 			this.yieldQueue.hasDeliverable(ASYNC_RESULT_MESSAGE_TYPE);
 		// Passive asides (`deliverAs: "aside"`) also end an interruptible `wait`
@@ -3057,11 +2706,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				if (message) hasDelivery = true;
 				return message;
 			});
-			// A guide follows work, or rides an actual delivery; a stale queued entry cannot extend the turn.
 			thunks.push(() => (boundary === "work" || hasDelivery ? (this.#tools.takeEvalPreludeGuide() ?? null) : null));
-			thunks.push(() => (boundary === "work" || hasDelivery ? (this.#pythonMemory.takeNotice() ?? null) : null));
-			// Mid-run todo reconciliation — evaluated at injection time so a turn
-			// that flips a todo just before this poll suppresses the nudge.
 			thunks.push(() => this.#todo.takeMidRunNudge());
 			const contextNotesReminder = this.#experimentalContextNotesReminder;
 			if (contextNotesReminder) {
@@ -3100,8 +2745,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			model: () => this.model,
 			memoryBackendSession: () => this,
 			clearInheritedProviderPromptCacheKey: () => this.#clearInheritedProviderPromptCacheKey(),
-			clearMemoryPromotionSnapshot: () => this.#memory.clearPromotionSnapshot(),
-			captureMemoryPromotionSnapshot: prompt => this.#memory.capturePromotionSnapshot(prompt),
+			clearMemoryPromotionSnapshot: () => {},
+			captureMemoryPromotionSnapshot: () => {},
 			emitNotice: (level, message, source) => this.emitNotice(level, message, source),
 			notifyCommandMetadataChanged: () => this.#notifyCommandMetadataChanged(),
 			localProtocolOptions: () => this.#localProtocolOptions(),
@@ -3135,49 +2780,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		});
 		this.#disconnectOwnedMcpManager = config.disconnectOwnedMcpManager;
 		this.#reloadOwnedMcpServers = config.reloadOwnedMcpServers;
-		const ttsrHost: TtsrCoordinatorHost = {
-			agent: this.agent,
-			sessionManager: this.sessionManager,
-			settings: this.settings,
-			emitSessionEvent: event => this.#emitSessionEvent(event),
-			schedulePostPromptTask: (task, options) => this.#schedulePostPromptTask(task, options),
-			scheduleAgentContinue: options => this.#scheduleAgentContinue(options),
-			promptGeneration: () => this.#promptGeneration,
-			ruleJudge: () => this.ruleJudge(),
-			deliverRuleWarning: (content, ruleNames) => this.#deliverRuleWarning(content, ruleNames),
-			sessionGeneration: () => this.#sessionGeneration,
-		};
-		this.#ttsr = new TtsrCoordinator(ttsrHost, config.ttsrManager);
-		this.#extensionRunner?.setToolCallPreflight?.({
-			before: (toolCallId, tool, args) => this.#ttsr.beforeBridgedToolCall(toolCallId, tool, args),
-			after: (toolCallId, result, context) => this.#ttsr.afterBridgedToolCall(toolCallId, result, context),
-			cancel: toolCallId => this.#ttsr.cancelBridgedToolCall(toolCallId),
-			judge: (purpose, settingsOverride) => {
-				const judgeSettings = settingsOverride ?? this.settings;
-				if (!hasNativeJudge(judgeSettings, this.#modelRegistry, this.model)) return undefined;
-				const chainJudge = resolveJudge({
-					settings: judgeSettings,
-					registry: this.#modelRegistry,
-					sessionModel: this.model,
-					sessionId: this.sessionId,
-					metadataResolver: provider => this.agent.metadataForProvider(provider),
-					purpose,
-					onUsage: journalJudgmentUsage(this.sessionManager),
-					telemetry: this.agent.telemetry,
-					cache: sharedJudgmentCache(),
-					costGate: this.#costGate,
-				});
-				return {
-					label: chainJudge.label,
-					judge: (request, options) =>
-						chainJudge.withCandidate((candidate, kind) => {
-							if (kind !== "native") throw new Error(`${purpose}: the judge role has no native backend`);
-							return candidate.judge(request, options);
-						}, options),
-				};
-			},
-		});
-		this.agent.setOnBeforeYield(() => this.#ttsr.settleJudgments());
 		this.agent.setOnModelCallSystemPrompt(prompt => {
 			this.#tools.recordPrimaryModelCall(prompt);
 			this.#recordModelCallSystemPrompt(prompt);
@@ -3287,36 +2889,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#syncAgentSessionId();
 		this.#todo.syncFromBranch();
 		this.#syncBranchRegistries();
-		this.#goalRuntime = new GoalRuntime({
-			getState: () => this.#goalModeState,
-			setState: state => {
-				this.#goalModeState = state;
-			},
-			getCurrentUsage: () => this.#goalUsage(),
-			emit: event => {
-				if (event.type === "goal_updated") {
-					return this.#emitSessionEvent({ type: "goal_updated", goal: event.goal, state: event.state });
-				}
-			},
-			persist: (mode, state) => {
-				if (mode === "none") {
-					this.sessionManager.appendModeChange("none");
-				} else if (state) {
-					this.sessionManager.appendModeChange(mode, { goal: state.goal });
-				}
-			},
-			sendHiddenMessage: async message => {
-				await this.sendCustomMessage(
-					{
-						customType: message.customType,
-						content: message.content,
-						display: false,
-						attribution: "agent",
-					},
-					{ deliverAs: message.deliverAs },
-				);
-			},
-		});
 		this.#cancelExitRecorder = postmortem.register(`agent-session:${this.sessionManager.getSessionId()}`, reason => {
 			this.#recordSessionExit(reason);
 		});
@@ -3329,74 +2901,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				label: this.#agentId ?? (this.#agentKind === "main" ? "Main" : "Agent"),
 				command: resumeCommand(sessionId),
 			};
-		});
-
-		const advisorsHost: SessionAdvisorsHost = {
-			agent: this.agent,
-			sessionManager: this.sessionManager,
-			settings: this.settings,
-			modelRegistry: this.#modelRegistry,
-			yieldQueue: this.yieldQueue,
-			obfuscator: () => this.#obfuscator,
-			imageDescriptions: config.imageDescriptions,
-			providerSessionState: this.#providerSessionState,
-			preferWebsockets: model => resolveWebsocketPreference(this.settings, model),
-			onPayload: this.#onPayload,
-			onResponse: this.#onResponse,
-			onSseEvent: this.#onSseEvent,
-			isDisposed: () => this.#isDisposed,
-			abortInProgress: () => this.#abortInProgress,
-			planModeState: () => this.#planModeState,
-			clientBridge: () => this.#clientBridge,
-			emitSessionEvent: event => this.#emitSessionEvent(event),
-			emitNotice: (level, message, source) => this.emitNotice(level, message, source),
-			sendCustomMessage: (message, options) => this.sendCustomMessage(message, options),
-			extractQueuedAdvisorCards: () => this.#extractQueuedAdvisorCards(),
-			dropPendingAdvisorCards: () => {
-				this.#pendingNextTurnMessages = this.#pendingNextTurnMessages.filter(message => !isAdvisorCard(message));
-			},
-			preserveAdvisorCard: card => this.#preserveAdvisorCard(card),
-			hasPendingNextTurnMessages: () => this.#pendingNextTurnMessages.length > 0,
-			convertToLlmForSideRequest: (messages, reader) =>
-				this.#providerBoundary.convertToLlmForSideRequest(messages, reader),
-			effectiveServiceTier: model => this.#models.effectiveServiceTier(model),
-			resolveContextPromotionTarget: (model, contextWindow, signal) =>
-				this.#maintenance.resolveContextPromotionTarget(model, contextWindow, signal),
-			resolveCompactionModelCandidates: (model, availableModels) =>
-				this.#maintenance.resolveCompactionModelCandidates(model, availableModels),
-			resolveRetryFallbackRole: (selector, model, roleHint) =>
-				this.#recovery.resolveRetryFallbackRole(selector, model, roleHint),
-			retryFallbackChainKeys: (selector, model, options) =>
-				this.#recovery.retryFallbackChainKeys(selector, model, options),
-			findRetryFallbackCandidates: (role, selector, model) =>
-				this.#recovery.findRetryFallbackCandidates(role, selector, model),
-			isRetryFallbackSelectorSuppressed: selector => this.#recovery.isRetryFallbackSelectorSuppressed(selector),
-			noteRetryFallbackCooldown: (selector, retryAfterMs, errorMessage) =>
-				this.#recovery.noteRetryFallbackCooldown(selector, retryAfterMs, errorMessage),
-			createCodexCompactionContext: createMaintenanceCodexCompactionContext,
-			sessionId: () => this.sessionId,
-			restrictOAuthAccounts: providerSessionId => this.#accountPoolScope?.restrict(providerSessionId),
-			agentKind: () => this.#agentKind,
-			getJudge: (purpose, settingsOverride) => this.#extensionRunner?.getJudge(purpose, settingsOverride),
-		};
-		const sharedTransformProviderContext = config.transformProviderContext;
-		this.#advisors = new SessionAdvisors(advisorsHost, {
-			enabled: cfgAdvisorEnabled.get(this.settings),
-			tools: config.advisorTools,
-			getToolContext: config.advisorGetToolContext,
-			mcpResources: config.advisorMcpResources,
-			watchdogPrompt: config.advisorWatchdogPrompt,
-			sharedInstructions: config.advisorSharedInstructions,
-			sharedMaxNotesPerUpdate: config.advisorSharedMaxNotesPerUpdate,
-			contextPrompt: config.advisorContextPrompt,
-			memoryPrompt: config.advisorMemoryPrompt,
-			configs: config.advisorConfigs,
-			configWarnings: config.advisorConfigWarnings,
-			configDir: config.advisorConfigDir,
-			streamFn: config.advisorStreamFn,
-			createTransformProviderContext:
-				config.createAdvisorTransformProviderContext ??
-				(sharedTransformProviderContext ? () => sharedTransformProviderContext : undefined),
 		});
 
 		const maintenanceHost: SessionMaintenanceHost = {
@@ -3459,11 +2963,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			drainStrandedQueuedMessages: () => this.#drainStrandedQueuedMessages(),
 			buildDisplaySessionContext: model => this.buildDisplaySessionContext(model),
 			replaceMessagesFromSessionContext: messages => this.replaceMessagesFromSessionContext(messages),
-			persistEvalStateContext: () => {
-				// The rewritten history carries no snapshot yet, so always build one.
-				const message = this.#buildEvalStateContextMessage([]);
-				if (message) this.sessionManager.appendMessage(message);
-			},
+			persistEvalStateContext: () => {},
 			convertToLlmForSideRequest: (messages, reader, options) =>
 				this.#providerBoundary.convertToLlmForSideRequest(messages, reader, options),
 			imageDescriptionModel: reader => this.#providerBoundary.imageDescriptionModel(reader),
@@ -3511,8 +3011,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				this.#todo.syncFromBranch();
 				this.#syncBranchRegistries();
 			},
-			resetAdvisorRuntimes: (reason, options) => this.#advisors.resetAllRuntimes(reason, options),
-			rebaseAdvisorPrefix: reason => this.#advisors.rebaseDeliveredPrefixes(reason),
+			resetAdvisorRuntimes: () => {},
+			rebaseAdvisorPrefix: () => {},
 			rebaseAfterCompaction: () => this.#stats.rebaseAfterCompaction(),
 			recordAnchoredHistoryRewrite: tokensRemoved => this.#stats.recordAnchoredHistoryRewrite(tokensRemoved),
 			getContextBreakdown: options => this.getContextBreakdown(options),
@@ -3536,11 +3036,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			abort: options => this.abort(options),
 		};
 		this.#maintenance = new SessionMaintenance(maintenanceHost);
-		this.addDisposer(
-			this.agent.addBeforeModelCallHook((_signal, context) =>
-				this.#maintenance.renderArchiveForModel(context.messages),
-			),
-		);
 		// A session that moves to another file gets a new id for the same list: no list write tells the todo backend.
 		this.addDisposer(this.sessionManager.onPersistenceNotice(() => this.#mirrorTodoPhases()));
 		// A request past the cap mid-run stops the run before it is sent: no turn opens, nothing is billed.
@@ -3586,54 +3081,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.addDisposer(this.agent.onPauseChange(paused => this.#onAgentPauseChange(paused)));
 		// Re-evaluate append-only context mode when the setting changes at runtime.
 		cfgProviderAppendOnlyContext.listen(this, () => this.#syncAppendOnlyContext(this.model));
-		cfgModelRoles.listen(this, () => this.#advisors.reconcileModelRoles());
-		// Re-derive the active model's effective context window when the
-		// extended-context setting flips at runtime, or a per-model compaction
-		// point moves past (or back inside) a standard window or is switched on/off: the registry
-		// re-clamps (or restores) extended windows, and the live model object must
-		// follow so compaction thresholds and context display react immediately.
 		cfgExtendedContext.listen(this, () => this.#reapplyContextWindowPolicy());
 		cfgCompactionModelThresholds.listen(this, () => this.#reapplyContextWindowPolicy());
 		cfgCompactionModelThresholdsEnabled.listen(this, () => this.#reapplyContextWindowPolicy());
-		cfgBrowserEnabled.listen(this, enabled => this.#reconcileEvalPreludeSetting("browser.enabled", enabled));
-		cfgComputerEnabled.listen(this, enabled => this.#reconcileEvalPreludeSetting("computer.enabled", enabled));
-		cfgRatchetEnabled.listen(this, enabled => this.#reconcileEvalPreludeSetting("ratchet.enabled", enabled));
-		cfgArchiveEnabled.listen(this, enabled => this.#reconcileEvalPreludeSetting("archive.enabled", enabled));
-		cfgCommitEnabled.listen(this, enabled => this.#reconcileEvalPreludeSetting("commit.enabled", enabled));
-		cfgDisasmBackend.listen(this, backend =>
-			this.#reconcileEvalPreludeSetting("disassembler.backend", backend !== undefined),
-		);
-		cfgBrowserIdleCloseSec.listen(this, seconds => {
-			const ownerId = this.sessionManager.getSessionId() ?? "";
-			// Any change invalidates the armed deadline: cancel first (its
-			// sequence bump stops an in-flight sweep re-arming the old
-			// value), then re-arm under the new one. A non-positive value
-			// arms nothing, which is the disable path.
-			cancelIdleCloseForOwner(ownerId);
-			if (seconds > 0) {
-				armIdleCloseForOwner(ownerId, seconds * 1000);
-			}
-		});
-
-		// Config-declared resolution done against the catalog as it stands at
-		// construction can be premature: background discovery is started
-		// fire-and-forget (before the session in the SDK path, right after it in
-		// the CLI path), so discovery-backed providers (e.g. GitHub Copilot, or a
-		// models.yml LiteLLM provider with a cold cache) may not be populated yet.
-		// Reactivate a `no_model` advisor (#9010), retract stale
-		// retry.fallbackChains warnings (#10048), rebind the active model to
-		// its refreshed same-selector entry (#10488), and surface registry
-		// warnings discovery produced (e.g. an unreachable OLLAMA_BASE_URL)
-		// once discovery settles.
-		void this.#retryInactiveAdvisorAfterModelDiscovery();
 		void this.#revalidateFallbackChainsAfterModelDiscovery();
 		if (config.rebindModelAfterDiscovery) void this.#rebindActiveModelAfterModelDiscovery();
 		void this.#surfaceModelRegistryWarningsAfterDiscovery();
 		this.#watchWorkspaceAndPowerSettings();
 		this.#watchSessionSettings();
 		this.#watchModelAvailabilitySettings();
-		// Last: makes the session addressable by its instance key (and, on a worker, published to main).
-		registerLocalSession(this);
 	}
 
 	/** Registers teardown to run when this session is disposed (e.g. handle listeners bound to it). */
@@ -3668,37 +3124,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	refreshIdleMaintenance(): void {
 		this.#idleMaintenance?.refresh();
-	}
-
-	/**
-	 * Capability settings change the live eval preludes; the browser toggle also
-	 * re-filters its MCP tools first. An empty transcript rebuilds the system prompt to advertise
-	 * them; mid-session the cached prompt stays byte-stable and the next user prompt carries a
-	 * hidden prelude notice instead (see {@link SessionTools.takeEvalPreludeNotice}).
-	 * A failed browser switch-on reverts to off.
-	 */
-	async #reconcileEvalPreludeSetting(
-		path:
-			| "browser.enabled"
-			| "computer.enabled"
-			| "ratchet.enabled"
-			| "archive.enabled"
-			| "commit.enabled"
-			| "disassembler.backend",
-		enabled: boolean,
-	): Promise<void> {
-		try {
-			if (path === "browser.enabled" && this.#reconcileBrowserMcpFilter) {
-				const tools = await this.#reconcileBrowserMcpFilter(enabled);
-				await this.refreshMCPTools(tools);
-			}
-			if (this.agent.state.messages.length === 0) await this.refreshBaseSystemPrompt();
-		} catch (error) {
-			if (path === "browser.enabled" && enabled && cfgBrowserEnabled.get(this.settings)) {
-				cfgBrowserEnabled.override(this.settings, false);
-			}
-			logger.warn("Failed to reconcile eval prelude setting change", { path, error: String(error) });
-		}
 	}
 
 	/**
@@ -3781,12 +3206,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		cfgTierAnthropic.listen(this, tier => this.setServiceTierFamily("anthropic", serviceTierSettingToTier(tier)));
 		cfgTierGoogle.listen(this, tier => this.setServiceTierFamily("google", serviceTierSettingToTier(tier)));
 		cfgTierDevin.listen(this, tier => this.setServiceTierFamily("devin", serviceTierSettingToTier(tier)));
-		cfgAdvisorRuntimeInputs.listen(this, (next, previous) => {
-			// A budget/tier edit rebuilds a running advisor (both are part of its
-			// runtime signature) without overriding a session-only `/advisor` toggle.
-			if (next.enabled !== previous.enabled) this.setAdvisorEnabled(next.enabled);
-			else if (this.isAdvisorEnabled()) this.setAdvisorEnabled(true);
-		});
 		cfgExternalThinking.listen(this, async () => {
 			try {
 				await this.#tools.reconcileThinkTool();
@@ -3798,24 +3217,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		cfgSkillful.listen(this, skillful => this.#applySkillful(skillful));
 	}
 
-	/** Keeps workspace roots, the auto-QA prompt note, and the held power assertion in step with live settings. */
+	/** Keeps workspace roots and the auto-QA prompt note in step with live settings. */
 	#watchWorkspaceAndPowerSettings(): void {
 		this.#settingsWorkspaceDirectories = cfgWorkspaceAdditionalDirectories.get(this.settings);
-		this.#autoQaEnabled = isAutoQaEnabled(this.settings);
-		cfgPowerSleepPrevention.listen(this, () => {
-			// Swap the held assertion for the new mode mid-prompt; idle sessions
-			// pick the mode up when the next prompt begins, and a parked one when
-			// it resumes (see #onAgentPauseChange).
-			if (this.#promptInFlightCount === 0 || this.agent.isPaused) return;
-			this.#releasePowerAssertion();
-			this.#acquirePowerAssertion();
-		});
+		this.#autoQaEnabled = false;
 		cfgWorkspacePromptInputs.listen(this, async () => {
 			const rootsChanged = await this.#syncSettingsWorkspaceDirectories();
-			const autoQaEnabled = isAutoQaEnabled(this.settings);
-			const autoQaChanged = autoQaEnabled !== this.#autoQaEnabled;
-			this.#autoQaEnabled = autoQaEnabled;
-			if ((rootsChanged || autoQaChanged) && !this.#isDisposed) await this.refreshBaseSystemPrompt();
+			if (rootsChanged && !this.#isDisposed) await this.refreshBaseSystemPrompt();
 		});
 	}
 
@@ -3897,19 +3305,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	nextToolChoiceDirective(): ToolChoiceDirective | undefined {
 		const hard = this.#nextHardToolChoice();
 		if (hard !== undefined) return hard;
-		const head = this.#toolChoiceQueue.peekPendingHead();
-		if (head !== undefined) {
-			const toolCommands = this.#tools.activeToolCommands;
-			return {
-				soft: true,
-				id: head.id,
-				// Any `resolve`/`reject` call satisfies it; escalation forces `bash`, or `reject` (recoverable) when commands are inactive.
-				toolName: toolCommands ? "bash" : REJECT_COMMAND_NAME,
-				satisfies: isPreviewResolutionToolCall,
-				unsatisfiedNotice: toolCall => buildResolveUnsatisfiedNotice(toolCall, head.sourceToolName),
-				reminder: [buildResolveReminderMessage({ toolCommands }, head.sourceToolName)],
-			};
-		}
 		return undefined;
 	}
 
@@ -4014,28 +3409,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return resolveWebsocketPreference(this.settings, this.model);
 	}
 
-	getHindsightSessionState(): HindsightSessionState | undefined {
-		return this.#hindsightSessionState;
-	}
-
 	/** Whether the hindsight memory backend is active for this session. */
 	get hindsightActive(): boolean {
-		return this.#hindsightSessionState !== undefined;
+		return false;
 	}
 
-	setHindsightSessionState(state: HindsightSessionState | undefined): HindsightSessionState | undefined {
-		const previous = this.#hindsightSessionState;
-		this.#hindsightSessionState = state;
-		return previous;
-	}
-
-	getMnemopiSessionState(): MnemopiSessionState | undefined {
-		return getMnemopiSessionState(this);
-	}
-
-	/** TTSR manager for time-traveling stream rules */
-	get ttsrManager(): TtsrManager | undefined {
-		return this.#ttsr.manager;
+	/** TTSR rule manager (disabled in LINA engine build). */
+	get ttsrManager(): undefined {
+		return undefined;
 	}
 
 	/** Secret obfuscator, when secrets are configured; /share redaction reuses it. */
@@ -4072,7 +3453,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Whether a TTSR abort is pending (stream was aborted to inject rules) */
 	get isTtsrAbortPending(): boolean {
-		return this.#ttsr.abortPending;
+		return false;
 	}
 
 	/** Whether an expected internal plan-mode abort is pending. Consumed by
@@ -4169,8 +3550,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#cancelOwnAsyncJobs(reason?: unknown): void {
 		if (this.#runActive) this.#closeRun();
 		if (!this.#agentId) return;
-		releaseCompletionHandles(this.#agentId);
-		releaseJudgmentBatches(this.#agentId);
 		WorkPoolRegistry.global().releaseOwner(this.#agentId);
 		const manager = this.#asyncJobManager;
 		manager?.cancelAll({ ownerId: this.#agentId }, reason);
@@ -4236,7 +3615,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const queued =
 			this.yieldQueue.hasDeliverable(ASYNC_RESULT_MESSAGE_TYPE) ||
 			this.yieldQueue.hasDeliverable(ASYNC_NOTIFY_MESSAGE_TYPE) ||
-			this.yieldQueue.hasDeliverable(LAUNCH_COMPLETION_MESSAGE_TYPE) ||
 			this.#irc.hasWakeable() ||
 			this.#ircWakesAwaitingCompaction > 0;
 		if (jobs.size === 0 && agents.length === 0 && !queued) return undefined;
@@ -4250,7 +3628,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	#agentInitiatedTurnsSuppressed(): boolean {
 		if (this.#clientBridge?.deferAgentInitiatedTurns) return true;
-		return this.#advisors.autoResumeSuppressed && !this.#turnSettledSinceUserInterrupt;
+		return this.#autoResumeSuppressed && !this.#turnSettledSinceUserInterrupt;
 	}
 
 	/**
@@ -4270,7 +3648,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	hasWakeAfterTurn(): boolean {
 		if (this.agent.hasQueuedMessages() || this.#irc.hasPending()) return true;
-		if (this.#evalToolSession && hasLiveOwnedService(this.#evalToolSession)) return true;
 		const sources = this.#wakeSources();
 		if (!sources) return false;
 		if (sources.queued || sources.agents.length > 0) return true;
@@ -4467,47 +3844,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * System One model, since every completed output may cost a request. Rebuilt
 	 * per call so model, credential, and session switches apply.
 	 */
-	ruleJudge(): Judge | undefined {
-		const mode = cfgTtsrJudge.get(this.settings);
-		if (mode === "off" || (mode === "auto" && !hasNativeJudge(this.settings, this.#modelRegistry, this.model)))
-			return undefined;
-		return resolveJudge({
-			settings: this.settings,
-			registry: this.#modelRegistry,
-			sessionModel: this.model,
-			sessionId: this.sessionId,
-			metadataResolver: provider => this.agent.metadataForProvider(provider),
-			purpose: "ttsr",
-			onUsage: journalJudgmentUsage(this.sessionManager),
-			telemetry: this.agent.telemetry,
-			cache: sharedJudgmentCache(),
-		});
-	}
-
-	/**
-	 * Judge that picks the chart of a multi-series assistant table under
-	 * `tui.autoGraph: smart`. Rebuilt per call so model, credential, and session
-	 * switches apply.
-	 */
-	tableChartJudge(): ChainJudge {
-		return resolveJudge({
-			settings: this.settings,
-			registry: this.#modelRegistry,
-			sessionModel: this.model,
-			sessionId: this.sessionId,
-			metadataResolver: provider => this.agent.metadataForProvider(provider),
-			purpose: "auto-graph",
-			onUsage: journalJudgmentUsage(this.sessionManager),
-			telemetry: this.agent.telemetry,
-			cache: sharedJudgmentCache(),
-		});
-	}
-
-	/**
-	 * Non-interrupting delivery: mid-run the warning joins the next step; an idle
-	 * session starts a turn so the agent can act on it. Persisting the message
-	 * records the rules as injected (see #persistMessageEnd).
-	 */
 	async #deliverRuleWarning(content: string, ruleNames: string[]): Promise<void> {
 		if (this.#isDisposed) return;
 		await this.sendCustomMessage(
@@ -4662,15 +3998,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		} catch (error) {
 			logger.debug("Usage reports unavailable for the rate-limit reset", { error: String(error) });
 		}
-		const identity = sessionActiveAccount(this.#modelRegistry.authStorage, provider, this.sessionId);
 		const limits = (reports ?? []).flatMap(report =>
 			report.provider !== provider
 				? []
-				: report.limits.filter(
-						limit =>
-							(!limit.scope.modelId || limit.scope.modelId === model.id) &&
-							(!identity || limitMatchesActiveAccount(report, limit, identity)),
-					),
+				: report.limits.filter(limit => !limit.scope.modelId || limit.scope.modelId === model.id),
 		);
 		const resetsAtSec = this.getUsageLimitState()?.resetsAtSec;
 		return resolveRateLimitResetAt({
@@ -4911,43 +4242,22 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * the recovery wait always sees the in-flight handler and blocks until it — and
 	 * everything it schedules — settles. */
 	#dispatchAgentEvent = async (event: AgentEvent): Promise<void> => {
-		// Revoke before the first await: delayed end-of-turn maintenance must
-		// never revoke a foreground-control grant acquired by a later prompt.
-		const computerControlRevocation =
-			event.type === "agent_end" ? revokeComputerControlForOwner(this.#eval.getKernelOwnerId()) : undefined;
-		// Only the user's own prompt, steer or follow-up lifts the computer-use stop their Escape set;
-		// synthetic continues and agent-sent messages (subagent budget steers) never do.
-		if (
-			event.type === "message_start" &&
-			isUserAuthoredMessage(event.message) &&
-			!(event.message.role === "user" && (event.message.synthetic || event.message.attribution === "agent"))
-		) {
-			resumeComputerUseForOwner(this.#eval.getKernelOwnerId());
-		}
 		if (event.type === "tool_execution_end" && this.#isTerminalYieldToolResult(event)) {
 			const alreadyTerminated = this.#synchronouslyTerminatedYieldToolCallIds.delete(event.toolCallId);
 			if (!alreadyTerminated) {
-				this.#advisors.prepareForTerminalYieldAdvisorDrain();
 				this.#markTerminalYieldToolCall(event.toolCallId);
 				this.agent.abort(TERMINAL_TOOL_RESULT_ABORT_REASON);
 			}
 		}
 		if (event.type !== "agent_end") {
-			const processing = this.#processAgentEvent(event);
-			if ((event.type === "message_start" || event.type === "message_end") && isAdvisorCard(event.message)) {
-				this.#advisors.trackCardEvent(processing);
-			}
-			return processing;
+			return this.#processAgentEvent(event);
 		}
 		const loopEpoch = this.#runEpoch;
 		const { promise, resolve } = Promise.withResolvers<void>();
 		this.#trackPostPromptTask(promise);
 		this.#inFlightAgentEndMaintenance.add(promise);
 		try {
-			// Maintenance starts now, not behind the revocation ack: it classifies this run's end
-			// against live abort state, and a deferred start lets `abort()` settle first, so a
-			// deliberate empty abort reads as a reasonless one and is auto-retried.
-			await Promise.all([this.#processAgentEvent(event), computerControlRevocation]);
+			await this.#processAgentEvent(event);
 		} catch (error) {
 			// Post-turn maintenance (compaction, pruning rewrites, hooks) threw before
 			// publishing the settle. Without it the run never reports idle and every
@@ -5182,7 +4492,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return {
 			role: "custom",
 			customType: CHECKPOINT_ACTIVE_REMINDER_TYPE,
-			content: prompt.render(checkpointActiveNoticeTemplate),
+			content: "",
 			display: false,
 			details: { goal, startedAt },
 			attribution: "agent",
@@ -5191,19 +4501,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	#persistMessageEnd(message: AgentMessage, promptGeneration: number): void {
-		// Session transitions may replace the transcript before a queued commit
-		// runs. Never append the previous conversation to the replacement session.
 		if (this.#promptGeneration !== promptGeneration) {
-			// The message has already left the agent queue. If it was a deferred TTSR
-			// delivery, queue cleanup cannot clear its reservation.
-			if (message.role === "custom" && message.customType === "ttsr-injection") {
-				this.#ttsr.releaseDeferredReservationFromDetails(message.details);
-			}
 			return;
 		}
 		if (message.role === "hookMessage" || message.role === "custom") {
-			// One-run instructions must not return from persisted history: prewalk
-			// nudges are consumed once; plan and Vibe context are rebuilt only while active.
 			if (
 				!isPrewalkPlanNudge(message) &&
 				message.customType !== VIBE_MODE_CONTEXT_MESSAGE_TYPE &&
@@ -5215,15 +4516,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					message.display,
 					message.details,
 					message.attribution ?? "agent",
-					// Preserve the initiating message's own timestamp: the entry
-					// otherwise records emission time, which on rebuild excludes
-					// provider preparation / hook time from the prompt→yield anchor.
 					message.timestamp,
 					message.role === "custom" ? message.excludeFromContext : undefined,
 				);
-			}
-			if (message.role === "custom" && message.customType === "ttsr-injection") {
-				this.#ttsr.markInjectedFromDetails(message.details);
 			}
 			return;
 		}
@@ -5393,7 +4688,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// batch) executes that turn's calls without a new message_end.
 			this.#runToolCallIds = new Set(event.resumedToolCallIds);
 			this.#prunedTerminalFailure = undefined;
-			this.#advisors.onPrimaryAgentStart();
 			this.#models.settleAutoThinkingLevel();
 			// The previous loop's end lost the race to this start: announce its pause first,
 			// so every subscriber sees it before the next loop.
@@ -5431,27 +4725,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				if (block.type === "toolCall") this.#runToolCallIds.add(block.id);
 			}
 			this.#cacheWarmer?.onResponse(event.message);
-			const deferred = this.#deferredTitle;
-			if (deferred && !deferred.replied) {
-				deferred.words += titleContextWordCount(event.message);
-				if (deferred.words >= DEFERRED_TITLE_MIN_WORDS) this.#advanceDeferredTitle("replied");
-			}
 		}
-		// Spawning tool calls are streaming: boot a subagent worker they will need while their arguments stream.
-		const expectedSpawns =
-			event.type === "message_update" ? this.#spawnSignal?.observe(event.assistantMessageEvent) : undefined;
-		if (expectedSpawns) prewarmSubagentWorker(this.settings, this.#modelRegistry, expectedSpawns);
-		// Title the session once the reply to the operator's latest message starts
-		// a non-thinking block, synchronously: a title fork snapshots the streaming
-		// reply before its first await.
-		if (event.type === "message_end") {
-			this.#noteTitleInput(event.message);
-			this.#noteTitleDrift(event.message);
-		} else if (event.type === "message_update" && this.#titleInput) {
+		if (event.type === "message_update" && this.#titleInput) {
 			const kind = event.assistantMessageEvent.type;
 			if (kind === "text_start" || kind === "toolcall_start") {
 				this.#titleInput.replied = true;
-				this.#maybeStartTitle();
 			}
 		}
 		// Stamp suppression before emitting or persisting so live and replayed aborts agree.
@@ -5470,13 +4748,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			} else if (this.#pendingAbortErrorId) {
 				message.errorId = this.#pendingAbortErrorId;
 				this.#pendingAbortErrorId = undefined;
-			} else if (this.#ttsr.abortPending) {
-				// A TTSR rule interruption is control flow, not a failure: the turn
-				// re-runs and the injection surfaces via `TtsrNotificationComponent`.
-				// Suppress the abort line while keeping the rule reason on the
-				// message for transcript/debug (the structural flag drives
-				// suppression, not the text).
-				message.errorId = AIError.create(AIError.Flag.SilentAbort);
 			}
 		}
 
@@ -5536,20 +4807,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				? this.#queueMessageEndPersistence(event.message, eventPromptGeneration)
 				: undefined;
 
-		if (event.type === "turn_start") {
-			this.#advisors.onPrimaryTurnStart();
-			this.#goalRuntime.onTurnStart(`turn-${++this.#goalTurnCounter}`, this.#goalUsage());
-		}
-
 		if (event.type === "tool_execution_start") {
 			this.#recordToolExecutionStart(event);
 		}
-
-		// Both buffer resets run before the awaited fan-out: event handlers run
-		// concurrently and message_update skips the await, so a reset placed after
-		// it could land behind the new message's first deltas and clear them.
-		if (event.type === "turn_start") this.#ttsr.onTurnStart();
-		if (event.type === "message_start" && event.message.role === "assistant") this.#ttsr.onAssistantMessageStart();
 
 		// Meter generation per session: each session tracks its own stream, so a
 		// background subagent holds a live reading by the time it is focused and
@@ -5586,10 +4846,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 		}
 
-		if (event.type === "turn_end") this.#ttsr.onTurnEnd();
-		// Finalize the tool-choice queue's in-flight yield after tools have executed.
-		// This must happen at turn_end (not message_end) because onInvoked handlers
-		// run during tool execution, which happens between message_end and turn_end.
 		if (event.type === "turn_end" && this.#toolChoiceQueue.hasInFlight) {
 			const msg = event.message as AssistantMessage;
 			if (msg.stopReason === "aborted" || msg.stopReason === "error") {
@@ -5598,30 +4854,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				this.#toolChoiceQueue.resolve();
 			}
 		}
-		// Settle owned headless browser tabs: close tabs idle past the
-		// timeout, then freeze the survivors so animated content stops
-		// burning CPU/GPU while idle (issue #8246). Detached — tool results
-		// for this turn are already paired, and teardown must never block
-		// the event flow.
-		if (event.type === "turn_end") {
-			void this.#settleOwnedBrowserTabs();
-		}
 		if (event.type === "tool_execution_end") {
-			if (event.toolName === "goal") {
-				await this.#goalRuntime.onGoalToolCompleted();
-			} else {
-				await this.#goalRuntime.onToolCompleted(event.toolName);
-			}
 			this.#planModeReminderAwaitingProgress = false;
-			if (event.toolName === "ask" || proposeDispatchDetails(event.toolName, event.result) !== undefined) {
+			if (event.toolName === "ask") {
 				this.#planModeReminderCount = 0;
 				this.#planModeReminderAwaitingProgress = false;
 			}
 		}
 
 		if (event.type === "tool_stream_update") this.#streamingEditGuard.maybeAbort(event);
-
-		if (await this.#ttsr.checkMessageUpdate(event)) return;
 
 		// Handle session persistence
 		if (event.type === "message_end") {
@@ -5658,7 +4899,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					);
 				}
 				await this.#settleServiceTier(assistantMsg);
-				this.#ttsr.onAssistantMessageEnd(assistantMsg);
 				const speculativeHandoff = this.#maintenance.speculationCompletion("handoff");
 				// Empty and thinking-only stops still need recovery while the handoff runs.
 				// Preserve the existing settle path for completed server-tool output.
@@ -5776,11 +5016,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (event.type === "agent_end") {
 			const settledMessages = event.messages;
 			const activeMessages = this.agent.state.messages;
-			// TTSR retry work runs concurrently and clears the live flag before
-			// maintenance can emit agent_end, so preserve the state at settle entry.
-			const ttsrAbortPendingAtAgentEnd = this.#ttsr.abortPending;
 			const endLoop = (options?: LoopEndOptions) => this.#endLoop(event, activeMessages, loopEpoch, options);
-			await this.#goalRuntime.onAgentEnd({ currentUsage: () => this.#goalUsage() });
 			const fallbackAssistant = settledMessages.findLast(
 				(message): message is AssistantMessage => message.role === "assistant",
 			);
@@ -5788,17 +5024,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#lastAssistantMessage = undefined;
 			if (!msg) {
 				this.#lastSuccessfulYieldToolCallId = undefined;
-				logger.debug("agent_end maintenance routing", {
-					reason: "no-assistant-message",
-					goalModeEnabled: this.#goalModeState?.enabled === true,
-					goalStatus: this.#goalModeState?.goal.status,
-				});
 				endLoop();
 				return;
 			}
-			// A turn that ended on its own (not the interrupt's aborted message) closes the stopped run.
 			if (!isUserInterruptAbort(msg)) this.#turnSettledSinceUserInterrupt = true;
-			if (msg.stopReason !== "aborted" && msg.stopReason !== "error") this.#maybeRefreshTitleAfterPrompts();
 
 			const yieldOnThisMessage = this.#assistantEndedWithSuccessfulYield(msg);
 			const successfulYieldMessage = yieldOnThisMessage
@@ -5814,8 +5043,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					contentBlocks: msg.content.length,
 					hasToolCalls: msg.content.some(content => content.type === "toolCall"),
 					hasText: msg.content.some(content => content.type === "text"),
-					goalModeEnabled: this.#goalModeState?.enabled === true,
-					goalStatus: this.#goalModeState?.goal.status,
 					successfulYield: successfulYieldMessage !== undefined,
 					...extra,
 				});
@@ -5884,7 +5111,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				maintenanceRoute("resume-post-turn-maintenance");
 			}
 
-			const activeGoal = this.#goalModeState?.enabled === true && this.#goalModeState.goal.status === "active";
+			const activeGoal = false;
 			// A successful `yield` in this run is terminal for execution purposes.
 			// Suppress empty-stop retry, unexpected-stop retry, queued-message drain,
 			// and compaction-driven continuations for the rest of this prompt cycle:
@@ -6000,7 +5227,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (msg.stopReason === "aborted") {
 				this.#recovery.resolveRetry();
 				this.#resetSessionStopContinuationState();
-				endLoop(ttsrAbortPendingAtAgentEnd ? { continuing: true } : undefined);
+				endLoop();
 				return;
 			}
 			const requestBodyTimeoutRecovery = await this.#recovery.handleResponsesRequestBodyReadTimeout(msg);
@@ -6440,8 +5667,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			return true;
 		}
 		if (!options.autoContinue) return false;
-		const activeGoal = this.#goalModeState?.enabled === true && this.#goalModeState.goal.status === "active";
-		if (options.terminalTextAnswer && !activeGoal) return false;
+		if (options.terminalTextAnswer) return false;
 		return this.#scheduleAutoContinuePrompt(options.generation);
 	}
 
@@ -6494,7 +5720,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	async #cancelPostPromptTasks(reason?: string): Promise<void> {
 		this.#postPromptTasksAbortController.abort(reason);
 		this.#postPromptTasksAbortController = new AbortController();
-		this.#ttsr.resolveResume();
 
 		const pendingTasks = Array.from(this.#postPromptTasks);
 		if (pendingTasks.length === 0) {
@@ -6525,11 +5750,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				await retryPromise;
 				continue;
 			}
-			const ttsrResumeGate = this.#ttsr.resumeGate;
-			if (ttsrResumeGate) {
-				await ttsrResumeGate;
-				continue;
-			}
 			if (this.#postPromptTasksPromise) {
 				await this.#postPromptTasksPromise;
 				continue;
@@ -6553,31 +5773,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				result: ctx.result,
 			})
 		) {
-			this.#advisors.prepareForTerminalYieldAdvisorDrain();
 			this.#markTerminalYieldToolCall(ctx.toolCall.id);
 			this.#synchronouslyTerminatedYieldToolCallIds.add(ctx.toolCall.id);
 			this.agent.abort(TERMINAL_TOOL_RESULT_ABORT_REASON);
 		}
-		return this.#ttsr.afterToolCall(ctx);
+		return undefined;
 	}
-	/**
-	 * Emits the extension `tool_call` event for a loop-dispatched call at
-	 * arg-prep time — before access scheduling, `tool_execution_start`,
-	 * and the wrapper's approval gate. A handler block becomes a blocked tool
-	 * result; a handler `input` revision becomes the arguments the loop
-	 * schedules, displays, persists, and executes, so approval resolves against
-	 * what actually runs. Marks the dispatch so `ExtensionToolWrapper` does not
-	 * emit a second event (tool commands dispatched inside `bash` and direct
-	 * non-loop execution still emit there).
-	 */
 	async #beforeToolCall(ctx: BeforeToolCallContext, signal?: AbortSignal): Promise<BeforeToolCallResult | undefined> {
 		const runner = this.#extensionRunner;
 		runner?.markLoopToolCall?.(ctx.toolCall.id, ctx.tool.name);
-		const ttsrResult = await this.#ttsr.beforeToolCall(ctx);
-		if (ttsrResult) {
-			runner?.clearLoopToolCall?.(ctx.toolCall.id, ctx.tool.name);
-			return ttsrResult;
-		}
 		if (!runner?.hasHandlers("tool_call")) return undefined;
 		const metadata = ctx.toolCall.providerMetadata;
 		const computer = metadata?.type === "computer" ? metadata : undefined;
@@ -7456,12 +6660,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (!this.#freshProviderSessionId) {
 			seedCredentialPins(this.#modelRegistry.authStorage, this.sessionManager, sid);
 		}
-		// Keep every live advisor's provider identity in lockstep with the primary's
-		// across every session-boundary transition — including branch paths that
-		// skip conversation restore — so advisors never emit the previous
-		// conversation's session id/metadata (issue #6625). Guarded because this
-		// runs once during construction before the advisor controller exists.
-		if (this.#advisors) this.#advisors.refreshProviderIdentity();
 	}
 
 	#notifySessionChangeCallbacks(): void {
@@ -7560,7 +6758,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (this.agent.prepareQueuedMessages === this.#prepareQueuedUserMessages) {
 			this.agent.prepareQueuedMessages = undefined;
 		}
-		this.#memory.cancelLocalMemoryStartup();
 		this.#titleGenerationAbortController.abort();
 		this.#abortAutolearnCapture();
 		this.#irc.flushPending();
@@ -7569,8 +6766,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.agent.hasIrcInterrupts = undefined;
 		this.agent.hasBackgroundCompletions = undefined;
 		this.agent.hasQueuedAsides = undefined;
-		this.#advisors.stopRuntime();
-		this.#eval.beginDispose();
 	}
 
 	/**
@@ -7617,89 +6812,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 	}
 
-	async #releaseOwnedBrowserTabs(ownerId: string | undefined): Promise<void> {
-		if (!ownerId) return;
-		try {
-			const released = await withTimeout(
-				releaseTabsForOwner(ownerId, { kill: true }),
-				3_000,
-				"Timed out releasing owned browser tabs during dispose",
-			);
-			if (released > 0) {
-				logger.debug("Released owned browser tabs during dispose", { ownerId, released });
-			}
-		} catch (error) {
-			logger.warn("Failed to release owned browser tabs during dispose", { error: String(error) });
-		}
-	}
+	#releasePersistedBrowserTabs(): void {}
 
-	/**
-	 * Hands `persist` tabs of the conversation being left back to the idle-close sweep
-	 * (issue #21359): `/new`, `/delete`, `/resume` of another session and `/clear`. Forks
-	 * and branches continue the conversation and keep them; a relay page stays the user's.
-	 */
-	#releasePersistedBrowserTabs(): void {
-		const ownerId = this.#eval.getKernelOwnerId();
-		if (!ownerId || demotePersistTabsForOwner(ownerId) === 0) return;
-		const idleSec = cfgBrowserIdleCloseSec.get(this.settings);
-		if (idleSec > 0) armIdleCloseForOwner(ownerId, idleSec * 1000);
-	}
-
-	/**
-	 * Turn-settle checkpoint for owned headless browser tabs (issue #8246).
-	 * Close tabs idle past `browser.idleCloseSec` as the memory backstop,
-	 * then freeze the survivors so idle animated pages stop burning CPU/GPU
-	 * while keeping their state for millisecond resume. Scoped to OMP-owned
-	 * headless tabs of this session only — relay/CDP/spawned tabs, other
-	 * sessions' tabs, and `persist` tabs are never touched. Best-effort:
-	 * never throws, so teardown cannot break the event flow.
-	 */
-	async #settleOwnedBrowserTabs(): Promise<void> {
-		const ownerId = this.#eval.getKernelOwnerId();
-		if (!ownerId) return;
-		try {
-			const idleSec = cfgBrowserIdleCloseSec.get(this.settings);
-			if (idleSec > 0) {
-				const closed = await withTimeout(
-					releaseIdleTabsForOwner(ownerId, { idleMs: idleSec * 1000 }),
-					3_000,
-					"Timed out closing idle browser tabs at turn settle",
-				);
-				if (closed > 0) {
-					logger.debug("Closed idle owned browser tabs at turn settle", { ownerId, closed });
-				}
-			} else {
-				// Idle close disabled at runtime: drop any deadline armed
-				// under a previous positive value so it cannot fire stale.
-				cancelIdleCloseForOwner(ownerId);
-			}
-			if (cfgBrowserFreezeOnTurnEnd.get(this.settings)) {
-				const frozen = await withTimeout(
-					freezeTabsForOwner(ownerId),
-					3_000,
-					"Timed out freezing owned browser tabs at turn settle",
-				);
-				if (frozen > 0) {
-					logger.debug("Froze owned browser tabs at turn settle", { ownerId, frozen });
-				}
-			}
-		} catch (error) {
-			logger.warn("Failed to settle owned browser tabs at turn end", { error: String(error) });
-		}
-	}
-
-	async #releaseOwnedComputerSessions(ownerId: string | undefined): Promise<void> {
-		if (!ownerId) return;
-		try {
-			await withTimeout(
-				releaseComputerSessionsForOwner(ownerId),
-				3_000,
-				"Timed out releasing native computer session during dispose",
-			);
-		} catch (error) {
-			logger.warn("Failed to release native computer session during dispose", { error: String(error) });
-		}
-	}
+	async #settleOwnedBrowserTabs(): Promise<void> {}
 
 	async #disconnectOwnedMcp(): Promise<void> {
 		if (!this.#disconnectOwnedMcpManager) return;
@@ -7711,42 +6826,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			);
 		} catch (error) {
 			logger.warn("Failed to disconnect owned MCP manager during dispose", { error: String(error) });
-		}
-	}
-
-	async #disposeMnemopi(
-		state: MnemopiSessionState | undefined,
-		consolidateTimeoutMs: number | undefined,
-	): Promise<void> {
-		try {
-			await state?.dispose({ timeoutMs: consolidateTimeoutMs });
-		} finally {
-			// Consolidation may embed final memories, so drop the embedding-server connection only afterward.
-			await shutdownMnemopiEmbedClient();
-		}
-	}
-
-	/**
-	 * Retains the turns Hindsight's auto-retain left behind (it waits for `retainEveryNTurns`
-	 * new turns). Bounded like Mnemopi's consolidation, by default the interactive shutdown
-	 * budget, so an unreachable server cannot hold the exit; a retain past the deadline is
-	 * cancelled rather than sent late.
-	 */
-	async #retainHindsightRemainder(
-		state: HindsightSessionState | undefined,
-		timeoutMs = SHUTDOWN_CONSOLIDATE_BUDGET_MS,
-	): Promise<void> {
-		if (!state) return;
-		const cancel = new AbortController();
-		try {
-			await withTimeout(
-				state.retainRemainingTurns(cancel.signal),
-				timeoutMs,
-				"Timed out retaining the last Hindsight turns during dispose",
-			);
-		} catch (error) {
-			cancel.abort();
-			logger.warn("Session dispose: Hindsight final retain did not finish", { error: String(error) });
 		}
 	}
 
@@ -7800,38 +6879,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			logger.warn("Post-prompt tasks still draining at dispose deadline", { error: String(error) });
 		}
 		await this.#drainAutolearnCapture();
-		await this.#memory.transition;
-
-		const hindsightState = this.getHindsightSessionState();
-		const mnemopiState = setMnemopiSessionState(this, undefined);
-		// Bound the wait for a just-fired sharpshooter extraction before dropping
-		// its subscriptions, so print-mode exits don't cut queued-delta writes.
-		const sharpshooterFlushed = flushSharpshooterExtraction(this, options.mnemopiConsolidateTimeoutMs);
-		try {
-			releaseSharpshooterSession(this);
-		} catch (error) {
-			logger.warn("Session dispose: Sharpshooter release failed", { error: String(error) });
-		}
-		const advisorRecorderClosed = this.#advisors.recorderClosed();
-		// The `&` processes the session's bash calls left behind, while its shells still hold
-		// them: `releaseShellSessions` below hands those shells off.
 		try {
 			await this.#leftoverProcesses.reap();
 		} catch (error) {
 			logger.warn("Session dispose: leftover process reaping failed", { error: String(error) });
 		}
 		releaseShellSessions(this.sessionManager.getSessionId());
-		const results = await Promise.allSettled([
-			this.#disposeOwnedAsyncJobs(),
-			this.#eval.disposeKernels(),
-			this.#releaseOwnedBrowserTabs(this.#eval.getKernelOwnerId()),
-			this.#releaseOwnedComputerSessions(this.#eval.getKernelOwnerId()),
-			this.#disconnectOwnedMcp(),
-			advisorRecorderClosed,
-			hindsightState?.flushRetainQueue() ?? Promise.resolve(),
-			this.#disposeMnemopi(mnemopiState, options.mnemopiConsolidateTimeoutMs),
-			sharpshooterFlushed,
-		]);
+		const results = await Promise.allSettled([this.#disposeOwnedAsyncJobs(), this.#disconnectOwnedMcp()]);
 		for (const result of results) {
 			if (result.status === "rejected") {
 				logger.warn("Session dispose subsystem failed during parallel teardown", {
@@ -7840,17 +6894,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 		}
 
-		this.#releasePowerAssertion();
 		await cleanupEmptyMoveSession(this.sessionManager, this.#movedFromEmptySessionFile);
 		this.#movedFromEmptySessionFile = undefined;
 		this.#closeAllProviderSessions("dispose");
 		this.#maintenance.cancelSpeculation();
-		// Detach before the drain so a late agent_end starts no auto-retain and the tool-retain
-		// queue takes no more items. The final retain below still runs on this disposed state:
-		// the transcript retain path must not require the session to own the state or the queue
-		// to be open (hindsight-auto-retain.test.ts pins this).
-		this.setHindsightSessionState(undefined);
-		hindsightState?.dispose();
 
 		// A dispose triggered mid-turn (Ctrl-C / timeout / hard-killed subagent)
 		// only *signals* the agent loop via the earlier abort(); the loop and the
@@ -7881,11 +6928,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// Keep that wave alive through this session's process teardown, including
 		// commands that started under a session id this one has since replaced.
 		await Promise.all([drainAbortedShells(this.sessionManager.getSessionId()), this.#bash.drainCancelled()]);
-		// After the drain, so a turn the dispose cut off is retained with its last message.
-		await this.#retainHindsightRemainder(hindsightState, options.mnemopiConsolidateTimeoutMs);
-		// Forwarding stays connected through the drain above so a tool that
-		// settles inside it still reaches subscribers (issue #18450); detach now
-		// so events past the deadline are neither forwarded nor persisted.
 		this.#disconnectFromAgent();
 		// beginDispose() drained the rest; this catches registrations made during teardown.
 		for (const dispose of this.#disposers.splice(0)) dispose();
@@ -7948,7 +6990,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#prunedTerminalFailure = undefined;
 		this.#tools.releaseRestoredTranscript();
 		this.agent.setAppendOnlyContext(undefined);
-		this.rawSseDebugBuffer.clear();
 		this.sessionManager.releaseRetainedEntries();
 		// Native snapshots (up to 64 MiB per store) behind a small JS wrapper that
 		// never pressures a collection into freeing them; nothing reads them after dispose.
@@ -7963,13 +7004,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#releaseTtsrReservations([...this.agent.peekSteeringQueue(), ...this.agent.peekFollowUpQueue()]);
 	}
 
-	#releaseTtsrReservations(messages: AgentMessage[]): void {
-		for (const message of messages) {
-			if (message.role === "custom" && message.customType === "ttsr-injection") {
-				this.#ttsr.releaseDeferredReservationFromDetails(message.details);
-			}
-		}
-	}
+	#releaseTtsrReservations(_messages: AgentMessage[]): void {}
 
 	#closeAllProviderSessions(reason: string): void {
 		this.#closeRetiredProviderSessions();
@@ -7995,7 +7030,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#closeAllProviderSessions("fresh session");
 		this.#freshProviderSessionId = Bun.randomUUIDv7();
 		this.#syncAgentSessionId();
-		this.#memory.rekeyForCurrentSessionId();
 		this.agent.appendOnlyContext?.invalidateForModelChange();
 		return {
 			previousSessionId,
@@ -8084,29 +7118,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#closeAllProviderSessions("reset context");
 		this.#freshProviderSessionId = Bun.randomUUIDv7();
 		this.#syncAgentSessionId();
-		this.#memory.rekeyForCurrentSessionId();
 		this.agent.appendOnlyContext?.invalidateForModelChange();
-
-		// Re-arm the approved-plan reference: the reset dropped the plan-approved
-		// prompt/reference from agent.state, so mark it unsent (preserving the
-		// path — the plan file on disk is still the active plan) to let
-		// #buildPlanReferenceMessage re-read and re-inject it on the next turn.
-		// Mirrors the sent-flag reset newSession() and compaction perform after a
-		// history rewrite (issue #1246).
 		this.#planReferenceSent = false;
-
-		// Re-prime the advisors across the conversation boundary and undo any
-		// memory promotion so the next turn rebuilds from the base system prompt.
-		this.#advisors.resetSessionState();
-		await this.#memory.resetContextForNewTranscript();
-
-		// Record a durable boundary on the persisted branch. The collapsed live
-		// transcript and the model-context rebuild start emission after the latest
-		// boundary, so a rebuild across a `/clear` (theme change, focus attach,
-		// on-disk record and the plain `transcript:true` export path keep the full
-		// pre-reset history.
 		this.sessionManager.appendResetBoundary();
-
 		resetCapabilities();
 		this.#transcriptEpoch++;
 		await this.refreshBaseSystemPrompt();
@@ -8346,9 +7360,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// step schedules the turn that delivers a queued steer (interrupt-and-send).
 			await Promise.all(this.#abortUnwinds);
 			await Promise.all(this.#preparingSteers);
-			await this.#advisors.waitForPendingCardEvents();
-			// Core subscribers run asynchronously. Retry recovery can still be
-			// rewriting entries before it publishes auto_retry_end.
 			await this.#drainInFlightEventHandlers();
 			await this.#waitForPostPromptRecovery();
 			// An abort can finish (and schedule its drain) after the waits above returned.
@@ -8372,19 +7383,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * Prevent advisor notes from starting hidden primary turns while a headless
 	 * caller prints and drains the final primary response.
 	 */
-	prepareForHeadlessAdvisorDrain(): void {
-		this.#advisors.prepareForHeadlessAdvisorDrain();
-	}
+	prepareForHeadlessAdvisorDrain(): void {}
 
-	/**
-	 * Wait for active advisor reviews and their emitted card events before a
-	 * headless caller disposes the session. Returns `false` and logs work disposal
-	 * will abandon when the shared deadline expires or an advisor fails;
-	 * `waitThroughRecovery` waits through a failing advisor's fallback recovery and
-	 * `strictWithoutDeadline` waits on `strict` advisors past the deadline.
-	 */
-	waitForAdvisorCatchup(timeoutMs: number, options?: AdvisorCatchupOptions): Promise<boolean> {
-		return this.#advisors.waitForAdvisorCatchup(timeoutMs, options);
+	waitForAdvisorCatchup(_timeoutMs?: number, _options?: unknown): Promise<boolean> {
+		return Promise.resolve(true);
 	}
 
 	/**
@@ -8716,30 +7718,21 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#tools.advertisedPerCallModel;
 	}
 
-	/** Cancels the local rollout-memory startup owned by this session. */
-	cancelLocalMemoryStartup(): void {
-		this.#memory.cancelLocalMemoryStartup();
-	}
+	/** Memory backend lifecycle no-ops in LINA engine build. */
+	cancelLocalMemoryStartup(): void {}
 
-	/** Starts a new local rollout-memory generation and cancels its predecessor. */
 	beginLocalMemoryStartup(): AbortSignal {
-		return this.#memory.beginLocalMemoryStartup();
+		return new AbortController().signal;
 	}
 
-	/** Releases the local startup slot if `signal` still owns it. */
-	endLocalMemoryStartup(signal: AbortSignal): void {
-		this.#memory.endLocalMemoryStartup(signal);
+	endLocalMemoryStartup(_signal: AbortSignal): void {}
+
+	applyMemoryBackend(_options: { retainMnemopi?: boolean } = {}): Promise<void> {
+		return Promise.resolve();
 	}
 
-	/** Apply the backend; cwd rebinding can skip Mnemopi auto-retention while still draining writes. */
-	applyMemoryBackend(options: { retainMnemopi?: boolean } = {}): Promise<void> {
-		if (!this.memoryEnabled) return Promise.resolve();
-		return this.#memory.applyMemoryBackend(options);
-	}
-
-	/** Resolves once every memory-setting edit so far, and the backend transitions it started, has settled. */
 	settleMemoryBackend(): Promise<void> {
-		return this.#memory.settle();
+		return Promise.resolve();
 	}
 
 	/** Rebuilds the stable base prompt, optionally discarding a stale asynchronous rebuild. */
@@ -8957,14 +7950,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#withEvalStateContext(this.#providerBoundary.buildDisplaySessionContext(model));
 	}
 
-	/** Snapshots a rebuild appended that no session entry records yet. */
-	readonly #unpersistedEvalStateContexts = new WeakSet<AgentMessage>();
-
 	#withEvalStateContext(context: SessionContext): SessionContext {
-		const evalStateContext = this.#buildEvalStateContextMessage(context.messages);
-		if (!evalStateContext) return context;
-		this.#unpersistedEvalStateContexts.add(evalStateContext);
-		return { ...context, messages: [...context.messages, evalStateContext] };
+		return context;
 	}
 
 	/**
@@ -8977,70 +7964,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * instead, so browsing the tree adds no duplicates.
 	 */
 	replaceMessagesFromSessionContext(messages: AgentMessage[]): void {
-		this.#persistRebuiltEvalStateContext(messages);
 		this.agent.replaceMessages(messages);
 	}
 
-	/** Persist the snapshot a rebuild appended to `messages`, if any; see {@link replaceMessagesFromSessionContext}. */
-	#persistRebuiltEvalStateContext(messages: AgentMessage[]): void {
-		const tail = messages.at(-1);
-		if (!tail || !isEvalStateContext(tail) || !this.#unpersistedEvalStateContexts.delete(tail)) return;
-		const leafId = this.sessionManager.getLeafId();
-		const persisted = leafId
-			? this.sessionManager
-					.getChildren(leafId)
-					.find(
-						entry =>
-							entry.type === "custom_message" &&
-							entry.customType === tail.customType &&
-							entry.content === tail.content,
-					)
-			: undefined;
-		if (persisted) this.sessionManager.branch(persisted.id);
-		else this.#appendEvalStateContextEntry(tail);
-	}
-
-	#appendEvalStateContextEntry(message: CustomMessage): void {
-		this.sessionManager.appendCustomMessageEntry(
-			message.customType,
-			message.content,
-			message.display,
-			undefined,
-			message.attribution,
-			message.timestamp,
-		);
-	}
-
-	/**
-	 * Eval runtime snapshot to append after `messages`, or `undefined` when there
-	 * is nothing to report or `messages` already ends its eval activity with this
-	 * exact snapshot (a persisted one from an earlier process stays at its slot).
-	 */
-	#buildEvalStateContextMessage(messages: AgentMessage[]): CustomMessage | undefined {
-		const session = this.#evalToolSession;
-		if (!session) return undefined;
-		const historyHasEval = this.sessionManager
-			.getBranch()
-			.some(entry => entry.type === "message" && isEvalActivity(entry.message));
-		const content = formatEvalStateContext(session, { historyHasEval });
-		if (!content) return undefined;
-		for (let index = messages.length - 1; index >= 0; index--) {
-			const message = messages[index];
-			if (isEvalStateContext(message)) {
-				if (message.content === content) return undefined;
-				break;
-			}
-			if (isEvalActivity(message)) break;
-		}
-		return {
-			role: "custom",
-			customType: EVAL_STATE_CONTEXT_TYPE,
-			content,
-			display: false,
-			attribution: "agent",
-			timestamp: Date.now(),
-		};
-	}
+	#persistRebuiltEvalStateContext(_messages: AgentMessage[]): void {}
 
 	/**
 	 * Transcript for TUI display. Full history is kept for export/resume-style
@@ -9062,13 +7989,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/**
 	 * Convert session messages using the same pre-LLM pipeline as the active
-	 * session, for a request to `model` (the active model by default): each
-	 * snapcompact archive is the view that model may read, swapped in a copy;
+	 * session, for a request to `model` (the active model by default);
 	 * interrupted-thinking quotes convert only for an eligible reader.
 	 */
 	async convertMessagesToLlm(messages: AgentMessage[], signal?: AbortSignal, model = this.model): Promise<Message[]> {
-		const readable = model ? await this.#maintenance.messagesForModel(messages, model) : messages;
-		return await this.#providerBoundary.convertMessagesToLlm(readable, model, signal);
+		return await this.#providerBoundary.convertMessagesToLlm(messages, model, signal);
 	}
 
 	/** Apply session-level stream hooks to a direct side request. */
@@ -9136,10 +8061,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return resolveLocalRoot(tools ? sessionLocalProtocolOptions(tools) : this.#localProtocolOptions());
 	}
 	getEvalSessionId(): string {
-		return this.#eval.getSessionId();
+		return this.sessionManager.getSessionId() ?? "";
 	}
 	getEvalKernelOwnerId(): string {
-		return this.#eval.getKernelOwnerId();
+		return "";
 	}
 
 	/** Current session display name, if set */
@@ -9200,7 +8125,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#planModeState = state;
 		if (state?.enabled) {
 			this.#planReferenceSent = false;
-			this.#planReferencePath = state.planFilePath;
+			this.#planReferencePath = state.planFilePath ?? "local://PLAN.md";
 			this.#planReferenceApproved = false;
 		} else {
 			this.#planModeReminderCount = 0;
@@ -9232,12 +8157,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#dropModeContext(VIBE_MODE_CONTEXT_MESSAGE_TYPE, "vibe-mode-exit");
 	}
 
-	/**
-	 * Removes a mode's transient directive from live history, the steering and
-	 * follow-up queues, and pending next-turn messages once that mode ends. A
-	 * history rewrite resets advisors and provider sessions under `reason`.
-	 */
-	#dropModeContext(customType: string, reason: string): void {
+	/** Removes a mode's transient directive from live history, queues, and pending messages. */
+	#dropModeContext(customType: string, _reason: string): void {
 		const isModeContext = (message: AgentMessage): boolean =>
 			message.role === "custom" && message.customType === customType;
 		const messages = this.agent.state.messages;
@@ -9256,7 +8177,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#pendingNextTurnMessages = this.#pendingNextTurnMessages.filter(message => !isModeContext(message));
 
 		if (!historyChanged) return;
-		this.#advisors.resetAllRuntimes(reason);
 		this.#closeCodexProviderSessionsForHistoryRewrite();
 	}
 
@@ -9283,10 +8203,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	#assertIdleForSnapshot(action: string): void {
 		if (this.isBusyForSnapshot) throw new SessionBusyError(action);
-	}
-
-	get goalRuntime(): GoalRuntime {
-		return this.#goalRuntime;
 	}
 
 	markPlanReferenceSent(): void {
@@ -9347,36 +8263,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 *     checkpoint instead of failing with "No active checkpoint".
 	 */
 	#rehydrateCheckpointRewindState(): void {
-		this.#clearCheckpointRuntimeState();
-		let completed: CompletedRewindState | undefined;
-		let pending: { entryId: string; startedAt: string; messageCount: number } | undefined;
-		let messageCount = 0;
-		for (const entry of this.sessionManager.getBranch()) {
-			if (entry.type === "message") messageCount++;
-			if (isSuccessfulCheckpointEntry(entry)) {
-				completed = undefined;
-				pending = {
-					entryId: entry.id,
-					startedAt: checkpointStartedAtFromEntry(entry) ?? entry.timestamp,
-					messageCount,
-				};
-				continue;
-			}
-			const completedFromEntry = completedRewindFromEntry(entry);
-			if (completedFromEntry) {
-				completed = completedFromEntry;
-				pending = undefined;
-			}
-		}
-		if (pending) {
-			this.#checkpointState = {
-				checkpointEntryId: pending.entryId,
-				startedAt: pending.startedAt,
-				checkpointMessageCount: pending.messageCount,
-			};
-			return;
-		}
-		this.#lastCompletedRewind = completed;
+		this.#checkpointState = undefined;
+		this.#pendingRewindReport = undefined;
+		this.#lastCompletedRewind = undefined;
 	}
 
 	getCheckpointState(): CheckpointState | undefined {
@@ -9494,27 +8383,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * Returns null during plan mode, once already sent, or when no plan exists.
 	 */
 	async #buildPlanReferenceMessage(): Promise<CustomMessage | null> {
-		if (this.#planModeState?.enabled) return null;
-		if (this.#planReferenceSent) return null;
-		// A draft exists before approval; its file path alone is not execution consent.
-		if (!this.#planReferenceApproved) return null;
-
-		const plan = await loadOverallPlanReference(this.#planReferencePath, this.#localProtocolOptions());
-		if (!plan) return null;
-
-		const content = prompt.render(planModeReferencePrompt, {
-			planFilePath: plan.path,
-			planContent: plan.content,
-		});
-
-		return {
-			role: "custom",
-			customType: "plan-mode-reference",
-			content,
-			display: false,
-			attribution: "agent",
-			timestamp: Date.now(),
-		};
+		return null;
 	}
 
 	#isScoutAvailable(): boolean {
@@ -9522,115 +8391,19 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	async #buildPlanModeMessage(): Promise<CustomMessage | null> {
-		const state = this.#planModeState;
-		if (!state?.enabled) return null;
-		const sessionPlanUrl = "local://PLAN.md";
-		const planPathOptions = { localProtocolOptions: this.#localProtocolOptions(), cwd: this.sessionManager.getCwd() };
-		const resolvedPlanPath = resolvePlanFilePath(state.planFilePath, planPathOptions);
-		const resolvedSessionPlan = resolvePlanFilePath(sessionPlanUrl, planPathOptions);
-		const displayPlanPath =
-			InternalUrlRouter.instance().canHandle(state.planFilePath) || resolvedPlanPath !== resolvedSessionPlan
-				? state.planFilePath
-				: sessionPlanUrl;
-
-		const planExists = fs.existsSync(resolvedPlanPath);
-		// Capability gates, not the visible surface: mounted tool commands stay callable.
-		const capableToolNames = this.getEnabledToolNames();
-		const content = prompt.render(planModeActivePrompt, {
-			planFilePath: displayPlanPath,
-			planExists,
-			askToolName: "ask",
-			writeToolName: "write",
-			bashToolName: "bash",
-			proposeIsCommand: this.#tools.activeToolCommands !== undefined,
-			editToolName: "edit",
-			askAvailable: capableToolNames.includes("ask"),
-			taskAvailable: capableToolNames.includes("task"),
-			isHashlineEditMode: this.#resolveActiveEditMode() === "hashline",
-			reentry: state.reentry ?? false,
-			iterative: state.workflow === "iterative",
-			scoutAvailable: this.#isScoutAvailable(),
-		});
-
-		return {
-			role: "custom",
-			customType: PLAN_MODE_CONTEXT_MESSAGE_TYPE,
-			content,
-			display: false,
-			attribution: "agent",
-			timestamp: Date.now(),
-		};
+		return null;
 	}
 
 	#buildGoalModeMessage(): CustomMessage | null {
-		const content = this.#goalRuntime.buildActivePrompt();
-		if (!content) return null;
-		const todoContext = this.#buildGoalTodoContext();
-		const document = prompt.doc(goalModeContextPrompt, {});
-		document.block("goalContext").append(content);
-		if (todoContext) document.block("todoContext").append(todoContext);
-		return {
-			role: "custom",
-			customType: "goal-mode-context",
-			content: document.render(),
-			display: false,
-			attribution: "agent",
-			timestamp: Date.now(),
-		};
+		return null;
 	}
 
 	#buildVibeModeMessage(): CustomMessage | null {
-		if (!this.#vibeModeState?.enabled) return null;
-		return {
-			role: "custom",
-			customType: VIBE_MODE_CONTEXT_MESSAGE_TYPE,
-			content: prompt.render(vibeModeActivePrompt, {
-				todoAvailable: this.getActiveToolNames().includes("todo"),
-			}),
-			display: false,
-			attribution: "agent",
-			timestamp: Date.now(),
-		};
-	}
-
-	#sanitizeGoalTodoText(text: string): string {
-		return escapeXmlText(text)
-			.replace(/\r\n/g, "\\n")
-			.replace(/\r/g, "\\r")
-			.replace(/\n/g, "\\n")
-			.replace(/\t/g, "\\t")
-			.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
+		return null;
 	}
 
 	#buildGoalTodoContext(): string | undefined {
-		if (!cfgTodoEnabled.get(this.settings)) return undefined;
-		const canCallTodoTool = this.getActiveToolNames().includes("todo");
-		if (!canCallTodoTool) return undefined;
-		const phases = this.getTodoPhases().filter(phase => phase.tasks.length > 0);
-		if (phases.length === 0) return undefined;
-
-		let total = 0;
-		let closed = 0;
-		let open = 0;
-		const promptPhases = phases.map(phase => ({
-			name: this.#sanitizeGoalTodoText(phase.name),
-			tasks: phase.tasks.map(task => {
-				total++;
-				if (task.status === "completed" || task.status === "abandoned") {
-					closed++;
-				} else {
-					open++;
-				}
-				return { content: this.#sanitizeGoalTodoText(task.content), status: task.status };
-			}),
-		}));
-
-		return prompt.render(goalTodoContextPrompt, {
-			closed: String(closed),
-			open: String(open),
-			phases: promptPhases,
-			total: String(total),
-		});
+		return undefined;
 	}
 
 	#normalizeImagesForModel(images: ImageContent[] | undefined): Promise<ImageContent[] | undefined> {
@@ -9688,8 +8461,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	#createMagicKeywordNotices(text: string): CustomMessage[] {
 		const timestamp = Date.now();
-		const turnBudget = parseTurnBudget(text);
-		this.sessionManager.beginTurnBudget(turnBudget?.total ?? null, turnBudget?.hard ?? false);
+		this.sessionManager.beginTurnBudget(null, false);
 		const keywordNotices: CustomMessage[] = [];
 		let context: MagicKeywordContext | undefined;
 		for (const keyword of MAGIC_KEYWORDS) {
@@ -9697,10 +8469,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			context ??= {
 				tools: this.getEnabledToolNames(),
 				scoutAvailable: this.#isScoutAvailable(),
-				evalTools: cfgEvalToolsEnabled.get(this.settings),
-				py: cfgEvalPy.get(this.settings),
-				js: cfgEvalJs.get(this.settings),
-				freshAgents: cfgEvalWorkpoolFreshAgents.get(this.settings),
+				evalTools: false,
+				py: false,
+				js: false,
+				freshAgents: false,
 				perCallModel: perCallModelEnabled(this.settings, "eval"),
 			};
 			// A notice whose contract needs an inactive tool would demand an
@@ -9821,7 +8593,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * that a prior user interrupt suppressed and resets plan-mode reminder state.
 	 */
 	#noteUserTurn(): void {
-		this.#advisors.autoResumeSuppressed = false;
+		this.#autoResumeSuppressed = false;
 		this.#planModeReminderCount = 0;
 		this.#planModeReminderAwaitingProgress = false;
 		// A user turn owns the next decision; drop a queued forced choice from
@@ -10103,7 +8875,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			!hasPendingUserDirective &&
 			cfgExternalThinking.get(this.settings) &&
 			this.getEnabledToolNames().includes("think") &&
-			supportsExternalThinking(activeModel)
+			false
 				? buildNamedToolChoice("think", activeModel)
 				: undefined;
 		const eagerTodoPrelude =
@@ -10617,8 +9389,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 		laps.lap("mcpMs");
 		for (let attempt = 0; attempt < AGENT_START_POLICY_MAX_ATTEMPTS; attempt++) {
-			await this.#memory.transition;
-			laps.lap("memoryMs");
 			if (!isCurrent()) return cancelled;
 			const sourceBase = this.#tools.baseSystemPrompt;
 			const basePreparation = await this.#tools.buildSystemPromptForAgentStart(prompt, isCurrent, signal);
@@ -10641,17 +9411,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			};
 			if (!overrideIsCurrent()) continue;
 			const messages: AgentMessage[] = [];
-			if (basePreparation.memoryNotice) {
-				messages.push({
-					role: "custom",
-					customType: MEMORY_RECALL_CHANGES_MESSAGE_TYPE,
-					content: basePreparation.memoryNotice.content,
-					details: basePreparation.memoryNotice.details,
-					display: false,
-					attribution: "agent",
-					timestamp: Date.now(),
-				});
-			}
 			const attribution = "attribution" in message ? message.attribution : undefined;
 			for (const payload of result?.messages ?? []) {
 				const normalized = normalizeCustomMessagePayload(payload);
@@ -10755,7 +9514,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				return false;
 			// Flush any pending bash messages before the new prompt
 			await this.#bash.flushPending();
-			this.#eval.flushPending();
 			this.#flushExcludedRows();
 			// This turn carries the assignment: IRC asides parked for it fold in ahead of the message.
 			this.#ircAwaitingAssignment = false;
@@ -11040,29 +9798,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * what a focused subagent view runs; TUI-only commands (no text `handle`) are
 	 * skipped here.
 	 */
-	async #tryExecuteSubagentBuiltinCommand(text: string): Promise<boolean> {
-		const parsed = parseSlashCommand(text);
-		if (!parsed) return false;
-		const command = lookupBuiltinSlashCommand(parsed.name);
-		if (!command?.handle) return false;
-		if (!resolveSubagentCommand(command.name, parsed.args)) return false;
-		await command.handle(parsed, {
-			session: this,
-			sessionManager: this.sessionManager,
-			settings: this.settings,
-			cwd: this.sessionManager.getCwd(),
-			output: async output => {
-				await this.sendCustomMessage({
-					customType: SUBAGENT_COMMAND_OUTPUT_TYPE,
-					content: output,
-					display: true,
-					excludeFromContext: true,
-				});
-			},
-			refreshCommands: () => {},
-			reloadPlugins: async () => {},
-		});
-		return true;
+	async #tryExecuteSubagentBuiltinCommand(_text: string): Promise<boolean> {
+		return false;
 	}
 
 	/**
@@ -11220,13 +9957,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			...baseCtx,
 			hasQueuedMessages: baseCtx.hasPendingMessages,
 			signal: controller.signal,
-		} as unknown as CustomCommandContext;
+		};
 
 		try {
 			const args = parseCommandArgs(argsString);
 			// Commands that consult findScopedSettings, including /review, must see this
 			// session's cache kill switch instead of the default enabled cache.
-			const result = await withActiveSettings(this.settings, () => loaded.command.execute(args, ctx, argsString));
+			const result = await withActiveSettings(this.settings, () => loaded.command.execute?.(args, ctx, argsString));
 			// If result is a string, it's a prompt to send to LLM
 			// If void/undefined, command handled everything
 			return result ?? "";
@@ -11544,7 +10281,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// user-driven (folds into context via #resumeStrandedIrcAsides's post-interrupt
 		// branch) until the next deliberate steer/follow-up/prompt, matching the
 		// sendCustomMessage aside path (queueAside), which never touches this flag.
-		if (mode !== "aside") this.#advisors.autoResumeSuppressed = false;
+		if (mode !== "aside") this.#autoResumeSuppressed = false;
 		// The pre-dispatch re-check in prompt() arrives with normalization already done.
 		const attachmentSourceNotices = this.#createAttachmentSourceNotices(
 			images,
@@ -11668,7 +10405,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#createPromptFollowUps(drafts: readonly PromptFollowUp[] | undefined): PromptFollowUps | undefined {
 		if (!drafts?.length) return undefined;
 		return new PromptFollowUps(drafts, released => {
-			this.#advisors.autoResumeSuppressed = false;
+			this.#autoResumeSuppressed = false;
 			const timestamp = Date.now();
 			for (const item of released) {
 				const authorized = item.richText && this.#authorizeModels(item.richText, this.sessionId);
@@ -11938,7 +10675,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// A deliberate user interrupt holds follow-ups until explicit input resumes the
 		// session. A queued steer may still wake it; the drain starts with queued input
 		// regardless of the existing context tail.
-		return this.agent.peekSteeringQueue().length > 0 || !this.#advisors.autoResumeSuppressed;
+		return this.agent.peekSteeringQueue().length > 0 || !this.#autoResumeSuppressed;
 	}
 
 	queueDeferredMessage(message: CustomMessage): void {
@@ -11972,14 +10709,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.yieldQueue.enqueue<AsyncNotifyEntry>(ASYNC_NOTIFY_MESSAGE_TYPE, entry);
 	}
 
-	queueLaunchCompletion(notification: DaemonCompletionEvent): Promise<void> {
-		if (this.#isDisposed) return Promise.reject(new Error("Session disposed before launch completion delivery"));
-		const delivered = this.yieldQueue.enqueueWithReceipt<LaunchCompletionEntry>(
-			LAUNCH_COMPLETION_MESSAGE_TYPE,
-			notification,
-		);
-		this.yieldQueue.requestIdleFlush();
-		return delivered;
+	queueLaunchCompletion(_notification: unknown): Promise<void> {
+		return Promise.resolve();
 	}
 
 	#queueHiddenNextTurnMessage(message: CustomMessage, triggerTurn: boolean): void {
@@ -12433,7 +11164,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				this.#recordWithoutTurn([normalizedAppMessage]);
 				return false;
 			}
-			if (this.#advisors.autoResumeSuppressed) {
+			if (this.#autoResumeSuppressed) {
 				// A user interrupt (Esc) is still in effect. isStreaming was true when this method
 				// was entered but image normalization above outlasted the interrupt, landing here
 				// instead of the streaming branch's queueAside — starting a fresh autonomous turn
@@ -12603,11 +11334,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			? m => recordedOnInterrupt.has(m)
 			: m => !isUserAuthoredQueuedMessage(m) && !isHiddenUserCompanion(m);
 		for (const message of [...steeringAll, ...followUpAll]) {
-			if (!keep(message)) {
-				if (message.role === "custom" && message.customType === "ttsr-injection") {
-					this.#ttsr.releaseDeferredReservationFromDetails(message.details);
-				}
-			} else if (options?.forInterrupt) {
+			if (keep(message) && options?.forInterrupt) {
 				this.#interruptWithdrawnMessages.add(message);
 			}
 		}
@@ -12949,9 +11676,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	/** Start MCP namespace hint compression held by `deferHintCompression` (see `createAgentSession`). */
-	startHintCompression(): void {
-		this.#mcpNamespaces?.startCompression();
-	}
+	startHintCompression(): void {}
 
 	/** Frozen skill-URI hint visibility snapshot (see {@link SessionTools.skillHintVisible}). */
 	getSkillHintVisible(): boolean {
@@ -13112,78 +11837,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#workPoolYieldTransition;
 	}
 
-	#buildReplanTitleContext(): string {
-		return buildReplanTitleContext(this.agent.state.messages);
-	}
+	#scheduleTitleRefresh(_trigger?: SessionNameTrigger): void {}
 
-	/**
-	 * Retitle a generated title from recent conversation: after a todo-init
-	 * replan, or once `title.refreshAfterPrompts` operator prompts have run since
-	 * it was last refreshed and the judge finds it no longer fits. A title the
-	 * user set is never replaced.
-	 */
-	#scheduleTitleRefresh(trigger: SessionNameTrigger): void {
-		if ($env.PI_NO_TITLE) return;
-		// Headless subagent sessions have no operator-visible title, so a refresh
-		// only burns a tiny-model call whose result lands in JSONL and is never
-		// shown (issue #5910). In an interactive host the operator can focus a
-		// live subagent from the Agent Hub, where the status line renders its
-		// session name — so keep the refresh there and only skip subagents when
-		// no focusable UI exists (print/RPC/ACP/eval/SDK/CI).
-		if (this.#agentKind === "sub" && !isInteractiveHost()) return;
-		if (this.#titleRefreshInFlight) return;
-		const sessionId = this.sessionManager.getSessionId();
-		// The first title is still being named: a refreshed title landing first would
-		// make that request, which carries the card, drop its reply.
-		if (this.#titleGenerationInFlightFor === sessionId) return;
-		if (!this.#titleRefreshable(sessionId, trigger)) return;
-		// A check consumes the prompts that triggered it whatever its verdict; prompts sent while it runs count toward the next.
-		if (trigger === "drift") this.#titleDrift = undefined;
-		const refresh = this.#refreshTitle(sessionId, trigger)
-			.catch(err => {
-				logger.warn("title-generator: title refresh failed", {
-					sessionId,
-					trigger,
-					error: err instanceof Error ? err.message : String(err),
-				});
-			})
-			.finally(() => {
-				if (this.#titleRefreshInFlight === refresh) this.#titleRefreshInFlight = undefined;
-			});
-		this.#titleRefreshInFlight = refresh;
-	}
+	#noteTitleDrift(_message?: AgentMessage): void {}
 
-	/** Whether a `trigger` refresh may still replace the title of `sessionId`. */
-	#titleRefreshable(sessionId: string, trigger: SessionNameTrigger): boolean {
-		return (
-			this.sessionManager.getSessionId() === sessionId &&
-			this.#titleRefreshEnabled(trigger) &&
-			this.sessionManager.titleSource !== "user"
-		);
-	}
-
-	#titleRefreshEnabled(trigger: SessionNameTrigger): boolean {
-		if (trigger === "replan") return cfgTitleRefreshOnReplan.get(this.settings);
-		return this.#autoTitle && cfgTitleRefreshAfterPrompts.get(this.settings) > 0;
-	}
-
-	/** Count an operator prompt toward `title.refreshAfterPrompts`. */
-	#noteTitleDrift(message: AgentMessage): void {
-		if (!this.sessionName || !this.#titleRefreshEnabled("drift")) return;
-		const text = operatorTitleText(message);
-		if (!text || isLowSignalTitleInput(text)) return;
-		const sessionId = this.sessionManager.getSessionId();
-		if (this.#titleDrift?.sessionId === sessionId) this.#titleDrift.prompts++;
-		else this.#titleDrift = { sessionId, prompts: 1 };
-	}
-
-	/** At a settled run's end, check the title once `title.refreshAfterPrompts` operator prompts have counted. */
-	#maybeRefreshTitleAfterPrompts(): void {
-		const drift = this.#titleDrift;
-		if (drift?.sessionId !== this.sessionManager.getSessionId()) return;
-		if (drift.prompts < cfgTitleRefreshAfterPrompts.get(this.settings)) return;
-		this.#scheduleTitleRefresh("drift");
-	}
+	#maybeRefreshTitleAfterPrompts(): void {}
 
 	/**
 	 * Record an operator message as the title source while an auto-titled session
@@ -13192,330 +11850,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * {@link #deferredTitle} instead, so a session launched from one attached brief
 	 * is still titled from the assistant's reading. An existing deferral is kept.
 	 */
-	#noteTitleInput(message: AgentMessage): void {
-		if (!this.#autoTitle || this.sessionName || $env.PI_NO_TITLE) return;
-		const text = operatorTitleText(message);
-		if (!text) return;
-		const sessionId = this.sessionManager.getSessionId();
-		if (isLowSignalTitleInput(text)) {
-			if (this.#deferredTitle?.sessionId !== sessionId) {
-				this.#deferredTitle = { sessionId, declined: true, replied: false, words: 0 };
-			}
-			return;
-		}
-		this.#titleInput = { sessionId, text, replied: false, tried: false };
-	}
-
-	/**
-	 * Name the unnamed session from {@link #titleInput} once its reply has begun:
-	 * one request at a time, one try per operator message.
-	 *
-	 * Under `title.generator: fork` the request is an ephemeral side turn forked
-	 * from the streaming reply on the same model, system prompt, tools and
-	 * prompt-cache key, so it reads the whole prefix from cache, sees the model's
-	 * own reading of the task, and asks for a card (icon and code, unless
-	 * `title.icons` is `boring`) to head the title. The title model
-	 * ({@link generateTitle}) takes over when the fork fails, times out or
-	 * declines, and is the only path under `tiny` or a TITLE_SYSTEM.md override.
-	 * Under `fork`, a title that comes back without a card gets one from a card
-	 * request ({@link #cardTitle}).
-	 *
-	 * Returns whether a request started.
-	 */
-	#maybeStartTitle(): boolean {
-		const input = this.#titleInput;
-		const sessionId = this.sessionManager.getSessionId();
-		if (!input?.replied || input.tried || input.sessionId !== sessionId || this.sessionName) return false;
-		if (this.#titleGenerationInFlightFor === sessionId) return false;
-		input.tried = true;
-		this.#deferredTitle = { sessionId, declined: false, replied: false, words: 0 };
-		if (this.#cardsAutoTitles() && this.model !== undefined) this.#forkTitle(input);
-		else this.#titleWithTitleModel(input);
-		return true;
-	}
-
-	/** The title model's turn at naming the session from `input`. */
-	#titleWithTitleModel(input: TitleInput): void {
-		// A request that only points at an attachment ("fix [Image #1]") names no
-		// task the text-only title model can see; skip straight to retitling from
-		// the assistant's own description of it.
-		if (isAttachmentOnlyTitleInput(input.text)) this.#afterTitleRequest();
-		else this.#startAutoTitle(input.text, input.sessionId);
-	}
-
-	/**
-	 * Fork the streaming reply into the title request. Synchronous up to
-	 * {@link runEphemeralTurn}'s snapshot, so the side turn branches from exactly
-	 * this point while the main turn streams on undisturbed.
-	 */
-	#forkTitle(input: TitleInput): void {
-		const { sessionId } = input;
-		this.#titleGenerationInFlightFor = sessionId;
-		const signal = this.#titleGenerationAbortController.signal;
-		const started = performance.now();
-		const icons = this.#cardIcons();
-		// The fork is billed to the branch it branches from, even after the main
-		// turn moves the leaf while this request streams.
-		const usageOwner = { sessionId, parentId: this.sessionManager.getLeafId() };
-		this.runEphemeralTurn({
-			promptText: prompt.render(titleForkPrompt, {
-				card: icons !== "boring",
-				nerdFonts: icons === "nf+emoji",
-			}),
-			// Journaled where the billed message exists, so a fork that ends in a
-			// provider error still records its spend before rejecting.
-			onUsage: message => this.#reportTitleUsage(usageOwner, "title-fork", message),
-			signal: AbortSignal.any([signal, AbortSignal.timeout(TITLE_FORK_TIMEOUT_MS)]),
-		})
-			.then(
-				async ({ replyText, assistantMessage }) => {
-					const title = parseCardTitleReply(replyText, icons, input.text);
-					logger.debug("title-generator: fork reply", {
-						sessionId,
-						ms: Math.round(performance.now() - started),
-						usage: assistantMessage.usage,
-						reply: replyText.slice(0, 300),
-						title,
-					});
-					if (signal.aborted || !title) {
-						if (this.#titleGenerationInFlightFor === sessionId) this.#titleGenerationInFlightFor = undefined;
-						this.#fallBackFromTitleFork(input, signal);
-						return;
-					}
-					// A reply that broke the card form (no code, a code over 6 letters) still
-					// names the session; the request stays in flight while it gets its card.
-					const named = await this.#cardTitle(title).finally(() => {
-						if (this.#titleGenerationInFlightFor === sessionId) this.#titleGenerationInFlightFor = undefined;
-					});
-					if (this.sessionManager.getSessionId() !== sessionId || this.sessionName) return;
-					await this.sessionManager.setSessionName(named, "auto");
-					this.#deferredTitle = undefined;
-				},
-				(err: unknown) => {
-					logger.debug("title-generator: fork failed", {
-						sessionId,
-						ms: Math.round(performance.now() - started),
-						error: err instanceof Error ? err.message : String(err),
-					});
-					if (this.#titleGenerationInFlightFor === sessionId) this.#titleGenerationInFlightFor = undefined;
-					this.#fallBackFromTitleFork(input, signal);
-				},
-			)
-			.catch(err => {
-				logger.warn("title-generator: uncaught fork title error", {
-					sessionId,
-					error: err instanceof Error ? err.message : String(err),
-				});
-			});
-	}
-
-	/**
-	 * Whether automatic titles carry a card: the `fork` generator without a
-	 * TITLE_SYSTEM.md override. `tiny` and an override name plain titles.
-	 */
+	/** Automatic title helpers removed in LINA engine build. */
 	#cardsAutoTitles(): boolean {
-		return cfgTitleGenerator.get(this.settings) === "fork" && this.#titleSystemPrompt === undefined;
+		return false;
 	}
 
-	/** The icons a new card may show: `title.icons`, an emoji where Nerd Fonts glyphs do not render, no card when boring. */
-	#cardIcons(): TitleIcons {
-		const icons = cfgTitleIcons.get(this.settings);
-		return icons === "nf+emoji" && !nerdGlyphsActive() ? "emoji" : icons;
-	}
-
-	#fallBackFromTitleFork(input: TitleInput, signal: AbortSignal): void {
-		if (signal.aborted) {
-			this.#cancelTitle(input.sessionId);
-			return;
-		}
-		if (this.sessionManager.getSessionId() !== input.sessionId || this.sessionName) return;
-		this.#titleWithTitleModel(input);
-	}
-
-	/**
-	 * Run one title-model request for `sessionId`, applying the result unless the
-	 * session was renamed or replaced meanwhile.
-	 */
-	#startAutoTitle(text: string, sessionId: string): void {
-		this.#titleGenerationInFlightFor = sessionId;
-		const signal = this.#titleGenerationAbortController.signal;
-		this.generateTitle(text)
-			.then(async title => {
-				// Re-check after generation so a later completion cannot replace
-				// the first title, and a request from a replaced session cannot
-				// name the current one.
-				if (this.sessionManager.getSessionId() !== sessionId) return;
-				if (!title || this.sessionName) return;
-				const named = this.#cardsAutoTitles() ? await this.#cardTitle(title) : title;
-				if (this.sessionManager.getSessionId() !== sessionId || this.sessionName) return;
-				await this.sessionManager.setSessionName(named, "auto");
-			})
-			.catch(err => {
-				logger.warn("title-generator: uncaught auto-title error", {
-					providerSessionId: this.sessionId,
-					reason: "uncaught-auto-title-error",
-					error: err instanceof Error ? err.message : String(err),
-				});
-			})
-			.finally(() => {
-				if (this.#titleGenerationInFlightFor === sessionId) {
-					this.#titleGenerationInFlightFor = undefined;
-				}
-				if (signal.aborted) this.#cancelTitle(sessionId);
-				else this.#afterTitleRequest();
-			});
-	}
-
-	/**
-	 * A title request settled uninterrupted: a newer message whose reply began
-	 * while it ran gets its own try, else a decline counts toward
-	 * {@link #deferredTitle}.
-	 */
-	#afterTitleRequest(): void {
-		if (!this.#maybeStartTitle()) this.#advanceDeferredTitle("declined");
-	}
-
-	/**
-	 * An interrupt cancelled `sessionId`'s title request: no title model and no
-	 * context retitle, but the operator's latest message tries again when its
-	 * next reply begins (a flushed steer or a continue).
-	 */
-	#cancelTitle(sessionId: string): void {
-		this.#deferredTitle = undefined;
-		const input = this.#titleInput;
-		if (input?.sessionId !== sessionId) return;
-		input.tried = false;
-		input.replied = false;
-	}
-
-	/**
-	 * Record one half of the deferred-title condition; once the title model has
-	 * declined and the assistant has replied, retitle from conversation context.
-	 * The retry runs at most once per deferral, so a still-ambiguous exchange
-	 * waits for the next user message instead of retrying every assistant turn.
-	 */
-	#advanceDeferredTitle(step: "declined" | "replied"): void {
-		const deferred = this.#deferredTitle;
-		if (!deferred) return;
-		const sessionId = this.sessionManager.getSessionId();
-		if (deferred.sessionId !== sessionId || this.sessionName) {
-			this.#deferredTitle = undefined;
-			return;
-		}
-		deferred[step] = true;
-		if (!deferred.declined || !deferred.replied) return;
-		// A request still running calls back here when it settles
-		// ({@link #afterTitleRequest}), so a ready deferral waits for it rather than
-		// being spent on a retry that cannot start — otherwise a brief that arrived
-		// while the previous retry ran loses the only try it had.
-		if (this.#titleGenerationInFlightFor === sessionId) return;
-		this.#deferredTitle = undefined;
-		if ($env.PI_NO_TITLE) return;
-		const context = this.#buildReplanTitleContext();
-		if (!context || isLowSignalTitleInput(context)) return;
-		this.#startAutoTitle(context, sessionId);
-	}
-
-	#resolveTitleProviderSessionId(parentSessionId: string): string {
-		if (this.#titleProviderParentSessionId === parentSessionId && this.#titleProviderSessionId) {
-			return this.#titleProviderSessionId;
-		}
-		const titleSessionId = Bun.randomUUIDv7();
-		this.#titleProviderParentSessionId = parentSessionId;
-		this.#titleProviderSessionId = titleSessionId;
-		return titleSessionId;
-	}
-
-	/**
-	 * Generate an automatic session title tied to this session's lifecycle.
-	 * Input and replan callers share the signal so interruption and disposal cancel
-	 * provider and local-worker requests instead of leaving background inference alive.
-	 * Online calls use a stable side-request identity so they cannot advance the
-	 * foreground provider session while its request is waiting.
-	 * `customSystemPrompt` swaps the title prompt for special-purpose titling
-	 * (e.g. plan-save filename topics) without touching the session override.
-	 */
-	async generateTitle(
-		firstMessage: string,
-		customSystemPrompt?: string,
-		signal?: AbortSignal,
-	): Promise<string | null> {
-		const parentSessionId = this.sessionId;
-		const sessionGeneration = this.#sessionGeneration;
-		const sessionId = this.#resolveTitleProviderSessionId(parentSessionId);
-		// Journal ownership follows the session manager, not the provider-side id
-		// titles request under (`sessionId` above is an isolated side identity).
-		const usageOwner = { sessionId: this.sessionManager.getSessionId(), parentId: this.sessionManager.getLeafId() };
-		// The tiny model is called directly, outside the session's metered stream, so its spend
-		// is charged here, to the gate of the session that started the request.
-		const costGate = this.#costGate;
-		const titleSignal = signal
-			? AbortSignal.any([signal, this.#titleGenerationAbortController.signal])
-			: this.#titleGenerationAbortController.signal;
-		// A capped session sends no further model requests, titles included.
-		if (titleSignal.aborted || costGate.check()) return null;
-		// The title request carries user text, so it follows this session's own credential
-		// redaction policy like its conversation requests (see `settingsAwareStreamFn`).
-		const title = await withCredentialRedaction(isSecretsScannerEnabled(cfgSecretsEnabled.get(this.settings)), () =>
-			generateSessionTitle(
-				this.#providerBoundary.obfuscateText(firstMessage) ?? firstMessage,
-				this.#modelRegistry,
-				this.settings,
-				sessionId,
-				this.model,
-				provider => buildSessionMetadata(sessionId, provider, this.#modelRegistry.authStorage),
-				customSystemPrompt ?? this.#titleSystemPrompt,
-				titleSignal,
-				parentSessionId,
-				(message, prompt) => {
-					costGate.record(message.usage.cost.total);
-					this.#reportTitleUsage(usageOwner, "title", message, prompt);
-				},
-			),
-		);
-		if (await this.#sessionGenerationChanged(sessionGeneration)) return null;
-		return !titleSignal.aborted && this.sessionId === parentSessionId && title !== null
-			? (this.#providerBoundary.obfuscateText(title) ?? title)
-			: null;
-	}
-
-	/**
-	 * Journal a title request as a `model_usage` entry on the branch it ran
-	 * from: its billed usage, so `/usage`, `getUsageStatistics()`, and
-	 * `omp stats` count title spend, and what it was sent and replied. The
-	 * title model (`title`) records its `prompt`; the fork (`title-fork`) has
-	 * none, since it reads the conversation at `owner.parentId`. Titles are
-	 * cosmetic: a stale session owner or a failed journal write is logged and
-	 * dropped rather than failing the title.
-	 */
-	#reportTitleUsage(
-		owner: { sessionId: string; parentId: string | null },
-		purpose: "title" | "title-fork",
-		message: AssistantMessage,
-		prompt?: string,
-	): void {
-		try {
-			this.sessionManager.appendModelUsage(
-				{
-					purpose,
-					api: message.api,
-					provider: message.provider,
-					model: message.model,
-					usage: message.usage,
-					stopReason: message.stopReason,
-					errorMessage: message.errorMessage,
-					duration: message.duration,
-					ttft: message.ttft,
-					completion: completionRecord(prompt, message),
-				},
-				owner,
-			);
-		} catch (err) {
-			logger.debug("title-generator: usage accounting failed", {
-				sessionId: owner.sessionId,
-				error: err instanceof Error ? err.message : String(err),
-			});
-		}
+	async generateTitle(): Promise<string | null> {
+		return null;
 	}
 
 	/** Capture before generation to detect interruption or disposal of a title request. */
@@ -13523,111 +11864,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#titleGenerationAbortController.signal;
 	}
 
-	/**
-	 * The title `/rename` gives the session: `title` as typed, else a fresh
-	 * title-model title for the recent conversation that keeps the current
-	 * title's card. A result without a card is headed by one the title model
-	 * names for it, unless `title.icons` is `boring`; a failed card leaves it plain.
-	 *
-	 * A request that asks a model reserves a title revision first, which
-	 * discards an older rename still generating; one with nothing to generate
-	 * leaves it running.
-	 *
-	 * Resolves `null` when the conversation names no task or title generation
-	 * fails, and `undefined` when a session switch or newer rename invalidated
-	 * the request, or an interrupt cancelled a generated title (a typed title
-	 * still applies, without the card it was waiting for).
-	 */
-	async renameTitle(title?: string, signal?: AbortSignal): Promise<string | null | undefined> {
-		if (title && (this.#cardIcons() === "boring" || splitCardTitle(title))) return title;
-		const context = title ? undefined : this.#buildReplanTitleContext();
-		if (context !== undefined && (!context || isLowSignalTitleInput(context))) return null;
-		const { sessionManager } = this;
-		const revision = sessionManager.reserveTitleRevision();
-		const sessionId = sessionManager.getSessionId();
-		const titleSignal = this.titleGenerationSignal;
-		const stale = () =>
-			(!title && titleSignal.aborted) ||
-			sessionManager.getSessionId() !== sessionId ||
-			sessionManager.titleRevision !== revision;
-		const named = context === undefined ? title : await this.#retitle(context, signal);
-		if (stale()) return undefined;
-		if (!named) return null;
-		const carded = await this.#cardTitle(named, signal);
-		return stale() ? undefined : carded;
+	async renameTitle(title?: string): Promise<string | null | undefined> {
+		return title ?? null;
 	}
 
-	/**
-	 * `title` headed by a card the title model names for it, for `/rename` and
-	 * automatic titles that came out plain. `title` unchanged when it already has
-	 * a card, `title.icons` is `boring`, or the card request fails or names no valid card.
-	 */
-	async #cardTitle(title: string, signal?: AbortSignal): Promise<string> {
-		const icons = this.#cardIcons();
-		if (icons === "boring" || splitCardTitle(title)) return title;
-		const cardPrompt = prompt.render(titleCardPrompt, { nerdFonts: icons === "nf+emoji" });
-		const reply = await this.generateTitle(title, cardPrompt, signal);
-		const card = reply ? parseCardReply(reply, icons) : undefined;
-		return card ? formatCardTitle(card, title) : title;
-	}
-
-	/** A fresh title-model title for `context` that keeps the current title's card; null when generation fails. */
-	async #retitle(context: string, signal?: AbortSignal): Promise<string | null> {
-		const title = await this.generateTitle(context, undefined, signal);
-		return title && keepTitleCard(this.sessionName, title);
-	}
-
-	/**
-	 * Regenerate the title from recent conversation. A prompt-count check first
-	 * asks the judge, and regenerates only a title it finds stale.
-	 */
-	async #refreshTitle(sessionId: string, trigger: SessionNameTrigger): Promise<void> {
-		// A fitting title, one no judge could rate, or a session renamed or switched meanwhile keeps its title.
-		if (trigger === "drift" && !((await this.#titleDrifted()) && this.#titleRefreshable(sessionId, trigger))) return;
-		const context = this.#buildReplanTitleContext();
-		if (!context) return;
-		const retitled = await this.#retitle(context);
-		if (!retitled) return;
-		// A session first named without a card (a subagent, a title-model title) gets one here.
-		const title = this.#cardsAutoTitles() ? await this.#cardTitle(retitled) : retitled;
-		if (!this.#titleRefreshable(sessionId, trigger) || title === this.sessionName) return;
-		const setSessionName = this.sessionManager.setSessionName as SetSessionNameWithTrigger;
-		await setSessionName.call(this.sessionManager, title, "auto", trigger);
-	}
-
-	/**
-	 * Whether the session title no longer fits the latest conversation, per the
-	 * `judge` role; undefined when no judge answered. Interruption and disposal
-	 * cancel the judgment as they cancel title generation.
-	 */
-	async #titleDrifted(): Promise<boolean | undefined> {
-		const title = this.sessionName;
-		if (!title) return undefined;
-		const judge = resolveJudge({
-			settings: this.settings,
-			registry: this.#modelRegistry,
-			sessionModel: this.model,
-			sessionId: this.sessionId,
-			metadataResolver: provider => this.agent.metadataForProvider(provider),
-			purpose: "title-drift",
-			onUsage: journalJudgmentUsage(this.sessionManager),
-			telemetry: this.agent.telemetry,
-			cache: sharedJudgmentCache(),
-			costGate: this.#costGate,
-		});
-		const recent = buildTitleDriftTurns(this.agent.state.messages).map(turn => ({
-			...turn,
-			text: this.#providerBoundary.obfuscateText(turn.text) ?? turn.text,
-		}));
-		const signal = AbortSignal.any([
-			this.#titleGenerationAbortController.signal,
-			AbortSignal.timeout(TITLE_DRIFT_JUDGE_TIMEOUT_MS),
-		]);
-		// The judgment carries user text, so it follows this session's credential redaction policy like its title requests.
-		return withCredentialRedaction(isSecretsScannerEnabled(cfgSecretsEnabled.get(this.settings)), () =>
-			classifyTitleDrift(judge, this.#providerBoundary.obfuscateText(title) ?? title, recent, signal),
-		);
-	}
+	async #refreshTitle(): Promise<void> {}
 
 	/** Currently-applied {@link TITLE_SYSTEM.md} override, or undefined when the
 	 *  bundled prompt is in effect. Consumed by {@link InteractiveMode} so the
@@ -13657,13 +11898,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		await this.withQueueDrainPaused(async () => {
 			await this.abort({ reason: USER_INTERRUPT_LABEL });
 			this.#cancelOwnAsyncJobs();
-			await Promise.all([
-				this.waitForIdle(),
-				this.waitForAdmittedSubmissions(),
-				this.#eval.waitForIdleUnlessDisposing(),
-				this.#bash.drainCancelled(),
-			]);
-			this.#eval.flushPending();
+			await Promise.all([this.waitForIdle(), this.waitForAdmittedSubmissions(), this.#bash.drainCancelled()]);
 
 			// Abort can put claimed input back on the queues. Drop it after settlement,
 			// while nothing can start a continuation, and invalidate deliveries still in preparation.
@@ -13706,8 +11941,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// stopping it ends the wait, so the jobs it awaited fold their results into context.
 		const pausedRun = this.#runActive && !this.isStreaming;
 		if (userInterrupt && (this.isStreaming || this.agent.hasQueuedMessages() || pausedRun)) {
-			this.#advisors.autoResumeSuppressed = true;
-			// The post-turn unwind (`isStreaming` without a live loop) already settled its turn.
+			this.#autoResumeSuppressed = true;
 			if (this.agent.state.isStreaming || this.agent.hasQueuedMessages() || pausedRun) {
 				this.#turnSettledSinceUserInterrupt = false;
 			}
@@ -13750,27 +11984,16 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				manualCompactionCleanup = this.#maintenance.abortCompaction(options?.reason);
 			}
 			this.abortBash();
-			this.abortEval();
-			const computerControlRevocation = revokeComputerControlForOwner(this.#eval.getKernelOwnerId());
 			const postPromptDrain = this.#cancelPostPromptTasks(options?.reason);
 			this.agent.abort(options?.reason, { detachTools: options?.detachTools });
-			await Promise.all([postPromptDrain, computerControlRevocation]);
+			await postPromptDrain;
 			await this.agent.waitForIdle();
 			this.#persistToolResultsEndedWhileDisconnected();
-			// agent_end maintenance can enqueue a retry after the first cancellation.
-			// Keep the abort barrier up until those handlers settle, then cancel
-			// anything they scheduled before making the session revivable. Only
-			// agent_end is awaited: a message_end stalled in an extension hook would
-			// otherwise hold /new and every abort for the full handler timeout.
 			await this.#drainAgentEndMaintenance();
 			this.abortRetry();
 			await this.#cancelPostPromptTasks();
-			// `/compact` disconnects the agent subscription until its finally block.
-			// Do not let abort-and-replace callers start a new prompt before that cleanup
-			// finishes, or the replacement turn's events are neither forwarded nor persisted.
 			await manualCompactionCleanup;
 			await this.#drainAutolearnCapture();
-			await this.#goalRuntime.onTaskAborted({ reason: options?.goalReason ?? "interrupted" });
 			// The loop has restored any claimed input by now. Promote forced follow-ups
 			// before flushing agent_end so observers see the pending continuation.
 			if (forceQueuedDelivery) this.#promoteForcedFollowUps();
@@ -13854,7 +12077,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 
 		const disconnectGeneration = this.#disconnectFromAgent();
-		let advisorRecordersDetached = false;
 		await this.abort();
 		this.#cancelOwnAsyncJobs();
 		this.#closeAllProviderSessions("new session");
@@ -13863,8 +12085,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const bashTransition = this.#bash.beginSessionTransition({ persistDetached: options?.drop !== true });
 		let sessionTransitioned = false;
 		try {
-			advisorRecordersDetached = true;
-			await this.#advisors.drainAndDetachRecorders();
 			try {
 				this.#releaseQueuedTtsrReservations();
 				this.agent.reset();
@@ -13885,13 +12105,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				});
 				await this.#secrets.load([]);
 				this.#restoreSamplingOverrides();
-				this.ttsrManager?.resetSession();
 				this.#recordActivation();
 				this.#bash.markSessionTransition(bashTransition);
-				// The new session owns the transcript from here, so the previous
-				// conversation's advisor spend is retired with it. Clearing at the commit
-				// point keeps the status line honest even if a later step below throws.
-				this.#advisors.clearCost();
 				sessionTransitioned = true;
 			} finally {
 				this.#bash.finishSessionTransition(bashTransition, sessionTransitioned);
@@ -13904,31 +12119,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#clearInheritedProviderPromptCacheKey();
 			this.#syncAgentSessionId();
 			await this.#prewalk.resetForNewSession(this.#agentKind === "main" && cfgPrewalkEnabled.get(this.settings));
-			// Re-apply the configured selector so the new session does not inherit
-			// the previous session's auto-classified effort: auto stays auto but
-			// restarts at the provisional level; a pinned level re-resolves to itself.
 			this.#models.restoreThinkingLevel(this.configuredThinkingLevel());
-			// Drop the frozen system-prompt/tool snapshot and synced message bytes
-			// (mirrors freshSession()/resetSessionContext()): without this the first
-			// post-/new turns keep sending the previous session's StablePrefix, and
-			// #syncAppendOnlyContext only re-runs on model or setting changes.
 			this.agent.appendOnlyContext?.invalidateForModelChange();
-			this.#memory.rekeyForCurrentSessionId();
-			// Best-effort, as the prewalk reset above: the new session is committed, so a memory backend whose
-			// prompt rebuild fails must not stop the rest of its setup. The rebuild below renders the prompt again.
-			try {
-				await this.#memory.resetContextForNewTranscript();
-			} catch (error) {
-				logger.warn("Failed to reset the memory context for the new session", { error: String(error) });
-			}
 			this.#pendingNextTurnMessages = [];
 			this.#pendingExcludedRows = [];
-			// The abort above may have skipped the loop's final aside poll (issue: stranded
-			// asides survive an aborted turn by design so a resumed session can still see
-			// them); discard here so they cannot leak into the new session's transcript via
-			// the first ordinary prompt's IrcBridge.flushPending(). Bump #sessionGeneration in
-			// the same breath so an aside-queueing call still awaiting normalization for the
-			// outgoing session also drops its record instead of landing in this new one.
 			this.#irc.clearPending();
 			this.#sessionGeneration++;
 			this.#scheduledHiddenNextTurnGeneration = undefined;
@@ -13943,23 +12137,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#planReferenceSent = false;
 			this.#planReferencePath = "local://PLAN.md";
 			this.#planReferenceApproved = false;
-			this.#advisors.resetSessionState();
-			advisorRecordersDetached = false;
 			this.#reconnectToAgent(disconnectGeneration);
 			await this.#reconcileModeAfterTransition();
-			// Drop the process-lifetime context-file cache so the rebuild re-reads
-			// AGENTS.md and friends from disk: the user may have edited them since
-			// the previous session started, and refreshBaseSystemPrompt() re-runs
-			// discovery but would otherwise hit stale cached bytes (issue #9273).
-			// The workspace-roots block must also reflect the new session's
-			// directory set, not the previous session's — refresh before the next
-			// turn goes out.
 			resetCapabilities();
 			this.#transcriptEpoch++;
 			await this.refreshBaseSystemPrompt();
 
 			this.#reseedCostGate();
-			// Emit session_switch event with reason "new" to hooks
 			if (this.#extensionRunner) {
 				await this.#extensionRunner.emit({
 					type: "session_switch",
@@ -13968,19 +12152,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				});
 			}
 
-			this.#releasePersistedBrowserTabs();
 			return true;
 		} finally {
-			try {
-				if (advisorRecordersDetached) {
-					if (sessionTransitioned) this.#advisors.resetSessionState();
-					else this.#advisors.reattachRecorderFeeds();
-				}
-			} finally {
-				// A committed new session keeps answering whatever failed after the commit. A no-op once
-				// reconnected, after a nested transition disconnected again, or after dispose.
-				if (sessionTransitioned) this.#reconnectToAgent(disconnectGeneration);
-			}
+			if (sessionTransitioned) this.#reconnectToAgent(disconnectGeneration);
 		}
 	}
 
@@ -14052,64 +12226,42 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		await this.flushToDisk();
 		// Work admitted during the hook or flush awaits would be copied mid-flight.
 		if (requireIdleFor) this.#assertIdleForSnapshot(requireIdleFor);
-		let advisorRecordersDetached = false;
+		const bashTransition = this.#bash.beginSessionTransition();
+		let forkResult: { oldSessionFile: string; newSessionFile: string } | undefined;
 		try {
-			advisorRecordersDetached = true;
-			// Fork keeps the conversation, but still needs a quiet artifact boundary:
-			// stop and settle in-flight advisors before muting their feeds.
-			await this.#advisors.drainAndDetachRecorders();
-			const bashTransition = this.#bash.beginSessionTransition();
-
-			// Fork the session (creates new session file with same entries)
-			let forkResult: { oldSessionFile: string; newSessionFile: string } | undefined;
-			try {
-				// No file means fork() is a no-op. Otherwise invalidate admitted
-				// prompt setup before the asynchronous identity rewrite begins.
-				if (previousSessionFile) this.#promptGeneration++;
-				forkResult = await this.sessionManager.fork(this.getSubagentTreeSpend());
-			} catch (error) {
-				this.#bash.finishSessionTransition(bashTransition, false);
-				throw error;
-			}
-			if (!forkResult) {
-				this.#bash.finishSessionTransition(bashTransition, false);
-				return false;
-			}
-			this.#bash.markSessionTransition(bashTransition);
-			this.#bash.finishSessionTransition(bashTransition, true);
-			// The fork clones the transcript and keeps this recovery state running
-			// under a fresh id, so the work already produced is still this session's.
-			this.#recovery.reanchorServedAttribution(previousSessionId);
-			this.#carrySubagentTree(previousSessionId);
-
-			await copySessionArtifacts(forkResult.oldSessionFile, forkResult.newSessionFile);
-
-			// Update agent session ID
-			this.#freshProviderSessionId = undefined;
-			this.#adoptInheritedProviderPromptCacheKey();
-			this.#syncAgentSessionId();
-			// The list is the same, but under a new session id: no list write tells the backend.
-			this.#mirrorTodoPhases();
-			this.#scheduledPrompts.reload();
-			this.#memory.rekeyForCurrentSessionId();
-			this.#advisors.reattachRecorderFeeds();
-			advisorRecordersDetached = false;
-			await this.#memory.resetContextForNewTranscript();
-
-			this.#recordActivation();
-			// Emit session_switch event with reason "fork" to hooks
-			if (this.#extensionRunner) {
-				await this.#extensionRunner.emit({
-					type: "session_switch",
-					reason: "fork",
-					previousSessionFile,
-				});
-			}
-
-			return true;
-		} finally {
-			if (advisorRecordersDetached) this.#advisors.reattachRecorderFeeds();
+			if (previousSessionFile) this.#promptGeneration++;
+			forkResult = await this.sessionManager.fork(this.getSubagentTreeSpend());
+		} catch (error) {
+			this.#bash.finishSessionTransition(bashTransition, false);
+			throw error;
 		}
+		if (!forkResult) {
+			this.#bash.finishSessionTransition(bashTransition, false);
+			return false;
+		}
+		this.#bash.markSessionTransition(bashTransition);
+		this.#bash.finishSessionTransition(bashTransition, true);
+		this.#recovery.reanchorServedAttribution(previousSessionId);
+		this.#carrySubagentTree(previousSessionId);
+
+		await copySessionArtifacts(forkResult.oldSessionFile, forkResult.newSessionFile);
+
+		this.#freshProviderSessionId = undefined;
+		this.#adoptInheritedProviderPromptCacheKey();
+		this.#syncAgentSessionId();
+		this.#mirrorTodoPhases();
+		this.#scheduledPrompts.reload();
+
+		this.#recordActivation();
+		if (this.#extensionRunner) {
+			await this.#extensionRunner.emit({
+				type: "session_switch",
+				reason: "fork",
+				previousSessionFile,
+			});
+		}
+
+		return true;
 	}
 
 	/**
@@ -14752,83 +12904,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			activeMessages.splice(0, activeMessages.length, ...sessionContext.messages);
 		}
 		this.replaceMessagesFromSessionContext(activeMessages ?? sessionContext.messages);
-		this.#advisors.resetSessionState({ preserveCost: true });
 		this.#todo.syncFromBranch();
 		this.#syncBranchRegistries();
 		this.#closeCodexProviderSessionsForHistoryRewrite();
 		this.#checkpointState = undefined;
 		this.#pendingRewindReport = undefined;
 	}
-	/** Plan-mode decision affordances: `ask`, or plan approval via `propose`. */
-	#isPlanDecisionTool(toolCall: { name: string; arguments?: Record<string, unknown> }): boolean {
-		return toolCall.name === "ask" || isProposeToolCall(toolCall);
-	}
-
 	async #enforcePlanModeDecisionAtSettle(): Promise<boolean> {
-		if (!this.#planModeState?.enabled) {
-			return false;
-		}
-		const assistantMessage = this.#findLastAssistantMessage();
-		if (!assistantMessage) {
-			return false;
-		}
-		if (assistantMessage.stopReason === "error" || assistantMessage.stopReason === "aborted") {
-			return false;
-		}
-
-		const calledDecisionTool = assistantMessage.content.some(
-			content => content.type === "toolCall" && this.#isPlanDecisionTool(content),
-		);
-		if (calledDecisionTool) {
-			this.#planModeReminderCount = 0;
-			this.#planModeReminderAwaitingProgress = false;
-			return false;
-		}
-
-		const hasToolCall = assistantMessage.content.some(content => content.type === "toolCall");
-		if (hasToolCall) {
-			return false;
-		}
-		if (this.#planModeReminderAwaitingProgress) {
-			return false;
-		}
-		if (this.#planModeReminderCount >= PLAN_MODE_REMINDER_MAX) {
-			logger.debug("Plan mode convergence: reminder cap reached; yielding to user");
-			return false;
-		}
-		const hasRequiredTools = this.#tools.registry.has("ask") && this.#tools.registry.has(PROPOSE_COMMAND_NAME);
-		if (!hasRequiredTools) {
-			logger.warn("Plan mode enforcement skipped because ask/propose tools are unavailable", {
-				activeToolNames: this.agent.state.tools.map(tool => tool.name),
-			});
-			return false;
-		}
-
-		this.#planModeReminderCount++;
-		this.#planModeReminderAwaitingProgress = true;
-		this.#toolChoiceQueue.pushOnce("required", { label: "plan-mode-decision" });
-		const reminder = prompt.render(planModeToolDecisionReminderPrompt, {
-			askToolName: "ask",
-			bashToolName: "bash",
-			proposeIsCommand: this.#tools.activeToolCommands !== undefined,
-		});
-		const reminderMessage: Message = {
-			role: "developer",
-			content: [{ type: "text", text: reminder }],
-			attribution: "agent",
-			timestamp: Date.now(),
-		};
-
-		this.agent.appendMessage(reminderMessage);
-		this.sessionManager.appendMessage(reminderMessage);
-		this.#scheduleAgentContinue({
-			source: "plan-mode-reminder",
-			generation: this.#promptGeneration,
-			// If the continuation never runs (new prompt, dispose, compaction,
-			// handoff), the forced choice must not leak onto an unrelated turn.
-			onSkip: () => this.#toolChoiceQueue.removeByLabel("plan-mode-decision"),
-		});
-		return true;
+		return false;
 	}
 
 	/**
@@ -14907,12 +12990,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#syncAppendOnlyContext(model);
 
 		try {
-			await this.#maintenance.renderArchiveForModel();
-		} catch (error) {
-			logger.warn("snapcompact archive view after model change failed", { error: String(error) });
-		}
-
-		try {
 			await this.#tools.reconcileThinkTool();
 		} catch (error) {
 			logger.warn("think tool reconcile after model change failed", { error: String(error) });
@@ -14925,13 +13002,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#closeProviderSessionsForModelSwitch(currentModel, currentModel);
 	}
 
-	#resetCodexProviderAfterCompaction(compaction: CodexCompactionContext): void {
-		resetOpenAICodexHistoryAfterCompaction({
-			providerSessionState: this.#providerSessionState,
-			sessionId: this.sessionId,
-			compaction,
-		});
-	}
+	#resetCodexProviderAfterCompaction(_compaction: CodexCompactionContext): void {}
 
 	#resetCurrentResponsesProviderSession(reason: string): void {
 		const currentModel = this.model;
@@ -15088,9 +13159,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	async #retry(options?: { replayTools?: boolean }): Promise<boolean> {
 		const didRetry = await this.#recovery.retry(this.#prunedTerminalFailure, options);
-		// A manual retry is the user resuming the run they interrupted, so it lifts the
-		// interrupt's auto-resume suppression the same way a typed prompt does.
-		if (didRetry) this.#advisors.autoResumeSuppressed = false;
+		if (didRetry) this.#autoResumeSuppressed = false;
 		return didRetry;
 	}
 
@@ -15193,47 +13262,26 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * @param options.excludeFromContext If true, execution won't be sent to LLM ($$ prefix)
 	 * @param options.onRecorded Receives the `pythonExecution` message the cell is recorded as, once it is persisted or queued; a throw is logged
 	 */
-	executePython(
-		code: string,
-		onChunk?: (chunk: string) => void,
-		options?: PythonExecuteOptions,
-	): Promise<PythonResult> {
-		return this.#eval.executePython(code, onChunk, options);
+	async executePython(_code: string, _onChunk?: (chunk: string) => void, _options?: unknown): Promise<never> {
+		throw new Error("Python eval is not available in this build");
 	}
 
-	assertEvalExecutionAllowed(): void {
-		this.#eval.assertExecutionAllowed();
+	assertEvalExecutionAllowed(): void {}
+
+	trackEvalExecution<T>(execution: Promise<T>, _abortController: AbortController): Promise<T> {
+		return execution;
 	}
 
-	/**
-	 * Track Python work started outside AgentSession.executePython so dispose can await and abort it too.
-	 */
-	trackEvalExecution<T>(execution: Promise<T>, abortController: AbortController): Promise<T> {
-		return this.#eval.trackExecution(execution, abortController);
-	}
+	recordPythonResult(_code: string, _result: unknown, _options?: { excludeFromContext?: boolean }): void {}
 
-	/**
-	 * Record a Python execution result in session history.
-	 */
-	recordPythonResult(code: string, result: PythonResult, options?: { excludeFromContext?: boolean }): void {
-		this.#eval.recordPythonResult(code, result, options);
-	}
+	abortEval(): void {}
 
-	/**
-	 * Cancel running Python execution.
-	 */
-	abortEval(): void {
-		this.#eval.abort();
-	}
-
-	/** Whether a Python execution is currently running */
 	get isEvalRunning(): boolean {
-		return this.#eval.isRunning;
+		return false;
 	}
 
-	/** Whether there are pending Python messages waiting to be flushed */
 	get hasPendingPythonMessages(): boolean {
-		return this.#eval.hasPendingMessages;
+		return false;
 	}
 
 	/**
@@ -15786,7 +13834,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const previousBaseSystemPrompt = this.#tools.baseSystemPrompt;
 		const previousSystemPromptSources = this.#tools.systemPromptSources;
 		const previousSystemPrompt = this.agent.state.systemPrompt;
-		const previousBaseSystemPromptBeforeMemoryPromotion = this.#memory.promotionSnapshot;
 		const previousFreshProviderSessionId = this.#freshProviderSessionId;
 		const previousInheritedProviderPromptCacheKey = this.#inheritedProviderPromptCacheKey;
 		const previousTaskSiblingCandidate = this.sessionManager.getTaskSiblingCandidate();
@@ -15822,13 +13869,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 		let cwdChangeTarget: string | undefined;
 		try {
-			if (switchingToDifferentSession) {
-				// Stop and settle in-flight advisors while the old-session feeds can
-				// still observe message_end, then mute before swapping files.
-				await this.#advisors.drainAndDetachRecorders();
-			}
-			// The file may be reloaded at the same path with a different latest contract (or the
-			// switch rolled back via restoreState); re-read it on the next model call either way.
 			this.#sessionInit = undefined;
 			await this.sessionManager.setSessionFile(sessionPath);
 			this.#bash.markSessionTransition(bashTransition);
@@ -15852,12 +13892,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (switchingToDifferentSession) {
 				this.#freshProviderSessionId = undefined;
 				this.#adoptInheritedProviderPromptCacheKey();
-				// The outgoing session's parent-derived family candidate is scoped
-				// to it; the resumed session's own header decides affinity from here.
 				this.sessionManager.clearTaskSiblingCandidate();
 			}
 			this.#syncAgentSessionId(undefined, false);
-			this.#memory.rekeyForCurrentSessionId();
 
 			let sessionContext = this.buildDisplaySessionContext();
 			// Resolve the target's model before announcing the switch, so an
@@ -15885,11 +13922,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// The first build was read by the departing model; rebuild it for the
 			// model this session is about to adopt when that one sizes the archive
 			// differently or stands on another compaction boundary.
-			if (
-				targetModel &&
-				(frameDataBytesBudget(targetModel) !== frameDataBytesBudget(this.model) ||
-					this.#providerBoundary.readsOtherCompaction(targetModel, this.model))
-			) {
+			if (targetModel && this.#providerBoundary.readsOtherCompaction(targetModel, this.model)) {
 				sessionContext = this.buildDisplaySessionContext(targetModel);
 			}
 			const didReloadConversationChange =
@@ -15920,7 +13953,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// Persisted once the switch can no longer roll back, below.
 			this.agent.replaceMessages(sessionContext.messages);
 			this.#reseedTokenRate();
-			this.#advisors.resetSessionState({ preserveCost: true });
 			this.#todo.syncFromBranch();
 			this.#scheduledPrompts.reload();
 			this.#syncBranchRegistries();
@@ -15991,10 +14023,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			);
 			this.#restoreSamplingOverrides();
 
-			if (switchingToDifferentSession) {
-				await this.#memory.resetContextForNewTranscript();
-			}
-			// The switch has committed: a rolled-back one must not write the target's journal.
 			this.#persistRebuiltEvalStateContext(this.agent.state.messages);
 			if (switchingToDifferentSession || didReloadConversationChange) {
 				this.#clearSessionScopedToolState({ sameSession: !switchingToDifferentSession });
@@ -16025,14 +14053,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// rolled it back. The target's own advisor transcripts are the record of what
 			// it already spent, so a session with history resumes with its total instead
 			// of restarting at zero.
-			if (switchingToDifferentSession) {
-				const providersBySlug = new Map<string, Set<string>>();
-				const costs = await loadAdvisorTranscriptCosts(this.sessionFile, { providersBySlug });
-				this.#advisors.restoreCost(costs, providersBySlug);
-			}
 			this.#bash.finishSessionTransition(bashTransition, true);
-			// Keep the old reservations during rollback; the target is committed now,
-			// so the snapshotted old queues can no longer be restored.
 			this.#releaseTtsrReservations(previousSteeringMessages);
 			this.#releaseTtsrReservations(previousFollowUpMessages);
 			this.#releaseHeldQueuedMessages([...previousSteeringMessages, ...previousFollowUpMessages]);
@@ -16047,7 +14068,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 			if (switchingToDifferentSession) {
 				this.#recordActivation();
-				this.#releasePersistedBrowserTabs();
 			}
 			return true;
 		} catch (error) {
@@ -16056,10 +14076,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#restoreSamplingOverrides();
 			this.#freshProviderSessionId = previousFreshProviderSessionId;
 			this.#syncAgentSessionId(previousSessionState.sessionId, false);
-			this.#memory.rekeyForCurrentSessionId();
 			this.agent.setTools(previousTools);
 			this.#tools.restoreBaseSystemPrompt(previousBaseSystemPrompt, previousSystemPromptSources);
-			this.#memory.restorePromotionSnapshot(previousBaseSystemPromptBeforeMemoryPromotion);
 			this.agent.setSystemPrompt(previousSystemPrompt);
 			this.agent.replaceMessages(previousAgentMessages);
 			this.agent.replaceQueues(
@@ -16109,8 +14127,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#todo.syncFromBranch();
 			this.#scheduledPrompts.reload();
 			this.#syncBranchRegistries();
-			this.#advisors.resetAllRuntimes();
-			this.#advisors.reattachRecorderFeeds();
 			this.#reconnectToAgent();
 			try {
 				await this.#sessionSwitchReconciler?.();
@@ -16273,13 +14289,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		await this.#drainAutolearnCapture();
 
 		let sessionTransitioned = false;
-		let advisorRecordersDetached = false;
 		try {
-			advisorRecordersDetached = true;
-			await this.#advisors.drainAndDetachRecorders();
 			try {
-				// A prompt admitted during the drain awaits above belongs to the history
-				// being replaced; the generation bump drops its pending setup.
 				this.#promptGeneration++;
 				if (!leafId) {
 					const title = this.sessionManager.getSessionName();
@@ -16295,7 +14306,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					if (title) await this.sessionManager.setSessionName(title, titleSource);
 				} else {
 					const previousSessionId = this.sessionManager.getSessionId();
-					// Copied artifacts carry the subagent tree into the new session; without them it starts empty.
 					const subagentTree = options.copyArtifacts ? this.getSubagentTreeSpend() : { cost: 0 };
 					const origin = isAutomaticForkTrigger(options.trigger)
 						? await this.sessionManager.resolveBranchOrigin(leafId)
@@ -16311,7 +14321,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				await this.#secrets.load(this.sessionManager.getBranch());
 				this.#recordActivation();
 				this.#bash.markSessionTransition(bashTransition);
-				this.#advisors.clearCost();
 				sessionTransitioned = true;
 			} finally {
 				this.#bash.finishSessionTransition(bashTransition, sessionTransitioned);
@@ -16325,13 +14334,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#freshProviderSessionId = undefined;
 			this.#adoptInheritedProviderPromptCacheKey();
 			this.#syncAgentSessionId();
-			this.#memory.rekeyForCurrentSessionId();
-			await this.#memory.resetContextForNewTranscript();
 
-			// Reload messages from entries (works for both file and in-memory mode)
 			const sessionContext = this.buildDisplaySessionContext();
 
-			// Emit session_branch event to hooks (after branch completes)
 			if (this.#extensionRunner) {
 				await this.#extensionRunner.emit({
 					type: "session_branch",
@@ -16342,19 +14347,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 			if (!skipConversationRestore) {
 				this.replaceMessagesFromSessionContext(sessionContext.messages);
-				this.#advisors.resetSessionState();
 				this.#closeCodexProviderSessionsForHistoryRewrite();
 			}
 
-			this.#advisors.reattachRecorderFeeds();
-			advisorRecordersDetached = false;
 			await this.#reconcileModeAfterTransition();
 			return true;
 		} finally {
-			if (advisorRecordersDetached) {
-				if (sessionTransitioned) this.#advisors.resetSessionState();
-				else this.#advisors.reattachRecorderFeeds();
-			}
 		}
 	}
 
@@ -16423,70 +14421,51 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		await this.#drainAutolearnCapture();
 
 		let sessionTransitioned = false;
-		let advisorRecordersDetached = false;
 		try {
-			advisorRecordersDetached = true;
-			await this.#advisors.drainAndDetachRecorders();
-			try {
-				if (this.sessionManager.getSessionId() !== sessionId || this.sessionManager.getLeafId() !== leafId) {
-					throw new Error("Cannot branch /btw: session changed since /btw started");
-				}
-				// A prompt may have been admitted during the flush/drain awaits
-				// after the idle check. It still belongs to the pre-branch context.
-				this.#promptGeneration++;
-				// No artifacts are copied, so no subagent spend is carried into the branch.
-				this.sessionManager.createBranchedSession(leafId, { trigger: "btw", subagentTree: { cost: 0 } });
-				await this.#secrets.load(this.sessionManager.getBranch());
-				this.#bash.markSessionTransition(bashTransition);
-				this.#advisors.clearCost();
-				sessionTransitioned = true;
-			} finally {
-				this.#bash.finishSessionTransition(bashTransition, sessionTransitioned);
+			if (this.sessionManager.getSessionId() !== sessionId || this.sessionManager.getLeafId() !== leafId) {
+				throw new Error("Cannot branch /btw: session changed since /btw started");
 			}
-
-			this.#prunedTerminalFailure = undefined;
-			this.#clearSessionScopedToolState();
-
-			this.#rehydrateCheckpointRewindState();
-			this.sessionManager.appendMessage({
-				role: "user",
-				content: [{ type: "text", text: question }, ...(promotedImages ?? [])],
-				attribution: "user",
-				timestamp: Date.now(),
-			});
-			this.sessionManager.appendMessage(sanitizeAssistantForReparentedHistory(assistantMessage));
-			this.#todo.syncFromBranch();
-			this.#scheduledPrompts.reload();
-			this.#syncBranchRegistries();
-			this.#freshProviderSessionId = undefined;
-			this.#adoptInheritedProviderPromptCacheKey();
-			this.#syncAgentSessionId();
-			this.#memory.rekeyForCurrentSessionId();
-			await this.#memory.resetContextForNewTranscript();
-
-			const sessionContext = this.buildDisplaySessionContext();
-
-			if (this.#extensionRunner) {
-				await this.#extensionRunner.emit({
-					type: "session_branch",
-					reason: "btw",
-					previousSessionFile,
-				});
-			}
-
-			this.replaceMessagesFromSessionContext(sessionContext.messages);
-			this.#advisors.resetSessionState();
-			this.#closeCodexProviderSessionsForHistoryRewrite();
-			advisorRecordersDetached = false;
-			await this.#reconcileModeAfterTransition();
-
-			return { cancelled: false, sessionFile: this.sessionFile };
+			this.#promptGeneration++;
+			this.sessionManager.createBranchedSession(leafId, { trigger: "btw", subagentTree: { cost: 0 } });
+			await this.#secrets.load(this.sessionManager.getBranch());
+			this.#bash.markSessionTransition(bashTransition);
+			sessionTransitioned = true;
 		} finally {
-			if (advisorRecordersDetached) {
-				if (sessionTransitioned) this.#advisors.resetSessionState();
-				else this.#advisors.reattachRecorderFeeds();
-			}
+			this.#bash.finishSessionTransition(bashTransition, sessionTransitioned);
 		}
+
+		this.#prunedTerminalFailure = undefined;
+		this.#clearSessionScopedToolState();
+		this.#rehydrateCheckpointRewindState();
+		this.sessionManager.appendMessage({
+			role: "user",
+			content: [{ type: "text", text: question }, ...(promotedImages ?? [])],
+			attribution: "user",
+			timestamp: Date.now(),
+		});
+		this.sessionManager.appendMessage(sanitizeAssistantForReparentedHistory(assistantMessage));
+		this.#todo.syncFromBranch();
+		this.#scheduledPrompts.reload();
+		this.#syncBranchRegistries();
+		this.#freshProviderSessionId = undefined;
+		this.#adoptInheritedProviderPromptCacheKey();
+		this.#syncAgentSessionId();
+
+		const sessionContext = this.buildDisplaySessionContext();
+
+		if (this.#extensionRunner) {
+			await this.#extensionRunner.emit({
+				type: "session_branch",
+				reason: "btw",
+				previousSessionFile,
+			});
+		}
+
+		this.replaceMessagesFromSessionContext(sessionContext.messages);
+		this.#closeCodexProviderSessionsForHistoryRewrite();
+		await this.#reconcileModeAfterTransition();
+
+		return { cancelled: false, sessionFile: this.sessionFile };
 	}
 
 	// =========================================================================
@@ -16526,7 +14505,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			 * answer. Branches a new toolResult sibling instead of landing on
 			 * the original one.
 			 */
-			reanswerAskResult?: AgentToolResult<AskToolDetails>;
+			reanswerAskResult?: AgentToolResult<Record<string, unknown>>;
 			/**
 			 * Refuse with {@link SessionBusyError} when work started while the hooks
 			 * or the branch summary were awaited, before any tree change is made.
@@ -16816,15 +14795,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 		// Update agent state — build display context to populate agent messages.
 		const stateContext = this.sessionManager.buildSessionContext({
-			maxFrameDataBytes: frameDataBytesBudget(this.model),
 			model: this.model,
-			retainedMessageTokenBudget: cfgCompactionV2RetainedMessageBudget.get(this.settings),
 		});
 		await this.#secrets.load(this.sessionManager.getBranch(), this.#obfuscator?.getNamedSecrets());
 		const displayContext = this.#withEvalStateContext(stateContext);
 		this.replaceMessagesFromSessionContext(displayContext.messages);
 		this.#rehydrateCheckpointRewindState();
-		this.#advisors.resetSessionState({ preserveCost: true });
 		this.#todo.syncFromBranch();
 		this.#syncBranchRegistries();
 		this.#closeCodexProviderSessionsForHistoryRewrite();
@@ -16851,9 +14827,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				fromExtension: summaryText ? fromExtension : undefined,
 			});
 			const rawContext = this.sessionManager.buildSessionContext({
-				maxFrameDataBytes: frameDataBytesBudget(this.model),
 				model: this.model,
-				retainedMessageTokenBudget: cfgCompactionV2RetainedMessageBudget.get(this.settings),
 			});
 			return {
 				editorText,
@@ -16904,24 +14878,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * `ask` toolCall, or the arguments can't be resolved — the caller falls
 	 * back to a plain leaf move rather than opening a picker with bad data.
 	 */
-	#recoverAskReanswerHtml(parentId: string | null, toolCallId: string): string | undefined {
-		let current = parentId;
-		while (current !== null) {
-			const entry = this.sessionManager.getEntry(current);
-			if (!entry) return undefined;
-			if (entry.type === "message") {
-				if (entry.message.role === "assistant") {
-					const toolCall = entry.message.content.find(
-						(block): block is AgentToolCall => block.type === "toolCall" && block.id === toolCallId,
-					);
-					if (!toolCall) return undefined;
-					if (toolCall.name !== "ask") return undefined;
-					return recoverAskHtml(toolCall.arguments);
-				}
-				if (entry.message.role === "user") return undefined;
-			}
-			current = entry.parentId;
-		}
+	#recoverAskReanswerHtml(_parentId: string | null, _toolCallId: string): string | undefined {
 		return undefined;
 	}
 
@@ -17012,34 +14969,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * Advisors bill apart, as their dollars do. Undefined until a call reported a charge or missed its frame.
 	 */
 	getSessionAiu(): AiuTotals | undefined {
-		return sessionTreeAiu(this.sessionManager.getUsageStatistics(), this.getSubagentTreeSpend());
+		const stats = this.sessionManager.getUsageStatistics();
+		return stats.aiuNano > 0 ? { nano: stats.aiuNano, unknownCalls: 0 } : undefined;
 	}
 
-	/**
-	 * Spend (dollars and AI credits) of this session's subagent tree, descendants included and its own
-	 * advisors excluded: the one sum the status line, `/session`, ACP and RPC report. Reads the registry
-	 * only; a host that needs subagents persisted by an earlier process awaits
-	 * {@link hydratePersistedSubagents} first. A main session finds its subagents by the session id their
-	 * records name, file or none; a subagent session, its own by their transcripts. Unnamed file-less
-	 * subagents count while the observers attached by {@link attachSubagentObservers} track them.
-	 */
-	getSubagentTreeSpend(): AgentTreeSpend {
-		const tools = this.#evalToolSession;
-		const isMain = (tools?.taskDepth ?? 0) === 0 && tools?.getRootSessionId?.() === undefined;
-		return sumSubagentTreeCost({
-			refs: AgentRegistry.global().list(),
-			observers: this.#subagentObservers,
-			rootSessionFile: this.sessionFile,
-			rootSessionId: isMain ? this.sessionManager.getSessionId() : undefined,
-			sessionCosts: this.#subagentSpend,
-		});
-	}
-
-	/**
-	 * Move the subagents recorded under `previousSessionId` onto this session's id after a fork or branch that
-	 * copied their transcripts: they count in its tree now as they will when its file is restored. The fork's
-	 * baseline holds their spend so far, so its counters still start at zero.
-	 */
 	#carrySubagentTree(previousSessionId: string): void {
 		const registry = AgentRegistry.global();
 		const rootSessionId = this.sessionManager.getSessionId();
@@ -17048,39 +14981,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 	}
 
-	/** Count the file-less subagents `observers` tracks live (a `--no-session` root's) in the tree spend. */
-	attachSubagentObservers(observers: SessionObserverRegistry): void {
-		this.#subagentObservers = observers;
+	getSubagentTreeSpend(): { cost: number; aiu?: AiuTotals } {
+		return { cost: 0 };
 	}
 
-	/**
-	 * Register the subagent and advisor transcripts persisted under this session's file (with their usage
-	 * history) as parked registry refs, so a resumed tree's spend counts before anything opens the Agent
-	 * Hub. Scans once per stay on a root: switching away and back scans again (another root's scan may have
-	 * re-targeted shared ids), and a scan cut short by the switch is not kept as done. Never rejects.
-	 */
 	hydratePersistedSubagents(): Promise<void> {
-		const root = this.sessionFile;
-		if (!root || !this.sessionManager.isSessionOnDisk()) return Promise.resolve();
-		if (this.#subagentHydration?.root === root) return this.#subagentHydration.promise;
-		const promise: Promise<void> = registerPersistedSubagents(AgentRegistry.global(), root, {
-			shouldContinue: () => this.sessionFile === root,
-		})
-			.catch(error => {
-				logger.warn("Persisted subagent cost hydration failed", { rootSessionFile: root, error: String(error) });
-			})
-			.then(() => {
-				if (this.sessionFile !== root && this.#subagentHydration?.promise === promise) {
-					this.#subagentHydration = undefined;
-				}
-			});
-		this.#subagentHydration = { root, promise };
-		return promise;
-	}
-
-	#goalUsage(): GoalTokenUsage {
-		const { input, output, cacheRead, cacheWrite } = this.#stats.getTokenTotals();
-		return { input, output, cacheRead, cacheWrite };
+		return Promise.resolve();
 	}
 
 	/**
@@ -17752,20 +15658,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * @param outputPath Optional output path
 	 * @param useUserThemes Bundle the dark and light TUI themes selected in settings
 	 */
-	async exportToHtml(outputPath?: string, useUserThemes = false): Promise<string> {
-		// Lazy import: the export module embeds the HTML template and pre-built
-		// tool renderers as text; only `/export` should pay that load.
-		const { exportSessionToHtml } = await import("../export/html");
-		return exportSessionToHtml(this.sessionManager, this.state, {
-			outputPath,
-			palette: useUserThemes ? "theme" : "web",
-			themeNames: useUserThemes
-				? {
-						dark: cfgThemeDark.get(this.settings),
-						light: cfgThemeLight.get(this.settings),
-					}
-				: undefined,
-		});
+	async exportToHtml(_outputPath?: string, _useUserThemes = false): Promise<string> {
+		throw new Error("HTML export is not available in this build");
 	}
 
 	// =========================================================================
@@ -17846,107 +15740,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * `### Tool Call`/`### Tool Result`).
 	 */
 	formatSessionAsText(): string {
-		return formatSessionDumpText({
-			messages: this.messages,
-			systemPrompt: this.agent.state.systemPrompt,
-			model: this.agent.state.model,
-			thinkingLevel: this.thinkingLevel,
-			tools: this.agent.state.tools,
-			inlineToolDescriptors: this.agent.pruneToolDescriptions,
-		});
+		return "";
 	}
 
-	/**
-	 * Write `/dump all` to an auto-named zip in `os.tmpdir()`: `session.md` (the
-	 * {@link formatSessionAsText} transcript), `llm-request.json` (the
-	 * {@link dumpLlmRequestToTmpDir} payload), and one `subagents/<path>.md` per
-	 * persisted subagent transcript stored next to the session file, nested
-	 * subagents included. Subagents still live in this process also carry their
-	 * registry status, last activity, pending tool calls, and the in-flight
-	 * assistant turn that is not persisted yet. Subagents with no messages and
-	 * no in-flight turn are skipped. A subagent discovery failure still writes
-	 * the main dump and is reported in `subagentError`.
-	 *
-	 * The archive persists on disk and may contain raw context/secrets.
-	 *
-	 * @returns the archive path and member names, or `undefined` when the main
-	 * session has no messages.
-	 */
-	async dumpSessionArchiveToTmpDir(): Promise<SessionDumpArchive | undefined> {
-		const messages = this.messages;
-		if (messages.length === 0) return undefined;
-		const entries: Array<readonly [string, string]> = [["session.md", `${this.formatSessionAsText()}\n`]];
-		try {
-			entries.push(["llm-request.json", await this.#formatLlmRequestJson(messages)]);
-		} catch (error) {
-			// Best-effort like the `/dump` sidecar: the transcripts are still archived.
-			logger.warn("Failed to build LLM request JSON for dump", { error: String(error) });
-		}
-		const sessionFile = this.sessionManager.getSessionFile();
-		let subSessions: Record<string, SubSession> = {};
-		let subagentError: string | undefined;
-		try {
-			if (sessionFile) subSessions = await collectSubSessions(sessionFile);
-		} catch (error) {
-			subagentError = error instanceof Error ? error.message : String(error);
-			logger.warn("Failed to collect subagent transcripts for dump", { sessionFile, error: subagentError });
-		}
-		const liveByFile = new Map<string, AgentRef>();
-		for (const ref of AgentRegistry.global().list()) {
-			if (ref.session && ref.sessionFile) liveByFile.set(path.resolve(ref.sessionFile), ref);
-		}
-		const subagentRoot = sessionFile?.endsWith(".jsonl") ? sessionFile.slice(0, -6) : undefined;
-		let subagentCount = 0;
-		for (const [key, sub] of Object.entries(subSessions)) {
-			const context = buildSessionContext(sub.entries, sub.leafId);
-			const liveRef = subagentRoot
-				? liveByFile.get(path.resolve(path.join(subagentRoot, ...key.split("/")) + ".jsonl"))
-				: undefined;
-			const live = liveRef ? captureLiveDumpState(liveRef) : undefined;
-			if (context.messages.length === 0 && !live?.streamMessage) continue;
-			const text = formatSubagentDumpText({
-				key,
-				messages: context.messages,
-				model: context.models.default,
-				thinkingLevel: context.thinkingLevel,
-				aborted: sub.aborted,
-				live,
-			});
-			entries.push([`subagents/${key}.md`, `${text}\n`]);
-			subagentCount++;
-		}
-		const filePath = path.join(os.tmpdir(), `omp-dump-${Snowflake.next()}.zip`);
-		await writeArchive(filePath, "zip", entries);
-		return { path: filePath, files: entries.map(([name]) => name), subagentCount, subagentError };
+	async dumpSessionArchiveToTmpDir(): Promise<undefined> {
+		return undefined;
 	}
 
-	/**
-	 * Write `/dump anon` to an auto-named zip in `os.tmpdir()`: `session.jsonl`
-	 * and one `subagents/<path>.jsonl` per persisted subagent, anonymized with one
-	 * shared token table (see {@link anonymizeSessionTranscripts}).
-	 *
-	 * @returns the archive path and member names, or `undefined` when the main
-	 * session has no messages.
-	 */
-	async dumpAnonymizedArchiveToTmpDir(): Promise<SessionDumpArchive | undefined> {
-		if (this.messages.length === 0) return undefined;
-		const result = await anonymizeSessionTranscripts({
-			header: this.sessionManager.getHeader(),
-			entries: this.sessionManager.getEntries(),
-			sessionFile: this.sessionManager.getSessionFile(),
-			malformedRecords: this.sessionManager.loadedMalformedRecords,
-		});
-		const filePath = path.join(os.tmpdir(), `omp-dump-anon-${Snowflake.next()}.zip`);
-		await writeArchive(filePath, "zip", result.files);
-		return {
-			path: filePath,
-			files: result.files.map(([name]) => name),
-			subagentCount: result.subagentCount,
-			subagentError: result.subagentError,
-			anonymized: true,
-			malformed: result.malformed,
-			unreadable: result.unreadable,
-		};
+	async dumpAnonymizedArchiveToTmpDir(): Promise<undefined> {
+		return undefined;
 	}
 
 	/**
@@ -17995,29 +15797,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 *
 	 * @returns true when the advisor is actively running after the call.
 	 */
-	setAdvisorEnabled(enabled: boolean): boolean {
-		return this.#advisors.setAdvisorEnabled(enabled);
+	setAdvisorEnabled(_enabled: boolean): boolean {
+		return false;
 	}
 
-	/**
-	 * Reactivate an advisor that resolved to `no_model` at construction because a
-	 * discovery-backed provider had not populated the model registry yet. Awaits
-	 * the initial background refresh, then rebuilds the advisor and emits
-	 * `model_changed` so the status line reflects the now-active advisor. See #9010.
-	 */
-	async #retryInactiveAdvisorAfterModelDiscovery(): Promise<void> {
-		if (this.#isDisposed || !this.#advisors.hasInactiveNoModelAdvisor()) return;
-		await this.#modelRegistry.awaitInitialBackgroundRefresh(this.#modelDiscoveryAbortController.signal);
-		if (this.#isDisposed) return;
-		if (this.#advisors.retryAfterModelDiscovery()) this.#emit({ type: "model_changed" });
-	}
-
-	/**
-	 * Run the retry.fallbackChains validation a `deferRetryFallbackValidation`
-	 * session skipped at construction. Validation composes the catalog slice of
-	 * every provider a chain names, so interactive startup runs it after the
-	 * first frame; the header picks the warnings up via `config_warnings_changed`.
-	 */
 	validateRetryFallbackChains(): void {
 		if (this.#isDisposed || !this.#fallbackChainValidationDeferred) return;
 		this.#fallbackChainValidationDeferred = false;
@@ -18027,15 +15810,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		void this.#revalidateFallbackChainsAfterModelDiscovery();
 	}
 
-	/**
-	 * Re-run retry.fallbackChains validation once the initial background discovery
-	 * settles. Startup validation suppresses "unknown model" warnings for
-	 * config-declared discovery providers whose cold cache left the registry empty
-	 * (#10048); this retracts the ones discovery resolved and surfaces any that
-	 * stayed unknown. Uses {@link ModelRegistry.awaitInitialBackgroundRefresh}
-	 * because the CLI starts that refresh right after the session is built, so an
-	 * in-flight snapshot taken in the constructor would always miss it.
-	 */
 	async #revalidateFallbackChainsAfterModelDiscovery(): Promise<void> {
 		if (this.#isDisposed || !this.#recovery.hasPendingDiscoveryDeferredFallbackValidation()) return;
 		await this.#modelRegistry.awaitInitialBackgroundRefresh(this.#modelDiscoveryAbortController.signal);
@@ -18045,12 +15819,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 	}
 
-	/**
-	 * Move registry warnings produced by the initial background discovery into
-	 * {@link configWarnings} so the interactive header shows them. Startup drains
-	 * the registry before discovery runs, so a discovery-time warning (an
-	 * env-redirected built-in provider failing) would otherwise only be logged.
-	 */
 	async #surfaceModelRegistryWarningsAfterDiscovery(): Promise<void> {
 		if (this.#isDisposed || typeof this.#modelRegistry.awaitInitialBackgroundRefresh !== "function") return;
 		await this.#modelRegistry.awaitInitialBackgroundRefresh(this.#modelDiscoveryAbortController.signal);
@@ -18061,33 +15829,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#emit({ type: "config_warnings_changed" });
 	}
 
-	/**
-	 * Rebind the active model to its refreshed registry entry once the initial
-	 * background discovery settles.
-	 *
-	 * Startup resolves the active model from the pre-discovery catalog snapshot
-	 * (`main.ts` fires `refreshInBackground` only after the session is built), so
-	 * a discovery-backed provider that re-clamps or splits a selector after the
-	 * fact leaves the live model holding stale metadata. GitHub Copilot caps a
-	 * tiered base selector (e.g. `github-copilot/gpt-5.6-sol`) to its default-tier
-	 * context window and synthesizes a separate `-1m` sibling only during live
-	 * discovery; the bundled base entry still carries the full long-context
-	 * window, so a fresh session runs with the 1.05M window that contradicts the
-	 * 400K catalog value until the user re-selects the same model. Re-look-up the
-	 * active selector post-discovery and, when its context window changed, fold
-	 * the refreshed spec into the live model. Same selector, so this is a metadata
-	 * refresh with no provider-session reset; reconcile model-dependent tools and
-	 * append-only state before `model_changed` notifies the status line and RPC
-	 * subscribers. Issue #10488.
-	 */
 	async #rebindActiveModelAfterModelDiscovery(): Promise<void> {
 		const boundAtStartup = this.model;
 		if (this.#isDisposed || !boundAtStartup) return;
 		if (typeof this.#modelRegistry.awaitInitialBackgroundRefresh !== "function") return;
 		await this.#modelRegistry.awaitInitialBackgroundRefresh(this.#modelDiscoveryAbortController.signal);
 		if (this.#isDisposed) return;
-		// Only silently re-metadata the startup-bound selector: bail if the user
-		// switched models while discovery was in flight.
 		const current = this.model;
 		if (!current || !routedModelsAreEqual(current, boundAtStartup)) return;
 		const found = this.#modelRegistry.find(current.provider, current.id);
@@ -18099,187 +15846,76 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#emit({ type: "model_changed" });
 	}
 
-	/**
-	 * Toggle the advisor setting and start/stop the runtime accordingly.
-	 *
-	 * @returns true when the advisor is actively running after the call.
-	 */
 	toggleAdvisorEnabled(): boolean {
-		return this.#advisors.toggleAdvisorEnabled();
+		return false;
 	}
 
-	/**
-	 * Replace the live advisor roster from an edited `WATCHDOG.yml` (the `/advisor
-	 * configure` save path). Swaps the configs + shared baseline, then rebuilds the
-	 * runtimes in place so the change applies without a restart. When the advisor is
-	 * disabled the new configs are simply stored for the next enable.
-	 *
-	 * @returns the number of advisors active after the rebuild.
-	 */
 	applyAdvisorConfigs(
-		advisors: AdvisorConfig[],
-		sharedInstructions: string | undefined,
-		sharedMaxNotesPerUpdate?: number,
+		_advisors: unknown[],
+		_sharedInstructions: string | undefined,
+		_sharedMaxNotesPerUpdate?: number,
 	): number {
-		return this.#advisors.applyAdvisorConfigs(advisors, sharedInstructions, sharedMaxNotesPerUpdate);
+		return 0;
 	}
 
-	/** Reload the advisor roster and its imported instructions from disk. */
 	reloadAdvisorConfigs(): Promise<{ count: number; warnings: string[] }> {
-		return this.#advisors.reloadConfigs();
+		return Promise.resolve({ count: 0, warnings: [] });
 	}
 
-	/**
-	 * Refresh the project context prompt advisor sessions run against after
-	 * context files change on `/reload-plugins`. Rebuilds live advisor runtimes so
-	 * they stop evaluating turns against stale `AGENTS.md` instructions.
-	 */
-	setAdvisorContextPrompt(contextPrompt: string | undefined): void {
-		this.#advisors.setContextPrompt(contextPrompt);
-	}
+	setAdvisorContextPrompt(_contextPrompt: string | undefined): void {}
 
-	/**
-	 * Refresh the memory backend instructions advisor sessions run against.
-	 * Store-only: live advisors pick the new value up at their next runtime
-	 * build (compaction, reset, toggle) — see `SessionAdvisors#setMemoryPrompt`.
-	 */
-	setAdvisorMemoryPrompt(memoryPrompt: string | undefined): void {
-		this.#advisors.setMemoryPrompt(memoryPrompt);
-	}
+	setAdvisorMemoryPrompt(_memoryPrompt: string | undefined): void {}
 
-	/**
-	 * Whether the advisor setting is enabled for this session.
-	 */
 	isAdvisorEnabled(): boolean {
-		return this.#advisors.isAdvisorEnabled();
+		return false;
 	}
 
-	/**
-	 * Whether a live advisor agent is attached to this session. True only when
-	 * `advisor.enabled` is set for this session (subagents opt in per agent via
-	 * frontmatter `advisor` / `task.agentAdvisor`) AND a model resolved for the
-	 * `advisor` role — i.e. the actual runtime exists, not merely the setting.
-	 * Drives the status-line badge and `/dump advisor`.
-	 */
 	isAdvisorActive(): boolean {
-		return this.#advisors.isAdvisorActive();
+		return false;
 	}
 
-	/**
-	 * The names of the tools available to advisors this session (the pool a
-	 * `/advisor configure` editor lists). The advisor is a full agent, so this is the
-	 * full built tool set; a tool whose optional factory returns null (e.g. lsp with
-	 * no servers) is absent.
-	 */
 	getAdvisorAvailableToolNames(): string[] {
-		return this.#advisors.getAdvisorAvailableToolNames();
+		return [];
 	}
 
-	/**
-	 * The live advisor `Agent`, or `undefined` when no advisor runtime is
-	 * attached. Surfaced for diagnostics (`/dump advisor` already serializes
-	 * its transcript via {@link formatAdvisorHistoryAsText}) and so callers can
-	 * verify the advisor inherits the session's provider-shaping options
-	 * (`streamFn`, `promptCacheKey`, `providerSessionState`, ...).
-	 */
 	getAdvisorAgent(): Agent | undefined {
-		return this.#advisors.getAdvisorAgent();
+		return undefined;
 	}
 
-	/** WATCHDOG.yml problems from startup discovery; shown by the UI once it is ready. */
 	getAdvisorConfigWarnings(): readonly string[] {
-		return this.#advisors.configWarnings;
+		return [];
 	}
 
-	/**
-	 * Lightweight advisor status for the status line: returns just the configured
-	 * flag and per-advisor name/status without computing token/cost breakdowns.
-	 * Avoids re-tokenizing the advisor transcript on every render frame.
-	 */
 	getAdvisorStatusOverview(): { configured: boolean; advisors: AdvisorStatusOverviewEntry[] } {
-		return this.#advisors.getAdvisorStatusOverview();
+		return { configured: false, advisors: [] };
 	}
 
-	/** Return cumulative cost recorded for the current session's advisor activity. */
 	getAdvisorCost(): number {
-		return this.#advisors.getAdvisorCost();
+		return 0;
 	}
 
-	/**
-	 * Begin backfilling advisor spend recorded before this resume, off the
-	 * critical path. A large transcript would otherwise block startup while
-	 * the file is streamed; the status-line total hydrates once the scan
-	 * settles.
-	 */
-	beginInitialAdvisorCostRestore(): void {
-		let stale = false;
-		const unregisterSessionChange = this.registerSessionChangeCallback(() => {
-			stale = true;
-		});
-		const snapshot = this.#advisors.beginCostRestoreSnapshot();
-		const providersBySlug = new Map<string, Set<string>>();
-		this.#advisorCostRestore = loadAdvisorTranscriptCosts(this.sessionFile, {
-			beforeSnapshot: snapshot.ready,
-			onSnapshot: snapshot.release,
-			shouldContinue: () => !stale && !this.isDisposed,
-			providersBySlug,
-		})
-			.then(costs => {
-				if (stale || this.isDisposed) return;
-				this.restoreInitialAdvisorCosts(costs, snapshot.costsAtSnapshot, providersBySlug);
-				this.#emit({ type: "advisor_cost_changed" });
-			})
-			.catch(err => logger.debug("advisor cost restore failed", { err: String(err) }))
-			.finally(() => {
-				snapshot.release();
-				unregisterSessionChange();
-			});
-	}
+	beginInitialAdvisorCostRestore(): void {}
 
-	/** Resolves once {@link beginInitialAdvisorCostRestore}'s scan has settled. */
 	get advisorCostRestore(): Promise<void> {
-		return this.#advisorCostRestore;
+		return Promise.resolve();
 	}
 
-	/**
-	 * Restore persisted advisor spend plus the process-local delta billed after
-	 * `costsAtSnapshot`. The recorder barrier fixes every transcript's byte length
-	 * after capturing that baseline, so a turn completed while the scan runs is added
-	 * exactly once.
-	 */
-	restoreInitialAdvisorCosts(
-		costs: ReadonlyMap<string, number>,
-		costsAtSnapshot: ReadonlyMap<string, number> = new Map(),
-		providersBySlug?: ReadonlyMap<string, ReadonlySet<string>>,
-	): void {
-		this.#advisors.restoreInitialCost(costs, costsAtSnapshot, providersBySlug);
-	}
-	/** Return whether any active or configured advisor is running on an OAuth/subscription model. */
+	restoreInitialAdvisorCosts(): void {}
+
 	isAdvisorUsingSubscription(): boolean {
-		return this.#advisors.isUsingSubscription();
+		return false;
 	}
-	/**
-	 * Return structured advisor stats for the status command and TUI panel.
-	 */
+
 	getAdvisorStats(): AdvisorStats {
-		return this.#advisors.getAdvisorStats();
+		return { count: 0, totalCost: 0, advisors: [] };
 	}
 
-	/**
-	 * Format a concise advisor status line for ACP/text output.
-	 */
 	formatAdvisorStatus(): string {
-		return this.#advisors.formatAdvisorStatus();
+		return "";
 	}
 
-	/**
-	 * Format the advisor agent's own transcript (its system prompt, config,
-	 * tools, and the markdown deltas it received plus its thinking/advise/read
-	 * calls) as plain text — the advisor-side equivalent of
-	 * {@link formatSessionAsText}. Returns null when no advisor is active.
-	 */
-	formatAdvisorHistoryAsText(options?: { compact?: boolean }): string | null {
-		return this.#advisors.formatAdvisorHistoryAsText(options);
+	formatAdvisorHistoryAsText(): string | null {
+		return null;
 	}
 
 	// =========================================================================

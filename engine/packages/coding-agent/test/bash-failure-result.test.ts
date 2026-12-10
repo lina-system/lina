@@ -7,9 +7,7 @@ import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { BashTool } from "@oh-my-pi/pi-coding-agent/tools/bash";
 import { formatRawOutputNotice } from "@oh-my-pi/pi-coding-agent/tools/output-meta-format";
 import { Shell } from "@oh-my-pi/pi-natives";
-import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import { toolText } from "./helpers/tool-text";
 
 afterEach(() => {
 	mock.restore();
@@ -41,16 +39,6 @@ function output(result: { content: readonly { type: string; text?: string }[] })
 }
 
 describe("BashTool execution results", () => {
-	it("persists a bounded trace that keeps the newest replay records", async () => {
-		const tool = new BashTool(makeSession());
-		const result = await tool.execute("call-large-trace", { command: "printf '%0600000d' 0" }, undefined, () => {});
-		const trace = result.details?.trace;
-		expect(trace).toBeDefined();
-		expect(JSON.stringify(trace).length).toBeLessThan(400_000);
-		expect(trace?.historyTruncated).toBe(true);
-		expect(trace?.history?.some(event => event.kind === "Output")).toBe(true);
-	});
-
 	it("flags and notes output the shell stopped delivering, keeping a successful exit", async () => {
 		const realRun = Shell.prototype.run;
 		spyOn(Shell.prototype, "run").mockImplementation(async function (this: Shell, options, onChunk) {
@@ -83,14 +71,9 @@ describe("BashTool execution results", () => {
 			command: `printf '[took %.2fs]\\n' ${wallTimeMs / 1000}`,
 		};
 		const result = await tool.execute("call-timing-output", args);
-		const timingOutput = `[took ${(wallTimeMs / 1000).toFixed(2)}s]`;
 		const text = output(result);
 		expect(result.details?.wallTimeMs).toBe(wallTimeMs);
 		expect(text.match(/\[took \d+\.\d{2}s\]/gu)).toHaveLength(noticeCount);
-		for (const expanded of [false, true]) {
-			const rendered = toolText({ name: "bash", args, result, expanded });
-			expect(rendered.match(/\[took \d+\.\d{2}s\]/gu)).toEqual([timingOutput]);
-		}
 	});
 
 	it.each([
@@ -237,8 +220,6 @@ describe("BashTool execution results", () => {
 			expect(output(result)).toContain(formatRawOutputNotice("1"));
 			expect(output(result)).not.toContain("Minimized");
 			expect(await Bun.file(temp.join("1.log")).text()).toBe(originalText);
-			const rendered = toolText({ name: "bash", args, result, width: 160 });
-			expect(rendered).toContain(`${currentTheme().symbols.symbol("icon.minimize")} lint 1.9KB → 27B`);
 		},
 	);
 

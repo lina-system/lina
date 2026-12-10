@@ -39,188 +39,23 @@ path = "tests/engine_talk.rs"
 required-features = ["engine"]
 
 [[test]]
-name = "agent_settings"
-path = "tests/agent_settings.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "automations"
-path = "tests/automations.rs"
-required-features = ["engine"]
-
-[[test]]
 name = "contract"
 path = "tests/contract.rs"
 required-features = ["engine"]
 
 [[test]]
-name = "events"
-path = "tests/events.rs"
+name = "engine_api"
+path = "tests/engine_api.rs"
 required-features = ["engine"]
 
 [[test]]
-name = "questions"
-path = "tests/questions.rs"
+name = "goal_suite"
+path = "tests/goal_suite.rs"
 required-features = ["engine"]
 
 [[test]]
-name = "channel_passes"
-path = "tests/channel_passes.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal"
-path = "tests/goal.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_answer"
-path = "tests/goal_answer.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_area"
-path = "tests/goal_area.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_ask"
-path = "tests/goal_ask.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_card"
-path = "tests/goal_card.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_close"
-path = "tests/goal_close.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_close_source"
-path = "tests/goal_close_source.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_decision"
-path = "tests/goal_decision.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_end"
-path = "tests/goal_end.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_files"
-path = "tests/goal_files.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_ground"
-path = "tests/goal_ground.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_no_machine"
-path = "tests/goal_no_machine.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_owner"
-path = "tests/goal_owner.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_proven_tool"
-path = "tests/goal_proven_tool.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_purpose"
-path = "tests/goal_purpose.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_read"
-path = "tests/goal_read.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_reask"
-path = "tests/goal_reask.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_rename"
-path = "tests/goal_rename.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_title"
-path = "tests/goal_title.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_watch"
-path = "tests/goal_watch.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "goal_web"
-path = "tests/goal_web.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "handoff"
-path = "tests/handoff.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "run_brief"
-path = "tests/run_brief.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "task_purpose"
-path = "tests/task_purpose.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "task_secrets"
-path = "tests/task_secrets.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "tick"
-path = "tests/tick.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "todo_ceiling"
-path = "tests/todo_ceiling.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "todo_endable"
-path = "tests/todo_endable.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "todo_twin"
-path = "tests/todo_twin.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "tool_row_needs"
-path = "tests/tool_row_needs.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "verify"
-path = "tests/verify.rs"
+name = "todo_suite"
+path = "tests/todo_suite.rs"
 required-features = ["engine"]
 
 [[test]]

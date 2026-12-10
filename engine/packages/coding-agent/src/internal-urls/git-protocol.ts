@@ -15,7 +15,7 @@ import * as path from "node:path";
 import type { VcsCommitDetails, VcsDiffOptions, VcsGitRepo, VcsHeadState, VcsNumstatEntry } from "@oh-my-pi/pi-natives";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import gitDoc from "../prompts/internal-urls/git.md" with { type: "text" };
-import { resolveCwd } from "./forge-diff";
+import { AgentRegistry } from "../registry/agent-registry";
 import type {
 	InternalResource,
 	InternalUrl,
@@ -45,6 +45,15 @@ type ParsedGitUrl =
 
 /** What `git://diff[/…]` compares. */
 type GitDiffMode = "uncommitted" | "staged" | "unstaged" | "branch";
+
+function resolveCwd(context: ResolveContext | undefined): string {
+	if (context?.cwd) return context.cwd;
+	for (const ref of AgentRegistry.global().list()) {
+		const cwd = ref.session?.sessionManager?.getCwd();
+		if (cwd) return cwd;
+	}
+	return process.cwd();
+}
 
 // Passing options to localeCompare on every comparison stalls the UI on large tag sets.
 const compareTagVersions = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;

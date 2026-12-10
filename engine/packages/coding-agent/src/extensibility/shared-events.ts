@@ -16,8 +16,6 @@ import { type AgentMessage, isNonBlankContext, joinAdditionalContext } from "@oh
 import type { CompactionPreparation, CompactionResult } from "@oh-my-pi/pi-agent-core/compaction";
 import type { AssistantRetryRecovery, ImageContent, TextContent, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import type { Rule } from "../capability/rule";
-import type { Goal } from "../tools/details/goal";
-import type { GoalModeState } from "../goals/state";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry } from "../session/session-entries";
 import type { CacheWarmingAction, CacheWarmingRentMethod } from "../session/cache-warmer";
 import type { TodoItem } from "../tools/details/todo";
@@ -175,8 +173,8 @@ export interface SessionTreeEvent {
 /** Union of all session event types */
 export interface GoalUpdatedEvent {
 	type: "goal_updated";
-	goal: Goal | null;
-	state?: GoalModeState;
+	goal: unknown | null;
+	state?: unknown;
 }
 
 export type SessionEvent =
@@ -289,13 +287,13 @@ export interface TurnEndEvent {
 export interface AutoCompactionStartEvent {
 	type: "auto_compaction_start";
 	reason: "threshold" | "overflow" | "idle" | "incomplete";
-	action: "context-full" | "remote" | "handoff" | "shake" | "snapcompact";
+	action: "context-full" | "remote" | "handoff" | "shake";
 }
 
 /** Fired when auto-compaction ends */
 export interface AutoCompactionEndEvent {
 	type: "auto_compaction_end";
-	action: "context-full" | "remote" | "handoff" | "shake" | "snapcompact";
+	action: "context-full" | "remote" | "handoff" | "shake";
 	result: CompactionResult | undefined;
 	aborted: boolean;
 	willRetry: boolean;

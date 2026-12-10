@@ -145,7 +145,7 @@ describe("windows native addon staging", () => {
 				const mapping = Bun.mmap(file, { shared: false });
 				// Darwin's lsof can see open descriptors even for a non-image mmap.
 				if (process.platform === "darwin") openSync(file);
-				console.log("mapped:", mapping[0]);
+				console.log("mapped: " + mapping[0]);
 				await Bun.stdin.text();
 				console.log(mapping[0]);`,
 				addon,

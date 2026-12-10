@@ -10,7 +10,6 @@ import {
 	type HeldProcess,
 	type MinimizerOptions,
 	type PipeStreams,
-	PtySession,
 	RunTrace,
 	Shell,
 	type ShellCommands,
@@ -25,7 +24,6 @@ import { formatOutputIncompleteNotice, formatTimeoutNotice } from "../tools/deta
 import { formatRawOutputNotice } from "../tools/output-meta-format";
 import { $env } from "@oh-my-pi/pi-utils/env";
 import { isCmdShell, isExecutable, type ShellConfig } from "@oh-my-pi/pi-utils/procmgr";
-import { TerminalQueryResponder } from "@oh-my-pi/pi-utils/vterm";
 import { Settings } from "../config/settings";
 import type { MinimizedMeta } from "../tools/output-meta-format";
 import { type ArtifactAllocator, OutputSink, type OutputSummary } from "../tools/streaming-output";
@@ -36,15 +34,11 @@ import {
 } from "../tools/output-meta";
 import { quotePosixArgv } from "../utils/shell-quote";
 import { getOrCreateSnapshot } from "../utils/shell-snapshot";
-import { StreamNewlineNormalizer } from "../utils/stream-newlines";
 import { TerminalGraphicsDecoder } from "../utils/terminal-graphics";
 import { appendImageLinks } from "../utils/image-temp";
 import { loadDirenvEnv } from "./direnv";
 import { attachShellTrace } from "../tools/shell-viz";
 import { buildNonInteractiveEnv } from "./non-interactive-env";
-import { openDaemonTouch, type DaemonTouchRoute } from "../daemon/touch-client";
-import { TOUCH_ID_ENV, TOUCH_SOCK_ENV, TOUCH_SYNC_ENV, touchHookEnv } from "../eval/touch-hook/env";
-import { touchHookDir } from "../eval/touch-hook/stage";
 import {
 	cfgBashDirenv,
 	cfgBashDirenvLoadTimeoutMs,
@@ -230,8 +224,6 @@ const URL_CWD_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 /** Cadence of the `onTrace` poll while an embedded run is in flight. */
 const TRACE_POLL_MS = 80;
-/** Distinguishes embedded shell runs that share an enclosing tool call ID. */
-let touchStepSeq = 0;
 
 /**
  * Polls `trace` every {@link TRACE_POLL_MS} while the run is in flight and
@@ -694,108 +686,6 @@ function resolveUserShellConfig(settings: Settings, baseConfig: ShellConfig): Sh
 	};
 }
 
-/**
- * Env for the user-shell PTY path: keep the non-interactive guards (pagers,
- * editors, credential prompts) but restore color — the PTY makes stdout a
- * TTY, so TERM/NO_COLOR/CI are all that keep tools monochrome.
- */
-function buildUserShellPtyEnv(
-	shellEnv: Record<string, string>,
-	commandEnv: Record<string, string>,
-): Record<string, string> {
-	const env: Record<string, string> = { ...shellEnv, ...commandEnv, TERM: "xterm-256color" };
-	delete env.NO_COLOR;
-	delete env.CI;
-	return env;
-}
-
-/**
- * Run a user-shell command on a headless PTY. Interactive zsh/fish startup
- * (zle, job control, gitstatus) requires a real TTY — piping through the
- * embedded shell produces `can't change option: zle` noise and colorless
- * output. Raw bytes stream to `pty.onChunk` for virtual-terminal rendering;
- * the sink keeps the sanitized capture for the transcript and the model.
- */
-async function executeUserShellPty(run: {
-	shell: string;
-	args: string[];
-	command: string;
-	cwd: string | undefined;
-	env: Record<string, string>;
-	pty: BashPtyOptions;
-	timeoutMs: number | undefined;
-	signal: AbortSignal | undefined;
-	sink: OutputSink;
-	graphics: TerminalGraphicsDecoder;
-	dump: (notice?: string) => Promise<OutputSummary & { images?: ImageContent[] }>;
-}): Promise<BashResult> {
-	const session = new PtySession();
-	const newlines = new StreamNewlineNormalizer();
-	// Nothing plays terminal behind this PTY, so a probing program (gh, termenv)
-	// waits out its reply timeout (#10214). Answer its queries from the output.
-	// ConPTY answers its own session-start cursor handshake (crates/natives/src/pty.rs),
-	// so that one query stays unanswered on Windows.
-	const responder = new TerminalQueryResponder({ hostCursorHandshake: process.platform === "win32" });
-	const result = await session.startArgv(
-		{
-			application: run.shell,
-			args: [...ensureInteractiveShellArgs(run.shell, run.args), run.command],
-			cwd: run.cwd,
-			env: run.env,
-			timeoutMs: run.timeoutMs,
-			signal: run.signal,
-			cols: run.pty.cols,
-			rows: run.pty.rows,
-		},
-		(err, chunk) => {
-			if (err || !chunk) return;
-			const reply = responder.feed(chunk);
-			if (reply) {
-				try {
-					session.write(reply);
-				} catch {
-					// The command exited between its output and the reply.
-				}
-			}
-			run.pty.onChunk(chunk);
-			// Preserve raw bytes for the terminal display, but extract graphics
-			// before the transcript sink sanitizes or truncates the clean text.
-			const clean = run.graphics.push(chunk);
-			if (clean) run.sink.push(newlines.push(clean));
-		},
-		err => {
-			if (err) return;
-			run.pty.onStdin?.(data => {
-				try {
-					session.write(data);
-				} catch {
-					// The command exited between the keystroke and the write.
-				}
-			});
-		},
-	);
-	if (result.timedOut) {
-		return {
-			exitCode: undefined,
-			cancelled: true,
-			timedOut: true,
-			...(await run.dump(formatTimeoutNotice(run.timeoutMs))),
-		};
-	}
-	if (result.cancelled) {
-		return {
-			exitCode: undefined,
-			cancelled: true,
-			...(await run.dump("cancelled")),
-		};
-	}
-	return {
-		exitCode: result.exitCode,
-		cancelled: false,
-		...(await run.dump()),
-	};
-}
-
 export async function executeBash(command: string, options?: BashExecutorOptions): Promise<BashResult> {
 	const settings = await Settings.init();
 	const baseShellConfig = settings.getShellConfig();
@@ -803,25 +693,13 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 		options?.useUserShell === true ? resolveUserShellConfig(settings, baseShellConfig) : baseShellConfig;
 	const { shell, args, env: shellEnv, prefix } = shellConfig;
 	const bashShell = isBashShell(shell);
-	// `!` hotkey commands on zsh/fish run in a real PTY: interactive shell
-	// startup (zle, job control, gitstatus) needs a TTY, and tools only emit
-	// color when stdout is one. bash keeps the snapshot + embedded-shell path;
-	// `cd` keeps the persistent shell so the session cwd can follow it.
-	const ptyRequest = options?.pty;
-	const usePty =
-		ptyRequest !== undefined &&
-		options?.useUserShell === true &&
-		!bashShell &&
-		supportsAutoUserShell(shell) &&
-		$env.PI_NO_PTY !== "1" &&
-		!isPersistentShellCdCommand(command);
 	const minimizer = options?.minimize === false ? undefined : buildMinimizerOptions(cfgShellMinimizer.get(settings));
 
 	// Preserve the caller's logical cwd string. The embedded shell uses this value to update `PWD` and its
 	// internal working directory, so realpathing here collapses symlinks before the shell sees them.
 	const commandCwd = options?.cwd;
 	const virtualCwd = commandCwd !== undefined && URL_CWD_RE.test(commandCwd);
-	if (virtualCwd && (usePty || !options?.filesystem)) {
+	if (virtualCwd && !options?.filesystem) {
 		throw new Error(`Working directory ${commandCwd} needs the embedded shell with an injected filesystem`);
 	}
 	// Fold the repo's direnv/devenv env into the command + env so devenv tools
@@ -853,8 +731,8 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 
 	// Create output sink for truncation and artifact handling
 	const graphics = new TerminalGraphicsDecoder();
-	const onChunk = usePty ? undefined : options?.onChunk;
-	const onPreview = usePty ? undefined : options?.onPreview;
+	const onChunk = options?.onChunk;
+	const onPreview = options?.onPreview;
 	const sink: OutputSink = new OutputSink({
 		onChunk:
 			onChunk || onPreview
@@ -906,37 +784,11 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 		};
 	}
 
-	if (usePty && ptyRequest) {
-		const requestedMs = options?.timeout;
-		try {
-			return await executeUserShellPty({
-				shell,
-				args,
-				command: preflight.command,
-				cwd: commandCwd,
-				env: buildUserShellPtyEnv(shellEnv, commandEnv),
-				pty: ptyRequest,
-				timeoutMs: requestedMs === 0 ? undefined : Math.max(1_000, requestedMs ?? 300_000),
-				signal: options?.signal,
-				sink,
-				graphics,
-				dump,
-			});
-		} finally {
-			await sink.dispose();
-		}
-	}
-
 	// The embedded shell reads its builtin switches from the session env; a
 	// different env also keys a separate persistent session.
 	const sessionEnv = options?.gitGuard
 		? { ...shellEnv, PI_GIT_GUARD: "1", PI_GIT_GUARD_OVNFS: options.ovnfs ?? "" }
 		: shellEnv;
-	// Daemon-backed commands like ovnfs report over the touch channel even on Linux: the writes
-	// happen outside the invoking process tree. Only interpreter preloads are redundant with seccomp.
-	const touchTracked = Boolean(options?.filesystem?.onFileChange);
-	const seccompTracking = touchTracked && hasSeccompTracking();
-	const preloadHooks = touchTracked && !seccompTracking;
 	const shellOptions = {
 		sessionEnv,
 		snapshotPath: snapshotPath ?? undefined,
@@ -1039,7 +891,6 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 		timeoutTimer = setTimeout(onDeadline, fallbackTimeoutMs);
 	}
 
-	let touchRoute: DaemonTouchRoute | undefined;
 	let resetSession = false;
 	// Set when the command returns before its native run settled.
 	let unsettled: { run: Promise<ShellRunResult>; cleanup: Promise<void> } | undefined;
@@ -1055,11 +906,6 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 	};
 
 	try {
-		const hooks = preloadHooks ? touchHookEnv(await touchHookDir(), commandEnv) : undefined;
-		if (touchTracked) {
-			const step = commandEnv.PI_TOOL_CALL_ID || "bash";
-			touchRoute = await openDaemonTouch(`${step}:${++touchStepSeq}`);
-		}
 		if (userSignal?.aborted || runAbortController.signal.aborted) {
 			return {
 				exitCode: undefined,
@@ -1068,16 +914,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 				...(await dump("cancelled")),
 			};
 		}
-		const runEnv = touchRoute
-			? {
-					...commandEnv,
-					...hooks,
-					[TOUCH_SOCK_ENV]: touchRoute.sock,
-					[TOUCH_ID_ENV]: touchRoute.id,
-					[TOUCH_SYNC_ENV]: "0",
-					...(seccompTracking && options?.ovnfs ? { PI_TOUCH_OVNFS: options.ovnfs } : {}),
-				}
-			: commandEnv;
+		const runEnv = commandEnv;
 		const runPromise = executionShell.run(
 			{
 				command: finalCommand,
@@ -1221,7 +1058,6 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 	} finally {
 		settleTrace();
 		await sink.dispose();
-		touchRoute?.close();
 		if (timeoutTimer) {
 			clearTimeout(timeoutTimer);
 		}

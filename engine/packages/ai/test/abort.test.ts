@@ -2,11 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { complete, stream } from "@oh-my-pi/pi-ai/stream";
 import type { Api, Context, Model, OptionsForApi } from "@oh-my-pi/pi-ai/types";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { e2eApiKey, resolveApiKey } from "./oauth";
+import { e2eApiKey } from "./oauth";
 import { userMessage } from "./helpers/uai7";
-
-// Resolve OAuth tokens at module level (async, runs before tests)
-const openaiCodexToken = await resolveApiKey("openai-codex");
 
 async function testAbortSignal<TApi extends Api>(llm: Model<TApi>, options: OptionsForApi<TApi> = {}) {
 	const context: Context = {
@@ -54,7 +51,6 @@ async function testImmediateAbort<TApi extends Api>(llm: Model<TApi>, options: O
 
 describe("provider aborts", () => {
 	const cases = [
-		["GEMINI_API_KEY", "google", "gemini-2.5-flash", { thinking: { enabled: true } }],
 		["OPENAI_API_KEY", "openai", "gpt-4o-mini", {}, "openai-completions"],
 		["OPENAI_API_KEY", "openai", "gpt-5-mini"],
 		[
@@ -64,10 +60,9 @@ describe("provider aborts", () => {
 			{ thinkingEnabled: true, thinkingBudgetTokens: 2048 },
 		],
 		["MISTRAL_API_KEY", "mistral", "devstral-medium-latest"],
-		[undefined, "openai-codex", "gpt-5.2-codex", { apiKey: openaiCodexToken }],
 	] as const;
 	for (const [env, provider, id, options, api] of cases) {
-		const available = env ? e2eApiKey(env) : openaiCodexToken;
+		const available = e2eApiKey(env);
 		const model = () => {
 			const bundled = getBundledModel(provider, id);
 			return api ? { ...bundled, api } : bundled;

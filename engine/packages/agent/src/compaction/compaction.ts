@@ -10,7 +10,6 @@ import {
 	type Api,
 	type ApiKey,
 	type AssistantMessage,
-	type CodexCompactionContext,
 	type Context,
 	Effort,
 	type FetchImpl,
@@ -25,9 +24,6 @@ import {
 	withAuth,
 } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
-import { createOpenAICodexCompactionRequestContext } from "@oh-my-pi/pi-ai/providers/openai-codex-compaction";
-import type { OpenAICodexCompactionBody } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
-import type { InputItem as CodexInputItem } from "@oh-my-pi/pi-ai/providers/openai-codex/request-transformer";
 import { joinTextContent } from "@oh-my-pi/pi-ai/utils/text-content";
 import {
 	buildResponsesInput,
@@ -44,7 +40,6 @@ import { calculateCost } from "@oh-my-pi/pi-catalog/models";
 import { preferredDialect } from "@oh-my-pi/pi-catalog/identity";
 import { clampThinkingLevelForModel } from "@oh-my-pi/pi-catalog/model-thinking";
 import { isRecord, logger, prompt, withLoopPhase } from "@oh-my-pi/pi-utils";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 import { countContextOverrun } from "../output-budget";
 import { type AgentTelemetry, instrumentedCompleteSimple } from "../telemetry";
 import { ThinkingLevel } from "../thinking";
@@ -60,7 +55,7 @@ import {
 } from "./anthropic";
 import {
 	buildCompactionV2Request,
-	buildCompactionV2RequestFromBody,
+	type CompactionV2Body,
 	getCompactionV2PreserveData,
 	type ResponsesCompactionUsage,
 	remoteCompactionPolicyModel,
@@ -95,15 +90,18 @@ import compactionSummaryPrompt from "./prompts/compaction-summary.md" with { typ
 import compactionTurnPrefixPrompt from "./prompts/compaction-turn-prefix.md" with { type: "text" };
 import compactionUpdateSummaryPrompt from "./prompts/compaction-update-summary.md" with { type: "text" };
 import handoffDocumentPrompt from "./prompts/handoff-document.md" with { type: "text" };
-import snapcompactArchiveContextPrompt from "./prompts/snapcompact-archive-context.md" with { type: "text" };
 
 import {
 	addSummaryFileOps,
+	computeFileLists,
+	createFileOps,
 	escapeSummaryBoundaryTags,
 	extractFileOpsFromMessage,
+	type FileOperations,
 	incompleteOutputError,
 	SUMMARIZATION_SYSTEM_PROMPT,
 	serializeConversationForSummary,
+	upsertFileOperations,
 } from "./utils";
 
 // ============================================================================
@@ -123,8 +121,8 @@ function extractFileOperations(
 	messages: AgentMessage[],
 	entries: SessionEntry[],
 	prevCompactionIndex: number,
-): snapcompact.FileOperations {
-	const fileOps = snapcompact.createFileOps();
+): FileOperations {
+	const fileOps = createFileOps();
 
 	// Collect from previous compaction's details (if pi-generated)
 	if (prevCompactionIndex >= 0) {
@@ -794,10 +792,6 @@ export interface SummaryOptions {
 	providerSessionState?: Map<string, ProviderSessionState>;
 	/** Whether Codex remote compaction should prefer the provider WebSocket transport. */
 	preferWebsockets?: boolean;
-	/** Daybreak Blue request on Codex remote compaction; see `StreamOptions.codexAccessPrograms`. */
-	codexAccessPrograms?: boolean;
-	/** Classification shared by every provider request in this logical compaction. */
-	codexCompaction?: CodexCompactionContext;
 	/** Provider-visible tools for remote compaction transports that replay native tool history. */
 	tools?: Tool[];
 	/** Optional fetch implementation threaded into remote compaction calls. */
@@ -879,34 +873,6 @@ function summaryOneshotRetry(options: SummaryOptions | undefined): OneshotRetryO
 	const configured = options?.oneshotRetry;
 	if (configured === false) return undefined;
 	return configured ?? {};
-}
-
-function localCodexCompaction(options: SummaryOptions | undefined) {
-	return createOpenAICodexCompactionRequestContext({
-		context: options?.codexCompaction,
-		implementation: "responses",
-	});
-}
-
-function formatPreviousSnapcompactArchive(archiveText: string): string {
-	return prompt.render(snapcompactArchiveContextPrompt, { archiveText });
-}
-
-function mergePreviousSummaryWithSnapcompactArchive(
-	previousSummary: string | undefined,
-	archiveText: string | undefined,
-): string | undefined {
-	if (!archiveText) return previousSummary;
-	const archiveSummary = formatPreviousSnapcompactArchive(archiveText);
-	return previousSummary ? `${previousSummary}\n\n${archiveSummary}` : archiveSummary;
-}
-
-function createSnapcompactArchiveMigrationMessage(archiveText: string): Message {
-	return {
-		role: "user",
-		content: [{ type: "text", text: formatPreviousSnapcompactArchive(archiveText) }],
-		timestamp: Date.now(),
-	};
 }
 
 /**
@@ -1102,7 +1068,6 @@ function completeSummaryPrompt(
 			sessionId: options?.sessionId,
 			promptCacheKey: options?.promptCacheKey,
 			providerSessionState: options?.providerSessionState,
-			codexCompaction: localCodexCompaction(options),
 		},
 		{
 			telemetry: options?.telemetry,
@@ -1386,7 +1351,6 @@ async function generateShortSummary(
 					sessionId: options?.sessionId,
 					promptCacheKey: options?.promptCacheKey,
 					providerSessionState: options?.providerSessionState,
-					codexCompaction: localCodexCompaction(options),
 				},
 				{
 					telemetry: options?.telemetry,
@@ -1474,7 +1438,7 @@ export interface CompactionPreparation {
 	/** Preserved opaque compaction payload from the previous compaction, if any. */
 	previousPreserveData?: Record<string, unknown>;
 	/** File operations extracted from messagesToSummarize */
-	fileOps: snapcompact.FileOperations;
+	fileOps: FileOperations;
 	/** Compaction settions from settings.jsonl	*/
 	settings: CompactionSettings;
 }
@@ -1743,19 +1707,6 @@ function prepareCompactionUnlabeled(
 // ============================================================================
 
 const TURN_PREFIX_SUMMARIZATION_PROMPT = prompt.render(compactionTurnPrefixPrompt);
-function isCodexResponsesModel(model: Model): model is Model<"openai-codex-responses"> {
-	return model.api === "openai-codex-responses";
-}
-
-function isCodexInputItem(item: Record<string, unknown>): item is CodexInputItem & Record<string, unknown> {
-	return (
-		(item.id === undefined || item.id === null || typeof item.id === "string") &&
-		(item.type === undefined || item.type === null || typeof item.type === "string") &&
-		(item.role === undefined || typeof item.role === "string") &&
-		(item.call_id === undefined || item.call_id === null || typeof item.call_id === "string") &&
-		(item.name === undefined || typeof item.name === "string")
-	);
-}
 
 function openAiCompatSupportsImageDetailOriginal(model: Model): boolean {
 	const compat = model.compat;
@@ -1848,7 +1799,7 @@ function formatRemoteCompactionSummary(inputTokens: number): string {
 
 /** A V2 remote-compaction request's history and the user items its replacement history retains. */
 interface RemoteCompactionV2Input {
-	codexBody: OpenAICodexCompactionBody | undefined;
+	codexBody: CompactionV2Body | undefined;
 	remoteHistory: Array<Record<string, unknown>>;
 	retainedUserItems: unknown[];
 }
@@ -1911,8 +1862,6 @@ export async function compact(
 				: options?.promptCacheKey,
 		providerSessionState: options?.providerSessionState,
 		preferWebsockets: options?.preferWebsockets,
-		codexAccessPrograms: options?.codexAccessPrograms,
-		codexCompaction: options?.codexCompaction,
 		tools: options?.tools,
 		fetch: options?.fetch,
 		onPayload: options?.onPayload,
@@ -1931,33 +1880,8 @@ export async function compact(
 		extraContextLoaded = true;
 	};
 
-	// An archive keeps the reasoning policy of the model it was rendered for;
-	// Claude refuses inputs that reproduce reasoning (issue #6093), so a
-	// summarizer whose classifier refuses quoted reasoning (the
-	// `classifier-cot-extraction` catalog axis) reads the archive's no-reasoning view (scrubbed
-	// while its tool-output spans are still marked), and a summary with no
-	// archive behind it is scrubbed of `¶think:` sections.
-	const withoutThinking = !snapcompact.readerIncludesThinking(model);
-	const storedSnapcompactArchive = snapcompact.getPreservedArchive(previousPreserveData);
-	const snapcompactView =
-		storedSnapcompactArchive && withoutThinking
-			? snapcompact.viewWithoutThinking(previousSummary ?? "", storedSnapcompactArchive)
-			: undefined;
-	const previousSnapcompactArchive = snapcompactView?.archive ?? storedSnapcompactArchive;
-	const previousSummaryForReader =
-		withoutThinking && previousSummary !== undefined
-			? (snapcompactView?.summary ?? snapcompact.textWithoutThinking(previousSummary))
-			: previousSummary;
-	const previousSnapcompactArchiveText = previousSnapcompactArchive
-		? snapcompact.archiveSourceText(previousSnapcompactArchive)
-		: undefined;
-	const previousSummaryForCompaction = mergePreviousSummaryWithSnapcompactArchive(
-		previousSummaryForReader,
-		previousSnapcompactArchiveText,
-	);
-	const snapcompactArchiveMigrationMessage = previousSnapcompactArchiveText
-		? createSnapcompactArchiveMigrationMessage(previousSnapcompactArchiveText)
-		: undefined;
+	const previousSummaryForReader = previousSummary;
+	const previousSummaryForCompaction = previousSummaryForReader;
 	const previousNativeHistory =
 		getCompactionV2PreserveData(previousPreserveData) ?? getPreservedOpenAiRemoteCompactionData(previousPreserveData);
 	// A local summary has no native payload to carry it into the first remote
@@ -1973,7 +1897,6 @@ export async function compact(
 	);
 	const remotePrefixMessages: AgentMessage[] = [
 		...(previousSummaryMigrationMessage ? [previousSummaryMigrationMessage] : []),
-		...(snapcompactArchiveMigrationMessage ? [snapcompactArchiveMigrationMessage] : []),
 		...messagesToSummarize,
 		...turnPrefixMessages,
 	];
@@ -2045,67 +1968,13 @@ export async function compact(
 				),
 			);
 			const retainedUserItems: unknown[] = [...(previousReplacementHistory ?? [])];
-			let codexBody: OpenAICodexCompactionBody | undefined;
-			let remoteHistory: Array<Record<string, unknown>>;
-			if (isCodexResponsesModel(model)) {
-				// Load the serializer only when building a Codex compaction request, not session policy setup.
-				const { buildTransformedCodexRequestBody } =
-					await import("@oh-my-pi/pi-ai/providers/openai-codex-responses");
-				const previousCodexInput: CodexInputItem[] = [];
-				for (const item of previousReplacementHistory ?? []) {
-					if (!isCodexInputItem(item)) {
-						throw new Error("Stored Codex V2 compaction history contains an invalid input item");
-					}
-					previousCodexInput.push(item);
-				}
-				codexBody = await buildTransformedCodexRequestBody(
-					model,
-					{ systemPrompt: remoteSystemPrompt, messages, tools: summaryOptions.tools },
-					{
-						reasoning: resolveCompactionEffort(model, summaryOptions.thinkingLevel),
-						forceReasoningOff: summaryOptions.thinkingLevel === ThinkingLevel.Off,
-						responsesLite: model.useResponsesLite,
-						sessionId: summaryOptions.sessionId,
-						promptCacheKey: summaryOptions.remotePromptCacheKey,
-						providerSessionState: summaryOptions.providerSessionState,
-						codexCompaction: createOpenAICodexCompactionRequestContext({
-							context: summaryOptions.codexCompaction,
-							implementation: "responses_compaction_v2",
-						}),
-					},
-					undefined,
-					previousCodexInput,
-				);
-				const input = Array.isArray(codexBody.input) ? codexBody.input : [];
-				const nativeInput: Array<Record<string, unknown>> = [];
-				for (const item of input) {
-					if (!isRecord(item)) {
-						throw new Error("Codex V2 compaction input contains a non-object item");
-					}
-					nativeInput.push(item);
-				}
-				// Messages and calls keep their status, as in a normal Codex turn, so the prefix stays byte-stable.
-				remoteHistory = degradeUnresolvedBlobHistoryItems(
-					stripOpenAIResponsesOutputOnlyStatusesForReplay(nativeInput, { keepItemStatus: true }),
-				);
-				codexBody.input = remoteHistory;
-				for (const message of userMessages) {
-					const userBody = await buildTransformedCodexRequestBody(
-						model,
-						{ messages: [message] },
-						{ responsesLite: model.useResponsesLite },
-					);
-					retainedUserItems.push(...(userBody.input ?? []));
-				}
-			} else {
-				remoteHistory = degradeUnresolvedBlobHistoryItems(
-					buildOpenAiResponsesCompactionInput(messages, model, previousReplacementHistory),
-				);
-				for (const message of userMessages) {
-					retainedUserItems.push(...buildOpenAiResponsesCompactionInput([message], model, undefined));
-				}
+			const remoteHistory = degradeUnresolvedBlobHistoryItems(
+				buildOpenAiResponsesCompactionInput(messages, model, previousReplacementHistory),
+			);
+			for (const message of userMessages) {
+				retainedUserItems.push(...buildOpenAiResponsesCompactionInput([message], model, undefined));
 			}
-			return { codexBody, remoteHistory, retainedUserItems };
+			return { codexBody: undefined, remoteHistory, retainedUserItems };
 		};
 		const sendV2 = async (
 			{ codexBody, remoteHistory, retainedUserItems }: RemoteCompactionV2Input,
@@ -2153,13 +2022,11 @@ export async function compact(
 				retainedMessageBudget: settings.v2RetainedMessageBudget,
 				retainedUserItems,
 			};
-			const request = codexBody
-				? buildCompactionV2RequestFromBody(model, { ...codexBody, input: trimmed.input }, requestOptions)
-				: buildCompactionV2Request(model, trimmed.input, instructions, {
-						...requestOptions,
-						tools,
-						reasoning: buildCompactionV2Reasoning(model, summaryOptions.thinkingLevel),
-					});
+			const request = buildCompactionV2Request(model, trimmed.input, instructions, {
+				...requestOptions,
+				tools,
+				reasoning: buildCompactionV2Reasoning(model, summaryOptions.thinkingLevel),
+			});
 			const startedAt = Date.now();
 			const remote = await withAuth(
 				apiKey,
@@ -2168,8 +2035,6 @@ export async function compact(
 						fetch: summaryOptions.fetch,
 						providerSessionState: summaryOptions.providerSessionState,
 						preferWebsockets: summaryOptions.preferWebsockets,
-						codexAccessPrograms: summaryOptions.codexAccessPrograms,
-						codexCompaction: summaryOptions.codexCompaction,
 					}),
 				{ signal },
 			);
@@ -2241,7 +2106,6 @@ export async function compact(
 							sessionId: summaryOptions.sessionId,
 							promptCacheKey: summaryOptions.remotePromptCacheKey,
 							providerSessionState: summaryOptions.providerSessionState,
-							codexCompaction: summaryOptions.codexCompaction,
 							rewriteOutputs,
 						},
 					),
@@ -2524,8 +2388,8 @@ export async function compact(
 		: await generateShortSummary(recentMessages, summary, model, reserveTokens, apiKey, signal, summaryOptions);
 
 	// Compute file lists and append to summary
-	const { readFiles, modifiedFiles } = snapcompact.computeFileLists(fileOps);
-	summary = snapcompact.upsertFileOperations(summary, readFiles, modifiedFiles, fileOps.read);
+	const { readFiles, modifiedFiles } = computeFileLists(fileOps);
+	summary = upsertFileOperations(summary, readFiles, modifiedFiles, fileOps.read);
 	if (nativeSummary !== undefined) {
 		// The replayed block (summary and any `tool_changes`) stays
 		// byte-identical to the API's output so it matches its signature. The
@@ -2533,7 +2397,7 @@ export async function compact(
 		// summary message with the block and skips its text, so they would
 		// otherwise be invisible to this provider. Every other provider keeps
 		// reading the entry text.
-		const filesText = snapcompact.upsertFileOperations("", readFiles, modifiedFiles, fileOps.read) || undefined;
+		const filesText = upsertFileOperations("", readFiles, modifiedFiles, fileOps.read) || undefined;
 		preserveData = withAnthropicCompactionPreserveData(preserveData, {
 			provider: model.provider,
 			content: nativeSummary,
@@ -2551,13 +2415,7 @@ export async function compact(
 		throw new Error("First kept entry has no ID - session may need migration");
 	}
 
-	// This LLM-summary path migrated any prior snapcompact frames into the summary
-	// text above; strip the now-stale frame archive from preserveData so it cannot
-	// re-attach to the rebuilt context. Only the legacy-frame case needs stripping —
-	// when there was no previous archive, preserveData carries no frames to drop.
-	const finalPreserveData = previousSnapcompactArchive
-		? snapcompact.stripPreservedArchive(preserveData)
-		: preserveData;
+	const finalPreserveData = preserveData;
 
 	return {
 		summary,

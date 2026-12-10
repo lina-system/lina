@@ -1,15 +1,11 @@
-//! The rules a run reads at the end of its brief, by the kind of its task. The goal session writes what the task is;
-//! these rows say how a run of that kind leaves its work, so that the core's check can read it. A run gets the rows
-//! of its task's kind and no other.
+//! Run-end rules appended to a task brief by task kind.
 
-/// The kind of task a row is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Task {
     Code,
     Other,
 }
 
-/// Each row with the kind of task it is for; None is every kind.
 const ROWS: &[(Option<Task>, &str)] = &[
     (
         None,
@@ -56,13 +52,12 @@ const ROWS: &[(Option<Task>, &str)] = &[
     ),
 ];
 
-/// What the brief of a run of this kind of task ends with.
 pub(crate) fn rules(task: Task) -> String {
     let mut rules = String::from("\n\nRules of this run:");
-    for (kind, row) in ROWS {
-        if kind.is_none_or(|kind| kind == task) {
-            rules += "\n- ";
-            rules += row;
+    for &(kind, row) in ROWS {
+        if kind.is_none_or(|k| k == task) {
+            rules.push_str("\n- ");
+            rules.push_str(row);
         }
     }
     rules

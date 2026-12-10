@@ -80,7 +80,23 @@ impl Host<'_> {
     /// The `tool_result` of a host tool call: its result object as JSON, and whether it has a top-level `error`.
     /// The call's row is stored before the tool runs, which a secret use needs, and is done after its result.
     pub async fn tool_call(&self, call: &Call) -> (String, bool) {
-        let result = match self.stage(call).await {
+        let staged = self
+            .scoped(async |tx| {
+                tx.execute(
+                    STAGE,
+                    &[
+                        &self.conversation,
+                        &call.call,
+                        &self.agent.as_str(),
+                        &self.turn,
+                        &call.tool,
+                    ],
+                )
+                .await?;
+                Ok(())
+            })
+            .await;
+        let result = match staged {
             Ok(()) => {
                 let result = self.answer(call).await;
                 self.write(DONE, &[&self.conversation, &call.call, &self.turn])
@@ -90,11 +106,7 @@ impl Host<'_> {
             Err(error) => unkept(&error),
         };
         let is_error = result.get("error").is_some();
-        let text = self
-            .tools
-            .fit(vec![(&call.tool, result.to_string())])
-            .remove(0);
-        (text, is_error)
+        (self.tools.fit(&call.tool, result.to_string()), is_error)
     }
 
     /// Marks the calls the turn leaves with no result, once its engine session has ended.
@@ -118,26 +130,21 @@ impl Host<'_> {
         match rule {
             Rule::Allow => Verdict::Allow,
             Rule::Block(reason) => Verdict::Block { reason },
-            Rule::Card(question) => match self
-                .granted(
-                    &ask.call,
-                    &ask.tool,
-                    &Value::Object(ask.arguments.clone()),
-                    &question,
-                )
-                .await
-            {
-                Ok(true) => Verdict::Allow,
-                Ok(false) => Verdict::Block {
-                    reason: CARD.to_owned(),
-                },
-                Err(error) => {
-                    report(&error);
-                    Verdict::Block {
-                        reason: UNKEPT.to_owned(),
+            Rule::Card(question) => {
+                let args = Value::Object(ask.arguments.clone());
+                match self.granted(&ask.call, &ask.tool, &args, &question).await {
+                    Ok(true) => Verdict::Allow,
+                    Ok(false) => Verdict::Block {
+                        reason: CARD.to_owned(),
+                    },
+                    Err(error) => {
+                        report(&error);
+                        Verdict::Block {
+                            reason: UNKEPT.to_owned(),
+                        }
                     }
                 }
-            },
+            }
         }
     }
 
@@ -145,22 +152,19 @@ impl Host<'_> {
     async fn answer(&self, call: &Call) -> Value {
         let arguments = Value::Object(call.arguments.clone());
         match self.tools.question(&call.tool, &arguments) {
-            None => self.run(call, &arguments).await,
-            Some(question @ Question::Clarify { .. }) => {
+            None => self.tools.run(&call.tool, &arguments, &call.call).await,
+            Some(q @ Question::Clarify { .. }) => {
                 match self
-                    .carded(&call.call, &call.tool, &arguments, &question)
+                    .scoped(async |tx| self.card(tx, &call.call, &call.tool, &arguments, &q).await)
                     .await
                 {
                     Ok(()) => json!({"asked": ASKED}),
                     Err(error) => unkept(&error),
                 }
             }
-            Some(question @ Question::Approval { .. }) => {
-                match self
-                    .granted(&call.call, &call.tool, &arguments, &question)
-                    .await
-                {
-                    Ok(true) => self.run(call, &arguments).await,
+            Some(q @ Question::Approval { .. }) => {
+                match self.granted(&call.call, &call.tool, &arguments, &q).await {
+                    Ok(true) => self.tools.run(&call.tool, &arguments, &call.call).await,
                     Ok(false) => json!({"error": CARD}),
                     Err(error) => unkept(&error),
                 }
@@ -168,48 +172,22 @@ impl Host<'_> {
         }
     }
 
-    /// One call of the table, never steered: a host tool call is answered on its own.
-    async fn run(&self, call: &Call, arguments: &Value) -> Value {
-        self.tools
-            .run(
-                &[(&call.tool, arguments, None, &call.call)],
-                || false,
-                |_, _| {},
-            )
-            .await
-            .remove(0)
-    }
-
-    async fn stage(&self, call: &Call) -> Result<(), StoreError> {
-        self.store
-            .scoped(self.agent, async |transaction| {
-                transaction
-                    .execute(
-                        STAGE,
-                        &[
-                            &self.conversation,
-                            &call.call,
-                            &self.agent.as_str(),
-                            &self.turn,
-                            &call.tool,
-                        ],
-                    )
-                    .await?;
-                Ok(())
-            })
-            .await
+    async fn scoped<R>(
+        &self,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
+    ) -> Result<R, StoreError> {
+        self.store.scoped(self.agent, work).await
     }
 
     /// A change of call rows after their result is decided. One that cannot be written is only reported.
     async fn write(&self, statement: &str, parameters: &[&(dyn ToSql + Sync)]) {
-        let written = self
-            .store
-            .scoped(self.agent, async |transaction| {
-                transaction.execute(statement, parameters).await?;
+        if let Err(error) = self
+            .scoped(async |tx| {
+                tx.execute(statement, parameters).await?;
                 Ok(())
             })
-            .await;
-        if let Err(error) = written {
+            .await
+        {
             report(&error);
         }
     }
@@ -226,66 +204,45 @@ impl Host<'_> {
         let version = content_version(name, arguments);
         let summary = question.asked().what;
         let lasting = policy::lasting_keys(question);
-        self.store
-            .scoped(self.agent, async |transaction| {
-                if !lasting.is_empty()
-                    && grant::lasts(transaction, self.conversation, &lasting).await?
-                {
-                    return Ok(true);
-                }
-                if grant::take(transaction, self.conversation, &version, &summary).await? {
-                    return Ok(true);
-                }
-                self.card(transaction, call, name, arguments, question)
-                    .await?;
-                Ok(false)
-            })
-            .await
-    }
-
-    /// Opens the call's card, once for the same call in the conversation.
-    async fn carded(
-        &self,
-        call: &str,
-        name: &str,
-        arguments: &Value,
-        question: &Question,
-    ) -> Result<(), StoreError> {
-        self.store
-            .scoped(self.agent, async |transaction| {
-                self.card(transaction, call, name, arguments, question)
-                    .await
-            })
-            .await
+        self.scoped(async |tx| {
+            if !lasting.is_empty() && grant::lasts(tx, self.conversation, &lasting).await? {
+                return Ok(true);
+            }
+            if grant::take(tx, self.conversation, &version, &summary).await? {
+                return Ok(true);
+            }
+            self.card(tx, call, name, arguments, question).await?;
+            Ok(false)
+        })
+        .await
     }
 
     /// The card and the question on the call's row, which commit together.
     async fn card(
         &self,
-        transaction: &Transaction<'_>,
+        tx: &Transaction<'_>,
         call: &str,
         name: &str,
         arguments: &Value,
         question: &Question,
     ) -> Result<(), StoreError> {
         Todo::new(self.conversation, name, arguments, question)
-            .open(transaction, self.agent, self.turn)
+            .open(tx, self.agent, self.turn)
             .await?;
         let mut asked = json!(question.asked());
         asked["version"] = json!(content_version(name, arguments));
-        transaction
-            .execute(
-                QUESTION,
-                &[
-                    &self.conversation,
-                    &call,
-                    &self.agent.as_str(),
-                    &self.turn,
-                    &name,
-                    &Json(asked),
-                ],
-            )
-            .await?;
+        tx.execute(
+            QUESTION,
+            &[
+                &self.conversation,
+                &call,
+                &self.agent.as_str(),
+                &self.turn,
+                &name,
+                &Json(asked),
+            ],
+        )
+        .await?;
         Ok(())
     }
 }

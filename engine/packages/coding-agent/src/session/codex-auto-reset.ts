@@ -69,7 +69,22 @@ import type {
 } from "@oh-my-pi/pi-ai";
 import { matchesUsageAccount } from "@oh-my-pi/pi-ai/auth/usage-report";
 import type { ResetAutoRedeemMode, ResetWindow, ResetWindowModes } from "./settings";
-import { reportMatchesActiveAccount } from "../slash-commands/helpers/active-oauth-account";
+
+function reportMatchesActiveAccount(
+	report: UsageReport,
+	identity: (OAuthAccountIdentity & { credentialId?: number }) | undefined,
+): boolean {
+	if (!identity) return false;
+	return report.limits.some(limit => {
+		const metadata = report.metadata ?? {};
+		if (identity.credentialId !== undefined) {
+			const mergedIds = metadata.credentialIds;
+			if (Array.isArray(mergedIds)) return mergedIds.includes(identity.credentialId);
+			return metadata.credentialId === identity.credentialId;
+		}
+		return matchesUsageAccount(report, identity, { limit, allowOrgOnly: true });
+	});
+}
 
 /** A chat window counts as exhausted at `usedFraction >= 0.999` (used_percent >= 99.9). */
 export const WINDOW_EXHAUSTED_MIN_FRACTION = 0.999;

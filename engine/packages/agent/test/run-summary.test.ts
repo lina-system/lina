@@ -13,11 +13,19 @@ import {
 	emptyAgentRunCoverage,
 	emptyAgentRunSummary,
 } from "@oh-my-pi/pi-agent-core/run-collector";
-import { EXECUTE_TOOL_STATUS_ATTR, GenAIAttr, OmpGenAIAggregateAttr } from "@oh-my-pi/pi-agent-core/telemetry";
+import {
+	type AttributeValue,
+	EXECUTE_TOOL_STATUS_ATTR,
+	GenAIAttr,
+	OmpGenAIAggregateAttr,
+	type Span,
+	type SpanOptions,
+	type SpanStatus,
+	type Tracer,
+} from "@oh-my-pi/pi-agent-core/telemetry";
 import type { AgentEvent, AgentLoopConfig, AgentMessage, AgentTool } from "@oh-my-pi/pi-agent-core/types";
 import type { Message } from "@oh-my-pi/pi-ai";
 import { createMockModel, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
-import type { AttributeValue, Span, SpanOptions, SpanStatus, Tracer } from "@opentelemetry/api";
 import { createUserMessage, earlierSettledOf, withToolCall } from "./helpers";
 
 interface RecordedSpan {

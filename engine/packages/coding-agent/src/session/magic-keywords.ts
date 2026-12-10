@@ -1,5 +1,5 @@
-import { MAGIC_KEYWORDS } from "../modes/magic-keywords";
-import { keywordInProse, maskNonProse } from "../modes/view-model/prompt/markdown-prose";
+import { MAGIC_KEYWORDS } from "./magic-keywords-table";
+import { keywordInProse, maskNonProse } from "./markdown-prose";
 
 /** Characters that bind a magic keyword into an identifier or path segment. */
 const LEFT_BOUNDARY = String.raw`(?<![\p{L}\p{N}_./\\-])(?<!::)`;

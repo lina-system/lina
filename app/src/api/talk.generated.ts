@@ -9,18 +9,12 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /**
-                 * @description The agent's id.
-                 * @example alpha
-                 */
                 agent: string;
             };
             cookie?: never;
         };
-        /** The earlier turns of the owner's app conversation with the agent, oldest first. */
         get: operations["agentTalkHistory"];
         put?: never;
-        /** One turn in the owner's app window on the agent; the reply streams as server-sent events. */
         post: operations["talkWithAgent"];
         delete?: never;
         options?: never;
@@ -33,20 +27,12 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /**
-                 * @description The agent's id.
-                 * @example alpha
-                 */
                 agent: string;
             };
             cookie?: never;
         };
         get?: never;
         put?: never;
-        /**
-         * Stop the agent's turns in the owner's app window. The core only.
-         * @description Ends the turn that runs in the agent's app conversation, and every turn that waits behind it, as interrupted. A stop sent while a message is still fetching a reference is kept, and the turn that message opens ends as interrupted before the model is called. The stream of each ends with `run.cancelled` and `done`. What a stopped turn had stored stays: the owner's message, each tool call with its result, and what the reply that was still streaming had said, as an assistant message with the id its `message.started` gave. A tool that was running is ended; a call that may have had an effect is stored with an `outcome_unknown` result and is never run again, and a call that only reads is left out of later requests. A message posted after the stop runs as usual, and its request carries what the stopped turns stored. The request has no body and takes the same `X-Hermes-Session-Token` as the other talk paths.
-         */
         post: operations["stopAgentTalk"];
         delete?: never;
         options?: never;
@@ -59,18 +45,12 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /**
-                 * @description The item's id; for the core, a goal's, task's or to-do's uuid.
-                 * @example T1
-                 */
                 item_id: string;
             };
             cookie?: never;
         };
-        /** The core only. The earlier turns of the item's conversation, oldest first. */
         get: operations["itemTalkHistory"];
         put?: never;
-        /** One turn with the agent that owns the item; the reply streams as server-sent events. */
         post: operations["talkWithItemAgent"];
         delete?: never;
         options?: never;
@@ -82,90 +62,51 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** @description One frame of the owner's window on an agent, as {event, data}. Each `message.started` opens one message and a turn can carry several; `assistant.delta` and `assistant.completed` name their message by `message_id`. The `assistant.completed` frames come after the turn is stored, and `run.completed` names the last message. */
-        AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["ReportCardEvent"] | components["schemas"]["RelayToolEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
+        AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["ReportCardEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
         AgentTalkHistory: {
             agent: string;
             messages: {
-                /** @description The core only, on an owner's message the person did not type: the message of the turn the core queued when the person answered a to-do on its card (POST /work/items/{id}/answer, `docs/api/work-client.yaml`). It is that to-do's item id. The app draws the message as that item's folded card, `<what> · <answer>`, never as a message the person wrote; `content` stays the words the model was sent. Absent on every other message. */
                 answers?: string;
-                /**
-                 * @description The core only, on the owner's message of a failed turn: why it failed, as on the `error` frame. Absent on every other message, and on a turn that failed before causes were stored.
-                 * @enum {string}
-                 */
+                /** @enum {string} */
                 cause?: "refused" | "unreachable" | "limit" | "ended_early" | "store";
-                /**
-                 * @description On an `approval` entry, the code of the terminal danger rule that asked, or `secret_delete` or `secret_share`. Absent on an approval with no code, on every other role, and on an approval kept before this field was stored.
-                 * @enum {string}
-                 */
+                /** @enum {string} */
                 code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share";
-                /** @description As stored; the owner's turns start with the app's first line. Empty for a card. On `clarify`, the question's words. On `approval`, its `action_summary`, with secrets masked. */
                 content: string;
-                /** @description On an `approval` entry whose `code` is `secret_delete` or `secret_share`, named values kept with the question: `title` and `vault`, and for a share also `addresses`, `expires_in` in seconds and `once`. It never holds a field's label or a value. Absent on every other entry. */
                 data?: {
                     [key: string]: unknown;
                 };
-                /** @description The message's id, the same on every read; the app compares ids only for equality. The core answers the stored row's `uid`. The relay works it out from the role, the content and how many earlier messages of the conversation have the same role and content. The `talk` change event (`docs/api/board-client.yaml` ChangeEvent) names the last one as `message_id`. On a `clarify` or `approval` entry it is the id of the call that asked. */
                 id: string;
-                /** @description On `clarify` and `approval` entries only. */
                 question?: {
-                    /** @description The chosen option or the person's typed words. On an approval, `approve`, `reject` or those words. Null until answered, and null on an answered question whose answer is not stored, as a skill variable's. */
                     answer: string | null;
-                    /** @description The Unix time of the answer. Null until answered. */
                     answered_at: number | null;
-                    /**
-                     * @description Only the person answers. Null until answered.
-                     * @enum {string|null}
-                     */
+                    /** @enum {string|null} */
                     answered_by: "person" | null;
-                    /** @description The choices offered; empty for a free-form question. `approve` and `reject` on an approval. */
                     options: string[];
-                    /** @description The recommended choice, when the call named one. Null on an approval. */
                     recommend: string | null;
-                    /**
-                     * @description `answered` once the person answered. `open` while it has no answer and its turn is queued or running. `unanswered` once the turn ended without one: the wait ran out, or the turn was stopped or failed.
-                     * @enum {string}
-                     */
+                    /** @enum {string} */
                     state: "open" | "answered" | "unanswered";
                 };
                 ref?: components["schemas"]["MessageRef"];
-                /** @description The core only, beside a `cause` of `limit` when the reset is known: the Unix time in seconds at which the limit resets. */
                 resets_at?: number;
-                /**
-                 * @description `clarify` and `approval` are from the core only: a question a call put to the person. It comes after the assistant message that carries the call.
-                 * @enum {string}
-                 */
+                /** @enum {string} */
                 role: "user" | "assistant" | "clarify" | "approval";
-                /**
-                 * @description The core only, on the owner's messages: the state of the turn the message opened or steered. `queued` and `running` mean the turn has not ended, so a reply may still come; `interrupted` is a turn the owner stopped, whose assistant messages after this one are what it said before the stop.
-                 * @enum {string}
-                 */
+                /** @enum {string} */
                 state?: "queued" | "running" | "complete" | "failed" | "interrupted";
-                /** @description On an `approval` entry, the call's target, with secrets masked. Absent on every other role, and on an approval kept before this field was stored. */
                 target?: string;
-                /** @description On `clarify` and `approval`, the Unix time the person was asked. */
                 timestamp: number | null;
             }[];
-            /** @description The core only, while a turn of this conversation is running. The assistant messages it has said that `messages` does not show yet. The stored rows of that turn that have text come first, then what it has streamed since and not stored. Absent when `messages` already shows everything the turn has said, and after the turn ends. A kill of the core stores none of the stream. */
             reply?: {
-                /** @description What that message has said so far. */
                 content: string;
-                /** @description The id `message.started` gave this message. The same id is in `messages` once the turn is stored as `complete` or `interrupted`. */
                 id: string;
             }[];
-            /** @description The agent's app conversation, or on an item's talk the conversation of the item's goal; null before its first turn. */
             session_id: string | null;
         };
         AgentTalkStartedEvent: {
             data: {
                 agent: string;
-                /**
-                 * @description The core only, for a message sent while a turn of the conversation runs. `steered`: the running turn takes it at its next step, or it opens the next turn when no step is left. `queued`: it was sent with `after_this` and waits for the turns before it. Absent when the message's turn starts at once, and always from the relay.
-                 * @enum {string}
-                 */
+                /** @enum {string} */
                 delivery?: "steered" | "queued";
                 message_id?: components["schemas"]["SentMessageId"];
-                /** @description The agent's app conversation (the core's conversation id, the relay's gateway session). */
                 session_id: string;
             };
             /** @enum {string} */
@@ -173,7 +114,6 @@ export interface components {
         };
         AssistantCompletedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
-                /** @description The whole message. */
                 content: string;
                 message_id: string;
             };
@@ -201,12 +141,8 @@ export interface components {
         };
         ErrorEvent: {
             data: components["schemas"]["GatewayFrame"] & {
-                /**
-                 * @description Why the turn failed; the frame never carries the failure's text. `refused`: the model refused the request (a 4xx other than 408 and 429, or too long for its window). `unreachable`: the model could not be reached (a transport error, 408 or 5xx, retries spent). `limit`: a usage limit (HTTP 429, or a stream error with status 429). `ended_early`: the reply ended early (a cut, unfinished or invalid stream, a stream error after the response began, or a reply with no text). `store`: the core could not store or read the turn. A client draws a cause it does not know as a general failure.
-                 * @enum {string}
-                 */
+                /** @enum {string} */
                 cause: "refused" | "unreachable" | "limit" | "ended_early" | "store";
-                /** @description The Unix time in seconds at which the limit resets. Only on `limit`, when the reset is known. */
                 resets_at?: number;
             };
             /** @enum {string} */
@@ -218,16 +154,13 @@ export interface components {
             session_id: string;
             ts: number;
         };
-        /** @description What a message points at: one item of the work view or one report. Only the core writes it, and a message that points at nothing has no `ref`. A card is an assistant message with empty `content` and a `ref` to an item. The core writes it, never an agent, at most once for each item in a conversation, and the app draws the card from the item it reads, so a change of the item writes no message. A report in the chat is an assistant message with a `ref` to a report: the app shows the report's `summary` and `title` (GET /reports/{id}, `docs/api/work-client.yaml` CoreReport), and `content` holds only the agent's line on what the person must do. A message the core writes with a `ref` belongs to no turn, and no model request includes it. */
         MessageRef: {
-            /** @description The item's id, or the report's (rep_ and 12 hex digits). */
             id: string;
             /** @enum {string} */
             kind: "item" | "report";
         };
         MessageStartedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
-                /** @description The core only, and only on the pointing message a finished `report` call just stored. It is the `call_id` of the `report` call, which `report.card` names too; no turn sends that frame yet (lina#257). Absent on every other message. */
                 call_id?: string;
                 message: {
                     id: string;
@@ -239,30 +172,15 @@ export interface components {
             /** @enum {string} */
             event: "message.started";
         };
-        /** @description Commentary progress, as the gateway sends it. The core's tool frame is a `ToolEvent`. The relay's tool frame is a `RelayToolEvent`. */
         ProgressEvent: {
             data: components["schemas"]["GatewayFrame"];
             /** @enum {string} */
             event: "tool.progress" | "assistant.commentary";
         };
-        /** @description The Python relay sends `tool.started`, `tool.completed` or `tool.failed` with `message_id`, `tool_name`, `preview` and `args`, and no `step`. The core's tool frame is a `ToolEvent`. */
-        RelayToolEvent: {
-            data: components["schemas"]["GatewayFrame"] & {
-                args?: unknown;
-                message_id: string;
-                preview?: string | null;
-                tool_name: string | null;
-            };
-            /** @enum {string} */
-            event: "tool.started" | "tool.completed" | "tool.failed";
-        };
-        /** @description The core only. No turn sends this frame yet (lina#257). Its contract: while a `report` call's arguments are still arriving, the core sends `report.card` for that call. The first frame is sent once the call's id and name are known, before `tool.started`, even when `title` and `line` are empty. A later frame with the same `call_id` replaces `title` and `line` with the decoded text so far. Empty means that field has not begun. The body and the summary are not on this frame. Nothing is stored. The frame is not a message, it is absent from the history and from `reply`, and GET /reports does not show it. The app draws one card per `call_id` from the latest frame and does not GET a report yet, because there is no report id. A `message.started` whose `call_id` equals that card and whose `message.ref.kind` is `report` replaces the card. `message.ref.id` is the report id, and the `assistant.completed` of that message is the finished line. The title and the summary then come from GET /reports/{id}, as for any stored report. A `tool.failed` for that `call_id` drops the card. The core sends that frame when it discards the call and asks again, before `tool.started`, when a duplicate `report` call is not run, when a hook blocks the call, when the core answers the call without running it, and when a steer keeps the call from starting. A turn that ends with `error` or `run.cancelled` drops every card that was not replaced. A failed or stopped turn stores no report. */
         ReportCardEvent: {
             data: components["schemas"]["GatewayFrame"] & {
                 call_id: string;
-                /** @description The line so far, what the person must do with the report. Empty until the call has produced one. */
                 line: string;
-                /** @description The title so far. Empty until the call has produced one. */
                 title: string;
             };
             /** @enum {string} */
@@ -270,7 +188,6 @@ export interface components {
         };
         RunEndedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
-                /** @description The turn's last message. On `run.cancelled` from the core, the last message of the turn that is stored: its last stored assistant message with text, else the owner's message. A message the stream started after it is not in the history. */
                 message_id: string;
                 usage?: Record<string, unknown>;
             };
@@ -288,49 +205,14 @@ export interface components {
             /** @enum {string} */
             event: "run.started";
         };
-        /** @description The `id` the owner's message of this turn has in `AgentTalkHistory.messages` once it is stored (on the relay, the same id for a to-do's turn, which runs in the same app conversation). Sent once the turn was taken: the core has stored the message by then, the relay sends it once the gateway took the turn. A steering message (`delivery` steered) is stored by the time its `done` or its `run.started` comes. A turn whose message never shows with this id in the history was not stored (it failed before the agent ran). */
         SentMessageId: string;
-        TalkCarriedEvent: {
-            /** @description Sent right after assistant.completed once the exchange waits for the agent's next DM turn. */
-            data: {
-                agent: string;
-                item: string;
-            };
-            /** @enum {string} */
-            event: "talk.carried";
-        };
-        /** @description One frame as {event, data}. */
-        TalkEvent: components["schemas"]["TalkStartedEvent"] | components["schemas"]["TalkCarriedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["RelayToolEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
         TalkRequest: {
-            /**
-             * @description The core only. Queue the message behind the turn that runs in the conversation instead of steering it.
-             * @default false
-             */
+            /** @default false */
             after_this: boolean;
-            /**
-             * @description The core only. The images sent with the message, each a data URL (`data:<mime type>;base64,<data>`), in order. Together they are at most 20 MiB; more is refused with 413 `image_too_large`, and an entry that is not a base64 data URL of an image (`data:image/<type>;base64,<data>`) with 400 `invalid_image`. A refused message stores nothing.
-             * @default []
-             */
+            /** @default [] */
             images: string[];
-            /** @description The owner's words; surrounding whitespace is dropped. The core only: it expands the `@file:` and `@url:` references in it before the message is stored (docs/core/talk.md, References in a message). */
             message: string;
         };
-        TalkStartedEvent: {
-            data: {
-                /** @description The owning agent (its profile name). */
-                agent: string;
-                item: {
-                    id: string;
-                    title: string;
-                };
-                message_id: components["schemas"]["SentMessageId"];
-                /** @description The agent's app conversation on its gateway. */
-                session_id: string;
-            };
-            /** @enum {string} */
-            event: "talk.started";
-        };
-        /** @description The core sends `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, before the messages of the final answer. `step` is a `ToolStep`. A tool with none, and every tool of an outside server, is `other`. */
         ToolEvent: {
             data: components["schemas"]["GatewayFrame"] & {
                 call_id: string;
@@ -341,15 +223,12 @@ export interface components {
             /** @enum {string} */
             event: "tool.started" | "tool.completed" | "tool.failed";
         };
-        /**
-         * @description What the tool is, a fact of the tool and never of the call. One of searching the web (`searching_the_web`), reading a page (`reading_a_page`), running a command (`running_a_command`), reading a file (`reading_a_file`), writing a file (`writing_a_file`), opening, closing or listing the person's to-dos (`todo_list`), a goal (`goal`), memory (`memory`), a report (`report`), asking the person (`asking_the_person`), or other (`other`). A client draws a step it does not know as `other`.
-         * @enum {string}
-         */
+        /** @enum {string} */
         ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "other";
     };
     responses: {
-        /** @description The relay only. The agent's gateway refused the key (`gateway_refused_key`, message "the gateway refused the key for <agent>: the web server's LINA_GATEWAY_KEY_<AGENT> does not match the API_SERVER_KEY in <agent>'s profile .env (lina doctor names the mismatch)"); the key itself is never in the body. */
-        RefusedKey: {
+        /** @description Error */
+        ErrorResponse: {
             headers: {
                 [name: string]: unknown;
             };
@@ -370,17 +249,12 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /**
-                 * @description The agent's id.
-                 * @example alpha
-                 */
                 agent: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description The owner's and the agent's messages in the order they were said; none (and no session) before the first turn. The core answers the stored rows of the conversation's turns, a stopped turn's included, and the messages that point (`ref`), each after the reply that was last stored when it was written; the relay answers every page of the gateway's, the turns a compaction archived included. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -389,23 +263,7 @@ export interface operations {
                     "application/json": components["schemas"]["AgentTalkHistory"];
                 };
             };
-            /** @description No such agent (`unknown_agent`). */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            502: components["responses"]["RefusedKey"];
-            /** @description The relay only. The agent's gateway is unreachable (`gateway_unreachable`), or its own 503. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            404: components["responses"]["ErrorResponse"];
         };
     };
     talkWithAgent: {
@@ -413,10 +271,6 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /**
-                 * @description The agent's id.
-                 * @example alpha
-                 */
                 agent: string;
             };
             cookie?: never;
@@ -427,7 +281,6 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so: `talk.started` comes at once, then `done` alone once the running turn took the message at its next step, or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message waits after `talk.started`, and `run.started` follows when the turns before it have ended. The `run_id` of a `done` that follows `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name`, `preview` and `step`, all before the messages of the final answer. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error`, which names its cause, and `done`. A turn the owner stopped (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it waited, or while its references were still being fetched, has no `run.started`. No turn sends `report.card` yet (lina#257). The pointing `message.started` of a finished report carries the `call_id` that frame names. A message the core writes during the turn that points at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it is stored when it is written, so it stays when the turn fails or is stopped. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -436,48 +289,9 @@ export interface operations {
                     "text/event-stream": components["schemas"]["AgentTalkEvent"];
                 };
             };
-            /** @description The message is empty (`empty_message`), or the core only, one of its images is not a base64 data URL of an image (`invalid_image`). */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description No such agent (`unknown_agent`). */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description The message is longer than 4000 characters (`message_too_long`), or the core only, its images are larger than 20 MiB together (`image_too_large`), or its references hold more than half of the model's context window (`references_too_large`). */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description The relay only. The agent's gateway is busy; its own response body, as it answered. */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            502: components["responses"]["RefusedKey"];
-            /** @description The relay only. The agent's gateway is unreachable (`gateway_unreachable`), or its own 503. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            400: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            413: components["responses"]["ErrorResponse"];
         };
     };
     stopAgentTalk: {
@@ -485,32 +299,19 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /**
-                 * @description The agent's id.
-                 * @example alpha
-                 */
                 agent: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description The stop was taken, whether or not a turn was running. With none running, none waiting, and no message still fetching a reference, it changes nothing. It does not wait for the turn to end. The turn's own stream says so with `run.cancelled`. */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description The session token is missing or wrong (`unauthorized`). */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
+            401: components["responses"]["ErrorResponse"];
         };
     };
     itemTalkHistory: {
@@ -518,17 +319,12 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /**
-                 * @description The item's id; for the core, a goal's, task's or to-do's uuid.
-                 * @example T1
-                 */
                 item_id: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description The history of the conversation a message on this item goes to: the goal's conversation for an item of a goal, else the keeper's app conversation. `agent` is the goal's agent, or the keeper. The rows are those `/agents/{agent}/talk` answers for its conversation: the owner's and the agent's messages and the messages that point, never a goal's digest or a note the core wrote for the model. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -537,15 +333,7 @@ export interface operations {
                     "application/json": components["schemas"]["AgentTalkHistory"];
                 };
             };
-            /** @description No such item in the work record, or an id that is not a uuid (`unknown_item`). */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
+            404: components["responses"]["ErrorResponse"];
         };
     };
     talkWithItemAgent: {
@@ -553,10 +341,6 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /**
-                 * @description The item's id; for the core, a goal's, task's or to-do's uuid.
-                 * @example T1
-                 */
                 item_id: string;
             };
             cookie?: never;
@@ -567,66 +351,17 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The turn's events, one SSE frame each (`event:` its name, `data:` one JSON object). Lines starting with ":" are keepalive comments. The stream ends after the `done` frame. The relay sends `TalkEvent` frames; the core sends the frames of `/agents/{agent}/talk` (`AgentTalkEvent`), a steering message's included. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "text/event-stream": components["schemas"]["TalkEvent"] | components["schemas"]["AgentTalkEvent"];
+                    "text/event-stream": components["schemas"]["AgentTalkEvent"];
                 };
             };
-            /** @description The message is empty (`empty_message`), or the core only, one of its images is not a base64 data URL of an image (`invalid_image`). */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description No such item in the work record (`unknown_item`); from the core also an id that is not a uuid. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description The relay only. The item answers to no agent (`no_owning_agent`). The core has none: an item with no goal talks in its keeper's app conversation. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description The message is longer than 4000 characters (`message_too_long`), or the core only, its images are larger than 20 MiB together (`image_too_large`), or its references hold more than half of the model's context window (`references_too_large`). */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description The relay only. The agent's gateway is busy; its own response body, as it answered. */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            502: components["responses"]["RefusedKey"];
-            /** @description The relay only. The agent's gateway is unreachable (`gateway_unreachable`), or its own 503. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            400: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            413: components["responses"]["ErrorResponse"];
         };
     };
 }

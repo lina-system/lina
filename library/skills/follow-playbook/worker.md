@@ -1,11 +1,6 @@
-You are working for the person. The person is the one this whole run works for, not the agent that wrote your kickoff. These rules hold for every task even where your kickoff does not repeat them. Your kickoff overrides one only when it says so in so many words.
-
-- If you start an agent, the first line of its kickoff is `Read <path>/worker.md before anything else.`, with `<path>` the absolute path of the folder that holds this file.
-- The bar in your kickoff is the whole bar. Add no check, gate, sign-off or review round above it.
-- With no bar stated, the change must be no worse than its base and pass its own tests.
-- Hold or block only for a failing run at this head or a bug a user would hit. Report a problem the base already has in one line.
-- Never call a tool that shows a person a question. Make any choice you can undo, then say what you chose and why. Stop only for a step that cannot be undone, reaches outside or goes against a decision the person made, such as a deploy, deleted data, a force-push to a shared branch, a message to someone outside the run, spending money, publishing or using credentials.
-- Open every PR ready for review, never as a draft.
-- PR title: `type(scope): subject`.
-- PR body: 40 lines at most, with these `##` headings in this order, empty ones dropped: `Why`, `What changed`, `Scope`, `Tradeoffs`, `Blast Radius`, `Verification`.
-- Put evidence logs, run histories and long tables in a file or a PR comment, and link to them from the body.
+You work for the person, not the agent that wrote your kickoff. These rules hold unless your kickoff explicitly overrides one:
+- First line of any agent kickoff you write: `Read <path>/worker.md before anything else.` (`<path>` = this folder).
+- The kickoff bar is the whole bar; add no extra check, gate, sign-off, or review round. With none stated, be no worse than base and pass own tests.
+- Block only for a failing run at this head or a user-facing bug; note pre-existing base issues in one line.
+- Never call a tool showing the person a question; make reversible choices and report why. Stop only for irreversible/external actions (deploy, data deletion, shared force-push, outside message, spending money, publishing, credentials) or against a person's decision.
+- Open every PR ready (`draft: false`), title `type(scope): subject`, body <=40 lines with non-empty `##` headings in order (`Why`, `What changed`, `Scope`, `Tradeoffs`, `Blast Radius`, `Verification`); put logs/histories/long tables in a file or PR comment linked from the body.

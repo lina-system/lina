@@ -1,9 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { type } from "@oh-my-pi/omptype";
-import {
-	buildTransformedCodexRequestBody,
-	convertCodexResponsesMessages,
-} from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import { openAIResponsesReplaysNativeHistory } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
 import {
@@ -33,7 +29,6 @@ import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { type GeneratedProvider, getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import * as piUtils from "@oh-my-pi/pi-utils";
-import { createCodexModel } from "./helpers";
 
 beforeEach(() => {
 	vi.spyOn(piUtils, "getInstallId").mockReturnValue("00000000-0000-4000-8000-000000000001");
@@ -51,7 +46,7 @@ type Spec = ModelSpec<"openai-responses">;
 type InputOverrides = Partial<BuildResponsesInputOptions<"openai-responses">>;
 type NativeTurnOptions = Partial<Pick<AssistantMessage, "content" | "stopReason" | "providerPayload">> & {
 	incremental?: boolean;
-	provider?: "openai" | "openai-codex" | "github-copilot";
+	provider?: "openai" | "github-copilot";
 	model?: string;
 };
 interface Payload {
@@ -65,7 +60,7 @@ const APPLY_PATCH_OUTPUT = "patch applied";
 const PNG_URL = "data:image/png;base64,ZmFrZQ==";
 const REBUILT = "generic assistant that should be rebuilt";
 const SUMMARY = "summary that should be preserved";
-const DEFAULT_MODEL = { openai: "gpt-5-mini", "openai-codex": "gpt-5.5", "github-copilot": "gpt-5.2" } as const;
+const DEFAULT_MODEL = { openai: "gpt-5-mini", "github-copilot": "gpt-5.2" } as const;
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const zeroUsage = { ...cost, totalTokens: 0, cost: { ...cost, total: 0 } };
 
@@ -132,7 +127,7 @@ function assistant(content: AssistantMessage["content"], extra: Partial<Assistan
 function nativeTurn(items: Item[], options: NativeTurnOptions = {}): AssistantMessage {
 	const { incremental = false, provider = "openai", model = DEFAULT_MODEL[provider], ...rest } = options;
 	return assistant([textBlock("ignored")], {
-		api: provider === "openai-codex" ? "openai-codex-responses" : "openai-responses",
+		api: "openai-responses",
 		provider,
 		model,
 		providerPayload: historyPayload(provider, items, incremental),
@@ -334,29 +329,7 @@ function selfHostedTurn(
 }
 
 describe("OpenAI responses history payload", () => {
-	it("replays frozen native computer calls without writing to stored history", async () => {
-		const computer = Object.freeze({
-			type: "computer_call",
-			id: "cu_stored",
-			call_id: "call_stored",
-			action: { type: "screenshot" },
-			pending_safety_checks: [],
-		});
-		const context: Context = {
-			messages: [
-				nativeTurn([computer, screenshotOutput("call_stored")], { incremental: true, provider: "openai-codex" }),
-				user("Continue"),
-			],
-		};
-		const model = { ...createCodexModel("gpt-5.5"), supportsComputerUse: true };
-		const payload = await buildTransformedCodexRequestBody(model, context, undefined);
-		expect(findItem(payload.input, "computer_call")).toMatchObject({ id: "cu_stored", call_id: "call_stored" });
-	});
-
-	const metadataRows = (["openai", "openai-codex"] as const).flatMap(provider =>
-		[false, true].map(snapshot => ({ provider, snapshot })),
-	);
-	it.each(metadataRows)("strips internal metadata ($provider, snapshot=$snapshot)", async ({ provider, snapshot }) => {
+	it.each([false, true])("strips internal metadata (openai, snapshot=%s)", async snapshot => {
 		const message = Object.freeze({
 			type: "message",
 			role: "assistant",
@@ -368,15 +341,12 @@ describe("OpenAI responses history payload", () => {
 		const context: Context = {
 			messages: [
 				snapshot
-					? user("Compacted history", historyPayload(provider, [message], false))
-					: nativeTurn([message], { incremental: true, provider }),
+					? user("Compacted history", historyPayload("openai", [message], false))
+					: nativeTurn([message], { incremental: true, provider: "openai" }),
 				user("Continue"),
 			],
 		};
-		const payload =
-			provider === "openai-codex"
-				? await buildTransformedCodexRequestBody(createCodexModel("gpt-5.5"), context, undefined)
-				: await capture(gpt5Mini, context);
+		const payload = await capture(gpt5Mini, context);
 		const { internal_chat_message_metadata_passthrough: _internal, ...expected } = message;
 		expect(findItem(payload.input, "message")).toEqual(expected);
 		expect(message.internal_chat_message_metadata_passthrough.content_token_count).toBe(52);
@@ -897,7 +867,7 @@ describe("OpenAI responses history payload", () => {
 				user("generic user before switch"),
 				nativeTurn([{ type: "reasoning", encrypted_content: "enc_123" }, ...snapshotHistoryItems], {
 					incremental: true,
-					provider: "openai-codex",
+					provider: "openai",
 					content: [textBlock(REBUILT)],
 				}),
 				user("follow-up user"),
@@ -1052,35 +1022,6 @@ describe("OpenAI responses history payload", () => {
 		expect(items).toEqual(stored);
 	});
 
-	it("replays Codex call and message statuses, which GPT-6.2 binds later reasoning to", async () => {
-		// A side request or a reconnect replays the history the chained main turns left on the server;
-		// a call replayed without its status reads as an edited prefix (`prefix_mismatch`).
-		const model = createCodexModel("gpt-6.2-sol");
-		const status = "completed";
-		const items: Item[] = [
-			{ type: "reasoning", id: "rs_1", summary: [], encrypted_content: "enc_1" },
-			{ ...nativeAssistant("Reading the file."), id: "msg_1", phase: "commentary", status },
-			{ type: "function_call", id: "fc_1", call_id: "call_1", name: "read", arguments: '{"path":"a"}', status },
-			{ type: "custom_tool_call", id: "ctc_2", call_id: "call_2", name: "apply_patch", input: EMPTY_PATCH, status },
-		];
-		const context: Context = {
-			messages: [
-				user("start"),
-				nativeTurn(items, { provider: "openai-codex", model: model.id, incremental: true }),
-				toolResult("call_1", "read", "contents"),
-				toolResult("call_2", "edit", APPLY_PATCH_OUTPUT),
-				user("side question"),
-			],
-		};
-		const body = await buildTransformedCodexRequestBody(model, context, undefined);
-		const statuses = records(body.input).flatMap(item => (item.status ? [[item.type, item.status]] : []));
-		expect(statuses).toEqual([
-			["message", status],
-			["function_call", status],
-			["custom_tool_call", status],
-		]);
-	});
-
 	it.each([
 		{ name: "in the same native turn", split: false },
 		{ name: "as a later tool result", split: true },
@@ -1211,20 +1152,8 @@ describe("OpenAI responses history payload", () => {
 			["function_call_output", "call_B", undefined],
 		];
 
-		it.each([
-			{ name: "Responses", input: () => responsesInput(gpt5Mini, cutContext()) },
-			{
-				name: "Codex native",
-				input: () => {
-					const model = createCodexModel("gpt-5.1-codex");
-					return convertCodexResponsesMessages(
-						model,
-						cutContext(undefined, { provider: "openai-codex", model: model.id }),
-					);
-				},
-			},
-		])("pairs both synthetic results on $name replay instead of ending on an assistant prefill", ({ input }) => {
-			const items = input();
+		it("pairs both synthetic results on Responses replay instead of ending on an assistant prefill", () => {
+			const items = responsesInput(gpt5Mini, cutContext());
 			expect(listTools(items)).toEqual(pairedCalls);
 			expect(items.at(-1)?.type).toBe("function_call_output");
 		});
@@ -1418,16 +1347,15 @@ describe("OpenAI responses history payload", () => {
 	});
 });
 
-describe("assistant text rewrites reaching Codex native replay", () => {
-	const codexModel = createCodexModel("gpt-5.6-codex");
-	const codexPayload = (items: Item[]) => historyPayload(codexModel.provider, items);
+describe("assistant text rewrites reaching Responses native replay", () => {
+	const replayPayload = (items: Item[]) => historyPayload(gpt5Mini.provider, items);
 
 	function fixtureMessage(): AssistantMessage {
 		const textSignature = JSON.stringify({ v: 1, id: "msg_fixture", phase: "commentary" });
 		const annotations = [{ type: "url_citation", url: "https://example.test/a" }];
 		return assistant([{ type: "text", text: "original", textSignature }], {
-			...turnOf(codexModel),
-			providerPayload: codexPayload([
+			...turnOf(gpt5Mini),
+			providerPayload: replayPayload([
 				{ type: "reasoning", id: "rs_fixture", summary: [], encrypted_content: "ENC" },
 				{
 					...nativeAssistant("original"),
@@ -1441,7 +1369,7 @@ describe("assistant text rewrites reaching Codex native replay", () => {
 
 	function replayedOutputTexts(message: AssistantMessage): string[] {
 		const context: Context = { systemPrompt: ["You are a helpful assistant."], messages: [user("hello"), message] };
-		return records(convertCodexResponsesMessages(codexModel, context)).flatMap(item =>
+		return records(responsesInput(gpt5Mini, context)).flatMap(item =>
 			Array.isArray(item.content)
 				? item.content.flatMap(part =>
 						isRecord(part) && part.type === "output_text" && typeof part.text === "string" ? [part.text] : [],
@@ -1466,7 +1394,7 @@ describe("assistant text rewrites reaching Codex native replay", () => {
 	});
 
 	it("pairs multiple text blocks across message items positionally", () => {
-		const payload = codexPayload([
+		const payload = replayPayload([
 			{ ...nativeAssistant("one"), id: "msg_a" },
 			{ type: "reasoning", id: "rs_b", summary: [] },
 			{ ...nativeAssistant("two"), id: "msg_b" },
@@ -1479,7 +1407,9 @@ describe("assistant text rewrites reaching Codex native replay", () => {
 
 	it("leaves the payload untouched on shape mismatch instead of half-updating", () => {
 		expect(syncOpenAIResponsesHistoryTexts(fixtureMessage().providerPayload, ["a", "b"])).toBeUndefined();
-		const nonList = codexPayload([{ type: "message", id: "msg_x", role: "assistant", content: "suddenly a string" }]);
+		const nonList = replayPayload([
+			{ type: "message", id: "msg_x", role: "assistant", content: "suddenly a string" },
+		]);
 		expect(syncOpenAIResponsesHistoryTexts(nonList, ["a"])).toBeUndefined();
 	});
 });

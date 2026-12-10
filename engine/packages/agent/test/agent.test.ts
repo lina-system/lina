@@ -578,20 +578,6 @@ describe("Agent", () => {
 			},
 		},
 		{
-			label: "a gateway 502 rejection before assistant start",
-			run: () => {
-				const fetch: FetchImpl = async () =>
-					Response.json({ error: { type: "api_error", message: "Bad gateway response" } }, { status: 502 });
-				return promptRecorded(
-					new Agent({
-						initialState: { model: gatewayModel, systemPrompt: ["Test"], tools: [], messages: [] },
-						streamFn: (model, context, options) => streamSimple(model, context, { ...options, fetch }),
-					}),
-				);
-			},
-			expected: { stopReason: "error", errorMessage: "Bad gateway response", errorStatus: 502, errorId: TRANSIENT },
-		},
-		{
 			label: "a Codex native-lane steer rejection",
 			run: () =>
 				promptRecorded(

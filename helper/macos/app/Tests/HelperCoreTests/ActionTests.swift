@@ -4,9 +4,7 @@ import XCTest
 @MainActor
 final class ActionTests: XCTestCase {
     func testStatusAndPermissionsWithInjectedGrants() async throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: home) }
+        let home = try makeTempDir()
         let opened = Locked<[String]>([])
         let registry = SystemActions.registry(home: home.path, probe: {
             ["accessibility": .bool(true), "screen_recording": .bool(true)]

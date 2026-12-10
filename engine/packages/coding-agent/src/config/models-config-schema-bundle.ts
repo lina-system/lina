@@ -9,12 +9,6 @@ import {
 	SPEECH_FORMATS,
 } from "@oh-my-pi/pi-catalog/types";
 import { once } from "@oh-my-pi/pi-utils";
-import {
-	isConfigurableFrameSize,
-	MAX_CONFIGURED_FRAME_SIZE,
-	MIN_CONFIGURED_FRAME_SIZE,
-	SHAPE_VARIANT_NAMES,
-} from "@oh-my-pi/snapcompact";
 import { PROVIDER_ENDPOINT_TYPES } from "./provider-endpoint-type";
 
 /** String vocabulary a catalog axis declares; `T` is the catalog type over that vocabulary. */
@@ -230,18 +224,6 @@ export const getModelsConfigSchemaBundle = once(() => {
 
 	const ModelTokenizerSchema = type.enumerated(...MODEL_TOKENIZERS);
 
-	const SnapcompactShapeSchema = type({
-		variant: type.enumerated(...SHAPE_VARIANT_NAMES),
-		"frameSize?": "number",
-	}).narrow(
-		(value, ctx) =>
-			value.frameSize === undefined ||
-			isConfigurableFrameSize(value.frameSize) ||
-			ctx.mustBe(
-				`snapcompactShape.frameSize an integer from ${MIN_CONFIGURED_FRAME_SIZE} to ${MAX_CONFIGURED_FRAME_SIZE}`,
-			),
-	);
-
 	const RemoteCompactionSchema = type({
 		"enabled?": "boolean",
 		"api?": ApiSchema,
@@ -281,7 +263,6 @@ export const getModelsConfigSchemaBundle = once(() => {
 		"input?": ModelInputSchema,
 		"imageInputDecoder?": '"stb"',
 		"imageCountBudget?": "number",
-		"snapcompactShape?": SnapcompactShapeSchema,
 		"tokenizer?": ModelTokenizerSchema,
 		"supportsTools?": "boolean",
 		"cost?": {
@@ -344,7 +325,6 @@ export const getModelsConfigSchemaBundle = once(() => {
 		"input?": ModelInputSchema,
 		"imageInputDecoder?": '"stb"',
 		"imageCountBudget?": "number",
-		"snapcompactShape?": SnapcompactShapeSchema,
 		"tokenizer?": ModelTokenizerSchema,
 		"supportsTools?": "boolean",
 		"cost?": {

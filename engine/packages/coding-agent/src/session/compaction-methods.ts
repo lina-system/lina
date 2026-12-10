@@ -17,11 +17,6 @@ export const COMPACTION_METHOD_CHOICES = [
 			"Use provider-native server compaction (OpenAI Responses compact, Anthropic compaction beta, including on Bedrock) when the active route supports it",
 	},
 	{
-		value: "snapcompact",
-		label: "Snapcompact",
-		description: "Archive history onto dense bitmap images the active vision model reads back; no LLM call",
-	},
-	{
 		value: "handoff",
 		label: "Handoff",
 		description: "Generate a handoff document and continue from it as the compaction summary",
@@ -42,17 +37,10 @@ export const COMPACTION_METHOD_CHOICES = [
 export type CompactionMethod = (typeof COMPACTION_METHOD_CHOICES)[number]["value"];
 
 /** Default fallback order: server-native first, portable summary last. */
-export const DEFAULT_COMPACTION_METHOD_ORDER: CompactionMethod[] = [
-	"remote",
-	"snapcompact",
-	"handoff",
-	"shake",
-	"soft",
-];
+export const DEFAULT_COMPACTION_METHOD_ORDER: CompactionMethod[] = ["remote", "handoff", "shake", "soft"];
 
 const COMPACTION_METHODS: Record<CompactionMethod, true> = {
 	remote: true,
-	snapcompact: true,
 	handoff: true,
 	soft: true,
 	shake: true,
@@ -77,9 +65,8 @@ export function resolveCompactionMethodOrder(value: unknown): CompactionMethod[]
 	return methods;
 }
 
-const STRATEGY_BY_COMPACTION_METHOD: Record<CompactionMethod, "context-full" | "handoff" | "shake" | "snapcompact"> = {
+const STRATEGY_BY_COMPACTION_METHOD: Record<CompactionMethod, "context-full" | "handoff" | "shake"> = {
 	remote: "context-full",
-	snapcompact: "snapcompact",
 	handoff: "handoff",
 	soft: "context-full",
 	shake: "shake",
@@ -124,11 +111,7 @@ export function resolveSpeculationMethod(
 	for (const candidate of resolveCompactionMethodOrder(settings.methodOrder)) {
 		if (skipRemote && candidate === "remote") continue;
 		const available =
-			candidate === "remote"
-				? canUseRemoteCompaction(model, resolveMethodSettings(settings, candidate))
-				: candidate === "snapcompact"
-					? !!model && sendsImageInputOnWire(model)
-					: true;
+			candidate === "remote" ? canUseRemoteCompaction(model, resolveMethodSettings(settings, candidate)) : true;
 		if (!available) continue;
 		return candidate === "remote" || candidate === "handoff" || candidate === "soft" ? candidate : undefined;
 	}

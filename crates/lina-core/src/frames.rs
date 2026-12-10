@@ -1,4 +1,4 @@
-//! The frames of `AgentTalkEvent` in docs/api/talk-client.yaml, and the envelope of a turn's frames.
+//! `AgentTalkEvent` frames (docs/api/talk-client.yaml) and turn envelope.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,68 +8,38 @@ use serde_json::{Value, json};
 use crate::failure::Failure;
 use crate::point::Pointer;
 
-/// What a tool is, the `ToolStep` set of docs/api/talk-client.yaml. A client draws a step it does not know as `other`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Step {
-    #[allow(
-        dead_code,
-        reason = "the talk contract names this step; no core tool is it"
-    )]
-    SearchingTheWeb,
-    #[allow(
-        dead_code,
-        reason = "the talk contract names this step; no core tool is it"
-    )]
-    ReadingAPage,
-    RunningACommand,
-    ReadingAFile,
-    WritingAFile,
-    TodoList,
-    Goal,
-    Memory,
-    Report,
-    AskingThePerson,
-    Other,
-}
+macro_rules! steps {
+    ($($(#[$meta:meta])* $variant:ident => $name:literal),* $(,)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum Step { $($(#[$meta])* $variant),* }
 
-impl Step {
-    #[allow(
-        dead_code,
-        reason = "the step test compares this with the talk contract"
-    )]
-    pub const ALL: [Step; 11] = [
-        Self::SearchingTheWeb,
-        Self::ReadingAPage,
-        Self::RunningACommand,
-        Self::ReadingAFile,
-        Self::WritingAFile,
-        Self::TodoList,
-        Self::Goal,
-        Self::Memory,
-        Self::Report,
-        Self::AskingThePerson,
-        Self::Other,
-    ];
+        impl Step {
+            #[allow(dead_code, reason = "the step test compares this with the talk contract")]
+            pub const ALL: [Step; 11] = [$(Self::$variant),*];
 
-    /// The token on the frame. The set is closed, so this is never a sentence from the call.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::SearchingTheWeb => "searching_the_web",
-            Self::ReadingAPage => "reading_a_page",
-            Self::RunningACommand => "running_a_command",
-            Self::ReadingAFile => "reading_a_file",
-            Self::WritingAFile => "writing_a_file",
-            Self::TodoList => "todo_list",
-            Self::Goal => "goal",
-            Self::Memory => "memory",
-            Self::Report => "report",
-            Self::AskingThePerson => "asking_the_person",
-            Self::Other => "other",
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $name),* }
+            }
         }
-    }
+    };
 }
 
-/// The call a tool frame names: the fields of the Python gateway's tool frames, plus the tool's step.
+steps! {
+    #[allow(dead_code, reason = "the talk contract names this step; no core tool is it")]
+    SearchingTheWeb => "searching_the_web",
+    #[allow(dead_code, reason = "the talk contract names this step; no core tool is it")]
+    ReadingAPage => "reading_a_page",
+    RunningACommand => "running_a_command",
+    ReadingAFile => "reading_a_file",
+    WritingAFile => "writing_a_file",
+    TodoList => "todo_list",
+    Goal => "goal",
+    Memory => "memory",
+    Report => "report",
+    AskingThePerson => "asking_the_person",
+    Other => "other",
+}
+
 #[derive(Clone)]
 pub struct ToolCall {
     pub call_id: String,
@@ -78,11 +48,8 @@ pub struct ToolCall {
     pub step: Step,
 }
 
-/// What became of a message sent while a turn of its conversation ran.
 pub enum Delivery {
-    /// The running turn takes it at its next step.
     Steered,
-    /// It waits for the turns before it, as the person asked.
     Queued,
 }
 
@@ -90,9 +57,7 @@ pub enum Frame {
     TalkStarted {
         agent: String,
         session_id: String,
-        /// None for an answer, which is the call's result and no message.
         message_id: Option<String>,
-        /// None for a turn that starts at once.
         delivery: Option<Delivery>,
     },
     RunStarted {
@@ -100,10 +65,7 @@ pub enum Frame {
     },
     MessageStarted {
         id: String,
-        /// Only on a message the core writes that points at an item or a report.
         pointer: Option<Pointer>,
-        /// The `report` call this message stores. The app replaces that call's `report.card` by it; no turn sends that
-        /// frame yet (issue #257).
         call_id: Option<String>,
     },
     AssistantDelta {
@@ -122,35 +84,23 @@ pub enum Frame {
         message_id: String,
     },
     ToolStarted(ToolCall),
-    /// `failed` when the tool's result is a refusal or an error.
     ToolEnded {
         call: ToolCall,
         failed: bool,
     },
-    /// The client is told the cause alone, never the failure's text.
+    /// Client sees only the cause, never failure text.
     Error(Failure),
     Done,
 }
 
-impl Frame {
-    fn event(&self) -> &'static str {
-        match self {
-            Self::TalkStarted { .. } => "talk.started",
-            Self::RunStarted { .. } => "run.started",
-            Self::MessageStarted { .. } => "message.started",
-            Self::AssistantDelta { .. } => "assistant.delta",
-            Self::AssistantCompleted { .. } => "assistant.completed",
-            Self::RunCompleted { .. } => "run.completed",
-            Self::RunCancelled { .. } => "run.cancelled",
-            Self::ToolStarted(_) => "tool.started",
-            Self::ToolEnded { failed: false, .. } => "tool.completed",
-            Self::ToolEnded { failed: true, .. } => "tool.failed",
-            Self::Error(_) => "error",
-            Self::Done => "done",
-        }
+fn opt(obj: &mut Value, key: &str, val: Option<impl serde::Serialize>) {
+    if let Some(v) = val {
+        obj[key] = json!(v);
     }
+}
 
-    fn data(self) -> Value {
+impl Frame {
+    fn into_parts(self) -> (&'static str, Value) {
         match self {
             Self::TalkStarted {
                 agent,
@@ -158,72 +108,82 @@ impl Frame {
                 message_id,
                 delivery,
             } => {
-                let mut data = json!({"agent": agent, "session_id": session_id});
-                if let Some(message_id) = message_id {
-                    data["message_id"] = json!(message_id);
-                }
-                if let Some(delivery) = delivery {
-                    data["delivery"] = json!(match delivery {
-                        Delivery::Steered => "steered",
-                        Delivery::Queued => "queued",
-                    });
-                }
-                data
+                let mut d = json!({"agent": agent, "session_id": session_id});
+                let del = delivery.map(|d| match d {
+                    Delivery::Steered => "steered",
+                    Delivery::Queued => "queued",
+                });
+                opt(&mut d, "message_id", message_id);
+                opt(&mut d, "delivery", del);
+                ("talk.started", d)
             }
-            Self::RunStarted { content } => {
-                json!({"user_message": {"role": "user", "content": content}})
-            }
+            Self::RunStarted { content } => (
+                "run.started",
+                json!({"user_message": {"role": "user", "content": content}}),
+            ),
             Self::MessageStarted {
                 id,
                 pointer,
                 call_id,
             } => {
-                let mut message = json!({"id": id, "role": "assistant"});
-                if let Some(pointer) = pointer {
-                    message["ref"] = json!(pointer);
-                }
-                let mut data = json!({"message": message});
-                if let Some(call_id) = call_id {
-                    data["call_id"] = json!(call_id);
-                }
-                data
+                let mut msg = json!({"id": id, "role": "assistant"});
+                opt(&mut msg, "ref", pointer);
+                let mut d = json!({"message": msg});
+                opt(&mut d, "call_id", call_id);
+                ("message.started", d)
             }
-            Self::AssistantDelta { message_id, delta } => {
-                json!({"message_id": message_id, "delta": delta})
-            }
+            Self::AssistantDelta { message_id, delta } => (
+                "assistant.delta",
+                json!({"message_id": message_id, "delta": delta}),
+            ),
             Self::AssistantCompleted {
                 message_id,
                 content,
-            } => json!({"message_id": message_id, "content": content}),
-            Self::RunCompleted {
-                message_id,
-                usage: Some(usage),
-            } => json!({"message_id": message_id, "usage": usage}),
-            Self::RunCompleted {
-                message_id,
-                usage: None,
+            } => (
+                "assistant.completed",
+                json!({"message_id": message_id, "content": content}),
+            ),
+            Self::RunCompleted { message_id, usage } => {
+                let mut d = json!({"message_id": message_id});
+                opt(&mut d, "usage", usage);
+                ("run.completed", d)
             }
-            | Self::RunCancelled { message_id } => json!({"message_id": message_id}),
-            Self::ToolStarted(call) | Self::ToolEnded { call, .. } => json!({
-                "call_id": call.call_id,
-                "tool_name": call.tool_name,
-                "preview": call.preview,
-                "step": call.step.as_str(),
-            }),
+            Self::RunCancelled { message_id } => {
+                ("run.cancelled", json!({"message_id": message_id}))
+            }
+            Self::ToolStarted(call) => ("tool.started", tool_json(call)),
+            Self::ToolEnded { call, failed } => {
+                let ev = if failed {
+                    "tool.failed"
+                } else {
+                    "tool.completed"
+                };
+                (ev, tool_json(call))
+            }
             Self::Error(failure) => {
-                let mut data = json!({"cause": failure.cause.name()});
-                if let Some(resets) = failure.cause.resets() {
-                    let since = resets.duration_since(UNIX_EPOCH).unwrap_or_default();
-                    data["resets_at"] = json!(since.as_secs());
-                }
-                data
+                let mut d = json!({"cause": failure.cause.name()});
+                let resets = failure
+                    .cause
+                    .resets()
+                    .map(|r| r.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs());
+                opt(&mut d, "resets_at", resets);
+                ("error", d)
             }
-            Self::Done => json!({}),
+            Self::Done => ("done", json!({})),
         }
     }
 }
 
-/// Numbers the frames of one turn from 1 and gives each the envelope; `talk.started` alone goes without it.
+fn tool_json(call: ToolCall) -> Value {
+    json!({
+        "call_id": call.call_id,
+        "tool_name": call.tool_name,
+        "preview": call.preview,
+        "step": call.step.as_str()
+    })
+}
+
+/// Numbers turn frames from 1 and attaches the envelope (`talk.started` goes without it).
 pub struct Envelope {
     session_id: String,
     run_id: String,
@@ -240,10 +200,8 @@ impl Envelope {
     }
 
     pub fn seal(&mut self, frame: Frame) -> Event {
-        let event = frame.event();
-        let enveloped = !matches!(frame, Frame::TalkStarted { .. });
-        let mut data = frame.data();
-        if enveloped {
+        let (event, mut data) = frame.into_parts();
+        if event != "talk.started" {
             self.seq += 1;
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -260,53 +218,43 @@ impl Envelope {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::{Frame, Step, ToolCall};
 
     #[test]
     fn a_tool_frame_carries_the_tools_step() {
-        for (frame, event, step) in [
+        for (step, failed, want_ev, want_step) in [
             (
-                Frame::ToolStarted(call(Step::RunningACommand)),
+                Step::RunningACommand,
+                None,
                 "tool.started",
                 "running_a_command",
             ),
             (
-                Frame::ToolEnded {
-                    call: call(Step::ReadingAFile),
-                    failed: false,
-                },
+                Step::ReadingAFile,
+                Some(false),
                 "tool.completed",
                 "reading_a_file",
             ),
-            (
-                Frame::ToolEnded {
-                    call: call(Step::Other),
-                    failed: true,
-                },
-                "tool.failed",
-                "other",
-            ),
+            (Step::Other, Some(true), "tool.failed", "other"),
         ] {
-            assert_eq!(frame.event(), event);
-            let data = frame.data();
+            let call = ToolCall {
+                call_id: "c".into(),
+                tool_name: "terminal".into(),
+                preview: "pwd".into(),
+                step,
+            };
+            let frame = match failed {
+                None => Frame::ToolStarted(call),
+                Some(failed) => Frame::ToolEnded { call, failed },
+            };
+            let (ev, data) = frame.into_parts();
+            assert_eq!(ev, want_ev);
             assert_eq!(
-                (
-                    data["call_id"].as_str(),
-                    data["tool_name"].as_str(),
-                    data["preview"].as_str(),
-                    data["step"].as_str()
-                ),
-                (Some("c"), Some("terminal"), Some("pwd"), Some(step))
+                data,
+                json!({"call_id": "c", "tool_name": "terminal", "preview": "pwd", "step": want_step})
             );
-        }
-    }
-
-    fn call(step: Step) -> ToolCall {
-        ToolCall {
-            call_id: "c".into(),
-            tool_name: "terminal".into(),
-            preview: "pwd".into(),
-            step,
         }
     }
 }

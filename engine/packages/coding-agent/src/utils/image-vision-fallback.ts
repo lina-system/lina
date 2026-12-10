@@ -24,8 +24,14 @@ import type { Api, Context, completeSimple, ImageContent, Message, Model, TextCo
 import { getEffectiveTokenCost, getModelPricingStatus } from "@oh-my-pi/pi-catalog/models";
 import { isEnoent, logger, prompt, toError, untilAborted } from "@oh-my-pi/pi-utils";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
-import { extractTextContent } from "../commit/utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
+
+function extractTextContent(message: { content: Array<{ type: string; text?: string }> }): string {
+	return message.content
+		.filter((part): part is { type: "text"; text: string } => part.type === "text" && typeof part.text === "string")
+		.map(part => part.text)
+		.join("");
+}
 import type { ModelRegistry } from "../config/model-registry";
 import {
 	expandRoleAlias,
@@ -35,10 +41,9 @@ import {
 } from "../config/model-resolver";
 import type { Settings } from "../config/settings";
 import { type LocalProtocolOptions, resolveLocalRoot } from "../internal-urls";
-import { cfgImagesBlockImages } from "../modes/settings";
 import type { CostGateApi } from "../session/cost-gate";
 import { journalCompletion, type ModelUsageLedger } from "../session/model-usage-journal";
-import { cfgImagesDescribeForTextModels } from "../session/settings";
+import { cfgImagesBlockImages, cfgImagesDescribeForTextModels } from "../session/settings";
 import describeUserPrompt from "../prompts/tools/image-attachment-describe.md" with { type: "text" };
 import describeSystemPrompt from "../prompts/tools/image-attachment-describe-system.md" with { type: "text" };
 import offlineNoVisionTemplate from "../prompts/tools/image-attachment-offline.md" with { type: "text" };

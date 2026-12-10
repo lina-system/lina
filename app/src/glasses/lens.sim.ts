@@ -3,9 +3,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { afterAll, expect, test } from "vitest";
 import { SyntheticSource } from "../data/synthetic-source";
 
-// The glasses client in the maker's simulator, headless (lina-app#297): the built client served on the synthetic scene,
-// the simulator's lens captured over its automation port and read back with OCR. Needs `npm run build:glasses`, a
-// display (xvfb-run in CI), WebKitGTK and tesseract with its Korean data.
 const PREVIEW = 4320;
 const AUTOMATION = 9898;
 const CAPTURE = "captures/glasses-lens.png";

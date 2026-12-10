@@ -12,7 +12,6 @@ import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { isPromptCachePersistent } from "@oh-my-pi/pi-catalog/compat/prompt-cache-persistent";
 import { logger, prompt } from "@oh-my-pi/pi-utils";
 import { combine } from "../config/registry";
-import { cfgRecap } from "../modes/settings";
 import idleRecapPrompt from "../prompts/system/recap-user.md" with { type: "text" };
 import { nextActionableTask } from "../tools/todo";
 import type { AgentSession } from "./agent-session";
@@ -49,7 +48,6 @@ export type IdleMaintenanceSession = SessionSettleState &
 		| "waitForRunEnd"
 		| "waitForAdmittedSubmissions"
 		| "getContextUsage"
-		| "getGoalModeState"
 		| "getTodoPhases"
 		| "runIdleCompaction"
 		| "promptCacheEntry"
@@ -97,7 +95,6 @@ export class IdleMaintenance {
 		this.#options = options;
 		this.#stops = [
 			session.subscribe(event => this.#observe(event)),
-			cfgRecap.listen(session.settings, () => this.refresh()),
 			cfgIdleCompaction.listen(session.settings, () => this.refresh()),
 		];
 	}
@@ -170,11 +167,12 @@ export class IdleMaintenance {
 	}
 
 	#recapWanted(): boolean {
-		return cfgRecap.get(this.#session.settings).enabled && !this.#isBlocked() && this.#isSettled();
+		return false;
 	}
 
 	#contextTokens(): number {
-		return this.#session.getContextUsage()?.tokens ?? 0;
+		const usage = this.#session.getContextUsage();
+		return typeof usage?.tokens === "number" ? usage.tokens : 0;
 	}
 
 	/**
@@ -207,12 +205,7 @@ export class IdleMaintenance {
 
 	/** Start the recap delay, if this quiet stretch still owes a recap. */
 	#armRecap(): void {
-		if (!this.#pending?.recap || this.#recapRun) return;
-		const recap = cfgRecap.get(this.#session.settings);
-		if (!recap.enabled) return;
-		const seconds = Math.max(RECAP_MIN_SECONDS, Math.min(RECAP_MAX_SECONDS, recap.idleSeconds));
-		this.#recapTimer = setTimeout(() => this.#onRecapDue(), seconds * 1000);
-		this.#recapTimer.unref?.();
+		return;
 	}
 
 	/** Start the idle compaction delay, if this settled stretch still owes it and the context is over the threshold. */
@@ -351,8 +344,6 @@ export class IdleMaintenance {
 	}
 
 	#goalText(): string | undefined {
-		const goal = this.#session.getGoalModeState()?.goal.objective.trim();
-		if (goal) return goal;
 		return this.#session.sessionManager.getSessionName()?.trim() || undefined;
 	}
 }

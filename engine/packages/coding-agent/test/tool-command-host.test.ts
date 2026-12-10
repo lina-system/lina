@@ -76,9 +76,9 @@ describe("toolCommandNames", () => {
 		expect(toolCommandNames(commandSession([fakeTool(executed)], { isToolActive: undefined }))).toEqual([]);
 	});
 
-	it("installs the mounted tools and the special commands while bash is active", () => {
+	it("installs the mounted tools while bash is active", () => {
 		const names = toolCommandNames(commandSession([fakeTool([])]));
-		expect(names).toEqual(expect.arrayContaining(["fake", "resolve", "reject", "propose"]));
+		expect(names).toEqual(["fake"]);
 	});
 });
 
@@ -203,62 +203,6 @@ describe("createToolCommandHandler", () => {
 		expect(reply.stderr).not.toBe("");
 		expect(executed).toEqual([]);
 		expect(dispatches).toEqual([expect.objectContaining({ tool: "fake", exitCode: 1 })]);
-	});
-
-	it("runs resolve, reject and propose through the same path and records them", async () => {
-		const invocations: unknown[] = [];
-		const proposals: string[] = [];
-		const dispatches: ToolCommandDispatch[] = [];
-		const session = commandSession([], {
-			peekPendingInvoker: () => async input => {
-				invocations.push(input);
-				return { content: [{ type: "text", text: "invoked" }] };
-			},
-			peekPlanProposalHandler:
-				() =>
-				async (title: string): Promise<AgentToolResult<unknown>> => {
-					proposals.push(title);
-					return { content: [{ type: "text", text: "proposed" }] };
-				},
-		});
-		const handler = createToolCommandHandler({
-			session,
-			toolCallId: "call",
-			onDispatch: dispatch => dispatches.push(dispatch),
-		});
-
-		const resolved = await handler(request("resolve", ["ship it"]));
-		const rejected = await handler(request("reject", ["not needed"]));
-		const proposed = await handler(request("propose", ["my-plan"]));
-
-		expect([resolved.exitCode, rejected.exitCode, proposed.exitCode]).toEqual([0, 0, 0]);
-		expect(resolved.stdout).toContain("invoked");
-		expect(proposed.stdout).toContain("proposed");
-		expect(invocations).toEqual([
-			{ action: "apply", reason: "ship it" },
-			{ action: "discard", reason: "not needed" },
-		]);
-		expect(proposals).toEqual(["my-plan"]);
-		expect(dispatches).toEqual([
-			expect.objectContaining({ tool: "resolve", mode: "execute", exitCode: 0 }),
-			expect.objectContaining({ tool: "reject", mode: "execute", exitCode: 0 }),
-			expect.objectContaining({ tool: "propose", mode: "execute", exitCode: 0 }),
-		]);
-	});
-
-	it("fails a special command with nothing to act on with exit 1", async () => {
-		const dispatches: ToolCommandDispatch[] = [];
-		const handler = createToolCommandHandler({
-			session: commandSession([]),
-			toolCallId: "call",
-			onDispatch: dispatch => dispatches.push(dispatch),
-		});
-
-		const reply = await handler(request("propose", ["my-plan"]));
-
-		expect(reply.exitCode).toBe(1);
-		expect(reply.stderr).not.toBe("");
-		expect(dispatches).toEqual([expect.objectContaining({ tool: "propose", exitCode: 1 })]);
 	});
 });
 

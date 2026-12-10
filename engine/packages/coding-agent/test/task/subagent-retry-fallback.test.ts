@@ -492,7 +492,6 @@ describe("subagent runtime fallback on a real provider error", () => {
 					"retry.maxRetries": 2,
 					"todo.enabled": false,
 					"todo.reminders": false,
-					"advisor.enabled": false,
 					modelRoles: { default: PRIMARY, "pinned-worker": PRIMARY },
 					"retry.fallbackChains": { default: [FALLBACK], ...(roleChain ? { "pinned-worker": roleChain } : {}) },
 				}),

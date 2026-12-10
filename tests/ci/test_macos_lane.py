@@ -29,7 +29,7 @@ _spec.loader.exec_module(_mod)
     ".github/actions/pinned-ripgrep/action.yml",
     "rust-toolchain.toml",
     "crates/lina-core/src/darwin_path.rs",
-    "crates/lina-cli/src/launchd_agent.rs",
+    "crates/lina-core/src/launchd_agent.rs",
     "crates/lina-core/src/keychain_store.rs",
 ])
 def test_a_macos_specific_change_runs_the_lane(changed):

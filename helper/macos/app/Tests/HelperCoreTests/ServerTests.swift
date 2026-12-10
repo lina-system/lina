@@ -5,30 +5,20 @@ import Darwin
 final class ServerTests: XCTestCase {
     private func withServer(authorized: Bool = true, capacity: Int = 16,
                             _ body: (Configuration, HelperServer) throws -> Void) throws {
-        let home = "/tmp/lh-" + UUID().uuidString
+        let home = try makeSocketHome()
         let config = Configuration(environment: ["LINA_HELPER_HOME": home, "LINA_HELPER_DEV": "1",
                                                   "LINA_HELPER_POLICY": home + "/missing-policy"])
-        defer { try? FileManager.default.removeItem(atPath: home) }
         let log = try AuditLog(directory: config.auditDirectory)
         // Codex's outer sandbox can forbid bind even in writable directories.
         // Keep listener tests enabled on ordinary macOS/CI; transport/handler tests
         // below use socketpair and still run in that restricted environment.
-        let probe = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard probe >= 0 else { throw HelperError(.internalError, "cannot create test socket") }
-        let probePath = home + "/probe.sock"
-        let bound = try Transport.withAddress(probePath) { Darwin.bind(probe, $0, $1) }
-        let bindError = errno
-        close(probe); unlink(probePath)
-        if bound != 0 && bindError == EPERM { throw XCTSkip("environment prohibits Unix listener bind (EPERM)") }
-        XCTAssertEqual(bound, 0)
+        try requireUnixBind(in: home)
         let dispatcher = ActionDispatcher(actions: ["status": Action { _ in ["test": .bool(true)] },
                                                      "permissions": Action { _ in [:] },
                                                      "cua.lease": Action { _ in [:] }])
         let server = HelperServer(configuration: config, dispatcher: dispatcher, audit: log,
                                   own: .init(valid: true, team: nil), capacity: capacity) { _ in
-            var peer = Peer(uid: getuid())
-            peer.identity = .init(valid: authorized, team: nil)
-            return peer
+            makePeer(valid: authorized)
         }
         try server.start()
         defer { server.stop() }
@@ -44,8 +34,7 @@ final class ServerTests: XCTestCase {
             XCTAssertEqual(denied.error?.code, .notAllowed)
             let unknown = try Transport.exchange(Request(action: "not.registered"), path: config.socketPath)
             XCTAssertEqual(unknown.error?.code, .unknownAction)
-            let attrs = try FileManager.default.attributesOfItem(atPath: config.home + "/run")
-            XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+            XCTAssertEqual(try posixMode(of: config.home + "/run"), 0o700)
             let paths = try FileManager.default.contentsOfDirectory(atPath: config.auditDirectory)
             let data = try Data(contentsOf: URL(fileURLWithPath: config.auditDirectory + "/" + XCTUnwrap(paths.first)))
             let text = String(decoding: data, as: UTF8.self)
@@ -125,24 +114,22 @@ final class ServerTests: XCTestCase {
         release.signal()
         XCTAssertEqual(finished.wait(timeout: .now() + 1), .success)
 
-        let policy = Policy.parse(Data(#"{"actions":{"example":{"max_bytes":42}}}"#.utf8), owner: 0, mode: 0o644)
+        let policy = parsePolicy(#"{"actions":{"example":{"max_bytes":42}}}"#)
         let example = ActionDispatcher(actions: ["example": Action { $0.limits }])
         XCTAssertEqual(example.dispatch(Request(action: "example"), policy: policy).result?["max_bytes"], .number(42))
         XCTAssertEqual(example.dispatch(Request(action: "example"), policy: .restricted).error?.code, .notAllowed)
     }
 
     func testWriteDeadlineOnBlockedSocketAndNoSIGPIPE() throws {
-        var pair: [Int32] = [0, 0]
-        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
-        defer { close(pair[0]); close(pair[1]) }
-        try Transport.prepare(pair[0])
+        let (writer, peer) = try makeSocketPair(prepareBoth: false)
+        defer { close(writer); close(peer) }
         var small: Int32 = 1024
-        XCTAssertEqual(setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &small, socklen_t(MemoryLayout<Int32>.size)), 0)
-        XCTAssertThrowsError(try Transport.write(Data(repeating: 65, count: 1_048_576), to: pair[0], timeout: 0.05)) { error in
-            XCTAssertEqual((error as? HelperError)?.code, .timeout)
+        XCTAssertEqual(setsockopt(writer, SOL_SOCKET, SO_SNDBUF, &small, socklen_t(MemoryLayout<Int32>.size)), 0)
+        assertHelperError(.timeout) {
+            try Transport.write(Data(repeating: 65, count: 1_048_576), to: writer, timeout: 0.05)
         }
-        shutdown(pair[1], SHUT_RDWR)
-        XCTAssertThrowsError(try Transport.write(Data([1]), to: pair[0]))
+        shutdown(peer, SHUT_RDWR)
+        XCTAssertThrowsError(try Transport.write(Data([1]), to: writer))
     }
 
     func testSocketPathLengthValidation() {

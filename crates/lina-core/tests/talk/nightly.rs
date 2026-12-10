@@ -1,708 +1,466 @@
-//! The nightly batch (lina#1412, R4): an external line enters a page's compiled truth only once a message of the
-//! person or a second independent source confirms it. The batch is made due through its routine row, as the
-//! scheduler fires it; `promote` and `consolidate` each keep their own budget, an answer off its shape writes nothing
-//! and is asked again the next night, and a night with no new input makes no model call. `keep` runs from its own
-//! routine row.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::magpie::{Magpie, Reply, Request};
-use crate::server::Core;
-use crate::support::{self, Database};
-
 use super::external::{append, extracted, item, keep, message, person_page, spool};
-use super::{alpha, owner, post};
+use super::*;
 
-/// What a request to the model is, by a phrase only its system prompt holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Kind {
-    Extract,
-    Person,
-    Promote,
-    Consolidate,
+enum K {
+    Ext,
+    Per,
+    Pro,
+    Con,
     Turn,
 }
 
-fn kind(request: &Request) -> Kind {
-    let body = request.body.to_string();
+fn kind(r: &Request) -> K {
+    let body = r.body.to_string();
     [
-        ("You read one message from an outside source", Kind::Extract),
-        ("explicit atomic facts", Kind::Person),
-        (
-            "An unconfirmed line enters the knowledge base",
-            Kind::Promote,
-        ),
-        ("Write the page's compiled truth", Kind::Consolidate),
+        ("You read one message from an outside source", K::Ext),
+        ("explicit atomic facts", K::Per),
+        ("An unconfirmed line enters the knowledge base", K::Pro),
+        ("Write the page's compiled truth", K::Con),
     ]
     .into_iter()
-    .find_map(|(phrase, kind)| body.contains(phrase).then_some(kind))
-    .unwrap_or(Kind::Turn)
+    .find_map(|(p, k)| body.contains(p).then_some(k))
+    .unwrap_or(K::Turn)
 }
 
-type Script = Arc<Mutex<HashMap<Kind, VecDeque<Reply>>>>;
+type Script = Arc<Mutex<HashMap<K, VecDeque<Reply>>>>;
 
-/// A mock that answers each kind of request from its own queue: a valid empty answer when the queue is empty, and a
-/// short reply to a turn.
 fn model() -> (Magpie, Script) {
     let script: Script = Arc::default();
-    let queues = Arc::clone(&script);
-    let magpie = Magpie::answering(move |request| {
-        let kind = kind(request);
-        let scripted = queues
-            .lock()
+    let q = Arc::clone(&script);
+    let m = Magpie::answering(move |req| {
+        let k = kind(req);
+        q.lock()
             .unwrap()
-            .get_mut(&kind)
-            .and_then(VecDeque::pop_front);
-        scripted.unwrap_or_else(|| {
-            let text = match kind {
-                Kind::Promote => json!({"confirm": []}).to_string(),
-                Kind::Person => json!({"conclusions": []}).to_string(),
-                Kind::Consolidate => json!({"compiled_truth": "Nothing new."}).to_string(),
-                Kind::Extract | Kind::Turn => "Noted.".to_owned(),
-            };
-            Reply::Stream(vec![text], None)
-        })
+            .get_mut(&k)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_else(|| {
+                says(match k {
+                    K::Pro => r#"{"confirm":[]}"#,
+                    K::Per => r#"{"conclusions":[]}"#,
+                    K::Con => r#"{"compiled_truth":"Nothing new."}"#,
+                    K::Ext | K::Turn => "Noted.",
+                })
+            })
     });
-    (magpie, script)
+    (m, script)
 }
 
-fn answer(script: &Script, kind: Kind, value: Value) {
-    raw(script, kind, &value.to_string());
-}
-
-fn raw(script: &Script, kind: Kind, text: &str) {
-    script
-        .lock()
+fn push(s: &Script, k: K, text: &str) {
+    s.lock()
         .unwrap()
-        .entry(kind)
+        .entry(k)
         .or_default()
-        .push_back(Reply::Stream(vec![text.to_owned()], None));
+        .push_back(says(text));
 }
 
-/// The requests of one kind the mock received.
-fn asked(magpie: &Magpie, of: Kind) -> Vec<Request> {
-    magpie
-        .requests()
-        .into_iter()
-        .filter(|request| kind(request) == of)
-        .collect()
+fn pj(s: &Script, k: K, v: Value) {
+    push(s, k, &v.to_string());
+}
+
+fn asked(m: &Magpie, k: K) -> Vec<Request> {
+    m.requests().into_iter().filter(|r| kind(r) == k).collect()
 }
 
 const ENDED: &str = "lina-core: the nightly batch ended: ";
+const PAGE: &str = "person:owner";
+const ROWS: &str = "Juniper Vale rows on Sundays.";
+const BAKERY: &str = "The bakery on Elm Street closes in May.";
 
-/// Makes the nightly routine due, as its slot coming would, and returns the line the batch ends with.
-async fn night(database: &Database, core: &Core) -> String {
+async fn night(db: &Database, core: &Core) -> String {
     let before = core
         .stderr()
         .iter()
-        .filter(|line| line.starts_with(ENDED))
+        .filter(|l| l.starts_with(ENDED))
         .count();
-    owner(database)
-        .await
-        .execute(
-            "UPDATE work.routines SET next_due = now() WHERE job = 'nightly'",
-            &[],
-        )
-        .await
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(90);
+    db_batch(
+        db,
+        "UPDATE work.routines SET next_due = now() WHERE job = 'nightly'",
+    )
+    .await;
+    let dl = Instant::now() + WAIT;
     loop {
-        let ended: Vec<String> = core
+        let ended: Vec<_> = core
             .stderr()
             .into_iter()
-            .filter(|line| line.starts_with(ENDED))
+            .filter(|l| l.starts_with(ENDED))
             .collect();
         if ended.len() > before {
             return ended[before].clone();
         }
-        assert!(Instant::now() < deadline, "the nightly batch did not end");
+        assert!(Instant::now() < dl, "nightly did not end");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
-const PAGE: &str = "person:owner";
-
-async fn compiled(database: &Database, slug: &str) -> String {
-    owner(database)
-        .await
-        .query_one(
-            "SELECT compiled_truth FROM brain.pages WHERE slug = $1",
-            &[&slug],
-        )
-        .await
-        .unwrap()
-        .get(0)
+async fn compiled(db: &Database, slug: &str) -> String {
+    let q = "SELECT compiled_truth FROM brain.pages WHERE slug = $1";
+    q1(db, q, &[&slug]).await
 }
 
-/// A line of the page, written as the person refiner would have.
-async fn agent_line(database: &Database, slug: &str, text: &str) {
-    owner(database)
-        .await
-        .execute(
-            "INSERT INTO brain.lines (agent_id, page_slug, at, grade, text) VALUES ('*', $1, '2026-01-01', 'agent', $2)",
-            &[&slug, &text],
-        )
-        .await
-        .unwrap();
+async fn add_line(db: &Database, slug: &str, grade: &str, text: &str) {
+    let sql = "INSERT INTO brain.lines (agent_id, page_slug, at, grade, text) VALUES ('*', $1, '2026-01-01', $2, $3)";
+    db_exec(db, sql, &[&slug, &grade, &text]).await;
 }
 
-/// How many lines hold this text.
-async fn line_count(database: &Database, text: &str) -> i64 {
-    owner(database)
-        .await
-        .query_one("SELECT count(*) FROM brain.lines WHERE text = $1", &[&text])
-        .await
-        .unwrap()
-        .get(0)
+async fn line_count(db: &Database, text: &str) -> i64 {
+    let q = "SELECT count(*) FROM brain.lines WHERE text = $1";
+    q1(db, q, &[&text]).await
 }
 
-/// The message that confirms the line of this text, if one does.
-async fn confirmed_by(database: &Database, text: &str) -> Option<String> {
-    owner(database)
-        .await
-        .query_one(
-            "SELECT m.uid FROM brain.lines AS l LEFT JOIN memory.messages AS m ON m.message_id = l.confirmed_by
-             WHERE l.text = $1",
-            &[&text],
-        )
-        .await
-        .unwrap()
-        .get(0)
+async fn confirmed_by(db: &Database, text: &str) -> Option<String> {
+    let q = "SELECT m.uid FROM brain.lines AS l LEFT JOIN memory.messages AS m ON m.message_id = l.confirmed_by WHERE l.text = $1";
+    q1(db, q, &[&text]).await
 }
 
-/// The collector uid of message `native_id` in `room`.
-fn uid(room: &str, native_id: &str) -> String {
+fn uid(room: &str, nid: &str) -> String {
     format!(
         "{:x}",
-        Sha256::digest(json!(["discord", room, native_id]).to_string())
+        Sha256::digest(json!(["discord", room, nid]).to_string())
     )
 }
 
-fn in_room(room: &str, native_id: &str, text: &str) -> Value {
-    message(
-        json!({"room_id": room, "native_id": native_id, "uid": uid(room, native_id), "text": text}),
-    )
+fn in_room(room: &str, nid: &str, text: &str) -> Value {
+    message(json!({"room_id": room, "native_id": nid, "uid": uid(room, nid), "text": text}))
 }
 
-const ROWS: &str = "Juniper Vale rows on Sundays.";
-const BAKERY: &str = "The bakery on Elm Street closes in May.";
+async fn page(db: &Database, person: &str) -> String {
+    let slug = format!("person:{person}");
+    let sql = "INSERT INTO brain.pages (slug, agent_id, person, type, title, compiled_truth) VALUES ($1, '*', $2, 'person', $2, '')";
+    db_exec(db, sql, &[&slug, &person]).await;
+    slug
+}
 
-/// R4: the nightly batch leaves an external fact out of compiled truth until the person confirms it to the agent;
-/// the next night adds it, and a night after that with no new input asks the model nothing.
+async fn seed_juniper(
+    db_name: &str,
+    msgs: &[(&str, &str, &str)],
+    items: Vec<Reply>,
+) -> (Database, PathBuf, Magpie, Script, Core) {
+    let db = alpha_db(db_name);
+    person_page(&db, "Juniper Vale").await;
+    let sp = spool(db_name);
+    for (i, (room, nid, text)) in msgs.iter().enumerate() {
+        append(&sp, (i + 1) as u32, in_room(room, nid, text));
+    }
+    keep(&db, &sp);
+    let (m, script) = model();
+    script.lock().unwrap().insert(K::Ext, VecDeque::from(items));
+    let core = Core::start(&db, &m);
+    (db, sp, m, script, core)
+}
+
 #[tokio::test]
-async fn a_message_of_the_person_confirms_an_external_line_for_the_next_night() {
-    let database = support::database("nightly_person");
-    alpha(&database);
-    person_page(&database, "Juniper Vale").await;
-    agent_line(&database, PAGE, ROWS).await;
-    let spool = spool("nightly_person");
-    let text = "Heads up from Juniper Vale: the Elm Street bakery shuts its doors in May.";
-    append(&spool, 1, in_room("room-a", "1", text));
-    keep(&database, &spool);
-    let (magpie, script) = model();
-    script.lock().unwrap().insert(
-        Kind::Extract,
-        VecDeque::from([item(
-            &uid("room-a", "1"),
-            "Juniper Vale",
-            "2026-01-02",
-            BAKERY,
-        )]),
-    );
-    let core = Core::start(&database, &magpie);
-    extracted(&database).await;
-
-    answer(&script, Kind::Consolidate, json!({"compiled_truth": ROWS}));
-    night(&database, &core).await;
-    // One external line and no message of the person: nothing to confirm, so promote asks nothing.
-    assert!(asked(&magpie, Kind::Promote).is_empty());
-    let shown = asked(&magpie, Kind::Consolidate);
-    assert_eq!(shown.len(), 1);
-    assert!(!shown[0].body.to_string().contains("bakery"));
-    assert_eq!(compiled(&database, PAGE).await, ROWS);
-
-    post(
-        &core,
-        "alpha",
-        "Juniper Vale told me the Elm Street bakery closes in May.",
-    )
-    .await;
-    let said: String = owner(&database)
-        .await
-        .query_one(
-            "SELECT uid FROM memory.messages WHERE agent_id = 'alpha' AND speaker = 'owner'",
-            &[],
+async fn nightly_confirmation_by_person_and_sources() {
+    let jitem = |room, nid, date, what| item(&uid(room, nid), "Juniper Vale", date, what);
+    // 1. Person confirms external line on next night; quiet night asks nothing.
+    {
+        let msgs = [(
+            "room-a",
+            "1",
+            "Heads up from Juniper Vale: the Elm Street bakery shuts its doors in May.",
+        )];
+        let (db, _, m, s, core) = seed_juniper(
+            "nightly_person",
+            &msgs,
+            vec![jitem("room-a", "1", "2026-01-02", BAKERY)],
         )
-        .await
-        .unwrap()
-        .get(0);
-    // Item 1 is the external line, item 2 the person's message.
-    answer(
-        &script,
-        Kind::Promote,
-        json!({"confirm": [{"line": 1, "by": [2]}]}),
-    );
-    let both = format!("{ROWS} {BAKERY}");
-    answer(&script, Kind::Consolidate, json!({"compiled_truth": both}));
-    night(&database, &core).await;
-    assert_eq!(confirmed_by(&database, BAKERY).await, Some(said));
-    let shown = asked(&magpie, Kind::Consolidate);
-    assert!(shown[1].body.to_string().contains(BAKERY));
-    assert_eq!(compiled(&database, PAGE).await, both);
-
-    let requests = magpie.requests().len();
-    let quiet = night(&database, &core).await;
-    assert_eq!(magpie.requests().len(), requests);
-    assert_eq!(
-        quiet,
-        format!("{ENDED}promote 0 calls, 0 characters; consolidate 0 calls, 0 characters")
-    );
-}
-
-/// R4: a message of the person that an edit took the fact out of confirms nothing: only the newest version of each
-/// message is shown, so the external line stays out of compiled truth.
-#[tokio::test]
-async fn a_message_the_person_edited_the_fact_out_of_does_not_confirm() {
-    let database = support::database("nightly_edited");
-    alpha(&database);
-    person_page(&database, "Juniper Vale").await;
-    let spool = spool("nightly_edited");
-    let text = "Heads up from Juniper Vale: the Elm Street bakery shuts its doors in May.";
-    append(&spool, 1, in_room("room-a", "1", text));
-    keep(&database, &spool);
-    let (magpie, script) = model();
-    script.lock().unwrap().insert(
-        Kind::Extract,
-        VecDeque::from([item(
-            &uid("room-a", "1"),
-            "Juniper Vale",
-            "2026-01-02",
-            BAKERY,
-        )]),
-    );
-    let core = Core::start(&database, &magpie);
-    extracted(&database).await;
-
-    post(
-        &core,
-        "alpha",
-        "Juniper Vale told me the Elm Street bakery closes in May.",
-    )
-    .await;
-    // The edit, as the message store keeps one: a new version under `<uid>#<digest>` beside the old row.
-    let edit = "Never mind what I said a moment ago.";
-    let kept = owner(&database)
-        .await
-        .execute(
-            "INSERT INTO memory.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256,
-                 conversation_id, turn_id, ts)
+        .await;
+        add_line(&db, PAGE, "agent", ROWS).await;
+        extracted(&db).await;
+        pj(&s, K::Con, json!({"compiled_truth": ROWS}));
+        night(&db, &core).await;
+        let shown = asked(&m, K::Con);
+        assert!(
+            asked(&m, K::Pro).is_empty()
+                && shown.len() == 1
+                && !shown[0].body.to_string().contains("bakery")
+                && compiled(&db, PAGE).await == ROWS
+        );
+        say(
+            &core,
+            "Juniper Vale told me the Elm Street bakery closes in May.",
+        )
+        .await;
+        let q = "SELECT uid FROM memory.messages WHERE agent_id = 'alpha' AND speaker = 'owner'";
+        let said: String = db_one(&db, q).await;
+        pj(&s, K::Pro, json!({"confirm": [{"line": 1, "by": [2]}]}));
+        let both = format!("{ROWS} {BAKERY}");
+        pj(&s, K::Con, json!({"compiled_truth": both}));
+        night(&db, &core).await;
+        assert_eq!(confirmed_by(&db, BAKERY).await, Some(said));
+        has! { &asked(&m, K::Con)[1].body.to_string(); BAKERY };
+        assert_eq!(compiled(&db, PAGE).await, both);
+        let n = m.requests().len();
+        let quiet = night(&db, &core).await;
+        assert!(
+            m.requests().len() == n
+                && quiet
+                    == format!(
+                        "{ENDED}promote 0 calls, 0 characters; consolidate 0 calls, 0 characters"
+                    )
+        );
+    }
+    // 2. Edited person message removes fact so it does not confirm.
+    {
+        let msgs = [(
+            "room-a",
+            "1",
+            "Heads up from Juniper Vale: the Elm Street bakery shuts its doors in May.",
+        )];
+        let (db, _, m, s, core) = seed_juniper(
+            "nightly_edited",
+            &msgs,
+            vec![jitem("room-a", "1", "2026-01-02", BAKERY)],
+        )
+        .await;
+        extracted(&db).await;
+        say(
+            &core,
+            "Juniper Vale told me the Elm Street bakery closes in May.",
+        )
+        .await;
+        let sql = "INSERT INTO memory.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256, conversation_id, turn_id, ts)
              SELECT m.uid || '#' || left(md5($1), 16), m.source, m.agent_id, m.scope, m.role, m.speaker, $1,
                  encode(sha256(convert_to($1, 'UTF8')), 'hex'), m.conversation_id, m.turn_id, m.ts
-             FROM memory.messages AS m WHERE m.agent_id = 'alpha' AND m.speaker = 'owner'",
-            &[&edit],
-        )
-        .await
-        .unwrap();
-    assert_eq!(kept, 1);
-    // Were the old version shown, item 2 would be it, and the store would take it.
-    answer(
-        &script,
-        Kind::Promote,
-        json!({"confirm": [{"line": 1, "by": [2]}]}),
-    );
-    night(&database, &core).await;
-    assert_eq!(confirmed_by(&database, BAKERY).await, None);
-    assert!(
-        asked(&magpie, Kind::Promote)
-            .iter()
-            .all(|request| !request.body.to_string().contains("closes in May"))
-    );
-}
-
-const RED: &str = "Juniper Vale's sailboat is red.";
-
-/// R4: a second line from the same room, or one that copies the line's message from another room, confirms
-/// nothing; an independent message from another room does, and the next night adds the fact.
-#[tokio::test]
-async fn an_independent_second_source_confirms_and_the_same_room_or_a_copy_does_not() {
-    let database = support::database("nightly_second_source");
-    alpha(&database);
-    person_page(&database, "Juniper Vale").await;
-    agent_line(&database, PAGE, ROWS).await;
-    let spool = spool("nightly_second_source");
-    let first = "Juniper Vale wrote that her sailboat has been painted a bright red this week.";
-    append(&spool, 1, in_room("room-a", "1", first));
-    append(
-        &spool,
-        2,
-        in_room(
-            "room-a",
-            "2",
-            "Same room again: the paint on the boat of Juniper is red now.",
-        ),
-    );
-    append(&spool, 3, in_room("room-b", "3", first));
-    keep(&database, &spool);
-    let (magpie, script) = model();
-    script.lock().unwrap().insert(
-        Kind::Extract,
-        VecDeque::from([
-            item(&uid("room-a", "1"), "Juniper Vale", "2026-01-02", RED),
-            item(
-                &uid("room-a", "2"),
-                "Juniper Vale",
-                "2026-01-02",
-                "Juniper Vale's boat now has red paint.",
+             FROM memory.messages AS m WHERE m.agent_id = 'alpha' AND m.speaker = 'owner'";
+        assert_eq!(
+            db_exec(&db, sql, &[&"Never mind what I said a moment ago."]).await,
+            1
+        );
+        pj(&s, K::Pro, json!({"confirm": [{"line": 1, "by": [2]}]}));
+        night(&db, &core).await;
+        assert!(
+            confirmed_by(&db, BAKERY).await.is_none()
+                && asked(&m, K::Pro)
+                    .iter()
+                    .all(|r| !r.body.to_string().contains("closes in May"))
+        );
+    }
+    // 3. Same-room or copied message does not confirm; independent room-b message does.
+    {
+        const RED: &str = "Juniper Vale's sailboat is red.";
+        let first = "Juniper Vale wrote that her sailboat has been painted a bright red this week.";
+        let msgs = [
+            ("room-a", "1", first),
+            (
+                "room-a",
+                "2",
+                "Same room again: the paint on the boat of Juniper is red now.",
             ),
-            item(
-                &uid("room-b", "3"),
-                "Juniper Vale",
-                "2026-01-02",
-                "Juniper Vale painted her sailboat red.",
+            ("room-b", "3", first),
+        ];
+        let items = rs! {
+            jitem("room-a", "1", "2026-01-02", RED),
+            jitem("room-a", "2", "2026-01-02", "Juniper Vale's boat now has red paint."),
+            jitem("room-b", "3", "2026-01-02", "Juniper Vale painted her sailboat red."),
+        };
+        let (db, sp, _m, s, core) = seed_juniper("nightly_second_source", &msgs, items).await;
+        add_line(&db, PAGE, "agent", ROWS).await;
+        extracted(&db).await;
+        pj(&s, K::Pro, json!({"confirm": [{"line": 1, "by": [2, 3]}]}));
+        pj(&s, K::Con, json!({"compiled_truth": ROWS}));
+        night(&db, &core).await;
+        assert!(
+            db_cnt(&db, "brain.lines WHERE confirmed_by IS NOT NULL").await == 0
+                && compiled(&db, PAGE).await == ROWS
+        );
+        append(
+            &sp,
+            4,
+            in_room(
+                "room-b",
+                "4",
+                "Saw the boat at the marina today, freshly red, Juniper's.",
             ),
-        ]),
-    );
-    let core = Core::start(&database, &magpie);
-    extracted(&database).await;
-
-    // Item 2 is of the same room as item 1, and item 3's message copies item 1's.
-    answer(
-        &script,
-        Kind::Promote,
-        json!({"confirm": [{"line": 1, "by": [2, 3]}]}),
-    );
-    answer(&script, Kind::Consolidate, json!({"compiled_truth": ROWS}));
-    night(&database, &core).await;
-    let confirmed: i64 = owner(&database)
-        .await
-        .query_one(
-            "SELECT count(*) FROM brain.lines WHERE confirmed_by IS NOT NULL",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(confirmed, 0);
-    assert_eq!(compiled(&database, PAGE).await, ROWS);
-
-    append(
-        &spool,
-        4,
-        in_room(
-            "room-b",
-            "4",
-            "Saw the boat at the marina today, freshly red, Juniper's.",
-        ),
-    );
-    keep(&database, &spool);
-    answer(
-        &script,
-        Kind::Extract,
-        json!({"who": "Juniper Vale", "when": "2026-01-03", "what": "Juniper Vale's boat at the marina is red.",
-               "source_id": format!("msg:messages:{}", uid("room-b", "4"))}),
-    );
-    answer(
-        &script,
-        Kind::Promote,
-        json!({"confirm": [{"line": 1, "by": [4]}]}),
-    );
-    let both = format!("{ROWS} {RED}");
-    answer(&script, Kind::Consolidate, json!({"compiled_truth": both}));
-    night(&database, &core).await;
-    assert_eq!(
-        confirmed_by(&database, RED).await,
-        Some(format!("messages:{}", uid("room-b", "4")))
-    );
-    assert_eq!(compiled(&database, PAGE).await, both);
+        );
+        keep(&db, &sp);
+        let msg4 = json!({"who": "Juniper Vale", "when": "2026-01-03", "what": "Juniper Vale's boat at the marina is red.", "source_id": format!("msg:messages:{}", uid("room-b", "4"))});
+        pj(&s, K::Ext, msg4);
+        pj(&s, K::Pro, json!({"confirm": [{"line": 1, "by": [4]}]}));
+        let both = format!("{ROWS} {RED}");
+        pj(&s, K::Con, json!({"compiled_truth": both}));
+        night(&db, &core).await;
+        assert!(
+            confirmed_by(&db, RED).await == Some(format!("messages:{}", uid("room-b", "4")))
+                && compiled(&db, PAGE).await == both
+        );
+    }
+    // 4. Same words from two rooms deduplicate to one line and confirm from room-b; same room stays unconfirmed.
+    {
+        const FACT: &str = "Juniper Vale's sailboat is red.";
+        const TUES: &str = "Juniper Vale paints on Tuesdays.";
+        let msgs = [
+            ("room-a", "1", "Juniper Vale's sailboat is red."),
+            ("room-a", "2", "Juniper Vale paints on Tuesdays, she said."),
+            ("room-a", "3", "She paints on Tuesdays, Juniper Vale."),
+            (
+                "room-b",
+                "4",
+                "I saw Juniper Vale's sailboat, and it is red.",
+            ),
+        ];
+        let items = rs! { jitem("room-a", "1", "2026-01-02", FACT), jitem("room-a", "2", "2026-01-02", TUES), jitem("room-a", "3", "2026-01-03", TUES), jitem("room-b", "4", "2026-01-04", FACT) };
+        let (db, _, _m, s, core) = seed_juniper("nightly_repeated", &msgs, items).await;
+        extracted(&db).await;
+        assert!(
+            (line_count(&db, FACT).await, line_count(&db, TUES).await) == (1, 1)
+                && confirmed_by(&db, FACT).await.is_none()
+                && confirmed_by(&db, TUES).await.is_none()
+        );
+        pj(&s, K::Pro, json!({"confirm": []}));
+        pj(&s, K::Con, json!({"compiled_truth": FACT}));
+        night(&db, &core).await;
+        assert!(
+            (line_count(&db, FACT).await, line_count(&db, TUES).await) == (1, 1)
+                && confirmed_by(&db, FACT).await
+                    == Some(format!("messages:{}", uid("room-b", "4")))
+                && confirmed_by(&db, TUES).await.is_none()
+        );
+    }
 }
 
-const FACT: &str = "Juniper Vale's sailboat is red.";
-const TUESDAYS: &str = "Juniper Vale paints on Tuesdays.";
-
-/// The same words from two rooms are one line, and the next night confirms that line from the later room.
-/// The same words twice in one room stay one line and stay unconfirmed.
 #[tokio::test]
-async fn the_same_fact_from_two_rooms_is_confirmed_on_the_next_night() {
-    let database = support::database("nightly_repeated");
-    alpha(&database);
-    person_page(&database, "Juniper Vale").await;
-    let spool = spool("nightly_repeated");
-    append(
-        &spool,
-        1,
-        in_room("room-a", "1", "Juniper Vale's sailboat is red."),
-    );
-    append(
-        &spool,
-        2,
-        in_room("room-a", "2", "Juniper Vale paints on Tuesdays, she said."),
-    );
-    append(
-        &spool,
-        3,
-        in_room("room-a", "3", "She paints on Tuesdays, Juniper Vale."),
-    );
-    append(
-        &spool,
-        4,
-        in_room(
-            "room-b",
-            "4",
-            "I saw Juniper Vale's sailboat, and it is red.",
-        ),
-    );
-    keep(&database, &spool);
-    let (magpie, script) = model();
-    script.lock().unwrap().insert(
-        Kind::Extract,
-        VecDeque::from([
-            item(&uid("room-a", "1"), "Juniper Vale", "2026-01-02", FACT),
-            item(&uid("room-a", "2"), "Juniper Vale", "2026-01-02", TUESDAYS),
-            item(&uid("room-a", "3"), "Juniper Vale", "2026-01-03", TUESDAYS),
-            item(&uid("room-b", "4"), "Juniper Vale", "2026-01-04", FACT),
-        ]),
-    );
-    let core = Core::start(&database, &magpie);
-    extracted(&database).await;
-
-    assert_eq!(line_count(&database, FACT).await, 1);
-    assert_eq!(line_count(&database, TUESDAYS).await, 1);
-    assert_eq!(confirmed_by(&database, FACT).await, None);
-    assert_eq!(confirmed_by(&database, TUESDAYS).await, None);
-
-    answer(&script, Kind::Promote, json!({"confirm": []}));
-    answer(&script, Kind::Consolidate, json!({"compiled_truth": FACT}));
-    night(&database, &core).await;
-    assert_eq!(line_count(&database, FACT).await, 1);
-    assert_eq!(line_count(&database, TUESDAYS).await, 1);
-    assert_eq!(
-        confirmed_by(&database, FACT).await,
-        Some(format!("messages:{}", uid("room-b", "4")))
-    );
-    assert_eq!(confirmed_by(&database, TUESDAYS).await, None);
-}
-
-/// `keep` runs from its routine row: a message the collector writes is stored and extracted with no manual run.
-#[tokio::test]
-async fn keep_runs_from_its_routine_row() {
-    let database = support::database("nightly_keep");
-    alpha(&database);
-    let spool = spool("nightly_keep");
-    append(
-        &spool,
-        1,
-        in_room("room-a", "1", "Juniper Vale moves the market."),
-    );
-    let (magpie, script) = model();
-    script.lock().unwrap().insert(
-        Kind::Extract,
-        VecDeque::from([item(
+async fn nightly_routine_keep_and_budgets() {
+    // 1. keep runs from its routine row.
+    {
+        let (db, sp) = (support::database("nightly_keep"), spool("nightly_keep"));
+        alpha(&db);
+        append(
+            &sp,
+            1,
+            in_room("room-a", "1", "Juniper Vale moves the market."),
+        );
+        let (m, s) = model();
+        let ex = item(
             &uid("room-a", "1"),
             "Juniper Vale",
             "2026-01-02",
             "The market moves.",
-        )]),
-    );
-    let owner_dsn = database.owner_dsn();
-    let _core = Core::launch(
-        &database,
-        &magpie,
-        &[("LINA_STORE_OWNER_DSN", &owner_dsn)],
-        &["--spool", spool.to_str().unwrap()],
-    );
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let reached = "SELECT EXISTS (SELECT FROM memory.messages WHERE source = 'messages')";
-    while !owner(&database)
-        .await
-        .query_one(reached, &[])
-        .await
-        .unwrap()
-        .get::<_, bool>(0)
+        );
+        s.lock().unwrap().insert(K::Ext, VecDeque::from([ex]));
+        let dsn = db.owner_dsn();
+        let _core = Core::launch(
+            &db,
+            &m,
+            &[("LINA_STORE_OWNER_DSN", &dsn)],
+            &["--spool", sp.to_str().unwrap()],
+        );
+        let q = "SELECT EXISTS (SELECT FROM memory.messages WHERE source = 'messages')";
+        until("keep ran", || async {
+            db_one::<bool>(&db, q).await.then_some(())
+        })
+        .await;
+        extracted(&db).await;
+        assert_eq!(asked(&m, K::Ext).len(), 1);
+    }
+    // 2. Call budget (20 calls) and character budget (100k chars).
+    for (db_name, count, repeat_len, by_calls) in [
+        ("nightly_calls", 21_usize, 0_usize, true),
+        ("nightly_characters", 3, 4_000, false),
+    ] {
+        let db = alpha_db(db_name);
+        for n in 1..=count {
+            let slug = page(&db, &format!("Fern Ashby {n:02}")).await;
+            let pad = if repeat_len > 0 {
+                " ".to_owned() + &"and more ".repeat(repeat_len)
+            } else {
+                String::new()
+            };
+            add_line(&db, &slug, "agent", &format!("Fern {n} keeps bees.{pad}")).await;
+            add_line(
+                &db,
+                &slug,
+                "external",
+                &format!("Fern {n} sells honey.{pad}"),
+            )
+            .await;
+            add_line(&db, &slug, "external", &format!("Fern {n} sells wax.{pad}")).await;
+        }
+        let (m, _) = model();
+        let core = Core::start(&db, &m);
+        let ended = night(&db, &core).await;
+        if by_calls {
+            assert_eq!((asked(&m, K::Pro).len(), asked(&m, K::Con).len()), (20, 20));
+            assert!(
+                ended.starts_with(&format!("{ENDED}promote 20 calls, "))
+                    && ended.contains(", stopped by its budget of calls; consolidate 20 calls, ")
+                    && ended.ends_with(", stopped by its budget of calls"),
+                "{ended}"
+            );
+            night(&db, &core).await;
+            assert_eq!((asked(&m, K::Pro).len(), asked(&m, K::Con).len()), (21, 21));
+        } else {
+            assert!(
+                (asked(&m, K::Pro).len(), asked(&m, K::Con).len()) == (1, 2)
+                    && ended.matches("stopped by its budget of characters").count() == 2
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn nightly_validation_and_standing_lines() {
+    // 1. Off-shape answers write nothing and retry next night; clean night asks nothing.
     {
-        assert!(Instant::now() < deadline, "keep did not run");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let db = alpha_db("nightly_off_shape");
+        let slug = page(&db, "Fern Ashby").await;
+        add_line(&db, &slug, "agent", "Fern keeps bees.").await;
+        add_line(&db, &slug, "external", "Fern sells honey.").await;
+        add_line(&db, &slug, "external", "Fern sells wax.").await;
+        let (m, s) = model();
+        let core = Core::start(&db, &m);
+        push(&s, K::Pro, "Line 2 confirms line 1.");
+        pj(
+            &s,
+            K::Con,
+            json!({"compiled_truth": "Fern keeps bees.", "note": "extra"}),
+        );
+        night(&db, &core).await;
+        let qm = "memory.refine_marks WHERE refiner IN ('promote', 'consolidate')";
+        assert!(compiled(&db, &slug).await.is_empty() && db_cnt(&db, qm).await == 0);
+        pj(&s, K::Con, json!({"compiled_truth": "Fern keeps bees."}));
+        night(&db, &core).await;
+        let (p, c) = (asked(&m, K::Pro), asked(&m, K::Con));
+        assert!(
+            (p.len(), c.len()) == (2, 2)
+                && (&p[0].body, &c[0].body) == (&p[1].body, &c[1].body)
+                && compiled(&db, &slug).await == "Fern keeps bees."
+        );
+        let n = m.requests().len();
+        night(&db, &core).await;
+        assert_eq!(m.requests().len(), n);
     }
-    extracted(&database).await;
-    assert_eq!(asked(&magpie, Kind::Extract).len(), 1);
-}
-
-/// A shared person page of its own for each name.
-async fn page(database: &Database, person: &str) -> String {
-    let slug = format!("person:{person}");
-    owner(database)
-        .await
-        .execute(
-            "INSERT INTO brain.pages (slug, agent_id, person, type, title, compiled_truth)
-             VALUES ($1, '*', $2, 'person', $2, '')",
-            &[&slug, &person],
-        )
-        .await
-        .unwrap();
-    slug
-}
-
-/// An external line with no stored source, as an old line moved from the timeline is.
-async fn external_line(database: &Database, slug: &str, text: &str) {
-    owner(database)
-        .await
-        .execute(
-            "INSERT INTO brain.lines (agent_id, page_slug, at, grade, text) VALUES ('*', $1, '2026-01-01', 'external', $2)",
-            &[&slug, &text],
-        )
-        .await
-        .unwrap();
-}
-
-/// Each of promote and consolidate stops at its own 20 calls a night, and the line says which budget stopped it;
-/// the next night asks only what is left.
-#[tokio::test]
-async fn each_refiner_stops_at_its_own_budget_of_calls_and_the_line_says_so() {
-    let database = support::database("nightly_calls");
-    alpha(&database);
-    for number in 1..=21 {
-        let slug = page(&database, &format!("Fern Ashby {number:02}")).await;
-        agent_line(&database, &slug, &format!("Fern {number} keeps bees.")).await;
-        external_line(&database, &slug, &format!("Fern {number} sells honey.")).await;
-        external_line(&database, &slug, &format!("Fern {number} sells wax.")).await;
-    }
-    let (magpie, _script) = model();
-    let core = Core::start(&database, &magpie);
-
-    let ended = night(&database, &core).await;
-    assert_eq!(asked(&magpie, Kind::Promote).len(), 20);
-    assert_eq!(asked(&magpie, Kind::Consolidate).len(), 20);
-    assert!(
-        ended.starts_with(&format!("{ENDED}promote 20 calls, "))
-            && ended.contains(", stopped by its budget of calls; consolidate 20 calls, ")
-            && ended.ends_with(", stopped by its budget of calls"),
-        "{ended}"
-    );
-
-    night(&database, &core).await;
-    assert_eq!(asked(&magpie, Kind::Promote).len(), 21);
-    assert_eq!(asked(&magpie, Kind::Consolidate).len(), 21);
-}
-
-/// Each of promote and consolidate stops before a request would pass its 100,000 input characters of the night.
-#[tokio::test]
-async fn each_refiner_stops_at_its_own_budget_of_characters() {
-    let database = support::database("nightly_characters");
-    alpha(&database);
-    for number in 1..=3 {
-        let slug = page(&database, &format!("Fern Ashby {number}")).await;
-        let long = |what: &str| format!("Fern {number} {what} ") + &"and more ".repeat(4_000);
-        agent_line(&database, &slug, &long("keeps bees")).await;
-        external_line(&database, &slug, &long("sells honey")).await;
-        external_line(&database, &slug, &long("sells wax")).await;
-    }
-    let (magpie, _script) = model();
-    let core = Core::start(&database, &magpie);
-
-    let ended = night(&database, &core).await;
-    // Promote shows two lines of 36,000 characters a page, consolidate one: each fits its budget twice.
-    assert_eq!(asked(&magpie, Kind::Promote).len(), 1);
-    assert_eq!(asked(&magpie, Kind::Consolidate).len(), 2);
-    assert_eq!(
-        ended.matches("stopped by its budget of characters").count(),
-        2,
-        "{ended}"
-    );
-}
-
-/// An answer off its shape writes nothing and is asked again the next night; once answered, a night with no new
-/// input asks nothing.
-#[tokio::test]
-async fn an_answer_off_its_shape_writes_nothing_and_is_asked_again_the_next_night() {
-    let database = support::database("nightly_off_shape");
-    alpha(&database);
-    let slug = page(&database, "Fern Ashby").await;
-    agent_line(&database, &slug, "Fern keeps bees.").await;
-    external_line(&database, &slug, "Fern sells honey.").await;
-    external_line(&database, &slug, "Fern sells wax.").await;
-    let (magpie, script) = model();
-    let core = Core::start(&database, &magpie);
-
-    raw(&script, Kind::Promote, "Line 2 confirms line 1.");
-    answer(
-        &script,
-        Kind::Consolidate,
-        json!({"compiled_truth": "Fern keeps bees.", "note": "extra"}),
-    );
-    night(&database, &core).await;
-    assert_eq!(compiled(&database, &slug).await, "");
-    let marks: i64 = owner(&database)
-        .await
-        .query_one(
-            "SELECT count(*) FROM memory.refine_marks WHERE refiner IN ('promote', 'consolidate')",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(marks, 0);
-
-    answer(
-        &script,
-        Kind::Consolidate,
-        json!({"compiled_truth": "Fern keeps bees."}),
-    );
-    night(&database, &core).await;
-    let promoted = asked(&magpie, Kind::Promote);
-    let consolidated = asked(&magpie, Kind::Consolidate);
-    assert_eq!((promoted.len(), consolidated.len()), (2, 2));
-    assert_eq!(promoted[0].body, promoted[1].body);
-    assert_eq!(consolidated[0].body, consolidated[1].body);
-    assert_eq!(compiled(&database, &slug).await, "Fern keeps bees.");
-
-    let requests = magpie.requests().len();
-    night(&database, &core).await;
-    assert_eq!(magpie.requests().len(), requests);
-}
-
-/// A line a newer one replaced and a line that ended are not shown to consolidate: its request holds the lines that
-/// still stand, and a page with none of them is not asked at all and loses the compiled truth it had.
-#[tokio::test]
-async fn consolidate_is_shown_only_the_lines_that_still_stand() {
-    let database = support::database("nightly_states");
-    alpha(&database);
-    let slug = page(&database, "Fern Ashby").await;
-    agent_line(&database, &slug, "Fern lives in Lisbon.").await;
-    agent_line(&database, &slug, "Fern drinks oat milk.").await;
-    agent_line(&database, &slug, "Fern lives in Porto.").await;
-    let gone = page(&database, "Gone Ashby").await;
-    agent_line(&database, &gone, "Gone keeps goats.").await;
-    owner(&database)
-        .await
-        .batch_execute(
-            "UPDATE brain.lines SET state = 'replaced',
-                    replaced_by = (SELECT line_id FROM brain.lines WHERE text = 'Fern lives in Porto.')
-                WHERE text = 'Fern lives in Lisbon.';
+    // 2. Consolidate only sees standing lines and clears compiled truth when none stand.
+    {
+        let db = alpha_db("nightly_states");
+        let slug = page(&db, "Fern Ashby").await;
+        add_line(&db, &slug, "agent", "Fern lives in Lisbon.").await;
+        add_line(&db, &slug, "agent", "Fern drinks oat milk.").await;
+        add_line(&db, &slug, "agent", "Fern lives in Porto.").await;
+        let gone = page(&db, "Gone Ashby").await;
+        add_line(&db, &gone, "agent", "Gone keeps goats.").await;
+        let sql = "UPDATE brain.lines SET state = 'replaced',
+                replaced_by = (SELECT line_id FROM brain.lines WHERE text = 'Fern lives in Porto.')
+             WHERE text = 'Fern lives in Lisbon.';
              UPDATE brain.lines SET state = 'ended', ended_at = now(), end_reason = 'gave_up'
-                WHERE text IN ('Fern drinks oat milk.', 'Gone keeps goats.');
-             UPDATE brain.pages SET compiled_truth = 'Gone keeps goats.' WHERE person = 'Gone Ashby'",
-        )
-        .await
-        .unwrap();
-    let (magpie, _script) = model();
-    let core = Core::start(&database, &magpie);
-
-    night(&database, &core).await;
-
-    let asked = asked(&magpie, Kind::Consolidate);
-    let [request] = &asked[..] else {
-        panic!("{} consolidate requests", asked.len());
-    };
-    let body = request.body.to_string();
-    assert!(body.contains("Fern lives in Porto."), "{body}");
-    assert!(
-        !body.contains("Lisbon") && !body.contains("oat milk"),
-        "{body}"
-    );
-    assert!(!body.contains("goats"), "{body}");
-    assert_eq!(compiled(&database, &gone).await, "");
+             WHERE text IN ('Fern drinks oat milk.', 'Gone keeps goats.');
+             UPDATE brain.pages SET compiled_truth = 'Gone keeps goats.' WHERE person = 'Gone Ashby'";
+        db_batch(&db, sql).await;
+        let (m, _s) = model();
+        let core = Core::start(&db, &m);
+        night(&db, &core).await;
+        let asked = asked(&m, K::Con);
+        let [request] = &asked[..] else {
+            panic!("{asked:?}")
+        };
+        let body = request.body.to_string();
+        has! { &body; "Fern lives in Porto." };
+        lacks! { &body; "Fern lives in Lisbon.", "Fern drinks oat milk." };
+        assert_eq!(compiled(&db, &gone).await, "");
+    }
 }

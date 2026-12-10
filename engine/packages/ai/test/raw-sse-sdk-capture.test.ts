@@ -1,7 +1,6 @@
 import { expect, it } from "bun:test";
 import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
 import type { AnthropicMessagesClientLike } from "@oh-my-pi/pi-ai/providers/anthropic-client";
-import { streamAzureOpenAIResponses } from "@oh-my-pi/pi-ai/providers/azure-openai-responses";
 import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
 import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import type { Context, Model, RawSseEvent, StreamOptions } from "@oh-my-pi/pi-ai/types";
@@ -13,14 +12,6 @@ import { testModel, userMessage } from "./helpers/uai7";
 
 const context: Context = { messages: [userMessage("Say hello")] };
 const responses = getBundledModel("openai", "gpt-5-mini") as Model<"openai-responses">;
-const azure = testModel({
-	id: "gpt-5-mini",
-	api: "azure-openai-responses",
-	provider: "azure",
-	baseUrl: "https://example.openai.azure.com/openai/v1",
-	contextWindow: 400_000,
-	maxTokens: 128_000,
-});
 const text = "Hello";
 const responseId = "resp_raw_sse";
 const item = { type: "message", id: "msg_raw_sse", role: "assistant" };
@@ -61,15 +52,6 @@ function expectFrame(observed: RawSseEvent, name: string, payload: unknown) {
 
 it.each<[string, (options: Capture) => Promise<{ stopReason: string }>]>([
 	["Responses", options => streamOpenAIResponses(responses, context, options).result()],
-	[
-		"Azure Responses",
-		options =>
-			streamAzureOpenAIResponses(azure, context, {
-				...options,
-				azureBaseUrl: azure.baseUrl,
-				azureApiVersion: "v1",
-			}).result(),
-	],
 ])("observes all %s SDK events as SSE frames", async (_name, start) => {
 	const { events, onSseEvent } = record();
 	let requests = 0;

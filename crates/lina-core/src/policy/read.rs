@@ -10,81 +10,39 @@ use serde_json::{Value, json};
 
 use crate::redact;
 
-/// Reads that never reach an end, wait on input or make no sense, refused by path before any open.
+#[rustfmt::skip]
 const DEVICES: &[&str] = &[
-    "/dev/zero",
-    "/dev/random",
-    "/dev/urandom",
-    "/dev/full",
-    "/dev/stdin",
-    "/dev/tty",
-    "/dev/console",
-    "/dev/stdout",
-    "/dev/stderr",
-    "/dev/fd/0",
-    "/dev/fd/1",
-    "/dev/fd/2",
+    "/dev/zero", "/dev/random", "/dev/urandom", "/dev/full", "/dev/stdin", "/dev/tty",
+    "/dev/console", "/dev/stdout", "/dev/stderr", "/dev/fd/0", "/dev/fd/1", "/dev/fd/2",
 ];
 
-/// `/proc/<pid>/...` files that alias stdio or leak secrets, argv, memory layout or raw memory.
+#[rustfmt::skip]
 const PROC_SUFFIXES: &[&str] = &[
-    "/fd/0",
-    "/fd/1",
-    "/fd/2",
-    "/environ",
-    "/cmdline",
-    "/maps",
-    "/smaps",
-    "/smaps_rollup",
-    "/numa_maps",
-    "/mem",
-    "/auxv",
-    "/pagemap",
+    "/fd/0", "/fd/1", "/fd/2", "/environ", "/cmdline", "/maps",
+    "/smaps", "/smaps_rollup", "/numa_maps", "/mem", "/auxv", "/pagemap",
 ];
 
-/// Project environment files hold credentials wherever they sit; `.env.example` shows their shape.
+#[rustfmt::skip]
 const ENV_FILES: &[&str] = &[
-    ".env",
-    ".env.local",
-    ".env.development",
-    ".env.production",
-    ".env.test",
-    ".env.staging",
-    ".envrc",
+    ".env", ".env.local", ".env.development", ".env.production", ".env.test", ".env.staging", ".envrc",
 ];
 
-/// The core's credential stores, relative to the LINA home and to each `profiles/<name>`.
-/// A directory denies everything under it.
+/// Credential stores relative to LINA home and `profiles/<name>`; directories deny everything under them.
+#[rustfmt::skip]
 const STORES: &[&str] = &[
-    ".env",
-    "auth.json",
-    "auth.lock",
-    ".anthropic_oauth.json",
-    "webhook_subscriptions.json",
-    "auth/google_oauth.json",
-    "store/store.env",
-    "mcp-tokens",
-    "browser-profile",
-    "vault",
-    "webapp",
+    ".env", "auth.json", "auth.lock", ".anthropic_oauth.json", "webhook_subscriptions.json",
+    "auth/google_oauth.json", "store/store.env", "mcp-tokens", "browser-profile", "vault", "webapp",
 ];
 
 /// Shell startup files: readable, but their assignments carry secrets.
+#[rustfmt::skip]
 const SHELL_RC: &[&str] = &[
-    ".bashrc",
-    ".bash_profile",
-    ".bash_login",
-    ".profile",
-    ".zshrc",
-    ".zprofile",
-    ".zlogin",
-    ".zshenv",
+    ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zlogin", ".zshenv",
 ];
 
-type IsKind = fn(&FileType) -> bool;
+type KindRule = (fn(&FileType) -> bool, &'static str);
 
-/// Files a read would wait on forever.
-const SPECIAL_KINDS: &[(IsKind, &str)] = &[
+const SPECIAL_KINDS: &[KindRule] = &[
     (FileType::is_fifo, "a FIFO (named pipe)"),
     (FileType::is_socket, "a socket"),
     (FileType::is_char_device, "a character device"),
@@ -102,34 +60,28 @@ pub struct Identity {
 }
 
 impl Identity {
-    pub fn of(metadata: &Metadata) -> Self {
+    pub fn of(m: &Metadata) -> Self {
         Self {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            size: metadata.size(),
-            mtime: (metadata.mtime(), metadata.mtime_nsec()),
-            ctime: (metadata.ctime(), metadata.ctime_nsec()),
+            dev: m.dev(),
+            ino: m.ino(),
+            size: m.size(),
+            mtime: (m.mtime(), m.mtime_nsec()),
+            ctime: (m.ctime(), m.ctime_nsec()),
         }
     }
 }
 
-/// A read the policy allowed: the canonical path and the checked file.
 pub struct Grant {
     pub resolved: PathBuf,
     pub identity: Identity,
 }
 
-/// The rule that keeps a path from being read.
-pub enum Block {
-    Device,
-    EnvironmentFile,
-    CredentialStore,
-}
+#[rustfmt::skip]
+pub enum Block { Device, EnvironmentFile, CredentialStore }
 
 impl Block {
-    /// The refusal the model reads, naming the path as it gave it.
     pub fn refusal(self, display: &str) -> Value {
-        let message = match self {
+        let msg = match self {
             Block::Device => format!(
                 "Cannot read '{display}': this is a device file that would block or produce infinite output."
             ),
@@ -140,18 +92,19 @@ impl Block {
                 "Access denied: {display} is a LINA credential store and cannot be read directly."
             ),
         };
-        json!({ "error": message })
+        json!({ "error": msg })
     }
 }
 
-/// The rule that keeps the canonical `path` from being read, if any.
+fn has_lower_name(path: &Path, names: &[&str]) -> bool {
+    path.file_name()
+        .is_some_and(|n| names.contains(&n.to_string_lossy().to_lowercase().as_str()))
+}
+
 pub fn blocked(path: &Path, home: &Path) -> Option<Block> {
     if is_device(path) {
         Some(Block::Device)
-    } else if path
-        .file_name()
-        .is_some_and(|name| ENV_FILES.contains(&name.to_string_lossy().to_lowercase().as_str()))
-    {
+    } else if has_lower_name(path, ENV_FILES) {
         Some(Block::EnvironmentFile)
     } else if is_store(path, home) {
         Some(Block::CredentialStore)
@@ -160,9 +113,7 @@ pub fn blocked(path: &Path, home: &Path) -> Option<Block> {
     }
 }
 
-/// Where `raw`, the path the model gave, leads when it may be read at all: the canonical path and the path as
-/// the model may see it. A refusal is the tool result itself.
-pub fn admit(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(PathBuf, String), Value> {
+pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Grant, Value> {
     let display = redact::file_content(raw, false);
     let Some(path) = resolve(raw, workdir) else {
         return Err(
@@ -176,28 +127,21 @@ pub fn admit(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(PathBuf,
     if let Some(block) = blocked(&resolved, home) {
         return Err(block.refusal(&display));
     }
-    Ok((resolved, display))
-}
-
-/// Decides whether `raw`, the path the model gave, may be read. A refusal is the tool result itself.
-pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Grant, Value> {
-    let (resolved, display) = admit(raw, workdir, home)?;
-    let refuse = |message: String| Err(json!({ "error": message }));
     let metadata = fs::symlink_metadata(&resolved).map_err(|e| missing(e, &display))?;
     let kind = metadata.file_type();
     if kind.is_dir() {
-        return refuse(format!(
-            "Cannot read '{display}': not a regular file (directory, FIFO, socket, or device)."
-        ));
+        return Err(
+            json!({ "error": format!("Cannot read '{display}': not a regular file (directory, FIFO, socket, or device).") }),
+        );
     }
     if !kind.is_file() {
         let label = SPECIAL_KINDS
             .iter()
             .find(|(is, _)| is(&kind))
-            .map_or("a special (non-regular) file", |(_, label)| label);
-        return refuse(format!(
-            "'{display}' is {label}, not a regular file, so no read was attempted."
-        ));
+            .map_or("a special (non-regular) file", |(_, l)| l);
+        return Err(
+            json!({ "error": format!("'{display}' is {label}, not a regular file, so no read was attempted.") }),
+        );
     }
     Ok(Grant {
         resolved,
@@ -205,27 +149,25 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Grant
     })
 }
 
-/// A file whose assignments carry secrets, so a read masks their values.
 pub fn is_secret_file(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| SHELL_RC.contains(&name.to_string_lossy().to_lowercase().as_str()))
+    has_lower_name(path, SHELL_RC)
 }
 
-/// The absolute path `raw` names. The core's own current directory is never a base.
+/// The absolute path `raw` names; the core's own cwd is never a base.
 pub fn resolve(raw: &str, workdir: Option<&Path>) -> Option<PathBuf> {
-    let home = std::env::home_dir();
-    let path = match (raw.strip_prefix('~'), home) {
+    let path = match (raw.strip_prefix('~'), std::env::home_dir()) {
         (Some(""), Some(home)) => home,
         (Some(rest), Some(home)) if rest.starts_with('/') => home.join(&rest[1..]),
         _ => PathBuf::from(raw),
     };
     if path.is_absolute() {
-        return Some(path);
+        Some(path)
+    } else {
+        workdir.map(|d| d.join(path))
     }
-    workdir.map(|dir| dir.join(path))
 }
 
-/// The path with `.` and `..` folded away without touching the file system, as `os.path.normpath`.
+/// Fold `.` and `..` syntactically without touching the file system, as `os.path.normpath`.
 pub(super) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -241,24 +183,24 @@ pub(super) fn normalize(path: &Path) -> PathBuf {
 }
 
 pub(super) fn is_device(path: &Path) -> bool {
-    let path = path.to_string_lossy();
-    DEVICES.contains(&path.as_ref())
-        || path.starts_with("/proc/") && PROC_SUFFIXES.iter().any(|s| path.ends_with(s))
+    let p = path.to_string_lossy();
+    DEVICES.contains(&p.as_ref())
+        || (p.starts_with("/proc/") && PROC_SUFFIXES.iter().any(|s| p.ends_with(s)))
 }
 
-/// Each store is canonicalized, so a store that is a symlink denies its target too.
-/// A store that does not exist has nothing under it to deny.
-fn is_store(path: &Path, home: &Path) -> bool {
+pub(super) fn profile_roots(home: &Path) -> impl Iterator<Item = PathBuf> {
     let profiles = fs::read_dir(home.join("profiles"))
         .into_iter()
         .flatten()
         .flatten()
-        .map(|entry| entry.path());
-    iter::once(home.to_owned()).chain(profiles).any(|root| {
-        STORES
-            .iter()
-            .filter_map(|store| fs::canonicalize(root.join(store)).ok())
-            .any(|store| path.starts_with(store))
+        .map(|e| e.path());
+    iter::once(home.to_owned()).chain(profiles)
+}
+
+#[rustfmt::skip]
+fn is_store(path: &Path, home: &Path) -> bool {
+    profile_roots(home).any(|root| {
+        STORES.iter().filter_map(|s| fs::canonicalize(root.join(s)).ok()).any(|s| path.starts_with(s))
     })
 }
 

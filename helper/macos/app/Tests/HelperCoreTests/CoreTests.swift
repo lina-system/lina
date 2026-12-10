@@ -77,9 +77,7 @@ final class CoreTests: XCTestCase {
     }
 
     func testAuditCleanupAndMode() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try makeTempDir()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let old = directory.appendingPathComponent("audit-20200101.jsonl")
         let keep = directory.appendingPathComponent("unrelated.txt")
@@ -96,8 +94,7 @@ final class CoreTests: XCTestCase {
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.hasPrefix("audit-") }
         XCTAssertEqual(files.count, 1)
-        let attrs = try FileManager.default.attributesOfItem(atPath: XCTUnwrap(files.first).path)
-        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual(try posixMode(of: XCTUnwrap(files.first).path), 0o600)
     }
 
     func testCLIParsing() throws {
@@ -128,8 +125,7 @@ final class CoreTests: XCTestCase {
     }
 
     func testAuditDailyRetentionAndSymlinkRefusal() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = try makeTempDir(create: false)
         let now = Calendar.current.startOfDay(for: Date())
         let log = try AuditLog(directory: directory.path, now: now)
         let formatter = DateFormatter(); formatter.dateFormat = "yyyyMMdd"
@@ -151,9 +147,7 @@ final class CoreTests: XCTestCase {
     }
 
     func testPolicyRejectsSymlinkAndMalformedActions() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = try makeTempDir()
         let path = directory.appendingPathComponent("policy.json")
         let link = directory.appendingPathComponent("link.json")
         try Data(#"{"actions":{"cua.lease":{}}}"#.utf8).write(to: path)

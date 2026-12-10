@@ -1,0 +1,729 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { BOARD_BASE, type AgentTalkEvent, type ChangeMessage } from "./api/client";
+import { bootstrapLabel, HttpSource } from "./data/http-source";
+import { nextSeen } from "./data/seen";
+import { chooseSource } from "./data/select";
+import type { Source } from "./data/source";
+import { readSse, SseParser, type SseFrame } from "./data/sse";
+import { LIST_ROUTES, SLOW_ROUTES, Store } from "./data/store";
+import { STORED_FORMAT, storedCopy, storedKey, type StoredCopy } from "./data/stored";
+import { AGENT_REPLY_DELTAS, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
+import { headerToken } from "./data/token";
+import { openGate, settle } from "./test/helpers";
+import { APP_BUILD, APP_VERSION } from "./version";
+
+function recordingFetch(answer: (url: string) => Response) {
+  const calls: { url: string; method: string; headers: Record<string, string>; body: unknown; credentials?: RequestCredentials }[] = [];
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    calls.push({
+      url,
+      method: init?.method ?? "GET",
+      headers: { ...(init?.headers as Record<string, string>) },
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      credentials: init?.credentials,
+    });
+    return answer(url);
+  }) as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+function askedRoutes(source: Source): string[] {
+  const names: string[] = [];
+  const read = source.read.bind(source);
+  source.read = ((name, id) => {
+    names.push(id === undefined ? name : `${name}:${id}`);
+    return read(name, id);
+  }) as Source["read"];
+  return names;
+}
+
+const slowNames = SLOW_ROUTES.map(([name, id]) => (id === undefined ? name : `${name}:${id}`));
+
+describe("HttpSource, SyntheticSource and Store", () => {
+  test("reads each route on /api/lina with token & ETag, and distinguishes offline/failed/denied/missing", async () => {
+    const calls: { url: string; headers: Record<string, string> }[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, headers: { ...(init?.headers as Record<string, string>) } });
+      if ((init?.headers as Record<string, string>)["If-None-Match"] === '"v1"') return new Response(null, { status: 304 });
+      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { ETag: '"v1"' } });
+    }) as typeof fetch;
+    const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
+    expect((await source.read("items")).kind).toBe("data");
+    expect((await source.read("items")).kind).toBe("unchanged");
+    await Promise.all([source.read("items", "final:50"), source.read("item", "a b"), source.read("agents"), source.read("reports", "k-101")]);
+    expect(calls.map((call) => call.url)).toEqual(["/api/lina/work/items", "/api/lina/work/items", "/api/lina/work/items?final=true&limit=50", "/api/lina/work/items/a%20b", "/api/lina/agents", "/api/lina/reports?item=k-101"]);
+    expect(calls[0].headers["X-Hermes-Session-Token"]).toBe("token-a");
+    expect(calls[0].headers["If-None-Match"]).toBeUndefined();
+    expect(calls[1].headers["If-None-Match"]).toBe('"v1"');
+    expect(calls[2].headers["If-None-Match"]).toBeUndefined();
+
+    const offline = new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch });
+    expect(await offline.read("items")).toMatchObject({ kind: "failed", offline: true });
+    const failing = new HttpSource({ fetch: (async (url: string) => new Response("{}", { status: url.endsWith("/agents") ? 500 : url.endsWith("/notices") ? 401 : 404 })) as typeof fetch });
+    expect(await failing.read("agents")).toMatchObject({ kind: "failed", offline: false });
+    expect(await failing.read("notices")).toMatchObject({ kind: "failed", denied: true });
+    expect(await failing.read("item", "gone")).toMatchObject({ kind: "missing" });
+  });
+
+  test("bootstrapLabel and chooseSource", () => {
+    expect(bootstrapLabel({ __LINA_APP_LABEL__: { text: "  시험 사본 ", kind: "test" } })).toEqual({ text: "시험 사본", kind: "test" });
+    expect(bootstrapLabel({ __LINA_APP_LABEL__: { text: "실제 · 읽기 전용", kind: "real" } })).toEqual({ text: "실제 · 읽기 전용", kind: "real" });
+    expect(bootstrapLabel({ __LINA_APP_LABEL__: { text: "사본" } })).toEqual({ text: "사본", kind: null });
+    expect(bootstrapLabel({ __LINA_APP_LABEL__: { text: "사본", kind: "prod" } })).toEqual({ text: "사본", kind: null });
+    expect(bootstrapLabel({ __LINA_APP_LABEL__: { text: "가".repeat(20) } })?.text).toBe("가".repeat(20));
+    for (const value of [undefined, null, "시험 사본", [], {}, { text: 3 }, { text: "   " }, { text: "가".repeat(21) }]) expect(bootstrapLabel({ __LINA_APP_LABEL__: value })).toBeNull();
+    expect(bootstrapLabel({})).toBeNull();
+
+    expect(chooseSource({ search: "?source=synthetic" }, undefined)).toBeInstanceOf(SyntheticSource);
+    expect(chooseSource({ search: "" }, "synthetic")).toBeInstanceOf(SyntheticSource);
+    expect(chooseSource({ search: "" }, undefined)).toBeInstanceOf(HttpSource);
+  });
+
+  test("settingsModels throttles to once a minute", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const inner = new SyntheticSource();
+      const reads = askedRoutes(inner);
+      const store = new Store(inner);
+      const slow = () => reads.filter((name) => name === "settingsModels").length;
+      await store.refresh();
+      expect(slow()).toBe(1);
+      for (let tick = 1; tick <= 5; tick += 1) {
+        vi.advanceTimersByTime(10_000);
+        await store.refresh();
+      }
+      expect(slow()).toBe(1);
+      expect(reads.filter((name) => name === "items" || name.startsWith("items:"))).toHaveLength(12);
+      vi.advanceTimersByTime(10_000);
+      await store.refresh();
+      expect(slow()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("answer and addItem HTTP writes, status errors, and synthetic validation", async () => {
+    const ansRec = recordingFetch(() => new Response(JSON.stringify({ items: [] }), { status: 200 }));
+    const src = new HttpSource({ fetch: ansRec.fetchImpl, token: () => "token-a" });
+    expect(await src.answer("T 2", { option: "금요일 오후" })).toEqual({ ok: true, data: { items: [] } });
+    await src.answer("T2", { text: "네" });
+    await src.answer("T2", { rest: "as_recommended" });
+    expect(ansRec.calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      ["POST", "/api/lina/work/items/T%202/answer", { option: "금요일 오후" }],
+      ["POST", "/api/lina/work/items/T2/answer", { text: "네" }],
+      ["POST", "/api/lina/work/items/T2/answer", { rest: "as_recommended" }],
+    ]);
+    expect(ansRec.calls.every((c) => c.headers["X-Hermes-Session-Token"] === "token-a" && c.headers["Content-Type"] === "application/json")).toBe(true);
+
+    expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "not_waiting", message: "no open decision" } }), { status: 409 })).fetchImpl }).answer("T4", { text: "네" })).toEqual({ ok: false, status: 409, detail: "no open decision", code: "not_waiting" });
+    expect(await new HttpSource({ fetch: recordingFetch(() => new Response("oops", { status: 500 })).fetchImpl }).answer("T4", { text: "네" })).toEqual({ ok: false, status: 500, detail: null, code: null });
+    expect(await new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch }).answer("T4", { text: "네" })).toEqual({ ok: false, status: 0, detail: null });
+
+    const row = { id: "T40", kind: "todo", title: "영수증 정리", state: "waiting", detail: [], since: 1, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: "2026-12-01" };
+    const addRec = recordingFetch(() => new Response(JSON.stringify(row), { status: 201 }));
+    const addSrc = new HttpSource({ fetch: addRec.fetchImpl, token: () => "token-a" });
+    expect(await addSrc.addItem({ agent: "ag-1", text: "영수증 정리", due: "2026-12-01" })).toEqual({ ok: true, data: row });
+    await addSrc.addItem({ agent: "ag-1", text: "전화하기", due: null });
+    expect(addRec.calls.map((c) => [c.method, c.url, c.body, c.headers["X-Hermes-Session-Token"]])).toEqual([
+      ["POST", "/api/lina/work/items", { agent: "ag-1", text: "영수증 정리", due: "2026-12-01" }, "token-a"],
+      ["POST", "/api/lina/work/items", { agent: "ag-1", text: "전화하기", due: null }, "token-a"],
+    ]);
+    expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "bad_request", message: "text is required" } }), { status: 400 })).fetchImpl }).addItem({ agent: "ag-1", text: "", due: null })).toEqual({ ok: false, status: 400, detail: "text is required", code: "bad_request" });
+
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+    try {
+      const syn = new SyntheticSource();
+      const agent = syn.scene.agents.agents[0].id;
+      const messages: ChangeMessage[] = [];
+      const socket = syn.changes(null, { message: (m) => messages.push(m), closed() {} });
+      await Promise.resolve();
+      const added = await syn.addItem({ agent, text: "  영수증 정리  ", due: "2026-12-01" });
+      expect(added).toMatchObject({ ok: true, data: { kind: "todo", title: "영수증 정리", due: "2026-12-01", agent, on_person: true, goal_id: null, state: "waiting" } });
+      const id = added.ok ? added.data.id : "";
+      expect(id).toMatch(/^T\d+$/);
+      expect(syn.scene.rows.find((r) => r.id === id)).toEqual(added.ok ? added.data : null);
+      vi.advanceTimersByTime(STREAM_TICK_MS);
+      expect(messages.flatMap((m) => ("events" in m ? m.events : []))).toContainEqual(expect.objectContaining({ source: "work", id }));
+      socket.close();
+      expect(await syn.addItem({ agent, text: "   ", due: null })).toEqual({ ok: false, status: 400, detail: "text is required" });
+      expect(await syn.addItem({ agent, text: "전화하기", due: "12월 1일" })).toMatchObject({ ok: false, status: 400, detail: expect.any(String) });
+      expect(await syn.addItem({ agent, text: "가".repeat(2001), due: null })).toMatchObject({ ok: false, status: 400, detail: "text must be 1-2000 characters after trimming" });
+      expect(await syn.addItem({ agent: "ag-404", text: "전화하기", due: null })).toMatchObject({ ok: false, status: 404 });
+      expect(syn.scene.rows.filter((r) => r.title === "전화하기")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const syn2 = new SyntheticSource();
+    const wait = (id: string) => syn2.scene.rows.find((r) => r.id === id);
+    expect(await syn2.answer("T2", { option: "없는 선택" })).toMatchObject({ ok: false, status: 400 });
+    expect(await syn2.answer("T2", { option: "금요일 오후" })).toMatchObject({ ok: true });
+    expect(wait("T2")).toMatchObject({ state: "done", on_person: false, todo: { answer: "금요일 오후", answered_by: "person" } });
+    expect(await syn2.answer("T2", { text: "네" })).toMatchObject({ ok: false, status: 409 });
+    expect(await syn2.answer("k-102-ask", { text: "  네, 여섯 자리까지요  " })).toMatchObject({ ok: true });
+    expect(wait("k-102-ask")).toMatchObject({ state: "done", todo: { answer: "네, 여섯 자리까지요" } });
+    expect(await syn2.answer("T404", { text: "네" })).toMatchObject({ ok: false, status: 404 });
+  });
+
+  test("talk streaming, refusals, HTTP SSE talk and stopAgentTalk", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const runs: string[][] = [];
+      for (const _run of [1, 2]) {
+        vi.setSystemTime(new Date("2026-03-02T09:00:00Z"));
+        const source = new SyntheticSource();
+        const row = source.scene.rows.find((each) => each.id === "k-101")!;
+        const result = await source.talk("k-101", { message: "  입력 폼 봐 주세요  ", after_this: false, images: [] });
+        if (!result.ok) throw new Error("refused");
+        const seen: AgentTalkEvent[] = [];
+        const reading = (async () => { for await (const event of result.events) seen.push(event); })();
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS - 1);
+        expect(seen).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(seen.map((e) => e.event)).toEqual(["talk.started"]);
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 20);
+        await reading;
+        expect(seen.map((e) => e.event)).toEqual(["talk.started", "run.started", "message.started", ...AGENT_REPLY_DELTAS.map(() => "assistant.delta"), "assistant.completed", "run.completed", "done"]);
+        expect(seen[0].event === "talk.started" && seen[0].data).toMatchObject({ agent: row.doer ?? row.agent });
+        expect(seen[1].event === "run.started" && seen[1].data.user_message).toEqual({ role: "user", content: "입력 폼 봐 주세요" });
+        expect(seen.find((e) => e.event === "assistant.completed")?.data).toMatchObject({ content: AGENT_REPLY_DELTAS.join("") });
+        runs.push(seen.map((e) => JSON.stringify(e)));
+      }
+      expect(runs[0]).toEqual(runs[1]);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    for (const [source, id, message, status, code] of [
+      [new SyntheticSource({ talk: "busy" }), "k-101", "안녕", 429, null],
+      [new SyntheticSource({ talk: "down" }), "k-101", "안녕", 503, "gateway_unreachable"],
+      [new SyntheticSource({ talk: "none" }), "k-101", "안녕", 409, "no_owning_agent"],
+      [new SyntheticSource(), "T404", "안녕", 404, "unknown_item"],
+      [new SyntheticSource(), "k-101", "   ", 400, "empty_message"],
+      [new SyntheticSource(), "k-101", "가".repeat(4001), 413, "message_too_long"],
+    ] as const) expect(await source.talk(id, { message, after_this: false, images: [] })).toMatchObject({ ok: false, status, code });
+    const busy = chooseSource({ search: "?source=synthetic&talk=busy" });
+    expect(busy instanceof SyntheticSource).toBe(true);
+    expect(await busy.talk("k-101", { message: "안녕", after_this: false, images: [] })).toMatchObject({ ok: false, status: 429, code: null });
+
+    const stream = 'event: talk.started\r\ndata: {"agent":"a","session_id":"s"}\r\n\r\n: keepalive\r\n\r\nevent: assistant.delta\r\ndata: {"session_id":"s","run_id":"r","seq":1,"ts":1,"message_id":"m","delta":"안녕"}\r\n\r\n';
+    const bytes = new TextEncoder().encode(stream);
+    const calls: { url: string; init: RequestInit }[] = [];
+    const http = new HttpSource({
+      fetch: (async (url: string, init: RequestInit) => {
+        calls.push({ url, init });
+        if (url.includes("busy")) return new Response("gateway busy", { status: 429 });
+        if (url.includes("none")) return new Response(JSON.stringify({ error: { code: "no_owning_agent", message: "x" } }), { status: 409 });
+        if (url.includes("/talk/stop")) return new Response(null, { status: 204 });
+        const body = new ReadableStream<Uint8Array>({ start(c) { for (let at = 0; at < bytes.length; at += 7) c.enqueue(bytes.slice(at, at + 7)); c.close(); } });
+        return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }) as typeof fetch,
+      token: () => "token-a",
+    });
+    const res = await http.talk("T1", { message: "안녕", after_this: false, images: [] });
+    if (!res.ok) throw new Error("refused");
+    const events: AgentTalkEvent[] = [];
+    for await (const e of res.events) events.push(e);
+    expect(events.map((e) => e.event)).toEqual(["talk.started", "assistant.delta"]);
+    expect(events[1].event === "assistant.delta" && events[1].data.delta).toBe("안녕");
+    expect(calls[0].url).toBe("/api/lina/work/items/T1/talk");
+    expect(calls[0].init.method).toBe("POST");
+    expect(calls[0].init.body).toBe('{"message":"안녕","after_this":false,"images":[]}');
+    expect((calls[0].init.headers as Record<string, string>)["X-Hermes-Session-Token"]).toBe("token-a");
+    expect((calls[0].init.headers as Record<string, string>).Accept).toBe("text/event-stream");
+    expect(await http.talk("busy", { message: "안녕", after_this: false, images: [] })).toEqual({ ok: false, status: 429, code: null, message: null });
+    expect(await http.talk("none", { message: "안녕", after_this: false, images: [] })).toEqual({ ok: false, status: 409, code: "no_owning_agent", message: "x" });
+    expect(await http.stopAgentTalk("ag-1")).toEqual({ ok: true, data: null });
+    expect(calls.at(-1)?.url).toBe("/api/lina/agents/ag-1/talk/stop");
+    expect(calls.at(-1)?.init.method).toBe("POST");
+    expect(calls.at(-1)?.init.body).toBeUndefined();
+  });
+
+  test("settings HTTP + synthetic patches, rollbacks, models view and ensure healing", async () => {
+    const written = { ok: true, changes: [{ path: "devices.workers.machine-a.cap", from: 1, to: 2 }], revision: { id: "r4", at: 1, base: "r3", by: { kind: "app", principal: "owner", device: "laptop-a" } } };
+    let tag = '"r3-aaa"';
+    const rec = recordingFetch(() => (rec.calls.at(-1)?.method === "GET" ? new Response(JSON.stringify({ settings: {} }), { status: 200, headers: { ETag: tag } }) : new Response(JSON.stringify(written), { status: 200 })));
+    const http = new HttpSource({ fetch: rec.fetchImpl, token: () => "token-a" });
+    await http.read("settings");
+    const patch = { devices: { workers: { "machine-a": { cap: 2, fast: null } } } };
+    expect(await http.patchSettings(patch, "r3")).toEqual({ ok: true, data: written });
+    tag = '"r4-bbb"';
+    await http.read("settings");
+    expect(await http.patchSettings(patch, "r3")).toEqual({ ok: false, status: 412, detail: null });
+    await http.rollbackSettings("r4");
+    expect(rec.calls.slice(1).filter((c) => c.method !== "GET")).toEqual([
+      { url: "/api/lina/work/settings", method: "PATCH", headers: { Accept: "application/json", "Content-Type": "application/merge-patch+json", "X-Hermes-Session-Token": "token-a", "If-Match": '"r3-aaa"' }, body: patch, credentials: "same-origin" },
+      { url: "/api/lina/work/settings/rollback", method: "POST", headers: { Accept: "application/json", "X-Hermes-Session-Token": "token-a", "If-Match": '"r4-bbb"' }, body: undefined, credentials: "same-origin" },
+    ]);
+    expect(rec.calls[2]).toMatchObject({ method: "GET", url: "/api/lina/work/settings", headers: { "If-None-Match": '"r3-aaa"' } });
+
+    const sUrls = recordingFetch(() => new Response("{}", { status: 200 }));
+    const sSrc = new HttpSource({ fetch: sUrls.fetchImpl });
+    await Promise.all([sSrc.read("settingsHistory", "5"), sSrc.read("settingsHistory"), sSrc.read("settingsModels")]);
+    expect(sUrls.calls.map((c) => c.url)).toEqual(["/api/lina/work/settings/history?limit=5", "/api/lina/work/settings/history?limit=5", "/api/lina/work/settings/models"]);
+
+    expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "stale", message: "the settings changed since you read them (now r5): read again" } }), { status: 412 })).fetchImpl }).patchSettings({ worker: { default_runner: "codex" } }, "r4")).toEqual({ ok: false, status: 412, detail: "the settings changed since you read them (now r5): read again", code: "stale" });
+    expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "invalid", message: "worker.default_runner: runner 'claude' is off" } }), { status: 422 })).fetchImpl }).rollbackSettings("r4")).toEqual({ ok: false, status: 422, detail: "worker.default_runner: runner 'claude' is off", code: "invalid" });
+
+    const syn = new SyntheticSource();
+    expect(await syn.patchSettings({ worker: { default_runner: "codex" } }, "r3")).toMatchObject({ ok: false, status: 428 });
+    await syn.read("settings");
+    expect(await syn.patchSettings({ worker: { routing: [{ name: "docs", runner: "nobody" }] } }, "r3")).toEqual({ ok: false, status: 422, detail: "worker.routing[0].runner: unknown runner 'nobody'" });
+    expect(await syn.patchSettings({ devices: { workers: { 나침반: { cap: 2 } } } }, "r3")).toMatchObject({ ok: false, status: 422, detail: "devices.workers.나침반.cap: a person device takes no work" });
+    expect(await syn.patchSettings({ worker: { default_runner: "codex" } }, "r3")).toMatchObject({ ok: true, data: { changes: [{ path: "worker.default_runner", from: "claude", to: "codex" }], revision: { id: "r4", base: "r3", by: { kind: "app" } } } });
+    expect(await syn.patchSettings({ worker: { default_runner: "claude" } }, "r3")).toMatchObject({ ok: false, status: 412, detail: "the settings changed since you read them (now r4): read again" });
+    const after = await syn.read("settings");
+    expect(after.kind === "data" ? after.data.settings.worker?.default_runner : null).toBe("codex");
+    const hist = await syn.read("settingsHistory", "2");
+    expect(hist.kind === "data" ? hist.data.revisions.map((l) => l.rev) : []).toEqual(["r4", "r3"]);
+
+    const race = new SyntheticSource({ settings: "race" });
+    await race.read("settings");
+    expect(await race.patchSettings({ worker: { default_runner: "codex" } }, "r3")).toMatchObject({ ok: true, data: { revision: { id: "r4" } } });
+    expect(race.scene.settings.history.at(-1)).toMatchObject({ rev: "r5", by: { device: "먹물" } });
+    await race.read("settings");
+    expect(await race.patchSettings({ worker: { default_runner: "dsh" } }, "r4")).toEqual({ ok: false, status: 412, detail: null });
+    expect(race.settingsWrites).toEqual([{ kind: "patch", ifMatch: "r3", status: 200 }]);
+
+    const down = new SyntheticSource({ settings: "models-down" });
+    const downRead = await down.read("settingsModels");
+    const view = downRead.kind === "data" ? downRead.data : null;
+    expect(view?.errors).toEqual([{ source: "magpie", message: "magpie did not answer; the models are the last good list" }]);
+    expect(view?.at).toBe(down.scene.settings.modelsReadAt);
+    expect(view?.models).toHaveLength(3);
+
+    const rbSrc = new SyntheticSource();
+    const beforeRb = structuredClone(rbSrc.scene.settings.revisions[3]);
+    await rbSrc.read("settings");
+    expect(await rbSrc.rollbackSettings("r3")).toMatchObject({ ok: true, data: { revision: { id: "r4", by: { kind: "rollback" } } } });
+    expect(rbSrc.scene.settings.history.at(-1)).toMatchObject({ rev: "r4", rollback_of: "r3" });
+    await rbSrc.read("settings");
+    await rbSrc.rollbackSettings("r4");
+    expect(rbSrc.scene.settings.revisions[5]).toEqual(beforeRb);
+    const emptyRb = new SyntheticSource({ settings: "empty" });
+    await emptyRb.read("settings");
+    expect(await emptyRb.rollbackSettings("r0")).toMatchObject({ ok: false, status: 422 });
+
+    const mv = await new SyntheticSource().read("settingsModels");
+    const mvData = mv.kind === "data" ? mv.data : null;
+    expect(mvData?.errors).toEqual([]);
+    expect(mvData?.models.map((m) => `${m.provider}/${m.id}`)).toEqual(["anthropic/model-a", "anthropic/model-b", "openai/model-c"]);
+    expect(mvData?.runners.map((r) => [r.name, r.state, r.usable])).toEqual([["claude", "ok", true], ["codex", "out_of_quota", false], ["dsh", "off", false]]);
+    expect(mvData?.fallback).toMatchObject({ model: "anthropic/model-b", usable: true, warning: null });
+    expect(mvData?.warnings).toHaveLength(2);
+
+    const store = new Store(new SyntheticSource());
+    store.want([["settingsModels"]]);
+    await store.refresh();
+    expect(store.status("settingsModels")).toBe("ok");
+    expect(store.get("settingsModels")?.models).toHaveLength(3);
+
+    const eSrc = new SyntheticSource();
+    const eStore = new Store(eSrc);
+    await eStore.refresh();
+    eStore.ensure([["item", "T2"]]);
+    await vi.waitFor(() => expect(eStore.get("item", "T2")).toBeTruthy());
+    expect(eStore.get("item", "T2")?.state).toBe("waiting");
+    await new SyntheticSource({ scene: eSrc.scene }).answer("T2", { text: "다른 기기에서 한 답" });
+    expect(eStore.get("item", "T2")?.state).toBe("waiting");
+    await eStore.refresh();
+    expect(eStore.get("item", "T2")?.state).toBe("done");
+
+    const fInner = new SyntheticSource();
+    let failingItem = true;
+    const fSrc = new Proxy(fInner, { get: (t, k, r) => k !== "read" ? Reflect.get(t, k, r) : (n: Parameters<SyntheticSource["read"]>[0], id?: string) => (failingItem && n === "item" && id === "T2" ? Promise.resolve({ kind: "failed", offline: false } as Awaited<ReturnType<SyntheticSource["read"]>>) : t.read(n, id)) });
+    const fStore = new Store(fSrc);
+    await fStore.refresh();
+    expect(fStore.healable()).toBe(false);
+    fStore.ensure([["item", "T2"]]);
+    await vi.waitFor(() => expect(fStore.status("item", "T2")).toBe("failed"));
+    expect(fStore.ensuredFailed()).toBe(true);
+    expect(fStore.healable()).toBe(true);
+    failingItem = false;
+    await fStore.readFailed();
+    expect(fStore.status("item", "T2")).toBe("ok");
+    expect(fStore.ensuredFailed()).toBe(false);
+    expect(fStore.healable()).toBe(false);
+
+    const nInner = new SyntheticSource();
+    let failingNotices = true;
+    const nSrc = new Proxy(nInner, { get: (t, k, r) => k !== "read" ? Reflect.get(t, k, r) : (n: Parameters<SyntheticSource["read"]>[0], id?: string) => (failingNotices && n === "notices" ? Promise.resolve({ kind: "failed", offline: false } as Awaited<ReturnType<SyntheticSource["read"]>>) : t.read(n, id)) });
+    const nStore = new Store(nSrc);
+    await nStore.refresh();
+    expect(nStore.status("notices")).toBe("failed");
+    expect(nStore.get("notices")).toBeUndefined();
+    expect(nStore.healable()).toBe(true);
+    failingNotices = false;
+    await nStore.readFailed();
+    expect(nStore.get("notices")?.unread).toBe(2);
+    expect(nStore.healable()).toBe(false);
+  });
+
+  test("reportImage, person picture, gate cookie handling and headerToken control char guard", async () => {
+    const png = () => new Response(new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }), { status: 200, headers: { "Content-Type": "image/png" } });
+    const created = vi.spyOn(URL, "createObjectURL").mockReturnValueOnce("blob:report-image-1").mockReturnValueOnce("blob:person-picture").mockReturnValueOnce("blob:report-image-2");
+    const revoked = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    try {
+      const r1 = recordingFetch(png);
+      const img = await new HttpSource({ fetch: r1.fetchImpl, token: () => "token-a" }).reportImage("rep_5e1f0a7c2b90", 2);
+      expect(r1.calls.map(({ url, headers, credentials }) => ({ url, headers, credentials }))).toEqual([{ url: "/reports/rep_5e1f0a7c2b90/images/2", headers: { Accept: "image/*", "X-Hermes-Session-Token": "token-a" }, credentials: "same-origin" }]);
+      expect(img).toMatchObject({ ok: true, url: "blob:report-image-1" });
+      if (img.ok) img.release();
+      expect(revoked).toHaveBeenCalledWith("blob:report-image-1");
+
+      const r2 = recordingFetch(png);
+      expect(await new HttpSource({ fetch: r2.fetchImpl, token: () => "token-a" }).picture(`${BOARD_BASE}/person/avatar`)).toMatchObject({ ok: true, url: "blob:person-picture" });
+      expect(r2.calls[0].headers).toEqual({ Accept: "image/*", "X-Hermes-Session-Token": "token-a" });
+      expect(r2.calls[0].credentials).toBe("same-origin");
+
+      const gated = recordingFetch(png);
+      expect(await new HttpSource({ fetch: gated.fetchImpl }).reportImage("rep_5e1f0a7c2b90", 0)).toMatchObject({ ok: true, url: "blob:report-image-2" });
+      expect(gated.calls[0].headers).toEqual({ Accept: "image/*" });
+      expect(gated.calls[0].credentials).toBe("same-origin");
+      expect(await new HttpSource({ fetch: recordingFetch(() => new Response("<html>sign in</html>", { status: 200, headers: { "Content-Type": "text/html" } })).fetchImpl }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 401 });
+      expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401 })).fetchImpl, token: () => "stale" }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 401 });
+      expect(await new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 0 });
+      expect(created).toHaveBeenCalledTimes(3);
+    } finally {
+      created.mockRestore();
+      revoked.mockRestore();
+    }
+    expect(headerToken("valid-token-123")).toBe(true);
+    for (const bad of ["abc\ndef", "abc\rdef", "abc\0def", "abc\x7fdef"]) expect(headerToken(bad)).toBe(false);
+  });
+});
+
+describe("first-screen route discipline", () => {
+  const NOW = Math.floor(Date.now() / 1000);
+
+  test("first paint reads lists, notices, and settings only; slow routes follow after paint unless wanted", async () => {
+    expect(LIST_ROUTES).toEqual([["items"], ["items", "final:50"], ["agents"]]);
+    expect(SLOW_ROUTES.map(([n]) => n)).toEqual(["settingsModels"]);
+
+    const src1 = new SyntheticSource({ now: NOW });
+    const names1 = askedRoutes(src1);
+    const gate = openGate();
+    const store1 = new Store(src1, { afterPaint: () => gate.promise });
+    const refresh1 = store1.refresh();
+    await vi.waitFor(() => expect(store1.version).toBe(1));
+    expect(names1).toEqual(["items", "items:final:50", "agents", "settings", "notices"]);
+    gate.open();
+    await refresh1;
+    expect(names1.slice(5)).toEqual(slowNames);
+
+    const src2 = new SyntheticSource({ now: NOW });
+    const names2 = askedRoutes(src2);
+    const store2 = new Store(src2, { afterPaint: () => new Promise(() => {}) });
+    void store2.refresh();
+    store2.want([["settingsModels"]]);
+    await vi.waitFor(() => expect(store2.version).toBeGreaterThan(0));
+    expect(names2.filter((n) => n === "settingsModels")).toHaveLength(1);
+
+    const src3 = new SyntheticSource({ now: NOW });
+    const read3 = src3.read.bind(src3);
+    const [stalled] = SLOW_ROUTES;
+    src3.read = ((n, id) => (n === stalled[0] && id === stalled[1] ? new Promise(() => {}) : read3(n, id))) as Source["read"];
+    const store3 = new Store(src3, { afterPaint: async () => {} });
+    void store3.refresh();
+    let started = false;
+    void store3.painted.then(() => (started = true));
+    await vi.waitFor(() => expect(started).toBe(true));
+  });
+
+  test("slow route keeps 1-minute pace unless replacement token forces reread", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const src = new SyntheticSource({ now: NOW });
+      const names = askedRoutes(src);
+      const store = new Store(src, { afterPaint: async () => {} });
+      await store.refresh();
+      store.want([["settingsModels"]]);
+      names.length = 0;
+      await store.refresh();
+      expect(names.filter((n) => n === "settingsModels")).toEqual([]);
+      vi.setSystemTime(Date.now() + 61_000);
+      await store.refresh();
+      expect(names.filter((n) => n === "settingsModels")).toHaveLength(1);
+
+      names.length = 0;
+      store.credentialRefused();
+      store.replaceToken();
+      await store.refresh();
+      expect(slowNames.every((n) => names.includes(n))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("stored copy", () => {
+  const ORIGIN = "https://hub.test";
+  const KEY = storedKey(ORIGIN, false);
+  const LISTS = ["items", "items:final:50", "agents"];
+  const host = {
+    document: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} } as unknown as Document,
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms) as unknown as number,
+    clearTimeout: (h: number) => clearTimeout(h),
+    random: () => 0,
+  };
+
+  function memory(fail: { get?: boolean; set?: boolean } = {}) {
+    const items = new Map<string, string>();
+    return {
+      items,
+      getItem: (k: string) => { if (fail.get) throw new Error("storage refused"); return items.get(k) ?? null; },
+      setItem: (k: string, v: string) => { if (fail.set) throw new DOMException("full", "QuotaExceededError"); items.set(k, v); },
+      removeItem: (k: string) => { if (fail.get) throw new Error("storage refused"); items.delete(k); },
+    };
+  }
+
+  function copyIn(storage: ReturnType<typeof memory>, app = "test-1", workOnly?: boolean): StoredCopy {
+    const copy = storedCopy(new HttpSource({ fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), { storage: () => storage, origin: ORIGIN, app, workOnly });
+    if (!copy) throw new Error("expected copy");
+    return copy;
+  }
+
+  async function openStored(source: Source, copy: StoredCopy | null) {
+    const { Live } = await import("./data/live");
+    const store = new Store(source, { stored: copy });
+    const drawn = { version: store.version, items: store.get("items") !== undefined };
+    const stop = new Live(store, host).start();
+    await settle(30);
+    return { store, drawn, stop };
+  }
+
+  function askedWithStream(source: Source) {
+    const names = askedRoutes(source);
+    const atStream: number[] = [];
+    const changes = source.changes.bind(source);
+    source.changes = (since, handlers) => { atStream.push(names.length); return changes(since, handlers); };
+    return { names, atStream };
+  }
+
+  async function firstVisit(storage: ReturnType<typeof memory>) {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const page = await openStored(source, copyIn(storage));
+    page.stop();
+    return source;
+  }
+
+  const kept = (storage: ReturnType<typeof memory>) => JSON.parse(storage.items.get(KEY) ?? "null");
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  test("restores snapshot before stream, fetches missed routes & unread notices, drops wrong version/resync, handles storage failures", async () => {
+    const storage = memory();
+    const first = await firstVisit(storage);
+    const cursor = kept(storage).cursor;
+    expect(cursor).toMatch(/^s\./);
+    expect(Object.keys(kept(storage).routes)).toContain("notices");
+    await new SyntheticSource({ scene: first.scene }).answer("T2", { text: "다른 기기에서" });
+
+    const s1 = new SyntheticSource({ scene: first.scene });
+    const a1 = askedWithStream(s1);
+    const p1 = await openStored(s1, copyIn(storage));
+    expect(p1.drawn).toEqual({ version: 1, items: true });
+    expect(a1.atStream).toEqual([0]);
+    expect(s1.stream[0]).toMatchObject({ since: cursor, first: "missed", missed: 1 });
+    expect(a1.names.filter((n) => !slowNames.includes(n))).toEqual(["settings", "items", "items:final:50"]);
+    expect(a1.names.filter((n) => slowNames.includes(n))).toEqual(slowNames);
+    expect(p1.store.catchingUp).toBe(false);
+    expect(kept(storage).cursor).not.toBe(cursor);
+    expect(p1.store.get("notices")?.unread).toBe(2);
+    p1.stop();
+
+    const older = kept(storage);
+    delete older.routes.notices;
+    storage.items.set(KEY, JSON.stringify(older));
+    const sNotices = new SyntheticSource({ scene: first.scene });
+    const nNames = askedRoutes(sNotices);
+    const pNotices = await openStored(sNotices, copyIn(storage));
+    expect(nNames).toContain("notices");
+    expect(pNotices.store.get("notices")?.unread).toBe(2);
+    pNotices.stop();
+
+    const emptyStore = memory();
+    const s0 = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const n0 = askedRoutes(s0);
+    const p0 = await openStored(s0, copyIn(emptyStore));
+    expect(p0.drawn).toEqual({ version: 0, items: false });
+    expect(n0.slice(0, 3)).toEqual(LISTS);
+    expect(kept(emptyStore)).toMatchObject({ format: STORED_FORMAT, app: "test-1", owner: null });
+    p0.stop();
+
+    storage.items.set(KEY, JSON.stringify({ ...kept(storage), cursor: "s.gone" }));
+    const sResync = new SyntheticSource({ scene: first.scene });
+    const aResync = askedWithStream(sResync);
+    const pResync = await openStored(sResync, copyIn(storage));
+    expect(pResync.drawn.items).toBe(true);
+    expect(aResync.atStream).toEqual([0]);
+    expect(sResync.stream[0].first).toBe("resync");
+    expect(aResync.names.slice(0, 4)).toEqual(["settings", ...LISTS]);
+    expect(pResync.store.catchingUp).toBe(false);
+    pResync.stop();
+
+    const full = memory({ set: true });
+    full.items.set(KEY, storage.items.get(KEY) ?? "");
+    const pFull = await openStored(new SyntheticSource({ scene: first.scene }), copyIn(full));
+    expect(pFull.drawn.items).toBe(true);
+    expect(full.items.has(KEY)).toBe(false);
+    pFull.stop();
+
+    const sVer = new SyntheticSource({ scene: first.scene });
+    const nVer = askedRoutes(sVer);
+    const pVer = await openStored(sVer, copyIn(storage, "test-2"));
+    expect(pVer.drawn).toEqual({ version: 0, items: false });
+    expect(nVer.slice(0, 3)).toEqual(LISTS);
+    expect(kept(storage).app).toBe("test-2");
+    pVer.stop();
+
+    storage.items.set(KEY, JSON.stringify({ ...kept(storage), app: `${APP_VERSION}+0000000000000000000000000000000000000000` }));
+    const sBuild = new SyntheticSource({ scene: first.scene });
+    const nBuild = askedRoutes(sBuild);
+    const pBuild = await openStored(sBuild, storedCopy(new HttpSource({ fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), { storage: () => storage, origin: ORIGIN }));
+    expect(pBuild.drawn).toEqual({ version: 0, items: false });
+    expect(nBuild.slice(0, 3)).toEqual(LISTS);
+    expect(kept(storage).app).toBe(APP_BUILD);
+    pBuild.stop();
+
+    const throwing = memory({ get: true, set: true });
+    const sThrow = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const nThrow = askedRoutes(sThrow);
+    const pThrow = await openStored(sThrow, copyIn(throwing));
+    expect(nThrow.slice(0, 3)).toEqual(LISTS);
+    expect(pThrow.store.live).toBe("open");
+    expect(pThrow.store.get("items")).toBeDefined();
+    pThrow.stop();
+
+    const sSyn = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    expect(storedCopy(sSyn, { storage: () => emptyStore, origin: ORIGIN })).toBeNull();
+    const synMem = memory();
+    const pSyn = await openStored(sSyn, storedCopy(sSyn, { storage: () => synMem, origin: ORIGIN }));
+    expect(pSyn.store.version).toBeGreaterThan(0);
+    expect(synMem.items.size).toBe(0);
+    pSyn.stop();
+  });
+
+  test("cursor waits for route reads to land; failed list or route leaves earlier cursor; settings are excluded; full vs work-only keys are isolated", async () => {
+    const storage = memory();
+    const first = await firstVisit(storage);
+    const cursor = kept(storage).cursor;
+    await new SyntheticSource({ scene: first.scene }).answer("T2", { text: "다른 기기에서" });
+    const heldSrc = new SyntheticSource({ scene: first.scene });
+    const readHeld = heldSrc.read.bind(heldSrc);
+    const gate = openGate();
+    heldSrc.read = ((n, id) => (n === "items" ? gate.promise.then(() => readHeld(n, id)) : readHeld(n, id))) as Source["read"];
+    const pHeld = await openStored(heldSrc, copyIn(storage));
+    expect(heldSrc.stream[0].missed).toBe(1);
+    expect(kept(storage).cursor).toBe(cursor);
+    expect(pHeld.store.catchingUp).toBe(true);
+    gate.open();
+    await settle(30);
+    expect(kept(storage).cursor).not.toBe(cursor);
+    pHeld.stop();
+
+    const before = storage.items.get(KEY);
+    const cursor2 = kept(storage).cursor;
+    await new SyntheticSource({ scene: first.scene }).answer("k-102-ask", { text: "다른 기기에서" });
+    const failSrc = new SyntheticSource({ scene: first.scene });
+    const readFail = failSrc.read.bind(failSrc);
+    failSrc.read = ((n, id) => (n === "items" ? Promise.resolve({ kind: "failed", offline: false, at: Math.floor(Date.now() / 1000) }) : readFail(n, id))) as Source["read"];
+    const pFail = await openStored(failSrc, copyIn(storage));
+    expect(pFail.store.status("items")).toBe("failed");
+    expect(storage.items.get(KEY)).toBe(before);
+    expect(kept(storage).cursor).toBe(cursor2);
+    pFail.stop();
+
+    const nextSrc = new SyntheticSource({ scene: first.scene });
+    const nextNames = askedRoutes(nextSrc);
+    const pNext = await openStored(nextSrc, copyIn(storage));
+    expect(nextNames).toContain("items");
+    expect(kept(storage).cursor).not.toBe(cursor2);
+    pNext.stop();
+
+    const noListMem = memory();
+    const agFailSrc = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const readAg = agFailSrc.read.bind(agFailSrc);
+    agFailSrc.read = ((n, id) => (n === "agents" ? Promise.resolve({ kind: "failed", offline: false, at: Math.floor(Date.now() / 1000) }) : readAg(n, id))) as Source["read"];
+    const pAgFail = await openStored(agFailSrc, copyIn(noListMem));
+    expect(pAgFail.store.status("agents")).toBe("failed");
+    expect(noListMem.items.get(KEY)).toBeUndefined();
+    pAgFail.stop();
+
+    const setMem = memory();
+    const setStore = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), { stored: copyIn(setMem) });
+    const { Live } = await import("./data/live");
+    const stopSet = new Live(setStore, host).start();
+    setStore.want([["settings"], ["settingsHistory", "5"]]);
+    await settle(30);
+    expect(setStore.get("settings")).toBeDefined();
+    setStore.refresh();
+    await settle(30);
+    expect(Object.keys(kept(setMem).routes).filter((k) => k.startsWith("settings") && k !== "settingsModels")).toEqual([]);
+    stopSet();
+
+    expect(storedKey(ORIGIN, false)).toBe(`lina-app:stored:${ORIGIN}`);
+    expect(storedKey(ORIGIN, true)).toBe(`lina-app:stored:${ORIGIN}:work`);
+    const isoMem = memory();
+    const fullCopy = copyIn(isoMem, "test-1", false);
+    const workCopy = copyIn(isoMem, "test-1", true);
+    fullCopy.save({ cursor: "s.full", owner: "o", routes: { items: { data: { items: [] } }, agents: { data: { agents: [] } } } });
+    expect(fullCopy.load()?.cursor).toBe("s.full");
+    expect(workCopy.load()).toBeNull();
+    expect(kept(isoMem).mode).toBe("full");
+    workCopy.save({ cursor: "s.work", owner: "o", routes: { items: { data: {} }, agents: { data: {} } } });
+    expect(workCopy.load()?.cursor).toBe("s.work");
+    expect(fullCopy.load()?.cursor).toBe("s.full");
+    isoMem.items.set(storedKey(ORIGIN, true), isoMem.items.get(KEY) ?? "");
+    expect(workCopy.load()).toBeNull();
+    expect(isoMem.items.has(storedKey(ORIGIN, true))).toBe(false);
+
+    const legacyMem = memory();
+    legacyMem.items.set(KEY, JSON.stringify({ format: STORED_FORMAT, app: "test-1", cursor: "s.old", owner: "o", routes: { items: { data: {} } } }));
+    expect(copyIn(legacyMem).load()).toMatchObject({ cursor: "s.old" });
+    legacyMem.items.set(storedKey(ORIGIN, true), legacyMem.items.get(KEY) ?? "");
+    expect(copyIn(legacyMem, "test-1", true).load()).toBeNull();
+  });
+});
+
+describe("SseParser, readSse and nextSeen", () => {
+  const STREAM = 'event: talk.started\ndata: {"agent":"a"}\n\nevent: assistant.delta\ndata: {"delta":"안녕"}\n\nevent: done\ndata: {}\n\n';
+  const FRAMES: SseFrame[] = [{ event: "talk.started", data: '{"agent":"a"}' }, { event: "assistant.delta", data: '{"delta":"안녕"}' }, { event: "done", data: "{}" }];
+  const parseChunks = (chunks: readonly string[]) => { const p = new SseParser(); return [...chunks.flatMap((c) => p.push(c)), ...p.end()]; };
+
+  test("SseParser and readSse handle arbitrary splits, CRLF/CR, comments, multi-line data and UTF-8 byte splits", async () => {
+    expect(parseChunks([STREAM])).toEqual(FRAMES);
+    for (let size = 1; size <= STREAM.length; size += 1) {
+      const chunks: string[] = [];
+      for (let at = 0; at < STREAM.length; at += size) chunks.push(STREAM.slice(at, at + size));
+      expect(parseChunks(chunks)).toEqual(FRAMES);
+    }
+    const crlf = STREAM.replaceAll("\n", "\r\n");
+    expect(parseChunks([crlf])).toEqual(FRAMES);
+    expect(parseChunks(crlf.split(/(?<=\r)/))).toEqual(FRAMES);
+    expect(parseChunks([STREAM.replaceAll("\n", "\r")])).toEqual(FRAMES);
+    expect(parseChunks([": keepalive\n\nevent: done\n: still here\ndata: {}\n\n:\n\n"])).toEqual([{ event: "done", data: "{}" }]);
+    expect(parseChunks(["event: assistant.completed\ndata: 첫 줄\ndata:  둘째 줄\ndata\ndata:셋째\n\n"])).toEqual([{ event: "assistant.completed", data: "첫 줄\n 둘째 줄\n\n셋째" }]);
+    expect(parseChunks(["data: 1\n\ndata: 2\n"])).toEqual([{ event: "message", data: "1" }]);
+
+    const bytes = new TextEncoder().encode(STREAM);
+    const body = new ReadableStream<Uint8Array>({ start(c) { for (const b of bytes) c.enqueue(Uint8Array.of(b)); c.close(); } });
+    const out: SseFrame[] = [];
+    for await (const f of readSse(body)) out.push(f);
+    expect(out).toEqual(FRAMES);
+  });
+
+  test("nextSeen advances only when drawn with a newer message time", () => {
+    const k = new Map([["a", 10]]);
+    expect(nextSeen(k, "b", 20, true)).toEqual(new Map([["a", 10], ["b", 20]]));
+    expect(nextSeen(k, "a", 30, true)).toEqual(new Map([["a", 30]]));
+    expect(nextSeen(k, "b", 20, false)).toBe(k);
+    expect(nextSeen(k, "a", 30, false)).toBe(k);
+    expect(nextSeen(k, null, 20, true)).toBe(k);
+    expect(nextSeen(k, "b", null, true)).toBe(k);
+    expect(nextSeen(k, "a", 10, true)).toBe(k);
+  });
+});

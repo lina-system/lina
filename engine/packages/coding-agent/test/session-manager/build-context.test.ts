@@ -9,7 +9,6 @@ import type {
 	SessionEntry,
 	SessionMessageEntry,
 } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 
 const T = "2025-01-01T00:00:00Z";
 const usage = {
@@ -326,18 +325,6 @@ describe("buildSessionContext", () => {
 			});
 		});
 
-		it("replays the same voice-end notice when a native cut separates the delegation from the kept prompt", () => {
-			const entries: SessionEntry[] = [
-				custom("voice", null, LIVE_DELEGATION_MESSAGE_TYPE, "Read the names.", "agent"),
-				msg("kept", "voice", "user", "As a table now."),
-				msg("answer", "kept", "assistant", "Here is the table."),
-			];
-			const sent = convertToLlm(buildSessionContext(entries).messages);
-			expect(sent).toHaveLength(4); // delegation, end notice, prompt, answer
-			entries.push(nativeCompaction("cut", "answer", "Native summary", "kept"));
-			expect(convertToLlm(buildSessionContext(entries).messages).slice(1)).toEqual(sent.slice(1));
-		});
-
 		it("replays new turns after an empty-tail snapshot with an earlier rewrite marker", () => {
 			const newTurn = msg("2", "1", "assistant", "new assistant");
 			const ctx = buildSessionContext([
@@ -463,74 +450,6 @@ describe("buildSessionContext", () => {
 			);
 			// A local compaction keeps the entry commit timestamp.
 			expect(summaryAt(build(compaction("3", "2", "Local", "2"))).timestamp).toBe(june);
-		});
-
-		const frame = (data: string, extra = {}) => ({
-			data,
-			mimeType: "image/png",
-			cols: 64,
-			rows: 40,
-			chars: 1000,
-			...extra,
-		});
-		const snapEntries = (preserved: Record<string, unknown>): SessionEntry[] => [
-			msg("1", null, "user", "before compact"),
-			msg("2", "1", "assistant", "archived response"),
-			compaction("3", "2", "Snapcompact summary", "1", { [snapcompact.PRESERVE_KEY]: preserved }),
-			msg("4", "3", "user", "after compact"),
-		];
-		const transcriptOf = (entries: SessionEntry[]) =>
-			buildSessionContext(entries, undefined, undefined, { transcript: true });
-
-		it("caps snapcompact frame payload in LLM context but preserves transcript frames", () => {
-			const oldFrame = "o".repeat(Math.ceil(snapcompact.DEFAULT_FRAME_DATA_BYTES_BUDGET / 2) + 1);
-			const newFrame = "n".repeat(oldFrame.length);
-			const entries = snapEntries({
-				frames: [frame(oldFrame), frame(newFrame)],
-				totalChars: 20,
-				truncatedChars: 0,
-				textHead: "old edge",
-				textTail: "new edge",
-			});
-			const blocks = summaryAt(buildSessionContext(entries)).blocks ?? [];
-			const images = blocks.filter(block => block.type === "image");
-			expect(images).toMatchObject([{ data: newFrame }]);
-			const noticeIndex = blocks.findIndex(
-				block => block.type === "text" && block.text.includes("image middle omitted"),
-			);
-			expect(noticeIndex).toBeGreaterThanOrEqual(0);
-			// Omitted frames are the oldest, so the gap notice precedes the kept (newer) image.
-			expect(noticeIndex).toBeLessThan(blocks.indexOf(images[0]!));
-			expect(imageCount(transcriptOf(entries), 2)).toBe(2);
-		});
-
-		it.each([
-			["drops legacy oversized frame archives (#4470)", 17, 100_000, {}, 0],
-			["keeps current oversized frame archives", 17, 100_000, { font: "8x13", variant: "bw", lineRepeat: 1 }, 17],
-			["keeps small legacy frame archives", 2, 1000, {}, 2],
-		])("%s in active LLM context", (_, count, size, frameExtra, activeImages) => {
-			const text = `archive source\n${"archived history ".repeat(22_000)}`;
-			const entries = snapEntries({
-				frames: Array.from({ length: count }, (_, index) =>
-					frame("A".repeat(size), { chars: 1000 + index, ...frameExtra }),
-				),
-				totalChars: text.length,
-				truncatedChars: 1_500_000,
-				text,
-				textHead: "oldest retained text",
-				textTail: "newest retained text",
-			});
-			const ctx = buildSessionContext(entries);
-			expect(roles(ctx)).toEqual(["compactionSummary", "user", "assistant", "user"]);
-			const summary = summaryAt(ctx);
-			expect(imageCount(ctx)).toBe(activeImages);
-			if (activeImages === 0) {
-				expect(summary.images ?? []).toHaveLength(0);
-				for (const edge of ["oldest retained text", "newest retained text"]) {
-					expect(summary.blocks?.some(block => block.type === "text" && block.text.includes(edge))).toBe(true);
-				}
-			}
-			expect(imageCount(transcriptOf(entries), 2)).toBe(count);
 		});
 
 		it("multiple compactions uses latest", () => {

@@ -50,7 +50,7 @@ private final class CuaFixture: @unchecked Sendable {
             audit: { [self] event in events.append("audit " + event) }
         ), gate: gate, lease: CuaInputLease(now: { [self] in now }))
     }
-    func operate() { policy = Policy.parse(Data(#"{"profile":"operate"}"#.utf8), owner: 0, mode: 0o644) }
+    func operate() { policy = parsePolicy(#"{"profile":"operate"}"#) }
     func close() { supervisor.shutdown(); supervisor = nil; try? FileManager.default.removeItem(atPath: home) }
 }
 
@@ -63,7 +63,7 @@ final class CuaDriverTests: XCTestCase {
 
     func testOnlyOperateStartsAndObserveStops() throws {
         let f = fixture()
-        for policy in [Policy.observe, .restricted, Policy.parse(Data(#"{"actions":{"cua.lease":{}}}"#.utf8), owner: 0, mode: 0o644)] {
+        for policy in [Policy.observe, .restricted, parsePolicy(#"{"actions":{"cua.lease":{}}}"#)] {
             f.policy = policy; _ = f.supervisor.checkPolicy(); XCTAssertTrue(f.launches.isEmpty)
         }
         f.operate(); _ = f.supervisor.checkPolicy()
@@ -76,7 +76,7 @@ final class CuaDriverTests: XCTestCase {
     }
 
     func testGateAbsentDuringObserveAndReadinessWait() throws {
-        let home = "/tmp/cs-" + UUID().uuidString
+        let home = try makeSocketHome(prefix: "cs-")
         let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"))
         let f = CuaFixture(home: home, gate: gate)
         defer { f.close() }
@@ -92,7 +92,7 @@ final class CuaDriverTests: XCTestCase {
     }
 
     func testGateReadyExitRestartAndObserveLifecycle() throws {
-        let home = "/tmp/cs-" + UUID().uuidString
+        let home = try makeSocketHome(prefix: "cs-")
         let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"))
         let f = CuaFixture(home: home, gate: gate)
         defer { f.close() }
@@ -176,18 +176,14 @@ final class CuaDriverTests: XCTestCase {
         let audit = try AuditLog(directory: config.auditDirectory)
         let server = HelperServer(configuration: config,
             dispatcher: ActionDispatcher(actions: ["status": Action { _ in [:] }]), audit: audit, cua: f.supervisor,
-            own: .init(valid: true, team: nil), inspect: { _ in
-                var peer = Peer(uid: getuid()); peer.identity = .init(valid: true, team: nil); return peer
-            })
+            own: .init(valid: true, team: nil), inspect: { _ in makePeer() })
         for profile in ["operate", "observe"] {
             if profile == "operate" { f.operate() } else { f.policy = .observe }
-            var fds = [Int32](repeating: -1, count: 2)
-            XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
-            defer { close(fds[0]); close(fds[1]) }
-            try Transport.prepare(fds[0]); try Transport.prepare(fds[1])
-            try Transport.write(JSONEncoder().encode(Request(action: "status")) + Data([10]), to: fds[0])
-            server.handle(fds[1])
-            let response = try JSONDecoder().decode(Response.self, from: Transport.readLine(fds[0]))
+            let (clientFD, serverFD) = try makeSocketPair()
+            defer { close(clientFD); close(serverFD) }
+            try Transport.write(JSONEncoder().encode(Request(action: "status")) + Data([10]), to: clientFD)
+            server.handle(serverFD)
+            let response = try JSONDecoder().decode(Response.self, from: Transport.readLine(clientFD))
             XCTAssertTrue(response.ok)
             XCTAssertEqual(response.result?["policy"]?.object?["profile"], .string(profile))
             XCTAssertEqual(f.supervisor.status()["running"], .bool(profile == "operate"))
@@ -253,7 +249,7 @@ final class CuaDriverTests: XCTestCase {
     func testLeaseActionsShareStatusAndValidateArguments() throws {
         let f = fixture()
         let dispatcher = ActionDispatcher(actions: SystemActions.registry(home: f.home, cua: f.supervisor, probe: { [:] }))
-        let holder: [String: JSONValue] = ["holder": .string("hermes-owner")]
+        let holder: [String: JSONValue] = ["holder": .string("lina-owner")]
         for name in ["cua.lease", "cua.release"] {
             XCTAssertEqual(dispatcher.dispatch(Request(action: name, args: holder), policy: .observe).error?.code, .notAllowed)
         }
@@ -261,14 +257,14 @@ final class CuaDriverTests: XCTestCase {
         XCTAssertEqual(dispatcher.dispatch(Request(action: "cua.status"), policy: f.policy).result?["lease"], .null)
         let granted = dispatcher.dispatch(Request(action: "cua.lease", args: holder), policy: f.policy)
         XCTAssertTrue(granted.ok)
-        XCTAssertEqual(granted.result, ["holder": .string("hermes-owner"), "expires_in_s": .number(300)])
+        XCTAssertEqual(granted.result, ["holder": .string("lina-owner"), "expires_in_s": .number(300)])
         f.now = 10
         XCTAssertEqual(dispatcher.dispatch(Request(action: "cua.status"), policy: f.policy).result?["lease"],
-                       .object(["holder": .string("hermes-owner"), "expires_in_s": .number(290)]))
+                       .object(["holder": .string("lina-owner"), "expires_in_s": .number(290)]))
         for name in ["cua.lease", "cua.release"] {
-            let busy = dispatcher.dispatch(Request(action: name, args: ["holder": .string("hermes-other")]), policy: f.policy)
+            let busy = dispatcher.dispatch(Request(action: name, args: ["holder": .string("lina-other")]), policy: f.policy)
             XCTAssertEqual(busy.error?.code, .busy)
-            XCTAssertEqual(busy.error?.detail, "hermes-owner is using this Mac (290s left)")
+            XCTAssertEqual(busy.error?.detail, "lina-owner is using this Mac (290s left)")
             for args: [String: JSONValue] in [[:], ["holder": .number(1)], ["holder": .null],
                 ["holder": .string("has spaces")], holder.merging(["extra": .null]) { _, v in v }] {
                 XCTAssertEqual(dispatcher.dispatch(Request(action: name, args: args), policy: f.policy).error?.code, .badRequest)
@@ -281,7 +277,7 @@ final class CuaDriverTests: XCTestCase {
         XCTAssertTrue(dispatcher.dispatch(Request(action: "cua.lease", args: short), policy: f.policy).ok)
         XCTAssertEqual(dispatcher.dispatch(Request(action: "cua.release", args: short), policy: f.policy).error?.code, .badRequest)
         try f.supervisor.restart()
-        XCTAssertEqual(f.supervisor.status()["lease"]?.object?["holder"], .string("hermes-owner"))
+        XCTAssertEqual(f.supervisor.status()["lease"]?.object?["holder"], .string("lina-owner"))
         f.now += 1.5
         XCTAssertEqual(dispatcher.dispatch(Request(action: "cua.status"), policy: f.policy).result?["lease"], .null)
         XCTAssertTrue(dispatcher.dispatch(Request(action: "cua.lease", args: holder), policy: f.policy).ok)
@@ -312,8 +308,7 @@ final class CuaDriverTests: XCTestCase {
     }
 
     func testCompiledPinMatchesSinglePinFile() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("cua-driver.pin")
+        let url = packageRoot().appendingPathComponent("cua-driver.pin")
         let pin = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
         XCTAssertEqual(pin["version"], CuaDriverPin.version)
         XCTAssertEqual(pin["cdhash_arm64"], CuaDriverPin.cdhash)

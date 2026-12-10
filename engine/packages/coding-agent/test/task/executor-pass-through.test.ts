@@ -717,7 +717,6 @@ describe("runSubprocess names the main session of its subagent tree", () => {
 				"retry.enabled": false,
 				"todo.enabled": false,
 				"todo.reminders": false,
-				"advisor.enabled": false,
 				modelRoles: { default: "mock/mock-model" },
 			});
 			try {

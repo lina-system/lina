@@ -6,14 +6,9 @@ import type { AsyncJobManagerApi } from "../async";
 import { heldShellProcesses } from "../exec/bash-executor";
 import { cfgBashReapBackground, cfgBashRemindBackground } from "../exec/settings";
 import { killLeftoverProcesses, type LeftoverProcess, listLeftoverProcesses } from "../exec/session-processes";
-import { listServices } from "../launch/services";
 import leftoverProcessesPrompt from "../prompts/system/leftover-processes.md" with { type: "text" };
 import type { ToolSession } from "../tools";
-import { cfgLaunchEnabled } from "../tools/settings";
 import type { SessionManager } from "./session-manager";
-
-/** How long a service listing may hold up a yield or a dispose. */
-const SERVICE_LIST_TIMEOUT_MS = 5_000;
 
 /** Capabilities the leftover-process tracker borrows from its owning session. */
 export interface LeftoverProcessHost {
@@ -67,7 +62,7 @@ export class LeftoverProcessTracker {
 			})),
 			hasAmpersand: fresh.some(proc => proc.kind === "&"),
 			hasNohup: fresh.some(proc => proc.kind === "nohup"),
-			servicesEnabled: cfgLaunchEnabled.get(this.#host.settings),
+			servicesEnabled: false,
 		});
 		logger.debug("Leftover processes: sending reminder", { pids: fresh.map(proc => proc.pid) });
 		const message: Message = {
@@ -113,18 +108,6 @@ export class LeftoverProcessTracker {
 		}
 		const held = heldShellProcesses(sessionId);
 		const leftovers = listLeftoverProcesses(sessionId, held, excluded);
-		if (leftovers.length === 0) return leftovers;
-		// Services started by the bash tool carry the tag too: only consult the daemon when
-		// there is something to exclude them from.
-		const toolSession = this.#host.toolSession();
-		if (!toolSession) return leftovers;
-		try {
-			const units = await listServices(toolSession, AbortSignal.timeout(SERVICE_LIST_TIMEOUT_MS));
-			for (const unit of units) excluded.push(...unit.pids);
-		} catch (error) {
-			logger.warn("Leftover processes: service list failed; leaving processes alone", { error: String(error) });
-			return undefined;
-		}
-		return listLeftoverProcesses(sessionId, held, excluded);
+		return leftovers;
 	}
 }

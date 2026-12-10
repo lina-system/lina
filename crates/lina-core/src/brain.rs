@@ -1,7 +1,4 @@
-//! The brain's index (lina#1032): the rows of the wiki's page files in the forge's brain repository, kept at its head.
-//! A pass at a new head reads every page file there and hands them to `brain.index`, which converges the rows in one
-//! transaction and marks the head; a pass at the marked head does nothing. A pass that fails leaves the mark, so the
-//! next one tries again, and nothing of the index runs on a turn.
+//! Brain index sync (lina#1032): keeps `brain.index` converged with the forge brain head.
 
 mod page;
 
@@ -20,15 +17,16 @@ pub enum IndexError {
     Store(#[from] StoreError),
 }
 
-/// Brings the index to the head of the brain repository; a repository with no commit has nothing to index.
 pub async fn sync(store: &Store, forge: &impl Forge) -> Result<(), IndexError> {
     let Some(head) = forge.head(BRAIN).await? else {
         return Ok(());
     };
     let mark = store
-        .shared(async |transaction| {
-            let mark = transaction.query_opt(MARK, &[]).await?;
-            Ok(mark.map(|row| row.get::<_, String>(0)))
+        .shared(async |tx| {
+            Ok(tx
+                .query_opt(MARK, &[])
+                .await?
+                .map(|r| r.get::<_, String>(0)))
         })
         .await?;
     if mark.as_deref() == Some(head.as_str()) {
@@ -36,9 +34,8 @@ pub async fn sync(store: &Store, forge: &impl Forge) -> Result<(), IndexError> {
     }
     let pages = page::pages(forge.files(BRAIN, &head, ".md").await?);
     store
-        .shared(async |transaction| {
-            transaction
-                .execute("SELECT brain.index($1, $2)", &[&head, &Json(&pages)])
+        .shared(async |tx| {
+            tx.execute("SELECT brain.index($1, $2)", &[&head, &Json(&pages)])
                 .await?;
             Ok(())
         })

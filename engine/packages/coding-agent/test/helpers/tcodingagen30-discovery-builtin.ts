@@ -8,7 +8,6 @@ import type { LoadContext } from "@oh-my-pi/pi-coding-agent/capability/types";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { initializeWithSettings } from "@oh-my-pi/pi-coding-agent/discovery";
 import { clearClaudePluginRootsCache } from "@oh-my-pi/pi-coding-agent/discovery/helpers";
-import { __closeExtensionParseCacheForTests } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat";
 import { __resetDirsFromEnvForTests, removeSyncWithRetries, setAgentDir } from "@oh-my-pi/pi-utils";
 import { restoreEnvValue } from "./settings-test-state";
 
@@ -70,8 +69,6 @@ export function useDiscoveryDirs(prefix: string, { isolateHome = true, settings 
 		vi.restoreAllMocks();
 		ENV_KEYS.forEach((key, i) => restoreEnvValue(key, saved[i]));
 		__resetDirsFromEnvForTests();
-		// Loaded tool fixtures open the legacy extension parse cache under the temp HOME; Windows can't remove it while open.
-		__closeExtensionParseCacheForTests();
 		removeSyncWithRetries(dirs.root);
 	});
 	return dirs;

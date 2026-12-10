@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { deferredDiagnosticsWaitMs } from "@oh-my-pi/pi-coding-agent/lsp/diagnostics";
 import { ToolAbortError, throwIfAborted } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
 import { clampTimeout, resolveLspTimeouts, TOOL_TIMEOUTS } from "@oh-my-pi/pi-coding-agent/tools/tool-timeouts";
 import { postmortem } from "@oh-my-pi/pi-utils";
@@ -22,7 +21,7 @@ describe("clampTimeout (bash)", () => {
 	});
 });
 
-describe("resolveLspTimeouts / deferredDiagnosticsWaitMs", () => {
+describe("resolveLspTimeouts", () => {
 	// F-13: a cold tsgo needs ~16-18s for its first diagnostic; the wait was hard-capped at 10s,
 	// and an explicit `timeout` could only lower it.
 	it.each([
@@ -35,11 +34,6 @@ describe("resolveLspTimeouts / deferredDiagnosticsWaitMs", () => {
 		["the tool range caps the setting", undefined, 1000, undefined, { call: lsp.max, wait: lsp.max }],
 	])("%s", (_label, timeout, setting, maxTimeout, expected) => {
 		expect(resolveLspTimeouts(timeout, setting, maxTimeout)).toEqual(expected);
-	});
-
-	it("waits at least 12s for late post-edit diagnostics and longer when lsp.requestTimeout is raised", () => {
-		expect(deferredDiagnosticsWaitMs(10)).toBe(12_000);
-		expect(deferredDiagnosticsWaitMs(60)).toBe(60_000);
 	});
 });
 

@@ -20,22 +20,14 @@ import { AttachmentProtocolHandler } from "./attachment-protocol";
 import { CfgProtocolHandler } from "./cfg-protocol";
 import { ConflictProtocolHandler } from "./conflict-protocol";
 import { GitProtocolHandler } from "./git-protocol";
-import { HelpProtocolHandler } from "./help-protocol";
-import { HistoryProtocolHandler } from "./history-protocol";
-import { IssueProtocolHandler, PrProtocolHandler } from "./issue-pr-protocol";
 import { LocalProtocolHandler } from "./local-protocol";
 import { McpProtocolHandler } from "./mcp-protocol";
-import { MemoryProtocolHandler } from "./memory-protocol";
-import { MrProtocolHandler } from "./mr-protocol";
 import { OmpProtocolHandler } from "./omp-protocol";
 import { OutProtocolHandler } from "./out-protocol";
 import { extractUriScheme, parseInternalUrl } from "./parse";
 import { ProcProtocolHandler } from "./proc-protocol";
 import { RuleProtocolHandler } from "./rule-protocol";
-import { SecurityProtocolHandler } from "./security-protocol";
-import { SessionProtocolHandler } from "./session-protocol";
 import { SkillProtocolHandler } from "./skill-protocol";
-import { SshProtocolHandler } from "./ssh-protocol";
 import type {
 	InternalResource,
 	InternalUrl,
@@ -108,25 +100,15 @@ export class InternalUrlRouter {
 		// Registration order is system-prompt order (see describe()).
 		this.register(new SkillProtocolHandler());
 		this.register(new RuleProtocolHandler());
-		this.register(new MemoryProtocolHandler());
 		this.register(new OutProtocolHandler());
 		this.register(new AgentProtocolHandler());
-		this.register(new HistoryProtocolHandler());
-		this.register(new SessionProtocolHandler());
 		this.register(new LocalProtocolHandler());
 		this.register(new ProcProtocolHandler());
 		this.register(new CfgProtocolHandler());
-		this.register(new SshProtocolHandler());
-		// Reserved OMP-owned security-analysis namespace; vendor adapters normalize into its store.
-		this.register(new SecurityProtocolHandler());
 		this.register(new VaultProtocolHandler());
-		this.register(new IssueProtocolHandler());
-		this.register(new PrProtocolHandler());
-		this.register(new MrProtocolHandler());
 		this.register(new GitProtocolHandler());
 		this.register(resourceFallback);
 		this.register(new OmpProtocolHandler());
-		this.register(new HelpProtocolHandler());
 		this.register(new AttachmentProtocolHandler());
 		this.register(new ConflictProtocolHandler());
 		this.#builtinSchemes = new Set(this.#handlers.keys());

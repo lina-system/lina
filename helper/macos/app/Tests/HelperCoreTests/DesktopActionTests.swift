@@ -25,10 +25,8 @@ final class DesktopActionTests: XCTestCase {
             ["accessibility": .bool(true), "screen_recording": .bool(true)]
         })
         for name in ["screenshot", "ax.tree", "cua.status", "cua.restart", "cua.lease", "cua.release"] {
-            let context = ActionContext(args: ["unknown": .null], limits: [:], deadline: ProcessInfo.processInfo.systemUptime + 1)
-            XCTAssertThrowsError(try XCTUnwrap(actions[name]).run(context)) {
-                XCTAssertEqual(($0 as? HelperError)?.code, .badRequest, name)
-            }
+            let context = testContext(["unknown": .null], timeout: 1)
+            assertHelperError(.badRequest) { _ = try XCTUnwrap(actions[name]).run(context) }
         }
     }
 

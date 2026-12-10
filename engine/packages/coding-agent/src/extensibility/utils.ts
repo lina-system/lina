@@ -3,9 +3,6 @@ import { postmortem } from "@oh-my-pi/pi-utils";
 import { extractUriScheme } from "../internal-urls/parse";
 import { InternalUrlRouter } from "../internal-urls/router";
 import { expandPath } from "../tools/path-utils";
-import type { HookUIContext } from "./hooks/types";
-import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { extensionTheme } from "../ui/extensions/render-output";
 
 /**
  * Resolve a file path:
@@ -24,26 +21,6 @@ export function resolvePath(filePath: string, cwd: string): string {
 		return expanded;
 	}
 	return path.resolve(cwd, expanded);
-}
-
-/**
- * Create a no-op UI context for headless modes.
- */
-export function createNoOpUIContext(): HookUIContext {
-	return {
-		select: async () => undefined,
-		confirm: async () => false,
-		input: async () => undefined,
-		notify: () => {},
-		setStatus: () => {},
-		custom: async () => undefined as never,
-		setEditorText: () => {},
-		getEditorText: () => "",
-		editor: async () => undefined,
-		get theme() {
-			return extensionTheme(currentTheme());
-		},
-	};
 }
 
 /**

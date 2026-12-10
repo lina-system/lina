@@ -32,7 +32,7 @@ import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import * as snapcompact from "@oh-my-pi/snapcompact";
+import { createFileOps } from "../src/compaction/utils";
 import { createAssistantMessage } from "./helpers";
 
 const NATIVE_SUMMARY = "## Goal\nAudit the handlers.\n\n## Next Steps\n1. Continue with chunk 11.";
@@ -100,7 +100,7 @@ function makePreparation(overrides: Partial<CompactionPreparation> = {}): Compac
 		recentMessages: [assistantMessage(makeModel(), { content: [{ type: "text", text: "recent" }], timestamp: 2 })],
 		isSplitTurn: false,
 		tokensBefore: 100_000,
-		fileOps: snapcompact.createFileOps(),
+		fileOps: createFileOps(),
 		settings: { ...DEFAULT_COMPACTION_SETTINGS },
 		...overrides,
 	};
@@ -614,92 +614,6 @@ describe("compact() Anthropic native lane", () => {
 		await expect(run()).rejects.toBeInstanceOf(NativeCompactionError);
 		expect(calls.length).toBeGreaterThan(1);
 	});
-
-	test("carries a prior snapcompact archive once, inside the previous summary", async () => {
-		const { calls, run } = signedLane(makeModel(), { signature: "sig_archive" });
-		const text = "ARCHIVE-SENTINEL-7f3a";
-		const result = await run(
-			makePreparation({
-				previousSummary: "snapcompact lead-in",
-				previousPreserveData: {
-					[snapcompact.PRESERVE_KEY]: { frames: [], totalChars: text.length, truncatedChars: 0, text },
-				},
-			}),
-		);
-
-		expect(JSON.stringify(calls[0]?.ctx.messages).split(text).length - 1).toBe(1);
-		expect(calls[0]?.ctx.messages.map(message => message.role)).toEqual(["user", "user"]);
-		expect(result.preserveData).toEqual({
-			anthropicCompaction: {
-				provider: "anthropic",
-				content: result.summary,
-				signature: "sig_archive",
-				exactTail: true,
-				model: "claude-fable-5",
-				usedTokens: 0,
-			},
-		});
-	});
-
-	test.each([true, false])(
-		"reads a GPT snapcompact archive without reasoning for a Claude summarizer (remoteEnabled=%p)",
-		async remoteEnabled => {
-			const REASONING = "PRIVATE-REASONING";
-			// A previous compaction archived under GPT, reasoning included, with a tool output
-			// that quotes a reasoning label as file content.
-			const archived = await snapcompact.compact({
-				firstKeptEntryId: "kept-1",
-				messagesToSummarize: [
-					...Array.from({ length: 4 }, (_, i) => [
-						user(`turn ${i}`),
-						assistantMessage(openAiModel, {
-							content: [
-								{ type: "thinking", thinking: `${REASONING} ${i}\n\n${REASONING} ${i} continued` },
-								{ type: "text", text: `reply ${i}` },
-							],
-						}),
-					]).flat(),
-					assistantMessage(openAiModel, {
-						content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
-					}),
-					{
-						role: "toolResult",
-						toolCallId: "call-1",
-						toolName: "read",
-						content: [{ type: "text", text: "notes.md\n¶think: quoted in the file\nUSER_FILE_CONTENT" }],
-						isError: false,
-						timestamp: 2,
-					},
-				],
-				turnPrefixMessages: [],
-				tokensBefore: 50_000,
-				fileOps: snapcompact.createFileOps(),
-			});
-			expect(archived.summary).toContain("¶think:");
-			const model = makeModel();
-			const { calls, run } = signedLane(
-				model,
-				{ content: "summarized" },
-				{
-					content: [{ type: "text", text: "summarized" }],
-				},
-			);
-
-			await run(
-				makePreparation({
-					previousSummary: archived.summary,
-					previousPreserveData: archived.preserveData,
-					settings: { ...DEFAULT_COMPACTION_SETTINGS, remoteEnabled },
-				}),
-			);
-
-			const wire = JSON.stringify(calls.map(call => call.ctx.messages));
-			expect(wire).toContain("reply 3");
-			expect(wire).toContain("USER_FILE_CONTENT");
-			expect(wire).not.toContain(REASONING);
-			expect(wire).not.toContain("assistant reasoning");
-		},
-	);
 
 	describe("budgets thinking for the effort in force, not one selected since the last turn", () => {
 		const model = getBundledModel("anthropic", "claude-opus-5-5") as Model<"anthropic-messages">;

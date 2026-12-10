@@ -1,6 +1,4 @@
-//! The originals an agent read in a turn (lina#1899): a web page, a file, a tool's result. On a turn on the engine the
-//! tools that read are the engine's own: its `read` frame says what one read, and crate::talk::run keeps it once the
-//! call's tool row is stored (docs/core/engine.md). So what was read is kept whole, whether an answer used it or not.
+//! Originals an agent read in a turn (lina#1899), stored whole or by digest.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,18 +7,15 @@ use crate::large_files::POINTER_LIMIT;
 use crate::store::{StoreError, Transaction};
 use crate::talk::Turn;
 
-/// A turn keeps an original once however often it reads it (the unique index sources_once), so a repeat adds nothing.
-/// The database takes the digest and size of a body itself, so the row can never disagree with the text it holds.
+/// DB computes sha256/bytes so stored body never disagrees with its metadata; sources_once deduplicates repeats.
 const KEEP_WHOLE: &str = "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
     VALUES ($1, $2, $3, $4, $5, encode(sha256(convert_to($6::text, 'UTF8')), 'hex'), octet_length($6::text), $6::text)
     ON CONFLICT DO NOTHING";
-
 const KEEP_REFERENCE: &str =
     "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes)
     VALUES ($1, $2, $3, $4, $5, $6, $7)
     ON CONFLICT DO NOTHING";
 
-/// What an original is; the other kinds of memory.sources are written where the person's words are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -39,22 +34,15 @@ impl Kind {
     }
 }
 
-/// What is kept of an original.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Held {
     Whole(String),
-    /// An original above [`POINTER_LIMIT`]: the digest and size of its bytes, until the large-file store holds it.
-    Reference {
-        sha256: String,
-        bytes: u64,
-    },
+    Reference { sha256: String, bytes: u64 },
 }
 
 impl Held {
-    /// A text kept whole, or by reference when it is above [`POINTER_LIMIT`] bytes. A NUL cannot be stored in a text
-    /// column and would fail the transaction that stores the call's row, so it is kept as U+FFFD, as a lossy decode of
-    /// invalid bytes would show it. U+FFFD is longer than a NUL, so the limit is that of the text as it is stored.
+    /// Replaces NUL with U+FFFD because Postgres text rejects NUL; size check runs after replacement since U+FFFD is 3 bytes.
     pub fn text(text: String) -> Self {
         let text = if text.contains('\0') {
             text.replace('\0', "\u{fffd}")
@@ -62,16 +50,16 @@ impl Held {
             text
         };
         if text.len() as u64 > POINTER_LIMIT {
-            return Self::Reference {
+            Self::Reference {
                 sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
                 bytes: text.len() as u64,
-            };
+            }
+        } else {
+            Self::Whole(text)
         }
-        Self::Whole(text)
     }
 }
 
-/// One original a tool read, and where it came from: an address, a path, or the tool's name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Original {
     pub kind: Kind,
@@ -79,8 +67,6 @@ pub struct Original {
     pub held: Held,
 }
 
-/// Keeps an original, linked to the stored message that carried it into the conversation. An original the turn kept
-/// already adds nothing.
 pub async fn keep(
     transaction: &Transaction<'_>,
     turn: &Turn,
@@ -98,6 +84,7 @@ pub async fn keep(
                 .await?;
         }
         Held::Reference { sha256, bytes } => {
+            let bytes = *bytes as i64;
             transaction
                 .execute(
                     KEEP_REFERENCE,
@@ -108,7 +95,7 @@ pub async fn keep(
                         &kind,
                         &original.origin,
                         sha256,
-                        &(*bytes as i64),
+                        &bytes,
                     ],
                 )
                 .await?;
@@ -118,46 +105,22 @@ pub async fn keep(
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_text_above_the_limit_is_kept_by_its_digest_and_never_whole() {
-        let text = "x".repeat(POINTER_LIMIT as usize + 1);
+    fn held_text_handles_limit_and_nul_replacement() {
+        let chk = |text: String, sha_src: &str, bytes: u64| {
+            assert_eq!(Held::text(text), Held::Reference { sha256: format!("{:x}", Sha256::digest(sha_src.as_bytes())), bytes });
+        };
+        let over = "x".repeat(POINTER_LIMIT as usize + 1);
+        chk(over.clone(), &over, POINTER_LIMIT + 1);
+        assert!(matches!(Held::text(over[1..].to_owned()), Held::Whole(_)));
 
-        let held = Held::text(text.clone());
-
-        assert_eq!(
-            held,
-            Held::Reference {
-                sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
-                bytes: POINTER_LIMIT + 1,
-            }
-        );
-        assert!(matches!(Held::text(text[1..].to_owned()), Held::Whole(_)));
-    }
-
-    #[test]
-    fn a_text_a_nul_carries_over_the_limit_is_kept_by_reference() {
-        let text = format!("{}\0", "x".repeat(POINTER_LIMIT as usize - 1));
-        let stored = text.replace('\0', "\u{fffd}");
-
-        let held = Held::text(text);
-
-        assert_eq!(
-            held,
-            Held::Reference {
-                sha256: format!("{:x}", Sha256::digest(stored.as_bytes())),
-                bytes: POINTER_LIMIT + 2,
-            }
-        );
-    }
-
-    #[test]
-    fn a_nul_is_kept_as_the_replacement_character() {
-        assert_eq!(
-            Held::text("a\0b".to_owned()),
-            Held::Whole("a\u{fffd}b".to_owned())
-        );
+        let nul_over = format!("{}\0", "x".repeat(POINTER_LIMIT as usize - 1));
+        let stored = nul_over.replace('\0', "\u{fffd}");
+        chk(nul_over, &stored, POINTER_LIMIT + 2);
+        assert_eq!(Held::text("a\0b".to_owned()), Held::Whole("a\u{fffd}b".to_owned()));
     }
 }

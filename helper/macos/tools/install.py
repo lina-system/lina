@@ -478,17 +478,40 @@ def check_same_requirement(installed_info, cand_info):
                            f'(grants would be lost)\n  installed: {installed_info.requirement}\n  candidate: {cand_info.requirement}')
 
 
-def swap_in(b, uid, new_path, old_dest):
-    """installed -> old_dest; new_path -> installed; bootstrap. The caller has booted the agent out.
-    Restores on failure."""
-    b.rename(APP, old_dest)
+def swap_in(b, uid, new_path, old_dest, restore_new=None,
+            fail_msg='could not move the new bundle into place; previous bundle restored'):
+    """installed -> old_dest; new_path -> installed; bootstrap. The caller has booted the agent out."""
+    try:
+        b.rename(APP, old_dest)
+    except BaseException:
+        if restore_new:
+            b.rename(new_path, restore_new)
+        bootstrap(b, uid)
+        raise
     try:
         b.rename(new_path, APP)
     except OSError:
         b.rename(old_dest, APP)
+        if restore_new:
+            b.rename(new_path, restore_new)
         bootstrap(b, uid)
-        raise InstallError('could not move the new bundle into place; previous bundle restored')
+        raise InstallError(fail_msg)
     bootstrap(b, uid)
+
+
+def require_installed(b, user, msg='not installed'):
+    uid = command_uid(b, user)
+    state = State.load(b)
+    if state is None or not b.exists(APP):
+        raise InstallError(msg)
+    return uid, state, b.codesign_info(APP)
+
+
+def finish_update(b, state, user, uid, before, verb):
+    version = bundle_version(b, APP)
+    state.data['installed_version'] = version
+    state.save()
+    return finish_check(b, user, uid, before, f'{verb} to {version}')
 
 
 def baseline(b, user, uid, skip):
@@ -503,11 +526,7 @@ def baseline(b, user, uid, skip):
 
 
 def cmd_upgrade(b, user, app, allow_adhoc, skip_grant_check=False):
-    uid = command_uid(b, user)
-    state = State.load(b)
-    if state is None or not b.exists(APP):
-        raise InstallError('not installed; use install')
-    installed = b.codesign_info(APP)
+    uid, state, installed = require_installed(b, user, 'not installed; use install')
     try:
         stage(b, app)
         cand = verify_candidate(b, b.paths.STAGED, installed.team, allow_adhoc)
@@ -530,9 +549,7 @@ def cmd_upgrade(b, user, app, allow_adhoc, skip_grant_check=False):
         swap_in(b, uid, b.paths.STAGED, b.paths.PREVIOUS)
     finally:
         unstage(b)
-    state.data['installed_version'] = bundle_version(b, APP)
-    state.save()
-    return finish_check(b, user, uid, before, 'upgraded to {}'.format(state.data['installed_version']))
+    return finish_update(b, state, user, uid, before, 'upgraded')
 
 
 def finish_check(b, user, uid, before, done):
@@ -554,13 +571,9 @@ def finish_check(b, user, uid, before, done):
 
 
 def cmd_rollback(b, user, skip_grant_check=False):
-    uid = command_uid(b, user)
-    state = State.load(b)
-    if state is None or not b.exists(APP):
-        raise InstallError('not installed')
+    uid, state, installed = require_installed(b, user)
     if not b.exists(b.paths.PREVIOUS):
         raise InstallError('no previous bundle to roll back to')
-    installed = b.codesign_info(APP)
     prev = verify_candidate(b, b.paths.PREVIOUS, installed.team, installed.adhoc, require_cua=False)
     check_same_requirement(installed, prev)
     before = baseline(b, user, uid, skip_grant_check)
@@ -573,24 +586,10 @@ def cmd_rollback(b, user, skip_grant_check=False):
     except BaseException:
         bootstrap(b, uid)  # nothing was swapped; put the installed agent back
         raise
-    try:
-        b.rename(APP, b.paths.PREVIOUS)
-    except BaseException:
-        b.rename(b.paths.STAGED, b.paths.PREVIOUS)
-        bootstrap(b, uid)
-        raise
-    try:
-        b.rename(b.paths.STAGED, APP)
-    except OSError:
-        b.rename(b.paths.PREVIOUS, APP)
-        b.rename(b.paths.STAGED, b.paths.PREVIOUS)
-        bootstrap(b, uid)
-        raise InstallError('could not move the previous bundle into place; nothing changed')
-    bootstrap(b, uid)
+    swap_in(b, uid, b.paths.STAGED, b.paths.PREVIOUS, restore_new=b.paths.PREVIOUS,
+            fail_msg='could not move the previous bundle into place; nothing changed')
     unstage(b)
-    state.data['installed_version'] = bundle_version(b, APP)
-    state.save()
-    return finish_check(b, user, uid, before, 'rolled back to {}'.format(state.data['installed_version']))
+    return finish_update(b, state, user, uid, before, 'rolled back')
 
 
 def cmd_status(b, user):

@@ -6,8 +6,7 @@ import Darwin
 /// even when the enclosing process sandbox forbids creating named listeners.
 final class ConnectionTests: XCTestCase {
     private func connection(authorized: Bool = true, _ body: (Int32, String) throws -> Void) throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
-        defer { try? FileManager.default.removeItem(atPath: home) }
+        let home = try makeTempDir(create: false).path
         let config = Configuration(environment: ["LINA_HELPER_HOME": home, "LINA_HELPER_DEV": "1",
                                                   "LINA_HELPER_POLICY": home + "/missing.json"])
         let log = try AuditLog(directory: config.auditDirectory)
@@ -15,15 +14,11 @@ final class ConnectionTests: XCTestCase {
                                                      "cua.lease": Action { _ in [:] }])
         let server = HelperServer(configuration: config, dispatcher: dispatcher, audit: log, outbox: Outbox(home: home),
                                   own: .init(valid: true, team: nil)) { _ in
-            var peer = Peer(uid: getuid()); peer.identity = .init(valid: authorized, team: nil)
-            return peer
+            makePeer(valid: authorized)
         }
-        var fds: [Int32] = [0, 0]
-        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { return XCTFail("socketpair failed") }
-        let clientFD = fds[0], serverFD = fds[1]
+        let (clientFD, serverFD) = try makeSocketPair()
         let complete = DispatchSemaphore(value: 0)
         defer { close(clientFD); XCTAssertEqual(complete.wait(timeout: .now() + 5), .success) }
-        try Transport.prepare(clientFD); try Transport.prepare(serverFD)
         DispatchQueue.global().async {
             defer { close(serverFD); complete.signal() }
             server.handle(serverFD)

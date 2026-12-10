@@ -11,7 +11,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isRecord, logger, Snowflake } from "@oh-my-pi/pi-utils";
-import type { ChildExit, ChildSpawn, ManagedChild, ManagedChildState } from "../../daemon/module";
+import type { ChildExit, ChildSpawn, ManagedChild, ManagedChildState } from "../spawn-child";
 import { createMCPJsonRpcError, type MCPTransportKind, MCPTransportError, normalizeMCPTransportError } from "../errors";
 import { routeProgressNotification, withProgressToken } from "../progress";
 import type { JsonRpcError, MCPRequestOptions, MCPTransport } from "../types";

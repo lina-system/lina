@@ -12,7 +12,6 @@ import type { AgentMessage, AgentTool, ThinkingLevel } from "@oh-my-pi/pi-agent-
 import type { Effort, ImageContent, Model, ServiceTier, ToolResultMessage, UsageReport } from "@oh-my-pi/pi-ai";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { IrcMessage } from "../irc/irc-types";
-import type { JobWidgetEntry } from "../tools/details/job-widget";
 import type { TodoPhase } from "../tools/details/todo";
 import type { Rule } from "../capability/rule";
 import type { EffectiveExtensionRoots } from "../capability/types";
@@ -21,11 +20,9 @@ import type { Settings } from "../config/settings";
 import type { ExtensionRunner } from "../extensibility/extensions";
 import type { ContextUsage } from "../extensibility/extensions/types";
 import type { Skill } from "../extensibility/skills";
-import type { GoalModeState } from "../goals/state";
 import type { TokenRateReading } from "../utils/token-rate";
 import type { AgentDefinition } from "../task/types";
 import type { WorkPoolYieldItem } from "../task/workpool-yield";
-import { currentThreadId } from "../thread/identity";
 import type { AgentSession } from "./agent-session";
 import type { AgentSessionEvent, AgentSessionEventListener } from "./agent-session-events";
 import type {
@@ -45,11 +42,11 @@ import type {
 	SessionStats,
 	SteerOptions,
 } from "./agent-session-types";
+import type { JobWidgetEntry } from "./async-job-views";
 import type { BlobPutOptions, BlobPutResult } from "./blob-store";
 import type { IdleMaintenanceOptions } from "./idle-maintenance";
 import type { CustomMessage } from "./messages";
 import type { ServingModel } from "./retry-fallback-chains";
-import type { AdvisorStatusOverviewEntry } from "./session-advisors";
 import type { SessionContext, TranscriptSessionContextOptions } from "./session-context";
 import type { ModelUsageRecord, SessionEntry, SessionSpend, UsageStatistics } from "./session-entries";
 
@@ -92,7 +89,7 @@ export interface AgentSessionAdvisorOverview {
 	/** Whether any advisor is configured for the session. */
 	configured: boolean;
 	/** Per-advisor status rows. */
-	advisors: AdvisorStatusOverviewEntry[];
+	advisors: unknown[];
 }
 
 /** Model patterns selected from an authorized task agent kind. */
@@ -264,7 +261,7 @@ export type ToolExecutionUpdateEvent = Extract<AgentSessionEvent, { type: "tool_
  */
 export function isLocalAgentSession(session: AgentSessionHandle): session is AgentSession {
 	const key: unknown = Reflect.get(session, "instanceKey");
-	return typeof key !== "string" || key.startsWith(`${currentThreadId()}:`);
+	return typeof key !== "string" || key.startsWith("main:");
 }
 
 /**
@@ -361,7 +358,7 @@ export interface AgentViewSession extends AgentSessionHandle {
 	/** Active prewalk state. */
 	getPrewalkState(): Prewalk | undefined;
 	/** Goal-mode state. */
-	getGoalModeState(): GoalModeState | undefined;
+	getGoalModeState(): unknown;
 	/** Total advisor cost. */
 	getAdvisorCost(): number;
 	/** Whether advisors bill through a subscription. */

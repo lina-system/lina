@@ -19,13 +19,13 @@ def test_every_test_binary_cargo_built_runs_once_from_its_package_folder():
         _artifact("lina-core", test=False, executable="/repo/target/debug/lina-core"),
         _artifact("lina_core", test=True, executable="/repo/target/debug/deps/lina_core-1"),
         _artifact("store", test=True, executable="/repo/target/debug/deps/store-2"),
-        _artifact("entry", test=True, executable="/repo/target/debug/deps/entry-3", package="lina-cli"),
+        _artifact("entry", test=True, executable="/repo/target/debug/deps/entry-3", package="lina-mock-magpie"),
         json.dumps({"reason": "build-finished", "success": True}),
     ]
     assert binaries(messages) == [
         ("lina-core lina_core", "/repo/target/debug/deps/lina_core-1", "/repo/crates/lina-core"),
         ("lina-core store", "/repo/target/debug/deps/store-2", "/repo/crates/lina-core"),
-        ("lina-cli entry", "/repo/target/debug/deps/entry-3", "/repo/crates/lina-cli"),
+        ("lina-mock-magpie entry", "/repo/target/debug/deps/entry-3", "/repo/crates/lina-mock-magpie"),
     ]
 
 
@@ -52,7 +52,7 @@ def test_an_alone_run_that_matched_no_test_fails():
 
 
 def test_a_build_without_the_forge_binary_runs_nothing_after_the_batch():
-    entry = ("lina-cli entry", "/repo/target/debug/deps/entry-3", "/repo/crates/lina-cli")
+    entry = ("lina-mock-magpie entry", "/repo/target/debug/deps/entry-3", "/repo/crates/lina-mock-magpie")
     parallel, after = schedule([entry])
     assert parallel == [(*entry, [])]
     assert after == []

@@ -1,15 +1,7 @@
-//! The core commits a proven run's files to the forge (lina#1472): under the goal's folder of the area's repository,
-//! or of the inbox's for a goal with no area, in one commit that each artifact row names; a failed commit leaves the
-//! staged copy and the rows for the next pass, a second pass makes no second commit, and the read path returns the same
-//! bytes from the forge once the staged copy is gone. When a goal with no area gets one (lina#1408), its files move from
-//! the inbox repository to the area's in one commit, and one commit takes them out of the inbox's tree. When that
-//! area changes, the same move takes the files from the area they are in (lina#1548).
+//! Forge commit, area-move, read-path, and listing integration tests (lina#1472, #1408, #1548, #1918, #1957).
 
 use lina_mock_magpie as magpie;
-#[expect(
-    dead_code,
-    reason = "these tests start their core with variables and arguments"
-)]
+#[allow(dead_code)]
 mod server;
 mod support;
 
@@ -17,6 +9,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use lina_core::artifacts;
@@ -32,1239 +25,800 @@ use support::Database;
 use uuid::Uuid;
 
 const FILES: [(&str, &[u8]); 2] = [("notes.md", b"the notes"), ("out/data.csv", b"a,b\n1,2\n")];
-
-/// The same names as [`FILES`] with other bytes, from a later run.
 const NEWER: [(&str, &[u8]); 2] = [
     ("notes.md", b"newer notes"),
     ("out/data.csv", b"a,b\n3,4\n"),
 ];
+const RES: &str = "result: done\nstands: It is written.\nnext: Read the files.\nartifacts: notes.md, out/data.csv\n\nSee the files.";
+const NO_GC: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 
-const RUN_RESULT: &str = "result: done\nstands: It is written.\nnext: Read the files.\nartifacts: notes.md, out/data.csv\n\nSee the files.";
-
-const NO_AUTO_GC: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
-
-/// A folder of this test, made empty.
 fn folder(name: &str) -> PathBuf {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("forge-{name}"));
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
-    folder
+    let f = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("forge-{name}"));
+    let _ = fs::remove_dir_all(&f);
+    fs::create_dir_all(&f).unwrap();
+    f
 }
 
-fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
-    let output = Command::new("git")
+fn git_try(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let o = Command::new("git")
         .current_dir(dir)
-        .args(NO_AUTO_GC)
+        .args(NO_GC)
         .args(args)
         .output()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}: {output:?}");
-    // Receive-pack drops the client's `-c`, so a new repository stores these settings.
-    if let Some(repo) = new_repository(dir, args) {
-        for (key, value) in [("gc.auto", "0"), ("maintenance.auto", "false")] {
-            let set = Command::new("git")
-                .current_dir(&repo)
-                .args(NO_AUTO_GC)
-                .args(["config", key, value])
-                .output()
-                .unwrap();
-            assert!(
-                set.status.success(),
-                "git config {key} in {}: {set:?}",
-                repo.display()
-            );
+    o.status.success().then_some(o.stdout)
+}
+
+fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
+    let out = git_try(dir, args).unwrap_or_else(|| panic!("git {args:?} in {}", dir.display()));
+    if args.iter().any(|a| *a == "init" || *a == "clone")
+        && let Some(r) = args.last()
+    {
+        for kv in [
+            ["config", "gc.auto", "0"],
+            ["config", "maintenance.auto", "false"],
+        ] {
+            git_try(&dir.join(r), &kv).unwrap();
         }
     }
-    output.stdout
+    out
 }
 
-fn new_repository(dir: &Path, args: &[&str]) -> Option<PathBuf> {
-    let sub = args.iter().copied().find(|arg| !arg.starts_with('-'))?;
-    if !matches!(sub, "init" | "clone") {
-        return None;
-    }
-    Some(dir.join(args.last()?))
+fn commit_as(work: &Path, name: &str, email: &str, args: &[&str]) {
+    let n = format!("user.name={name}");
+    let e = format!("user.email={email}");
+    git(
+        work,
+        &[&["-c", &n, "-c", &e, "commit", "--quiet"], args].concat(),
+    );
 }
 
-fn lines(bytes: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(bytes)
+fn lines(b: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(b)
         .lines()
         .map(str::to_owned)
         .collect()
 }
-
-/// A forge of throwaway bare repositories under `forge`, one for each name.
-fn repositories(forge: &Path, names: &[&str]) -> Git {
-    for name in names {
-        git(
-            forge,
-            &["init", "--quiet", "--bare", &format!("{name}.git")],
-        );
-    }
-    Git::new(&format!("file://{}/{{repo}}.git", forge.display()), forge)
+fn file(g: GoalId, n: &str, b: &[u8]) -> (String, Vec<u8>) {
+    (forge::path(g.0, n), b.to_vec())
 }
-
-/// The commits on the default branch of a repository of the forge, newest first; none while the branch is unborn.
-fn commits(forge: &Path, repo: &str) -> Vec<String> {
-    let output = Command::new("git")
-        .current_dir(forge.join(format!("{repo}.git")))
-        .args(NO_AUTO_GC)
-        .args(["log", "--format=%H"])
-        .output()
-        .unwrap();
-    lines(&output.stdout)
-}
-
-/// The paths the commit changed, in order.
-fn changed(forge: &Path, repo: &str, commit: &str) -> Vec<String> {
-    lines(&git(
-        &forge.join(format!("{repo}.git")),
-        &["show", "--format=", "--name-only", commit],
-    ))
-}
-
-/// The message of a commit of a repository of the forge.
-fn message(forge: &Path, repo: &str, commit: &str) -> String {
-    let dir = forge.join(format!("{repo}.git"));
-    String::from_utf8(git(&dir, &["log", "-1", "--format=%B", commit])).unwrap()
-}
-
-/// Makes the repository refuse every push, as it does a token without write access; the hook's path.
-fn refuse(forge: &Path, repo: &str) -> PathBuf {
-    let hook = forge.join(format!("{repo}.git/hooks/pre-receive"));
-    fs::write(&hook, "#!/bin/sh\necho 'write access denied' >&2\nexit 1\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    hook
-}
-
-async fn shared<R>(
-    store: &Store,
-    work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
-) -> R {
-    store.shared(work).await.unwrap()
-}
-
-/// A store with alpha served, and alpha's goal of this area with a proven run of a task of another kind than code that
-/// uploaded [`FILES`], staged in `home`.
-async fn proven(database: &Database, home: &Path, area: Option<&str>) -> (Store, GoalId, RunId) {
-    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
-    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
-    let owner = AgentId::new("alpha");
-    let conversation: Uuid = store
-        .scoped(&owner, async |transaction| {
-            Ok(transaction
-                .query_one(
-                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
-                     VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.')
-                     RETURNING conversation_id",
-                    &[],
-                )
-                .await?
-                .get(0))
-        })
-        .await
-        .unwrap();
-    let (goal, machine) = shared(&store, async |transaction| {
-        let goal = work::goal_open(
-            transaction,
-            &owner,
-            conversation,
-            "write",
-            "do it",
-            area,
-            None,
-        )
-        .await?;
-        work::machine_invite(transaction, "box", &owner, "box", Duration::from_secs(600)).await?;
-        let machine = work::machine_join(transaction, "box", "synthetic-token-box")
-            .await?
-            .unwrap();
-        Ok((goal, machine))
-    })
-    .await;
-    let run = prove(&store, home, goal, machine, &FILES).await;
-    (store, goal, run)
-}
-
-/// A new task of the goal with a run on `machine` that uploads `files`, staged in `home`, and is proven.
-async fn prove(
-    store: &Store,
-    home: &Path,
-    goal: GoalId,
-    machine: MachineId,
-    files: &[(&str, &[u8])],
-) -> RunId {
-    let run = shared(store, async |transaction| {
-        let new = NewTask {
-            title: "Write it".to_owned(),
-            purpose: "Write it".to_owned(),
-            done_when: "it is written".to_owned(),
-            kind: TaskKind::Other { doer: None },
-            brief: "write".to_owned(),
-            skills: Vec::new(),
-            tool: None,
-            after: Vec::new(),
-            needs: Default::default(),
-            secrets: Vec::new(),
-        };
-        let task = work::plan_change(transaction, goal, &[new], &[]).await?[0];
-        let new = NewRun {
-            brief: "write",
-            started_by: StartedBy::Plan,
-            tool: None,
-        };
-        Ok(work::run_queue(transaction, task, new).await?.unwrap())
-    })
-    .await;
-    let claimed = shared(store, async |transaction| {
-        work::run_claim(
-            transaction,
-            machine,
-            &["claude".to_owned()],
-            &[],
-            Duration::from_secs(600),
-        )
-        .await
-    })
-    .await
-    .unwrap();
-    assert_eq!(claimed.run, run);
-    for (name, bytes) in files {
-        let kept = artifacts::keep(store, home, run, claimed.claim, name, bytes.to_vec());
-        assert!(kept.await.unwrap());
-    }
-    let end = End {
-        cause: "exit",
-        exit_code: Some(0),
-        result: Some(RUN_RESULT),
-        head: None,
-    };
-    let ended = shared(store, async |transaction| {
-        work::run_end(transaction, run, claimed.claim, end).await
-    });
-    assert!(ended.await);
-    verify::one(store, run).await.unwrap();
-    let state: String = shared(store, async |transaction| {
-        Ok(transaction
-            .query_one("SELECT state FROM work.runs WHERE run_id = $1", &[&run.0])
-            .await?
-            .get(0))
-    })
-    .await;
-    assert_eq!(state, "proven");
-    run
-}
-
-/// Each artifact row of the run: its name, its hex sha256 and its commit.
-async fn rows(store: &Store, run: RunId) -> Vec<(String, String, Option<String>)> {
-    shared(store, async |transaction| {
-        Ok(transaction
-            .query(
-                "SELECT name, encode(sha256, 'hex'), commit FROM work.artifacts WHERE run_id = $1 ORDER BY name",
-                &[&run.0],
-            )
-            .await?
-            .iter()
-            .map(|row| (row.get(0), row.get(1), row.get(2)))
-            .collect())
-    })
-    .await
-}
-
-fn hex(bytes: &[u8]) -> String {
-    artifacts::sha256(bytes)
+fn hex(b: &[u8]) -> String {
+    artifacts::sha256(b)
         .iter()
-        .map(|byte| format!("{byte:02x}"))
+        .map(|x| format!("{x:02x}"))
         .collect()
 }
+fn forge_url(dir: &Path) -> String {
+    format!("file://{}/{{repo}}.git", dir.display())
+}
 
-/// After the pass, the repository holds the run's files under the goal's folder, added by one commit that each row
-/// names with the file's hash, and the staged copy is gone.
-async fn committed_to(
-    forge: &Path,
-    repo: &str,
-    store: &Store,
-    home: &Path,
-    goal: GoalId,
-    run: RunId,
-) {
-    let commits = commits(forge, repo);
-    assert_eq!(commits.len(), 1, "one commit in {repo}");
-    let paths: Vec<String> = FILES
-        .iter()
-        .map(|(name, _)| format!("{}/{name}", goal.0))
-        .collect();
-    assert_eq!(changed(forge, repo, &commits[0]), paths);
-    for ((name, bytes), path) in FILES.iter().zip(&paths) {
-        let shown = git(
-            &forge.join(format!("{repo}.git")),
-            &["show", &format!("HEAD:{path}")],
-        );
-        assert_eq!(&shown, bytes, "{name}");
+async fn read_artifacts(core: &Core, run: RunId) -> Vec<Vec<u8>> {
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let mut out = Vec::new();
+    for (n, _) in FILES {
+        let r = reqwest::Client::new()
+            .get(format!("{base}/runs/{}/artifacts/{n}", run.0))
+            .header("x-hermes-session-token", TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), reqwest::StatusCode::OK, "{n}");
+        out.push(r.bytes().await.unwrap().to_vec());
     }
-    let expected: Vec<_> = FILES
-        .iter()
-        .map(|(name, bytes)| ((*name).to_owned(), hex(bytes), Some(commits[0].clone())))
-        .collect();
-    assert_eq!(rows(store, run).await, expected);
-    assert!(!home.join("artifacts").join(run.0.to_string()).exists());
+    out
+}
+
+async fn until(msg: &str, mut probe: impl AsyncFnMut() -> bool) {
+    let dl = Instant::now() + Duration::from_secs(30);
+    while !probe().await {
+        assert!(Instant::now() < dl, "{msg}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+struct Ctx {
+    store: Store,
+    database: Database,
+    home: PathBuf,
+    forge_dir: PathBuf,
+    forge: Git,
+}
+
+impl Ctx {
+    async fn shared<R>(&self, w: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>) -> R {
+        self.store.shared(w).await.unwrap()
+    }
+    async fn drive(&self) {
+        forge::drive(&self.store, &self.home, &self.forge).await;
+    }
+    async fn set_area(&self, g: GoalId, a: &str) {
+        assert!(
+            self.shared(async |tx| work::goal_area(tx, g, a).await)
+                .await
+        );
+    }
+    fn repo(&self, r: &str) -> PathBuf {
+        self.forge_dir.join(format!("{r}.git"))
+    }
+    fn git(&self, r: &str, args: &[&str]) -> Vec<u8> {
+        git(&self.repo(r), args)
+    }
+    fn show(&self, r: &str, rev: &str, path: &str) -> Vec<u8> {
+        self.git(r, &["show", &format!("{rev}:{path}")])
+    }
+    fn names_in(&self, r: &str, c: &str) -> Vec<String> {
+        lines(&self.git(r, &["show", "--format=", "--name-only", c]))
+    }
+    fn msg(&self, r: &str, c: &str) -> String {
+        String::from_utf8(self.git(r, &["log", "-1", "--format=%B", c])).unwrap()
+    }
+    fn commits(&self, r: &str) -> Vec<String> {
+        git_try(&self.repo(r), &["log", "--format=%H"])
+            .map(|b| lines(&b))
+            .unwrap_or_default()
+    }
+    fn h(&self, r: &str, g: GoalId, n: &str) -> Option<Vec<u8>> {
+        git_try(
+            &self.repo(r),
+            &["show", &format!("HEAD:{}", forge::path(g.0, n))],
+        )
+    }
+    fn inbox_empty(&self, g: GoalId) -> bool {
+        self.git("inbox", &["ls-tree", "HEAD", "--", &g.0.to_string()])
+            .is_empty()
+    }
+    fn core(&self, m: &Magpie, args: &[&str]) -> Core {
+        Core::launch(
+            &self.database,
+            m,
+            &[("LINA_HOME", self.home.to_str().unwrap())],
+            args,
+        )
+    }
+
+    async fn setup(name: &str, r: &[&str], area: Option<&str>) -> (Self, GoalId, RunId) {
+        let database = support::database(&format!("forge_{name}"));
+        database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+        let root = folder(name);
+        let (home, forge_dir) = (root.join("home"), root.join("forge"));
+        fs::create_dir_all(&forge_dir).unwrap();
+        for n in r {
+            git(
+                &forge_dir,
+                &["init", "--quiet", "--bare", &format!("{n}.git")],
+            );
+        }
+        let forge = Git::new(&forge_url(&forge_dir), &forge_dir);
+        let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+        let owner = AgentId::new("alpha");
+        let q = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
+        let conv: Uuid = store
+            .scoped(&owner, async |tx| Ok(tx.query_one(q, &[]).await?.get(0)))
+            .await
+            .unwrap();
+        let (goal, m) = store
+            .shared(async |tx| {
+                let g = work::goal_open(tx, &owner, conv, "write", "do it", area, None).await?;
+                work::machine_invite(tx, "box", &owner, "box", Duration::from_secs(600)).await?;
+                Ok((
+                    g,
+                    work::machine_join(tx, "box", "synthetic-token-box")
+                        .await?
+                        .unwrap(),
+                ))
+            })
+            .await
+            .unwrap();
+        let ctx = Self {
+            store,
+            database,
+            home,
+            forge_dir,
+            forge,
+        };
+        let run = ctx.prove(goal, m, &FILES).await;
+        (ctx, goal, run)
+    }
+
+    async fn prove(&self, goal: GoalId, m: MachineId, files: &[(&str, &[u8])]) -> RunId {
+        let cl = self
+            .shared(async |tx| {
+                let t = NewTask {
+                    title: "Write it".into(),
+                    purpose: "Write it".into(),
+                    done_when: "it is written".into(),
+                    kind: TaskKind::Other { doer: None },
+                    brief: "write".into(),
+                    skills: vec![],
+                    tool: None,
+                    after: vec![],
+                    needs: Default::default(),
+                    secrets: vec![],
+                };
+                let task = work::plan_change(tx, goal, &[t], &[]).await?[0];
+                let nr = NewRun {
+                    brief: "write",
+                    started_by: StartedBy::Plan,
+                    tool: None,
+                };
+                let run = work::run_queue(tx, task, nr).await?.unwrap();
+                let cl = work::run_claim(tx, m, &["claude".into()], &[], Duration::from_secs(600))
+                    .await?
+                    .unwrap();
+                assert_eq!(cl.run, run);
+                Ok(cl)
+            })
+            .await;
+        for (n, b) in files {
+            assert!(
+                artifacts::keep(&self.store, &self.home, cl.run, cl.claim, n, b.to_vec())
+                    .await
+                    .unwrap()
+            );
+        }
+        let end = End {
+            cause: "exit",
+            exit_code: Some(0),
+            result: Some(RES),
+            head: None,
+        };
+        assert!(
+            self.shared(async |tx| work::run_end(tx, cl.run, cl.claim, end).await)
+                .await
+        );
+        verify::one(&self.store, cl.run).await.unwrap();
+        let st: String = self
+            .shared(async |tx| {
+                Ok(tx
+                    .query_one(
+                        "SELECT state FROM work.runs WHERE run_id = $1",
+                        &[&cl.run.0],
+                    )
+                    .await?
+                    .get(0))
+            })
+            .await;
+        assert_eq!(st, "proven");
+        cl.run
+    }
+
+    async fn given(name: &str) -> (Self, GoalId, RunId, String) {
+        let (c, g, r) = Self::setup(name, &["inbox", "album"], None).await;
+        let inbox = c.in_inbox(g, r).await;
+        (c, g, r, inbox)
+    }
+    async fn owner_save(&self, repo: &str, files: &[(String, Vec<u8>)]) {
+        let a = Author {
+            name: "owner".into(),
+            email: "owner@example.com".into(),
+        };
+        self.forge
+            .commit(repo, Change::Write(files), &a, "Save")
+            .await
+            .unwrap();
+    }
+    fn refuse(&self, r: &str) -> PathBuf {
+        let h = self.repo(r).join("hooks/pre-receive");
+        fs::write(&h, "#!/bin/sh\necho 'write access denied' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&h, fs::Permissions::from_mode(0o755)).unwrap();
+        h
+    }
+    async fn rows(&self, run: RunId) -> Vec<(String, String, Option<String>)> {
+        let q = "SELECT name, encode(sha256, 'hex'), commit FROM work.artifacts WHERE run_id = $1 ORDER BY name";
+        self.shared(async |tx| {
+            Ok(tx
+                .query(q, &[&run.0])
+                .await?
+                .iter()
+                .map(|r| (r.get(0), r.get(1), r.get(2)))
+                .collect())
+        })
+        .await
+    }
+    async fn placed(&self, run: RunId) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
+        for (n, _) in FILES {
+            let c = self
+                .shared(async |tx| work::artifact(tx, run, n).await)
+                .await
+                .unwrap()
+                .commit
+                .unwrap();
+            out.push((n.to_owned(), c.repo, c.id));
+        }
+        out
+    }
+    async fn in_inbox(&self, g: GoalId, r: RunId) -> String {
+        self.drive_to("inbox", g, r).await;
+        self.set_area(g, "album").await;
+        self.commits("inbox")[0].clone()
+    }
+    async fn drive_to(&self, repo: &str, goal: GoalId, run: RunId) {
+        self.drive().await;
+        let cs = self.commits(repo);
+        assert_eq!(cs.len(), 1, "one commit in {repo}");
+        let paths: Vec<String> = FILES
+            .iter()
+            .map(|(n, _)| format!("{}/{n}", goal.0))
+            .collect();
+        assert_eq!(self.names_in(repo, &cs[0]), paths);
+        for ((n, b), p) in FILES.iter().zip(&paths) {
+            assert_eq!(&self.show(repo, "HEAD", p), b, "{n}");
+        }
+        let exp: Vec<_> = FILES
+            .iter()
+            .map(|(n, b)| ((*n).to_owned(), hex(b), Some(cs[0].clone())))
+            .collect();
+        assert_eq!(self.rows(run).await, exp);
+        assert!(!self.home.join("artifacts").join(run.0.to_string()).exists());
+    }
+    async fn readable(&self, forge: &Git, goal: GoalId, run: RunId) {
+        for ((n, r, c), (_, b)) in self.placed(run).await.into_iter().zip(FILES) {
+            assert_eq!(
+                forge
+                    .read(&r, Some(&c), &forge::path(goal.0, &n))
+                    .await
+                    .unwrap(),
+                b,
+                "{n} at {r} {c}"
+            );
+        }
+    }
+    async fn assert_placed(&self, run: RunId, repo: &str, commit: &str) {
+        for (_, r, c) in self.placed(run).await {
+            assert_eq!((r.as_str(), c.as_str()), (repo, commit));
+        }
+    }
+    async fn check_read(&self, forge: &Git, g: GoalId, r: RunId, repo: &str, commit: &str) {
+        self.assert_placed(r, repo, commit).await;
+        self.readable(forge, g, r).await;
+    }
+    async fn both_kept(&self, forge: &Git, g: GoalId, run: RunId, inbox: &str) {
+        assert_eq!(
+            self.h("album", g, "notes.md"),
+            Some(b"the owner's notes".to_vec())
+        );
+        assert_eq!(
+            self.h("album", g, "out/data.csv"),
+            Some(FILES[1].1.to_vec())
+        );
+        assert_eq!(self.h("inbox", g, "notes.md"), Some(FILES[0].1.to_vec()));
+        assert_eq!(self.h("inbox", g, "out/data.csv"), None);
+        let p = self.placed(run).await;
+        assert_eq!(
+            (p[0].1.as_str(), p[0].2.as_str(), p[1].1.as_str()),
+            ("inbox", inbox, "album")
+        );
+        self.readable(forge, g, run).await;
+    }
+    async fn drive_w(&self, repo: &'static str, files: Vec<(String, Vec<u8>)>) -> Watched {
+        let f = Watched {
+            git: Git::new(&forge_url(&self.forge_dir), &self.forge_dir),
+            forge: self.forge_dir.clone(),
+            before: Mutex::new(Some((repo, files))),
+        };
+        forge::drive(&self.store, &self.home, &f).await;
+        assert!(f.before.lock().unwrap().is_none(), "the save ran");
+        f
+    }
+    async fn assert_moved(&self, g: GoalId, run: RunId, from: &str, src_id: &str, to: &str) {
+        let paths: Vec<String> = FILES.iter().map(|(n, _)| format!("{}/{n}", g.0)).collect();
+        let dst = self.commits(to);
+        assert_eq!(dst.len(), 1, "one commit in {to}");
+        assert_eq!(self.names_in(to, &dst[0]), paths);
+        let moved = self.msg(to, &dst[0]);
+        if from != "inbox" {
+            assert!(moved.contains(&format!("from {from}")), "{moved}");
+        }
+        assert!(moved.contains(src_id), "{moved}");
+        let src = self.commits(from);
+        assert_eq!((src.len(), src[1].as_str()), (2, src_id));
+        assert_eq!(self.names_in(from, &src[0]), paths);
+        assert!(self.msg(from, &src[0]).contains(&dst[0]));
+        assert!(
+            self.git(from, &["ls-tree", "HEAD", "--", &g.0.to_string()])
+                .is_empty()
+        );
+        for ((_, b), p) in FILES.iter().zip(&paths) {
+            assert_eq!(&self.show(to, "HEAD", p), b);
+            assert_eq!(&self.show(from, src_id, p), b, "earlier {p}");
+        }
+        self.assert_placed(run, to, &dst[0]).await;
+    }
 }
 
 #[tokio::test]
 async fn a_proven_runs_files_are_committed_once_under_the_goals_folder_of_its_areas_repository() {
-    let database = support::database("forge_area");
-    let root = folder("area");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["album", "inbox"]);
-    let (store, goal, run) = proven(&database, &home, Some("album")).await;
-
-    forge::drive(&store, &home, &forge).await;
-    committed_to(&forge_folder, "album", &store, &home, goal, run).await;
-    assert!(commits(&forge_folder, "inbox").is_empty());
-
-    // A second pass, and a pass that finds the rows uncommitted though the forge holds the files, make no new commit.
-    forge::drive(&store, &home, &forge).await;
-    for (_, bytes) in FILES {
-        let path = artifacts::blob(&home, run, &artifacts::sha256(bytes));
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
+    let (c, g, r) = Ctx::setup("area", &["album", "inbox"], Some("album")).await;
+    c.drive_to("album", g, r).await;
+    assert!(c.commits("inbox").is_empty());
+    c.drive().await;
+    for (_, b) in FILES {
+        let p = artifacts::blob(&c.home, r, &artifacts::sha256(b));
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b).unwrap();
     }
-    shared(&store, async |transaction| {
-        transaction
-            .execute(
-                "UPDATE work.artifacts SET repo = NULL, commit = NULL WHERE run_id = $1",
-                &[&run.0],
-            )
-            .await?;
+    let q = "UPDATE work.artifacts SET repo = NULL, commit = NULL WHERE run_id = $1";
+    c.shared(async |tx| {
+        tx.execute(q, &[&r.0]).await?;
         Ok(())
     })
     .await;
-    forge::drive(&store, &home, &forge).await;
-    committed_to(&forge_folder, "album", &store, &home, goal, run).await;
+    c.drive_to("album", g, r).await;
 }
 
 #[tokio::test]
 async fn a_goal_with_no_area_commits_its_files_to_the_inbox_repository() {
-    let database = support::database("forge_inbox");
-    let root = folder("inbox");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox"]);
-    let (store, goal, run) = proven(&database, &home, None).await;
-
-    forge::drive(&store, &home, &forge).await;
-    committed_to(&forge_folder, "inbox", &store, &home, goal, run).await;
+    let (c, g, r) = Ctx::setup("inbox", &["inbox"], None).await;
+    c.drive_to("inbox", g, r).await;
 }
 
 #[tokio::test]
 async fn a_commit_that_fails_leaves_the_staged_files_and_rows_for_the_next_pass() {
-    let database = support::database("forge_failed");
-    let root = folder("failed");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    // The area's repository is missing: the forge cannot be reached.
-    let forge = repositories(&forge_folder, &[]);
-    let (store, goal, run) = proven(&database, &home, Some("album")).await;
-    forge::drive(&store, &home, &forge).await;
+    let (c, g, r) = Ctx::setup("failed", &[], Some("album")).await;
+    c.drive().await;
     let uncommitted: Vec<_> = FILES
         .iter()
-        .map(|(name, bytes)| ((*name).to_owned(), hex(bytes), None))
+        .map(|(n, b)| ((*n).to_owned(), hex(b), None))
         .collect();
-    assert_eq!(rows(&store, run).await, uncommitted);
-    for (_, bytes) in FILES {
-        assert!(artifacts::blob(&home, run, &artifacts::sha256(bytes)).exists());
+    assert_eq!(c.rows(r).await, uncommitted);
+    for (_, b) in FILES {
+        assert!(artifacts::blob(&c.home, r, &artifacts::sha256(b)).exists());
     }
-
-    // The repository refuses the push, as it does a token without write access.
-    git(&forge_folder, &["init", "--quiet", "--bare", "album.git"]);
-    let refuse = refuse(&forge_folder, "album");
-    forge::drive(&store, &home, &forge).await;
-    assert_eq!(rows(&store, run).await, uncommitted);
-    assert!(commits(&forge_folder, "album").is_empty());
-
-    // Once the forge takes the write, the next pass commits.
-    fs::remove_file(&refuse).unwrap();
-    forge::drive(&store, &home, &forge).await;
-    committed_to(&forge_folder, "album", &store, &home, goal, run).await;
+    git(&c.forge_dir, &["init", "--quiet", "--bare", "album.git"]);
+    let hook = c.refuse("album");
+    c.drive().await;
+    assert_eq!(c.rows(r).await, uncommitted);
+    assert!(c.commits("album").is_empty());
+    fs::remove_file(&hook).unwrap();
+    c.drive_to("album", g, r).await;
 }
 
 #[tokio::test]
 async fn the_read_path_returns_the_same_bytes_from_the_forge_once_the_staged_copy_is_gone() {
-    let database = support::database("forge_read");
-    let root = folder("read");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox"]);
-    let (store, _, run) = proven(&database, &home, None).await;
-    let read = async |core: &Core| {
-        let base = core.agents.strip_suffix("/agents").unwrap();
-        let mut read = Vec::new();
-        for (name, _) in FILES {
-            let response = reqwest::Client::new()
-                .get(format!("{base}/runs/{}/artifacts/{name}", run.0))
-                .header("x-hermes-session-token", TOKEN)
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), reqwest::StatusCode::OK, "{name}");
-            read.push(response.bytes().await.unwrap().to_vec());
-        }
-        read
-    };
-    let expected: Vec<Vec<u8>> = FILES.iter().map(|(_, bytes)| bytes.to_vec()).collect();
+    let (c, _, r) = Ctx::setup("read", &["inbox"], None).await;
+    let exp: Vec<Vec<u8>> = FILES.iter().map(|(_, b)| b.to_vec()).collect();
     let magpie = Magpie::start(Vec::new());
-    let vars = [("LINA_HOME", home.to_str().unwrap())];
-
-    let mut staged = Core::launch(&database, &magpie, &vars, &[]);
-    assert_eq!(read(&staged).await, expected);
+    let mut staged = c.core(&magpie, &[]);
+    assert_eq!(read_artifacts(&staged, r).await, exp);
     staged.terminate();
 
-    let core = Core::launch(&database, &magpie, &vars, &["--forge", &forge.url]);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while rows(&store, run)
-        .await
-        .iter()
-        .any(|(_, _, commit)| commit.is_none())
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the core did not commit the files"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    // The core removes the staged copy just after it writes the commit to the rows.
-    while home.join("artifacts").join(run.0.to_string()).exists() {
-        assert!(
-            Instant::now() < deadline,
-            "the staged copy outlived its commit"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(read(&core).await, expected);
-}
-
-/// Each file of the run: its name and the repository and commit its row names.
-async fn placed(store: &Store, run: RunId) -> Vec<(String, String, String)> {
-    let mut placed = Vec::new();
-    for (name, _) in FILES {
-        let artifact = shared(store, async |transaction| {
-            work::artifact(transaction, run, name).await
-        });
-        let commit = artifact.await.unwrap().commit.expect("committed");
-        placed.push((name.to_owned(), commit.repo, commit.id));
-    }
-    placed
-}
-
-/// Each file read from the forge at the repository and commit its row names is the run's file.
-async fn readable(store: &Store, forge: &Git, goal: GoalId, run: RunId) {
-    for ((name, repo, commit), (_, bytes)) in placed(store, run).await.into_iter().zip(FILES) {
-        let path = forge::path(goal.0, &name);
-        let read = forge.read(&repo, Some(&commit), &path).await.unwrap();
-        assert_eq!(read, bytes, "{name} at {repo} {commit}");
-    }
-}
-
-/// The run's files are under the goal's folder of the inbox repository, committed there, and the goal gets the area.
-async fn in_inbox(
-    store: &Store,
-    home: &Path,
-    forge: &Git,
-    folder: &Path,
-    goal: GoalId,
-    run: RunId,
-) -> String {
-    forge::drive(store, home, forge).await;
-    committed_to(folder, "inbox", store, home, goal, run).await;
-    let given = shared(store, async |transaction| {
-        work::goal_area(transaction, goal, "album").await
-    });
-    assert!(given.await);
-    commits(folder, "inbox")[0].clone()
+    let core = c.core(&magpie, &["--forge", &c.forge.url]);
+    until("not committed", async || {
+        c.rows(r).await.iter().all(|(_, _, x)| x.is_some())
+    })
+    .await;
+    until("staged copy kept", async || {
+        !c.home.join("artifacts").join(r.0.to_string()).exists()
+    })
+    .await;
+    assert_eq!(read_artifacts(&core, r).await, exp);
 }
 
 #[tokio::test]
 async fn a_goal_given_an_area_moves_its_files_to_the_areas_repository_in_one_commit() {
-    let database = support::database("forge_move");
-    let root = folder("move");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox", "album"]);
-    let (store, goal, run) = proven(&database, &home, None).await;
-    let paths: Vec<String> = FILES
-        .iter()
-        .map(|(name, _)| format!("{}/{name}", goal.0))
-        .collect();
-    let read = async |core: &Core| {
-        let base = core.agents.strip_suffix("/agents").unwrap();
-        let mut read = Vec::new();
-        for (name, _) in FILES {
-            let response = reqwest::Client::new()
-                .get(format!("{base}/runs/{}/artifacts/{name}", run.0))
-                .header("x-hermes-session-token", TOKEN)
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), reqwest::StatusCode::OK, "{name}");
-            read.push(response.bytes().await.unwrap().to_vec());
-        }
-        read
-    };
-    let until = async |repo: &str| {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while rows(&store, run)
-            .await
-            .iter()
-            .any(|(_, _, commit)| commit.is_none())
-            || placed(&store, run)
-                .await
-                .iter()
-                .any(|(_, at, _)| at != repo)
-            // The folder leaves the inbox after the rows.
-            || (repo != "inbox" && commits(&forge_folder, "inbox").len() < 2)
-        {
-            assert!(Instant::now() < deadline, "the files did not reach {repo}");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+    let (c, g, r) = Ctx::setup("move", &["inbox", "album"], None).await;
+    let until_repo = async |repo: &str| {
+        until(&format!("did not reach {repo}"), async || {
+            c.rows(r).await.iter().all(|(_, _, x)| x.is_some())
+                && c.placed(r).await.iter().all(|(_, at, _)| at == repo)
+                && (repo == "inbox" || c.commits("inbox").len() >= 2)
+        })
+        .await;
     };
     let magpie = Magpie::start(Vec::new());
-    let vars = [("LINA_HOME", home.to_str().unwrap())];
-    let core = Core::launch(&database, &magpie, &vars, &["--forge", &forge.url]);
-    until("inbox").await;
-    let before = read(&core).await;
-    let inbox = commits(&forge_folder, "inbox")[0].clone();
-
-    let given = shared(&store, async |transaction| {
-        work::goal_area(transaction, goal, "album").await
-    });
-    assert!(given.await);
-    until("album").await;
-
-    let album = commits(&forge_folder, "album");
-    assert_eq!(album.len(), 1, "one commit in album");
-    assert_eq!(changed(&forge_folder, "album", &album[0]), paths);
-    assert!(message(&forge_folder, "album", &album[0]).contains(&inbox));
-    for ((_, bytes), path) in FILES.iter().zip(&paths) {
-        let shown = git(
-            &forge_folder.join("album.git"),
-            &["show", &format!("HEAD:{path}")],
-        );
-        assert_eq!(&shown, bytes);
-    }
-    let after = commits(&forge_folder, "inbox");
-    assert_eq!(after.len(), 2, "one commit in inbox removes the folder");
-    assert_eq!(changed(&forge_folder, "inbox", &after[0]), paths);
-    assert!(message(&forge_folder, "inbox", &after[0]).contains(&album[0]));
-    let inbox_dir = forge_folder.join("inbox.git");
-    let tree = git(&inbox_dir, &["ls-tree", "HEAD", "--", &goal.0.to_string()]);
-    assert!(tree.is_empty(), "the inbox's tree holds no goal folder");
-    for ((_, bytes), path) in FILES.iter().zip(&paths) {
-        let shown = git(&inbox_dir, &["show", &format!("{inbox}:{path}")]);
-        assert_eq!(&shown, bytes, "the earlier version of {path}");
-    }
-    for (_, repo, commit) in placed(&store, run).await {
-        assert_eq!(
-            (repo.as_str(), commit.as_str()),
-            ("album", album[0].as_str())
-        );
-    }
-    assert_eq!(read(&core).await, before);
+    let core = c.core(&magpie, &["--forge", &c.forge.url]);
+    until_repo("inbox").await;
+    let before = read_artifacts(&core, r).await;
+    let inbox = c.commits("inbox")[0].clone();
+    c.set_area(g, "album").await;
+    until_repo("album").await;
+    c.assert_moved(g, r, "inbox", &inbox, "album").await;
+    assert_eq!(read_artifacts(&core, r).await, before);
 }
 
 #[tokio::test]
 async fn a_move_that_stops_half_way_stays_readable_and_finishes_with_no_second_copy() {
-    let database = support::database("forge_move_half");
-    let root = folder("move-half");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox", "album"]);
-    let (store, goal, run) = proven(&database, &home, None).await;
-    let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
-
-    // The move stops after the area's commit and the rows: the inbox refuses the commit that removes the folder.
-    let hook = refuse(&forge_folder, "inbox");
-    forge::drive(&store, &home, &forge).await;
-    let album = commits(&forge_folder, "album");
-    assert_eq!(album.len(), 1);
-    assert_eq!(
-        commits(&forge_folder, "inbox"),
-        std::slice::from_ref(&inbox)
-    );
-    for (_, repo, commit) in placed(&store, run).await {
-        assert_eq!(
-            (repo.as_str(), commit.as_str()),
-            ("album", album[0].as_str())
-        );
-    }
-    readable(&store, &forge, goal, run).await;
-
-    // The next pass finishes the removal from the goal alone: no row names the inbox any more.
+    let (c, g, r) = Ctx::setup("move_half", &["inbox", "album"], None).await;
+    let inbox = c.in_inbox(g, r).await;
+    let hook = c.refuse("inbox");
+    c.drive().await;
+    let album = c.commits("album");
+    assert_eq!((album.len(), c.commits("inbox")), (1, vec![inbox]));
+    c.check_read(&c.forge, g, r, "album", &album[0]).await;
     fs::remove_file(hook).unwrap();
-    forge::drive(&store, &home, &forge).await;
-    assert_eq!(
-        commits(&forge_folder, "album"),
-        album,
-        "no second copy in album"
-    );
-    assert_eq!(commits(&forge_folder, "inbox").len(), 2);
-    for (_, repo, commit) in placed(&store, run).await {
-        assert_eq!(
-            (repo.as_str(), commit.as_str()),
-            ("album", album[0].as_str())
-        );
+    for _ in 0..2 {
+        c.drive().await;
+        assert_eq!((&c.commits("album"), c.commits("inbox").len()), (&album, 2));
+        c.check_read(&c.forge, g, r, "album", &album[0]).await;
     }
-    readable(&store, &forge, goal, run).await;
-    forge::drive(&store, &home, &forge).await;
-    assert_eq!(commits(&forge_folder, "album"), album);
-    assert_eq!(commits(&forge_folder, "inbox").len(), 2);
 }
 
 #[tokio::test]
 async fn a_move_without_write_access_to_the_areas_repository_leaves_the_files_where_they_are() {
-    let database = support::database("forge_move_refused");
-    let root = folder("move-refused");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox", "album"]);
-    let (store, goal, run) = proven(&database, &home, None).await;
-    let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
-    let before = placed(&store, run).await;
-
-    refuse(&forge_folder, "album");
-    forge::drive(&store, &home, &forge).await;
-    assert!(commits(&forge_folder, "album").is_empty());
-    assert_eq!(commits(&forge_folder, "inbox"), [inbox]);
-    assert_eq!(placed(&store, run).await, before);
-    readable(&store, &forge, goal, run).await;
-}
-
-/// The goal's folder at the head of the inbox repository.
-fn inbox_folder(forge: &Path, goal: GoalId) -> Vec<u8> {
-    git(
-        &forge.join("inbox.git"),
-        &["ls-tree", "HEAD", "--", &goal.0.to_string()],
-    )
-}
-
-fn shown(forge: &Path, repo: &str, at: &str) -> Vec<u8> {
-    git(&forge.join(format!("{repo}.git")), &["show", at])
+    let (c, g, r) = Ctx::setup("move_refused", &["inbox", "album"], None).await;
+    let inbox = c.in_inbox(g, r).await;
+    let before = c.placed(r).await;
+    c.refuse("album");
+    c.drive().await;
+    assert!(c.commits("album").is_empty());
+    assert_eq!(c.commits("inbox"), [inbox]);
+    assert_eq!(c.placed(r).await, before);
+    c.readable(&c.forge, g, r).await;
 }
 
 #[tokio::test]
 async fn a_move_takes_the_folder_as_the_inbox_holds_it_and_keeps_each_runs_version_readable() {
-    let database = support::database("forge_move_desk");
-    let root = folder("move-desk");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox", "album"]);
-    let (store, goal, run) = proven(&database, &home, None).await;
-    let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
-
-    // The owner edits a file of the run and adds one through the Desk, which commits to the inbox and no row.
-    let notes = forge::path(goal.0, "notes.md");
-    let plan = forge::path(goal.0, "plan.txt");
-    let owner = Author {
-        name: "owner".to_owned(),
-        email: "owner@example.com".to_owned(),
-    };
+    let (c, g, r) = Ctx::setup("move_desk", &["inbox", "album"], None).await;
+    let inbox = c.in_inbox(g, r).await;
     let saved = [
-        (notes.clone(), b"the owner's notes".to_vec()),
-        (plan.clone(), b"a plan".to_vec()),
+        file(g, "notes.md", b"the owner's notes"),
+        file(g, "plan.txt", b"a plan"),
     ];
-    let save = forge.commit(forge::INBOX, Change::Write(&saved), &owner, "Save");
-    save.await.unwrap();
-    forge::drive(&store, &home, &forge).await;
-
-    let album = commits(&forge_folder, "album");
+    c.owner_save(forge::INBOX, &saved).await;
+    c.drive().await;
+    let album = c.commits("album");
     assert_eq!(album.len(), 1, "one commit in album");
-    for (path, bytes) in &saved {
-        assert_eq!(
-            &shown(&forge_folder, "album", &format!("HEAD:{path}")),
-            bytes
-        );
+    for (p, b) in &saved {
+        assert_eq!(&c.show("album", "HEAD", p), b);
     }
-    let data = forge::path(goal.0, "out/data.csv");
-    assert_eq!(
-        shown(&forge_folder, "album", &format!("HEAD:{data}")),
-        FILES[1].1
-    );
-    assert!(inbox_folder(&forge_folder, goal).is_empty());
-    // The run's notes.md is not the folder's any more: its row keeps the inbox commit that holds its bytes.
-    assert_eq!(
-        placed(&store, run).await,
-        [
-            ("notes.md".to_owned(), "inbox".to_owned(), inbox),
-            (
-                "out/data.csv".to_owned(),
-                "album".to_owned(),
-                album[0].clone()
-            ),
-        ]
-    );
-    readable(&store, &forge, goal, run).await;
-}
-
-/// Commits `files` to a repository of the forge as a writer outside the core would, past its lock.
-fn push(forge: &Path, repo: &str, files: &[(String, Vec<u8>)]) {
-    let work = forge.join("pushes").join(Uuid::new_v4().to_string());
-    let bare = forge.join(format!("{repo}.git"));
-    git(
-        forge,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            work.to_str().unwrap(),
-        ],
-    );
-    for (path, bytes) in files {
-        let file = work.join(path);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, bytes).unwrap();
-    }
-    git(&work, &["add", "-A"]);
-    let owner = [
-        "-c",
-        "user.name=owner",
-        "-c",
-        "user.email=owner@example.com",
+    assert_eq!(c.h("album", g, "out/data.csv"), Some(FILES[1].1.to_vec()));
+    assert!(c.inbox_empty(g));
+    let exp = [
+        ("notes.md".into(), "inbox".into(), inbox),
+        ("out/data.csv".into(), "album".into(), album[0].clone()),
     ];
-    git(&work, &[&owner[..], &["commit", "-qm", "Save"]].concat());
-    git(&work, &["push", "-q", "origin", "HEAD"]);
+    assert_eq!(c.placed(r).await, exp);
+    c.readable(&c.forge, g, r).await;
 }
 
-/// The bytes of the goal's file at the head of a repository of the forge; None when it holds no such file.
-fn at_head(forge: &Path, repo: &str, goal: GoalId, name: &str) -> Option<Vec<u8>> {
-    let output = Command::new("git")
-        .current_dir(forge.join(format!("{repo}.git")))
-        .args(NO_AUTO_GC)
-        .args(["show", &format!("HEAD:{}", forge::path(goal.0, name))])
-        .output()
-        .unwrap();
-    output.status.success().then_some(output.stdout)
-}
+type PushHook = Option<(&'static str, Vec<(String, Vec<u8>)>)>;
 
-/// A file of the goal's folder: its path and bytes.
-fn file(goal: GoalId, name: &str, bytes: &[u8]) -> (String, Vec<u8>) {
-    (forge::path(goal.0, name), bytes.to_vec())
-}
-
-/// The repository to save to and the files.
-type Saves = (&'static str, Vec<(String, Vec<u8>)>);
-
-/// The forge of a move during which someone saves: once, right before the move's commit to `repo`, `saves` are pushed
-/// to `repo`.
 struct Watched {
     git: Git,
     forge: PathBuf,
-    before: std::sync::Mutex<Option<Saves>>,
+    before: Mutex<PushHook>,
 }
+
+macro_rules! fwd { ($($f:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => { $(async fn $f(&self, $($a: $t),*) -> Result<$r, ForgeError> { self.git.$f($($a),*).await })* }; }
 
 impl Forge for Watched {
     async fn lock(&self) -> Writes<'_> {
         self.git.lock().await
     }
-
     async fn commit_held(
         &self,
-        writes: &Writes<'_>,
+        w: &Writes<'_>,
         repo: &str,
-        change: Change<'_>,
-        author: &Author,
-        message: &str,
+        ch: Change<'_>,
+        au: &Author,
+        msg: &str,
     ) -> Result<String, ForgeError> {
         let due = {
-            let mut before = self.before.lock().unwrap();
-            if before.as_ref().is_some_and(|(at, _)| *at == repo) {
-                before.take()
-            } else {
-                None
-            }
+            let mut b = self.before.lock().unwrap();
+            b.as_ref()
+                .is_some_and(|(at, _)| *at == repo)
+                .then(|| b.take())
+                .flatten()
         };
         if let Some((at, saves)) = due {
-            push(&self.forge, at, &saves);
+            let dir = self.forge.join("pushes").join(Uuid::new_v4().to_string());
+            let bare = self.forge.join(format!("{at}.git"));
+            git(
+                &self.forge,
+                &["clone", "-q", bare.to_str().unwrap(), dir.to_str().unwrap()],
+            );
+            for (path, bytes) in &saves {
+                let p = dir.join(path);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(p, bytes).unwrap();
+            }
+            git(&dir, &["add", "-A"]);
+            commit_as(&dir, "owner", "owner@example.com", &["-m", "Save"]);
+            git(&dir, &["push", "-q", "origin", "HEAD"]);
         }
-        self.git
-            .commit_held(writes, repo, change, author, message)
-            .await
+        self.git.commit_held(w, repo, ch, au, msg).await
     }
-
-    async fn read(
-        &self,
-        repo: &str,
-        commit: Option<&str>,
-        path: &str,
-    ) -> Result<Vec<u8>, ForgeError> {
-        self.git.read(repo, commit, path).await
-    }
-
-    async fn tree(&self, repo: &str) -> Result<Vec<Entry>, ForgeError> {
-        self.git.tree(repo).await
-    }
-
-    async fn history(&self, repo: &str, path: &str) -> Result<Vec<Version>, ForgeError> {
-        self.git.history(repo, path).await
-    }
-
-    async fn diff(
-        &self,
-        repo: &str,
-        path: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<String, ForgeError> {
-        self.git.diff(repo, path, from, to).await
-    }
-
-    async fn search(&self, repo: &str, query: &str) -> Result<Vec<Hit>, ForgeError> {
-        self.git.search(repo, query).await
-    }
-
-    async fn head(&self, repo: &str) -> Result<Option<String>, ForgeError> {
-        self.git.head(repo).await
-    }
-
-    async fn files(
-        &self,
-        repo: &str,
-        commit: &str,
-        suffix: &str,
-    ) -> Result<Vec<(String, Vec<u8>)>, ForgeError> {
-        self.git.files(repo, commit, suffix).await
-    }
-}
-
-/// A goal whose run's files are in the inbox and that was just given the area `album`; the inbox's commit.
-async fn given(
-    name: &str,
-) -> (
-    Database,
-    PathBuf,
-    PathBuf,
-    Git,
-    Store,
-    GoalId,
-    RunId,
-    String,
-) {
-    let database = support::database(&format!("forge_{name}"));
-    let root = folder(name);
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox", "album"]);
-    let (store, goal, run) = proven(&database, &home, None).await;
-    let inbox = in_inbox(&store, &home, &forge, &forge_folder, goal, run).await;
-    (database, home, forge_folder, forge, store, goal, run, inbox)
-}
-
-/// After the move the area holds the owner's notes.md and the run's data, the inbox keeps the run's notes.md, and each
-/// row names a commit that holds its file.
-async fn both_kept(
-    forge_folder: &Path,
-    forge: &Git,
-    store: &Store,
-    goal: GoalId,
-    run: RunId,
-    inbox: &str,
-) {
-    let owner = Some(b"the owner's notes".to_vec());
-    assert_eq!(at_head(forge_folder, "album", goal, "notes.md"), owner);
-    assert_eq!(
-        at_head(forge_folder, "album", goal, "out/data.csv"),
-        Some(FILES[1].1.to_vec())
-    );
-    assert_eq!(
-        at_head(forge_folder, "inbox", goal, "notes.md"),
-        Some(FILES[0].1.to_vec())
-    );
-    assert_eq!(at_head(forge_folder, "inbox", goal, "out/data.csv"), None);
-    let placed = placed(store, run).await;
-    assert_eq!(
-        (placed[0].1.as_str(), placed[0].2.as_str()),
-        ("inbox", inbox)
-    );
-    assert_eq!(placed[1].1, "album");
-    readable(store, forge, goal, run).await;
+    fwd! { read(r: &str, c: Option<&str>, p: &str) -> Vec<u8>; tree(r: &str) -> Vec<Entry>; history(r: &str, p: &str) -> Vec<Version>; diff(r: &str, p: &str, f: &str, t: &str) -> String; search(r: &str, q: &str) -> Vec<Hit>; head(r: &str) -> Option<String>; files(r: &str, c: &str, s: &str) -> Vec<(String, Vec<u8>)>; }
 }
 
 #[tokio::test]
 async fn a_file_the_area_holds_with_other_bytes_stays_in_both_repositories() {
-    let (_database, home, forge_folder, forge, store, goal, run, inbox) = given("move-other").await;
-    let owner = Author {
-        name: "owner".to_owned(),
-        email: "owner@example.com".to_owned(),
-    };
-    let saved = [file(goal, "notes.md", b"the owner's notes")];
-    let save = forge.commit("album", Change::Write(&saved), &owner, "Save");
-    save.await.unwrap();
-
-    forge::drive(&store, &home, &forge).await;
-    both_kept(&forge_folder, &forge, &store, goal, run, &inbox).await;
-    let (album, kept) = (
-        commits(&forge_folder, "album"),
-        commits(&forge_folder, "inbox"),
-    );
-    forge::drive(&store, &home, &forge).await;
-    assert_eq!(
-        commits(&forge_folder, "album"),
-        album,
-        "a second pass changes nothing"
-    );
-    assert_eq!(commits(&forge_folder, "inbox"), kept);
+    let (c, g, r, inbox) = Ctx::given("move-other").await;
+    c.owner_save("album", &[file(g, "notes.md", b"the owner's notes")])
+        .await;
+    c.drive().await;
+    c.both_kept(&c.forge, g, r, &inbox).await;
+    let (album, kept) = (c.commits("album"), c.commits("inbox"));
+    c.drive().await;
+    assert_eq!((c.commits("album"), c.commits("inbox")), (album, kept));
 }
 
 #[tokio::test]
 async fn a_save_in_the_area_between_the_moves_look_and_its_commit_stays() {
-    let (_database, home, forge_folder, git, store, goal, run, inbox) =
-        given("move-area-save").await;
-    let forge = Watched {
-        git,
-        forge: forge_folder.clone(),
-        before: std::sync::Mutex::new(Some((
-            "album",
-            vec![file(goal, "notes.md", b"the owner's notes")],
-        ))),
-    };
-    forge::drive(&store, &home, &forge).await;
-    assert!(forge.before.lock().unwrap().is_none(), "the save ran");
-    both_kept(&forge_folder, &forge.git, &store, goal, run, &inbox).await;
+    let (c, g, r, inbox) = Ctx::given("move-area-save").await;
+    let f = c
+        .drive_w("album", vec![file(g, "notes.md", b"the owner's notes")])
+        .await;
+    c.both_kept(&f.git, g, r, &inbox).await;
 }
 
 #[tokio::test]
 async fn a_save_in_the_inbox_between_the_copy_and_the_removal_stays_and_moves_on_the_next_pass() {
-    let (_database, home, forge_folder, git, store, goal, run, _) = given("move-inbox-save").await;
-    let forge = Watched {
-        git,
-        forge: forge_folder.clone(),
-        before: std::sync::Mutex::new(Some((
-            "inbox",
-            vec![
-                file(goal, "notes.md", b"the owner's edit"),
-                file(goal, "late.txt", b"late"),
-            ],
-        ))),
-    };
-    forge::drive(&store, &home, &forge).await;
-    assert!(forge.before.lock().unwrap().is_none(), "the save ran");
+    let (c, g, r, _) = Ctx::given("move-inbox-save").await;
+    let saves = vec![
+        file(g, "notes.md", b"the owner's edit"),
+        file(g, "late.txt", b"late"),
+    ];
+    let f = c.drive_w("inbox", saves).await;
     let edit = Some(b"the owner's edit".to_vec());
-    assert_eq!(at_head(&forge_folder, "inbox", goal, "notes.md"), edit);
-    assert_eq!(
-        at_head(&forge_folder, "inbox", goal, "late.txt"),
-        Some(b"late".to_vec())
-    );
-    assert_eq!(at_head(&forge_folder, "inbox", goal, "out/data.csv"), None);
-
-    // The next pass adds late.txt to the area and takes it out of the inbox; the edit differs from the area's notes.md,
-    // so both stay.
-    forge::drive(&store, &home, &forge.git).await;
-    assert_eq!(
-        at_head(&forge_folder, "album", goal, "late.txt"),
-        Some(b"late".to_vec())
-    );
-    assert_eq!(at_head(&forge_folder, "inbox", goal, "late.txt"), None);
-    assert_eq!(at_head(&forge_folder, "inbox", goal, "notes.md"), edit);
-    assert_eq!(
-        at_head(&forge_folder, "album", goal, "notes.md"),
-        Some(FILES[0].1.to_vec())
-    );
-    readable(&store, &forge.git, goal, run).await;
+    assert_eq!(c.h("inbox", g, "notes.md"), edit);
+    assert_eq!(c.h("inbox", g, "late.txt"), Some(b"late".to_vec()));
+    assert_eq!(c.h("inbox", g, "out/data.csv"), None);
+    forge::drive(&c.store, &c.home, &f.git).await;
+    assert_eq!(c.h("album", g, "late.txt"), Some(b"late".to_vec()));
+    assert_eq!(c.h("inbox", g, "late.txt"), None);
+    assert_eq!(c.h("inbox", g, "notes.md"), edit);
+    assert_eq!(c.h("album", g, "notes.md"), Some(FILES[0].1.to_vec()));
+    c.readable(&f.git, g, r).await;
 }
 
 #[tokio::test]
 async fn a_save_to_the_goals_inbox_folder_after_the_move_moves_on_the_next_pass() {
-    let (_database, home, forge_folder, forge, store, goal, run, _) = given("move-after").await;
-    // The move, then a pass that finds the goal's inbox folder empty.
-    forge::drive(&store, &home, &forge).await;
-    assert!(inbox_folder(&forge_folder, goal).is_empty());
-    forge::drive(&store, &home, &forge).await;
-
-    let owner = Author {
-        name: "owner".to_owned(),
-        email: "owner@example.com".to_owned(),
-    };
-    let late = [file(goal, "late.txt", b"late")];
-    let save = forge.commit(forge::INBOX, Change::Write(&late), &owner, "Save");
-    save.await.unwrap();
-    forge::drive(&store, &home, &forge).await;
-    assert_eq!(
-        at_head(&forge_folder, "album", goal, "late.txt"),
-        Some(b"late".to_vec())
-    );
-    assert!(inbox_folder(&forge_folder, goal).is_empty());
-    readable(&store, &forge, goal, run).await;
+    let (c, g, r, _) = Ctx::given("move-after").await;
+    c.drive().await;
+    assert!(c.inbox_empty(g));
+    c.drive().await;
+    c.owner_save(forge::INBOX, &[file(g, "late.txt", b"late")])
+        .await;
+    c.drive().await;
+    assert_eq!(c.h("album", g, "late.txt"), Some(b"late".to_vec()));
+    assert!(c.inbox_empty(g));
+    c.readable(&c.forge, g, r).await;
 }
 
 #[tokio::test]
 async fn a_goal_whose_newer_files_went_straight_to_the_area_keeps_both_versions() {
-    let (_database, home, forge_folder, forge, store, goal, run, inbox) = given("move-newer").await;
-    let machine: Uuid = shared(&store, async |transaction| {
-        Ok(transaction
-            .query_one(
-                "SELECT machine_id FROM work.machines WHERE name = 'box'",
-                &[],
-            )
-            .await?
-            .get(0))
-    })
-    .await;
-
-    // A later run writes every name again; the pass commits it straight to the area's repository.
-    prove(&store, &home, goal, MachineId(machine), &NEWER).await;
-    forge::drive(&store, &home, &forge).await;
-
+    let (c, g, r, inbox) = Ctx::given("move-newer").await;
+    let q = "SELECT machine_id FROM work.machines WHERE name = 'box'";
+    let m: Uuid = c
+        .shared(async |tx| Ok(tx.query_one(q, &[]).await?.get(0)))
+        .await;
+    c.prove(g, MachineId(m), &NEWER).await;
+    c.drive().await;
     assert_eq!(
-        commits(&forge_folder, "album").len(),
+        c.commits("album").len(),
         1,
         "the older files replace nothing"
     );
-    for ((name, newer), (_, older)) in NEWER.iter().zip(FILES) {
-        assert_eq!(
-            at_head(&forge_folder, "album", goal, name),
-            Some(newer.to_vec())
-        );
-        assert_eq!(
-            at_head(&forge_folder, "inbox", goal, name),
-            Some(older.to_vec())
-        );
+    for ((n, newer), (_, older)) in NEWER.iter().zip(FILES) {
+        assert_eq!(c.h("album", g, n), Some(newer.to_vec()));
+        assert_eq!(c.h("inbox", g, n), Some(older.to_vec()));
     }
-    assert_eq!(
-        commits(&forge_folder, "inbox"),
-        std::slice::from_ref(&inbox)
-    );
-    for (_, repo, commit) in placed(&store, run).await {
-        assert_eq!((repo.as_str(), commit.as_str()), ("inbox", inbox.as_str()));
-    }
-    readable(&store, &forge, goal, run).await;
+    assert_eq!(c.commits("inbox"), std::slice::from_ref(&inbox));
+    c.check_read(&c.forge, g, r, "inbox", &inbox).await;
 }
 
 #[tokio::test]
 async fn changing_a_goals_area_moves_its_files_to_the_new_areas_repository_in_one_commit() {
-    let database = support::database("forge_move_area");
-    let root = folder("move-area");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox", "album", "shelf"]);
-    let (store, goal, run) = proven(&database, &home, Some("album")).await;
-    let paths: Vec<String> = FILES
-        .iter()
-        .map(|(name, _)| format!("{}/{name}", goal.0))
-        .collect();
-
-    forge::drive(&store, &home, &forge).await;
-    committed_to(&forge_folder, "album", &store, &home, goal, run).await;
-    let source = commits(&forge_folder, "album")[0].clone();
-    assert!(commits(&forge_folder, "inbox").is_empty());
-
-    let given = shared(&store, async |transaction| {
-        work::goal_area(transaction, goal, "shelf").await
-    });
-    assert!(given.await);
-    forge::drive(&store, &home, &forge).await;
-
-    let shelf = commits(&forge_folder, "shelf");
-    assert_eq!(shelf.len(), 1, "one commit in shelf");
-    assert_eq!(changed(&forge_folder, "shelf", &shelf[0]), paths);
-    let moved = message(&forge_folder, "shelf", &shelf[0]);
-    assert!(moved.contains("from album"), "{moved}");
-    assert!(moved.contains(&source), "{moved}");
-    for ((_, bytes), path) in FILES.iter().zip(&paths) {
-        let shown = git(
-            &forge_folder.join("shelf.git"),
-            &["show", &format!("HEAD:{path}")],
-        );
-        assert_eq!(&shown, bytes);
-    }
-    let album = commits(&forge_folder, "album");
-    assert_eq!(album.len(), 2, "one commit in album removes the folder");
-    assert_eq!(album[1], source);
-    assert_eq!(changed(&forge_folder, "album", &album[0]), paths);
-    assert!(message(&forge_folder, "album", &album[0]).contains(&shelf[0]));
-    let album_dir = forge_folder.join("album.git");
-    let tree = git(&album_dir, &["ls-tree", "HEAD", "--", &goal.0.to_string()]);
-    assert!(tree.is_empty(), "the old area's tree holds no goal folder");
-    for ((_, bytes), path) in FILES.iter().zip(&paths) {
-        let shown = git(&album_dir, &["show", &format!("{}:{path}", album[1])]);
-        assert_eq!(&shown, bytes, "the earlier version of {path}");
-    }
-    for (_, repo, commit) in placed(&store, run).await {
-        assert_eq!(
-            (repo.as_str(), commit.as_str()),
-            ("shelf", shelf[0].as_str())
-        );
-    }
-    assert!(commits(&forge_folder, "inbox").is_empty());
-
-    forge::drive(&store, &home, &forge).await;
-    assert_eq!(commits(&forge_folder, "shelf").len(), 1);
-    assert_eq!(commits(&forge_folder, "album").len(), 2);
-    assert!(commits(&forge_folder, "inbox").is_empty());
+    let (c, g, r) = Ctx::setup("move_area", &["inbox", "album", "shelf"], Some("album")).await;
+    c.drive_to("album", g, r).await;
+    let src = c.commits("album")[0].clone();
+    assert!(c.commits("inbox").is_empty());
+    c.set_area(g, "shelf").await;
+    c.drive().await;
+    c.assert_moved(g, r, "album", &src, "shelf").await;
+    assert!(c.commits("inbox").is_empty());
+    c.drive().await;
+    assert_eq!((c.commits("shelf").len(), c.commits("album").len()), (1, 2));
+    assert!(c.commits("inbox").is_empty());
 }
 
 #[tokio::test]
 async fn naming_the_inbox_as_an_area_leaves_the_goals_files_there() {
-    let database = support::database("forge_area_inbox");
-    let root = folder("area-inbox");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox"]);
-    let (store, goal, run) = proven(&database, &home, None).await;
-    forge::drive(&store, &home, &forge).await;
-    committed_to(&forge_folder, "inbox", &store, &home, goal, run).await;
-    let inbox = commits(&forge_folder, "inbox");
+    let (c, g, r) = Ctx::setup("area_inbox", &["inbox"], None).await;
+    c.drive_to("inbox", g, r).await;
+    let inbox = c.commits("inbox");
     assert_eq!(inbox.len(), 1);
-
-    let given = shared(&store, async |transaction| {
-        work::goal_area(transaction, goal, forge::INBOX).await
-    });
-    assert!(given.await);
-    forge::drive(&store, &home, &forge).await;
-
-    assert_eq!(commits(&forge_folder, "inbox"), inbox);
-    for (name, bytes) in FILES {
-        assert_eq!(
-            at_head(&forge_folder, "inbox", goal, name),
-            Some(bytes.to_vec())
-        );
+    c.set_area(g, forge::INBOX).await;
+    c.drive().await;
+    assert_eq!(c.commits("inbox"), inbox);
+    for (n, b) in FILES {
+        assert_eq!(c.h("inbox", g, n), Some(b.to_vec()));
     }
-    for (_, repo, commit) in placed(&store, run).await {
-        assert_eq!(
-            (repo.as_str(), commit.as_str()),
-            (forge::INBOX, inbox[0].as_str())
-        );
-    }
+    c.assert_placed(r, forge::INBOX, &inbox[0]).await;
 }
 
 #[tokio::test]
 async fn a_file_saved_in_the_area_with_no_row_moves_when_the_area_changes() {
-    let database = support::database("forge_desk_area");
-    let root = folder("desk-area");
-    let home = root.join("home");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["inbox", "album", "shelf"]);
-    let (store, goal, run) = proven(&database, &home, Some("album")).await;
-    forge::drive(&store, &home, &forge).await;
-    committed_to(&forge_folder, "album", &store, &home, goal, run).await;
-
-    let plan = forge::path(goal.0, "plan.txt");
-    let owner = Author {
-        name: "owner".to_owned(),
-        email: "owner@example.com".to_owned(),
-    };
-    let saved = [(plan.clone(), b"a plan".to_vec())];
-    forge
-        .commit("album", Change::Write(&saved), &owner, "Save")
-        .await
-        .unwrap();
-
-    let given = shared(&store, async |transaction| {
-        work::goal_area(transaction, goal, "shelf").await
-    });
-    assert!(given.await);
-    forge::drive(&store, &home, &forge).await;
-
-    assert_eq!(
-        at_head(&forge_folder, "shelf", goal, "plan.txt"),
-        Some(b"a plan".to_vec())
-    );
-    assert_eq!(at_head(&forge_folder, "album", goal, "plan.txt"), None);
-    assert_eq!(at_head(&forge_folder, "album", goal, "notes.md"), None);
+    let (c, g, r) = Ctx::setup("desk_area", &["inbox", "album", "shelf"], Some("album")).await;
+    c.drive_to("album", g, r).await;
+    c.owner_save("album", &[file(g, "plan.txt", b"a plan")])
+        .await;
+    c.set_area(g, "shelf").await;
+    c.drive().await;
+    assert_eq!(c.h("shelf", g, "plan.txt"), Some(b"a plan".to_vec()));
+    assert_eq!(c.h("album", g, "plan.txt"), None);
+    assert_eq!(c.h("album", g, "notes.md"), None);
 }
 
-/// The Desk's listing reads each file's size and last change in one `ls-tree` and one `log` pass, so on 2,000 files and
-/// 200 commits it takes at most half again the time of the tree read as it stood when the Desk read it (lina#1918).
-/// That read is [`Forge::tree`], kept as it was: its clone keeps git's own settings, and only the listing's clones skip
-/// the disk writes a clone that is removed at once has no use for. Giving `Forge::tree` the same skip halves the
-/// baseline and puts the bound at the listing's real cost again (lina#1957). The two are timed in turn, the first of
-/// each pair alternating, and each one's fastest read is compared: a busy host only ever adds time to a read.
+fn clone_album(name: &str) -> (Git, PathBuf) {
+    let root = folder(name);
+    let fd = root.join("forge");
+    fs::create_dir_all(&fd).unwrap();
+    git(&fd, &["init", "--quiet", "--bare", "album.git"]);
+    git(
+        &fd.join("album.git"),
+        &["config", "uploadpack.allowFilter", "true"],
+    );
+    let work = root.join("work");
+    git(
+        &root,
+        &[
+            "clone",
+            "--quiet",
+            fd.join("album.git").to_str().unwrap(),
+            "work",
+        ],
+    );
+    (Git::new(&forge_url(&fd), &fd), work)
+}
+
 #[tokio::test]
 async fn the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_the_bare_tree() {
-    let root = folder("listing-time");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["album"]);
-    let bare = forge_folder.join("album.git");
-    git(&bare, &["config", "uploadpack.allowFilter", "true"]);
-    let work = root.join("work");
-    git(&root, &["clone", "--quiet", bare.to_str().unwrap(), "work"]);
+    let (forge, work) = clone_album("listing-time");
     for file in 0..2000 {
-        let folder = work.join(format!("part{}", file / 100));
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(
-            folder.join(format!("file{file}.md")),
-            format!("file {file}\n"),
-        )
-        .unwrap();
+        let dir = work.join(format!("part{}", file / 100));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("file{file}.md")), format!("file {file}\n")).unwrap();
     }
-    let commit = |message: &str| {
-        git(
-            &work,
-            &[
-                "-c",
-                "user.name=Someone",
-                "-c",
-                "user.email=someone@example.com",
-                "commit",
-                "--quiet",
-                "--all",
-                "--message",
-                message,
-            ],
-        );
-    };
     git(&work, &["add", "--all"]);
-    commit("first");
+    commit_as(
+        &work,
+        "Someone",
+        "someone@example.com",
+        &["--all", "--message", "first"],
+    );
     for n in 1..200 {
         for k in 0..5 {
             let file = (n * 37 + k * 401) % 2000;
-            let path = work.join(format!("part{}/file{file}.md", file / 100));
-            let mut bytes = fs::read(&path).unwrap();
-            bytes.extend(format!("change {n}\n").as_bytes());
-            fs::write(path, bytes).unwrap();
+            let p = work.join(format!("part{}/file{file}.md", file / 100));
+            let mut b = fs::read(&p).unwrap();
+            b.extend(format!("change {n}\n").as_bytes());
+            fs::write(p, b).unwrap();
         }
-        commit(&format!("change {n}"));
+        commit_as(
+            &work,
+            "Someone",
+            "someone@example.com",
+            &["--all", "--message", &format!("change {n}")],
+        );
     }
     git(&work, &["push", "--quiet", "origin", "HEAD"]);
 
     let listed = forge.listing("album").await.unwrap();
-    let files = listed
-        .iter()
-        .filter(|entry| matches!(entry.kind, ListedKind::File { .. }))
-        .count();
-    assert_eq!(files, 2000);
+    assert_eq!(
+        listed
+            .iter()
+            .filter(|e| matches!(e.kind, ListedKind::File { .. }))
+            .count(),
+        2000
+    );
     let (mut bare_tree, mut listing) = (Duration::MAX, Duration::MAX);
     for round in 0..21 {
-        let tree = async {
-            let started = Instant::now();
-            forge.tree("album").await.unwrap();
-            started.elapsed()
-        };
-        let listed = async {
-            let started = Instant::now();
-            forge.listing("album").await.unwrap();
-            started.elapsed()
-        };
-        let (tree, listed) = if round % 2 == 0 {
-            let tree = tree.await;
-            (tree, listed.await)
-        } else {
-            let listed = listed.await;
-            (tree.await, listed)
-        };
-        bare_tree = bare_tree.min(tree);
-        listing = listing.min(listed);
+        for op in [round % 2, 1 - round % 2] {
+            let s = Instant::now();
+            if op == 0 {
+                forge.tree("album").await.unwrap();
+            } else {
+                forge.listing("album").await.unwrap();
+            }
+            if op == 0 {
+                bare_tree = bare_tree.min(s.elapsed());
+            } else {
+                listing = listing.min(s.elapsed());
+            }
+        }
     }
     eprintln!("fastest of 21: tree {bare_tree:?}, listing {listing:?}");
     assert!(
@@ -1273,8 +827,6 @@ async fn the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_the_
     );
 }
 
-/// A name may start with a newline or a control byte, as git's own framing of a commit and its paths does; each such file
-/// of one commit is still listed with that commit's change.
 #[tokio::test]
 async fn files_whose_names_start_like_the_logs_framing_are_listed_with_their_change() {
     const NAMES: [&str; 8] = [
@@ -1287,34 +839,20 @@ async fn files_whose_names_start_like_the_logs_framing_are_listed_with_their_cha
         ":c.md",
         "M",
     ];
-    let root = folder("listing-newline");
-    let forge_folder = root.join("forge");
-    fs::create_dir_all(&forge_folder).unwrap();
-    let forge = repositories(&forge_folder, &["album"]);
-    let bare = forge_folder.join("album.git");
-    let work = root.join("work");
-    git(&root, &["clone", "--quiet", bare.to_str().unwrap(), "work"]);
+    let (forge, work) = clone_album("listing-newline");
     for name in NAMES {
         fs::write(work.join(name), b"x").unwrap();
     }
     git(&work, &["add", "--all"]);
-    git(
+    commit_as(
         &work,
-        &[
-            "-c",
-            "user.name=Someone",
-            "-c",
-            "user.email=someone@example.com",
-            "commit",
-            "--quiet",
-            "--message",
-            "one",
-        ],
+        "Someone",
+        "someone@example.com",
+        &["--message", "one"],
     );
     git(&work, &["push", "--quiet", "origin", "HEAD"]);
-
     let listed = forge.listing("album").await.unwrap();
-    let mut names: Vec<&str> = listed.iter().map(|entry| entry.path.as_str()).collect();
+    let mut names: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, NAMES);
 }

@@ -1,6 +1,5 @@
 import type { EditStore, SummaryResult } from "@oh-my-pi/pi-natives";
 import type { LRUCache } from "@oh-my-pi/pi-utils/lru";
-import type { DiagnosticsLedger } from "../lsp/diagnostics-ledger";
 import type { ConflictHistory } from "./conflict-detect";
 import type { ToolSession } from "./index";
 
@@ -13,8 +12,6 @@ export class ToolConversationState {
 	editStore?: EditStore;
 	/** Unresolved merge conflict regions surfaced by `read`; `write conflict://N` splices entry N. */
 	conflictHistory?: ConflictHistory;
-	/** Post-edit LSP diagnostics already surfaced to the model for each file. */
-	diagnosticsLedger?: DiagnosticsLedger;
 	/** Per read selector: hash of the last output and how often it repeated. */
 	repeatReads?: Map<string, { hash: bigint; count: number }>;
 	/** Memoized tree-sitter summaries; `false` marks a file with nothing to summarize. */

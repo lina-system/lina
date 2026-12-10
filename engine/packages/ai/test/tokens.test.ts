@@ -6,12 +6,8 @@ import { e2eApiKey, resolveApiKey } from "./oauth";
 import { userMessage } from "./helpers/uai7";
 
 // Resolve OAuth tokens at module level (async, runs before tests)
-const oauthTokens = await Promise.all([
-	resolveApiKey("anthropic"),
-	resolveApiKey("github-copilot"),
-	resolveApiKey("openai-codex"),
-]);
-const [anthropicOAuthToken, githubCopilotToken, openaiCodexToken] = oauthTokens;
+const oauthTokens = await Promise.all([resolveApiKey("anthropic"), resolveApiKey("github-copilot")]);
+const [anthropicOAuthToken, githubCopilotToken] = oauthTokens;
 
 async function testTokensOnAbort<TApi extends Api>(llm: Model<TApi>, options: OptionsForApi<TApi> = {}) {
 	const context: Context = {
@@ -57,7 +53,6 @@ async function testTokensOnAbort<TApi extends Api>(llm: Model<TApi>, options: Op
 
 describe("Token Statistics on Abort", () => {
 	const cases = [
-		["google", "gemini-2.5-flash", e2eApiKey("GEMINI_API_KEY"), { thinking: { enabled: true } }],
 		["openai", "gpt-4o-mini", e2eApiKey("OPENAI_API_KEY"), {}, "openai-completions"],
 		["openai", "gpt-5-mini", e2eApiKey("OPENAI_API_KEY")],
 		["anthropic", "claude-haiku-4-5-20251001", e2eApiKey("ANTHROPIC_API_KEY")],
@@ -69,7 +64,6 @@ describe("Token Statistics on Abort", () => {
 		["anthropic", "claude-haiku-4-5-20251001", anthropicOAuthToken, { apiKey: anthropicOAuthToken }],
 		["github-copilot", "gpt-4o", githubCopilotToken, { apiKey: githubCopilotToken }],
 		["github-copilot", "claude-sonnet-4", githubCopilotToken, { apiKey: githubCopilotToken }],
-		["openai-codex", "gpt-5.2-codex", openaiCodexToken, { apiKey: openaiCodexToken }],
 	] as const;
 	for (const [provider, id, available, options, api] of cases) {
 		it.skipIf(!available)(

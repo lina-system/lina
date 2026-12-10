@@ -16,9 +16,15 @@
  */
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import { logger } from "@oh-my-pi/pi-utils";
-import { extractTextContent } from "../commit/utils";
 import type { CompletionRecord } from "./session-entries";
 import type { SessionManager } from "./session-manager";
+
+function extractTextContent(message: AssistantMessage): string {
+	return message.content
+		.filter((part): part is { type: "text"; text: string } => part.type === "text")
+		.map(part => part.text)
+		.join("");
+}
 
 /** Session journal surface that records off-transcript model calls; journal-only managers omit it. */
 export type ModelUsageLedger = Pick<SessionManager, "appendModelUsage" | "getSessionId" | "getLeafId">;

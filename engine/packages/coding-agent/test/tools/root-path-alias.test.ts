@@ -65,7 +65,6 @@ describe("tool path root alias", () => {
 		["grep", { pattern: "root-alias-needle", path: "/" }, ["search.txt"]],
 		["read", { path: "/" }, ["search.txt", "sample.ts"]],
 		["glob", { path: "/" }, ["search.txt", "sample.ts"]],
-		["ast_grep", { pat: "rootAliasSymbol", path: "/**/*.ts" }, ["sample.ts"]],
 	] as const)("%s uses the session cwd for a slash-rooted path", async (name, args, files) => {
 		const tools = await createTools(createTestSession(tempDir));
 		const tool = tools.find(entry => entry.name === name);
@@ -74,36 +73,5 @@ describe("tool path root alias", () => {
 		const text = getText(result);
 		for (const file of files) expect(text).toContain(file);
 		if (name !== "read") expect(result.details).toMatchObject({ scopePath: "." });
-	});
-
-	it("ast_edit rewrites within cwd when path is slash", async () => {
-		const queue = new ToolChoiceQueue();
-		const tools = await createTools(
-			createTestSession(tempDir, {
-				getToolChoiceQueue: () => queue,
-				buildToolChoice: () => ({ type: "tool" as const, name: "resolve" }),
-				steer: () => {},
-			}),
-		);
-		const tool = tools.find(entry => entry.name === "ast_edit");
-		if (!tool) throw new Error("Missing ast_edit tool");
-
-		const preview = await tool.execute("ast-edit-root-alias", {
-			ops: [{ pat: "legacyWrap($A, $B)", out: "modernWrap($A, $B)" }],
-			paths: ["/**/*.ts"],
-		});
-		const details = preview.details as { scopePath?: string; totalReplacements?: number } | undefined;
-
-		expect(getText(preview)).toContain("sample.ts");
-		expect(details?.scopePath).toBe(".");
-		expect(details?.totalReplacements).toBe(1);
-
-		const invoker = queue.peekPendingInvoker();
-		if (!invoker) throw new Error("Expected an apply choice");
-		await invoker({ action: "apply", reason: "apply root alias rewrite" });
-
-		expect(await Bun.file(path.join(tempDir, "sample.ts")).text()).toContain(
-			"modernWrap(rootAliasSymbol, anotherValue)",
-		);
 	});
 });

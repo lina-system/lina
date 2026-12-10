@@ -1,89 +1,174 @@
-//! Keeps the coding tools healthy: reads each tool's version, runs the vendor's own updater once a day when the tool
-//! has no run, and proves a tool with one short real run when it was never proven at its current version, when the
-//! version changed, or once a day. A tool that fails its proof takes no runs; the poll reports it as failing. So does a
-//! tool whose sandbox this machine cannot start, unless the machine was joined with `--unconfined`: then it is proved,
-//! and run, without the sandbox. The runner's own loop starts every check, so nothing here starts itself.
-//!
-//! A tool whose row needs a GPU is proved on one (docs/design/work-machines.md#proof-for-a-gpu-tool). Its check runs
-//! without a GPU and, when a proof is due, says it waits; a later round gives the next check a free GPU that fits, which
-//! that check holds until it ends. On a machine with no offered GPU that fits, the tool is neither checked nor reported.
+//! Coding-tool upkeep (version, vendor updates, confined/unconfined/GPU proofs) and machine probes
+//! (GPUs, permissions).
 
+use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use lina_core::work::{Failure, FailureKind, Gpu};
-use rustix::process::{self, Pid, Signal};
+use lina_core::runner_tools::{Brief, Mode, Tool, UPDATE, VERSION};
+use lina_core::work::{Failure, FailureKind, Gpu, Permissions};
+use rustix::process::Signal;
+use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time;
 use uuid::Uuid;
 
-use crate::hold;
+use crate::drive::{child_group, held_command, kill_group};
 use crate::protocol::Failing;
-use lina_core::runner_tools::{Brief, Mode, Tool, UPDATE, VERSION};
 
-/// How long the vendor's updater may take.
 const UPDATE_LIMIT: Duration = Duration::from_secs(10 * 60);
-
-/// How long a tool may take to say its version.
 const VERSION_LIMIT: Duration = Duration::from_secs(30);
-
-/// How long the proof run may take.
 const PROOF_LIMIT: Duration = Duration::from_secs(5 * 60);
-
-/// The most of a run's output that a failure carries, from its end.
+const PROBE_LIMIT: Duration = Duration::from_secs(10);
 const TAIL_MAX: usize = 2000;
+const DRIVER: &str = "/Applications/LINA Helper.app/Contents/Helpers/cua-driver";
+
+enum TimedErr {
+    Io(io::Error),
+    Timeout,
+}
+
+async fn run_timed(
+    mut cmd: Command,
+    limit: Duration,
+    capture_stderr: bool,
+) -> Result<Output, TimedErr> {
+    let stderr = if capture_stderr {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(stderr)
+        .kill_on_drop(true);
+    let child = cmd.spawn().map_err(TimedErr::Io)?;
+    match time::timeout(limit, child.wait_with_output()).await {
+        Ok(res) => res.map_err(TimedErr::Io),
+        Err(_) => Err(TimedErr::Timeout),
+    }
+}
+
+pub async fn read_gpus(offered: Option<&[u32]>, memory: u64) -> Vec<Gpu> {
+    let found = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        vec![(0, Some(memory))]
+    } else if cfg!(target_os = "linux") {
+        ask_gpus(Command::new("nvidia-smi"), PROBE_LIMIT).await
+    } else {
+        Vec::new()
+    };
+    keep_gpus(found, offered)
+}
+
+fn keep_gpus(found: Vec<(u32, Option<u64>)>, offered: Option<&[u32]>) -> Vec<Gpu> {
+    found
+        .into_iter()
+        .filter(|(idx, _)| offered.is_none_or(|o| o.contains(idx)))
+        .filter_map(|(index, mem)| {
+            if mem.is_none() {
+                eprintln!("lina-runner: GPU {index} is left out: its memory could not be read");
+            }
+            Some(Gpu {
+                index,
+                memory: mem?,
+            })
+        })
+        .collect()
+}
+
+async fn ask_gpus(mut cmd: Command, limit: Duration) -> Vec<(u32, Option<u64>)> {
+    cmd.args([
+        "--query-gpu=index,memory.total",
+        "--format=csv,noheader,nounits",
+    ]);
+    match run_timed(cmd, limit, false).await {
+        Ok(out) => String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let (i, m) = l.split_once(',')?;
+                Some((i.trim().parse().ok()?, m.trim().parse().ok()))
+            })
+            .collect(),
+        Err(TimedErr::Io(e)) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(TimedErr::Io(e)) => {
+            eprintln!("lina-runner: no GPU is read: nvidia-smi failed: {e}");
+            Vec::new()
+        }
+        Err(TimedErr::Timeout) => {
+            eprintln!("lina-runner: no GPU is read: nvidia-smi did not answer in {limit:?}");
+            Vec::new()
+        }
+    }
+}
+
+pub async fn read_permissions() -> Permissions {
+    if !cfg!(target_os = "macos") || !Path::new(DRIVER).is_file() {
+        return Permissions::default();
+    }
+    ask_permissions(Command::new(DRIVER), PROBE_LIMIT).await
+}
+
+async fn ask_permissions(mut cmd: Command, limit: Duration) -> Permissions {
+    cmd.args(["permissions", "status", "--json"]).env_clear();
+    for var in ["HOME", "USER"] {
+        if let Some(val) = env::var_os(var) {
+            cmd.env(var, val);
+        }
+    }
+    cmd.env("PATH", "/usr/bin:/bin")
+        .env(
+            "TMPDIR",
+            env::var_os("TMPDIR").unwrap_or_else(|| OsString::from("/tmp")),
+        )
+        .env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "0")
+        .env("CUA_DRIVER_CLI_TELEMETRY_CHILD", "1")
+        .env("CUA_DRIVER_HOST_BUNDLE_ID", "app.lina-os.helper");
+    let Ok(out) = run_timed(cmd, limit, false).await else {
+        return Permissions::default();
+    };
+    let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&out.stdout) else {
+        return Permissions::default();
+    };
+    let holds = |k| obj.get(k).and_then(Value::as_bool) == Some(true);
+    Permissions::new(holds("screen_recording"), holds("accessibility"))
+}
 
 #[derive(Clone, Copy)]
 pub struct Every {
-    /// The update and the re-proof of a tool that works.
     pub update: Duration,
-    /// The re-proof of a tool that fails.
     pub retry: Duration,
 }
 
-/// The last proof of a tool.
 #[derive(Clone)]
 pub struct Proof {
     version: String,
     at: Instant,
-    /// None when the tool passed or is gone.
     failed: Option<Failure>,
-    /// The tool is not on the machine: its binary went, or what it starts is not found. It takes no run and the poll
-    /// names it in neither list, as a tool that was never found.
     gone: bool,
-    /// The mode it passed in; confined when it did not pass.
     mode: Mode,
 }
 
-/// What a check tells the main loop.
 pub enum Note {
-    /// A proof run starts, so the tool takes no run until the check ends.
     Proving,
-    /// The check ended with a proof due at this version and no GPU to make it on.
     Waiting(String),
-    /// The check ended. A proof only when this check made one.
     Checked(Option<Proof>),
 }
 
-/// A tool the runner found on its PATH, with what it knows of the tool's health.
 pub struct Kept {
     pub tool: &'static Tool,
     pub binary: PathBuf,
+    pub gpu: Option<u32>,
     proof: Option<Proof>,
-    /// When the vendor's updater last ran. The runner's start counts, so the first update comes a day after it.
+    /// Runner start counts as updated so the first vendor update runs one period later.
     updated: Instant,
-    /// A check task is under way, so no second one starts.
     checking: bool,
     proving: bool,
-    /// The version whose proof is due and waits for a GPU.
     waiting: Option<String>,
-    /// The GPU the check under way holds for its proof.
-    gpu: Option<u32>,
-    /// The row needs a GPU and no offered one is large enough.
     unfit: bool,
 }
 
@@ -92,47 +177,24 @@ impl Kept {
         Self {
             tool,
             binary,
+            gpu: None,
             proof: None,
             updated: Instant::now(),
             checking: false,
             proving: false,
             waiting: None,
-            gpu: None,
             unfit: false,
         }
     }
 
-    /// The GPU its proof holds, which no run may be given meanwhile.
-    pub fn gpu(&self) -> Option<u32> {
-        self.gpu
-    }
-
-    /// The mode of a tool's runs, the one its last proof passed in. None while a proof runs on it, or when its last
-    /// proof failed: then it takes no runs.
     pub fn mode(&self) -> Option<Mode> {
-        if self.proving {
-            return None;
-        }
-        self.passed()
+        (!self.proving).then(|| self.passed()).flatten()
     }
 
-    /// Its last proof passed without the sandbox.
-    pub fn unconfined(&self) -> bool {
-        self.passed() == Some(Mode::Unconfined)
-    }
-
-    /// Its last proof passed, and the row has no way to leave out the machine user's own files.
-    pub fn reads_user(&self) -> bool {
-        self.passed().is_some() && self.tool.reads_user
-    }
-
-    fn passed(&self) -> Option<Mode> {
+    pub(crate) fn passed(&self) -> Option<Mode> {
         let proof = self.proof.as_ref()?;
-        // A pass at an older version does not count while the new version's proof waits.
-        let stale = self
-            .waiting
-            .as_ref()
-            .is_some_and(|version| *version != proof.version);
+        // A pass at an older version does not count while the new version's proof waits for a GPU.
+        let stale = self.waiting.as_ref().is_some_and(|v| *v != proof.version);
         (!self.unfit && !stale && proof.failed.is_none() && !proof.gone).then_some(proof.mode)
     }
 
@@ -140,61 +202,36 @@ impl Kept {
         if self.unfit {
             return None;
         }
-        let failure = self.proof.as_ref()?.failed.clone()?;
         Some(Failing {
             tool: self.tool.name,
-            failure,
+            failure: self.proof.as_ref()?.failed.clone()?,
         })
     }
 
     pub fn apply(&mut self, note: Note) {
+        if matches!(note, Note::Proving) {
+            self.proving = true;
+            return;
+        }
+        (self.checking, self.proving, self.gpu) = (false, false, None);
         match note {
-            Note::Proving => self.proving = true,
-            Note::Waiting(version) => {
-                self.ended();
-                self.waiting = Some(version);
-            }
+            Note::Waiting(v) => self.waiting = Some(v),
             Note::Checked(proof) => {
-                self.ended();
                 self.waiting = None;
                 if proof.is_some() {
                     self.proof = proof;
                 }
             }
+            Note::Proving => unreachable!(),
         }
-    }
-
-    fn ended(&mut self) {
-        self.checking = false;
-        self.proving = false;
-        self.gpu = None;
     }
 }
 
-/// The GPUs of the machine as a round finds them.
 pub struct Gpus<'a> {
     pub offered: &'a [Gpu],
-    /// The indexes no run or proof is on.
     pub free: Vec<u32>,
 }
 
-impl Gpus<'_> {
-    /// Takes the smallest free GPU with at least `memory` MiB.
-    fn take(&mut self, memory: u64) -> Option<u32> {
-        let index = self
-            .offered
-            .iter()
-            .filter(|gpu| gpu.memory >= memory && self.free.contains(&gpu.index))
-            .min_by_key(|gpu| gpu.memory)?
-            .index;
-        self.free.retain(|&free| free != index);
-        Some(index)
-    }
-}
-
-/// Starts a check task for each tool that has none under way. A tool that no held run uses is updated when its day is
-/// up, and takes no run from then on, so the updater never changes a tool under a run. A check gets a GPU only when its
-/// tool's proof waits for one, so a mere version check never holds a GPU from the runs.
 pub fn round(
     tools: &mut [Kept],
     busy: &[&str],
@@ -206,7 +243,7 @@ pub fn round(
 ) {
     for (index, kept) in tools.iter_mut().enumerate() {
         let need = kept.tool.needs.gpu_memory;
-        kept.unfit = need.is_some_and(|need| gpus.offered.iter().all(|gpu| gpu.memory < need));
+        kept.unfit = need.is_some_and(|m| gpus.offered.iter().all(|g| g.memory < m));
         if kept.unfit || kept.checking {
             continue;
         }
@@ -215,10 +252,19 @@ pub fn round(
             kept.updated = Instant::now();
             kept.proving = true;
         }
-        // An updater needs no GPU, so a check that updates takes none; the next one does.
+        // Updaters need no GPU; only a waiting proof claims one.
         kept.gpu = need
             .filter(|_| kept.waiting.is_some() && !update)
-            .and_then(|need| gpus.take(need));
+            .and_then(|m| {
+                let idx = gpus
+                    .offered
+                    .iter()
+                    .filter(|g| g.memory >= m && gpus.free.contains(&g.index))
+                    .min_by_key(|g| g.memory)?
+                    .index;
+                gpus.free.retain(|&f| f != idx);
+                Some(idx)
+            });
         kept.checking = true;
         let job = Job {
             tool: kept.tool,
@@ -240,27 +286,16 @@ struct Job {
     proof: Option<Proof>,
     update: bool,
     every: Every,
-    /// The machine was joined with `--unconfined`.
     unconfined: bool,
-    /// The GPU a proof of this check runs on. A tool whose row needs one is not proved without it.
     gpu: Option<u32>,
-    /// The empty folder of the proof run. A passed proof removes it; a failed one leaves it, so its output.log is there
-    /// for whoever looks into it on the machine.
     folder: PathBuf,
 }
 
-impl Job {
-    /// A tool is proved when it never was, when its version changed, and when its last proof is a day old, or an
-    /// hour when it failed.
-    fn due(&self, version: &str) -> bool {
-        self.proof.as_ref().is_none_or(|proof| {
-            let age = if proof.failed.is_none() && !proof.gone {
-                self.every.update
-            } else {
-                self.every.retry
-            };
-            proof.version != version || proof.at.elapsed() >= age
-        })
+fn fail(kind: FailureKind, exit_code: Option<i32>, tail: impl Into<String>) -> Failure {
+    Failure {
+        kind,
+        exit_code,
+        tail: tail.into(),
     }
 }
 
@@ -269,19 +304,29 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
     if job.update {
         update(name, &job.binary).await;
     }
+    let due = |ver: &str| {
+        job.proof.as_ref().is_none_or(|p| {
+            let age = if p.failed.is_none() && !p.gone {
+                job.every.update
+            } else {
+                job.every.retry
+            };
+            p.version != ver || p.at.elapsed() >= age
+        })
+    };
     let proof = match version(&job.binary).await {
-        // The same failure as the last check is nothing new.
-        Err(failure)
-            if job.proof.as_ref().is_some_and(|proof| {
-                proof.failed == failure && proof.gone == failure.is_none()
-            }) =>
+        Err(f)
+            if job
+                .proof
+                .as_ref()
+                .is_some_and(|p| p.failed == f && p.gone == f.is_none()) =>
         {
             None
         }
         Err(failure) => {
             match &failure {
                 None => eprintln!("lina-runner: {name} is not on this machine"),
-                Some(failure) => eprintln!("lina-runner: {name} failed: {failure:?}"),
+                Some(f) => eprintln!("lina-runner: {name} failed: {f:?}"),
             }
             Some(Proof {
                 version: String::new(),
@@ -291,23 +336,23 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
                 mode: Mode::Confined,
             })
         }
-        Ok(version) if !job.due(&version) => None,
-        Ok(version) if job.tool.needs.gpu_memory.is_some() && job.gpu.is_none() => {
-            let _ = notes.send((index, Note::Waiting(version)));
+        Ok(ver) if !due(&ver) => None,
+        Ok(ver) if job.tool.needs.gpu_memory.is_some() && job.gpu.is_none() => {
+            let _ = notes.send((index, Note::Waiting(ver)));
             return;
         }
-        Ok(version) => {
+        Ok(ver) => {
             let _ = notes.send((index, Note::Proving));
             let passed = prove(&job).await;
             match &passed {
-                Ok(Mode::Confined) => eprintln!("lina-runner: {name} {version} proven"),
+                Ok(Mode::Confined) => eprintln!("lina-runner: {name} {ver} proven"),
                 Ok(Mode::Unconfined) => {
-                    eprintln!("lina-runner: {name} {version} proven without its sandbox");
+                    eprintln!("lina-runner: {name} {ver} proven without its sandbox")
                 }
-                Err(failure) => eprintln!("lina-runner: {name} {version} failed: {failure:?}"),
+                Err(f) => eprintln!("lina-runner: {name} {ver} failed: {f:?}"),
             }
             Some(Proof {
-                version,
+                version: ver,
                 at: Instant::now(),
                 mode: *passed.as_ref().unwrap_or(&Mode::Confined),
                 failed: passed.err(),
@@ -318,166 +363,130 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
     let _ = notes.send((index, Note::Checked(proof)));
 }
 
-/// Runs the binary with one argument and no stdin, for at most `limit`. A tool that outlives it is killed.
-async fn run(binary: &Path, arg: &str, limit: Duration) -> Result<Output, Failure> {
-    let output = Command::new(binary)
-        .arg(arg)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    match time::timeout(limit, output).await {
-        Ok(Ok(output)) => Ok(output),
-        Ok(Err(error)) => Err(no_start(&error)),
-        Err(_) => Err(Failure {
-            kind: FailureKind::Timeout,
-            exit_code: None,
-            tail: String::new(),
-        }),
+async fn run_arg(binary: &Path, arg: &str, limit: Duration) -> Result<Output, Failure> {
+    let mut cmd = Command::new(binary);
+    cmd.arg(arg);
+    match run_timed(cmd, limit, true).await {
+        Ok(out) => Ok(out),
+        Err(TimedErr::Io(e)) => Err(fail(FailureKind::NoStart, None, e.to_string())),
+        Err(TimedErr::Timeout) => Err(fail(FailureKind::Timeout, None, "")),
     }
 }
 
-fn no_start(error: &io::Error) -> Failure {
-    Failure {
-        kind: FailureKind::NoStart,
-        exit_code: None,
-        tail: error.to_string(),
-    }
-}
-
-/// The end of the text, cut on a character boundary.
 fn tail(text: &str) -> &str {
     &text[text.ceil_char_boundary(text.len().saturating_sub(TAIL_MAX))..]
 }
 
-fn combined(output: &Output) -> String {
+fn combined(out: &Output) -> String {
     format!(
         "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     )
 }
 
-/// The vendor's own updater. Its failure is only logged: the tool stays as it was and is proved as it is.
 async fn update(name: &str, binary: &Path) {
-    match run(binary, UPDATE, UPDATE_LIMIT).await {
-        Ok(output) if output.status.success() => {
-            eprintln!(
-                "lina-runner: {name} updated: {}",
-                tail(combined(&output).trim())
-            );
-        }
-        Ok(output) => eprintln!(
-            "lina-runner: {name} update ended with {}: {}",
-            output.status,
-            tail(combined(&output).trim())
+    match run_arg(binary, UPDATE, UPDATE_LIMIT).await {
+        Ok(out) if out.status.success() => eprintln!(
+            "lina-runner: {name} updated: {}",
+            tail(combined(&out).trim())
         ),
-        Err(failure) => eprintln!("lina-runner: {name} update: {failure:?}"),
+        Ok(out) => eprintln!(
+            "lina-runner: {name} update ended with {}: {}",
+            out.status,
+            tail(combined(&out).trim())
+        ),
+        Err(f) => eprintln!("lina-runner: {name} update: {f:?}"),
     }
 }
 
-/// The tool's version. Err(None) when the tool is not on the machine: its binary is gone, or `--version` ends with one
-/// of the shell's codes for a command it cannot run, which a shim left on the PATH gives once what it starts is
-/// removed: 127 on Linux, and 126 from the bash of macOS, whose `exec` of a missing file says it cannot execute it.
 async fn version(binary: &Path) -> Result<String, Option<Failure>> {
     if !binary.exists() {
         return Err(None);
     }
-    let output = run(binary, VERSION, VERSION_LIMIT).await.map_err(Some)?;
-    if matches!(output.status.code(), Some(126 | 127)) {
+    let out = run_arg(binary, VERSION, VERSION_LIMIT)
+        .await
+        .map_err(Some)?;
+    // 127 (Linux) or 126 (macOS bash exec) means a stale shim whose underlying binary is gone.
+    if matches!(out.status.code(), Some(126 | 127)) {
         return Err(None);
     }
-    if !output.status.success() {
-        return Err(Some(Failure {
-            kind: FailureKind::Version,
-            exit_code: output.status.code(),
-            tail: tail(combined(&output).trim()).to_owned(),
-        }));
+    if !out.status.success() {
+        let msg = combined(&out);
+        return Err(Some(fail(
+            FailureKind::Version,
+            out.status.code(),
+            tail(msg.trim()),
+        )));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// Proves the tool with its sandbox first. When the tool says this machine cannot start its sandbox, the proof fails
-/// for that reason, or, on a machine joined with `--unconfined`, is made again without the sandbox. Ok is the mode the
-/// tool passed in.
 async fn prove(job: &Job) -> Result<Mode, Failure> {
     let missed = match attempt(job, Mode::Confined).await {
         Ok(()) => return Ok(Mode::Confined),
-        Err(missed) => missed,
+        Err(m) => m,
     };
-    let Some(refused) = job.tool.unconfined.as_ref().and_then(|unconfined| {
-        missed
-            .output
-            .lines()
-            .find(|line| line.contains(unconfined.refused))
-    }) else {
-        return Err(missed.failure);
+    let Some(refused) = job
+        .tool
+        .unconfined
+        .as_ref()
+        .and_then(|u| missed.1.lines().find(|l| l.contains(u.refused)))
+    else {
+        return Err(missed.0);
     };
     if !job.unconfined {
-        return Err(Failure {
-            kind: FailureKind::Sandbox,
-            exit_code: missed.failure.exit_code,
-            tail: refused.trim().to_owned(),
-        });
+        return Err(fail(
+            FailureKind::Sandbox,
+            missed.0.exit_code,
+            refused.trim(),
+        ));
     }
     attempt(job, Mode::Unconfined)
         .await
         .map(|()| Mode::Unconfined)
-        .map_err(|missed| missed.failure)
+        .map_err(|m| m.0)
 }
 
-/// A proof run that did not pass: its failure, and its whole output to look for the sandbox's refusal in.
-struct Missed {
-    failure: Failure,
-    output: String,
-}
-
-/// One short real run. A row with its own proof is given that brief, and passes when the program ends with code 0 and
-/// leaves the proof's file, not empty. Any other tool is asked to write a fresh token to a file, so a pass shows that it
-/// starts, is signed in, takes its brief and runs a command. That brief is valid shell on purpose, for a stand-in that
-/// runs it as one.
-async fn attempt(job: &Job, mode: Mode) -> Result<(), Missed> {
+async fn attempt(job: &Job, mode: Mode) -> Result<(), (Failure, String)> {
     let token = Uuid::new_v4().to_string();
     let brief = match &job.tool.proof {
         Some(proof) => proof.brief.to_owned(),
         None => format!(
-            "# LINA proves this tool works. Run the one shell command below in this folder, exactly as written, then stop.\nprintf '%s\\n' {token} > proof.txt\n"
+            "# LINA proves this tool works. Run the one shell command below in this folder, \
+             exactly as written, then stop.\nprintf '%s\\n' {token} > proof.txt\n"
         ),
     };
-    let ended = proof_run(job, mode, &brief).await.map_err(|error| Missed {
-        failure: no_start(&error),
-        output: String::new(),
+    let ended = proof_run(job, mode, &brief).await.map_err(|e| {
+        (
+            fail(FailureKind::NoStart, None, e.to_string()),
+            String::new(),
+        )
     })?;
     let passed = match &job.tool.proof {
-        Some(proof) => {
-            ended.is_some_and(|status| status.success())
-                && fs::metadata(job.folder.join(proof.file))
-                    .is_ok_and(|file| file.is_file() && file.len() > 0)
+        Some(p) => {
+            ended.is_some_and(|s| s.success())
+                && fs::metadata(job.folder.join(p.file)).is_ok_and(|f| f.is_file() && f.len() > 0)
         }
-        None => {
-            fs::read_to_string(job.folder.join("proof.txt")).is_ok_and(|text| text.trim() == token)
-        }
+        None => fs::read_to_string(job.folder.join("proof.txt")).is_ok_and(|t| t.trim() == token),
     };
     if passed {
         let _ = fs::remove_dir_all(&job.folder);
         return Ok(());
     }
-    let output = fs::read(job.folder.join("output.log")).unwrap_or_default();
-    let output = String::from_utf8_lossy(&output).trim().to_owned();
-    Err(Missed {
-        failure: Failure {
-            kind: match ended {
-                Some(_) => FailureKind::NoToken,
-                None => FailureKind::Timeout,
-            },
-            exit_code: ended.and_then(|status| status.code()),
-            tail: tail(&output).to_owned(),
-        },
+    let raw = fs::read(job.folder.join("output.log")).unwrap_or_default();
+    let output = String::from_utf8_lossy(&raw).trim().to_owned();
+    let kind = if ended.is_some() {
+        FailureKind::NoToken
+    } else {
+        FailureKind::Timeout
+    };
+    Err((
+        fail(kind, ended.and_then(|s| s.code()), tail(&output)),
         output,
-    })
+    ))
 }
 
-/// Starts the tool in the proof folder, in its own process group like a real run, and says how it ended: None when it
-/// passed its time limit.
 async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<ExitStatus>> {
     let folder = &job.folder;
     if folder.exists() {
@@ -492,9 +501,8 @@ async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<Exit
         Brief::After(_) => Stdio::null(),
     };
     let output = File::create(folder.join("output.log"))?;
-    let mut command = hold::command(&job.binary, job.tool, mode, &[folder])?;
-    command
-        .args(job.tool.args(mode, brief, false))
+    let mut cmd = held_command(&job.binary, job.tool, mode, &[folder])?;
+    cmd.args(job.tool.args(mode, brief, false))
         .current_dir(folder)
         .process_group(0)
         .kill_on_drop(true)
@@ -502,26 +510,60 @@ async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<Exit
         .stdout(output.try_clone()?)
         .stderr(output);
     if let Some(gpu) = job.gpu {
-        // As for a batch run: the index is nvidia-smi's, which counts by PCI bus.
-        command
-            .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+        cmd.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
             .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
     }
-    let mut child = command.spawn()?;
-    let group = child
-        .id()
-        .and_then(|id| i32::try_from(id).ok())
-        .and_then(Pid::from_raw);
+    let mut child = cmd.spawn()?;
+    let group = child_group(&child);
     let ended = time::timeout(PROOF_LIMIT, child.wait()).await;
-    // What the tool left running ends with it.
-    if let Some(group) = group {
-        let _ = process::kill_process_group(group, Signal::KILL);
-    }
+    kill_group(group, Signal::KILL);
     match ended {
         Ok(status) => Ok(Some(status?)),
         Err(_) => {
             let _ = child.wait().await;
             Ok(None)
+        }
+    }
+}
+
+#[cfg(test)]
+#[rustfmt::skip]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::test_support::{TempDir, stand_in_cmd};
+
+    const FIRST: Gpu = Gpu { index: 0, memory: 24564 };
+    const THIRD: Gpu = Gpu { index: 2, memory: 49140 };
+
+    #[tokio::test]
+    async fn gpus_and_permissions_probes_handle_valid_invalid_missing_and_timeouts() {
+        let temp = TempDir::new("probes");
+        let found = ask_gpus(stand_in_cmd(temp.path(), "smi", "printf '0, 24564\\n1, [N/A]\\n2, 49140\\n'\n"), Duration::from_secs(2)).await;
+        assert_eq!(keep_gpus(found.clone(), None), [FIRST, THIRD]);
+        assert_eq!(keep_gpus(found.clone(), Some(&[1, 2, 5])), [THIRD]);
+        assert_eq!(keep_gpus(found, Some(&[])), []);
+        assert_eq!(ask_gpus(stand_in_cmd(temp.path(), "smi-sleep", "exec sleep 30\n"), Duration::from_millis(200)).await, []);
+        assert_eq!(ask_gpus(Command::new(temp.path().join("missing")), Duration::from_secs(2)).await, []);
+
+        let one = "printf '%s' '{\"accessibility\": true, \"screen_recording\": false, \"screen_recording_capturable\": true}'\n";
+        let both = "printf '%s' '{\"accessibility\": true, \"screen_recording\": true}'\nexit 1\n";
+        let neither = "printf '%s' '{\"accessibility\": false}'\n";
+        for (name, body, limit, expected) in [
+            ("one", one, Duration::from_secs(2), json!(["accessibility"])),
+            ("both", both, Duration::from_secs(2), json!(["screen_recording", "accessibility"])),
+            ("neither", neither, Duration::from_secs(2), json!([])),
+            ("garbage", "printf '%s' 'nope'\n", Duration::from_secs(2), json!([])),
+            ("asleep", "exec sleep 30\n", Duration::from_millis(200), json!([])),
+        ] {
+            let got = ask_permissions(stand_in_cmd(temp.path(), name, body), limit).await;
+            assert_eq!(serde_json::to_value(&got).unwrap(), expected, "{name}");
+        }
+        let missing = ask_permissions(Command::new(temp.path().join("missing-driver")), Duration::from_secs(2)).await;
+        assert_eq!(serde_json::to_value(&missing).unwrap(), json!([]));
+        if !cfg!(target_os = "macos") {
+            assert_eq!(read_permissions().await, Permissions::default());
         }
     }
 }

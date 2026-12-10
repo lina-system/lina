@@ -3,7 +3,6 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import "@oh-my-pi/pi-coding-agent/discovery";
-import { CombinedAutocompleteProvider } from "@oh-my-pi/pi-coding-agent/autocomplete/autocomplete";
 import { getWslWindowsHomeCandidate, runHostProbe } from "@oh-my-pi/pi-coding-agent/discovery/agents";
 import {
 	type LoadSkillsOptions,
@@ -583,25 +582,5 @@ describe("parseSkillInvocation", () => {
 		["a trailing namespace slash", "see /skill:foo/"],
 	])("does not invoke a skill from %s", (_case, input) => {
 		expect(parseSkillInvocation(input)).toBeUndefined();
-	});
-
-	it("invokes every skill that mid-prompt completion suggests, namespaced ones included", async () => {
-		const provider = new CombinedAutocompleteProvider(
-			[
-				{ name: "skill:tdd", description: "Local test-driven development" },
-				{ name: "skill:superpowers/tdd", description: "Plugin test-driven development" },
-			],
-			os.tmpdir(),
-		);
-		const before = "fix the bug /skill:";
-		const lines = [`${before} focus on auth`];
-		const suggestions = await provider.getSuggestions(lines, 0, before.length);
-		expect(suggestions?.items.map(item => item.value)).toEqual(
-			expect.arrayContaining(["skill:tdd", "skill:superpowers/tdd"]),
-		);
-		for (const item of suggestions?.items ?? []) {
-			const accepted = provider.applyCompletion(lines, 0, before.length, item, suggestions?.prefix ?? "");
-			expect(parseSkillInvocation(accepted.lines[0]!)?.name).toBe(item.value.slice("skill:".length));
-		}
 	});
 });

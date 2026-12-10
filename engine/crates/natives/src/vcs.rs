@@ -50,12 +50,11 @@ fn canceled_error(env: Env, _reason: task::AbortReason) -> napi::Error {
 /// can hand back a real error object.
 fn vcs_future<'env, T: ToNapiValue + Send + 'static>(
 	env: &'env Env,
-	tag: &'static str,
+	_tag: &'static str,
 	work: impl Future<Output = omp_vcs::Result<T>> + Send + 'static,
 ) -> Result<Object<'env>> {
 	let (deferred, promise) = env.create_deferred()?;
 	spawn(async move {
-		let _guard = crate::prof::profile_region(tag);
 		let outcome = work.await;
 		deferred.resolve(move |env| outcome.map_err(|err| rich_error(env, err)));
 	});

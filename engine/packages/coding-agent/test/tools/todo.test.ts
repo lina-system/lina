@@ -13,23 +13,12 @@ import {
 } from "@oh-my-pi/pi-coding-agent/tools";
 import {
 	selectCollapsedTodos,
-	TODO_STRIKE_FRAME_MS,
-	TODO_STRIKE_HOLD_FRAMES,
-	TODO_STRIKE_TOTAL_FRAMES,
 	type TodoItem,
 	type TodoPhase,
 	type TodoStatus,
 	type TodoToolDetails,
 	todoMatchesAnyDescription,
 } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
-import { createTestTerminal, type TestTerminal } from "@oh-my-pi/pi-tui/testing/terminal";
-import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
-import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { ToolBlock, ToolCall, type ToolCallResult } from "../../src/ui/transcript/tool-block";
-import { toolCall } from "../helpers/tool-text";
-
-const restoreTheme = currentTheme();
-afterAll(() => setCurrentTheme(restoreTheme));
 
 type TodoResult = AgentToolResult<TodoToolDetails>;
 
@@ -63,28 +52,6 @@ const statuses = (result: TodoResult) => result.details?.phases.flatMap(phase =>
 const layout = (phases: TodoPhase[] | undefined) =>
 	phases?.map(phase => [phase.name, phase.tasks.map(task => task.content)]);
 const pending = (content: string): TodoItem => ({ content, status: "pending" });
-
-const DARK = loadThemeSync("dark");
-
-/** A todo call's transcript card on a 120-column terminal (clock at 0; `tick` advances the strike). */
-function todoCard(call: ToolCall): TestTerminal {
-	return createTestTerminal(() => ({ main: ToolBlock({ call }) }), { columns: 120, rows: 80, theme: DARK, now: 0 });
-}
-
-function rows(call: ToolCall): string {
-	const term = todoCard(call);
-	try {
-		return term.rows().join("\n");
-	} finally {
-		term.dispose();
-	}
-}
-
-/** The card's rows (escapes kept) for a result, `args` the call's (undefined: a rebuilt transcript without them). */
-const resultRows = (result: ToolCallResult, expanded: boolean, args?: unknown) =>
-	rows(toolCall({ name: "todo", args, result, expanded }));
-/** The card's rows (escapes kept) while the call's args still stream. */
-const callRows = (args: unknown) => rows(new ToolCall({ id: "call-1", name: "todo", args }));
 
 describe("resolveTodoMarkdownPath", () => {
 	const cwd = path.resolve("tmp", "todo-workspace");
@@ -419,65 +386,6 @@ describe("todoMatchesAnyDescription", () => {
 	});
 });
 
-describe("todo result card", () => {
-	it("renders completed tasks as checked before revealing strikethrough", async () => {
-		const { run } = await init({ Execution: ["finish"] });
-		const result = await run({ op: "done", task: "finish" });
-		const term = todoCard(toolCall({ name: "todo", args: { op: "done", task: "finish" }, result, expanded: true }));
-		try {
-			expect(Bun.stripANSI(term.rows().join("\n"))).toContain("finish");
-			expect(term.rows().join("\n")).not.toContain("\x1b[9m");
-			term.tick(TODO_STRIKE_FRAME_MS * (TODO_STRIKE_HOLD_FRAMES + 1));
-			expect(Bun.stripANSI(term.rows().join("\n"))).toContain("finish");
-			expect(term.rows().join("\n")).toContain("\x1b[9m");
-		} finally {
-			term.dispose();
-		}
-	});
-
-	/** `done a1` keeps the active task inside Alpha (auto-promotes a2), leaving Beta and Gamma untouched. */
-	async function threePhaseAfterDone() {
-		const { run } = await init({ Alpha: ["a1", "a2"], Beta: ["b1", "b2"], Gamma: ["c1", "c2"] });
-		return run({ op: "done", task: "a1" });
-	}
-	const doneArgs = { op: "done", task: "a1" };
-
-	it("collapses untouched phases to a summary while expanding the active phase (#5873)", async () => {
-		const rendered = Bun.stripANSI(resultRows(await threePhaseAfterDone(), false, doneArgs));
-		for (const shown of ["a1", "a2", "I. Alpha  1/2", "II. Beta", "III. Gamma", "0/2"]) {
-			expect(rendered).toContain(shown);
-		}
-		for (const hidden of ["b1", "b2", "c1", "c2"]) expect(rendered).not.toContain(hidden);
-	});
-
-	it("derives the active phase from in_progress/completed signals when call args are unavailable", async () => {
-		const rendered = Bun.stripANSI(resultRows(await threePhaseAfterDone(), false));
-		expect(rendered).toContain("a2");
-		expect(rendered).not.toContain("b1");
-		expect(rendered).not.toContain("c1");
-	});
-
-	it("shows every phase fully without blank separators when expanded", async () => {
-		const rendered = Bun.stripANSI(resultRows(await threePhaseAfterDone(), true, doneArgs));
-		for (const task of ["b1", "b2", "c1", "c2"]) expect(rendered).toContain(task);
-		const lines = rendered.split("\n").filter(line => line.trim() !== "");
-		const inner = lines.slice(1, -1).map(line => line.replace(/^│/, "").replace(/│\s*$/, "").trim());
-		expect(inner.every(line => line.length > 0)).toBe(true);
-	});
-
-	it("sweeps the just-completed row's strike in the collapsed view", async () => {
-		const term = todoCard(toolCall({ name: "todo", args: doneArgs, result: await threePhaseAfterDone() }));
-		const strikeSpan = (): string => /\x1b\[9m(.*?)\x1b\[29m/.exec(term.rows().join("\n"))?.[1] ?? "";
-		try {
-			expect(strikeSpan()).toBe("");
-			term.tick(TODO_STRIKE_FRAME_MS * TODO_STRIKE_TOTAL_FRAMES);
-			expect(strikeSpan()).toBe("a1");
-		} finally {
-			term.dispose();
-		}
-	});
-});
-
 describe("selectCollapsedTodos walking viewport (#5873)", () => {
 	const mk = (n: number, inProgress: number[] = []): TodoItem[] =>
 		Array.from({ length: n }, (_, i) => ({
@@ -512,61 +420,5 @@ describe("selectCollapsedTodos walking viewport (#5873)", () => {
 		const selection = selectCollapsedTodos(tasks, matched, cap);
 		expect(selection.items.map(task => task.content)).toEqual(expected);
 		expect(selection.summary).toBe(summary);
-	});
-});
-
-describe("todo call card", () => {
-	const legacy = {
-		ops: [
-			{ op: "init", items: ["a", "b", "c"] },
-			{ op: "done", task: "a" },
-			{ op: "append", phase: "Cleanup", items: ["d"] },
-		],
-	};
-	// #2005: the renderer runs on every streaming delta; malformed partial args must not crash it.
-	it.each([
-		[{ op: 1 }, []],
-		[{ op: "append", phase: "Work", items: "Second" }, []],
-		[{ ops: '[{"op":"init"' }, []],
-		[{ op: "init", items: ["a", "b", "c"] }, ["init", "3 items"]],
-		[legacy, ["init", "3 items", "done", "append", "Cleanup", "1 item"]],
-	])("renders %j without throwing", (args, expected) => {
-		const rendered = Bun.stripANSI(callRows(args));
-		for (const fragment of expected) expect(rendered).toContain(fragment);
-	});
-});
-
-describe("todo card sanitization", () => {
-	// Mirrored provider snapshots and streaming args are interpolated into terminal output;
-	// control sequences and tabs (which punch holes in bordered output) must not survive.
-	const ESC = "\u001b[2J";
-	const BEL = "\u0007";
-	const cardRows = (phases: TodoPhase[], summary = "1/1 tasks completed") =>
-		resultRows(
-			{
-				content: [{ type: "text", text: summary }],
-				details: { phases, storage: "session" },
-				isError: false,
-			} as unknown as ToolCallResult,
-			true,
-		);
-	const one = (name: string, content: string, status: TodoStatus = "pending"): TodoPhase => ({
-		name,
-		tasks: [{ content, status }],
-	});
-
-	it.each<[string, () => string, string[], string[]]>([
-		["a task label", () => cardRows([one("Exec", `clear${ESC}screen${BEL}bell`)]), [ESC, BEL], ["clear", "screen"]],
-		["a completed label", () => cardRows([one("Exec", `done${ESC}task`, "completed")]), [ESC], ["done"]],
-		["a phase header", () => cardRows([one(`Set${ESC}up`, "a"), one("Ship", "b")]), [ESC], ["Set", "up"]],
-		["the zero-task fallback", () => cardRows([], `Todo${ESC}not mirrored`), [ESC], ["not mirrored"]],
-		["result tabs", () => cardRows([one("Set\tup", "ship\tit", "in_progress"), one("B", "b")]), ["\t"], ["Set"]],
-		["fallback tabs", () => cardRows([], "Todo\tnot mirrored"), ["\t"], ["not mirrored"]],
-		["stream", () => callRows({ op: "done", task: `ship${ESC}it`, phase: `Ex${BEL}ec` }), [ESC, BEL], ["ship", "Ex"]],
-		["stream tabs", () => callRows({ op: "done", task: "ship\tit" }), ["\t"], ["ship", "it"]],
-	])("sanitizes %s", (_label, render, forbidden, readable) => {
-		const rendered = render();
-		for (const bytes of forbidden) expect(rendered).not.toContain(bytes);
-		for (const fragment of readable) expect(Bun.stripANSI(rendered)).toContain(fragment);
 	});
 });

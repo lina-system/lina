@@ -123,11 +123,11 @@ describe("AgentSession prompt admission racing abort", () => {
 	it("settles a turn begun while abort() was finishing, running a steer queued as it ends", async () => {
 		const turn = hold();
 		const { session } = create([turn.respond, { content: ["steered"] }]);
-		// Hold abort() at its last await, after the turn it interrupts is idle but before it resets the bracket.
+		// Hold abort() at `await this.agent.waitForIdle()`, after the turn it interrupts is idle.
 		const abortEnd = hold();
-		const onTaskAborted = session.goalRuntime.onTaskAborted.bind(session.goalRuntime);
-		session.goalRuntime.onTaskAborted = async (...args) => {
-			await onTaskAborted(...args);
+		const waitForIdle = session.agent.waitForIdle.bind(session.agent);
+		session.agent.waitForIdle = async () => {
+			await waitForIdle();
 			await abortEnd.wait();
 		};
 		// A steer that lands as the turn ends, after the agent loop's last look at its queue.

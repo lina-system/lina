@@ -9,8 +9,7 @@ final class CuaNativeTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["LINA_CUA_NATIVE_TESTS"] == "1" else {
             throw XCTSkip("set LINA_CUA_NATIVE_TESTS=1 after make app for native signature checks")
         }
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
+        let root = packageRoot().deletingLastPathComponent()
         let binary = root.appendingPathComponent("build/LINA Helper.app/Contents/Helpers/cua-driver")
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: binary.path))
         return binary

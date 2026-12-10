@@ -1,7 +1,5 @@
-//! A command's writes, held by the operating system to its conversation's scratch folder, or a run's to its folders
-//! (the runner's `hold`): Landlock on Linux. Reads, runs and everything else stay as they were. The core makes the rules. Its own terminal puts them on its shell between
-//! fork and exec; the engine inherits the ruleset as a descriptor ([`Ruleset::inherited`]) and puts it on the threads
-//! its shell runs on, so the shell and every program it starts are held.
+//! Landlock filesystem write confinement on Linux: restricts commands to the scratch/target folders while leaving
+//! reads and execution unchanged. The engine inherits the ruleset fd via [`Ruleset::inherited`].
 
 #[cfg(target_os = "linux")]
 pub use linux::{available, ruleset};
@@ -18,15 +16,11 @@ mod linux {
     use std::path::Path;
     use std::sync::LazyLock;
 
-    // The kernel's Landlock ABI, from <linux/landlock.h>; libc has the syscall numbers only.
     const CREATE_RULESET_VERSION: u32 = 1;
     const RULE_PATH_BENEATH: libc::c_int = 1;
     const WRITE_FILE: u64 = 1 << 1;
-    /// Every right that changes the file system, from ABI 1: write a file, remove and make entries of each kind.
     const CHANGES: u64 = WRITE_FILE | 0b1_1111_1111 << 4;
-    /// Link or rename across folders, from ABI 2.
     const REFER: u64 = 1 << 13;
-    /// Truncate, from ABI 3.
     const TRUNCATE: u64 = 1 << 14;
 
     #[repr(C)]
@@ -40,29 +34,25 @@ mod linux {
         parent_fd: i32,
     }
 
-    /// The Landlock ABI of the running kernel, 0 when it has none or it is turned off.
     static ABI: LazyLock<i64> = LazyLock::new(|| {
         // SAFETY: the version query reads no memory.
-        let abi = unsafe {
+        unsafe {
             libc::syscall(
                 libc::SYS_landlock_create_ruleset,
                 std::ptr::null::<RulesetAttr>(),
                 0,
                 CREATE_RULESET_VERSION,
             )
-        };
-        abi.max(0)
+        }
+        .max(0)
     });
 
     pub fn available() -> bool {
         *ABI > 0
     }
 
-    /// A ruleset made in the core, put on the shell between fork and exec.
     pub struct Ruleset(OwnedFd);
 
-    /// The rules that let a process change only what is under `folders`, and write `/dev/null` and terminals, or None
-    /// without Landlock.
     pub fn ruleset(folders: &[&Path]) -> io::Result<Option<Ruleset>> {
         if !available() {
             return Ok(None);
@@ -85,7 +75,7 @@ mod linux {
         for folder in folders {
             ruleset.allow(folder, handled)?;
         }
-        // A terminal a tool opens for its commands is written through these: the pty pair is a file write too.
+        // Terminals a tool opens for its commands write through these pty devices too.
         for device in ["/dev/null", "/dev/tty", "/dev/ptmx", "/dev/pts"] {
             ruleset.allow(Path::new(device), handled & (WRITE_FILE | TRUNCATE))?;
         }
@@ -115,8 +105,7 @@ mod linux {
             checked(added)
         }
 
-        /// The descriptor's number in a child that inherits it. `inherit` runs in that child after fork and before
-        /// exec: the kernel hands a ruleset out closed on exec.
+        /// Child fd and `pre_exec` closure clearing `CLOEXEC` (kernel returns ruleset descriptors closed on exec).
         pub fn inherited(&self) -> (i32, impl FnMut() -> io::Result<()> + Send + Sync + 'static) {
             let fd = self.0.as_raw_fd();
             // SAFETY: one fcntl on an integer, which may run after fork.
@@ -125,9 +114,9 @@ mod linux {
             })
         }
 
-        /// Puts the rules on this process for good. Two syscalls and no allocation, so it may run after fork.
+        /// Confine this process permanently; two allocation-free syscalls safe after fork.
         pub fn restrict(&self) -> io::Result<()> {
-            // SAFETY: plain syscalls on integers; Landlock needs no_new_privs from a process without CAP_SYS_ADMIN.
+            // SAFETY: plain syscalls on integers; Landlock needs no_new_privs without CAP_SYS_ADMIN.
             checked(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) }.into())?;
             checked(unsafe {
                 libc::syscall(libc::SYS_landlock_restrict_self, self.0.as_raw_fd(), 0)
@@ -154,27 +143,16 @@ mod linux {
 }
 
 #[cfg(not(target_os = "linux"))]
+#[rustfmt::skip]
 mod other {
     use std::io;
     use std::path::Path;
 
-    pub fn available() -> bool {
-        false
-    }
-
+    pub fn available() -> bool { false }
     pub enum Ruleset {}
-
     impl Ruleset {
-        pub fn restrict(&self) -> io::Result<()> {
-            match *self {}
-        }
-
-        pub fn inherited(&self) -> (i32, fn() -> io::Result<()>) {
-            match *self {}
-        }
+        pub fn restrict(&self) -> io::Result<()> { match *self {} }
+        pub fn inherited(&self) -> (i32, fn() -> io::Result<()>) { match *self {} }
     }
-
-    pub fn ruleset(_: &[&Path]) -> io::Result<Option<Ruleset>> {
-        Ok(None)
-    }
+    pub fn ruleset(_: &[&Path]) -> io::Result<Option<Ruleset>> { Ok(None) }
 }

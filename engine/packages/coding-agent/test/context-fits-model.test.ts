@@ -6,16 +6,16 @@
 import { describe, expect, it } from "bun:test";
 import { Agent, type AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, Model, ProviderSessionState } from "@oh-my-pi/pi-ai";
-import { convertCodexResponsesMessages } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
+import { buildResponsesInput } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { SessionMaintenance, type SessionMaintenanceHost } from "@oh-my-pi/pi-coding-agent/session/session-maintenance";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 
-const active = getBundledModel<"openai-codex-responses">("openai-codex", "gpt-6.1-sol");
+const active = getBundledModel<"openai-responses">("openai", "gpt-6.1-sol");
 // Same encoding, another model: it gets the turns re-encoded without their reasoning.
-const candidate: Model<"openai-codex-responses"> = {
-	...getBundledModel<"openai-codex-responses">("openai-codex", "gpt-6-sol"),
+const candidate: Model<"openai-responses"> = {
+	...getBundledModel<"openai-responses">("openai", "gpt-6-sol"),
 	contextWindow: 2_000,
 };
 const reasoningItem = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "e".repeat(16_000) };
@@ -106,9 +106,15 @@ delete unreported.usage.reasoningTokens;
 describe("SessionMaintenance.contextFitsModel", () => {
 	it("fits a candidate whose request drops the active model's replayed reasoning", () => {
 		const turn = codexTurn("Important conclusion.", 1);
-		expect(convertCodexResponsesMessages(candidate, { messages: [turn] }).some(i => i.type === "reasoning")).toBe(
-			false,
-		);
+		expect(
+			buildResponsesInput({
+				model: candidate,
+				context: { messages: [turn] },
+				strictResponsesPairing: false,
+				supportsImageDetailOriginal: false,
+				nativeHistory: { replay: true, filterReasoning: false },
+			}).some(i => i.type === "reasoning"),
+		).toBe(false);
 		expect(maintenance([turn]).contextFitsModel(candidate)).toBe(true);
 		// Control: the producing model replays the 5,000 reasoning tokens, so the same window cannot hold them.
 		expect(maintenance([turn]).contextFitsModel(smallActive)).toBe(false);
@@ -163,42 +169,5 @@ describe("SessionMaintenance.contextFitsModel", () => {
 		const live = [...sessionManager.buildSessionContext({ model: active }).messages, failed];
 		expect(maintenance(live, { sessionManager }).contextFitsModel(claude)).toBe(false);
 		expect(maintenance(live, { sessionManager }).contextFitsModel(claude, failed)).toBe(false);
-	});
-
-	it("counts the snapcompact archive behind a remote compaction as the text a reader of text in place of frames gets", () => {
-		// DeepSeek V4.1 Flash cannot replay the remote compaction, so it reads the older archive, as text
-		// (catalog `snapcompact-text-archive`).
-		const deepseek = { ...getBundledModel("opencode-go", "deepseek-v4.1-flash"), contextWindow: 60_000 };
-		const sessionManager = SessionManager.inMemory();
-		const archivedId = sessionManager.appendMessage(user("Archived turn."));
-		// ~33,000 tokens of kept source behind one frame; the reader takes 60% of its threshold of it.
-		const text = "archived history line\n".repeat(6_000);
-		const frame = { data: "ZmFrZQ==", mimeType: "image/png", cols: 4, rows: 2, chars: 8 };
-		sessionManager.appendCompaction("Archived onto frames.", undefined, archivedId, 40_000, {
-			method: "snapcompact",
-			preserveData: {
-				snapcompact: {
-					frames: [frame],
-					text,
-					textHead: text.slice(0, 100),
-					textTail: text.slice(-100),
-					totalChars: 216,
-					truncatedChars: 0,
-				},
-			},
-		});
-		// ~25,000 tokens the remote compaction summarized and the archive's readers still read.
-		sessionManager.appendMessage(user("y".repeat(100_000), 1));
-		const keptId = sessionManager.appendMessage(user("Kept question.", 2));
-		const compactionItem = { type: "compaction", encrypted_content: "native-state" };
-		sessionManager.appendCompaction("Remote compaction placeholder", undefined, keptId, 4_000, {
-			preserveData: {
-				openaiRemoteCompaction: { provider: active.provider, replacementHistory: [compactionItem], compactionItem },
-			},
-		});
-		const live = sessionManager.buildSessionContext({ model: active }).messages;
-		expect(maintenance(live, { sessionManager }).contextFitsModel(deepseek)).toBe(false);
-		// Control: a reader of the frames fits the same window.
-		expect(maintenance(live, { sessionManager }).contextFitsModel({ ...claude, contextWindow: 60_000 })).toBe(true);
 	});
 });

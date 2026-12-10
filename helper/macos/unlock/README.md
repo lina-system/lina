@@ -2,7 +2,7 @@
 
 An independently implemented, password-free screen-unlock integration for Hermes: a native macOS authorization plugin, a root helper, a per-user GUI agent, and an SSH-backed Hermes plugin.
 
-**Delivery state:** complete source/handoff package with native builds and isolated integration tests. **Not deployed or verified against a real locked loginwindow.** The current development build fails the target's noninteractive keychain preflight; activation is intentionally blocked until that is resolved. See [verification report](report.md) and [Status and next steps](#status-and-next-steps).
+**Delivery state:** complete source/handoff package with native builds and isolated integration tests. **Not deployed or verified against a real locked loginwindow.** The current development build fails the target's noninteractive keychain preflight; activation is intentionally blocked until that is resolved. See [Status and next steps](#status-and-next-steps).
 
 ## Components
 
@@ -59,7 +59,7 @@ The core client never installs software, changes security policy, configures SSH
 
 - This operates on an already logged-in user's screen lock. FileVault preboot, initial GUI login and logout recovery need separate handling.
 - The GUI trigger posts one Return key while the exact requested session remains locked. Its behavior in the real loginwindow is an **unverified OS integration**, not established by the synthetic tests.
-- Apple's authorization-plugin and Data Protection Keychain limitations may prevent this architecture from meeting the intended runtime requirement on a particular macOS version. [Research and primary sources](research.md)
+- Apple's authorization-plugin and Data Protection Keychain limitations may prevent this architecture from meeting the intended runtime requirement on a particular macOS version.
 - No protected-display overlay or local-input guardian is implemented. A successful screen unlock exposes the normal desktop to any attached displays and local input.
 - Persistent virtual display setup and FaceTime auto-answer remain Hermes workflow integration, not functionality claimed by this package. [Acceptance matrix](docs/ACCEPTANCE.md)
 
@@ -69,7 +69,7 @@ The package is not installed on any real system, and no real unlock has succeede
 
 **Known blocker.** On 2026-10-24, on the target Mac, the development build's unattended keychain checks failed with `legacy=-25293` and `Data Protection=-34018`, and no valid distribution signing certificate was found (the development build is ad-hoc signed). The code detects this and refuses `activate`. The fix is the signed app's entitlements and keychain state. Never reset a keychain or print stored credentials to get around it, and never disable SIP, allow `authenticate` globally or add an unconditional Allow. Device aliases can change: before installing, confirm the target alias, the hardware, the GUI user and the OS again.
 
-Read first: this README, then [report.md](report.md) (what was run and what was not), [INSTALL.md](docs/INSTALL.md) (exact commands from signing to rollback), [ACCEPTANCE.md](docs/ACCEPTANCE.md) (the done criteria on real hardware) and [research.md](research.md) (Apple's API and keychain limits).
+Read first: this README, [INSTALL.md](docs/INSTALL.md) (exact commands from signing to rollback), and [ACCEPTANCE.md](docs/ACCEPTANCE.md) (the done criteria on real hardware).
 
 Next steps:
 

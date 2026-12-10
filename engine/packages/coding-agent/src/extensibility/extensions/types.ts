@@ -52,10 +52,17 @@ import type {
 	ToolLoadMode,
 } from "@oh-my-pi/pi-agent-core";
 import type { CompactionResult } from "@oh-my-pi/pi-agent-core/compaction";
-import type { ContextUsage } from "../../modes/view-model/status-line/types";
-import type { LoopConditionConfig } from "../../modes/view-model/status-line/loop";
-import type { LivePhase } from "../../modes/view-model/apps/live-visualizer";
 import type { ConfiguredThinkingLevel } from "../../utils/render-utils";
+
+export interface ContextUsage {
+	tokens: number | null;
+	contextWindow: number;
+	percent: number | null;
+}
+export type LoopConditionConfig = Record<string, unknown>;
+export type LivePhase = string;
+export type PythonResult = unknown;
+export type MemoryRuntimeContext = unknown;
 import type {
 	Api,
 	AssistantMessage,
@@ -76,35 +83,45 @@ import type {
 	UsageProvider,
 } from "@oh-my-pi/pi-ai";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@oh-my-pi/pi-ai/oauth/types";
-import type { KeyEvent } from "@oh-my-pi/pi-tui";
-import type { MouseTracking } from "@oh-my-pi/pi-tui/driver/io";
-import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
-import type { Keybinding } from "../../config/keybindings/app-keybindings";
-import type { AutocompleteItem, AutocompleteProvider } from "../../autocomplete/autocomplete";
-import type { KeyId } from "../../config/keybindings/key-id";
-import type { logger as PiLogger } from "@oh-my-pi/pi-utils";
-import type { KeybindingsManager } from "../../config/keybindings/keybindings";
-import type { ComposerDecorator, SubmitTransform } from "../../ui/composer/composer";
-import type { VimMode } from "../../ui/composer/vim";
-import type { ComposerShape } from "../../ui/styles/composer/shapes";
-import type { CodeReviewAnnotation, TextReviewAnnotation } from "../custom-commands/bundled/annotate/annotation-types";
-export type { ComposerDecoration, ComposerDecorator, SubmitTransform } from "../../ui/composer/composer";
-export type { VimMode } from "../../ui/composer/vim";
-export type {
+import type {
+	AppKeybinding,
+	AutocompleteItem,
+	AutocompleteProvider,
+	CodeReviewAnnotation,
 	ComposerChromeContext,
+	ComposerDecoration,
+	ComposerDecorator,
 	ComposerRowContext,
 	ComposerRowRender,
 	ComposerShape,
-} from "../../ui/styles/composer/shapes";
+	JSXNode,
+	Keybinding,
+	KeybindingsManager,
+	KeyEvent,
+	KeyId,
+	LiveTranscript,
+	LoopLimitConfig,
+	MouseTracking,
+	SubmitTransform,
+	TextReviewAnnotation,
+	Theme,
+	VimMode,
+} from "./render-types";
+export type {
+	ComposerChromeContext,
+	ComposerDecoration,
+	ComposerDecorator,
+	ComposerRowContext,
+	ComposerRowRender,
+	ComposerShape,
+	SubmitTransform,
+	VimMode,
+};
+import type { logger as PiLogger } from "@oh-my-pi/pi-utils";
 import type { ModelRegistry, ProviderConfigInput } from "../../config/model-registry";
-import type { PythonResult } from "../../eval/py/executor";
 import type { BashResult } from "../../exec/bash-executor";
-import type { LiveTranscript } from "../../live/controller";
 import type { ExecOptions, ExecResult } from "../../exec/exec";
-import type * as PiCodingAgent from "../../index";
 import type { LocalProtocolOptions } from "../../internal-urls/local-protocol";
-import type { LoopLimitConfig } from "../../modes/loop-limit";
-import type { MemoryRuntimeContext } from "../../memory-backend";
 import type { AsyncJobSnapshot, SendUserMessageOptions } from "../../session/agent-session";
 import type { EphemeralTurnOptions, EphemeralTurnResult } from "../../session/agent-session-types";
 import type { CompactMode } from "../../session/compact-modes";
@@ -162,11 +179,10 @@ import type {
 import type { SessionControlContext } from "../session-handler-types";
 import type { Skill } from "../skills";
 import type { SlashCommandInfo } from "../slash-commands";
-import type { TerminalLaunchRequest, TerminalLaunchResult } from "../../subprocess/terminal-launch";
 
-export type { Theme };
-export type { KeybindingsManager } from "../../config/keybindings/keybindings";
-export type { AppKeybinding, Keybinding } from "../../config/keybindings/app-keybindings";
+export type { AppKeybinding, Keybinding, KeybindingsManager, Theme };
+export type TerminalLaunchRequest = Record<string, unknown>;
+export type TerminalLaunchResult = Record<string, unknown>;
 export type { ExecOptions, ExecResult } from "../../exec/exec";
 export type { AgentToolResult, AgentToolUpdateCallback };
 
@@ -181,22 +197,47 @@ export interface ExtensionUISelectOption {
 
 export type ExtensionUISelectItem = string | ExtensionUISelectOption;
 
-import type {
-	ExtensionAskDialogQuestion,
-	ExtensionAskDialogResult,
-	ExtensionAskDialogSubmitResult,
-} from "../../modes/view-model/overlays/ask-dialog";
-export type {
-	ExtensionAskDialogOption,
-	ExtensionAskDialogQuestion,
-	ExtensionAskDialogResultItem,
-	ExtensionAskDialogSubmitResult,
-	ExtensionAskDialogChatResult,
-	ExtensionAskDialogResult,
-} from "../../modes/view-model/overlays/ask-dialog";
+export interface ExtensionAskDialogOption {
+	label: string;
+	description?: string;
+}
 
-import type { HtmlFormData, OptionNote } from "../../tools/html-form/data";
-export type { HtmlFormData, HtmlFormValue, OptionNote } from "../../tools/html-form/data";
+export interface ExtensionAskDialogQuestion {
+	id: string;
+	question: string;
+	options?: ExtensionAskDialogOption[];
+	multiple?: boolean;
+	allowOther?: boolean;
+}
+
+export interface ExtensionAskDialogResultItem {
+	id: string;
+	selected: string[];
+	other?: string;
+}
+
+export interface ExtensionAskDialogSubmitResult {
+	kind: "submit";
+	answers: ExtensionAskDialogResultItem[];
+}
+
+export interface ExtensionAskDialogChatResult {
+	kind: "chat";
+	message: string;
+}
+
+export type ExtensionAskDialogResult =
+	| ExtensionAskDialogSubmitResult
+	| ExtensionAskDialogChatResult
+	| { kind: "cancel" };
+
+export type HtmlFormValue = string | boolean | string[];
+export type HtmlFormData = Record<string, HtmlFormValue>;
+export interface OptionNote {
+	field: string;
+	option: string;
+	note: string;
+}
 
 /** A submitted {@link ExtensionUIContext.formDialog}: form values and optional notes on selected options. */
 export interface ExtensionFormDialogResult {
@@ -220,18 +261,11 @@ export function getExtensionUISelectOptionLabel(option: ExtensionUISelectItem): 
 export function timedOutAskDialogResult(questions: ExtensionAskDialogQuestion[]): ExtensionAskDialogSubmitResult {
 	return {
 		kind: "submit",
-		results: questions.map(question => {
-			const labels = question.options.map(option => option.label);
-			const fallbackIndex = Math.min(Math.max(question.recommended ?? 0, 0), Math.max(labels.length - 1, 0));
-			const fallback = labels[fallbackIndex];
+		answers: questions.map(question => {
+			const fallback = question.options?.[0]?.label;
 			return {
 				id: question.id,
-				question: question.question,
-				options: labels,
-				multi: question.multi ?? false,
-				selectedOptions: fallback === undefined ? [] : [fallback],
-				customInput: undefined,
-				timedOut: true,
+				selected: fallback === undefined ? [] : [fallback],
 			};
 		}),
 	};
@@ -581,8 +615,6 @@ export interface ExtensionUIContext {
 // ============================================================================
 // Extension Context
 // ============================================================================
-
-export type { ContextUsage };
 
 /** One invocation's history-rewrite options and lifecycle callbacks. */
 export interface CompactOptions {
@@ -2054,8 +2086,8 @@ export interface ExtensionAPI {
 	/** Injected Zod-compatible omptype builder for extension tools. */
 	zod: typeof zod;
 
-	/** Injected pi-coding-agent exports for accessing SDK utilities */
-	pi: typeof PiCodingAgent;
+	/** Injected pi-coding-agent exports placeholder (empty in headless LINA) */
+	pi: Record<string, unknown>;
 
 	// =========================================================================
 	// Event Subscription
@@ -2479,10 +2511,7 @@ export interface ExtensionAPI {
  * request adapter, image generation, grounded web search request, and roster
  * fetch, and set KDL rule directives for its models. Removed again when the extension unloads.
  */
-export interface ProviderConfig extends Pick<
-	ProviderConfigInput,
-	"stream" | "generateImage" | "webSearch" | "discoverModels" | "rules"
-> {
+export interface ProviderConfig extends Pick<ProviderConfigInput, "stream" | "webSearch" | "discoverModels" | "rules"> {
 	/** Base URL for the API endpoint. Required when defining models. */
 	baseUrl?: string;
 	/**

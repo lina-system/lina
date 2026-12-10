@@ -3,20 +3,16 @@ export const BACK_PX = 72;
 const DECIDE_PX = 10;
 
 export type SwipeContext = {
-  /** The installed Home Screen app only: a Safari tab already goes back with the browser's own swipe. */
+
   standalone: () => boolean;
   atRoot: () => boolean;
-  /** A push or pop still sliding, or a sheet over the stack that is not a detail: a swipe then is ignored, as on iOS. */
+
   busy: () => boolean;
   onBack: () => void;
 };
 
 type Point = { x: number; y: number };
 
-/**
- * The left-edge swipe back of a navigation stack: a touch that starts within EDGE_PX of the left edge and moves
- * right past BACK_PX goes back. A gesture that turns out mostly vertical is a scroll and is dropped.
- */
 export function swipeBack(context: SwipeContext) {
   let start: Point | null = null;
   let horizontal: boolean | null = null;
@@ -47,10 +43,6 @@ export function swipeBack(context: SwipeContext) {
   };
 }
 
-/**
- * The stack is busy while a push or pop slides (`data-nav` on the root) or while the menu or a confirmation sheet is
- * open. A detail sheet is not: back closes it, the edge swipe included.
- */
 export function stackBusy(doc: Document = document): boolean {
   return doc.documentElement.dataset.nav !== undefined || doc.querySelector(".menu-sheet, .settings-sheet") !== null;
 }

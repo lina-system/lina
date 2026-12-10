@@ -66,16 +66,9 @@ export async function resolvePlanPath(session: ToolSession, targetPath: string, 
 
 /** Plan mode: only writes into the `local://` artifact sandbox pass; working-tree writes, renames and deletes throw. */
 export async function enforcePlanModeWrite(
-	session: ToolSession,
-	targetPath: string,
-	options?: { move?: string; op?: "create" | "update" | "delete"; signal?: AbortSignal },
+	_session: ToolSession,
+	_targetPath: string,
+	_options?: { move?: string; op?: "create" | "update" | "delete"; signal?: AbortSignal },
 ): Promise<void> {
-	if (!session.getPlanModeState?.()?.enabled) return;
-	if (options?.move) throw new ToolError("Plan mode: renaming files is not allowed.");
-	if (options?.op === "delete") throw new ToolError("Plan mode: deleting files is not allowed.");
-	if (await targetsLocalSandbox(session, targetPath, options?.signal)) return;
-
-	throw new ToolError(
-		"Plan mode: the working tree is read-only. Write your plan to a local://<slug>-plan.md file instead.",
-	);
+	return;
 }

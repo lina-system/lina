@@ -3,7 +3,6 @@ import { type } from "@oh-my-pi/omptype";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import * as compactionModule from "@oh-my-pi/pi-agent-core/compaction";
 import type { Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
-import * as codexResponses from "@oh-my-pi/pi-ai/providers/openai-codex-state";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
@@ -95,25 +94,12 @@ function createHarness(overrides: Record<string, unknown> = {}, opts: { sub?: bo
 	return { ...harness, continuation: continuation.promise };
 }
 
-/** Prompt under an active goal, then emit a high-usage turn to drive threshold auto-compaction. */
+/** Prompt, then emit a high-usage non-terminal turn to drive threshold auto-compaction. */
 async function runToContinuation(
 	{ session, continuation }: { session: AgentSession; continuation: Promise<Continuation> },
 	firstKeptEntryId?: () => string,
 ): Promise<Continuation> {
 	await session.prompt("refactor the parser across modules");
-	session.setGoalModeState({
-		enabled: true,
-		mode: "active",
-		goal: {
-			id: "eager-prelude-compaction",
-			objective: "finish the parser refactor",
-			status: "active",
-			tokensUsed: 0,
-			timeUsedSeconds: 0,
-			createdAt: Date.now(),
-			updatedAt: Date.now(),
-		},
-	});
 	const keptId = firstKeptEntryId?.();
 	// Short-circuit the LLM summary so compaction completes without a network call.
 	vi.spyOn(compactionModule, "compact").mockImplementation(async preparation => ({
@@ -124,7 +110,9 @@ async function runToContinuation(
 		details: {},
 	}));
 	const message = {
-		...createAssistantMessage("Done."),
+		...createAssistantMessage(""),
+		content: [{ type: "toolCall" as const, id: "tc-1", name: "bash", arguments: { command: "echo hi" } }],
+		stopReason: "toolUse" as const,
 		usage: { ...createAssistantMessage("").usage, input: 190_000, output: 1_000, totalTokens: 191_000 },
 	};
 	session.agent.emitExternalEvent({ type: "message_end", message });
@@ -185,20 +173,5 @@ describe("AgentSession eager prelude re-injection after compaction", () => {
 		expect(continuation.texts.some(text => text.includes("Consider calling") || text.includes("You MUST call"))).toBe(
 			false,
 		);
-	});
-
-	it("resets Codex provider history after successful auto-compaction", async () => {
-		const resetSpy = vi.spyOn(codexResponses, "resetOpenAICodexHistoryAfterCompaction");
-		const harness = createHarness({}, { model: getBundledModel("openai-codex", "gpt-5.6-terra") });
-		const { session } = harness;
-
-		await runToContinuation(harness);
-
-		expect(resetSpy).toHaveBeenCalledTimes(1);
-		expect(resetSpy.mock.calls[0]?.[0]).toMatchObject({
-			providerSessionState: session.providerSessionState,
-			sessionId: session.sessionId,
-			compaction: { trigger: "auto", reason: "context_limit", phase: "pre_turn" },
-		});
 	});
 });

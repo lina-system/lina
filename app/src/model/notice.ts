@@ -16,10 +16,6 @@ export function mergeNotices(shown: readonly Notice[], page: readonly Notice[]):
   return [...byId.values()].sort(compareNotices);
 }
 
-/**
- * A notice's one line, on its bell row and in its notification alike: the agent's sentence, else (a core event's
- * sentence not come, or never coming) its kind and data.
- */
 export function noticeLine(notice: Notice): string {
   if (notice.sentence) return notice.sentence;
   const data = notice.data ?? {};

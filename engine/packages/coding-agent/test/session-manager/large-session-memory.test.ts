@@ -7,7 +7,6 @@ import { listSessions } from "@oh-my-pi/pi-coding-agent/session/session-listing"
 import { loadEntriesFromFile } from "@oh-my-pi/pi-coding-agent/session/session-loader";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { MemorySessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 
 class CountingMemorySessionStorage extends MemorySessionStorage {
 	writeTextSyncCalls = 0;
@@ -74,19 +73,11 @@ describe("large session memory guards", () => {
 		const { storage, session, rootId } = memorySession();
 		const firstSummary = `first-${"x".repeat(4096)}`;
 		const secondSummary = `second-${"y".repeat(4096)}`;
-		const archivedFrame = btoa("archived frame");
 		const replacementHistory = [
 			{ type: "message", role: "user", content: [{ type: "input_text", text: "Preserved user" }] },
 		];
 		const firstPreserve = {
 			openaiRemoteCompaction: { provider: "openai", replacementHistory },
-			[snapcompact.PRESERVE_KEY]: {
-				frames: [{ data: archivedFrame, mimeType: "image/png", cols: 10, rows: 10, chars: 14 }],
-				totalChars: 14,
-				truncatedChars: 0,
-				textHead: "archived",
-				textTail: "frame",
-			},
 		};
 		const firstId = session.appendCompaction(firstSummary, undefined, rootId, 1000, { preserveData: firstPreserve });
 		const rewindId = session.appendMessage({ role: "user", content: "between compactions", timestamp: 3 });
@@ -99,7 +90,6 @@ describe("large session memory guards", () => {
 			.messages.find(m => m.role === "compactionSummary");
 		if (superseded?.role !== "compactionSummary") throw new Error("Expected superseded transcript compaction");
 		expect(superseded.summary).toContain("Superseded compaction");
-		expect((superseded.blocks ?? []).some(block => block.type === "image")).toBeFalse();
 
 		session.branch(rewindId);
 		const rewound = session.buildSessionContext().messages[0];
@@ -110,10 +100,9 @@ describe("large session memory guards", () => {
 			provider: "openai",
 			items: replacementHistory,
 		});
-		expect(rewound.blocks?.find(block => block.type === "image")).toMatchObject({ data: archivedFrame });
 
 		const persisted = await storage.readText(session.getSessionFile()!);
-		for (const s of [firstSummary, archivedFrame, secondSummary]) expect(persisted).toContain(s);
+		for (const s of [firstSummary, secondSummary]) expect(persisted).toContain(s);
 	});
 
 	it("preserves sibling-branch compactions when a newer compaction lands on another branch", () => {

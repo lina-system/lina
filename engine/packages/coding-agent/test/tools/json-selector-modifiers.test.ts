@@ -213,23 +213,6 @@ describe("conflict selectors", () => {
 	});
 });
 
-describe("help:// selectors", () => {
-	// A reviewer subagent without eval still reads and lists the eval docs its assignment links.
-	it("serves eval doc topics in a session without the eval tool", async () => {
-		const helpers = await read("help://eval/helpers");
-		expect(helpers).not.toContain("no doc topics");
-		expect(helpers.length).toBeGreaterThan(200);
-		expect(await read("help://eval")).toContain("help://eval/helpers");
-		await expect(read("help://eval/nope")).rejects.toThrow(/helpers/);
-	});
-
-	// The selector used to stay in the topic name: `Unknown topic 'browser:2-3:raw' for eval`.
-	it("reads a line range of a help:// doc topic", async () => {
-		evalTool = { docTopics: () => ({ browser: "alpha\nbravo\ncharlie\ndelta" }) } as unknown as Tool;
-		expect(await read("help://eval/browser:2-3:raw")).toBe("bravo\ncharlie\n");
-	});
-});
-
 describe("SQLite row selectors with shadowed rowid names", () => {
 	let db: Database;
 	let row: string;

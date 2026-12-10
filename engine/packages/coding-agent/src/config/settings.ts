@@ -60,7 +60,6 @@ import {
 import "./all-settings";
 import { cfgDisabledProviders, cfgModelRoles, cfgModelRoleStorage } from "./model-settings";
 import { cfgShellPath } from "../exec/settings";
-import { isLightTheme } from "../ui/theme/service";
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -3146,8 +3145,8 @@ export class Settings {
 				// Built-in defaults — just remove, let new defaults apply
 				delete raw.theme;
 			} else {
-				// Custom theme — detect luminance to place in correct slot
-				const slot = isLightTheme(oldTheme) ? "light" : "dark";
+				// Custom theme — fall back to heuristic dark/light detection without loading UI themes
+				const slot = oldTheme.toLowerCase().includes("light") ? "light" : "dark";
 				raw.theme = { [slot]: oldTheme };
 			}
 		}
@@ -3307,9 +3306,6 @@ export class Settings {
 				case "shake":
 					methodOrder = remoteEnabled ? ["shake", "remote", "soft"] : ["shake", "soft"];
 					break;
-				case "snapcompact":
-					methodOrder = remoteEnabled ? ["snapcompact", "remote", "soft"] : ["snapcompact", "soft"];
-					break;
 				case "off":
 					methodOrder = [];
 					break;
@@ -3335,15 +3331,6 @@ export class Settings {
 		delete raw["compaction.strategy"];
 		delete raw["compaction.remoteEnabled"];
 		delete raw["compaction.methodOrder"];
-
-		// snapcompact.systemPrompt: boolean -> scoped enum.
-		const snapcompactObj = raw.snapcompact as Record<string, unknown> | undefined;
-		if (snapcompactObj && typeof snapcompactObj.systemPrompt === "boolean") {
-			snapcompactObj.systemPrompt = snapcompactObj.systemPrompt ? "all" : "none";
-		}
-		if (typeof raw["snapcompact.systemPrompt"] === "boolean") {
-			raw["snapcompact.systemPrompt"] = raw["snapcompact.systemPrompt"] ? "all" : "none";
-		}
 
 		// display.hideToolActivity (boolean) -> display.toolActivity (detailed |
 		// concise | hidden): true hid tool calls, false drew full cards. Nested

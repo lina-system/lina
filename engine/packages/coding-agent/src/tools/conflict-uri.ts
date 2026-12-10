@@ -9,7 +9,7 @@ import { PREVIEW_LIMITS } from "../utils/render-utils";
 import { ToolError } from "./tool-errors";
 import { stripBom } from "../edit/normalize";
 import type { InternalWriteResult } from "../internal-urls/types";
-import { writethroughNoop } from "../lsp/writethrough";
+import { writethroughNoop } from "./file-write-fallback";
 import {
 	expandContentTokens,
 	getConflictHistory,

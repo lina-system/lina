@@ -1,10 +1,6 @@
 ### Pause safely
-
-**You own a clean stop. Leave a checkpoint a cold-start agent can resume from.** This is explicit only. On "keep going", "going to bed, keep going", or "don't stop", do not pause.
-
-1. Stop at a safe boundary. Finish the current atomic step or back out of it. Start nothing new, and cancel any nested subagents.
-2. Take no irreversible action to pause. No PR and no push unless you already had one out.
-3. Make the work durable. Commit uncommitted edits as one clear `wip:` commit on the current branch so nothing is lost. If the tree is broken, say so in the commit body in one line.
-4. Write the resume note off-context. Capture intent, what you were doing, progress and what's verified, current state, next steps, key files, and gotchas. For the compaction trigger write it to a file like `$TMPDIR/<slug>-resume.md`. If a show-me-your-work trail exists, point at it instead of duplicating it.
-
-**Reply:** where you are in the loop, what's on disk versus still in your head (paths, no diff dumps), the commits you made and whether the tree is clean, and the first action on resume. This is a pause, not a final report.
+**You own a clean stop.** Explicit only; never pause on "keep going" / "don't stop".
+1. Stop at a safe atomic boundary, start nothing new, cancel nested subagents, and take no irreversible action (no new PR or push).
+2. Commit uncommitted edits as one `wip:` commit on the current branch (note broken tree in 1 line of commit body if broken).
+3. Write an off-context resume note (e.g. `$TMPDIR/<slug>-resume.md` for compaction) with intent, progress, verified state, next steps, key files, and gotchas (pointing at any **show-me-your-work** trail).
+**Reply:** loop position, disk vs in-head state (paths only), commits/cleanliness, first resume action.

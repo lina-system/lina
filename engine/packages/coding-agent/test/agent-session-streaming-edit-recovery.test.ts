@@ -40,7 +40,6 @@ describe("AgentSession streaming edit preview recovery", () => {
 			"edit.mode": "patch",
 			"edit.streamingAbort": true,
 			"todo.enabled": false,
-			"advisor.enabled": false,
 		});
 		const editTool = new EditTool(
 			{

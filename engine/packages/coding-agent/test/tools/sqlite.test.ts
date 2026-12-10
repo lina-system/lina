@@ -441,20 +441,6 @@ describe("SQLite tool support", () => {
 		});
 	});
 
-	it("enforces plan mode for SQLite writes", async () => {
-		const planWriteTool = new WriteTool(
-			createSession(tmpDir, {
-				getPlanModeState: () => ({ enabled: true, planFilePath: path.join(tmpDir, "plan.md") }),
-			}),
-		);
-		await expect(
-			planWriteTool.execute("sqlite-plan-mode", {
-				path: `${sqlitePath}:users:1`,
-				content: "{ email: 'blocked@example.com' }",
-			}),
-		).rejects.toThrow(/Plan mode/i);
-	});
-
 	it("rejects writes to missing tables or databases and unknown columns", async () => {
 		await expect(write(`${sqlitePath}:missing`, "{ value: 1 }")).rejects.toThrow(/not found/i);
 		await expect(write(path.join(tmpDir, "missing.sqlite:users"), "{ name: 'Nope' }")).rejects.toThrow(/not found/i);

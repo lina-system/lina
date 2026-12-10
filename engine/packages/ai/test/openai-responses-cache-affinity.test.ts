@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { streamAzureOpenAIResponses } from "@oh-my-pi/pi-ai/providers/azure-openai-responses";
 import {
 	buildParams,
 	type OpenAIResponsesOptions,
@@ -33,7 +32,7 @@ const usage = {
 const UNSUPPORTED = "OpenAI explicit prompt caching is unsupported";
 const model = getBundledModel("openai", "gpt-5-mini") as Model<"openai-responses">;
 
-function variant<TApi extends "openai-responses" | "azure-openai-responses" = "openai-responses">(
+function variant<TApi extends "openai-responses" = "openai-responses">(
 	provider: string,
 	id: string,
 	baseUrl = "https://api.openai.com/v1",
@@ -58,7 +57,6 @@ const openRouterAnthropicModel = variant("openrouter", "anthropic/claude-sonnet-
 const gpt56Model = variant("openai", "gpt-5.6");
 // gpt-5.5 lacks explicit prompt-cache support.
 const gpt55Model = variant("openai", "gpt-5.5");
-const azureModel = variant("azure", "gpt-5.6", "https://example.openai.azure.com/openai/v1", "azure-openai-responses");
 
 function sse(responseId: string, messageId = "msg_1"): Response {
 	const item = { type: "message", id: messageId, role: "assistant" };
@@ -255,41 +253,7 @@ describe("OpenAI Responses explicit prompt cache policy", () => {
 		const options = { apiKey: "test-key", ...explicit, fetch };
 
 		expect(() => streamSimple(gpt55Model, promptOnly, options)).toThrow(UNSUPPORTED);
-		expect(() => streamSimple(azureModel, promptOnly, options)).toThrow(UNSUPPORTED);
-		expect(() => streamModel(azureModel, promptOnly, options)).toThrow(UNSUPPORTED);
-		expect(() => streamAzureOpenAIResponses(azureModel, promptOnly, options)).toThrow(UNSUPPORTED);
 		expect(fetch).not.toHaveBeenCalled();
-	});
-
-	it("defers explicit policy validation to the gateway-resolved model for pi-native transport", async () => {
-		const sidecarModel: Model<"openai-responses"> = {
-			...gpt55Model,
-			id: "gateway-model",
-			baseUrl: "http://gateway.internal",
-			transport: "pi-native",
-		};
-		const fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-			const body = JSON.parse(String(init?.body)) as { options?: SimpleStreamOptions };
-			expect(body.options?.promptCache).toEqual({ mode: "explicit" });
-			const message = {
-				role: "assistant",
-				content: [],
-				api: "openai-responses",
-				provider: "openai",
-				model: "gpt-5.6",
-				usage,
-				stopReason: "stop",
-				timestamp: 0,
-			};
-			return new Response(`data: ${JSON.stringify({ type: "done", reason: "stop", message })}\n\ndata: [DONE]\n\n`, {
-				headers: { "content-type": "text/event-stream" },
-			});
-		}) as FetchImpl;
-		const options = { apiKey: "gateway-token", ...explicit, fetch };
-		const result = await streamSimple(sidecarModel, promptOnly, options).result();
-
-		expect(result.stopReason).toBe("stop");
-		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 
 	it.each([

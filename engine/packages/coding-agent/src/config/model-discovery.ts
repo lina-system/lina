@@ -7,7 +7,6 @@
  */
 import { type ApiKey, withAuth } from "@oh-my-pi/pi-ai/auth-retry";
 import { classifyNetworkCause } from "@oh-my-pi/pi-ai/error";
-import { getAppleFoundationModelsAvailability } from "@oh-my-pi/pi-ai/providers/apple-foundation-models";
 import type { Api, FetchImpl, Model, RemoteCompactionConfig } from "@oh-my-pi/pi-ai/types";
 import { buildDiscoveredModel, buildModel } from "@oh-my-pi/pi-catalog/build";
 import { AmbiguousIdentityError } from "@oh-my-pi/pi-catalog/compat/taxonomy";
@@ -645,25 +644,8 @@ async function discoverOpenRouterModels(
  * an ineligible device, disabled Apple Intelligence, or an omp build without
  * the bridge yields no models.
  */
-async function discoverAppleFoundationModels(providerConfig: DiscoveryProviderConfig): Promise<Model<Api>[]> {
-	const availability = await getAppleFoundationModelsAvailability();
-	if (!availability.available) return [];
-	const contextWindow = availability.contextSize ?? DISCOVERY_DEFAULT_CONTEXT_WINDOW;
-	return [
-		buildModel({
-			id: "on-device",
-			name: availability.variant ? `Apple ${availability.variant}` : "Apple Foundation Model",
-			api: providerConfig.api,
-			provider: providerConfig.provider,
-			baseUrl: providerConfig.baseUrl ?? "local://apple-foundation-models",
-			reasoning: availability.reasoningCapable,
-			input: availability.vision ? ["text", "image"] : ["text"],
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow,
-			maxTokens: Math.min(contextWindow, DISCOVERY_DEFAULT_MAX_TOKENS),
-			supportsTools: availability.toolCalling ?? true,
-		} as ModelSpec<Api>),
-	];
+async function discoverAppleFoundationModels(_providerConfig: DiscoveryProviderConfig): Promise<Model<Api>[]> {
+	return [];
 }
 
 async function discoverOllamaModelMetadata(

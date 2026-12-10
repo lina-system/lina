@@ -1,6 +1,5 @@
 import * as path from "node:path";
 import { getTinyModelsCacheDir, type RuntimeInstallPhase } from "@oh-my-pi/pi-utils";
-import { ensureManagedVenv } from "../eval/py/venv";
 
 /** Pinned mlx-lm release; its venv directory is versioned for clean upgrades. */
 export const MLX_LM_VERSION = "0.31.3";
@@ -16,16 +15,6 @@ export function getTinyMlxModelDir(repo: string): string {
 }
 
 /** Ensure the private mlx-lm venv exists, preferring uv over a compatible system Python. */
-export function ensureTinyMlxRuntime(onPhase?: (phase: RuntimeInstallPhase) => void): Promise<string> {
-	return ensureManagedVenv(
-		{
-			dir: getTinyMlxRuntimeDir(),
-			marker: ".omp-mlx-lm",
-			key: MLX_LM_VERSION,
-			python: { min: "3.10", below: "3.14" },
-			install: [`mlx-lm==${MLX_LM_VERSION}`],
-			label: "mlx-lm",
-		},
-		onPhase,
-	);
+export function ensureTinyMlxRuntime(_onPhase?: (phase: RuntimeInstallPhase) => void): Promise<string> {
+	return Promise.reject(new Error("tiny MLX runtime requires Python venv support (disabled in this build)"));
 }

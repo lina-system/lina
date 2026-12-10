@@ -1,5 +1,6 @@
 import { workerHostEntry } from "@oh-my-pi/pi-utils/worker-host";
-import { PARENT_WATCHDOG_WORKER_ARG } from "../cli/worker-selectors";
+
+const PARENT_WATCHDOG_WORKER_ARG = "--parent-watchdog-worker";
 
 /** When and how {@link startParentWatchdog} ends the process. */
 export interface ParentWatchdogOptions {

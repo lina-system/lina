@@ -1,17 +1,11 @@
-/** One server-sent event: its `event:` name ("message" when it has none) and its `data:` lines joined by "\n". */
 export interface SseFrame {
   readonly event: string;
   readonly data: string;
 }
 
-/**
- * Reads `text/event-stream` text in whatever pieces it arrives (the HTML standard's event stream format): lines end
- * in CRLF, LF or CR, a line starting with ":" is a comment (keepalive), `data:` lines add up until a blank line ends
- * the frame. A frame with no data is dropped, as the standard says.
- */
 export class SseParser {
   private buffer = "";
-  /** The last chunk ended in CR: an LF at the start of the next one belongs to that line end. */
+
   private afterCr = false;
   private event = "";
   private data: string[] = [];
@@ -43,7 +37,6 @@ export class SseParser {
     return frames;
   }
 
-  /** The stream closed: a frame without its closing blank line is not dispatched. */
   end(): SseFrame[] {
     this.buffer = "";
     this.event = "";
@@ -69,7 +62,6 @@ export class SseParser {
   }
 }
 
-/** Every frame of a fetch response body, bytes decoded as UTF-8 across chunk boundaries. */
 export async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator<SseFrame> {
   const reader = body.getReader();
   const decoder = new TextDecoder();

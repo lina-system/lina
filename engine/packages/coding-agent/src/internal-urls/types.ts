@@ -24,8 +24,8 @@ import type { MCPElicitHandler } from "../mcp/types";
 import type { SessionEntry } from "../session/session-entries";
 import type { ToolSession } from "../tools";
 import type { CoordinationDetails } from "../tools/details/wait";
-import type { ProcReadDetails, ProcWriteDetails } from "../tools/details/proc-render";
 import type { CfgReadDetails, CfgWriteDetails } from "../tools/details/cfg-render";
+import type { ProcReadDetails, ProcWriteDetails } from "../tools/details/proc-render";
 import type { SchemeWriteScope } from "./url-scheme";
 
 /** Render state and prewalk facts a handler write attaches to the `write` tool result. */

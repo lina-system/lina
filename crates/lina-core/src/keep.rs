@@ -1,8 +1,5 @@
-//! `lina-core keep <spool file>`: stores each external message of the collectors' append-only spool raw, once, in
-//! memory.messages. A line is checked at the boundary, its secrets are masked before anything is stored, and a
-//! changed message becomes a new version beside the old one. The rows and the cursor of one run commit together, so
-//! a line that fails a check stores nothing of the run. The checks, the digest and the row shape carry from
-//! hermes_cli/external_messages.py and hermes_state_store.py, so a store the Python reader fed gets nothing twice.
+//! `lina-core keep <spool file>`: stores each external message of the collectors' append-only spool once in
+//! memory.messages. Checks, digest, and row shape match hermes_cli/external_messages.py so Python-fed stores duplicate nothing.
 
 pub mod channels;
 pub mod passes;
@@ -19,8 +16,7 @@ use tokio_postgres::{Client, Transaction};
 
 use crate::Error;
 
-/// Python's lock, so the two readers never interleave: collector uids are global, so two spools race for the same
-/// unversioned uid and its head.
+/// Python's lock, so the two readers never interleave on global collector uids and heads.
 const LOCK: &str = "SELECT pg_advisory_xact_lock(4210018)";
 const CURSOR: &str =
     "SELECT byte_offset, prefix_sha256 FROM memory.external_message_cursors WHERE spool = $1";
@@ -32,7 +28,7 @@ const PUT: &str = "INSERT INTO memory.messages
          (uid, source, agent_id, scope, role, content, author, conversation_id, ts, native, content_sha256)
      VALUES ($1, 'messages', NULL, 'agents', 'user', $2, $3, $4, $5::text::timestamptz, $6, $7)
      ON CONFLICT (uid) DO NOTHING";
-/// The current version the Python readers still follow. An archive replay never takes the head back from live.
+/// An archive replay never takes the head back from live.
 const PUT_HEAD: &str = "INSERT INTO memory.external_message_heads (uid, current_uid, ingest_path) VALUES ($1, $2, $3)
      ON CONFLICT (uid) DO UPDATE SET current_uid = EXCLUDED.current_uid, ingest_path = EXCLUDED.ingest_path
      WHERE NOT (external_message_heads.ingest_path = 'live' AND EXCLUDED.ingest_path = 'archive')
@@ -41,7 +37,6 @@ const PUT_HEAD: &str = "INSERT INTO memory.external_message_heads (uid, current_
 
 const SOURCES: [&str; 6] = ["kakao", "discord", "line", "imessage", "mail", "slack"];
 const INGEST_PATHS: [&str; 3] = ["archive", "live", "export"];
-/// The collector fields a row keeps in native, as Python's _NATIVE_FIELDS; a missing one is null.
 const NATIVE_FIELDS: [&str; 12] = [
     "account",
     "room_id",
@@ -57,7 +52,6 @@ const NATIVE_FIELDS: [&str; 12] = [
     "attachments",
 ];
 
-/// One spool line as the collector writes it. Every other field of the event is ignored.
 #[derive(Deserialize)]
 struct Event {
     version: u64,
@@ -79,9 +73,7 @@ struct Message {
     rest: Map<String, Value>,
 }
 
-/// A checked, masked message, ready to store.
 struct Kept {
-    /// `messages:<collector uid>`, the base uid of every version.
     uid: String,
     content: String,
     author: String,
@@ -92,7 +84,6 @@ struct Kept {
     ingest_path: String,
 }
 
-/// What one run read: the complete lines after the cursor, and where the cursor goes next.
 struct Spool {
     lines: u64,
     offset: u64,
@@ -101,10 +92,10 @@ struct Spool {
 }
 
 pub async fn keep(client: &mut Client, path: &str) -> Result<(), Error> {
-    // Python keys the cursor by the resolved path, so both readers share one row.
+    // Python keys the cursor by canonical path, so both readers share one row.
     let path = fs::canonicalize(path)?;
     let spool = path.to_string_lossy().into_owned();
-    // The collector appends under an exclusive lock; the shared one keeps a half-written line out.
+    // Shared lock avoids reading a half-written line while the collector appends.
     let file = File::open(&path)?;
     file.lock_shared()?;
     let transaction = client.transaction().await?;
@@ -112,7 +103,7 @@ pub async fn keep(client: &mut Client, path: &str) -> Result<(), Error> {
     let cursor = transaction
         .query_opt(CURSOR, &[&spool])
         .await?
-        .map(|row| (row.get::<_, i64>(0), row.get::<_, String>(1)));
+        .map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1)));
     let read = read(&file, cursor)?;
     let mut stored = 0;
     for message in &read.messages {
@@ -127,12 +118,10 @@ pub async fn keep(client: &mut Client, path: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// The complete lines after the cursor. The cursor is only a shortcut: unless the file still starts with the bytes
-/// it hashed, the read starts at byte 0, and the stored digests keep a second read from storing anything twice.
+/// Complete lines after the cursor; rewinds to 0 if the prefix no longer matches.
 fn read(file: &File, cursor: Option<(i64, String)>) -> Result<Spool, Error> {
     let mut reader = BufReader::new(file);
-    let mut prefix = Sha256::new();
-    let mut offset = 0;
+    let (mut prefix, mut offset) = (Sha256::new(), 0);
     if let Some((at, expected)) = cursor {
         let at = at.unsigned_abs();
         let copied = io::copy(&mut (&mut reader).take(at), &mut prefix)?;
@@ -143,13 +132,11 @@ fn read(file: &File, cursor: Option<(i64, String)>) -> Result<Spool, Error> {
             prefix = Sha256::new();
         }
     }
-    let mut lines = 0;
-    let mut messages = Vec::new();
-    let mut line = Vec::new();
+    let (mut lines, mut messages, mut line) = (0, Vec::new(), Vec::new());
     loop {
         line.clear();
         reader.read_until(b'\n', &mut line)?;
-        // A last line with no newline is still being written; the next run reads it.
+        // Incomplete trailing line is still being written; leave it for the next run.
         if !line.ends_with(b"\n") {
             break;
         }
@@ -166,8 +153,7 @@ fn read(file: &File, cursor: Option<(i64, String)>) -> Result<Spool, Error> {
     })
 }
 
-/// The messages of one line. The error names the offset and the rule, never any text of the line, which may hold
-/// an unmasked secret.
+/// Parses one spool line; errors name only offset and rule, never unmasked line text.
 fn parse(line: &[u8], offset: u64) -> Result<Vec<Kept>, Error> {
     let fail = |rule| Error::Spool { offset, rule };
     let event: Event = serde_json::from_slice(line).map_err(|_| {
@@ -177,13 +163,13 @@ fn parse(line: &[u8], offset: u64) -> Result<Vec<Kept>, Error> {
     if event.version != 1 {
         return Err(fail("version must be 1"));
     }
-    if event.event_id.len() != 32 || !event.event_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if event.event_id.len() != 32 || !event.event_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(fail("event_id must be 32 hex characters"));
     }
     event
         .messages
         .into_iter()
-        .map(|message| kept(message, &event.event_id).map_err(fail))
+        .map(|m| kept(m, &event.event_id).map_err(fail))
         .collect()
 }
 
@@ -206,24 +192,31 @@ fn kept(message: Message, event_id: &str) -> Result<Kept, &'static str> {
         .map_err(|_| "ts must be an ISO 8601 time with a time zone")?;
     let mut native = Map::new();
     for key in NATIVE_FIELDS {
-        native.insert(key.to_owned(), message.field(key));
+        let val = match key {
+            "room_id" => Value::from(message.room_id.as_str()),
+            "native_id" => Value::from(message.native_id.as_str()),
+            "author_id" => Value::from(message.author_id.as_str()),
+            "ingest_path" => Value::from(message.ingest_path.as_str()),
+            _ => message.rest.get(key).cloned().unwrap_or(Value::Null),
+        };
+        native.insert(key.to_owned(), val);
     }
     let link = match message.source.as_str() {
         "mail" => Some("display_url"),
         "slack" => Some("permalink"),
         _ => None,
     };
-    if let Some((key, Value::String(url))) =
-        link.and_then(|key| Some((key, message.rest.get(key)?)))
-    {
+    if let Some((key, Value::String(url))) = link.and_then(|k| Some((k, message.rest.get(k)?))) {
         native.insert(key.to_owned(), Value::String(url.clone()));
     }
     let mut native = masked(Value::Object(native));
     native["platform"] = Value::from(message.source.as_str());
-    let content = mask(&message.text);
-    let author = mask(&format!("{}:{}", message.source, message.author_id));
-    let conversation_id = mask(&format!("messages:{}:{}", message.source, message.room_id));
-    let ts = isoformat(&ts);
+    let (content, author, conversation_id, ts) = (
+        mask(&message.text),
+        mask(&format!("{}:{}", message.source, message.author_id)),
+        mask(&format!("messages:{}:{}", message.source, message.room_id)),
+        isoformat(&ts),
+    );
     let digest = digest(&content, &author, &conversation_id, &ts, &native);
     native["event_id"] = Value::from(event_id);
     native["payload_sha256"] = Value::from(digest.as_str());
@@ -239,64 +232,47 @@ fn kept(message: Message, event_id: &str) -> Result<Kept, &'static str> {
     })
 }
 
-impl Message {
-    fn field(&self, key: &str) -> Value {
-        match key {
-            "room_id" => Value::from(self.room_id.as_str()),
-            "native_id" => Value::from(self.native_id.as_str()),
-            "author_id" => Value::from(self.author_id.as_str()),
-            "ingest_path" => Value::from(self.ingest_path.as_str()),
-            _ => self.rest.get(key).cloned().unwrap_or(Value::Null),
-        }
-    }
-}
-
-/// A private key block is masked as in a file's text, each line it touches; a secret as the person refiner finds
-/// one; then the credentials of a URL as the Python intake masked them, last as there; a NUL is dropped, since no text
-/// column holds it.
+/// Masks key blocks, file secrets, and URL credentials in Python-intake order; strips NUL for Postgres text.
 pub fn mask(text: &str) -> String {
     redact::url_credentials(&redact::file_content(&redact::key_blocks(text), true))
         .replace('\0', "")
 }
 
-/// Every string, keys included: an attachment's caption or link can hold a credential. `raw` is dropped at every
-/// depth: it is the platform's whole payload.
+/// Masks every string and key; drops `raw` at every depth (platform's whole payload).
 fn masked(value: Value) -> Value {
     match value {
         Value::String(text) => Value::String(mask(&text)),
         Value::Array(items) => Value::Array(items.into_iter().map(masked).collect()),
         Value::Object(map) => Value::Object(
             map.into_iter()
-                .filter(|(key, _)| key != "raw")
-                .map(|(key, item)| (mask(&key), masked(item)))
+                .filter(|(k, _)| k != "raw")
+                .map(|(k, v)| (mask(&k), masked(v)))
                 .collect(),
         ),
         other => other,
     }
 }
 
-/// The time as Python's datetime.isoformat() writes it: microseconds only when there are any, and the offset as
-/// `+HH:MM`.
+/// Python `datetime.isoformat()` format: microseconds only when nonzero, offset as `+HH:MM`.
 fn isoformat(ts: &DateTime<FixedOffset>) -> String {
     let micros = ts.nanosecond() / 1_000;
-    let fraction = if micros == 0 {
-        String::new()
-    } else {
+    let fraction = if micros != 0 {
         format!(".{micros:06}")
+    } else {
+        String::new()
     };
     let offset = ts.offset().local_minus_utc();
     let sign = if offset < 0 { '-' } else { '+' };
-    let minutes = offset.unsigned_abs() / 60;
+    let mins = offset.unsigned_abs() / 60;
     format!(
         "{}{fraction}{sign}{:02}:{:02}",
         ts.format("%Y-%m-%dT%H:%M:%S"),
-        minutes / 60,
-        minutes % 60
+        mins / 60,
+        mins % 60
     )
 }
 
-/// The version digest, byte for byte Python's: sha256 of the compact JSON of [content, author, conversation id,
-/// ts, native] with sorted keys and non-ASCII kept. A store Python fed then sees no new version.
+/// Python-identical sha256 of compact JSON `[content, author, conversation_id, ts, native]` with sorted keys.
 fn digest(content: &str, author: &str, conversation_id: &str, ts: &str, native: &Value) -> String {
     let mut payload = Value::from(vec![
         Value::from(content),
@@ -309,36 +285,32 @@ fn digest(content: &str, author: &str, conversation_id: &str, ts: &str, native: 
     format!("{:x}", Sha256::digest(payload.to_string()))
 }
 
-/// Stores one message; 1 when a row was written. A message whose base row holds another digest is a new version
-/// under `<uid>#<first 16 hex of its digest>`.
-async fn put(transaction: &Transaction<'_>, message: &Kept) -> Result<u64, Error> {
+async fn put(transaction: &Transaction<'_>, m: &Kept) -> Result<u64, Error> {
     let base: Option<Option<String>> = transaction
-        .query_opt(BASE_DIGEST, &[&message.uid])
+        .query_opt(BASE_DIGEST, &[&m.uid])
         .await?
-        .map(|row| row.get(0));
+        .map(|r| r.get(0));
     let uid = match base {
-        Some(digest) if digest.as_deref() != Some(&message.digest) => {
-            format!("{}#{}", message.uid, &message.digest[..16])
-        }
-        _ => message.uid.clone(),
+        Some(d) if d.as_deref() != Some(&m.digest) => format!("{}#{}", m.uid, &m.digest[..16]),
+        _ => m.uid.clone(),
     };
-    let content_sha256 = format!("{:x}", Sha256::digest(&message.content));
+    let content_sha256 = format!("{:x}", Sha256::digest(&m.content));
     let written = transaction
         .execute(
             PUT,
             &[
                 &uid,
-                &message.content,
-                &message.author,
-                &message.conversation_id,
-                &message.ts,
-                &message.native,
+                &m.content,
+                &m.author,
+                &m.conversation_id,
+                &m.ts,
+                &m.native,
                 &content_sha256,
             ],
         )
         .await?;
     transaction
-        .execute(PUT_HEAD, &[&message.uid, &uid, &message.ingest_path])
+        .execute(PUT_HEAD, &[&m.uid, &uid, &m.ingest_path])
         .await?;
     Ok(written)
 }
@@ -347,11 +319,7 @@ async fn put(transaction: &Transaction<'_>, message: &Kept) -> Result<u64, Error
 mod tests {
     use super::parse;
 
-    /// The constant is Python's digest of this line: python3 replayed `_message` of hermes_cli/external_messages.py
-    /// with json and hashlib on the same fields (no secret, so masking changes nothing):
-    /// `ts = datetime.fromisoformat(m["ts"]).isoformat()`, `native` the _NATIVE_FIELDS plus `platform`, and
-    /// `sha256(json.dumps([content, author, channel, ts, native], sort_keys=True, ensure_ascii=False,
-    /// separators=(",", ":")).encode()).hexdigest()`.
+    /// Matches Python's `_message` digest in hermes_cli/external_messages.py.
     #[test]
     fn the_digest_is_pythons_byte_for_byte() {
         let line = r#"{"version":1,"event_id":"0000000000000000000000000000002a","ingested_at":"2026-03-04T05:06:08Z","messages":[{"source":"kakao","room_id":"room-7","native_id":"42","uid":"07551170f1cb57b1f3086cae7ec84d3fe6140cf5a924187b370aed7300a6d24f","account":"synthetic-account","room_name":"봄 소풍","author_id":"sora","author_name":"Sora Vale","ts":"2026-03-04T05:06:07.25+09:00","edited_ts":null,"deleted":0,"reply_to_uid":null,"thread_root_uid":null,"text":"내일 세 시에 \"회의실 B\"에서 봬요\n늦으면 연락할게요","attachments":[{"name":"plan.png","size":2048}],"raw":{"private":"never kept"},"ingest_path":"live","privacy_class":"private"}]}"#;

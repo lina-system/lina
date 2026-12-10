@@ -11,5 +11,6 @@ engine/packages/coding-agent/THIRD-PARTY-NOTICES.txt lina-core lina-engine
 engine/packages/natives/THIRD-PARTY-NOTICES.txt lina-core lina-engine
 engine/crates/shell/NOTICE lina-core lina-engine
 engine/packages/coding-agent/src/markit/NOTICE lina-core lina-engine
-engine/crates/natives/src/hpatch/LICENSE.HDiffPatch lina-core lina-engine
 library/NOTICES.md lina-core
+LICENSES/Paperthin-MIT.txt lina-core
+LICENSES/pstack-MIT.txt lina-core

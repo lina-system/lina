@@ -40,21 +40,70 @@ import {
 	type Usage,
 } from "@oh-my-pi/pi-ai";
 import { $otelEnv } from "@oh-my-pi/pi-utils";
-import type * as OtelApi from "@opentelemetry/api";
-import type { Attributes, AttributeValue, Span, SpanKind, SpanStatusCode, Tracer } from "@opentelemetry/api";
 
-// Cached lazy loader: keeps @opentelemetry/api (~190ms of CJS require chains)
-// off CLI startup until telemetry is actually enabled or a consumer touches it.
-let otelApiCache: typeof OtelApi | undefined;
-function otelApi(): typeof OtelApi {
-	if (!otelApiCache) otelApiCache = require("@opentelemetry/api") as typeof OtelApi;
-	return otelApiCache;
+export type AttributeValue =
+	| string
+	| number
+	| boolean
+	| Array<string | undefined | null>
+	| Array<number | undefined | null>
+	| Array<boolean | undefined | null>;
+export type Attributes = Record<string, AttributeValue | undefined>;
+export type SpanKind = 0 | 1 | 2 | 3 | 4;
+export type SpanStatusCode = 0 | 1 | 2;
+export interface SpanStatus {
+	code: SpanStatusCode;
+	message?: string;
+}
+export interface SpanContext {
+	traceId: string;
+	spanId: string;
+	traceFlags: number;
+}
+export interface SpanOptions {
+	kind?: SpanKind;
+	attributes?: Attributes;
+	startTime?: number | Date;
+}
+export interface Span {
+	spanContext(): SpanContext;
+	setAttribute(key: string, value: AttributeValue): this;
+	setAttributes(attributes: Attributes): this;
+	addEvent(name: string, attributes?: Attributes): this;
+	addLink?(link: unknown): this;
+	addLinks?(links: unknown[]): this;
+	setStatus(status: SpanStatus): this;
+	updateName(name: string): this;
+	end(endTime?: number | Date): void;
+	isRecording(): boolean;
+	recordException(exception: unknown, time?: number | Date): void;
+}
+export interface Tracer {
+	startSpan(name: string, options?: SpanOptions, context?: unknown): Span;
+	startActiveSpan?<F extends (span: Span) => unknown>(name: string, fn: F): ReturnType<F>;
 }
 
-// Numeric constants matching @opentelemetry/api's SpanKind and SpanStatusCode enums.
-const SPAN_KIND_INTERNAL = 0 as SpanKind;
-const SPAN_KIND_CLIENT = 2 as SpanKind;
-const SPAN_STATUS_ERROR = 2 as SpanStatusCode;
+const NOOP_SPAN: Span = {
+	spanContext: () => ({ traceId: "0", spanId: "0", traceFlags: 0 }),
+	setAttribute: () => NOOP_SPAN,
+	setAttributes: () => NOOP_SPAN,
+	addEvent: () => NOOP_SPAN,
+	addLink: () => NOOP_SPAN,
+	addLinks: () => NOOP_SPAN,
+	setStatus: () => NOOP_SPAN,
+	updateName: () => NOOP_SPAN,
+	end: () => {},
+	isRecording: () => false,
+	recordException: () => {},
+};
+const NOOP_TRACER: Tracer = {
+	startSpan: () => NOOP_SPAN,
+};
+
+// Numeric constants matching OpenTelemetry's SpanKind and SpanStatusCode values.
+const SPAN_KIND_INTERNAL: SpanKind = 0;
+const SPAN_KIND_CLIENT: SpanKind = 2;
+const SPAN_STATUS_ERROR: SpanStatusCode = 2;
 import { AgentRunCollector, type AgentRunCoverage, type AgentRunSummary, type ToolStatus } from "./run-collector";
 import type { AgentTool } from "./types";
 
@@ -443,7 +492,7 @@ export function resolveTelemetry(
 	sessionId: string | undefined,
 ): AgentTelemetry | undefined {
 	if (!config) return undefined;
-	const tracer = config.tracer ?? otelApi().trace.getTracer(config.tracerName ?? DEFAULT_TRACER_NAME);
+	const tracer = config.tracer ?? NOOP_TRACER;
 	const contentCapture = resolveContentCapture(config.captureMessageContent);
 	return {
 		config,
@@ -521,13 +570,11 @@ function startSpan(
 	if (dynamicAttributes) Object.assign(attrs, dynamicAttributes);
 	if (options.attributes) Object.assign(attrs, options.attributes);
 
-	const { context, trace } = otelApi();
-	const ctx = options.parent ? trace.setSpan(context.active(), options.parent) : context.active();
-	const span = telemetry.tracer.startSpan(
-		name,
-		{ kind: options.spanKind, attributes: attrs, startTime: options.startTime },
-		ctx,
-	);
+	const span = telemetry.tracer.startSpan(name, {
+		kind: options.spanKind,
+		attributes: attrs,
+		startTime: options.startTime,
+	});
 	safeOnSpanStart(telemetry, { ...attrCtx, span });
 	return span;
 }
@@ -2178,10 +2225,8 @@ function applyAggregateAttributes(span: Span, summary: AgentRunSummary, coverage
  * activate it — without this wrapper, downstream spans attach to whatever
  * context was active before and the parent linkage we advertise is lost.
  */
-export function runInActiveSpan<T>(span: Span | undefined, fn: () => Promise<T>): Promise<T> {
-	if (!span) return fn();
-	const { context, trace } = otelApi();
-	return context.with(trace.setSpan(context.active(), span), fn);
+export function runInActiveSpan<T>(_span: Span | undefined, fn: () => Promise<T>): Promise<T> {
+	return fn();
 }
 
 /**
@@ -2235,9 +2280,6 @@ export function setSpanAttribute(span: Span | undefined, key: string, value: Att
 	if (!span) return;
 	span.setAttribute(key, value);
 }
-
-/** Re-exports so consumers can write hooks without depending on @opentelemetry/api directly. */
-export type { Attributes, Span, SpanKind, SpanStatusCode, Tracer };
 
 function safeJson(value: unknown): string {
 	try {

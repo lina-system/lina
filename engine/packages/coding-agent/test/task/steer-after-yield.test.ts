@@ -113,7 +113,6 @@ it("settles on the steered yield even when message preparation outlasts the earl
 				"retry.enabled": false,
 				"todo.enabled": false,
 				"todo.reminders": false,
-				"advisor.enabled": false,
 				modelRoles: { default: "mock/mock-model" },
 			}),
 			enableLsp: false,

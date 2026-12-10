@@ -11,10 +11,6 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * The vault items the core reads, and what the last real read of each found.
-         * @description One entry for each item of the vault the core started with that the core has read, ordered by title. No value, and nothing taken from one (hash, length, prefix), is in the answer. A core with secrets off answers an empty list, and a core started with another vault does not list what an earlier start read.
-         */
         get: operations["getConnections"];
         put?: never;
         post?: never;
@@ -33,7 +29,6 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Trade a pairing code for this device's own token, which then goes in X-Hermes-Session-Token. The one call with no token. The code and the token go only in a JSON body, never in an address. */
         post: operations["pair"];
         delete?: never;
         options?: never;
@@ -48,10 +43,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The paired devices, oldest paired first; one started and not yet paired, or removed, is not listed. */
         get: operations["getPairings"];
         put?: never;
-        /** Start a pairing: a code a new device trades once at /pair for its own token, within `expires_in` seconds. The code goes only in a JSON body, never in an address. */
         post: operations["startPairing"];
         delete?: never;
         options?: never;
@@ -68,7 +61,6 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Take a device's token back; its next call is refused 401. The other devices keep theirs. */
         post: operations["removePairing"];
         delete?: never;
         options?: never;
@@ -83,14 +75,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The settings now, their revision and whether this caller may write. */
         get: operations["getWorkSettings"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** Change the settings with a JSON Merge Patch (RFC 7396); null removes a key. */
         patch: operations["patchWorkSettings"];
         trace?: never;
     };
@@ -101,7 +91,6 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The audit lines, newest first. */
         get: operations["getWorkSettingsHistory"];
         put?: never;
         post?: never;
@@ -118,7 +107,6 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One revision's settings. */
         get: operations["getWorkSettingsRevision"];
         put?: never;
         post?: never;
@@ -135,7 +123,6 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** magpie's models with state, quota left, reset and usable accounts, and whether each runner's model is usable now. */
         get: operations["getWorkSettingsModels"];
         put?: never;
         post?: never;
@@ -154,7 +141,6 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Write the revision before the newest as a new revision (a second rollback undoes the first). */
         post: operations["rollbackWorkSettings"];
         delete?: never;
         options?: never;
@@ -171,7 +157,6 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Which runner the routing rules pick for an issue (a read; POST only for the body). */
         post: operations["routeWorkSettings"];
         delete?: never;
         options?: never;
@@ -191,41 +176,27 @@ export interface components {
             rev: string;
             rollback_of?: string;
         };
-        /** @description Null only in r0's `Revision`, which no one wrote. */
         By: {
-            /** @description local (cli), the owner's device name (app); empty for outside. */
             device: string;
             /** @enum {string} */
             kind: "cli" | "app" | "outside" | "rollback";
-            /** @description The OS user (cli), the tailnet login (app); empty for outside. */
             principal: string;
         } | null;
         Change: {
             from: unknown;
-            /** @example worker.runners.codex.model */
             path: string;
             to: unknown;
         };
-        /** @description One vault item and its last real read. It holds no value and nothing taken from one. */
         Connection: {
-            /** @description When that read was made, in Unix epoch seconds. */
             at: number;
-            /** @description The error line of the read; null when it worked. */
             error: string | null;
-            /** @description The item's title. */
             name: string;
-            /** @description Whether the last real read worked. */
             ok: boolean;
             vault: string;
         };
         ConnectionsView: {
             connections: components["schemas"]["Connection"][];
         };
-        /** @description Served by the Python relay until it goes; the core answers Error. No path of this file declares it. */
-        Detail: {
-            detail: string;
-        };
-        /** @description A person device carries only host (its SSH alias for status and tool versions) and role (person), optionally kind (lina). Its host is required; node fields such as cap, named_cap, last and auto are not allowed. Kind defaults to lina. Only kind file accepts deny, volumes, root, model_check and scan_s; its role defaults to files and cannot be work or person. */
         Device: {
             auto?: boolean;
             cap?: number;
@@ -269,10 +240,8 @@ export interface components {
             version: number;
         };
         Model: {
-            /** @description Usable accounts of the provider (not paused, not waiting to sign in again). */
             accounts: number;
             id: string;
-            /** @description 100 - the used percent of the best usable account's binding window. */
             left: number | null;
             provider: string;
             resetAt: number | null;
@@ -280,23 +249,17 @@ export interface components {
         };
         ModelCheck: {
             fallback: string | null;
-            /** @description <provider>/<id> of the model value, null when none is named. */
             identity?: string | null;
             model: string | null;
-            /**
-             * @description Null when no model is named.
-             * @enum {string|null}
-             */
+            /** @enum {string|null} */
             state: "ok" | "off" | "out_of_quota" | "no_account" | "unknown" | null;
             usable: boolean;
-            /** @description One Korean line when the model is not usable now. */
             warning: string | null;
         };
         /** @enum {string} */
         ModelState: "ok" | "off" | "out_of_quota" | "no_account" | "unknown";
         ModelsView: {
             at: number;
-            /** @description {source: magpie} when magpie could not be read. The core: `models` is empty and the state of every named model is unknown. (The Python route: `models` is the last good list, up to 10 min.) */
             errors: components["schemas"]["SourceError"][];
             fallback: components["schemas"]["ModelCheck"];
             models: components["schemas"]["Model"][];
@@ -326,13 +289,10 @@ export interface components {
             removed: boolean;
         };
         PairingRequest: {
-            /** @description The device's name, trimmed; 1 to 64 characters. */
             name: string;
         };
         PairingStarted: {
-            /** @description 10 letters and digits of ABCDEFGHJKLMNPQRSTUVWXYZ23456789. /pair reads only its letters and digits, upper-cased, so one typed in lower case or with a dash still pairs. */
             code: string;
-            /** @description Seconds the code works. */
             expires_in: number;
             /** Format: uuid */
             id: string;
@@ -349,17 +309,12 @@ export interface components {
         };
         PathError: {
             message: string;
-            /** @example devices.workers.laptop.cap */
             path: string;
         };
         Revision: {
             at: number | null;
             base: string | null;
             by: components["schemas"]["By"];
-            /**
-             * @description r0 is the empty start, before any revision.
-             * @example r42
-             */
             id: string;
         };
         RevisionView: {
@@ -395,15 +350,12 @@ export interface components {
             argv?: string[];
             fallback_model?: string;
             follow_up_argv?: string[];
-            /** @example codex/impl-model:high */
             model?: string;
             model_args?: string[];
             on?: boolean;
             type?: string;
         };
-        /** @description The work settings. A runner's env and credential-like keys are never part of it. The rules a write must pass: docs/core/settings.md. */
         Settings: {
-            /** @description Which channels are switched on, by name. A channel with no key is off. */
             channels?: {
                 [key: string]: boolean;
             };
@@ -412,15 +364,11 @@ export interface components {
                     [key: string]: components["schemas"]["Device"];
                 };
             };
-            /** @description New judgement to-dos of goal sessions, held until a set time. */
             todos?: {
-                /** @description How many are shown at set times in one day of the person's time zone. Five when unset. */
                 ceiling?: number;
-                /** @description The set times in the person's time zone. 09:00 and 18:00 when unset. */
                 times?: string[];
             };
             worker?: {
-                /** @description Per-agent access ceilings read at submit, distinct from runner access. Agent names use letters, digits, hyphens and underscores (up to 41 characters, starting with a letter or digit). Included in revisions and rollback like every work setting. */
                 access?: {
                     [key: string]: "read-only" | "workspace-write" | "full";
                 };
@@ -444,15 +392,10 @@ export interface components {
                 };
             };
         };
-        /** @description A settings event on /api/lina/events, one for each new revision: `revised` for a PATCH, `rolled_back` for a rollback. Refetch GET /work/settings. */
         SettingsChangeEvent: {
             at: number | null;
-            /** @description The revision, e.g. r42. */
             id: string;
-            /**
-             * @description The core sends `revised` and `rolled_back`. `outside` is the Python relay's, until it goes.
-             * @enum {string}
-             */
+            /** @enum {string} */
             kind: "revised" | "rolled_back" | "outside";
             /** @enum {string} */
             source: "settings";
@@ -460,31 +403,21 @@ export interface components {
         SettingsView: {
             at: number;
             errors: components["schemas"]["SourceError"][];
-            /** @description The id of the agent that is Lina, one of `GET /agents`. Absent when unset. Written only by `lina-core person set`. */
             lina_agent?: string;
-            /** @description The person's display name. Absent when none is set. `lina-core person set` writes it. */
             person_name?: string;
-            /**
-             * @description Present only when the person has a picture (`GET /person/avatar` of the board contract).
-             * @enum {boolean}
-             */
+            /** @enum {boolean} */
             person_picture?: true;
             revision: components["schemas"]["Revision"];
             settings: components["schemas"]["Settings"];
             version: number;
-            /** @description Empty: only the core's own validated writes change the settings, so they are never invalid. */
             warnings: components["schemas"]["PathError"][];
-            /** @description The id of the agent that watches all goals, one of `GET /agents`. Absent when unset, and then no agent watches them. Written only by `lina-core person set`. */
             watch_agent?: string;
-            /** @description Whether the core's owner-device gate admits this caller, so its PATCH and rollback are not refused 403. */
             writable: boolean;
         };
         SourceError: {
             message: string;
-            /** @example magpie */
             source: string;
         };
-        /** @description Served by the Python relay until it goes; the core answers Error. No path of this file declares it. */
         ValidationError: {
             detail: string;
             errors: components["schemas"]["PathError"][];
@@ -496,7 +429,6 @@ export interface components {
         };
     };
     responses: {
-        /** @description Refused. `invalid_limit`, `unknown_revision` and `invalid_route`. */
         CoreRefused: {
             headers: {
                 [name: string]: unknown;
@@ -505,7 +437,6 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `invalid_settings`: the settings would not be valid; nothing written. The message is the first fault as "<dotted path>: <why>", then " (+N more)" when there are more. */
         InvalidSettings: {
             headers: {
                 [name: string]: unknown;
@@ -514,7 +445,6 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `not_owner_device`: the caller is not one of the owner's devices or agent machines; nothing written. */
         NotOwnerDevice: {
             headers: {
                 [name: string]: unknown;
@@ -523,7 +453,6 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `precondition_required`: no If-Match; nothing written. */
         PreconditionRequired: {
             headers: {
                 [name: string]: unknown;
@@ -532,7 +461,6 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `stale`: the settings changed since the ETag sent; nothing written. The header carries the newest ETag. */
         Stale: {
             headers: {
                 ETag: components["headers"]["ETag"];
@@ -542,7 +470,6 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `store_error`: the store cannot be read or written. */
         StoreError: {
             headers: {
                 [name: string]: unknown;
@@ -551,7 +478,6 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `unauthorized`: no token, or a wrong one. */
         Unauthorized: {
             headers: {
                 [name: string]: unknown;
@@ -560,7 +486,6 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description The new revision; the newest one and no changes when the change changed nothing. */
         Written: {
             headers: {
                 ETag: components["headers"]["ETag"];
@@ -572,13 +497,11 @@ export interface components {
         };
     };
     parameters: {
-        /** @description The ETag of the settings read last (a leading W/ is ignored); missing = 428, not the newest = 412. */
         IfMatch: string;
         IfNoneMatch: string;
     };
     requestBodies: never;
     headers: {
-        /** @description "r<n>-<hash>": the revision and a hash of its settings. When `lina_agent`, `watch_agent`, a person's name or a person's picture is set, the hash covers those too, so a read after `lina-core person set` or a new picture is not a 304 of the previous body. With none of them set, the hash is of the settings alone. A read by a caller that may not write (`writable` false) answers "r<n>-<hash>-ro", so its next read is not a 304 once it may write. */
         ETag: string;
     };
     pathItems: never;
@@ -594,7 +517,6 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The connections. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -620,7 +542,6 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The device's token; only this answer carries it. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -629,24 +550,8 @@ export interface operations {
                     "application/json": components["schemas"]["Paired"];
                 };
             };
-            /** @description `invalid_code`: the body is not {code: text}. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `bad_code`: the code is unknown, used or past its time. */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
+            400: components["responses"]["NotOwnerDevice"];
+            401: components["responses"]["NotOwnerDevice"];
             500: components["responses"]["StoreError"];
         };
     };
@@ -661,10 +566,8 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The paired devices. */
             200: {
                 headers: {
-                    /** @description A hash of the view without its `at`. */
                     ETag?: string;
                     [name: string]: unknown;
                 };
@@ -672,7 +575,6 @@ export interface operations {
                     "application/json": components["schemas"]["PairingsView"];
                 };
             };
-            /** @description Unchanged since the ETag sent. */
             304: {
                 headers: {
                     [name: string]: unknown;
@@ -696,7 +598,6 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The pairing and its code; only this answer carries the code. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -705,15 +606,7 @@ export interface operations {
                     "application/json": components["schemas"]["PairingStarted"];
                 };
             };
-            /** @description `invalid_name`: the name, trimmed, is not 1 to 64 characters; nothing written. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
+            400: components["responses"]["NotOwnerDevice"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["NotOwnerDevice"];
             500: components["responses"]["StoreError"];
@@ -730,7 +623,6 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description `removed` false when the id names no pairing or one removed already, so a second removal answers the same state. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -755,7 +647,6 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The settings. */
             200: {
                 headers: {
                     ETag: components["headers"]["ETag"];
@@ -765,7 +656,6 @@ export interface operations {
                     "application/json": components["schemas"]["SettingsView"];
                 };
             };
-            /** @description Unchanged since the ETag sent. */
             304: {
                 headers: {
                     [name: string]: unknown;
@@ -780,7 +670,6 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description The ETag of the settings read last (a leading W/ is ignored); missing = 428, not the newest = 412. */
                 "If-Match": components["parameters"]["IfMatch"];
             };
             path?: never;
@@ -794,15 +683,7 @@ export interface operations {
         };
         responses: {
             200: components["responses"]["Written"];
-            /** @description `invalid_patch`: the body is not a JSON object; nothing written. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
+            400: components["responses"]["NotOwnerDevice"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["NotOwnerDevice"];
             412: components["responses"]["Stale"];
@@ -814,7 +695,6 @@ export interface operations {
     getWorkSettingsHistory: {
         parameters: {
             query?: {
-                /** @description Out of range, or not a whole number: 400 `invalid_limit`. */
                 limit?: number;
             };
             header?: never;
@@ -823,7 +703,6 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The history. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -842,14 +721,12 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description `r42` or `42`; one that names no revision is 404 `unknown_revision`. */
                 rev: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description The revision. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -874,7 +751,6 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The model list. */
             200: {
                 headers: {
                     ETag: components["headers"]["ETag"];
@@ -884,38 +760,20 @@ export interface operations {
                     "application/json": components["schemas"]["ModelsView"];
                 };
             };
-            /** @description Unchanged since the ETag sent. */
             304: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description `unauthorized`: no token, or a wrong one. */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `store_error`: the settings cannot be read. */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
+            401: components["responses"]["NotOwnerDevice"];
+            500: components["responses"]["NotOwnerDevice"];
         };
     };
     rollbackWorkSettings: {
         parameters: {
             query?: never;
             header: {
-                /** @description The ETag of the settings read last (a leading W/ is ignored); missing = 428, not the newest = 412. */
                 "If-Match": components["parameters"]["IfMatch"];
             };
             path?: never;
@@ -945,7 +803,6 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The runner. */
             200: {
                 headers: {
                     [name: string]: unknown;

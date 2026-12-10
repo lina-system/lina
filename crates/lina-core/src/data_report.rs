@@ -1,9 +1,4 @@
-//! `lina-core data report` (lina#104): the row count and a content hash of every table of every schema at one moment,
-//! and, against an earlier report, whether everything that report recorded is still there and only additions
-//! happened. It only reads.
-
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::fs;
 use std::ops::Add;
 use std::path::Path;
@@ -11,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::{IsolationLevel, Transaction};
 
-use crate::Error;
+use crate::{Error, owner_client};
 
 const VERSION: u32 = 1;
 
@@ -19,10 +14,8 @@ const VERSION: u32 = 1;
 struct Report {
     version: u32,
     database: String,
-    /// The store's clock, UTC.
     taken_at: String,
     server_version: String,
-    /// The snapshot the report was taken in (`pg_snapshot` as text): which transactions had ended by then.
     boundary: String,
     tables: Vec<Table>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -33,31 +26,11 @@ struct Report {
 struct Table {
     schema: String,
     table: String,
-    /// Sorted by name: the order each row's text is hashed in.
     columns: Vec<String>,
     rows: i64,
     hash: Digest,
 }
 
-impl Table {
-    fn name(&self) -> String {
-        format!("{}.{}", self.schema, self.table)
-    }
-
-    fn key(&self) -> (&str, &str) {
-        (&self.schema, &self.table)
-    }
-
-    fn part(&self) -> Part {
-        Part {
-            rows: self.rows,
-            hash: self.hash,
-        }
-    }
-}
-
-/// The sum, per 64-bit half and modulo 2^64, of the md5 of each row's text. A sum, so the hash of a set of rows is the
-/// hash of one part plus the hash of the rest, whatever the order.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 struct Digest {
@@ -67,66 +40,29 @@ struct Digest {
 
 impl Add for Digest {
     type Output = Self;
-
-    fn add(self, other: Self) -> Self {
+    fn add(self, o: Self) -> Self {
         Self {
-            high: self.high.wrapping_add(other.high),
-            low: self.low.wrapping_add(other.low),
+            high: self.high.wrapping_add(o.high),
+            low: self.low.wrapping_add(o.low),
         }
     }
 }
 
 impl From<Digest> for String {
-    fn from(digest: Digest) -> Self {
-        format!("{:016x}{:016x}", digest.high, digest.low)
+    fn from(d: Digest) -> Self {
+        format!("{:016x}{:016x}", d.high, d.low)
     }
 }
 
 impl TryFrom<String> for Digest {
     type Error = String;
-
     fn try_from(hex: String) -> Result<Self, String> {
-        let half = |part: Option<&str>| part.and_then(|part| u64::from_str_radix(part, 16).ok());
-        match (hex.len(), half(hex.get(..16)), half(hex.get(16..))) {
+        let h = |p: Option<&str>| p.and_then(|s| u64::from_str_radix(s, 16).ok());
+        match (hex.len(), h(hex.get(..16)), h(hex.get(16..))) {
             (32, Some(high), Some(low)) => Ok(Self { high, low }),
             _ => Err(format!("{hex} is not a hash of 32 hex digits")),
         }
     }
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Part {
-    rows: i64,
-    hash: Digest,
-}
-
-impl Add for Part {
-    type Output = Self;
-
-    fn add(self, other: Self) -> Self {
-        Self {
-            rows: self.rows + other.rows,
-            hash: self.hash + other.hash,
-        }
-    }
-}
-
-/// A table's rows split at a boundary: the row versions written before it, and those written since.
-#[derive(Clone, Copy, Default)]
-struct Split {
-    old: Part,
-    added: Part,
-}
-
-enum Outcome {
-    /// The before columns that are gone; none when the whole table is gone.
-    Missing(Vec<String>),
-    Same,
-    AddedRows(i64),
-    Changed {
-        before: i64,
-        now: i64,
-    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,32 +73,22 @@ enum Verdict {
     Changed,
 }
 
-impl fmt::Display for Verdict {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::OnlyAdditions => "only additions",
-            Self::Changed => "changed",
-        })
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 struct Compared {
     before_taken_at: String,
     before_database: String,
-    missing: Vec<Missing>,
+    missing: Vec<TableColumns>,
     changed: Vec<Changed>,
     added_tables: Vec<String>,
-    added_columns: Vec<Columns>,
+    added_columns: Vec<TableColumns>,
     added_rows: Vec<Rows>,
     same: usize,
     verdict: Verdict,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Missing {
+struct TableColumns {
     table: String,
-    /// Empty when the whole table is gone.
     columns: Vec<String>,
 }
 
@@ -174,150 +100,87 @@ struct Changed {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Columns {
-    table: String,
-    columns: Vec<String>,
-}
-
-#[derive(Serialize, Deserialize)]
 struct Rows {
     table: String,
     rows: i64,
 }
 
-/// Text output depends on these settings, so they are fixed: the same rows hash the same on any server and in any
-/// session. An empty search_path writes every regclass and type name with its schema.
-const SETTINGS: &str = "SET LOCAL TimeZone = 'UTC';
-    SET LOCAL DateStyle = 'ISO';
-    SET LOCAL IntervalStyle = 'postgres';
-    SET LOCAL bytea_output = 'hex';
-    SET LOCAL extra_float_digits = 1;
-    SET LOCAL lc_monetary = 'C';
-    SET LOCAL search_path = ''";
+type Part = (i64, Digest);
 
-const HEADER: &str = "SELECT current_user::text,
-        (SELECT rolsuper OR rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user),
-        current_database()::text,
-        to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
-        current_setting('server_version'),
-        pg_current_snapshot()::text";
+// Fix text formatting session locals so identical rows hash identically across servers.
+const SETTINGS: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO'; \
+    SET LOCAL IntervalStyle = 'postgres'; SET LOCAL bytea_output = 'hex'; \
+    SET LOCAL extra_float_digits = 1; SET LOCAL lc_monetary = 'C'; SET LOCAL search_path = ''";
 
-const TABLES: &str = "SELECT n.nspname::text, c.relname::text,
-        coalesce(array_agg(a.attname::text ORDER BY a.attname) FILTER (WHERE a.attname IS NOT NULL), '{}')
-    FROM pg_catalog.pg_class c
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    LEFT JOIN pg_catalog.pg_attribute a
-        ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
-    WHERE c.relkind = 'r'
-        AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-        AND n.nspname NOT LIKE 'pg\\_toast%'
-        AND n.nspname NOT LIKE 'pg\\_temp\\_%'
-    GROUP BY n.nspname, c.relname
-    ORDER BY n.nspname, c.relname";
+const HEADER: &str = "SELECT current_user::text, \
+    (SELECT rolsuper OR rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user), \
+    current_database()::text, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), \
+    current_setting('server_version'), pg_current_snapshot()::text";
 
-fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
+const TABLES: &str = "SELECT n.nspname::text, c.relname::text, \
+    coalesce(array_agg(a.attname::text ORDER BY a.attname) FILTER (WHERE a.attname IS NOT NULL), '{}') \
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+    LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = '' \
+    WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
+    AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp\\_%' \
+    GROUP BY n.nspname, c.relname ORDER BY n.nspname, c.relname";
 
-/// The query that splits a table's rows at the snapshot `$1`: per side, the count and the sums of the two halves of
-/// each row's md5 over `columns` in their order. A row version is old when the transaction that wrote it had ended
-/// in that snapshot; its 32-bit `xmin` is widened against this snapshot's 64-bit xmax, and 0 to 2 are frozen or
-/// bootstrap ids. The lowest id still running is not enough of a boundary: a transaction left open anywhere in the
-/// cluster would put every row committed after it began on the added side.
-fn scan_sql(schema: &str, table: &str, columns: &[String]) -> String {
-    let row: Vec<String> = columns
-        .iter()
-        .map(|column| format!("t.{}", quote(column)))
-        .collect();
-    format!(
-        "SELECT old, count(*),
-            sum(('x' || substr(h, 1, 16))::bit(64)::bigint)::text,
-            sum(('x' || substr(h, 17, 16))::bit(64)::bigint)::text
-        FROM (SELECT md5(ROW({row})::text) AS h, x < 3
-                OR pg_visible_in_snapshot((s.cur - ((s.cur - x) & 4294967295))::text::xid8, $1::text::pg_snapshot) AS old
-            FROM {schema}.{table} AS t,
-                (SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS cur) AS s,
-                LATERAL (SELECT t.xmin::text::bigint AS x) AS v) AS r
-        GROUP BY old",
-        row = row.join(", "),
-        schema = quote(schema),
-        table = quote(table),
-    )
+fn quote(id: &str) -> String {
+    format!("\"{}\"", id.replace('"', "\"\""))
 }
 
 async fn scan(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     schema: &str,
     table: &str,
     columns: &[String],
     boundary: &str,
-) -> Result<Split, Error> {
-    let mut split = Split::default();
-    for row in transaction
-        .query(&scan_sql(schema, table, columns), &[&boundary])
-        .await?
-    {
-        // Sums of signed 64-bit halves; the low 64 bits of the sum are the sum modulo 2^64.
-        let half = |index| {
-            row.get::<_, String>(index)
+) -> Result<(Part, Part), Error> {
+    let cols: Vec<_> = columns.iter().map(|c| format!("t.{}", quote(c))).collect();
+    let sql = format!(
+        "SELECT old, count(*), sum(('x' || substr(h, 1, 16))::bit(64)::bigint)::text, \
+         sum(('x' || substr(h, 17, 16))::bit(64)::bigint)::text \
+         FROM (SELECT md5(ROW({row})::text) AS h, x < 3 OR pg_visible_in_snapshot((s.cur - ((s.cur - x) & 4294967295))::text::xid8, $1::text::pg_snapshot) AS old \
+         FROM {s}.{t} AS t, (SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS cur) AS s, \
+         LATERAL (SELECT t.xmin::text::bigint AS x) AS v) AS r GROUP BY old",
+        row = cols.join(", "),
+        s = quote(schema),
+        t = quote(table)
+    );
+    let (mut old, mut added) = ((0, Digest::default()), (0, Digest::default()));
+    for r in tx.query(&sql, &[&boundary]).await? {
+        let half = |i| {
+            r.get::<_, String>(i)
                 .parse::<i128>()
-                .map(|sum| sum as u64)
-                .expect("a sum of bigints is an integer")
+                .map(|s| s as u64)
+                .expect("bigint sum")
         };
-        let part = Part {
-            rows: row.get(1),
-            hash: Digest {
+        let part = (
+            r.get(1),
+            Digest {
                 high: half(2),
                 low: half(3),
             },
-        };
-        if row.get(0) {
-            split.old = part;
+        );
+        if r.get(0) {
+            old = part;
         } else {
-            split.added = part;
+            added = part;
         }
     }
-    Ok(split)
-}
-
-/// Rows recorded before are still there when the old part matches them, or when old and added together do: a table
-/// written anew as a whole, as a restore into another database writes it.
-fn judge(before: Part, split: Split) -> Outcome {
-    if split.old == before {
-        match split.added.rows {
-            0 => Outcome::Same,
-            rows => Outcome::AddedRows(rows),
-        }
-    } else if split.old + split.added == before {
-        Outcome::Same
-    } else {
-        Outcome::Changed {
-            before: before.rows,
-            now: split.old.rows + split.added.rows,
-        }
-    }
-}
-
-fn read(path: &str) -> Result<Report, Error> {
-    let report: Report = serde_json::from_str(&fs::read_to_string(path)?)
-        .map_err(|error| Error::Storage(format!("{path}: {error}")))?;
-    if report.version != VERSION {
-        return Err(Error::Storage(format!(
-            "{path} is a report of version {}; this command reads version {VERSION}",
-            report.version
-        )));
-    }
-    Ok(report)
+    Ok((old, added))
 }
 
 async fn compare(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     before: &Report,
-    scanned: &[(Table, Split)],
+    scanned: &[(Table, (Part, Part))],
 ) -> Result<Compared, Error> {
-    let now: HashMap<(&str, &str), &(Table, Split)> =
-        scanned.iter().map(|pair| (pair.0.key(), pair)).collect();
-    let mut compared = Compared {
+    let now: HashMap<_, _> = scanned
+        .iter()
+        .map(|p| ((&*p.0.schema, &*p.0.table), p))
+        .collect();
+    let mut cmp = Compared {
         before_taken_at: before.taken_at.clone(),
         before_database: before.database.clone(),
         missing: Vec::new(),
@@ -328,153 +191,134 @@ async fn compare(
         same: 0,
         verdict: Verdict::OnlyAdditions,
     };
+    let diff = |a: &[String], b: &[String]| {
+        a.iter()
+            .filter(|c| !b.contains(c))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     for had in &before.tables {
-        let name = had.name();
-        let outcome = match now.get(&had.key()) {
-            None => Outcome::Missing(Vec::new()),
-            Some((table, split)) => {
-                let gone: Vec<String> = had
-                    .columns
-                    .iter()
-                    .filter(|column| !table.columns.contains(column))
-                    .cloned()
-                    .collect();
-                let added: Vec<String> = table
-                    .columns
-                    .iter()
-                    .filter(|column| !had.columns.contains(column))
-                    .cloned()
-                    .collect();
-                if !added.is_empty() {
-                    compared.added_columns.push(Columns {
-                        table: name.clone(),
-                        columns: added,
-                    });
-                }
-                if !gone.is_empty() {
-                    Outcome::Missing(gone)
-                } else if table.columns == had.columns {
-                    judge(had.part(), *split)
-                } else {
-                    let split = scan(
-                        transaction,
-                        &had.schema,
-                        &had.table,
-                        &had.columns,
-                        &before.boundary,
-                    )
-                    .await?;
-                    judge(had.part(), split)
-                }
-            }
+        let name = format!("{}.{}", had.schema, had.table);
+        let Some((t, split)) = now.get(&(&*had.schema, &*had.table)) else {
+            cmp.missing.push(TableColumns {
+                table: name,
+                columns: Vec::new(),
+            });
+            continue;
         };
-        match outcome {
-            Outcome::Missing(columns) => compared.missing.push(Missing {
+        let (gone, added) = (
+            diff(&had.columns, &t.columns),
+            diff(&t.columns, &had.columns),
+        );
+        if !added.is_empty() {
+            cmp.added_columns.push(TableColumns {
+                table: name.clone(),
+                columns: added,
+            });
+        }
+        if !gone.is_empty() {
+            cmp.missing.push(TableColumns {
                 table: name,
-                columns,
-            }),
-            Outcome::Same => compared.same += 1,
-            Outcome::AddedRows(rows) => compared.added_rows.push(Rows { table: name, rows }),
-            Outcome::Changed { before, now } => compared.changed.push(Changed {
+                columns: gone,
+            });
+            continue;
+        }
+        let (old, new) = if t.columns == had.columns {
+            *split
+        } else {
+            scan(tx, &had.schema, &had.table, &had.columns, &before.boundary).await?
+        };
+        let (prev, total) = ((had.rows, had.hash), (old.0 + new.0, old.1 + new.1));
+        if old == prev {
+            if new.0 == 0 {
+                cmp.same += 1;
+            } else {
+                cmp.added_rows.push(Rows {
+                    table: name,
+                    rows: new.0,
+                });
+            }
+        } else if total == prev {
+            // Whole-table rewrite (such as a dump/restore) moves all rows past the old snapshot.
+            cmp.same += 1;
+        } else {
+            cmp.changed.push(Changed {
                 table: name,
-                before_rows: before,
-                rows: now,
-            }),
+                before_rows: prev.0,
+                rows: total.0,
+            });
         }
     }
-    let had: HashSet<(&str, &str)> = before.tables.iter().map(Table::key).collect();
-    compared.added_tables = scanned
+    let had: HashSet<_> = before
+        .tables
         .iter()
-        .filter(|(table, _)| !had.contains(&table.key()))
-        .map(|(table, _)| table.name())
+        .map(|t| (&*t.schema, &*t.table))
         .collect();
-    if !compared.missing.is_empty() || !compared.changed.is_empty() {
-        compared.verdict = Verdict::Changed;
+    cmp.added_tables = scanned
+        .iter()
+        .filter(|(t, _)| !had.contains(&(&*t.schema, &*t.table)))
+        .map(|(t, _)| format!("{}.{}", t.schema, t.table))
+        .collect();
+    if !cmp.missing.is_empty() || !cmp.changed.is_empty() {
+        cmp.verdict = Verdict::Changed;
     }
-    Ok(compared)
+    Ok(cmp)
 }
 
-fn print(compared: &Compared) {
-    println!("verdict: {}", compared.verdict);
-    println!("same: {} tables", compared.same);
-    for missing in &compared.missing {
-        match missing.columns.as_slice() {
-            [] => println!("missing table: {}", missing.table),
-            columns => println!(
-                "missing columns: {} ({})",
-                missing.table,
-                columns.join(", ")
-            ),
-        }
-    }
-    for changed in &compared.changed {
-        println!(
-            "changed: {} ({} rows before, {} now)",
-            changed.table, changed.before_rows, changed.rows
-        );
-    }
-    for table in &compared.added_tables {
-        println!("added table: {table}");
-    }
-    for added in &compared.added_columns {
-        println!(
-            "added columns: {} ({})",
-            added.table,
-            added.columns.join(", ")
-        );
-    }
-    for added in &compared.added_rows {
-        println!("added rows: {} ({})", added.table, added.rows);
-    }
-}
-
-/// With the owner's connection string: row-level security hides other agents' rows from lina_app.
 pub async fn run(file: &str, flags: &[&str]) -> Result<(), Error> {
     let before = match flags {
         [] => None,
-        ["--before", path] => Some(read(path)?),
+        ["--before", path] => {
+            let r: Report = serde_json::from_str(&fs::read_to_string(path)?)
+                .map_err(|e| Error::Storage(format!("{path}: {e}")))?;
+            if r.version != VERSION {
+                return Err(Error::Storage(format!(
+                    "{path} is a report of version {}; this command reads version {VERSION}",
+                    r.version
+                )));
+            }
+            Some(r)
+        }
         _ => return Err(Error::Usage),
     };
     if Path::new(file).try_exists()? {
         return Err(Error::Storage(format!("{file} already exists")));
     }
-    let mut client = crate::owner_client().await?;
-    // One snapshot for every table, so the report is one moment.
-    let transaction = client
+    let mut client = owner_client().await?;
+    let tx = client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
         .read_only(true)
         .start()
         .await?;
-    transaction.batch_execute(SETTINGS).await?;
-    let header = transaction.query_one(HEADER, &[]).await?;
-    let role: String = header.get(0);
+    tx.batch_execute(SETTINGS).await?;
+    let header = tx.query_one(HEADER, &[]).await?;
     if !header.get::<_, bool>(1) {
+        let role: String = header.get(0);
         return Err(Error::Storage(format!(
             "the role {role} is neither a superuser nor bypasses row-level security, so it would count only the \
              rows its policies show; connect as the store's owner"
         )));
     }
     let own: String = header.get(5);
-    let boundary = before.as_ref().map_or(&own, |before| &before.boundary);
+    let boundary = before.as_ref().map_or(&own, |b| &b.boundary);
 
     let mut scanned = Vec::new();
-    for row in transaction.query(TABLES, &[]).await? {
+    for row in tx.query(TABLES, &[]).await? {
         let (schema, table, columns): (String, String, Vec<String>) =
             (row.get(0), row.get(1), row.get(2));
-        let split = scan(&transaction, &schema, &table, &columns, boundary).await?;
-        let all = split.old + split.added;
-        let table = Table {
+        let (old, added) = scan(&tx, &schema, &table, &columns, boundary).await?;
+        let t = Table {
             schema,
             table,
             columns,
-            rows: all.rows,
-            hash: all.hash,
+            rows: old.0 + added.0,
+            hash: old.1 + added.1,
         };
-        scanned.push((table, split));
+        scanned.push((t, (old, added)));
     }
     let compared = match &before {
-        Some(before) => Some(compare(&transaction, before, &scanned).await?),
+        Some(before) => Some(compare(&tx, before, &scanned).await?),
         None => None,
     };
     let report = Report {
@@ -483,7 +327,7 @@ pub async fn run(file: &str, flags: &[&str]) -> Result<(), Error> {
         taken_at: header.get(3),
         server_version: header.get(4),
         boundary: own,
-        tables: scanned.into_iter().map(|(table, _)| table).collect(),
+        tables: scanned.into_iter().map(|(t, _)| t).collect(),
         compared,
     };
 
@@ -491,18 +335,43 @@ pub async fn run(file: &str, flags: &[&str]) -> Result<(), Error> {
     let json = serde_json::to_string_pretty(&report).map_err(std::io::Error::other)?;
     fs::write(&partial, json + "\n")?;
     fs::rename(&partial, file)?;
-    let rows: i64 = report.tables.iter().map(|table| table.rows).sum();
+    let rows: i64 = report.tables.iter().map(|t| t.rows).sum();
     println!("{} tables, {rows} rows, {file}", report.tables.len());
-    match &report.compared {
-        Some(compared) => {
-            print(compared);
-            match compared.verdict {
-                Verdict::OnlyAdditions => Ok(()),
-                Verdict::Changed => Err(Error::Storage(
-                    "something the before report recorded is missing or changed".to_owned(),
-                )),
-            }
+    let Some(c) = &report.compared else {
+        return Ok(());
+    };
+    let v = if c.verdict == Verdict::OnlyAdditions {
+        "only additions"
+    } else {
+        "changed"
+    };
+    println!("verdict: {v}\nsame: {} tables", c.same);
+    for m in &c.missing {
+        match m.columns.as_slice() {
+            [] => println!("missing table: {}", m.table),
+            cols => println!("missing columns: {} ({})", m.table, cols.join(", ")),
         }
-        None => Ok(()),
+    }
+    for ch in &c.changed {
+        println!(
+            "changed: {} ({} rows before, {} now)",
+            ch.table, ch.before_rows, ch.rows
+        );
+    }
+    for t in &c.added_tables {
+        println!("added table: {t}");
+    }
+    for a in &c.added_columns {
+        println!("added columns: {} ({})", a.table, a.columns.join(", "));
+    }
+    for a in &c.added_rows {
+        println!("added rows: {} ({})", a.table, a.rows);
+    }
+    if c.verdict == Verdict::OnlyAdditions {
+        Ok(())
+    } else {
+        Err(Error::Storage(
+            "something the before report recorded is missing or changed".into(),
+        ))
     }
 }

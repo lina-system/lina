@@ -132,6 +132,7 @@ import { isEnoent, isFsError, logger } from "@oh-my-pi/pi-utils";
 import { assertNotHeldOpen } from "@oh-my-pi/pi-utils/held-file";
 import type { BunFile } from "bun";
 import type { ExtensionContext } from "../extensibility/extensions/types";
+import type { FileDiagnosticsResult } from "./details/edit";
 import { resolveSyscallTarget } from "./path-utils";
 
 /** A denied write, captured for a registered fallback to retry through a privileged channel. */
@@ -467,4 +468,35 @@ export async function writeFileWithFallback(dst: string, content: string, file?:
 			throw error;
 		}
 	}
+}
+
+export interface WritethroughResult {
+	finalContent: string;
+	diagnostics?: FileDiagnosticsResult;
+}
+
+export type WritethroughCommitHook = (content: string) => void | Promise<void>;
+
+export type WritethroughCallback = (
+	dst: string,
+	content: string,
+	signal?: AbortSignal,
+	file?: BunFile,
+	batch?: unknown,
+	getDeferred?: unknown,
+	onCommitted?: WritethroughCommitHook,
+) => Promise<WritethroughResult>;
+
+export async function writethroughNoop(
+	dst: string,
+	content: string,
+	_signal?: AbortSignal,
+	file?: BunFile,
+	_batch?: unknown,
+	_getDeferred?: unknown,
+	onCommitted?: WritethroughCommitHook,
+): Promise<WritethroughResult> {
+	await writeFileWithFallback(dst, content, file);
+	await onCommitted?.(content);
+	return { finalContent: content };
 }

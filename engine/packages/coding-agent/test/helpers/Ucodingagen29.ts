@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, spyOn } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
-import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
 import { clearCache as clearFsCache } from "@oh-my-pi/pi-coding-agent/capability/fs";
 import { getAgentDir, getConfigRootDir, setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
 
@@ -55,18 +54,6 @@ export async function initGitWithCommit(dir: string): Promise<void> {
 	await runGit(dir, "config", "user.email", "test@example.com");
 	await runGit(dir, "config", "user.name", "Test");
 	await runGit(dir, "commit", "-q", "-m", "seed");
-}
-
-export function headlessArgs(argv: string[], sessionDir: string) {
-	return {
-		...parseArgs(argv),
-		noExtensions: true,
-		noSkills: true,
-		noRules: true,
-		noTools: true,
-		noLsp: true,
-		sessionDir,
-	};
 }
 
 const xdgPaths = ["XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"];

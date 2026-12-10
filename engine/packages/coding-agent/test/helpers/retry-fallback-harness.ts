@@ -5,7 +5,6 @@ import { createCompactionSummaryMessage } from "@oh-my-pi/pi-agent-core/compacti
 import type { Api, AssistantMessage, Context, Model, ModelUsageHealth, ToolCall } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import { createMockModel, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
-import { CodexApiError } from "@oh-my-pi/pi-ai/providers/openai-codex/response-handler";
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
@@ -15,7 +14,6 @@ import type { AgentSessionConfig } from "@oh-my-pi/pi-coding-agent/session/agent
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { __resetDirsFromEnvForTests, TempDir } from "@oh-my-pi/pi-utils";
-import { initTheme } from "../../src/ui/theme/service";
 import { restoreEnvValue } from "./settings-test-state";
 
 export const SONNET = "anthropic/claude-sonnet-4-5";
@@ -158,30 +156,6 @@ export function retriesExhaustedErrorStream(model: Model<Api>): AssistantMessage
 		errorStatus: 503,
 		errorMessage: "Gemini API error (503): The model is overloaded.",
 		errorId: AIError.create(AIError.Flag.Transient, AIError.Flag.RetriesExhausted),
-	});
-}
-
-/** Finalize a real Codex `turn_rate_limit_exceeded` 429 the way the provider does. */
-export async function finalizeCodexCapacityError(retryAfterSeconds: string): Promise<AIError.FinalizeResult> {
-	const body = {
-		error: {
-			type: "rate_limit_error",
-			code: "turn_rate_limit_exceeded",
-			message: "Codex is at capacity, please try again later",
-		},
-	};
-	const response = new Response(JSON.stringify(body), {
-		status: 429,
-		headers: {
-			"retry-after": retryAfterSeconds,
-			"x-codex-primary-used-percent": "14",
-			"x-codex-primary-reset-at": String(Math.floor(Date.now() / 1000) + 3 * 60 * 60),
-		},
-	});
-	return AIError.finalize(await CodexApiError.fromResponse(response), {
-		api: "openai-codex-responses",
-		provider: "openai-codex",
-		model: "gpt-5.6-sol",
 	});
 }
 
@@ -354,7 +328,6 @@ export function useRetryFallbackHarness(): RetryFallbackHarness {
 
 	beforeAll(async () => {
 		tempDir = TempDir.createSync("@pi-retry-fallback-");
-		initTheme();
 		authStorage = await AuthStorage.create(path.join(tempDir.path(), "testauth.db"));
 		for (const provider of [
 			"anthropic",

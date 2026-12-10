@@ -8,11 +8,8 @@ use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
 use reqwest::{Client, Response, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc::Sender;
 
-use super::{
-    Completion, Embed, MAX_TEXT, Message, Model, ModelError, Out, Purpose, Request, WIDTH, stream,
-};
+use super::{Completion, Embed, MAX_TEXT, Message, ModelError, Purpose, Request, WIDTH, stream};
 use crate::failure::Cause;
 use crate::store::{Store, StoreError, Transaction};
 
@@ -25,46 +22,42 @@ const MAX_DETAIL_CHARS: usize = 512;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// A search waits on its query's vector inside a tool call, so a call that hangs must fail well within the tool limit.
 const EMBED_TIMEOUT: Duration = Duration::from_secs(30);
-/// The one short text of the start-up embeddings call.
 const PROBE_TEXT: &str = "ping";
-/// The bare model id. A route prefix belongs to one gateway, so it is not part of the default. The name keys every
-/// stored vector.
+/// The bare model id; the name keys every stored vector.
 const EMBEDDING_MODEL: &str = "qwen3-embedding-8b";
+const ENGINE_MAX_OUTPUT: u64 = 16_384;
 
-/// The one model client: magpie's OpenAI-compatible chat completions, streamed.
+pub(crate) const TOO_LONG: [&str; 5] = [
+    "context length",
+    "context window",
+    "maximum context",
+    "prompt is too long",
+    "too many tokens",
+];
+
+/// Magpie's OpenAI-compatible chat completions client, streamed.
 pub struct Magpie {
     http: Client,
     endpoint: Url,
     key: String,
     authorization: HeaderValue,
     embedding_model: String,
-    /// Set when the embed refiner must not ask again. The start-up embeddings call or a later one was refused as an
-    /// unknown model, or the start-up call answered a vector narrower than the store's.
     embed_stopped: Arc<AtomicBool>,
-    /// The models that refused a request with image parts, for the life of the process: magpie alone knows which take
-    /// images, so a model's later requests carry the summary of each message with images straight away.
+    /// Models that refused image parts in this process; later requests carry only text summaries.
     refused: Mutex<HashSet<String>>,
-    /// Where each chat request is recorded. A client that reads the gateway's lists has none.
     store: Option<Store>,
 }
 
-/// One chat request that reached the gateway: when it started and the reply to read.
 struct Sent {
     response: Response,
     started: SystemTime,
     began: Instant,
 }
 
-/// The most tokens the engine asks a model to write in one answer. The core's own requests name none and leave it to
-/// the gateway; the engine's model table needs a number.
-const ENGINE_MAX_OUTPUT: u64 = 16_384;
-
-/// What `memory.model_calls` keeps of one request's course.
 pub(crate) struct Course {
     pub(crate) started: SystemTime,
     pub(crate) duration: Duration,
     pub(crate) first_token: Option<Duration>,
-    /// In the gateway's shape: `prompt_tokens`, `completion_tokens`, `total_tokens` and the rest.
     pub(crate) usage: Option<Value>,
     pub(crate) failed: bool,
 }
@@ -73,12 +66,35 @@ fn millis(duration: Duration) -> i32 {
     i32::try_from(duration.as_millis()).unwrap_or(i32::MAX)
 }
 
+fn final_err(cause: Cause, message: impl Into<String>) -> ModelError {
+    ModelError::Final {
+        cause,
+        message: message.into(),
+    }
+}
+
+async fn http_error(response: &mut Response, key: &str) -> (u16, Value, String) {
+    let status = response.status().as_u16();
+    let body = if (400..600).contains(&status) {
+        tokio::time::timeout(Duration::from_secs(1), error_body(response))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    }
+    .unwrap_or(Value::Null);
+    let message = failure(
+        &format!("magpie returned HTTP {status}"),
+        error_message(&body),
+        key,
+    );
+    (status, body, message)
+}
+
 impl Magpie {
     pub fn new(base_url: &str, api_key: &str) -> Result<Self, ModelError> {
-        Self::build(base_url, api_key).map_err(|message| ModelError::Final {
-            cause: Cause::Unreachable,
-            message,
-        })
+        Self::build(base_url, api_key).map_err(|msg| final_err(Cause::Unreachable, msg))
     }
 
     fn build(base_url: &str, api_key: &str) -> Result<Self, String> {
@@ -113,8 +129,6 @@ impl Magpie {
         })
     }
 
-    /// `model` as the engine reaches it through this gateway (docs/core/engine.md): the base URL and key this client
-    /// was made with. The address and key reach the engine only in the `open` frame.
     pub fn engine_model(
         &self,
         model: &str,
@@ -133,24 +147,20 @@ impl Magpie {
         }
     }
 
-    /// Remembers that `model` refuses image parts, after it took the same request without them.
     pub(crate) fn refuse(&self, model: &str) {
         self.refused().insert(model.to_owned());
     }
 
-    /// The same client with `model` embedding in place of the default.
     pub fn with_embedding_model(mut self, model: String) -> Self {
         self.embedding_model = model;
         self
     }
 
-    /// The same client, writing a row of `memory.model_calls` for each chat request it sends.
     pub fn recording(mut self, store: Store) -> Self {
         self.store = Some(store);
         self
     }
 
-    /// The embeddings client beside this one: the same connection pool, base URL and key.
     pub fn embedding(&self) -> Embedding {
         Embedding {
             http: self.http.clone(),
@@ -162,11 +172,7 @@ impl Magpie {
         }
     }
 
-    /// Asks the gateway to embed one short text with the embedding model, as the refiner will, and stops the refiner
-    /// when the gateway refuses the name as unknown or answers a vector narrower than the store's. A name that answers
-    /// is on, whether or not `GET /models` lists it. A call that fails for another reason (the gateway unreachable, a
-    /// 5xx, a limit, no answer within the read timeout) leaves the refiner to try, as an unread list did, and a later
-    /// refusal of the name stops it.
+    /// Probes the embedding model at startup; stops the refiner only on unknown model or narrow vectors.
     pub async fn probe_embedding(&self) {
         let embedding = self.embedding();
         let texts = [PROBE_TEXT.to_owned()];
@@ -181,7 +187,7 @@ impl Magpie {
                 }
             }
             Ok(Err(error)) if crate::refine::embed::unknown_model(&error) => {
-                crate::refine::embed::report_unknown(&embedding, error);
+                crate::refine::embed::report_unknown(&embedding, error)
             }
             Ok(Err(error)) => eprintln!(
                 "lina-core: the embedding model {} was not checked at start: {}",
@@ -196,7 +202,6 @@ impl Magpie {
         }
     }
 
-    /// The URL of `path` below the base URL.
     fn below(&self, path: &str) -> Url {
         let mut url = self.endpoint.clone();
         let base = url.path().trim_end_matches("/chat/completions").to_owned();
@@ -204,70 +209,44 @@ impl Magpie {
         url
     }
 
-    /// Sends the request with the image parts of its owner's messages and tool results, unless its model refused them
-    /// before. A model that refuses them gets the same request once more with their summaries, and is remembered when
-    /// it takes that.
-    async fn send(&self, request: &Request<'_>) -> Result<Sent, ModelError> {
-        let images = request.messages.iter().any(|message| {
-            matches!(message, Message::User { parts, .. } | Message::Tool { parts, .. } if !parts.is_empty())
-        }) && !self.refused().contains(request.model);
-        match self.post(request, images).await {
-            Err(ModelError::Final { .. }) if images => {
-                let response = self.post(request, false).await?;
-                self.refuse(request.model);
-                Ok(response)
-            }
-            answer => answer,
-        }
-    }
-
-    fn refused(&self) -> MutexGuard<'_, HashSet<String>> {
-        self.refused.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// One POST, which has its row: a failed one writes it here, and a reply that came is read by [`Model::complete`],
-    /// which writes the row when the reply ends.
-    async fn post(&self, request: &Request<'_>, images: bool) -> Result<Sent, ModelError> {
-        let started = SystemTime::now();
-        let began = Instant::now();
-        match self.open(request, images).await {
+    async fn post(&self, request: &Request<'_>) -> Result<Sent, ModelError> {
+        let (started, began) = (SystemTime::now(), Instant::now());
+        match self.open(request).await {
             Ok(response) => Ok(Sent {
                 response,
                 started,
                 began,
             }),
             Err(error) => {
-                let course = Course {
-                    started,
-                    duration: began.elapsed(),
-                    first_token: None,
-                    usage: None,
-                    failed: true,
-                };
-                self.record(request, course).await;
+                self.record(
+                    request,
+                    Course {
+                        started,
+                        duration: began.elapsed(),
+                        first_token: None,
+                        usage: None,
+                        failed: true,
+                    },
+                )
+                .await;
                 Err(error)
             }
         }
     }
 
-    /// Writes the row of one request. A row that cannot be written is reported and never fails the call.
     async fn record(&self, request: &Request<'_>, course: Course) {
-        let Some(store) = &self.store else {
-            return;
-        };
+        let Some(store) = &self.store else { return };
         let written = match request.purpose.agent() {
             Some(agent) => {
                 store
-                    .scoped(agent, async |transaction| {
-                        record(transaction, request.purpose, request.model, &course).await
+                    .scoped(agent, async |tx| {
+                        record(tx, request.purpose, request.model, &course).await
                     })
                     .await
             }
             None => {
                 store
-                    .shared(async |transaction| {
-                        record(transaction, request.purpose, request.model, &course).await
-                    })
+                    .shared(async |tx| record(tx, request.purpose, request.model, &course).await)
                     .await
             }
         };
@@ -276,26 +255,23 @@ impl Magpie {
         }
     }
 
-    async fn open(&self, request: &Request<'_>, images: bool) -> Result<Response, ModelError> {
+    fn refused(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.refused.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn open(&self, request: &Request<'_>) -> Result<Response, ModelError> {
         let session = session_header(request.conversation)?;
         let messages: Vec<Value> =
             std::iter::once(json!({"role": "system", "content": request.system}))
-                .chain(request.messages.iter().map(|each| message(each, images)))
+                .chain(request.messages.iter().map(message))
                 .collect();
-        let mut body = json!({
+        let body = json!({
             "model": request.model,
             "reasoning_effort": request.effort,
             "stream": true,
             "stream_options": {"include_usage": true},
             "messages": messages,
         });
-        if !request.tools.is_empty() {
-            body["tools"] = request
-                .tools
-                .iter()
-                .map(|function| json!({"type": "function", "function": function}))
-                .collect();
-        }
         let mut response = self
             .http
             .post(self.endpoint.clone())
@@ -312,31 +288,18 @@ impl Magpie {
         if response.status().is_success() {
             return Ok(response);
         }
-        let status = response.status().as_u16();
         let after = response
             .headers()
             .get(RETRY_AFTER)
-            .and_then(|value| value.to_str().ok()?.parse().ok())
+            .and_then(|v| v.to_str().ok()?.parse().ok())
             .map(Duration::from_secs);
-        let body = if (400..600).contains(&status) {
-            tokio::time::timeout(Duration::from_secs(1), error_body(&mut response))
-                .await
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        let message = failure(
-            &format!("magpie returned HTTP {status}"),
-            error_message(body.as_ref().unwrap_or(&Value::Null)),
-            &self.key,
-        );
+        let (status, body, message) = http_error(&mut response, &self.key).await;
         Err(match status {
+            // The header is the provider's: a wait past the clock's range names no time.
             429 => ModelError::Retry {
                 after,
                 cause: Cause::Limit {
-                    // The header is the provider's: a wait past the clock's range names no time.
-                    resets: after.and_then(|after| SystemTime::now().checked_add(after)),
+                    resets: after.and_then(|a| SystemTime::now().checked_add(a)),
                 },
                 message,
             },
@@ -345,34 +308,20 @@ impl Magpie {
                 cause: Cause::Unreachable,
                 message,
             },
-            _ if too_long(status, body.as_ref().unwrap_or(&Value::Null)) => {
-                ModelError::TooLong { message }
-            }
-            400..=499 => ModelError::Final {
-                cause: Cause::Refused,
-                message,
-            },
-            _ => ModelError::Final {
-                cause: Cause::Unreachable,
-                message,
-            },
+            _ if too_long(status, &body) => ModelError::TooLong { message },
+            400..=499 => final_err(Cause::Refused, message),
+            _ => final_err(Cause::Unreachable, message),
         })
     }
-}
 
-impl Magpie {
-    /// One GET below the base URL, as JSON. A read never waits on magpie longer than READ_TIMEOUT. The error says
-    /// what failed and never repeats what magpie answered: it is shown to the app.
+    /// One GET below the base URL, as JSON, within READ_TIMEOUT.
     pub async fn read(&self, route: &str) -> Result<Value, ModelError> {
         let (path, query) = route
             .split_once('?')
-            .map_or((route, None), |(path, query)| (path, Some(query)));
+            .map_or((route, None), |(p, q)| (p, Some(q)));
         let mut url = self.below(path);
         url.set_query(query);
-        let fail = |what: &str| ModelError::Final {
-            cause: Cause::Unreachable,
-            message: format!("magpie GET {path}: {what}"),
-        };
+        let fail = |what: &str| final_err(Cause::Unreachable, format!("magpie GET {path}: {what}"));
         let response = self
             .http
             .get(url)
@@ -386,21 +335,15 @@ impl Magpie {
         }
         response.json().await.map_err(|_| fail("answered no JSON"))
     }
-}
 
-impl Model for Magpie {
-    async fn complete(
-        &self,
-        request: Request<'_>,
-        text: Sender<Out>,
-    ) -> Result<Completion, ModelError> {
-        let sent = self.send(&request).await?;
+    pub async fn complete(&self, request: Request<'_>) -> Result<Completion, ModelError> {
+        let sent = self.post(&request).await?;
         let label = format!(
             "{} {} {}",
             request.conversation, request.model, request.effort
         );
         let mut first = None;
-        let result = stream::read(sent.response, &text, &self.key, &label, &mut first).await;
+        let result = stream::read(sent.response, &self.key, &label, &mut first).await;
         let course = Course {
             started: sent.started,
             duration: sent.began.elapsed(),
@@ -440,8 +383,6 @@ pub(crate) async fn record(
     Ok(())
 }
 
-/// Magpie's embeddings. A failed call is not repeated here: the refine loop asks again at its next wake, and a search
-/// answers from its words. A model the gateway refuses as unknown is not asked again.
 #[derive(Clone)]
 pub struct Embedding {
     http: Client,
@@ -453,35 +394,15 @@ pub struct Embedding {
 }
 
 impl Embedding {
-    /// Whether the embed refiner may ask.
     pub(crate) fn asking(&self) -> bool {
         !self.stopped.load(Ordering::Relaxed)
     }
-
-    /// The gateway refused the model as unknown. The refiner does not ask again until the process starts again.
     pub(crate) fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
     }
-}
 
-#[derive(Deserialize)]
-struct Embedded {
-    data: Vec<Vector>,
-}
-
-#[derive(Deserialize)]
-struct Vector {
-    index: usize,
-    embedding: Vec<f32>,
-}
-
-impl Embedding {
-    /// One embeddings call, the vectors as the gateway answered them.
     async fn fetch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
-        let fail = |message| ModelError::Final {
-            cause: Cause::Unreachable,
-            message,
-        };
+        let fail = |msg| final_err(Cause::Unreachable, msg);
         let input: Vec<&str> = texts
             .iter()
             .map(|text| {
@@ -495,38 +416,24 @@ impl Embedding {
             .post(self.endpoint.clone())
             .header(AUTHORIZATION, self.authorization.clone())
             .timeout(EMBED_TIMEOUT)
-            .json(&json!({
-                "model": self.model,
-                "input": input,
-                "encoding_format": "float",
-                "dimensions": WIDTH,
-            }))
+            .json(&json!({"model": self.model, "input": input, "encoding_format": "float", "dimensions": WIDTH}))
             .send()
             .await
             .map_err(|error| fail(transport(&error, &self.key)))?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = tokio::time::timeout(Duration::from_secs(1), error_body(&mut response))
-                .await
-                .ok()
-                .flatten();
-            let message = failure(
-                &format!("magpie returned HTTP {}", status.as_u16()),
-                error_message(body.as_ref().unwrap_or(&Value::Null)),
-                &self.key,
-            );
-            if too_long(status.as_u16(), body.as_ref().unwrap_or(&Value::Null)) {
+        if !response.status().is_success() {
+            let (status, body, message) = http_error(&mut response, &self.key).await;
+            if too_long(status, &body) {
                 return Err(ModelError::TooLong { message });
             }
-            // A 404 is the model, and the same name will 404 on the next pass. A limit or an unreachable gateway is
-            // not, so those stay failures the refiner asks again.
-            if status.as_u16() == 404 {
-                return Err(ModelError::Final {
-                    cause: Cause::Refused,
-                    message,
-                });
-            }
-            return Err(fail(message));
+            // A 404 is the model; limits or unreachable gateways stay retryable on later passes.
+            return Err(final_err(
+                if status == 404 {
+                    Cause::Refused
+                } else {
+                    Cause::Unreachable
+                },
+                message,
+            ));
         }
         let mut answer: Embedded = response
             .json()
@@ -548,15 +455,28 @@ impl Embedding {
     }
 }
 
+#[derive(Deserialize)]
+struct Embedded {
+    data: Vec<Vector>,
+}
+
+#[derive(Deserialize)]
+struct Vector {
+    index: usize,
+    embedding: Vec<f32>,
+}
+
 impl Embed for Embedding {
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
         self.fetch(texts)
             .await?
             .into_iter()
-            .map(|vector| {
-                matryoshka(vector).ok_or_else(|| ModelError::Final {
-                    cause: Cause::Unreachable,
-                    message: format!("magpie answered a vector narrower than {WIDTH}"),
+            .map(|v| {
+                matryoshka(v).ok_or_else(|| {
+                    final_err(
+                        Cause::Unreachable,
+                        format!("magpie answered a vector narrower than {WIDTH}"),
+                    )
                 })
             })
             .collect()
@@ -573,29 +493,21 @@ fn matryoshka(mut vector: Vec<f32>) -> Option<Vec<f32>> {
         return None;
     }
     vector.truncate(WIDTH);
-    let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
     // A zero vector stays zero rather than turning into NaN.
-    let norm = norm.max(f32::MIN_POSITIVE);
-    vector.iter_mut().for_each(|value| *value /= norm);
+    let norm = vector
+        .iter()
+        .map(|v| v * v)
+        .sum::<f32>()
+        .sqrt()
+        .max(f32::MIN_POSITIVE);
+    vector.iter_mut().for_each(|v| *v /= norm);
     Some(vector)
 }
 
-/// A user or tool message's content is its parts when the request sends images, else its text.
-fn message(message: &Message, images: bool) -> Value {
+fn message(message: &Message) -> Value {
     match message {
-        Message::User { parts, .. } if images && !parts.is_empty() => {
-            json!({"role": "user", "content": parts})
-        }
         Message::User { content, .. } => json!({"role": "user", "content": content}),
-        Message::Assistant { content, calls } if calls.is_empty() => {
-            json!({"role": "assistant", "content": content})
-        }
-        Message::Assistant { content, calls } => {
-            json!({"role": "assistant", "content": content, "tool_calls": calls})
-        }
-        Message::Tool { call, parts, .. } if images && !parts.is_empty() => {
-            json!({"role": "tool", "tool_call_id": call, "content": parts})
-        }
+        Message::Assistant { content, .. } => json!({"role": "assistant", "content": content}),
         Message::Tool { call, content, .. } => {
             json!({"role": "tool", "tool_call_id": call, "content": content})
         }
@@ -644,27 +556,18 @@ async fn error_body(response: &mut Response) -> Option<Value> {
     serde_json::from_slice(&body).ok()
 }
 
-/// The words providers refuse an over-long prompt with, as magpie passes them on.
-pub(crate) const TOO_LONG: [&str; 5] = [
-    "context length",
-    "context window",
-    "maximum context",
-    "prompt is too long",
-    "too many tokens",
-];
-
-/// Whether magpie refused the request as longer than the model's context window.
 fn too_long(status: u16, body: &Value) -> bool {
     let error = body.get("error").filter(|v| v.is_object()).unwrap_or(body);
     let message = error_message(body).to_lowercase();
     matches!(status, 400 | 413)
         && (error["code"] == "context_length_exceeded"
-            || TOO_LONG.iter().any(|words| message.contains(words)))
+            || TOO_LONG.iter().any(|w| message.contains(w)))
 }
 
 pub(super) fn error_message(body: &Value) -> &str {
-    let error = body.get("error").filter(|v| v.is_object()).unwrap_or(body);
-    error["message"].as_str().unwrap_or_default()
+    body.get("error").filter(|v| v.is_object()).unwrap_or(body)["message"]
+        .as_str()
+        .unwrap_or_default()
 }
 
 pub(super) fn transport(error: &reqwest::Error, key: &str) -> String {
@@ -684,15 +587,19 @@ pub(super) fn failure(context: &str, detail: &str, key: &str) -> String {
     if clean.is_empty() {
         context.to_owned()
     } else {
-        let capped: String = clean.chars().take(MAX_DETAIL_CHARS).collect();
-        format!("{context}: {capped}")
+        format!(
+            "{context}: {}",
+            clean.chars().take(MAX_DETAIL_CHARS).collect::<String>()
+        )
     }
 }
 
 fn session_header(conversation: &str) -> Result<HeaderValue, ModelError> {
-    let invalid = || ModelError::Final {
-        cause: Cause::Refused,
-        message: "the conversation id is not a valid header value".into(),
+    let invalid = || {
+        final_err(
+            Cause::Refused,
+            "the conversation id is not a valid header value",
+        )
     };
     if conversation.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
         return Err(invalid());
@@ -718,25 +625,26 @@ mod tests {
 
     #[test]
     fn session_header_encodes_non_ascii_slugs_and_keeps_ascii() {
-        let ascii = session_header("alice:person:owner").expect("ascii slug");
-        assert_eq!(ascii.to_str().unwrap(), "alice:person:owner");
-
-        let korean = session_header("alice:person:홍길동").expect("korean slug");
-        let wiki = session_header("나비").expect("bare korean slug");
-        assert_ne!(korean, wiki);
-        assert_eq!(
-            korean.to_str().unwrap(),
-            "alice:person:%ED%99%8D%EA%B8%B8%EB%8F%99"
+        for (input, expected) in [
+            ("alice:person:owner", "alice:person:owner"),
+            (
+                "alice:person:홍길동",
+                "alice:person:%ED%99%8D%EA%B8%B8%EB%8F%99",
+            ),
+            ("나비", "%EB%82%98%EB%B9%84"),
+        ] {
+            assert_eq!(session_header(input).unwrap().to_str().unwrap(), expected);
+        }
+        assert_ne!(
+            session_header("alice:person:홍길동").unwrap(),
+            session_header("나비").unwrap()
         );
-        assert_eq!(wiki.to_str().unwrap(), "%EB%82%98%EB%B9%84");
-
-        let err = session_header("bad\r\nid").unwrap_err();
         assert!(matches!(
-            err,
-            ModelError::Final {
+            session_header("bad\r\nid"),
+            Err(ModelError::Final {
                 cause: Cause::Refused,
                 ..
-            }
+            })
         ));
     }
 }

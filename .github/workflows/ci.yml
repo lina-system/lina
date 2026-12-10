@@ -222,7 +222,7 @@ jobs:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test engine_talk --test agent_settings --test automations --test contract --test events --test questions
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test engine_talk --test contract --test engine_api
 
   engine_contract_goal:
     # The goal, voice and to-do tests on the real engine (lina#117). A job of its own beside Engine
@@ -272,7 +272,7 @@ jobs:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test channel_passes --test goal --test goal_answer --test goal_area --test goal_ask --test goal_card --test goal_close --test goal_close_source --test goal_decision --test goal_end --test goal_files --test goal_ground --test goal_no_machine --test goal_owner --test goal_proven_tool --test goal_purpose --test goal_read --test goal_reask --test goal_rename --test goal_title --test goal_watch --test goal_web --test handoff --test run_brief --test task_purpose --test task_secrets --test tick --test todo_ceiling --test todo_endable --test todo_twin --test tool_row_needs --test verify --test voice
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test goal_suite --test todo_suite --test voice
 
   rust-arm64:
     # A required check. The `rust` job's Clippy and tests on arm64 Linux, on the `core` lane, so
@@ -363,13 +363,7 @@ jobs:
             exit 1
           }
 
-      - name: Run the lina entry's Rust tests
-        run: cargo test --locked --package lina-cli
-
       - name: Run the core's Rust tests
-        # The pinned read of read_file has its own macOS code, and no other job runs it (#1212). The same holds for
-        # the protected folders search_files leaves out (#1088).
-        # A test stuck on a turn is cut here, before the job's own limit (#1449).
         # No locale, as a background service has none. The helper sets its own (#1508).
         timeout-minutes: 35
         run: |
@@ -397,20 +391,6 @@ jobs:
       - name: Build the app (ad-hoc signature)
         run: make -C helper/macos app
 
-  helper-macos-sign:
-    # Placeholder. Developer ID signing and notarisation need credentials held outside the
-    # repository; this job stays off until they are provisioned for this workflow.
-    name: LINA Helper sign and notarise (not wired)
-    if: ${{ false }}
-    needs: helper-macos
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-
-      - name: Sign and notarise
-        run: echo "Signing and notarisation are not wired yet; see helper/macos/docs/install.md."
-
   diff-checks:
     # Upstream blob-size-check.yml and the two critical patterns of supply-chain-audit.yml, in one
     # job: both read only HEAD^1..HEAD and need no toolchain.
@@ -427,9 +407,6 @@ jobs:
         # Rejects a change that adds or modifies a binary over 500 KiB.
         # Exceptions: .github/blob-size-allowlist.txt.
         run: python3 scripts/ci/check_blob_size.py --base HEAD^1
-
-      - name: Outside source copies match their records
-        run: bash scripts/ci/check_upstream_copies.sh
 
       - name: Only rust-toolchain.toml names the Rust toolchain
         run: bash scripts/ci/check_rust_toolchain_pin.sh
@@ -616,17 +593,14 @@ jobs:
       - name: Build the release binaries
         run: |
           cargo build --release --locked \
-            --bin lina --bin lina-core --bin lina-runner --bin lina-telegram \
-            --bin lina-store-reader
+            --bin lina-core --bin lina-runner --bin lina-telegram
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lina-linux-x86_64
           path: |
-            target/release/lina
             target/release/lina-core
             target/release/lina-runner
             target/release/lina-telegram
-            target/release/lina-store-reader
           retention-days: 7
           if-no-files-found: error
 
@@ -647,16 +621,13 @@ jobs:
       - name: Build the release binaries
         run: |
           cargo build --release --locked \
-            --bin lina --bin lina-core --bin lina-runner --bin lina-telegram \
-            --bin lina-store-reader
+            --bin lina-core --bin lina-runner --bin lina-telegram
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lina-linux-arm64
           path: |
-            target/release/lina
             target/release/lina-core
             target/release/lina-runner
             target/release/lina-telegram
-            target/release/lina-store-reader
           retention-days: 7
           if-no-files-found: error

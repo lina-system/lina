@@ -31,7 +31,7 @@ const model = buildModel({
 	contextWindow: 128_000,
 	maxTokens: 4096,
 });
-const bedrock: Model = { ...model, api: "bedrock-converse-stream", provider: "amazon-bedrock" };
+const nonUrlModel: Model = { ...model, api: "google-generative-ai", provider: "google" };
 
 function user(content: (TextContent | ImageContent)[], providerPayload?: ProviderPayload): UserMessage {
 	return { role: "user", content, timestamp: 0, providerPayload };
@@ -87,7 +87,7 @@ describe("dropUnreadableContextImages", () => {
 		expect(messages[0]).toMatchObject({
 			content: samples.map(([, reason]) => ({ type: "text", text: expect.stringContaining(reason) })),
 		});
-		const rejected = await guard({ messages: [user([{ ...broken, url }])] }, bedrock);
+		const rejected = await guard({ messages: [user([{ ...broken, url }])] }, nonUrlModel);
 		expect(rejected.messages[0]).toMatchObject({
 			content: [{ type: "text", text: expect.stringContaining("image omitted") }],
 		});

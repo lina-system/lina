@@ -1,136 +1,162 @@
-//! What `lina-core serve` serves the app under `/api/lina`: the token check, the state the handlers share and the
-//! errors in the contract's `Error` shape. Each part is a file of `serve/` with its own routes, handlers and refusals;
-//! this file only composes them.
+//! What `lina-core serve` serves under `/api/lina`: token check, shared state, views, events socket, and `Error`
+//! refusals. Each domain lives in a file under `serve/`.
 
-mod agent_usage;
-mod agents;
-mod artifacts;
-mod automations;
-mod brain;
-mod connections;
-mod cors;
 mod desk;
 mod devices;
-mod events;
 mod gate;
 mod items;
 mod large_files;
-mod local;
 mod magpie;
-mod notices;
-mod pairings;
 mod push;
-mod reports;
 mod runner;
 mod settings;
 mod talk;
-mod view;
 
-use std::io;
-use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher as _},
+    io,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderValue, StatusCode, Uri};
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
-use axum::routing::post;
-use axum::{Json, Router};
-use serde_json::json;
+use axum::{
+    Extension, Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Request, State, rejection::BytesRejection, ws::WebSocketUpgrade},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq as _;
-use tokio::net::TcpListener;
-use tokio::sync::{Mutex, Notify, broadcast};
-use tokio::time::Instant;
+use tokio::{
+    net::TcpListener,
+    sync::{Mutex, Notify, broadcast},
+    time::Instant,
+};
+use tokio_postgres::types::ToSql;
 use url::form_urlencoded;
+use uuid::Uuid;
 
-use crate::forge::Git;
-use crate::large_files::LargeFiles;
-use crate::model::Magpie;
-use crate::refine;
-use crate::removal;
-use crate::services::{AppTools, Services};
-use crate::shells::Shells;
-use crate::store::{self, AgentId, OwnerStore, Store, StoreError};
-use crate::talk::run::Engine;
-use crate::talk::steer::Steers;
-use crate::work::secrets::Vault;
-use crate::work::{self, PairingId};
+use crate::{
+    events,
+    forge::Git,
+    large_files::LargeFiles,
+    model::Magpie,
+    refine, removal,
+    services::{AppTools, Services},
+    shells::Shells,
+    store::{self, AgentId, OwnerStore, Store, StoreError, Transaction},
+    talk::{run::Engine, steer::Steers},
+    work::{self, PairingId, secrets::Vault},
+};
 
 /// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
 pub use crate::wire::pump::end_engines;
-pub use cors::Origin;
-pub use gate::Owner;
+pub use gate::{Origin, Owner};
 
-/// What `main` starts the core with. Its fields are in name order, as [`App`]'s are: a new one has its own place, so
-/// two changes that each add one do not meet at the tail.
+const VERSION: u32 = 1;
+type AppState = State<Arc<App>>;
+type Res<T = Response> = Result<T, Refusal>;
+type JsonRes<T = Value> = Result<Json<T>, Refusal>;
+
+/// What `main` starts the core with. Fields are in name order, as [`App`]'s are.
 pub struct Core {
-    /// The one origin CORS answers for. None sends no CORS header.
     pub cors: Option<Origin>,
-    /// Where a proven run's files are committed and the brain's page files are read; None keeps the files staged in the
-    /// home and indexes no page.
     pub forge: Option<Git>,
-    /// The engine program every turn and subagent run runs on (docs/core/engine.md).
     pub engine: PathBuf,
-    /// Whether the goals' rules (crate::drive) run. Off is for tests: a core started so drives no goal.
+    /// Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
-    /// How long a silent machine's run waits for it before another machine may take it.
     pub hold: Duration,
-    /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
-    /// Where a run's file over 8 MiB goes, straight from the work machine; None sends every file through the core.
     pub large_files: Option<LargeFiles>,
-    /// How long a runner's claim holds its run without a poll.
     pub lease: Duration,
     pub model: Magpie,
-    /// Who may write through the app.
     pub owner: Owner,
-    /// The owner's connection, for the writes `lina_app` cannot make.
     pub owner_store: OwnerStore,
-    /// The install's vault; None answers every secrets operation `secrets_off`.
     pub secrets: Option<Arc<Vault>>,
-    /// The collectors' spool the keep job reads; None stores nothing.
     pub spool: Option<PathBuf>,
     pub store: Store,
-    /// How long a ticket for the events socket works.
     pub ticket_life: Duration,
-    /// The longest a tool call may hold a turn.
     pub tool_limit: Duration,
     pub token: String,
 }
 
 struct App {
-    /// The engine every turn and subagent run runs on.
     engine: Engine,
     hold: Duration,
     large_files: Option<LargeFiles>,
     lease: Duration,
-    /// Wakes the refine loop for the nightly batch.
     night: Notify,
     owner: Owner,
     owner_store: OwnerStore,
-    /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
     services: Services,
     spool: Option<PathBuf>,
     /// When this core started. No silent run is taken before one lease after it.
     started: Instant,
-    /// The agents the owner stopped. A talk turn hears them from when its request is accepted, before a reference
-    /// is fetched, and a routine's turn from when it is queued, so the stop path takes no lock.
+    /// Agents the owner stopped; subscribed before reference expansion so stops never block on locks.
     stops: broadcast::Sender<AgentId>,
-    /// One-time tickets for the events socket. The map is this process's memory, so a restart forgets them.
-    tickets: events::Tickets,
+    tickets: Tickets,
     token: String,
-    /// The turns that wait, by conversation, in `seq` order. A conversation has an entry exactly while its task lives.
+    /// Turns waiting per conversation in `seq` order; entries exist exactly while their task lives.
     waiting: Mutex<talk::Queues>,
 }
 
-/// An error in the contract's `Error` shape. A refusal only one part gives is a function of that part's file.
+impl App {
+    async fn shared<R>(
+        &self,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
+    ) -> Result<R, Refusal> {
+        self.services
+            .store
+            .shared(work)
+            .await
+            .map_err(Refusal::store)
+    }
+    async fn scoped<R>(
+        &self,
+        agent: &AgentId,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
+    ) -> Result<R, Refusal> {
+        self.services
+            .store
+            .scoped(agent, work)
+            .await
+            .map_err(Refusal::store)
+    }
+    async fn shared_json(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<Value>, Refusal> {
+        self.shared(async |tx| {
+            Ok(tx
+                .query(sql, params)
+                .await?
+                .iter()
+                .map(|r| r.get(0))
+                .collect())
+        })
+        .await
+    }
+}
+
 struct Refusal {
     status: StatusCode,
     code: &'static str,
     message: String,
+}
+
+macro_rules! refusal_ctors {
+    ($($name:ident => $status:ident),* $(,)?) => {
+        $(fn $name(code: &'static str, message: impl Into<String>) -> Self { Self::new(StatusCode::$status, code, message) })*
+    };
 }
 
 impl Refusal {
@@ -141,7 +167,7 @@ impl Refusal {
             message: message.into(),
         }
     }
-
+    refusal_ctors!(bad_request => BAD_REQUEST, not_found => NOT_FOUND, conflict => CONFLICT, unprocessable => UNPROCESSABLE_ENTITY, too_large => PAYLOAD_TOO_LARGE, unavailable => SERVICE_UNAVAILABLE);
     fn store(error: StoreError) -> Self {
         store::report(&error);
         Self::new(
@@ -150,7 +176,6 @@ impl Refusal {
             store::STORE_FAILED,
         )
     }
-
     fn unauthorized() -> Self {
         Self::new(
             StatusCode::UNAUTHORIZED,
@@ -158,20 +183,18 @@ impl Refusal {
             "the session token is missing or wrong",
         )
     }
-
     fn unknown_agent(agent: &AgentId) -> Self {
-        Self::new(
-            StatusCode::NOT_FOUND,
-            "unknown_agent",
-            format!("no agent {}", agent.as_str()),
-        )
+        Self::not_found("unknown_agent", format!("no agent {}", agent.as_str()))
     }
 }
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
-        let body = json!({"error": {"code": self.code, "message": self.message}});
-        (self.status, Json(body)).into_response()
+        (
+            self.status,
+            Json(json!({"error": {"code": self.code, "message": self.message}})),
+        )
+            .into_response()
     }
 }
 
@@ -183,25 +206,23 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     {
         eprintln!("lina-core: emptying {}: {error}", forge.scratch.display());
     }
-    let cors = core.cors;
-    let goal_driver = core.goal_driver;
+    let (cors, goal_driver) = (core.cors, core.goal_driver);
     let vapid = push::Vapid::from_env();
-    // The engine runs in its home when the agent has no working folder, so the folder is there before a turn.
+    // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join("engine");
     std::fs::create_dir_all(&home)?;
-    let engine = Engine {
-        program: core.engine,
-        home,
-    };
     let app = Arc::new(App {
-        engine,
+        engine: Engine {
+            program: core.engine,
+            home,
+        },
         hold: core.hold,
         large_files: core.large_files,
         lease: core.lease,
         night: Notify::new(),
         owner: core.owner,
         owner_store: core.owner_store,
-        push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
+        push_key: vapid.as_ref().map(|v| v.public.clone()),
         services: Services {
             app_tools: AppTools::All,
             embed: core.model.embedding(),
@@ -218,27 +239,19 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         spool: core.spool,
         started: Instant::now(),
         stops: broadcast::Sender::new(talk::STOPS),
-        tickets: events::Tickets::new(core.ticket_life),
+        tickets: Tickets::new(core.ticket_life),
         token: core.token,
         waiting: Mutex::default(),
     });
-    // The parts, in name order. One layer over the whole prefix, so a route added later cannot miss the token check.
-    let api = Router::new()
-        .merge(agent_usage::routes())
-        .merge(agents::routes())
-        .merge(artifacts::routes())
-        .merge(automations::routes())
+    // One token layer over `/api/lina` so a route added later cannot miss the token check.
+    let mut api = Router::new()
         .merge(desk::routes(large_files::file_limit(&app)))
         .merge(devices::routes())
-        .merge(events::routes())
+        .route("/events/ticket", post(issue_ticket))
+        .route("/events", get(changes))
         .merge(items::routes())
-        .merge(local::routes())
         .merge(magpie::routes())
-        .merge(notices::routes())
-        .merge(pairings::routes())
         .merge(push::routes())
-        .merge(connections::routes())
-        .merge(reports::routes())
         .merge(settings::routes())
         .merge(talk::routes())
         .layer(DefaultBodyLimit::max(talk::MAX_BODY_BYTES))
@@ -247,19 +260,17 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             require_token,
         ));
     // Outside the token layer, so a preflight returns before that gate. Unset adds no layer.
-    let api = match cors {
-        Some(origin) => api.layer(middleware::from_fn_with_state(origin, cors::layer)),
-        None => api,
-    };
+    if let Some(origin) = cors {
+        api = api.layer(middleware::from_fn_with_state(origin, gate::cors_layer));
+    }
     let router = Router::new()
         .nest("/api/lina", api)
-        // Beside the layer above: a work machine holds its machine token, not the app's.
+        // Beside `/api/lina`: work machines use a machine token, and `/pair` trades a pairing code before having one.
         .nest(
             "/api/lina/runner",
             runner::routes(large_files::file_limit(&app)).merge(large_files::routes()),
         )
-        // Beside the layer too: a device trades its pairing code here before it holds a token.
-        .route("/api/lina/pair", post(pairings::pair))
+        .route("/api/lina/pair", post(devices::pair))
         .with_state(Arc::clone(&app));
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
@@ -272,92 +283,268 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         eprintln!("lina-core: the goal driver is off; no goal is driven");
     }
     if app.services.forge.is_some() {
-        tokio::spawn(artifacts::committing(Arc::clone(&app)));
-        tokio::spawn(brain::indexing(Arc::clone(&app)));
+        tokio::spawn(desk::committing(Arc::clone(&app)));
+        tokio::spawn(desk::indexing(Arc::clone(&app)));
     }
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
     let removing = Arc::clone(&app);
     tokio::spawn(async move {
-        let services = &removing.services;
-        let (forge, large_files) = (services.forge.as_deref(), removing.large_files.as_ref());
-        removal::daily(&services.store, &services.home, forge, large_files).await;
+        let s = &removing.services;
+        removal::daily(
+            &s.store,
+            &s.home,
+            s.forge.as_deref(),
+            removing.large_files.as_ref(),
+        )
+        .await;
     });
     tokio::spawn(talk::routines(app));
     // The gate checks the direct peer, so each request carries the address it came from.
-    let service = router.into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, service).await
-}
-
-fn holds_token(app: &App, token: Option<&[u8]>) -> bool {
-    token.unwrap_or_default().ct_eq(app.token.as_bytes()).into()
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Caller {
+enum Caller {
     App,
     Paired(PairingId),
 }
 
-impl Caller {
-    pub(super) fn pairing(self) -> Option<PairingId> {
-        match self {
-            Caller::App => None,
-            Caller::Paired(id) => Some(id),
-        }
-    }
-}
-
-/// Whether the header holds the app token or a paired device's. A device's is looked up on every call, so one taken
-/// back is refused on the next.
+/// Looked up on every call so a revoked device token is refused on the next request.
 async fn admits(app: &App, token: Option<&[u8]>) -> Result<Option<Caller>, StoreError> {
-    if holds_token(app, token) {
+    if bool::from(token.unwrap_or_default().ct_eq(app.token.as_bytes())) {
         return Ok(Some(Caller::App));
     }
-    let Some(token) = token.and_then(|token| str::from_utf8(token).ok()) else {
+    let Some(token) = token.and_then(|t| str::from_utf8(t).ok()) else {
         return Ok(None);
     };
     Ok(app
         .services
         .store
-        .shared(async |transaction| work::pairing_by_token(transaction, token).await)
+        .shared(async |tx| work::pairing_by_token(tx, token).await)
         .await?
         .map(Caller::Paired))
 }
 
-fn header_token(request: &Request) -> Option<&[u8]> {
-    request
-        .headers()
-        .get("x-hermes-session-token")
-        .map(HeaderValue::as_bytes)
-}
-
-/// The first value of a query parameter, decoded.
 fn query(uri: &Uri, name: &str) -> Option<String> {
     form_urlencoded::parse(uri.query()?.as_bytes())
         .find(|(key, _)| key == name)
         .map(|(_, value)| value.into_owned())
 }
 
-/// One layer over the prefix. The nest has stripped `/api/lina` from the path this sees. A browser cannot set a
-/// header on the socket, so `/events` also takes a one-time ticket as `?ticket=`. The token in the address is not a
-/// credential. This runs before the upgrade, so a request with neither a token in the header nor a live ticket is
-/// answered 401.
-async fn require_token(State(app): State<Arc<App>>, mut request: Request, next: Next) -> Response {
+/// Token gate over `/api/lina` (`/` already stripped). Browsers cannot set headers on WebSocket upgrades, so `/events`
+/// also admits a one-time `?ticket=` checked before upgrading.
+async fn require_token(State(app): AppState, mut request: Request, next: Next) -> Response {
     let ticket = (request.uri().path() == "/events")
         .then(|| query(request.uri(), "ticket"))
         .flatten();
-    let token = header_token(&request);
-    let caller = match admits(&app, token).await {
-        Ok(caller) => caller,
-        Err(error) => return Refusal::store(error).into_response(),
-    };
-    if let Some(caller) = caller {
-        request.extensions_mut().insert(caller);
-        next.run(request).await
-    } else if app.tickets.redeem(ticket.as_deref()).await {
-        next.run(request).await
+    let token = request
+        .headers()
+        .get("x-hermes-session-token")
+        .map(HeaderValue::as_bytes);
+    match admits(&app, token).await {
+        Ok(Some(caller)) => {
+            request.extensions_mut().insert(caller);
+            next.run(request).await
+        }
+        Ok(None) if app.tickets.redeem(ticket.as_deref()).await => next.run(request).await,
+        Ok(None) => Refusal::unauthorized().into_response(),
+        Err(error) => Refusal::store(error).into_response(),
+    }
+}
+
+fn parse_uuid(id: &str, err: fn() -> Refusal) -> Result<Uuid, Refusal> {
+    Uuid::parse_str(id).map_err(|_| err())
+}
+fn json_body<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Option<T> {
+    Json::from_bytes(&body.ok()?).ok().map(|Json(v)| v)
+}
+fn json_field(body: Result<Bytes, BytesRejection>, name: &str) -> Option<String> {
+    json_body::<Map<String, Value>>(body)?
+        .get(name)?
+        .as_str()
+        .map(str::to_owned)
+}
+fn json_trimmed(body: Result<Bytes, BytesRejection>, name: &str) -> Option<String> {
+    json_field(body, name)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+fn mint() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the system random source");
+    hex(&bytes)
+}
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+fn stamped(fields: Value) -> Value {
+    let mut view = json!({"version": VERSION, "at": now()});
+    if let (Some(view), Value::Object(fields)) = (view.as_object_mut(), fields) {
+        view.extend(fields);
+    }
+    view
+}
+
+fn etag_hash<T: Hash + ?Sized>(value: &T) -> String {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    format!("\"{:016x}\"", hasher.finish())
+}
+
+fn holds(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|held| held.as_bytes() == etag.as_bytes())
+}
+
+fn tagged_bytes(
+    headers: &HeaderMap,
+    etag: String,
+    media: &'static str,
+    body: Vec<u8>,
+    cache: Option<&'static str>,
+) -> Response {
+    let mut res = if holds(headers, &etag) {
+        (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response()
     } else {
-        Refusal::unauthorized().into_response()
+        (
+            [
+                (header::CONTENT_TYPE, media.to_owned()),
+                (header::ETAG, etag),
+            ],
+            body,
+        )
+            .into_response()
+    };
+    if let Some(cache) = cache {
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    }
+    res
+}
+
+fn tagged_json(headers: &HeaderMap, body: &Value, strip_at: bool) -> Response {
+    let raw = body.to_string();
+    let etag = if strip_at {
+        let mut stripped = body.clone();
+        if let Some(fields) = stripped.as_object_mut() {
+            fields.remove("at");
+        }
+        etag_hash(&stripped.to_string())
+    } else {
+        etag_hash(&raw)
+    };
+    tagged_bytes(headers, etag, "application/json", raw.into_bytes(), None)
+}
+
+fn tagged(headers: &HeaderMap, body: &Value) -> Response {
+    tagged_json(headers, body, false)
+}
+fn tagged_stamped(headers: &HeaderMap, fields: Value) -> Response {
+    tagged_json(headers, &stamped(fields), true)
+}
+
+struct Ticket {
+    expires: Instant,
+    pairing: Option<PairingId>,
+}
+struct Tickets {
+    life: Duration,
+    open: Mutex<HashMap<String, Ticket>>,
+}
+#[derive(Serialize)]
+struct IssuedTicket {
+    ticket: String,
+    expires_in: u64,
+}
+
+impl Tickets {
+    fn new(life: Duration) -> Self {
+        Self {
+            life,
+            open: Mutex::default(),
+        }
+    }
+
+    async fn issue(&self, pairing: Option<PairingId>) -> IssuedTicket {
+        let ticket = mint();
+        let mut open = self.open.lock().await;
+        let now = Instant::now();
+        // Drop unredeemed tickets so they do not accumulate until restart.
+        open.retain(|_, entry| now < entry.expires);
+        open.insert(
+            ticket.clone(),
+            Ticket {
+                expires: now + self.life,
+                pairing,
+            },
+        );
+        IssuedTicket {
+            ticket,
+            expires_in: self.life.as_secs(),
+        }
+    }
+
+    async fn redeem(&self, ticket: Option<&str>) -> bool {
+        let Some(ticket) = ticket else { return false };
+        matches!(self.open.lock().await.remove(ticket), Some(entry) if Instant::now() < entry.expires)
+    }
+
+    async fn revoke(&self, pairing: PairingId) {
+        self.open
+            .lock()
+            .await
+            .retain(|_, entry| entry.pairing != Some(pairing));
+    }
+}
+
+async fn issue_ticket(
+    State(app): AppState,
+    Extension(caller): Extension<Caller>,
+) -> Json<IssuedTicket> {
+    let pairing = match caller {
+        Caller::App => None,
+        Caller::Paired(id) => Some(id),
+    };
+    Json(app.tickets.issue(pairing).await)
+}
+
+async fn changes(State(app): AppState, uri: Uri, upgrade: WebSocketUpgrade) -> Response {
+    let since = query(&uri, "since");
+    upgrade.on_upgrade(async move |socket| events::stream(socket, &app.services.store, since).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn revoking_a_pairing_drops_its_pending_tickets_and_keeps_others() {
+        let tickets = Tickets::new(Duration::from_secs(60));
+        let (first, second) = (PairingId(Uuid::new_v4()), PairingId(Uuid::new_v4()));
+        let (t1, t2, t_app) = (
+            tickets.issue(Some(first)).await.ticket,
+            tickets.issue(Some(second)).await.ticket,
+            tickets.issue(None).await.ticket,
+        );
+        tickets.revoke(first).await;
+        assert!(!tickets.redeem(Some(&t1)).await);
+        assert!(tickets.redeem(Some(&t2)).await);
+        assert!(!tickets.redeem(Some(&t2)).await);
+        assert!(tickets.redeem(Some(&t_app)).await);
     }
 }

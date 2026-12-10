@@ -6,7 +6,6 @@ import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { shortenPath, TRUNCATE_LENGTHS } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
 import * as piUtils from "@oh-my-pi/pi-utils";
 import { setWorktreesDir } from "@oh-my-pi/pi-utils";
-import { clearWorktrees, listWorktrees } from "../../src/cli/worktree-cli";
 import { Settings } from "../../src/config/settings";
 import * as client from "../../src/ovnfs/client";
 import * as daemon from "../../src/ovnfs/daemon";
@@ -459,17 +458,8 @@ describe("session worktree helpers (real git and ovnfs checkouts)", () => {
 		expect((await findSession())?.cwd).toBe(wt.path);
 		expect(await canAutoCreateWorktree(wt.path, settings.ovnfs)).toBe(false);
 
-		const output = vi.spyOn(console, "log").mockImplementation(() => {});
-		await listWorktrees({ json: true });
-		expect(JSON.parse(output.mock.calls.at(-1)?.[0])).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ path: wt.path, kind: "ovnfs" }),
-				expect.objectContaining({ path: native.path, kind: "pr-checkout" }),
-			]),
-		);
-		expect(await clearWorktrees({ all: true, json: true, dryRun: true })).toEqual({ removed: 0, failed: 0 });
-		expect(await exists(wt.path)).toBe(true);
-		expect(await clearWorktrees({ all: true, json: true, dryRun: false })).toEqual({ removed: 2, failed: 0 });
+		await removeSessionWorktree(wt, false);
+		await removeSessionWorktree(native, false);
 		expect(await exists(wt.path)).toBe(false);
 		expect(await exists(native.path)).toBe(false);
 

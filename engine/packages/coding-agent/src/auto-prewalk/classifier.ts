@@ -8,11 +8,10 @@ import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { type ChoiceAnswer, judgeQuestions } from "@oh-my-pi/pi-ai";
 import { titleTextFromSkillPrompt } from "../session/transcript/skill-title-input";
 import { textContent } from "../session/transcript/transcript-entry";
-import { assistantText } from "../modes/view-model/overlays/copy-targets";
-import { hasNativeJudge, judgeNatively, type NativeJudgmentDeps } from "../judgment";
 import questionFile from "../prompts/judge/auto-prewalk.json" with { type: "json" };
 import { preprocessTinyMessage } from "../tiny/message-preproc";
 import { isLowSignalTitleInput } from "../tiny/text";
+import type { NativeJudgmentDeps } from "../auto-parallel/planner";
 
 export type PrewalkRoute = "prewalk" | "primary" | "direct";
 
@@ -59,17 +58,14 @@ function userRequestText(message: AgentMessage): string | undefined {
  */
 function buildState(input: AutoPrewalkInput): Record<string, string> {
 	const state: Record<string, string> = { request: preprocessTinyMessage(input.request) };
-	let response: string | undefined;
 	for (let index = input.history.length - 1; index >= 0; index--) {
 		const message = input.history[index]!;
-		response ??= assistantText(message);
 		const request = userRequestText(message);
 		if (request && !isLowSignalTitleInput(request)) {
 			state.previous_request = preprocessTinyMessage(request);
 			break;
 		}
 	}
-	if (response) state.previous_response = preprocessTinyMessage(response);
 	return state;
 }
 
@@ -99,17 +95,9 @@ function toDecision({ choice, probabilities, confidence }: ChoiceAnswer<PrewalkR
  * @throws when the judge cannot produce a usable answer within `timeoutMs`.
  */
 export async function classifyAutoPrewalk(
-	input: AutoPrewalkInput,
-	deps: NativeJudgmentDeps,
-	timeoutMs = AUTO_PREWALK_TIMEOUT_MS,
+	_input: AutoPrewalkInput,
+	_deps: NativeJudgmentDeps,
+	_timeoutMs = AUTO_PREWALK_TIMEOUT_MS,
 ): Promise<AutoPrewalkDecision | undefined> {
-	if (isLowSignalTitleInput(input.request) || !hasNativeJudge(deps.settings, deps.registry, deps.sessionModel))
-		return undefined;
-	const { answers } = await judgeNatively(
-		"auto-prewalk",
-		{ state: buildState(input), questions: QUESTIONS },
-		deps,
-		timeoutMs,
-	);
-	return toDecision(answers.route);
+	return undefined;
 }

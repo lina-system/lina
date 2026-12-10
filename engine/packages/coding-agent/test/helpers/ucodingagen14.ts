@@ -4,12 +4,10 @@ import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { Subprocess } from "bun";
-import { initTheme } from "../../src/ui/theme/service";
 import { createAssistantMessage } from "./agent-session-setup";
 
-/** Registers the theme, fresh in-memory settings and mock/timer restore hooks controller tests share. */
+/** Registers fresh in-memory settings and mock/timer restore hooks controller tests share. */
 export function useControllerEnv(overrides?: Readonly<Record<string, unknown>>): void {
-	beforeAll(() => initTheme());
 	beforeEach(async () => {
 		resetSettingsForTest();
 		await Settings.init({ inMemory: true, cwd: process.cwd(), overrides });

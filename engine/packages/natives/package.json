@@ -1,7 +1,7 @@
 {
   "name": "@oh-my-pi/pi-natives",
   "version": "19.4.6",
-  "description": "Native Rust bindings for PDF conversion, audio, WebRTC, grep, clipboard, image processing, syntax highlighting, PTY, and shell operations via N-API",
+  "description": "Native Rust bindings for PDF conversion, grep, image processing, and shell operations via N-API",
   "type": "module",
   "homepage": "https://omp.sh",
   "author": { "name": "Stencil Labs, Inc.", "url": "https://stencil.so" },
@@ -20,11 +20,8 @@
     "native",
     "grep",
     "text-processing",
-    "clipboard",
     "image",
-    "pty",
-    "shell",
-    "syntax-highlighting"
+    "shell"
   ],
   "main": "./native/index.js",
   "types": "./native/index.d.ts",
@@ -39,8 +36,7 @@
     "fmt": "oxfmt --no-error-on-unmatched-pattern 'src/**/*.{ts,tsx}' '{test,bench,examples,scripts}/**/*.ts' '*.ts'",
     "gen:npm": "bun scripts/gen-npm-packages.ts",
     "bench": "bun bench/grep.ts",
-    "bench:text": "bun bench/text.ts",
-    "bench:ipc": "bun bench/ipc.ts"
+    "bench:text": "bun bench/text.ts"
   },
   "devDependencies": {
     "@napi-rs/cli": "catalog:",
@@ -76,16 +72,6 @@
       "types": "./native/path.d.ts",
       "import": "./native/path.js",
       "default": "./native/path.js"
-    },
-    "./desktop": {
-      "types": "./native/desktop.d.ts",
-      "import": "./native/desktop.js",
-      "default": "./native/desktop.js"
-    },
-    "./clipboard": {
-      "types": "./native/clipboard.d.ts",
-      "import": "./native/clipboard.js",
-      "default": "./native/clipboard.js"
     },
     "./vcs": {
       "types": "./native/vcs.d.ts",

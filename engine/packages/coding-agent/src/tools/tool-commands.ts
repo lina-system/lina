@@ -32,7 +32,6 @@ import { shellReservedCommandNames } from "@oh-my-pi/pi-natives";
 import { truncateHeadBytes } from "./streaming-output";
 import { ToolError } from "./tool-errors";
 import { isRecord, prompt } from "@oh-my-pi/pi-utils";
-import { isEvalBridgeToolCall, isEvalBridgeToolCallable } from "../eval/tool-bridge-policy";
 import { renderToolHelp } from "../exec/tool-cli";
 import toolCommandCatalogPrompt from "../prompts/system/tool-command-catalog.md" with { type: "text" };
 import toolCommandDescriptionCutPrompt from "../prompts/system/tool-command-description-cut.md" with { type: "text" };
@@ -431,12 +430,6 @@ export async function dispatchToolCommand(
 	let dispatch: ToolCommandDispatch = { tool: name, mode: "execute", exitCode: 1 };
 	try {
 		const canonical = resolveRequiredToolCommand(state, name);
-		if (isEvalBridgeToolCall(state) && !isEvalBridgeToolCallable(canonical)) {
-			throw new ToolError(
-				`\`${canonical.name}\` cannot run through the eval bridge; call the direct \`${canonical.name}\` tool.`,
-			);
-		}
-
 		const validated = validateToolCommandArgs(canonical, args, toolCallId);
 		// Record the wrapped tool's approval tier so the prewalk coordinator can
 		// tell a read-only command (e.g. `lsp` navigation) from a real workspace

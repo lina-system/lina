@@ -1,8 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import * as snapcompact from "@oh-my-pi/snapcompact";
-import { type CompactionSummaryMessage, INTERRUPTED_THINKING_MESSAGE_TYPE } from "../../src/session/messages";
+import { INTERRUPTED_THINKING_MESSAGE_TYPE } from "../../src/session/messages";
 import {
 	buildSessionContext,
 	type BuildSessionContextOptions,
@@ -73,48 +72,6 @@ function shape(messages: AgentMessage[]): string[] {
 }
 
 const transcript: BuildSessionContextOptions = { transcript: true };
-
-describe("buildSessionContext snapcompact archives", () => {
-	const entries = chain(
-		user("before compaction"),
-		{
-			entry: {
-				type: "compaction",
-				summary: "summary",
-				firstKeptEntryId: "e0",
-				tokensBefore: 123,
-				preserveData: {
-					[snapcompact.PRESERVE_KEY]: {
-						frames: [{ data: "base64-frame", mimeType: "image/png", cols: 10, rows: 10, chars: 100 }],
-						totalChars: 100,
-						truncatedChars: 0,
-						textHead: "head",
-						textTail: "tail",
-					},
-				},
-			},
-		},
-		user("after compaction"),
-	);
-
-	it.each([
-		["collapsed transcript", { transcript: true, collapseCompactedHistory: true }, false],
-		["full transcript", transcript, true],
-		["provider context", undefined, true],
-	] as const)("%s summaries keep archive blocks: %p", (_label, options, kept) => {
-		const summary = buildSessionContext(entries, undefined, undefined, options).messages.find(
-			(m): m is CompactionSummaryMessage => m.role === "compactionSummary",
-		);
-		if (!summary) throw new Error("Expected a compaction summary message");
-		if (kept) {
-			expect(summary.images?.map(image => image.data)).toEqual(["base64-frame"]);
-			expect(summary.blocks?.map(block => block.type)).toEqual(["text", "image", "text"]);
-		} else {
-			expect(summary.images).toBeUndefined();
-			expect(summary.blocks).toBeUndefined();
-		}
-	});
-});
 
 describe("buildSessionContext dangling toolCalls", () => {
 	// The tool is still executing at rebuild time: the assistant turn is persisted, its toolResult is not.

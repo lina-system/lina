@@ -1,8 +1,6 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_shared_library", "rust_test")
-load("//bazel/toolchains/swift:defs.bzl", "applefm_bridge")
-load(":darwin_helper.bzl", "darwin_helper")
+load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -25,114 +23,6 @@ _DARWIN_RUSTC_ENV_FILES = select({
     "@platforms//os:macos": ["//bazel/toolchains/darwin:rustc_sdk_env"],
     "//conditions:default": [],
 })
-
-rust_binary(
-    name = "generate_syntax_set",
-    lint_config = "//bazel/lints:workspace_lints",
-    srcs = [
-        "src/syntaxes/builder.rs",
-        "src/syntaxes/generate.rs",
-    ],
-    compile_data = glob(["src/syntaxes/*.sublime-syntax"]),
-    crate_root = "src/syntaxes/generate.rs",
-    edition = "2024",
-    rustc_env_files = _DARWIN_RUSTC_ENV_FILES,
-    deps = [
-        "@crates//:syntect",
-        "@crates//:two-face",
-    ],
-)
-
-genrule(
-    name = "syntax_set",
-    outs = ["syntaxes.packdump"],
-    cmd = "$(execpath :generate_syntax_set) $@",
-    tools = [":generate_syntax_set"],
-)
-
-darwin_helper(
-    name = "oauth_callback_darwin_helper",
-    src = "src/oauth_callback/darwin-helper.m",
-)
-
-darwin_helper(
-    name = "capture_darwin_helper",
-    src = "src/desktop/macos/capture/helper.m",
-    frameworks = ["AppKit", "ScreenCaptureKit", "CoreGraphics"],
-    minimum_macos = "14.0",
-)
-
-darwin_helper(
-    name = "keymap_darwin_helper",
-    src = "src/desktop/macos/keymap-helper.m",
-    frameworks = ["Carbon"],
-)
-
-# Apple Foundation Models bridge (src/applefm/build-bridge.sh): a bridge.swift
-# dylib built with the //bazel/toolchains/swift toolchain (host Xcode on mac
-# exec hosts, pinned swift.org Swift + @macos_sdk on linux ones), else an empty
-# file. The addon embeds it as compile data and dlopens it only on macOS 27+.
-# Mac hosts key the action on the detected toolchain's fingerprint
-# (toolchain.txt), linux hosts on the pinned toolchain's files, so cached
-# outputs never cross toolchains. build.rs does the same for cargo builds.
-applefm_bridge(
-    name = "applefm_bridge",
-    src = "src/applefm/bridge.swift",
-    out = "libomp_applefm.dylib",
-    script = "src/applefm/build-bridge.sh",
-    target_compatible_with = ["@platforms//os:macos"],
-)
-
-rust_binary(
-    name = "oauth_callback_relay",
-    lint_config = "//bazel/lints:workspace_lints",
-    srcs = [
-        "src/oauth_callback/publication.rs",
-        "src/oauth_callback/relay.rs",
-    ],
-    crate_root = "src/oauth_callback/relay.rs",
-    edition = "2024",
-    rustc_env_files = _DARWIN_RUSTC_ENV_FILES,
-    rustc_flags = [
-        "-Ccodegen-units=1",
-        "-Copt-level=z",
-        "-Cpanic=abort",
-        "-Cstrip=symbols",
-    ] + select({
-        "@platforms//cpu:x86_64": _X64_RUSTC_FLAGS,
-        "//conditions:default": [],
-    }) + select({
-        "//bazel/triples:x86_64-unknown-linux-musl": ["-Ctarget-feature=-crt-static"],
-        "//bazel/triples:aarch64-unknown-linux-musl": ["-Ctarget-feature=-crt-static"],
-        "//bazel/triples:x86_64-pc-windows-msvc": ["-Ctarget-feature=+crt-static"],
-        "//bazel/triples:aarch64-pc-windows-msvc": ["-Ctarget-feature=+crt-static"],
-        "//conditions:default": [],
-    }),
-)
-
-# Posts the releases of keys and buttons an input request still holds when
-# the host dies (src/desktop/macos/release_guard.rs). Shares release.rs and
-# route.rs with the addon.
-rust_binary(
-    name = "input_release_helper",
-    lint_config = "//bazel/lints:workspace_lints",
-    srcs = [
-        "src/desktop/macos/release.rs",
-        "src/desktop/macos/release_helper.rs",
-        "src/desktop/macos/route.rs",
-    ],
-    crate_root = "src/desktop/macos/release_helper.rs",
-    edition = "2024",
-    rustc_env_files = _DARWIN_RUSTC_ENV_FILES,
-    rustc_flags = [
-        "-Ccodegen-units=1",
-        "-Copt-level=z",
-        "-Cpanic=abort",
-        "-Cstrip=symbols",
-        "-Clink-arg=-Wl,-adhoc_codesign",
-    ],
-    target_compatible_with = ["@platforms//os:macos"],
-)
 
 # The Linux addon's only export: the N-API entry point. Linked in place of
 # rustc's version script, which lists every #[no_mangle] function in the crate
@@ -158,41 +48,14 @@ rust_shared_library(
     aliases = aliases(),
     compile_data = [
         ":exports_map",
-        ":syntax_set",
     ] + glob([
-        "src/syntaxes/*.sublime-syntax",
         "data/*.bin.zst",
         "src/utok/claude/testdata/*.json",
-        "src/desktop/linux/wayland/testdata/*.xkb",
         "fixtures/*.json",
-        "fixtures/hpatch/*",
-    ]) + select({
-        "@platforms//os:macos": [
-            ":applefm_bridge",
-            ":oauth_callback_darwin_helper",
-            ":capture_darwin_helper",
-            ":keymap_darwin_helper",
-            ":input_release_helper",
-        ],
-        "//conditions:default": [":oauth_callback_relay"],
-    }),
+    ]),
     crate_features = [],
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    rustc_env = select({
-        "@platforms//os:macos": {
-            "OMP_APPLEFM_BRIDGE": "$(execpath :applefm_bridge)",
-            "OMP_OAUTH_DARWIN_HELPER": "$(execpath :oauth_callback_darwin_helper)",
-            "OMP_SYNTAX_SET": "$(execpath :syntax_set)",
-            "OMP_CAPTURE_DARWIN_HELPER": "$(execpath :capture_darwin_helper)",
-            "OMP_KEYMAP_DARWIN_HELPER": "$(execpath :keymap_darwin_helper)",
-            "OMP_INPUT_RELEASE_HELPER": "$(execpath :input_release_helper)",
-        },
-        "//conditions:default": {
-            "OMP_OAUTH_RELAY_BINARY": "$(execpath :oauth_callback_relay)",
-            "OMP_SYNTAX_SET": "$(execpath :syntax_set)",
-        },
-    }),
     rustc_env_files = _DARWIN_RUSTC_ENV_FILES,
     rustc_flags = select({
         "@platforms//cpu:x86_64": _X64_RUSTC_FLAGS,
@@ -243,25 +106,12 @@ rust_shared_library(
         "//crates/edit",
         "//crates/xfs",
         "//crates/iso",
-        "//crates/predict",
         "//crates/shell",
         "//crates/vcs",
         "//crates/vfs",
-        "//crates/voice",
         "//crates/web",
         "//crates/vendor/napi",
     ],
-)
-
-rust_test(
-    name = "oauth_callback_relay_test",
-    srcs = [
-        "src/oauth_callback/publication.rs",
-        "src/oauth_callback/relay.rs",
-    ],
-    crate_root = "src/oauth_callback/relay.rs",
-    edition = "2024",
-    rustc_env_files = _DARWIN_RUSTC_ENV_FILES,
 )
 
 rust_test(
@@ -269,10 +119,5 @@ rust_test(
     crate = ":pi_natives",
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
-    deps = all_crate_deps(normal_dev = True) + [
-        # dev-dependency on every platform (desktop_x11's pure keysym helpers
-        # compile under cfg(test) everywhere), but cargo-bazel folds it into
-        # the linux-only normal dep entry; restore it for the test build.
-        "@crates//:xkeysym",
-    ],
+    deps = all_crate_deps(normal_dev = True),
 )

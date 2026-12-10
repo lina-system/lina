@@ -44,10 +44,7 @@ final class CuaGateTests: XCTestCase {
         return peer
     }
     private func home() throws -> String {
-        let path = "/tmp/cg-" + UUID().uuidString
-        try PrivateFiles.directory(path)
-        addTeardownBlock { try? FileManager.default.removeItem(atPath: path) }
-        return path
+        try makeSocketHome(prefix: "cg-", privateDir: true)
     }
     private func entries(_ home: String) throws -> [[String: JSONValue]] {
         try Self.readEntries(home)
@@ -61,10 +58,7 @@ final class CuaGateTests: XCTestCase {
         }
     }
     private func pair(_ gate: CuaGate, body: (Int32) throws -> Void) throws {
-        var fds: [Int32] = [-1, -1]
-        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
-        let client = fds[0], server = fds[1]
-        try Transport.prepare(client); try Transport.prepare(server)
+        let (client, server) = try makeSocketPair()
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async { gate.handle(server); done.signal() }
         defer {
@@ -84,19 +78,6 @@ final class CuaGateTests: XCTestCase {
             result.append(contentsOf: buffer.prefix(n))
         }
     }
-    private func bindListener(_ path: String) throws -> Int32 {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        let result = try Transport.withAddress(path) { Darwin.bind(fd, $0, $1) }
-        let code = errno
-        if result != 0 {
-            close(fd)
-            if code == EPERM { throw XCTSkip("environment prohibits Unix listener bind (EPERM)") }
-            throw HelperError(.internalError, "test bind failed: \(code)")
-        }
-        XCTAssertEqual(listen(fd, 16), 0)
-        try Transport.prepare(fd)
-        return fd
-    }
 
     private func exchange(_ gate: CuaGate, _ request: [String: JSONValue]) throws -> [String: JSONValue] {
         var response: [String: JSONValue] = [:]
@@ -110,15 +91,15 @@ final class CuaGateTests: XCTestCase {
     func testLeaseBlocksEveryInputAndAuditsRefusalButAllowsReads() throws {
         let home = try home(), peer = peer()
         let lease = CuaInputLease(now: { 0 })
-        _ = try lease.grant(holder: "hermes-owner")
+        _ = try lease.grant(holder: "lina-owner")
         let daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
         let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), lease: lease,
                            own: own, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         let inputs = "click double_click right_click drag scroll move_cursor type_text type_text_chars press_key hotkey set_value invoke_menu launch_app bring_to_front kill_app run_steps run_script set_window_frame clipboard_write browser_click browser_type browser_navigate browser_pointer browser_select browser_set_input_files browser_dialog browser_download page replay_trajectory".split(separator: " ")
-        let args: JSONValue = .object(["session": .string("hermes-other"), "text": .string("secret")])
+        let args: JSONValue = .object(["session": .string("lina-other"), "text": .string("secret")])
         for name in inputs {
             let result = try exchange(gate, ["method": .string("call"), "name": .string(String(name)), "args": args])
-            XCTAssertEqual(result, ["ok": .bool(false), "error": .string("hermes-owner is using this Mac (300s left)"), "exit_code": .number(75)], String(name))
+            XCTAssertEqual(result, ["ok": .bool(false), "error": .string("lina-owner is using this Mac (300s left)"), "exit_code": .number(75)], String(name))
         }
         XCTAssertTrue(daemon.requests.isEmpty)
         let records = try entries(home)
@@ -126,7 +107,7 @@ final class CuaGateTests: XCTestCase {
         for (record, name) in zip(records, inputs) {
             XCTAssertEqual(record["action"], .string("cua.call:" + name))
             XCTAssertEqual(record["ok"], .bool(false))
-            XCTAssertEqual(record["error"], .string("lease held by hermes-owner"))
+            XCTAssertEqual(record["error"], .string("lease held by lina-owner"))
             XCTAssertEqual(record["args"], .object(AuditLog.redact(args.object!)))
         }
         // Unknown/new tools and all non-call methods remain open under operate.
@@ -149,18 +130,18 @@ final class CuaGateTests: XCTestCase {
                            own: own, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         let anonymous: [String: JSONValue] = ["method": .string("call"), "name": .string("click")]
         XCTAssertEqual(try exchange(gate, anonymous)["ok"], .bool(true))
-        _ = try lease.grant(holder: "hermes-owner", ttl: 10)
+        _ = try lease.grant(holder: "lina-owner", ttl: 10)
         XCTAssertEqual(try exchange(gate, anonymous)["exit_code"], .number(75))
         // A top-level session_id is not the lease identity.
-        XCTAssertEqual(try exchange(gate, anonymous.merging(["session_id": .string("hermes-owner")]) { _, v in v })["exit_code"], .number(75))
+        XCTAssertEqual(try exchange(gate, anonymous.merging(["session_id": .string("lina-owner")]) { _, v in v })["exit_code"], .number(75))
         clock.withLock { $0 = 9 }
         var ownRequest = anonymous
-        ownRequest["args"] = .object(["session": .string("hermes-owner")])
+        ownRequest["args"] = .object(["session": .string("lina-owner")])
         XCTAssertEqual(try exchange(gate, ownRequest)["ok"], .bool(true))
         XCTAssertEqual(lease.status().object?["expires_in_s"], .number(1))
         clock.withLock { $0 = 10 }
         var other = anonymous
-        other["args"] = .object(["session": .string("hermes-other")])
+        other["args"] = .object(["session": .string("lina-other")])
         XCTAssertEqual(try exchange(gate, other)["ok"], .bool(true))
         XCTAssertEqual(lease.status(), .null)
         XCTAssertEqual(daemon.requests.count, 3)
@@ -175,10 +156,10 @@ final class CuaGateTests: XCTestCase {
                            connect: { _ in try daemon.connect() })
         let input: [String: JSONValue] = ["method": .string("call"), "name": .string("bring_to_front")]
         let read: [String: JSONValue] = ["method": .string("call"), "name": .string("list_apps"),
-                                        "args": .object(["session": .string("hermes-owner")])]
+                                        "args": .object(["session": .string("lina-owner")])]
         XCTAssertEqual(try exchange(gate, read)["ok"], .bool(true))
         clock.withLock { $0 = 500 }
-        _ = try lease.grant(holder: "hermes-owner")
+        _ = try lease.grant(holder: "lina-owner")
         XCTAssertEqual(try exchange(gate, input)["ok"], .bool(true))
         for session: JSONValue in [.string(""), .null, .number(1)] {
             XCTAssertEqual(try exchange(gate, input.merging(["args": .object(["session": session])]) { _, v in v })["ok"], .bool(true))
@@ -198,7 +179,7 @@ final class CuaGateTests: XCTestCase {
         XCTAssertEqual(try exchange(gate, read)["ok"], .bool(true))
         XCTAssertEqual(try exchange(gate, input)["ok"], .bool(true))
         var other = input
-        other["args"] = .object(["session": .string("hermes-other")])
+        other["args"] = .object(["session": .string("lina-other")])
         XCTAssertEqual(try exchange(gate, other)["exit_code"], .number(75))
         // The last explicit identity wins, even when that request was refused.
         XCTAssertEqual(try exchange(gate, input)["exit_code"], .number(75))
@@ -451,8 +432,7 @@ final class CuaGateTests: XCTestCase {
     func testBusyRefusalAndLiveListenerLock() throws {
         let home = try home(), peer = peer()
         try PrivateFiles.directory(home + "/run")
-        let probe = try bindListener(home + "/probe.sock")
-        close(probe); unlink(home + "/probe.sock")
+        try requireUnixBind(in: home)
         let inspected = DispatchSemaphore(value: 0)
         let audit = try AuditLog(directory: home + "/logs")
         let gate = CuaGate(home: home, audit: audit, own: own, capacity: 1, inspect: { _ in
@@ -477,7 +457,7 @@ final class CuaGateTests: XCTestCase {
     func testNamedDaemonRoundTripAndGateSocketLifecycle() throws {
         let home = try home(), peer = peer()
         try PrivateFiles.directory(home + "/run")
-        let listener = try bindListener(home + "/run/cua-daemon.sock")
+        let listener = try bindUnixListener(at: home + "/run/cua-daemon.sock")
         defer { close(listener) }
         let daemon = GateDaemon(reply: Data("{ \"exact\" : true }\n".utf8))
         let done = DispatchSemaphore(value: 0)
@@ -495,8 +475,7 @@ final class CuaGateTests: XCTestCase {
         try gate.start()
         defer { gate.stop() }
         for (path, mode) in [(home + "/run", 0o700), (home + "/run/cua.sock", 0o600)] {
-            let attrs = try FileManager.default.attributesOfItem(atPath: path)
-            XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, mode)
+            XCTAssertEqual(try posixMode(of: path), mode)
         }
         let client = try Transport.connect(path: home + "/run/cua.sock")
         defer { close(client) }

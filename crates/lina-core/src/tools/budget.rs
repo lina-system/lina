@@ -1,5 +1,4 @@
-//! Result budgets: a result too large to read whole is saved under the home and the model reads a preview and the
-//! path, which the engine's read tool pages through.
+//! Result budgets: saves oversized results under home and returns a preview + path.
 
 use std::borrow::Cow;
 use std::fs;
@@ -8,90 +7,60 @@ use std::path::Path;
 use serde_json::Value;
 use uuid::Uuid;
 
-/// The characters the results of one round may take together.
 const ROUND: usize = 200_000;
 const PREVIEW: usize = 1_500;
 
-/// Each result shortened when it is over its own budget, then the largest left whole until they fit together.
-pub fn fit(home: &Path, results: Vec<(Option<usize>, String)>) -> Vec<String> {
-    let mut shortened = Vec::with_capacity(results.len());
-    let mut texts: Vec<String> = results
-        .into_iter()
-        .map(|(budget, text)| {
-            let over = budget.is_some_and(|budget| text.chars().count() > budget);
-            shortened.push(over);
-            if over { shorten(home, &text) } else { text }
-        })
-        .collect();
-    let mut sizes: Vec<usize> = texts.iter().map(|text| text.chars().count()).collect();
-    while sizes.iter().sum::<usize>() > ROUND {
-        // Reversed, so of equal sizes the first in reply order goes.
-        let Some(index) = (0..texts.len())
-            .rev()
-            .filter(|index| !shortened[*index])
-            .max_by_key(|index| sizes[*index])
-        else {
-            break;
-        };
-        texts[index] = shorten(home, &texts[index]);
-        sizes[index] = texts[index].chars().count();
-        shortened[index] = true;
+/// Shortens `text` when it exceeds `budget` (or [`ROUND`] when unbudgeted).
+pub fn fit(home: &Path, budget: Option<usize>, text: String) -> String {
+    if text.chars().count() > budget.unwrap_or(ROUND) {
+        shorten(home, &text)
+    } else {
+        text
     }
-    texts
 }
 
-/// Saves the whole text to a fresh file under the home and returns the block the model reads instead.
 fn shorten(home: &Path, text: &str) -> String {
     let dir = home.join("tool-results");
-    // The name is fresh: the call id comes from the model and never enters a path.
+    // Fresh UUID prevents any model-supplied call id from entering a filesystem path.
     let path = dir.join(format!("{}.txt", Uuid::new_v4().simple()));
     let pageable = pageable(text);
-    let saved = fs::create_dir_all(&dir).and_then(|()| fs::write(&path, &*pageable));
-    let chars = text.chars().count();
-    let place = match saved {
-        Ok(()) => format!(
+    let place = if fs::create_dir_all(&dir)
+        .and_then(|()| fs::write(&path, &*pageable))
+        .is_ok()
+    {
+        format!(
             "Full output saved to: {}\nRead that file to see specific sections of this output.",
             path.display()
-        ),
-        Err(_) => "The full output could not be saved.".to_owned(),
+        )
+    } else {
+        "The full output could not be saved.".to_owned()
     };
     let (preview, more) = preview(&pageable);
+    let (total, head) = (text.chars().count(), preview.chars().count());
+    let ellipsis = if more { "\n..." } else { "" };
     format!(
-        "<persisted-output>\nThis tool result was too large ({chars} characters).\n{place}\n\nPreview (first {} chars):\n{preview}{}\n</persisted-output>",
-        preview.chars().count(),
-        if more { "\n..." } else { "" }
+        "<persisted-output>\nThis tool result was too large ({total} characters).\n{place}\n\nPreview (first {head} chars):\n{preview}{ellipsis}\n</persisted-output>"
     )
 }
 
-/// The text in lines a reader can page: a result's strings keep their own newlines, where its JSON text has them
-/// escaped on one line that the engine's `read` would cut.
 fn pageable(text: &str) -> Cow<'_, str> {
+    let kv = |(k, v): (String, Value)| match v {
+        Value::String(s) => format!("{k}:\n{s}\n"),
+        other => format!("{k}: {other:#}\n"),
+    };
     match serde_json::from_str(text) {
-        Ok(Value::String(string)) => string.into(),
-        Ok(Value::Object(members)) => {
-            let mut lines = String::new();
-            for (key, value) in members {
-                lines.push_str(&match value {
-                    Value::String(string) => format!("{key}:\n{string}\n"),
-                    other => format!("{key}: {other:#}\n"),
-                });
-            }
-            lines.into()
-        }
+        Ok(Value::String(s)) => s.into(),
+        Ok(Value::Object(map)) => map.into_iter().map(kv).collect::<String>().into(),
         _ => text.into(),
     }
 }
 
-/// The first characters of the text, cut after the last newline when that newline is past the half, and whether
-/// any text was cut.
 fn preview(text: &str) -> (&str, bool) {
     let Some((end, _)) = text.char_indices().nth(PREVIEW) else {
         return (text, false);
     };
     let head = &text[..end];
-    let cut = head
-        .rfind('\n')
-        .filter(|newline| head[..*newline].chars().count() > PREVIEW / 2)
-        .map_or(end, |newline| newline + 1);
+    let ok = |nl: &usize| head[..*nl].chars().count() > PREVIEW / 2;
+    let cut = head.rfind('\n').filter(ok).map_or(end, |nl| nl + 1);
     (&text[..cut], true)
 }

@@ -86,3 +86,11 @@ def test_without_the_table_the_check_fails(tmp_path):
     _tree(tmp_path, {})
     (tmp_path / cpn.TABLE).unlink()
     assert cpn.check(tmp_path) == [f"{cpn.TABLE} is missing: it holds one row for each inherited source"]
+
+
+def test_a_license_file_carried_by_release_list_for_package_deps_passes(tmp_path):
+    files = {
+        "LICENSES/Apache-2.0.txt": "Apache-2.0\n",
+        cpn.RELEASE_LIST: RELEASE + "LICENSES/Apache-2.0.txt app\n",
+    }
+    assert cpn.check(_tree(tmp_path, files)) == []

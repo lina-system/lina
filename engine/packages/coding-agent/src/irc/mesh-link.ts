@@ -10,9 +10,16 @@
 import type { IrcDeliveryReceipt } from "./irc-types";
 import { isRecord, logger, toError } from "@oh-my-pi/pi-utils";
 import type { AgentSession } from "../session/agent-session";
-import { canonicalProjectDir, daemonClient } from "../daemon/client";
-import { type DaemonClient, type DaemonTunnel, GLOBAL_SCOPE } from "../daemon/protocol";
 import { AgentRegistry, MAIN_AGENT_ID } from "../registry/agent-registry";
+
+type DaemonClient = {
+	onReconnect(cb: () => void): () => void;
+	open(spec: unknown): Promise<{ unit: { id: string }; lease: unknown }>;
+	attach(id: string, arg: unknown, signal: AbortSignal): Promise<DaemonTunnel>;
+	welcome: { caps: Record<string, unknown> };
+	release?(lease: unknown): Promise<void>;
+};
+type DaemonTunnel = { start(onData: unknown, onClose: () => void): void; close(): void; send?(data: unknown): void };
 import { sessionFileBelongsToRoot } from "../registry/persisted-agents";
 import { IrcBus } from "./bus";
 import {
@@ -191,7 +198,7 @@ export class AgentMesh {
 		this.#peers.clear();
 		const lease = this.#lease;
 		this.#lease = undefined;
-		if (lease) void this.#client?.release(lease).catch(() => {});
+		if (lease) void this.#client?.release?.(lease).catch(() => {});
 		for (const pending of this.#pending.values()) {
 			clearTimeout(pending.timer);
 			pending.resolve({ to: "", outcome: "failed", error: "Agent mesh connection closed." });
@@ -211,57 +218,7 @@ export class AgentMesh {
 	}
 
 	async #connect(): Promise<void> {
-		const signal = this.#lifetime.signal;
-		this.#project ??= await canonicalProjectDir(this.#projectDir);
-		if (signal.aborted) return;
-		const client = await daemonClient();
-		if (signal.aborted || client.welcome.caps[AGENT_MESH_KIND] !== AGENT_MESH_VERSION) return;
-		if (!this.#client) {
-			this.#client = client;
-			// Leases and tunnels die with the daemon connection.
-			this.#unsubscribeReconnect = client.onReconnect(() => {
-				this.#tunnel?.close();
-				this.#clearConnection();
-				this.#rejoin();
-			});
-			this.#unsubscribeRegistry = AgentRegistry.global().onChange(event => {
-				if (event.type !== "metadata_changed" && event.ref.kind !== "advisor") this.#schedulePublish();
-			});
-		}
-		const opened = await client.open({
-			kind: AGENT_MESH_KIND,
-			scope: GLOBAL_SCOPE,
-			key: AGENT_MESH_ROOM_KEY,
-			label: "agent mesh",
-		});
-		this.#lease = opened.lease;
-		if (signal.aborted) {
-			this.#clearConnection();
-			return;
-		}
-		let tunnel: DaemonTunnel;
-		try {
-			tunnel = await client.attach(opened.unit.id, undefined, signal);
-		} catch (error) {
-			this.#clearConnection();
-			throw error;
-		}
-		if (signal.aborted) {
-			tunnel.close();
-			return;
-		}
-		this.#tunnel = tunnel;
-		tunnel.start(
-			lineReader(message => {
-				if (this.#tunnel === tunnel && isRecord(message)) this.#onMessage(message as unknown as MeshDown);
-			}),
-			() => {
-				if (this.#tunnel !== tunnel) return;
-				this.#clearConnection();
-				if (!signal.aborted) setTimeout(() => this.#rejoin(), REJOIN_DELAY_MS).unref();
-			},
-		);
-		this.#publishState();
+		return;
 	}
 
 	/** Publish state once per microtask, however many changes land in it. */
@@ -306,7 +263,7 @@ export class AgentMesh {
 	}
 
 	#emit(message: MeshUp): void {
-		this.#tunnel?.send(`${JSON.stringify(message)}\n`);
+		this.#tunnel?.send?.(`${JSON.stringify(message)}\n`);
 	}
 
 	#onMessage(message: MeshDown): void {

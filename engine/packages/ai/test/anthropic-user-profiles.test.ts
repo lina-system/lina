@@ -1,10 +1,7 @@
 import { expect, it } from "bun:test";
 import { AnthropicApiError } from "@oh-my-pi/pi-ai/providers/anthropic-client";
 import { AnthropicUserProfilesClient, type UserProfile } from "@oh-my-pi/pi-ai/providers/anthropic-user-profiles";
-import { textEvents } from "./helpers/tai10-anthropic";
-import { sse } from "./helpers/tai10-copilot";
-import { startGateway } from "./helpers/tai7";
-import { captureRequests, testModel, userMessage } from "./helpers/uai7";
+import { captureRequests } from "./helpers/uai7";
 
 const profile: UserProfile = {
 	type: "user_profile",
@@ -27,7 +24,6 @@ const profile: UserProfile = {
 const baseURL = "https://api.anthropic.com";
 const route = "/v1/user_profiles";
 const apiKey = "sk-test";
-const authHeader = "anthropic-user-profile-id";
 const enrollment = {
 	type: "enrollment_url",
 	expires_at: "2026-09-05T00:00:00Z",
@@ -90,39 +86,4 @@ it("maps a profile API rejection to AnthropicApiError with its status and messag
 	const error = await client.getUserProfile("uprof_missing").catch(error => error);
 	expect(error).toBeInstanceOf(AnthropicApiError);
 	expect(error).toMatchObject({ status: 404, message: expect.stringContaining("Unknown user profile") });
-});
-
-it("forwards both Anthropic and pi-native user-profile attribution and permits the CORS header", async () => {
-	const target = testModel({
-		id: "claude-sonnet-4-5",
-		api: "anthropic-messages",
-		provider: "anthropic",
-		baseUrl: baseURL,
-	});
-	await using gateway = await startGateway({
-		models: [target],
-		keys: { anthropic: apiKey },
-		upstream: () => sse(textEvents("ok")),
-	});
-	const response = await gateway.post(
-		"/v1/messages",
-		{ model: target.id, max_tokens: 16, messages: [{ role: "user", content: "hello" }] },
-		{ [authHeader]: "uprof_gateway" },
-	);
-	expect(response.status).toBe(200);
-	expect(await response.json()).toMatchObject({ content: [{ type: "text", text: "ok" }] });
-	const native = await gateway.post("/v1/pi/stream", {
-		modelId: target.id,
-		stream: true,
-		context: { messages: [userMessage("hello")] },
-		options: { userProfileId: "uprof_native" },
-	});
-	expect(native.status).toBe(200);
-	expect(await native.text()).toContain("ok");
-	expect(gateway.calls.map(call => call.headers.get(authHeader))).toEqual(["uprof_gateway", "uprof_native"]);
-	const preflight = await fetch(`${gateway.url}/v1/messages`, {
-		method: "OPTIONS",
-		headers: { origin: "https://example.com", "access-control-request-headers": authHeader },
-	});
-	expect(preflight.headers.get("access-control-allow-headers")).toContain(authHeader);
 });

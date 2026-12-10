@@ -4,11 +4,11 @@ import { CompactionCancelledError } from "@oh-my-pi/pi-agent-core";
 import { withTimeout } from "@oh-my-pi/pi-utils";
 import { Settings } from "../src/config/settings";
 import { type AsyncResultEntry, buildAsyncResultBatchMessage } from "../src/session/async-job-delivery";
-import { cfgCompactionAutoContinue, cfgCompactionExperimentalContextManagement } from "../src/session/context-settings";
+import { cfgCompactionAutoContinue } from "../src/session/context-settings";
 import { convertToLlm, USER_INTERRUPT_LABEL } from "../src/session/messages";
 import { SessionMaintenance } from "../src/session/session-maintenance";
 import { SessionManager } from "../src/session/session-manager";
-import { ContextNotesTool, GrepTool, NewContextTool, ReadTool, type ToolSession } from "../src/tools";
+import type { ToolSession } from "../src/tools";
 import {
 	assistantMessage,
 	compactionResult,
@@ -27,7 +27,8 @@ async function cancellationFrom(promise: Promise<unknown>): Promise<CompactionCa
 	throw new Error("Expected compaction cancellation");
 }
 
-describe.each([false, true])("AgentSession compaction cancellation source (experimental=%s)", experimental => {
+describe("AgentSession compaction cancellation source", () => {
+	const experimental = false;
 	const harness = useSessionHarness();
 
 	/** Two-turn session; its compaction hook vetoes or answers "compacted" (gated: resolves `started`, awaits `release`). */
@@ -62,16 +63,15 @@ describe.each([false, true])("AgentSession compaction cancellation source (exper
 			getSessionFile: () => null,
 			getSessionSpawns: () => null,
 		};
-		// Context rollover needs the experiment's full tool set.
-		const toolClasses = experimental ? [ReadTool, GrepTool, ContextNotesTool, NewContextTool] : [];
-		const tools = toolClasses.map(ToolClass => new ToolClass(toolSession));
+		void toolSession;
+		const tools = [] as const;
 		const { session, mock } = harness.create({
 			mock: { responses: [{ content: ["result acknowledged"] }] },
 			sessionManager,
 			settings,
-			tools,
+			tools: [...tools],
 			agent: { convertToLlm },
-			config: { extensionRunner, builtInToolNames: tools.map(tool => tool.name) },
+			config: { extensionRunner, builtInToolNames: [] },
 		});
 		return { session, mock, started: started.promise, release: gate.resolve };
 	}
@@ -188,31 +188,4 @@ describe.each([false, true])("AgentSession compaction cancellation source (exper
 			expect.objectContaining({ role: "developer", synthetic: true }),
 		);
 	});
-
-	if (experimental) {
-		it.each(["branch", "disable"] as const)(
-			"rejects a rollover when %s changes during an awaited hook",
-			async mutation => {
-				const { session, started, release } = await createSession("gated");
-				const cancellation = cancellationFrom(session.compact());
-				await started;
-				if (mutation === "branch") session.sessionManager.branch(session.sessionManager.getBranch()[0]!.id);
-				else cfgCompactionExperimentalContextManagement.override(session.settings, false);
-				release();
-				await cancellation;
-				expect(session.sessionManager.getEntries().filter(entry => entry.type === "compaction")).toHaveLength(0);
-			},
-		);
-
-		it("retains saved notes when disabling the experiment before legacy compaction", async () => {
-			const { session } = await createSession();
-			session.sessionManager.appendCustomEntry("experimental_context_notes", {
-				version: 1,
-				text: "Preserve the rollback decision.",
-			});
-			cfgCompactionExperimentalContextManagement.override(session.settings, false);
-			expect((await session.compact()).summary).toBe("compacted");
-			expect(JSON.stringify(session.agent.state.messages)).toContain("Preserve the rollback decision.");
-		});
-	}
 });

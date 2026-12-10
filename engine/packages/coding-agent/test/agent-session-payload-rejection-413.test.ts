@@ -383,17 +383,6 @@ describe("AgentSession payload-rejection 413 handling", () => {
 		expect(r.notices.some(n => n.message.includes("413"))).toBe(false);
 	});
 
-	it("skips snapcompact and lands on soft for a payload-rejection compaction attempt (#11482)", async () => {
-		// The bundled model accepts images, so an unfixed selection loop would pick snapcompact first.
-		await createSession(null, { settings: { "compaction.methodOrder": ["snapcompact", "soft"] } });
-		const r = await emitFailure(failure(PAYLOAD_ERROR_MESSAGE), { awaitCompaction: true });
-
-		const actions = r.starts.map(s => s.action);
-		expect(actions.length).toBeGreaterThanOrEqual(1);
-		expect(actions).not.toContain("snapcompact");
-		expect(actions).toContain("context-full");
-	});
-
 	it("blocks and drops the restored turn when a usable method reclaims nothing on an unknown window (#11482)", async () => {
 		// `shake` passes the usability check but has nothing to elide; the no-progress result must
 		// become the payload dead end and remove the re-appended failed turn from active context.
@@ -408,11 +397,6 @@ describe("AgentSession payload-rejection 413 handling", () => {
 	it.each<{ name: string; settings: ExtraSettings }>([
 		{ name: "no compaction is available", settings: { "compaction.enabled": false } },
 		{ name: "a configured method reclaims nothing (#11482)", settings: { "compaction.methodOrder": ["shake"] } },
-		{
-			// Usage proving token overflow does not negate the simultaneous image-count rejection.
-			name: "snapcompact is excluded by co-occurring media evidence (#11482)",
-			settings: { "compaction.methodOrder": ["snapcompact"] },
-		},
 	])("reports a usage-backed media dead end as a token-context problem when $name", async ({ settings }) => {
 		await createSession(200_000, { settings });
 		const r = await emitFailure(
@@ -420,7 +404,6 @@ describe("AgentSession payload-rejection 413 handling", () => {
 		);
 
 		expect(r).toMatchObject({ prepared: false, resumed: false, blocked: true });
-		expect(r.starts.map(s => s.action)).not.toContain("snapcompact");
 		const deadEnds = r.notices.filter(n => n.source === NOTICE_SOURCE && n.level === "warning");
 		expect(deadEnds).toHaveLength(1);
 		expect(deadEnds[0].message).toContain("IS a token-context problem");
@@ -436,14 +419,6 @@ describe("AgentSession payload-rejection 413 handling", () => {
 		expect(r.resumed).toBe(false);
 		expect(r.notices.some(n => n.message.includes(NO_PROGRESS_FRAGMENT))).toBe(true);
 		expect(lastActiveIsError()).toBe(false);
-	});
-
-	it("does not exclude snapcompact from a usage-backed plain payload rejection with a known window (#11482)", async () => {
-		await createSession(200_000, { settings: { "compaction.methodOrder": ["snapcompact"] } });
-		const r = await emitFailure(failure(PAYLOAD_ERROR_MESSAGE, { input: 250_000 }), { awaitCompaction: true });
-
-		expect(r.starts.map(s => s.action)).toContain("snapcompact");
-		expect(r.notices.filter(n => n.message.includes("automatic compaction is unavailable"))).toHaveLength(0);
 	});
 
 	it.each<{

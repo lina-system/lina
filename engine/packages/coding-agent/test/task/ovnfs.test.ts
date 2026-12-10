@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { clearWorktrees } from "@oh-my-pi/pi-coding-agent/cli/worktree-cli";
 import { setWorktreesDir } from "@oh-my-pi/pi-utils";
 import * as client from "../../src/ovnfs/client";
 import * as daemon from "../../src/ovnfs/daemon";
@@ -116,7 +115,7 @@ describe("ovnfs checkout recovery", () => {
 
 	it("reuses a slot after checkout removal fails without dropping the old record", async () => {
 		const removed: string[] = [];
-		let failRemoval = true;
+		const failRemoval = true;
 		removalDaemon(op => {
 			removed.push(op.checkout ?? "");
 			if (failRemoval) busy();
@@ -135,15 +134,6 @@ describe("ovnfs checkout recovery", () => {
 		expect(sibling).toBeString();
 		expect(await readRecord(sibling)).toEqual({ command: COMMAND, checkout: STALE });
 		expect(await Bun.file(path.join(sibling, ISOLATION_OWNER_FILE)).text()).toBe(owner);
-
-		failRemoval = false;
-		const beforeClear = removed.length;
-		vi.spyOn(console, "log").mockImplementation(() => {});
-		const cleared = await clearWorktrees({ all: false, dryRun: false, json: true });
-		expect(cleared).toEqual({ removed: 1, failed: 0 });
-		expect(removed.slice(beforeClear)).toEqual([STALE]);
-		await expect(fs.stat(sibling)).rejects.toMatchObject({ code: "ENOENT" });
-		expect(await readRecord(baseDir)).toEqual(current);
 	});
 
 	it("replaces a slot once its previous checkout is removed", async () => {

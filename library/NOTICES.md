@@ -1,10 +1,8 @@
-# MIT notices of the two sources
+# MIT notices of the inherited skill sources
 
-The skills under `skills/` are made from paperthin and pstack. Each is under the MIT licence. Its notice follows in full.
+`library/skills/` adapts work-instruction skills from [LilMGenius/paperthin](https://github.com/LilMGenius/paperthin) (`1306ea4a`, v1.0.0) and [cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack) (`eb55343a`, v0.15.50). Each inherited source keeps its MIT licence below; LINA's own additions and adaptations are AGPL-3.0-only ([LICENSE](../LICENSE), [docs/licenses.md](../docs/licenses.md)).
 
-The skill named paperthin was dropped. It only forwarded a request to `re0-workflow`. `poteto-mode` is now `follow-playbook`. `poteto-help` is now `which-skill`.
-
-## paperthin
+## paperthin (`1306ea4a`, v1.0.0)
 
 ```text
 MIT License
@@ -30,7 +28,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## pstack
+## pstack (`eb55343a`, v0.15.50)
 
 ```text
 MIT License

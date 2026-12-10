@@ -1,6 +1,5 @@
 import { parseFrontmatter } from "@oh-my-pi/pi-utils";
 import { slashCommandCapability } from "../capability/slash-command";
-import { slashCommandFrontmatterDisplay } from "./inventory/inspector-model";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import { renderArgTemplate, templateDescription } from "../config/prompt-templates";
 import type { SlashCommand } from "../discovery";
@@ -20,7 +19,15 @@ export interface SlashCommandInfo {
 	path?: string;
 }
 
-export type { BuiltinSlashCommand, SubcommandDef } from "../slash-commands/types";
+export interface BuiltinSlashCommand {
+	name: string;
+	description: string;
+}
+
+export interface SubcommandDef {
+	name: string;
+	description: string;
+}
 
 /**
  * Represents a custom slash command loaded from a file
@@ -48,7 +55,11 @@ function parseCommandTemplate(
 	options: { source: string; level?: "off" | "warn" | "fatal" },
 ): { description: string; body: string; argumentHint?: string; side: boolean } {
 	const { frontmatter, body } = parseFrontmatter(content, options);
-	const { description: frontmatterDesc, argumentHint } = slashCommandFrontmatterDisplay(frontmatter);
+	const frontmatterDesc = typeof frontmatter.description === "string" ? frontmatter.description : undefined;
+	const argumentHint =
+		typeof (frontmatter["argument-hint"] ?? frontmatter.argumentHint) === "string"
+			? String(frontmatter["argument-hint"] ?? frontmatter.argumentHint)
+			: undefined;
 
 	return {
 		description: templateDescription(frontmatterDesc ?? "", body),

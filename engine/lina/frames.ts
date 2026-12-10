@@ -1,448 +1,187 @@
-/**
- * The engine's side of the wire between the core and the engine (docs/core/engine.md): one JSON
- * object per line on stdin and stdout. Frames are parsed here, once, so the rest of the engine
- * works with typed values.
- */
+/** Wire protocol framing between core and engine (docs/core/engine.md). */
 import * as fs from "node:fs";
 import type { ToolTier } from "@oh-my-pi/pi-agent-core";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 
 export const PROTOCOL_VERSION = 1;
-
 export type ErrorName = "version" | "malformed" | "unknown_frame" | "failed";
 
-/** A failure the core is told about by one `error` frame before the engine exits. */
 export class FrameError extends Error {
-	constructor(
-		readonly errorName: ErrorName,
-		message: string,
-	) {
+	constructor(readonly errorName: ErrorName, message: string) {
 		super(message);
 	}
 }
 
-export interface HostToolSpec {
-	name: string;
-	description: string;
-	parameters: Record<string, unknown>;
-}
+export interface HostToolSpec { name: string; description: string; parameters: Record<string, unknown> }
+export interface ModelSpec { id: string; api: string; base_url: string; api_key?: string; context_window: number; max_output: number; reasoning: boolean; images: boolean }
 
-export interface ModelSpec {
-	id: string;
-	api: string;
-	base_url: string;
-	api_key?: string;
-	context_window: number;
-	max_output: number;
-	reasoning: boolean;
-	/** Whether requests to it carry image parts. */
-	images: boolean;
-}
-
-/** How hard the model reasons in the session; `none` turns reasoning off. */
 export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
-/** An MCP server the session may use: a program spoken to over stdio, or a Streamable HTTP address. */
 export type McpServerSpec = { name: string; timeout_ms?: number } & (
 	| { command: string; args?: string[]; env?: Record<string, string> }
 	| { url: string; headers?: Record<string, string> }
 );
 
 export interface OpenFrame {
-	type: "open";
-	version: number;
-	system_prompt: string;
-	tools: HostToolSpec[];
-	models: ModelSpec[];
-	model: string;
-	effort: Effort;
-	/** What the session belongs to, which every model request names to the gateway as `session-id`. */
-	session: string;
-	mcp_servers: McpServerSpec[];
-	/** The longest a command may run, in seconds: the core's tool limit. 0, or absent, sets none. */
-	tool_limit: number;
-	/** What each command `bash` runs gets in its environment, and nothing else of the engine: names to values. */
-	env: Record<string, string>;
-	/** How many of the stored lines, from the first, are of turns that have ended. 0, or absent, when none is. */
-	ended_lines: number;
+	type: "open"; version: number; system_prompt: string; tools: HostToolSpec[]; models: ModelSpec[];
+	model: string; effort: Effort; session: string; mcp_servers: McpServerSpec[]; tool_limit: number;
+	env: Record<string, string>; ended_lines: number;
 }
 
-export interface SayFrame {
-	type: "say";
-	text: string;
-	when: "now" | "after";
-	/** What the core tells the model this turn; the user message is `notes`, a blank line, then `text`. */
-	notes?: string;
-	/** The images of the message, in order; on the wire each is a data URL. */
-	images?: ImageContent[];
-}
-
-export interface StopFrame {
-	type: "stop";
-}
-
-export interface RetryFrame {
-	type: "retry";
-	/** `false`: this run and every later request of the session carry no image part. */
-	images?: false;
-}
-
-/** Send no further model request of this turn: say `held` where the next one would go. */
-export interface HoldFrame {
-	type: "hold";
-}
-
-export interface ToolResultFrame {
-	type: "tool_result";
-	id: string;
-	text: string;
-	is_error: boolean;
-}
-
-export interface VerdictFrame {
-	type: "verdict";
-	id: string;
-	verdict: "allow" | "block";
-	reason?: string;
-}
-
-/** The texts of the `mask` with this `id`, each as the core redacted it, in the order they were sent. */
-export interface MaskedFrame {
-	type: "masked";
-	id: string;
-	texts: string[];
-}
-
-/** One stored line of the session being reopened; the core sends them, in order, before `open`. */
-export interface LineFrame {
-	type: "line";
-	line: string;
-}
+export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[] }
+export interface RetryFrame { type: "retry"; images?: false }
+export interface ToolResultFrame { type: "tool_result"; id: string; text: string; is_error: boolean }
+export interface VerdictFrame { type: "verdict"; id: string; verdict: "allow" | "block"; reason?: string }
+export interface MaskedFrame { type: "masked"; id: string; texts: string[] }
 
 export type CoreFrame =
-	| LineFrame
-	| OpenFrame
-	| SayFrame
-	| StopFrame
-	| RetryFrame
-	| HoldFrame
-	| ToolResultFrame
-	| VerdictFrame
-	| MaskedFrame;
+	| { type: "line"; line: string } | OpenFrame | SayFrame | { type: "stop" } | RetryFrame | { type: "hold" }
+	| ToolResultFrame | VerdictFrame | MaskedFrame;
 
-export interface UsageFrame {
-	type: "usage";
-	model: string;
-	input: number;
-	output: number;
-	cache_read: number;
-	cache_write: number;
-	cost?: number;
-	/** The message's `timestamp`, in ms since the epoch. */
-	started_at: number;
-	/** From `started_at` until the message ended. */
-	duration_ms: number;
-	/** From `started_at` until the first text or tool-call delta; absent when none came. */
-	first_token_ms?: number;
-	/** The call ended in an error; an aborted one is not failed. */
-	failed: boolean;
-}
+export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string }
+export interface SettledError { message: string; status?: number; retry_after_ms?: number; model_call?: false; images?: true }
 
-/**
- * May the engine run one of its own tools? `tier` is what the tool declares for this call; `targets`,
- * present only when the tool reports any, are the resolved files, folders or addresses it touches.
- */
-export interface AskFrame {
-	type: "ask";
-	id: string;
-	/** The model's id of the tool call, as the session's line carries it. */
-	call: string;
-	tool: string;
-	arguments: Record<string, unknown>;
-	tier: ToolTier;
-	targets?: string[];
-	/** The MCP server of the tool, present only for an MCP tool. */
-	server?: string;
-}
-
-export interface SettledError {
-	message: string;
-	status?: number;
-	retry_after_ms?: number;
-	/** Present when no model call ended the turn: there is nothing to run again. */
-	model_call?: false;
-	/** The failed call's request carried image parts. */
-	images?: true;
-}
-
-/**
- * One file or page a call read, or what an MCP server's tool answered. `call` is the model's id of that call; `source`
- * is the path, the addresses, or for a `tool_result` the tool's name.
- */
-export type ReadFrame = {
-	type: "read";
-	tool: string;
-	call: string;
-	kind: "file" | "web_page" | "tool_result";
-	source: string;
-} & ({ text: string } | { sha256: string; bytes: number });
+export type ReadFrame = { type: "read"; tool: string; call: string; kind: "file" | "web_page" | "tool_result"; source: string }
+	& ({ text: string } | { sha256: string; bytes: number });
 
 export type EngineFrame =
 	| { type: "hello"; version: number }
-	| LineFrame
+	| { type: "line"; line: string }
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
-	/** `call` is the model's id of the tool call, as the session's line carries it. */
 	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown> }
 	| AskFrame
-	/** The texts of one result of the engine's own tools, which the model reads only as the core's `masked` returns them. */
 	| { type: "mask"; id: string; texts: string[] }
-	/** `answer` is the decimal `timestamp` of the assistant message the text belongs to. */
 	| { type: "piece"; answer: string; text: string }
-	| UsageFrame
+	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean }
 	| ReadFrame
-	/** The turn stands before a model request it will not send; every line up to there is out. */
 	| { type: "held" }
 	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }
 	| { type: "error"; name: ErrorName; message: string };
 
 type JsonObject = Record<string, unknown>;
+type Guard<T> = (v: unknown) => v is T;
 
-function isObject(value: unknown): value is JsonObject {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const isObject = (v: unknown): v is JsonObject => typeof v === "object" && v !== null && !Array.isArray(v);
+const isString = (v: unknown): v is string => typeof v === "string";
+const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isBool = (v: unknown): v is boolean => typeof v === "boolean";
+const isStringList = (v: unknown): v is string[] => Array.isArray(v) && v.every(isString);
+const isStringMap = (v: unknown): v is Record<string, string> => isObject(v) && Object.values(v).every(isString);
+const isObjList = (v: unknown): v is JsonObject[] => Array.isArray(v) && v.every(isObject);
+const isDuration = (v: unknown): v is number => isNumber(v) && v > 0;
+const malformed = (type: string, problem: string): FrameError => new FrameError("malformed", `frame "${type}": ${problem}`);
 
-function malformed(type: string, problem: string): FrameError {
-	return new FrameError("malformed", `frame "${type}": ${problem}`);
-}
-
-function stringField(frame: JsonObject, key: string): string {
+function req<T>(frame: JsonObject, key: string, check: Guard<T>, label: string, prefix = ""): T {
 	const value = frame[key];
-	if (typeof value !== "string") throw malformed(String(frame.type), `"${key}" must be a string`);
+	if (!check(value)) throw malformed(String(frame.type), `${prefix}"${key}" must be ${label}`);
 	return value;
 }
+const opt = <T>(frame: JsonObject, key: string, check: Guard<T>, label: string, prefix = ""): T | undefined =>
+	frame[key] === undefined ? undefined : req(frame, key, check, label, prefix);
+const str = (f: JsonObject, k: string) => req(f, k, isString, "a string");
+const num = (f: JsonObject, k: string) => req(f, k, isNumber, "a number");
+const bool = (f: JsonObject, k: string) => req(f, k, isBool, "a boolean");
 
-function numberField(frame: JsonObject, key: string): number {
-	const value = frame[key];
-	if (typeof value !== "number" || !Number.isFinite(value)) {
-		throw malformed(String(frame.type), `"${key}" must be a number`);
-	}
-	return value;
-}
-
-function booleanField(frame: JsonObject, key: string): boolean {
-	const value = frame[key];
-	if (typeof value !== "boolean") throw malformed(String(frame.type), `"${key}" must be a boolean`);
-	return value;
-}
-
-function listField(frame: JsonObject, key: string): JsonObject[] {
-	const value = frame[key];
-	if (!Array.isArray(value) || !value.every(isObject)) {
-		throw malformed(String(frame.type), `"${key}" must be a list of objects`);
-	}
+function wholeOrZero(open: JsonObject, key: string, unit: string): number {
+	const value = opt(open, key, isNumber, "a number");
+	if (value === undefined) return 0;
+	if (!Number.isInteger(value) || value < 0) throw malformed("open", `"${key}" must be ${unit}`);
 	return value;
 }
 
 function imagesField(frame: JsonObject): ImageContent[] | undefined {
-	const value = frame.images;
-	if (value === undefined) return undefined;
-	const type = String(frame.type);
-	if (!Array.isArray(value)) throw malformed(type, `"images" must be a list`);
-	return value.map(url => {
+	if (frame.images === undefined) return undefined;
+	if (!Array.isArray(frame.images)) throw malformed(String(frame.type), `"images" must be a list`);
+	return frame.images.map(url => {
 		const match = typeof url === "string" ? /^data:([^;,]+);base64,/.exec(url) : null;
-		if (!match) throw malformed(type, `each of "images" is a base64 data URL`);
+		if (!match) throw malformed(String(frame.type), `each of "images" is a base64 data URL`);
 		return { type: "image", mimeType: match[1], data: (url as string).slice(match[0].length) };
 	});
 }
 
-const isString = (value: unknown): value is string => typeof value === "string";
-const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString);
-const isStringMap = (value: unknown): value is Record<string, string> =>
-	isObject(value) && Object.values(value).every(isString);
-const isDuration = (value: unknown): value is number =>
-	typeof value === "number" && Number.isFinite(value) && value > 0;
-
-function serverField<T>(value: unknown, is: (value: unknown) => value is T, rule: string): T {
-	if (!is(value)) throw malformed("open", `in "mcp_servers", ${rule}`);
-	return value;
-}
-
-function optionalServerField<T>(value: unknown, is: (value: unknown) => value is T, rule: string): T | undefined {
-	return value === undefined ? undefined : serverField(value, is, rule);
-}
-
 function parseMcpServers(open: JsonObject): McpServerSpec[] {
 	const names = new Set<string>();
-	return listField(open, "mcp_servers").map(entry => {
-		const name = serverField(entry.name, isString, `"name" must be a string`);
+	const p = 'in "mcp_servers", ';
+	return req(open, "mcp_servers", isObjList, "a list of objects").map(entry => {
+		const f = { ...entry, type: "open" };
+		const name = req(f, "name", isString, "a string", p);
 		if (names.has(name)) throw malformed("open", `two MCP servers are named "${name}"`);
 		names.add(name);
-		if ((entry.command === undefined) === (entry.url === undefined)) {
-			throw malformed("open", `an MCP server has exactly one of "command" and "url"`);
-		}
-		// 0 would be no limit: a server that never answers would keep the session from opening.
-		const timeout_ms = optionalServerField(entry.timeout_ms, isDuration, `"timeout_ms" must be a positive number`);
-		if (entry.url !== undefined) {
-			const url = serverField(entry.url, isString, `"url" must be a string`);
-			const headers = optionalServerField(entry.headers, isStringMap, `"headers" must be an object of strings`);
-			return { name, url, headers, timeout_ms };
-		}
-		const command = serverField(entry.command, isString, `"command" must be a string`);
-		const args = optionalServerField(entry.args, isStringList, `"args" must be a list of strings`);
-		const env = optionalServerField(entry.env, isStringMap, `"env" must be an object of strings`);
-		return { name, command, args, env, timeout_ms };
+		if ((entry.command === undefined) === (entry.url === undefined)) throw malformed("open", `an MCP server has exactly one of "command" and "url"`);
+		// 0 would allow a hanging server to stall session open indefinitely.
+		const timeout_ms = opt(f, "timeout_ms", isDuration, "a positive number", p);
+		if (entry.url !== undefined) return { name, url: req(f, "url", isString, "a string", p), headers: opt(f, "headers", isStringMap, "an object of strings", p), timeout_ms };
+		return { name, command: req(f, "command", isString, "a string", p), args: opt(f, "args", isStringList, "a list of strings", p), env: opt(f, "env", isStringMap, "an object of strings", p), timeout_ms };
 	});
-}
-
-function parseToolLimit(open: JsonObject): number {
-	if (open.tool_limit === undefined) return 0;
-	const limit = numberField(open, "tool_limit");
-	if (!Number.isInteger(limit) || limit < 0) throw malformed("open", `"tool_limit" must be a whole number of seconds`);
-	return limit;
-}
-
-function parseEndedLines(open: JsonObject): number {
-	if (open.ended_lines === undefined) return 0;
-	const count = numberField(open, "ended_lines");
-	if (!Number.isInteger(count) || count < 0) throw malformed("open", `"ended_lines" must be a whole number`);
-	return count;
 }
 
 function parseOpen(frame: JsonObject): OpenFrame {
-	const version = numberField(frame, "version");
-	if (version !== PROTOCOL_VERSION) {
-		throw new FrameError("version", `the engine speaks version ${PROTOCOL_VERSION}, open carries ${version}`);
-	}
-	const tools = listField(frame, "tools").map(tool => {
-		if (!isObject(tool.parameters)) throw malformed("open", `tool "parameters" must be an object`);
+	const version = num(frame, "version");
+	if (version !== PROTOCOL_VERSION) throw new FrameError("version", `the engine speaks version ${PROTOCOL_VERSION}, open carries ${version}`);
+	const tools = req(frame, "tools", isObjList, "a list of objects").map(t => {
+		if (!isObject(t.parameters)) throw malformed("open", `tool "parameters" must be an object`);
+		const f = { ...t, type: "open" };
+		return { name: str(f, "name"), description: str(f, "description"), parameters: t.parameters };
+	});
+	const models = req(frame, "models", isObjList, "a list of objects").map(m => {
+		const f = { ...m, type: "open" };
 		return {
-			name: stringField(tool, "name"),
-			description: stringField(tool, "description"),
-			parameters: tool.parameters,
+			id: str(f, "id"), api: str(f, "api"), base_url: str(f, "base_url"), api_key: opt(f, "api_key", isString, "a string"),
+			context_window: num(f, "context_window"), max_output: num(f, "max_output"), reasoning: bool(f, "reasoning"), images: bool(f, "images"),
 		};
 	});
-	const models = listField(frame, "models").map(model => ({
-		id: stringField(model, "id"),
-		api: stringField(model, "api"),
-		base_url: stringField(model, "base_url"),
-		api_key: model.api_key === undefined ? undefined : stringField(model, "api_key"),
-		context_window: numberField(model, "context_window"),
-		max_output: numberField(model, "max_output"),
-		reasoning: booleanField(model, "reasoning"),
-		images: booleanField(model, "images"),
-	}));
-	const effort = stringField(frame, "effort");
-	if (!(EFFORTS as readonly string[]).includes(effort)) {
-		throw malformed("open", `"effort" is one of ${EFFORTS.join(", ")}`);
-	}
+	const effort = str(frame, "effort");
+	if (!(EFFORTS as readonly string[]).includes(effort)) throw malformed("open", `"effort" is one of ${EFFORTS.join(", ")}`);
 	return {
-		type: "open",
-		version,
-		system_prompt: stringField(frame, "system_prompt"),
-		tools,
-		models,
-		model: stringField(frame, "model"),
-		effort: effort as Effort,
-		session: stringField(frame, "session"),
-		mcp_servers: parseMcpServers(frame),
-		tool_limit: parseToolLimit(frame),
-		env: parseEnv(frame),
-		ended_lines: parseEndedLines(frame),
+		type: "open", version, system_prompt: str(frame, "system_prompt"), tools, models,
+		model: str(frame, "model"), effort: effort as Effort, session: str(frame, "session"),
+		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"),
+		env: { ...opt(frame, "env", isStringMap, "an object of strings") }, ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
 	};
 }
 
-function parseEnv(open: JsonObject): Record<string, string> {
-	if (open.env === undefined) return {};
-	if (!isStringMap(open.env)) throw malformed("open", `"env" must be an object of strings`);
-	return { ...open.env };
-}
-
-/** Decodes one stdin line. Throws {@link FrameError} named `malformed` or `unknown_frame`. */
+/** Decodes one stdin line. Throws {@link FrameError} named `malformed`, `version`, or `unknown_frame`. */
 export function parseCoreFrame(line: string): CoreFrame {
 	let frame: unknown;
-	try {
-		frame = JSON.parse(line);
-	} catch {
-		throw new FrameError("malformed", "the line is not JSON");
-	}
-	if (!isObject(frame) || typeof frame.type !== "string") {
-		throw new FrameError("malformed", "a frame is a JSON object with a string type");
-	}
+	try { frame = JSON.parse(line); } catch { throw new FrameError("malformed", "the line is not JSON"); }
+	if (!isObject(frame) || typeof frame.type !== "string") throw new FrameError("malformed", "a frame is a JSON object with a string type");
 	switch (frame.type) {
-		case "line":
-			return { type: "line", line: stringField(frame, "line") };
-		case "open":
-			return parseOpen(frame);
+		case "line": return { type: "line", line: str(frame, "line") };
+		case "open": return parseOpen(frame);
 		case "say": {
-			const when = stringField(frame, "when");
+			const when = str(frame, "when");
 			if (when !== "now" && when !== "after") throw malformed("say", `"when" is "now" or "after"`);
-			const notes = frame.notes === undefined ? undefined : stringField(frame, "notes");
-			return { type: "say", text: stringField(frame, "text"), when, notes, images: imagesField(frame) };
+			return { type: "say", text: str(frame, "text"), when, notes: opt(frame, "notes", isString, "a string"), images: imagesField(frame) };
 		}
-		case "stop":
-			return { type: "stop" };
+		case "stop": case "hold": return { type: frame.type };
 		case "retry":
 			if (frame.images === undefined) return { type: "retry" };
 			if (frame.images !== false) throw malformed("retry", `"images" is false when present`);
 			return { type: "retry", images: false };
-		case "hold":
-			return { type: "hold" };
-		case "tool_result":
-			return {
-				type: "tool_result",
-				id: stringField(frame, "id"),
-				text: stringField(frame, "text"),
-				is_error: booleanField(frame, "is_error"),
-			};
+		case "tool_result": return { type: "tool_result", id: str(frame, "id"), text: str(frame, "text"), is_error: bool(frame, "is_error") };
 		case "verdict": {
-			const verdict = stringField(frame, "verdict");
+			const verdict = str(frame, "verdict");
 			if (verdict !== "allow" && verdict !== "block") throw malformed("verdict", `"verdict" is "allow" or "block"`);
-			const reason = frame.reason === undefined ? undefined : stringField(frame, "reason");
-			return { type: "verdict", id: stringField(frame, "id"), verdict, reason };
+			return { type: "verdict", id: str(frame, "id"), verdict, reason: opt(frame, "reason", isString, "a string") };
 		}
-		case "masked": {
-			const texts = frame.texts;
-			if (!Array.isArray(texts) || !texts.every(text => typeof text === "string")) {
-				throw malformed("masked", `"texts" must be a list of strings`);
-			}
-			return { type: "masked", id: stringField(frame, "id"), texts };
-		}
-		default:
-			throw new FrameError("unknown_frame", `no frame is named "${frame.type}"`);
+		case "masked": return { type: "masked", id: str(frame, "id"), texts: req(frame, "texts", isStringList, "a list of strings") };
+		default: throw new FrameError("unknown_frame", `no frame is named "${frame.type}"`);
 	}
 }
 
-/** Clamps a millisecond duration to a non-negative integer for wire frame `u64` fields. */
-export function nonNegativeMs(ms: number): number {
-	return Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : 0;
-}
-
-/** Rounds a retry delay up and clamps to a non-negative integer for wire frame `u64` fields. */
-export function retryAfterMs(ms: number): number {
-	return Number.isFinite(ms) ? Math.max(0, Math.ceil(ms)) : 0;
-}
+export const nonNegativeMs = (ms: number): number => (Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : 0);
+export const retryAfterMs = (ms: number): number => (Number.isFinite(ms) ? Math.max(0, Math.ceil(ms)) : 0);
 
 let frameFd = 1;
+export function sendFramesTo(fd: number): void { frameFd = fd; }
 
-/** Frames go to this descriptor from now on; the entry points fd 1 elsewhere (`channel.ts`). */
-export function sendFramesTo(fd: number): void {
-	frameFd = fd;
-}
-
-/**
- * Writes one frame to the frame channel and returns once the bytes are in the pipe. The write is
- * blocking on purpose: a `line` frame is the session's only copy outside this process, and ordering
- * between frames must not depend on the event loop.
- */
+/** Blocking write so `line` frames reach the pipe before execution continues. */
 export function sendFrame(frame: EngineFrame): void {
 	const bytes = Buffer.from(`${JSON.stringify(frame)}\n`, "utf8");
 	let written = 0;
 	while (written < bytes.length) {
-		try {
-			written += fs.writeSync(frameFd, bytes, written);
-		} catch (error) {
-			// A full pipe on a non-blocking descriptor: the reader will drain it.
+		try { written += fs.writeSync(frameFd, bytes, written); } catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
 			Bun.sleepSync(1);
 		}

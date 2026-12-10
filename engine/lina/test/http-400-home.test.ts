@@ -1,27 +1,11 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEnoent } from "@oh-my-pi/pi-utils";
-import { EngineProcess, makeLayout, openFrame, type Layout } from "./engine-process";
-import { startRecorder, type Recorder } from "./recorder";
+import { makeLayout, say, useHarness } from "./engine-process";
 
 const CANARY = "CANARY-245-USER-TEXT";
-
-let recorder: Recorder;
-const started: EngineProcess[] = [];
-
-beforeAll(async () => {
-	recorder = await startRecorder();
-});
-
-afterAll(async () => {
-	await recorder.close();
-});
-
-afterEach(() => {
-	for (const engine of started.splice(0)) engine.kill();
-	recorder.reset();
-});
+const h = useHarness();
 
 async function filesUnder(root: string, dir: string, skipTopLevel: readonly string[] = []): Promise<string[]> {
 	let entries;
@@ -32,42 +16,27 @@ async function filesUnder(root: string, dir: string, skipTopLevel: readonly stri
 		throw error;
 	}
 	return entries
-		.filter(entry => entry.isFile())
-		.map(entry => path.relative(root, path.join(entry.parentPath, entry.name)))
-		.filter(relative => !skipTopLevel.includes(relative.split(path.sep)[0] ?? ""))
+		.filter(e => e.isFile())
+		.map(e => path.relative(root, path.join(e.parentPath, e.name)))
+		.filter(rel => !skipTopLevel.includes(rel.split(path.sep)[0] ?? ""))
 		.sort();
 }
 
 describe("a gateway 400 under the lina entry", () => {
 	test("writes the rejected request under the engine home and nowhere else", async () => {
 		const layout = await makeLayout();
-		// The harness points TMPDIR, and bun's cache, at layout.tmp. That folder is not the user home.
 		const scratch = [path.basename(layout.engineHome), path.basename(layout.tmp)];
 		const outsideBefore = await filesUnder(layout.root, layout.root, scratch);
-		const engine = await start(layout);
-		recorder.script({
-			status: 400,
-			body: JSON.stringify({ error: { message: "bad request", type: "invalid_request_error" } }),
-		});
-		engine.send(openFrame(recorder));
-		engine.send({ type: "say", text: CANARY, when: "now" });
-		const settled = await engine.untilSettled();
-		expect(settled.outcome).toBe("failed");
-
-		const outsideAfter = await filesUnder(layout.root, layout.root, scratch);
-		expect(outsideAfter).toEqual(outsideBefore);
+		h.recorder.script({ status: 400, body: JSON.stringify({ error: { message: "bad request", type: "invalid_request_error" } }) });
+		const engine = await h.open(layout);
+		engine.send(say(CANARY));
+		expect((await engine.untilSettled()).outcome).toBe("failed");
+		expect(await filesUnder(layout.root, layout.root, scratch)).toEqual(outsideBefore);
 
 		const kept = await filesUnder(layout.engineHome, layout.engineHome);
-		const dumps = kept.filter(relative => relative.includes(`${path.sep}http-400-requests${path.sep}`));
+		const dumps = kept.filter(rel => rel.includes(`${path.sep}http-400-requests${path.sep}`));
 		expect(dumps.length).toBeGreaterThan(0);
-		const bodies = await Promise.all(dumps.map(relative => Bun.file(path.join(layout.engineHome, relative)).text()));
+		const bodies = await Promise.all(dumps.map(rel => Bun.file(path.join(layout.engineHome, rel)).text()));
 		expect(bodies.some(body => body.includes(CANARY))).toBe(true);
 	}, 90_000);
 });
-
-async function start(layout: Layout): Promise<EngineProcess> {
-	const engine = new EngineProcess(layout, recorder);
-	started.push(engine);
-	expect(await engine.next()).toEqual({ type: "hello", version: 1 });
-	return engine;
-}

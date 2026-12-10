@@ -10,12 +10,6 @@ import {
 	splitDelimitedPathEntry,
 } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
 import { removeWithRetries } from "@oh-my-pi/pi-utils";
-import { ToolCall } from "../../src/ui/transcript/tool-block";
-import { toolCallText, toolText } from "../helpers/tool-text";
-import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-
-const restoreTheme = currentTheme();
-afterAll(() => setCurrentTheme(restoreTheme));
 
 describe("delimited path expansion", () => {
 	let tempDir: string;
@@ -106,42 +100,5 @@ describe("delimited path expansion", () => {
 
 		expect(scope.searchPath).toBe(path.join(tempDir, "apps"));
 		expect(scope.globFilter).toBe("**/*.txt");
-	});
-});
-
-describe("glob tool card", () => {
-	it("accepts a single string paths value before validation", () => {
-		const args = { paths: "src/**/*.ts" };
-		const renderings = [
-			toolCallText(new ToolCall({ id: "call-1", name: "glob", args }), 160),
-			toolText({
-				name: "glob",
-				args,
-				result: { content: [{ type: "text", text: "src/index.ts\n" }] },
-				partial: true,
-				width: 160,
-			}),
-			toolText({
-				name: "glob",
-				args,
-				result: { content: [{ type: "text", text: "" }], details: { fileCount: 0, files: [] } },
-				partial: true,
-				width: 160,
-			}),
-			toolText({
-				name: "glob",
-				args,
-				result: {
-					content: [{ type: "text", text: "src/index.ts" }],
-					details: { fileCount: 1, files: ["src/index.ts"] },
-				},
-				partial: true,
-				width: 160,
-			}),
-		];
-
-		for (const rendered of renderings) {
-			expect(rendered).toContain("src/**/*.ts");
-		}
 	});
 });

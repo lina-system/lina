@@ -1,5 +1,4 @@
-import { replaceTabs } from "@oh-my-pi/pi-tui/text/width";
-import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
+import { replaceTabs } from "../utils/text-width";
 import {
 	flattenRichText,
 	type RichText,
@@ -9,11 +8,19 @@ import {
 	type TspSpan,
 	type TspTrayStatus,
 } from "@oh-my-pi/pi-wire";
-import { mentionStyle } from "../autocomplete/mentions/style";
 import type { SecretObfuscator } from "../secrets/obfuscator";
 import { PLACEHOLDER_RE } from "../secrets/placeholder";
-import { splitCardTitle } from "../utils/title-card";
 import { formatWireXmlTag, modelAgentRefNumber, type WireReferenceKind } from "./wire-reference";
+
+const MENTION_STYLES: Readonly<Record<string, { readonly symbol: string; readonly color: string }>> = {
+	files: { symbol: "mention.file", color: "statusLinePath" },
+	models: { symbol: "mention.model", color: "statusLineModel" },
+	chat: { symbol: "mention.session", color: "customMessageLabel" },
+	vcs: { symbol: "mention.git", color: "statusLineGitClean" },
+	mcp: { symbol: "mention.mcp", color: "syntaxType" },
+	ssh: { symbol: "mention.ssh", color: "mdLink" },
+	secrets: { symbol: "mention.secret", color: "warning" },
+};
 
 export type AtomSymbols = (key: string) => string;
 type FileLink = { readonly path: string; readonly line?: number };
@@ -38,8 +45,7 @@ export function chipColor(kind: Media["type"] | "paste", n: number): string {
 }
 
 function themeSymbols(): AtomSymbols {
-	const symbols = currentTheme().symbols;
-	return key => symbols.symbol(key);
+	return () => "";
 }
 
 function mentionAppearance(atom: Extract<RichTextAtom, { type: "mention" }>): { glyph: string; color: string } {
@@ -49,9 +55,9 @@ function mentionAppearance(atom: Extract<RichTextAtom, { type: "mention" }>): { 
 			: { glyph: "mention.peer", color: "customMessageLabel" };
 	}
 	const kind = /^(?:git:\/\/(diff|branch|commit|tag)(?:\/|$)|(pr|issue):\/\/)/.exec(atom.url);
-	const style = mentionStyle(atom.category);
+	const style = MENTION_STYLES[atom.category];
 	const subkind = kind?.[1] ?? kind?.[2];
-	if (atom.url.startsWith("session://") && splitCardTitle(atom.label))
+	if (atom.url.startsWith("session://") && /^\S+ [A-Z0-9]{1,6}: \S/.test(atom.label))
 		return { glyph: "", color: style?.color ?? "accent" };
 	return { glyph: subkind ? `mention.${subkind}` : (style?.symbol ?? ""), color: style?.color ?? "accent" };
 }

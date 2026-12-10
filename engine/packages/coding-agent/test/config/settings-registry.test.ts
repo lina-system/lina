@@ -6,14 +6,13 @@ import { cfgModelRoles } from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { all, bindEffects, combine, effect, lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { cfgEditFuzzyMatch, cfgEditModelVariants } from "@oh-my-pi/pi-coding-agent/edit/settings";
-import { cfgEvalPy } from "@oh-my-pi/pi-coding-agent/eval/settings";
 import {
 	type BashPatternApproval,
 	cfgBashInterceptorPatterns,
 	cfgBashPatterns,
 	DEFAULT_BASH_INTERCEPTOR_RULES,
 } from "@oh-my-pi/pi-coding-agent/exec/settings";
-import { cfgSteeringMode } from "@oh-my-pi/pi-coding-agent/modes/settings";
+import { cfgSteeringMode } from "@oh-my-pi/pi-coding-agent/session/settings";
 import {
 	cfgProvidersMaxInFlightRequests,
 	cfgTemperature,
@@ -21,7 +20,11 @@ import {
 	cfgTopP,
 } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { cfgTaskMaxConcurrency } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { cfgToolInterceptorRules, DEFAULT_TOOL_INTERCEPTOR_RULES } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import {
+	cfgToolInterceptorRules,
+	cfgToolsIntentTracing,
+	DEFAULT_TOOL_INTERCEPTOR_RULES,
+} from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { cfgSearxngBasicPassword, cfgSearxngEndpoint } from "@oh-my-pi/pi-coding-agent/web/settings";
 import { logger } from "@oh-my-pi/pi-utils";
 import { useSettingsSandbox, writeYaml } from "../helpers/tcodingagen35-settings";
@@ -63,13 +66,13 @@ describe("settings registry", () => {
 
 	it("parses a boolean env var like parseFlag: empty is unset, unlisted text is false", () => {
 		const configuredOff = Settings.isolated();
-		cfgEvalPy.set(configuredOff, false);
-		Bun.env.PI_PY = "";
-		expect(resolved(cfgEvalPy, configuredOff)).toEqual([false, "global"]);
-		Bun.env.PI_PY = "y";
-		expect(cfgEvalPy.get(configuredOff)).toBe(true);
-		Bun.env.PI_PY = "disabled";
-		expect(resolved(cfgEvalPy, Settings.isolated())).toEqual([false, "env"]);
+		cfgToolsIntentTracing.set(configuredOff, false);
+		Bun.env.PI_INTENT_TRACING = "";
+		expect(resolved(cfgToolsIntentTracing, configuredOff)).toEqual([false, "global"]);
+		Bun.env.PI_INTENT_TRACING = "y";
+		expect(cfgToolsIntentTracing.get(configuredOff)).toBe(true);
+		Bun.env.PI_INTENT_TRACING = "disabled";
+		expect(resolved(cfgToolsIntentTracing, Settings.isolated())).toEqual([false, "env"]);
 	});
 
 	it("rejects writes whose value does not fit the setting's type", () => {
@@ -212,15 +215,15 @@ describe("settings registry", () => {
 	});
 
 	it("warns once per instance about an invalid configured value, unaffected by other instances", async () => {
-		await writeYaml(box.configPath, { temperature: "hot", statusLine: { leftSegments: ["modle"] } });
+		await writeYaml(box.configPath, { temperature: "hot" });
 		const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
 		const count = (prefix: string) =>
 			warn.mock.calls.filter(([message]) => String(message).startsWith(prefix)).length;
-		const counts = () => [count("Settings: ignoring invalid value"), count("Settings: unknown status line segment")];
+		const counts = () => [count("Settings: ignoring invalid value")];
 
 		const settings = await Settings.loadReadOnly({ cwd: box.cwd, agentDir: box.agentDir });
 		expect(cfgTemperature.get(settings)).toBe(cfgTemperature.default);
-		expect(counts()).toEqual([1, 1]);
+		expect(counts()).toEqual([1]);
 
 		// Instances holding valid values never re-arm another instance's warnings.
 		const unrelated = Settings.isolated();
@@ -230,14 +233,14 @@ describe("settings registry", () => {
 		cfgTemperature.get(settings);
 		cfgTemperature.get(settings.overlay());
 		await settings.cloneForCwd(box.cwd);
-		expect(counts()).toEqual([1, 1]);
+		expect(counts()).toEqual([1]);
 
 		// Fixing the value in the same instance re-arms it.
 		cfgTemperature.override(settings, 0.5);
 		cfgTemperature.get(settings);
 		cfgTemperature.clearOverride(settings);
 		cfgTemperature.get(settings);
-		expect(counts()).toEqual([2, 1]);
+		expect(counts()).toEqual([2]);
 	});
 
 	it("drives effects synchronously from the newest outstanding hold only", () => {

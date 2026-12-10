@@ -1,55 +1,14 @@
-//! The consolidate refiner (lina#1412, R4) of the nightly batch: one call writes a page's compiled truth, up to
-//! 6,000 characters, through `brain.set_compiled`. It is shown the page's lines of grade `agent` or `owner` and its
-//! external lines that are confirmed. An unconfirmed external line is never shown, so it cannot be repeated. On a
-//! conflict the newer line wins, and the text says when it changed. Only a page of rows is written: a wiki page's
-//! compiled truth is its file's. The mark is the digest of the request, for each page, so a page whose lines did not
-//! change is not asked again.
+//! The consolidate refiner (lina#1412, R4): nightly compiled truth for DB-backed brain pages.
 
-use crate::model::{Model, Purpose};
-use crate::quoted::{self, Quoted};
-use crate::refine::{self, Admit, Night, Refiner, extract};
+use crate::model::{Magpie, Purpose};
+use crate::refine::{self, Admit, ModelSpec, Night, Refiner};
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk;
 
-/// The most characters of compiled truth.
 const MOST: usize = 6_000;
-/// The newest lines of a page one call shows. A line is short (an extracted item is at most 240 characters), so this
-/// keeps a long-lived page well inside a night's budget.
 const LINES: i64 = 150;
-
-const AGENT: &str = "SELECT public.lina_current_agent()";
-
-/// What consolidate may show of a line: any but an unconfirmed external one, and none that was replaced or ended.
+/// Unconfirmed external lines are excluded so they cannot be repeated into compiled truth.
 const SHOWN: &str =
     "(l.grade <> 'external' OR l.confirmed_by IS NOT NULL) AND l.state IN ('current', 'contested')";
-
-fn pages_sql() -> String {
-    format!(
-        "SELECT p.slug, p.title FROM brain.pages AS p
-        WHERE p.path IS NULL AND EXISTS (SELECT FROM brain.lines AS l WHERE l.page_slug = p.slug AND {SHOWN})
-        ORDER BY p.slug"
-    )
-}
-
-/// Empties the compiled truth of each page of rows with no line left to show: nothing it says still stands, and the
-/// cards and search would go on showing it.
-fn emptied_sql() -> String {
-    format!(
-        "SELECT brain.set_compiled(p.slug, '') FROM brain.pages AS p
-        WHERE p.path IS NULL AND p.compiled_truth <> ''
-            AND NOT EXISTS (SELECT FROM brain.lines AS l WHERE l.page_slug = p.slug AND {SHOWN})"
-    )
-}
-
-fn lines_sql() -> String {
-    format!(
-        "SELECT l.line_id, to_char(l.at, 'YYYY-MM-DD'), l.grade, l.text
-        FROM (SELECT * FROM brain.lines AS l WHERE l.page_slug = $1 AND {SHOWN}
-              ORDER BY l.at DESC, l.line_id DESC LIMIT $2) AS l
-        ORDER BY l.at, l.line_id"
-    )
-}
-
 const SET: &str = "SELECT brain.set_compiled($1, $2)";
 
 const SYSTEM: &str = "You keep a personal knowledge base. The numbered items below are the dated lines of one page. \
@@ -63,118 +22,108 @@ pub struct Consolidate {
     pub night: Night,
 }
 
-/// One page, its lines as the model is shown them, and the agent's model.
 pub struct Batch {
     slug: String,
     input: String,
-    model: String,
-    effort: String,
+    model: ModelSpec,
 }
 
 impl Refiner for Consolidate {
     const NAME: &'static str = "consolidate";
     type Batch = Batch;
-    /// None: the answer was off its shape, so nothing is written and the page is asked again the next night.
     type Output = Option<String>;
 
-    async fn next(&self, transaction: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
-        let agent = AgentId::new(transaction.query_one(AGENT, &[]).await?.get::<_, String>(0));
-        let Some(row) = talk::agent(transaction, &agent).await? else {
+    async fn next(&self, tx: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
+        let Some((_, model)) = refine::current_agent(tx).await? else {
             return Ok(None);
         };
-        transaction.query(&emptied_sql(), &[]).await?;
-        let lines_sql = lines_sql();
-        for page in transaction.query(&pages_sql(), &[]).await? {
+        tx.query(
+            &format!(
+                "SELECT brain.set_compiled(p.slug, '') FROM brain.pages AS p
+                 WHERE p.path IS NULL AND p.compiled_truth <> ''
+                     AND NOT EXISTS (SELECT FROM brain.lines AS l WHERE l.page_slug = p.slug AND {SHOWN})"
+            ),
+            &[],
+        )
+        .await?;
+        let pages_sql = format!(
+            "SELECT p.slug, p.title FROM brain.pages AS p
+             WHERE p.path IS NULL AND EXISTS (SELECT FROM brain.lines AS l WHERE l.page_slug = p.slug AND {SHOWN})
+             ORDER BY p.slug"
+        );
+        let lines_sql = format!(
+            "SELECT l.line_id, to_char(l.at, 'YYYY-MM-DD'), l.grade, l.text
+             FROM (SELECT * FROM brain.lines AS l WHERE l.page_slug = $1 AND {SHOWN} ORDER BY l.at DESC, l.line_id DESC LIMIT $2) AS l
+             ORDER BY l.at, l.line_id"
+        );
+        for page in tx.query(&pages_sql, &[]).await? {
             let (slug, title): (String, String) = (page.get(0), page.get(1));
-            let lines = transaction.query(&lines_sql, &[&slug, &LINES]).await?;
-            let shown: Vec<(String, String, String, String)> = lines
+            let shown: Vec<_> = tx
+                .query(&lines_sql, &[&slug, &LINES])
+                .await?
                 .iter()
-                .map(|line| {
+                .map(|r| {
                     (
-                        format!("line:{}", line.get::<_, i64>(0)),
-                        line.get(1),
-                        format!("{} line", line.get::<_, String>(2)),
-                        line.get(3),
+                        format!("line:{}", r.get::<_, i64>(0)),
+                        r.get(1),
+                        format!("{} line", r.get::<_, String>(2)),
+                        r.get(3),
                     )
                 })
                 .collect();
-            let quoted: Vec<Quoted<'_>> = shown
-                .iter()
-                .map(|(source, date, origin, text)| Quoted {
-                    source,
-                    date,
-                    origin,
-                    text,
-                })
-                .collect();
-            let input = format!("The page: {title}\n\n{}", quoted::block(&quoted));
+            let input = format!("The page: {title}\n\n{}", refine::quoted_block(&shown));
             match self
                 .night
-                .admit(transaction, Self::NAME, &slug, SYSTEM, &input)
+                .admit(tx, Self::NAME, &slug, SYSTEM, &input)
                 .await?
             {
                 Admit::Skip => {}
                 Admit::Spent => return Ok(None),
-                Admit::Ask => {
-                    return Ok(Some(Batch {
-                        slug,
-                        input,
-                        model: row.get("model"),
-                        effort: row.get("reasoning_effort"),
-                    }));
-                }
+                Admit::Ask => return Ok(Some(Batch { slug, input, model })),
             }
         }
         Ok(None)
     }
 
-    /// A failed call leaves the page for a later night.
     async fn refine(
         &self,
-        model: &impl Model,
+        model: &Magpie,
         agent: &AgentId,
         batch: &Batch,
     ) -> Option<Option<String>> {
-        let answer = refine::ask(
+        let answer = refine::ask_night(
             model,
             Purpose::Consolidation { agent },
             &batch.model,
-            &batch.effort,
+            Self::NAME,
             &batch.slug,
             SYSTEM,
             &batch.input,
         )
-        .await
-        .map_err(|error| {
-            eprintln!(
-                "lina-core: the consolidate refiner leaves {} for a later night: {}",
-                batch.slug,
-                error.into_message()
-            );
-        })
-        .ok()?;
+        .await?;
         Some(read(&answer))
     }
 
     async fn store(
         &self,
-        transaction: &Transaction<'_>,
+        tx: &Transaction<'_>,
         batch: Batch,
         text: Option<String>,
     ) -> Result<(), StoreError> {
-        let Some(text) = text else {
-            return Ok(());
-        };
-        transaction.execute(SET, &[&batch.slug, &text]).await?;
-        let digest = refine::digest(SYSTEM, &batch.input);
-        refine::set_mark(transaction, Self::NAME, &batch.slug, &digest).await
+        let Some(text) = text else { return Ok(()) };
+        tx.execute(SET, &[&batch.slug, &text]).await?;
+        refine::set_mark(
+            tx,
+            Self::NAME,
+            &batch.slug,
+            &refine::digest(SYSTEM, &batch.input),
+        )
+        .await
     }
 }
 
-/// The text of `answer`, or None when it is off its shape: one object with exactly `compiled_truth`, a string that is
-/// not empty once trimmed and holds at most [`MOST`] characters.
 fn read(answer: &str) -> Option<String> {
-    let value = extract::object(answer)?;
+    let value = refine::json_object(answer)?;
     if value.len() != 1 {
         return None;
     }

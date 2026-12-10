@@ -1,85 +1,65 @@
-//! A goal is open, stopped or done; its own changes set `changed_at` in the same statement.
+//! Goals, their lines, and their decisions.
 
 use uuid::Uuid;
 
-use super::{GoalId, Kind, RunId, TaskId, artifact, event, lock, run, touch};
+use super::{
+    GoalId, Kind, RunId, TaskId, TodoId, artifact, emit, event, exec, exec_hit, exists, lock,
+    lock_exec_event, query_col, query_map, query_opt_col, run, touch,
+};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
     "INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, area, purpose)
     VALUES ($1, $2, $3, $4, $5, $6, $7)";
-
-/// Part of the opening, so the goal's open event covers it.
 const LINK: &str = "UPDATE work.goals SET task_id = $2 WHERE goal_id = $1";
-
-/// One statement, so the insert of the title the goal leaves and the update of the title it has now share a snapshot.
+/// Single statement so inserting the old title and updating the current title share a snapshot.
 const RENAME: &str = "WITH old AS (
         SELECT goal_id, title FROM work.goals WHERE goal_id = $1 AND title IS DISTINCT FROM $2),
     kept AS (
         INSERT INTO work.goal_titles (goal_id, n, title)
         SELECT goal_id, coalesce((SELECT max(n) FROM work.goal_titles WHERE goal_id = old.goal_id), 0) + 1, title
-        FROM old
-        RETURNING goal_id),
+        FROM old RETURNING goal_id),
     renamed AS (
         UPDATE work.goals AS g SET title = $2, changed_at = now(), wake_tries = 0
-        FROM old WHERE g.goal_id = old.goal_id
-        RETURNING g.goal_id)
+        FROM old WHERE g.goal_id = old.goal_id RETURNING g.goal_id)
     SELECT renamed.goal_id FROM renamed JOIN kept ON kept.goal_id = renamed.goal_id";
-
-const STOP: &str =
-    "UPDATE work.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(),
-        wake_tries = 0
+const STOP: &str = "UPDATE work.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
-
-/// The goal that waits for a linked goal: the one whose planned task it carries.
 const FIRST: &str = "SELECT t.goal_id FROM work.goals g JOIN work.tasks t USING (task_id)
     WHERE g.goal_id = $1 AND t.state = 'planned'";
-
-/// The open linked goals of the goal's planned handed tasks.
 const PARTS: &str = "SELECT g.goal_id FROM work.goals g JOIN work.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND t.state = 'planned' AND g.state = 'open' ORDER BY t.n";
-
 const LIVE_RUNS: &str = "SELECT r.run_id FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state IN ('queued','running') ORDER BY t.n";
-
-/// A resumed goal starts a fresh budget of wakes.
-const RESUME: &str =
-    "UPDATE work.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(),
-        wake_tries = 0, wakes = 0
+const RESUME: &str = "UPDATE work.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(), wake_tries = 0, wakes = 0
     WHERE goal_id = $1 AND state = 'stopped'";
-
 const DONE: &str = "UPDATE work.goals g SET state = 'done', state_why = $3, line = coalesce($2, g.line),
         state_at = now(), changed_at = now(), wake_tries = 0
     WHERE g.goal_id = $1 AND g.state = 'open'
       AND NOT EXISTS (SELECT FROM work.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned')
       AND NOT EXISTS (SELECT FROM work.runs r JOIN work.tasks t USING (task_id)
                       WHERE t.goal_id = g.goal_id AND r.state NOT IN ('proven','accepted','rejected','cancelled'))";
-
-/// The task a done linked goal carried is done, with that goal's line.
 const HAND_BACK: &str = "UPDATE work.tasks t SET state = 'done', state_at = now(), line = g.line
-    FROM work.goals g
-    WHERE g.goal_id = $1 AND t.task_id = g.task_id AND t.state = 'planned'
+    FROM work.goals g WHERE g.goal_id = $1 AND t.task_id = g.task_id AND t.state = 'planned'
     RETURNING t.task_id, t.goal_id";
-
 const AREA: &str = "UPDATE work.goals SET area = $2, changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open' AND area IS DISTINCT FROM $2";
-
 const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
-
 const KNOWN: &str = "SELECT FROM work.goals WHERE goal_id = $1";
+const CURRENT_AREA: &str = "SELECT area FROM work.goals WHERE goal_id = $1";
+const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1 WHERE goal_id = $1 AND state = 'open'";
+const FOLDERS: &str = "SELECT goal_id, title, area, floor(extract(epoch FROM created_at))::bigint, state = 'done' FROM work.goals";
+const LINE_SET: &str = "WITH g AS (UPDATE work.goals SET line = $2 WHERE goal_id = $1 RETURNING 'goal' AS kind, goal_id),
+         t AS (UPDATE work.tasks SET line = $2 WHERE task_id = $1 RETURNING 'task', goal_id),
+         w AS (UPDATE work.todos SET line = $2 WHERE todo_id = $1 RETURNING 'todo', goal_id)
+    SELECT * FROM g UNION ALL SELECT * FROM t UNION ALL SELECT * FROM w";
+const DECISION_ADD: &str = "INSERT INTO work.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why)
+    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8 FROM work.goals WHERE goal_id = $1";
+const DECISION_HELD: &str = "SELECT EXISTS (SELECT FROM work.decisions
+    WHERE goal_id = $1 AND origin = 'person' AND todo_id IS NULL AND message_id = $2 AND sentence = $3)";
 
-const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1
-    WHERE goal_id = $1 AND state = 'open'";
-
-/// The title each goal has now. The Desk names a goal's folder from this, so a rename shows on the next tree read.
-/// `work.goal_titles` keeps the titles a goal leaves.
-const FOLDERS: &str =
-    "SELECT goal_id, title, area, floor(extract(epoch FROM created_at))::bigint, state = 'done'
-    FROM work.goals";
-
-/// A new open goal of `agent` in `conversation`, a conversation of kind `goal` the caller made.
 pub async fn goal_open(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     agent: &AgentId,
     conversation: Uuid,
     title: &str,
@@ -87,318 +67,314 @@ pub async fn goal_open(
     area: Option<&str>,
     purpose: Option<&str>,
 ) -> Result<GoalId, StoreError> {
-    lock(transaction).await?;
+    lock(tx).await?;
     let goal = GoalId(Uuid::new_v4());
-    transaction
-        .execute(
-            OPEN,
-            &[
-                &goal.0,
-                &agent.as_str(),
-                &conversation,
-                &title,
-                &direction,
-                &area,
-                &purpose,
-            ],
-        )
-        .await?;
+    exec(
+        tx,
+        OPEN,
+        &[
+            &goal.0,
+            &agent.as_str(),
+            &conversation,
+            &title,
+            &direction,
+            &area,
+            &purpose,
+        ],
+    )
+    .await?;
     if let Some(area) = area {
-        remember(transaction, area).await?;
+        remember(tx, area).await?;
     }
-    event(transaction, Kind::Goal, goal.0).await?;
+    event(tx, Kind::Goal, goal.0).await?;
     Ok(goal)
 }
 
-/// Gives the goal this title and keeps the one it leaves. False when the goal is missing or already has this title,
-/// and then nothing is written.
 pub async fn goal_rename(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     title: &str,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    if transaction
-        .query_opt(RENAME, &[&goal.0, &title])
-        .await?
-        .is_none()
-    {
+    lock(tx).await?;
+    if !exists(tx, RENAME, &[&goal.0, &title]).await? {
         return Ok(false);
     }
-    event(transaction, Kind::Goal, goal.0).await?;
+    event(tx, Kind::Goal, goal.0).await?;
     Ok(true)
 }
 
-/// Makes a goal the linked goal of the handed task, in the transaction that opened it.
 pub(crate) async fn goal_link(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     task: TaskId,
 ) -> Result<(), StoreError> {
-    transaction.execute(LINK, &[&goal.0, &task.0]).await?;
-    Ok(())
+    exec(tx, LINK, &[&goal.0, &task.0]).await
 }
 
-/// Stops an open goal with the reason, cancels its queued and running runs and stops the linked goals of its planned
-/// handed tasks with the same reason, and theirs in turn. The stop of a linked goal changes the first goal, whose agent
-/// then has the move.
-pub async fn goal_stop(
-    transaction: &Transaction<'_>,
-    goal: GoalId,
-    why: &str,
-) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    if transaction.execute(STOP, &[&goal.0, &why]).await? == 0 {
+/// Stops an open goal, cancels live runs, recursively stops linked sub-goals, and touches any waiting parent goal.
+pub async fn goal_stop(tx: &Transaction<'_>, goal: GoalId, why: &str) -> Result<bool, StoreError> {
+    if !lock_exec_event(tx, STOP, &[&goal.0, &why], Kind::Goal, goal.0).await? {
         return Ok(false);
     }
-    event(transaction, Kind::Goal, goal.0).await?;
-    for row in transaction.query(LIVE_RUNS, &[&goal.0]).await? {
-        run::cancel(transaction, RunId(row.get(0))).await?;
+    for row in tx.query(LIVE_RUNS, &[&goal.0]).await? {
+        run::cancel(tx, RunId(row.get(0))).await?;
     }
-    for row in transaction.query(PARTS, &[&goal.0]).await? {
-        Box::pin(goal_stop(transaction, GoalId(row.get(0)), why)).await?;
+    for row in tx.query(PARTS, &[&goal.0]).await? {
+        Box::pin(goal_stop(tx, GoalId(row.get(0)), why)).await?;
     }
-    for row in transaction.query(FIRST, &[&goal.0]).await? {
-        touch(transaction, GoalId(row.get(0))).await?;
+    for row in tx.query(FIRST, &[&goal.0]).await? {
+        touch(tx, GoalId(row.get(0))).await?;
     }
     Ok(true)
 }
 
-pub async fn goal_resume(transaction: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    if transaction.execute(RESUME, &[&goal.0]).await? == 0 {
-        return Ok(false);
-    }
-    event(transaction, Kind::Goal, goal.0).await?;
-    Ok(true)
+pub async fn goal_resume(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+    lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await
 }
 
-/// Whether `name` is a single repository segment for a goal's area: not empty, not a reserved Desk repository
-/// (`inbox` or `brain`), no leading `.` or `-`, and no path separator, URL delimiter, whitespace, or control byte.
 pub fn valid_area(name: &str) -> bool {
-    if name.is_empty()
-        || name == crate::forge::INBOX
-        || name == crate::forge::BRAIN
-        || name.starts_with('.')
-        || name.starts_with('-')
-    {
-        return false;
-    }
-    !name.chars().any(|ch| {
-        matches!(ch, '/' | '\\' | '\0' | '?' | '#' | ':') || ch.is_whitespace() || ch.is_control()
-    })
+    !name.is_empty()
+        && name != crate::forge::INBOX
+        && name != crate::forge::BRAIN
+        && !name.starts_with(['.', '-'])
+        && !name.chars().any(|ch| {
+            matches!(ch, '/' | '\\' | '\0' | '?' | '#' | ':')
+                || ch.is_whitespace()
+                || ch.is_control()
+        })
 }
 
-/// Gives an open goal this area, or changes the area it already has. False when the area is neither valid nor
-/// `inbox`, or when the goal is not open or already has this area, and then nothing is written. The core then moves
-/// the goal's files from the repository they are in (the inbox, or the previous area) to the new area's
-/// (crate::forge::drive).
-pub async fn goal_area(
-    transaction: &Transaction<'_>,
-    goal: GoalId,
-    area: &str,
-) -> Result<bool, StoreError> {
+pub async fn goal_area(tx: &Transaction<'_>, goal: GoalId, area: &str) -> Result<bool, StoreError> {
     if area != crate::forge::INBOX && !valid_area(area) {
         return Ok(false);
     }
-    lock(transaction).await?;
-    if transaction.execute(AREA, &[&goal.0, &area]).await? == 0 {
+    lock(tx).await?;
+    if !exec_hit(tx, AREA, &[&goal.0, &area]).await? {
         return Ok(false);
     }
-    remember(transaction, area).await?;
-    event(transaction, Kind::Goal, goal.0).await?;
+    remember(tx, area).await?;
+    event(tx, Kind::Goal, goal.0).await?;
     Ok(true)
 }
 
-/// Keeps `area` in the repository inventory. `inbox`, `brain`, and invalid names are not areas.
-async fn remember(transaction: &Transaction<'_>, area: &str) -> Result<(), StoreError> {
-    if !valid_area(area) {
-        return Ok(());
-    }
-    transaction
-        .execute(
+async fn remember(tx: &Transaction<'_>, area: &str) -> Result<(), StoreError> {
+    if valid_area(area) {
+        exec(
+            tx,
             "INSERT INTO work.area_repos (area) VALUES ($1) ON CONFLICT DO NOTHING",
             &[&area],
         )
         .await?;
+    }
     Ok(())
 }
 
-/// Ends an open goal with its retro and, when given, its line; refused while a task is planned or a run has no
-/// verdict. A linked goal's end makes the task it carries done in the same commit, so the first goal's agent has the
-/// move, also when the person marks it done.
 pub async fn goal_done(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     line: Option<&str>,
     worked: &[String],
     failed: &[String],
 ) -> Result<bool, StoreError> {
-    end(transaction, goal, line, "", worked, failed).await
+    end(tx, goal, line, "", worked, failed).await
 }
 
-/// [`goal_done`], with `why` saying who ended the goal: `person`, whose own end no turn tells them (crate::goal_end),
-/// else empty.
 async fn end(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     line: Option<&str>,
     why: &str,
     worked: &[String],
     failed: &[String],
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    if transaction.execute(DONE, &[&goal.0, &line, &why]).await? == 0 {
+    lock(tx).await?;
+    if !exec_hit(tx, DONE, &[&goal.0, &line, &why]).await? {
         return Ok(false);
     }
-    transaction
-        .execute(RETRO, &[&goal.0, &worked, &failed])
-        .await?;
-    event(transaction, Kind::Goal, goal.0).await?;
-    for row in transaction.query(HAND_BACK, &[&goal.0]).await? {
-        event(transaction, Kind::Task, row.get(0)).await?;
-        touch(transaction, GoalId(row.get(1))).await?;
+    exec(tx, RETRO, &[&goal.0, &worked, &failed]).await?;
+    event(tx, Kind::Goal, goal.0).await?;
+    for row in tx.query(HAND_BACK, &[&goal.0]).await? {
+        emit(tx, Kind::Task, row.get(0), Some(row.get(1))).await?;
     }
     Ok(true)
 }
 
-/// What giving a goal an area did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AreaSet {
     Changed,
-    /// The goal already had this area, so nothing was written.
     Unchanged,
-    /// No goal has the id.
     Unknown,
-    /// The goal is not open, and the area would change.
     NotOpen,
-    /// The area is not a valid single repository name.
     Invalid,
 }
 
-const CURRENT_AREA: &str = "SELECT area FROM work.goals WHERE goal_id = $1";
-
-/// The person gives the goal this area. [`goal_area`] writes it. The same area writes nothing. A goal that is not
-/// open keeps the area it has.
 pub async fn goal_area_by_person(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     area: &str,
 ) -> Result<AreaSet, StoreError> {
     if !valid_area(area) {
         return Ok(AreaSet::Invalid);
     }
-    if goal_area(transaction, goal, area).await? {
+    if goal_area(tx, goal, area).await? {
         return Ok(AreaSet::Changed);
     }
-    let Some(row) = transaction.query_opt(CURRENT_AREA, &[&goal.0]).await? else {
+    let Some(current) = query_opt_col::<Option<String>>(tx, CURRENT_AREA, &[&goal.0]).await? else {
         return Ok(AreaSet::Unknown);
     };
-    let current: Option<String> = row.get(0);
     if current.as_deref() == Some(area) {
         return Ok(AreaSet::Unchanged);
     }
-    // The update matches only an open goal whose area differs, so a known goal that remains is not open.
+    // The update matches only an open goal whose area differs, so any remaining known goal is not open.
     Ok(AreaSet::NotOpen)
 }
 
-/// What the person's renaming a goal did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Renamed {
     Changed,
-    /// The goal already had this title, so nothing was written.
     Unchanged,
-    /// No goal has the id.
     Unknown,
 }
 
-/// The person gives the goal this title. [`goal_rename`] writes it.
 pub async fn goal_rename_by_person(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     title: &str,
 ) -> Result<Renamed, StoreError> {
-    if goal_rename(transaction, goal, title).await? {
+    if goal_rename(tx, goal, title).await? {
         return Ok(Renamed::Changed);
     }
-    let known = transaction.query_opt(KNOWN, &[&goal.0]).await?.is_some();
-    Ok(if known {
+    Ok(if exists(tx, KNOWN, &[&goal.0]).await? {
         Renamed::Unchanged
     } else {
         Renamed::Unknown
     })
 }
 
-/// What the person's marking a goal done did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Marked {
     Done,
-    /// No goal has the id.
     Unknown,
-    /// The goal is not open, or `goal_done` refuses it.
     Refused,
 }
 
-/// The person marks an open goal done, with no retro, and so accepts every file of its runs (lina#1519); an agent's
-/// `goal_done` accepts none.
-pub async fn goal_done_by_person(
-    transaction: &Transaction<'_>,
-    goal: GoalId,
-) -> Result<Marked, StoreError> {
-    if end(transaction, goal, None, "person", &[], &[]).await? {
-        artifact::artifacts_accept(transaction, goal).await?;
+/// Person-marked completion also accepts every artifact on the goal's runs; an agent's `goal_done` accepts none.
+pub async fn goal_done_by_person(tx: &Transaction<'_>, goal: GoalId) -> Result<Marked, StoreError> {
+    if end(tx, goal, None, "person", &[], &[]).await? {
+        artifact::artifacts_accept(tx, goal).await?;
         return Ok(Marked::Done);
     }
-    let known = transaction.query_opt(KNOWN, &[&goal.0]).await?.is_some();
-    Ok(if known {
+    Ok(if exists(tx, KNOWN, &[&goal.0]).await? {
         Marked::Refused
     } else {
         Marked::Unknown
     })
 }
 
-/// A goal as its folder on the Desk shows it (lina#1918). The folder's path is the goal's id, so it stays when the
-/// goal is renamed or moves to another area.
 pub struct GoalFolder {
     pub goal: Uuid,
-    /// The title it has now.
     pub title: String,
     pub area: Option<String>,
-    /// Unix epoch seconds of the goal's opening, which is its start.
     pub started_at: i64,
     pub done: bool,
 }
 
-/// Every goal's folder.
-pub async fn goal_folders(transaction: &Transaction<'_>) -> Result<Vec<GoalFolder>, StoreError> {
-    Ok(transaction
-        .query(FOLDERS, &[])
-        .await?
-        .iter()
-        .map(|row| GoalFolder {
-            goal: row.get(0),
-            title: row.get(1),
-            area: row.get(2),
-            started_at: row.get(3),
-            done: row.get(4),
-        })
-        .collect())
+pub async fn goal_folders(tx: &Transaction<'_>) -> Result<Vec<GoalFolder>, StoreError> {
+    query_map(tx, FOLDERS, &[], |r| GoalFolder {
+        goal: r.get(0),
+        title: r.get(1),
+        area: r.get(2),
+        started_at: r.get(3),
+        done: r.get(4),
+    })
+    .await
 }
 
-/// Counts one wake of an open goal's agent. It leaves `changed_at` alone, so three wakes in a row that changed nothing
-/// read as stuck.
-pub async fn goal_wake(transaction: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    if transaction.execute(WAKE, &[&goal.0]).await? == 0 {
+/// Counts one wake without changing `changed_at`, so three no-op wakes read as stuck.
+pub async fn goal_wake(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+    lock_exec_event(tx, WAKE, &[&goal.0], Kind::Goal, goal.0).await
+}
+
+/// Writes the state line on a goal, task, or to-do; on a task, also mirrors onto its running run.
+pub async fn line_set(tx: &Transaction<'_>, item: Uuid, line: &str) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let Some(row) = tx.query_opt(LINE_SET, &[&item, &line]).await? else {
         return Ok(false);
+    };
+    let kind = match row.get::<_, &str>(0) {
+        "goal" => Kind::Goal,
+        "task" => Kind::Task,
+        "todo" => Kind::Todo,
+        other => unreachable!("the statement returns no kind {other}"),
+    };
+    emit(tx, kind, item, row.get(1)).await?;
+    if matches!(kind, Kind::Task) {
+        exec(
+            tx,
+            "UPDATE work.runs SET line = NULLIF($2, '') WHERE task_id = $1 AND state = 'running'",
+            &[&item, &line],
+        )
+        .await?;
     }
-    event(transaction, Kind::Goal, goal.0).await?;
     Ok(true)
+}
+
+str_enum!(pub enum Origin [Clone, Copy, Debug, PartialEq, Eq] { Person => "person", Agent => "agent" });
+
+#[derive(Clone, Copy, Debug)]
+pub enum Content<'a> {
+    Sentence(&'a str),
+    Data(&'a serde_json::Value),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Decision<'a> {
+    pub content: Content<'a>,
+    pub origin: Origin,
+    pub tier: Option<i16>,
+    pub todo: Option<TodoId>,
+    pub message: Option<i64>,
+    pub why: Option<&'a str>,
+}
+
+/// Records one decision and marks the goal changed, deduplicating a person sentence from the same message.
+pub async fn decision_add(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    decision: Decision<'_>,
+) -> Result<(), StoreError> {
+    let (sentence, data) = match decision.content {
+        Content::Sentence(s) => (Some(s), None),
+        Content::Data(d) => (None, Some(d)),
+    };
+    lock(tx).await?;
+    if let (Origin::Person, None, Some(message), Some(sentence)) =
+        (decision.origin, decision.todo, decision.message, sentence)
+        && query_col::<bool>(tx, DECISION_HELD, &[&goal.0, &message, &sentence]).await?
+    {
+        return Ok(());
+    }
+    exec(
+        tx,
+        DECISION_ADD,
+        &[
+            &goal.0,
+            &sentence,
+            &data,
+            &decision.origin.as_str(),
+            &decision.tier,
+            &decision.todo.map(|t| t.0),
+            &decision.message,
+            &decision.why,
+        ],
+    )
+    .await?;
+    emit(tx, Kind::Goal, goal.0, Some(goal.0)).await
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::valid_area;
 
     #[test]
     fn valid_area_accepts_single_segments_and_rejects_unsafe_names() {

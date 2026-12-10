@@ -45,7 +45,6 @@ const managers = new Set<AsyncJobManager>();
 function makeSession(
 	cards: CustomMessage[] = [],
 	concurrency = 2,
-	freshAgents = false,
 	deliveries?: Array<{ id: string; text: string }>,
 ): ToolSession {
 	const manager = new AsyncJobManager({ retentionMs: 0 });
@@ -61,7 +60,6 @@ function makeSession(
 		settings: Settings.isolated({
 			"task.maxConcurrency": concurrency,
 			"task.maxRuntimeMs": 0,
-			"eval.workpool.freshAgents": freshAgents,
 			"launch.enabled": false,
 		}),
 		asyncJobManager: manager,
@@ -336,7 +334,7 @@ describe("WorkPool dispatch", () => {
 	it("auto-delivers one aggregate completion under the pool id", async () => {
 		const deliveries: Array<{ id: string; text: string }> = [];
 		const cards: CustomMessage[] = [];
-		const session = makeSession(cards, 1, false, deliveries);
+		const session = makeSession(cards, 1, deliveries);
 		stubFirstTurns();
 		const workpool = pool(session, "aggregate");
 		workpool.push(["one"]);
@@ -389,35 +387,15 @@ describe("WorkPool dispatch", () => {
 		await finishPool(session, workpool);
 	});
 
-	it("spawns a fresh agent per item when eval.workpool.freshAgents is enabled", async () => {
-		const session = makeSession([], 1, true);
-		const { gates, spy } = gatedFirstTurns();
-		const followSpy = vi.spyOn(executor, "runSubagentFollowUpTurn");
-		const workpool = pool(session, "fresh");
-		workpool.push(["one", "two"]);
-		await until(() => gates.size === 1);
-		gates.get("fresh-1")?.resolve();
-		await until(() => gates.size === 2);
-		gates.get("fresh-2")?.resolve();
-		await finishPool(session, workpool);
-
-		expect(spy).toHaveBeenCalledTimes(2);
-		expect(followSpy).not.toHaveBeenCalled();
-		expect(workpool.batches.map(batch => batch.agentId)).toEqual(["fresh-1", "fresh-2"]);
-		expect(workpool.batches.every(batch => batch.items.length === 1)).toBe(true);
-		expect(workpool.status().freshAgents).toBe(true);
-	});
-
 	it("per-pool freshAgents overrides the setting for that pool only", async () => {
-		const session = makeSession([], 1, false);
+		const session = makeSession([], 1);
 		const { gates, spy } = gatedFirstTurns();
 		const followSpy = vi.spyOn(executor, "runSubagentFollowUpTurn");
 		const fresh = new WorkPool(session, { name: "audit", policy: POLICY, freshAgents: true });
 		const reuse = pool(session, "impl");
 		expect(reuse.status().freshAgents).toBe(false);
 		expect(
-			new WorkPool(makeSession([], 1, true), { name: "pinned", policy: POLICY, freshAgents: false }).status()
-				.freshAgents,
+			new WorkPool(makeSession([], 1), { name: "pinned", policy: POLICY, freshAgents: false }).status().freshAgents,
 		).toBe(false);
 
 		fresh.push(["one", "two"]);
@@ -452,10 +430,15 @@ describe("WorkPool model selection", () => {
 	const selected = "p/reviewer:high";
 
 	it("forwards the pool model to every fresh worker", async () => {
-		const session = makeSession([], 1, true);
+		const session = makeSession([], 1);
 		const initial = stubFirstTurns();
 		const follow = vi.spyOn(executor, "runSubagentFollowUpTurn");
-		const workpool = pool(session, "fresh-models", selected);
+		const workpool = new WorkPool(session, {
+			name: "fresh-models",
+			policy: POLICY,
+			model: selected,
+			freshAgents: true,
+		});
 		workpool.push(["one", "two", "three"]);
 		await finishPool(session, workpool);
 

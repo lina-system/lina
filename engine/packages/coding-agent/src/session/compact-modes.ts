@@ -13,7 +13,7 @@
 import type { CompactionMethod } from "./compaction-methods";
 
 /** Subcommand selecting a one-off compaction mode for manual `/compact`. */
-export type CompactMode = "soft" | "remote" | "snapcompact" | "handoff";
+export type CompactMode = "soft" | "remote" | "handoff";
 
 /**
  * Per-invocation ordered methods merged over the configured
@@ -51,12 +51,6 @@ export const COMPACT_MODES: readonly CompactModeDef[] = [
 		name: "remote",
 		description: "Summarize via OpenAI-compatible server compaction, then fall back to a local summary",
 		overrides: { methodOrder: ["remote", "soft"] },
-	},
-	{
-		name: "snapcompact",
-		description: "Archive history onto dense bitmap images the model reads back (no LLM call)",
-		overrides: { methodOrder: ["snapcompact"] },
-		rejectsFocus: true,
 	},
 	{
 		name: "handoff",

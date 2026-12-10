@@ -39,14 +39,10 @@
     "@oh-my-pi/pi-catalog": "catalog:",
     "@oh-my-pi/pi-natives": "catalog:",
     "@oh-my-pi/pi-utils": "catalog:",
-    "@oh-my-pi/pi-wire": "catalog:",
-    "@oh-my-pi/snapcompact": "catalog:",
-    "@opentelemetry/api": "catalog:"
+    "@oh-my-pi/pi-wire": "catalog:"
   },
   "devDependencies": {
     "@oh-my-pi/omptype": "catalog:",
-    "@opentelemetry/context-async-hooks": "catalog:",
-    "@opentelemetry/sdk-trace": "catalog:",
     "@types/bun": "catalog:"
   },
   "engines": {

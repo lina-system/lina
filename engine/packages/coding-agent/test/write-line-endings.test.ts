@@ -3,7 +3,6 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { EditTool } from "@oh-my-pi/pi-coding-agent/edit";
-import type { ClientBridge } from "@oh-my-pi/pi-coding-agent/session/client-bridge";
 import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import type { AgentToolContext } from "@oh-my-pi/pi-agent-core";
@@ -83,45 +82,6 @@ describe("write tool keeps the replaced file's line endings and BOM", () => {
 			await write(filePath, "new\ntext\n");
 			expect(await fs.readFile(filePath, "latin1")).toBe("new\r\ntext\r\n");
 		}
-	});
-
-	it("names nothing for a write that a later call in the same batch will format", async () => {
-		const filePath = path.join(tmpDir, "batched.bat");
-		await fs.writeFile(filePath, "@echo off\r\n");
-		const toolCalls = [
-			{ id: "write", name: "write" },
-			{ id: "call-2", name: "edit" },
-		];
-		const context = {
-			toolCall: { batchId: "batch-1", index: 0, total: 2, toolCalls },
-		} as unknown as AgentToolContext;
-		const result = await write(filePath, "@echo on\n", undefined, undefined, context);
-
-		expect(await fs.readFile(filePath, "latin1")).toBe("@echo on\r\n");
-		expect(textOutput(result)).not.toContain("Note: kept");
-	});
-
-	it("sends an ACP editor the content as given, since its save applies the buffer's own convention", async () => {
-		const filePath = path.join(tmpDir, "Editor.cs");
-		await fs.writeFile(filePath, "\uFEFFclass A {}\r\n");
-		const sent: string[] = [];
-		const bridge: ClientBridge = {
-			capabilities: { readTextFile: true, writeTextFile: true },
-			readTextFile: async () => "class A {}\r\n",
-			writeTextFile: async ({ path: target, content }) => {
-				sent.push(content);
-				await Bun.write(target, content);
-			},
-		};
-
-		const result = await new WriteTool(fileToolSession(tmpDir, { getClientBridge: () => bridge })).execute("call-1", {
-			path: filePath,
-			content: "class B {}\n",
-		});
-
-		expect(sent).toEqual(["class B {}\n"]);
-		expect(textOutput(result)).toContain("Successfully wrote 11 bytes to Editor.cs");
-		expect(textOutput(result)).not.toContain("Note: kept");
 	});
 
 	it("does not write once the call is cancelled during a long first-line scan", async () => {

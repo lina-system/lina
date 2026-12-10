@@ -7,10 +7,8 @@
  * lease is released: no other process could adopt it, and a lingering child
  * would be orphaned when the session exits.
  */
-import { isBunTestRuntime, logger, postmortem } from "@oh-my-pi/pi-utils";
-import { spawnManagedChild } from "../../daemon/children";
-import type { ChildSpawn, ManagedChild, ModuleClient, ModuleTunnel } from "../../daemon/module";
-import { moduleStateDir } from "../../daemon/paths";
+import * as path from "node:path";
+import { getDaemonDir, isBunTestRuntime, logger, postmortem } from "@oh-my-pi/pi-utils";
 import {
 	MCP_MODULE_KIND,
 	type McpAttachment,
@@ -19,8 +17,11 @@ import {
 	type McpResolveResult,
 	type McpServerSpec,
 	type McpTunnel,
+	type ModuleClient,
+	type ModuleTunnel,
 	mcpUnitKey,
 } from "./contract";
+import { type ChildSpawn, type ManagedChild, spawnManagedChild } from "../spawn-child";
 import { McpEndpoint, McpEraResolver } from "./endpoint";
 import type { McpUpstreams } from "./peer";
 import { mcpUpstreams } from "./peers";
@@ -227,7 +228,9 @@ let cancelExitCleanup: (() => void) | undefined;
 export function localMcpHost(): LocalMcpHost {
 	if (!host) {
 		host = new LocalMcpHost({
-			store: isBunTestRuntime() ? McpStore.memory() : McpStore.open(moduleStateDir(MCP_MODULE_KIND)),
+			store: isBunTestRuntime()
+				? McpStore.memory()
+				: McpStore.open(path.join(getDaemonDir(), "modules", MCP_MODULE_KIND)),
 			upstreams: mcpUpstreams,
 		});
 		cancelExitCleanup ??= postmortem.register("mcp-local-host", () => disposeLocalMcpHost());

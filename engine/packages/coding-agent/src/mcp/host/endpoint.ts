@@ -18,7 +18,7 @@
  * state and stays up until the unit stops. A restarted upstream starts clean.
  */
 import { isRecord, logger, stableStringifyJson } from "@oh-my-pi/pi-utils";
-import type { ChildSpawn, ManagedChild, ManagedChildState, ModuleTunnel, ModuleUnit } from "../../daemon/module";
+import type { ChildSpawn, ManagedChild, ManagedChildState } from "../spawn-child";
 import { type MCPTransportKind, MCPTransportError, normalizeMCPTransportError } from "../errors";
 import {
 	hasResourceSubscriptions,
@@ -45,6 +45,8 @@ import {
 	type McpServerSpec,
 	type McpUpstreamExit,
 	type McpUpstreamStatus,
+	type ModuleTunnel,
+	type ModuleUnit,
 	mcpIdentity,
 	mcpPublicIdentity,
 	OmpMeta,

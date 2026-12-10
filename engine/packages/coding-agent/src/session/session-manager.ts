@@ -32,10 +32,12 @@ import { isTaskToolDetails } from "../task/task-details";
 import { isUserRequestEntry } from "./transcript/transcript-entry";
 import { sessionHeaderFromPrefix } from "./session-header-id";
 import { type AiuCall, callAiu, sessionAiu } from "./aiu-billing";
-import type { SessionTreePosition } from "../modes/view-model/status-line/host";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 import { moveFileAcrossDevices } from "../utils/atomic-file";
-import { hasAnnotationDraftsSync } from "../extensibility/custom-commands/bundled/annotate/draft-store";
+
+export interface SessionTreePosition {
+	branch?: { index: number; count: number };
+	ahead: number;
+}
 import { resolveLocalRoot } from "../internal-urls/local-root";
 import { ArtifactManager, type ArtifactManagerApi } from "./artifacts";
 import { type BlobPutOptions, type BlobPutResult, BlobStore, lazyImageDataSync } from "./blob-store";
@@ -55,12 +57,7 @@ import {
 	SESSION_ACTIVATION_CUSTOM_TYPE,
 	sessionExitFollowsLastMessage,
 } from "./exit-diagnostics";
-import {
-	type BuildSessionContextOptions,
-	buildSessionContext,
-	type SessionContext,
-	snapcompactHistoryBlockOptions,
-} from "./session-context";
+import { type BuildSessionContextOptions, buildSessionContext, type SessionContext } from "./session-context";
 import {
 	type BranchSummaryEntry,
 	type CompactionEntry,
@@ -144,7 +141,6 @@ import {
 	writeTerminalBreadcrumb,
 } from "./session-paths";
 import { forgetExternalizedBlobs, prepareEntryForPersistence } from "./session-persistence";
-import { loadPinnedSessionIds, sortPinnedFirst } from "./session-pins";
 import {
 	FileSessionStorage,
 	MemorySessionStorage,
@@ -3410,10 +3406,7 @@ export class SessionManager {
 		// must skip this opportunistic cleanup rather than risk data loss.
 		if (!this.#storage.deleteSessionWithArtifactsIf) return;
 		try {
-			const artifactsDir = this.getArtifactsDir();
 			const deleted = await this.#storage.deleteSessionWithArtifactsIf(sessionFile, content => {
-				// An `/annotate` draft is work in progress the session must keep.
-				if (artifactsDir && hasAnnotationDraftsSync(artifactsDir, this.#header.id)) return false;
 				const onDisk = parseSessionContent(content);
 				return (
 					!onDisk.invalidHeader &&
@@ -4499,21 +4492,7 @@ export class SessionManager {
 	 * the full-history display transcript, from the current leaf path.
 	 */
 	buildSessionContext(options?: BuildSessionContextOptions): SessionContext {
-		return buildSessionContext(this.#entries, this.#index.leafId(), this.#index.entriesById(), {
-			resolveFrameData: data => this.resolveFrameData(data),
-			...options,
-		});
-	}
-
-	/** Prompt blocks for a snapcompact archive, budgeted and resolved as {@link buildSessionContext} attaches them. */
-	snapcompactHistoryBlocks(archive: snapcompact.Archive): (TextContent | ImageContent)[] {
-		const resolveFrameData = (data: string) => this.resolveFrameData(data);
-		return snapcompact.historyBlocks(archive, snapcompactHistoryBlockOptions(archive, { resolveFrameData }));
-	}
-
-	/** A snapcompact frame's payload, read from the blob store when persistence externalized it. */
-	resolveFrameData(data: string): snapcompact.LazyFrameData | undefined {
-		return lazyImageDataSync(this.#blobs, data);
+		return buildSessionContext(this.#entries, this.#index.leafId(), this.#index.entriesById(), options);
 	}
 
 	/** Strip stale OpenAI Responses replay metadata from loaded assistant entries. */
@@ -5330,14 +5309,12 @@ export class SessionManager {
 		storage: SessionStorage = new FileSessionStorage(),
 	): Promise<SessionInfo[]> {
 		const dir = sessionDir ?? (await SessionManager.getDefaultSessionDirAsync(cwd, undefined, storage));
-		const sessions = await listSessions(dir, storage);
-		return sortPinnedFirst(sessions, await loadPinnedSessionIds());
+		return listSessions(dir, storage);
 	}
 
-	/** List all sessions across all project directories, pinned sessions first. */
+	/** List all sessions across all project directories. */
 	static async listAll(storage: SessionStorage = new FileSessionStorage()): Promise<SessionInfo[]> {
-		const sessions = await listAllSessions(storage);
-		return sortPinnedFirst(sessions, await loadPinnedSessionIds());
+		return listAllSessions(storage);
 	}
 
 	/**
@@ -5357,16 +5334,13 @@ export class SessionManager {
 		settings?: Settings,
 	): Promise<PickerListing> {
 		const dir = sessionDir ?? (await SessionManager.getDefaultSessionDirAsync(cwd, undefined, storage));
-		const [pinned, siblingDirs] = await Promise.all([
-			loadPinnedSessionIds(),
-			worktreeScope === "repo" ? worktreeSessionDirs(cwd, dir, { settings }) : [],
-		]);
-		return listSessionsForPicker(dir, storage, pinned, siblingDirs);
+		const siblingDirs = worktreeScope === "repo" ? await worktreeSessionDirs(cwd, dir, { settings }) : [];
+		return listSessionsForPicker(dir, storage, new Set(), siblingDirs);
 	}
 
 	/** Picker-facing cross-project listing, same rules and passes as {@link listForPicker}. */
 	static async listAllForPicker(storage: SessionStorage = new FileSessionStorage()): Promise<PickerListing> {
-		return listAllSessionsForPicker(storage, await loadPinnedSessionIds());
+		return listAllSessionsForPicker(storage, new Set());
 	}
 }
 

@@ -4,8 +4,6 @@ What every change in this repository needs and no check can hold. The rest is in
 a folder's own `AGENTS.md` (read it before editing there), and in the skills under
 `.agents/skills/`:
 
-- The Python tree: `.agents/skills/python-tree/SKILL.md`. Where a folder's `AGENTS.md` says
-  "root", the rule is in that skill or below.
 - From an issue to a merged pull request: `.agents/skills/delivery/SKILL.md`.
 
 **Never give up on the right solution.**

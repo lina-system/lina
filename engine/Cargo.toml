@@ -10,11 +10,9 @@ members = [
    "crates/edit",
    "crates/iso",
    "crates/natives",
-   "crates/predict",
    "crates/shell",
    "crates/vcs",
    "crates/vfs",
-   "crates/voice",
    "crates/web",
    "crates/xfs",
    "crates/vendor/grep-searcher",
@@ -267,8 +265,6 @@ omp-diff = { path = "crates/diff" }
 omp-edit = { path = "crates/edit" }
 omp-iso = { path = "crates/iso" }
 omp-shell = { path = "crates/shell" }
-omp-predict = { path = "crates/predict" }
-omp-voice = { path = "crates/voice" }
 omp-xfs = { path = "crates/xfs" }
 omp-vcs = { path = "crates/vcs" }
 omp-vfs = { path = "crates/vfs" }
@@ -326,8 +322,6 @@ clap = { version = "4", features = ["derive", "env"] }
 # ──────────────────────────────────────────────────────────────────────────────
 pdf-inspector = "1"
 regex = "1"
-fontdue = { version = "0.9", default-features = false }
-ttf-parser = { version = "0.25", default-features = false }
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Data Structures - Collections
@@ -344,13 +338,6 @@ smallvec = { version = "1.16.6", features = [
 # Hashing
 # ──────────────────────────────────────────────────────────────────────────────
 xxhash-rust = { version = "0.8", features = ["xxh64", "xxh32"] }
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Audio & Realtime Media
-# ──────────────────────────────────────────────────────────────────────────────
-opus = "0.4.0"
-rtc = { version = "0.21.1", default-features = false }
-webrtc = "0.21.1"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # System & Platform
@@ -385,13 +372,6 @@ napi-build = "2"
 napi-derive = "3"
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Terminal & PTY
-# ──────────────────────────────────────────────────────────────────────────────
-arboard = { version = "3.7.0", features = ["wayland-data-control"] }
-clipboard-win = "5.4"
-shlex = "2"
-
-# ──────────────────────────────────────────────────────────────────────────────
 # Search & File Walking
 # ──────────────────────────────────────────────────────────────────────────────
 globset = "0.4"
@@ -417,18 +397,6 @@ resvg = { version = "0.50", default-features = false, features = ["svgz", "text"
 # expression-safe and the crate fails to build without it.
 zune-jpeg = { version = "0.5", default-features = false, features = ["log"] }
 png = "0.18"
-# Oniguruma, not fancy-regex: onig is already linked (omp-builtins), and its
-# compiled grammar regexes are ~5x smaller and faster (TS+TSX warm: 29 vs 149 MB
-# RSS; a 16.8k-line .d.ts highlights in 226 vs 1166 ms). The grammars come from
-# bat's curated set (two-face) plus crates/natives/src/syntaxes, shared with
-# Stencil's highlighter.
-syntect = { version = "5.3", default-features = false, features = [
-   "default-syntaxes",
-   "default-themes",
-   "regex-onig",
-   "yaml-load",
-] }
-two-face = { version = "0.5.2", default-features = false, features = ["syntect-onig"] }
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Markup Conversion
@@ -499,19 +467,6 @@ tree-sitter-swift = "0.7"
 tree-sitter-toml-ng = "0.7"
 tree-sitter-typescript = "0.23"
 tree-sitter-yaml = "0.7"
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Machine Learning (omp-predict SmolLM2 engine)
-# ──────────────────────────────────────────────────────────────────────────────
-# macOS-only (Metal decoder; other targets use omp-predict's own CPU decoder).
-# 0.9.x, not 0.10+: 0.10.x and 0.11.0 pull tokenizers 0.22 beside ptts' 0.23,
-# and 0.11.1 pulls safetensors 0.8 beside ptts' (xn) 0.7.
-candle-core = "0.9.2"
-candle-nn = "0.9.2"
-# Phonon on-device TTS (omp-natives `tts`). `hf` reads the checkpoint's
-# tokenizer.json through `tokenizers` without its `onig` C library; downloads
-# stay in TypeScript, so no `hub`.
-ptts = { version = "0.7.1", default-features = false, features = ["hf"] }
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Unsorted (added by `cargo add` - move into a section above)

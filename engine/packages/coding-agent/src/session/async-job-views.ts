@@ -5,21 +5,28 @@
  * root manager to the child's agent id.
  */
 import type { AsyncJob, AsyncJobManagerApi } from "../async";
-import type { JobWidgetRegistry } from "../job-widgets/types";
 import { AgentRegistry } from "../registry/agent-registry";
 import { nativeShellStreams } from "../tools/shell-steps";
-import type { JobWidgetEntry } from "../tools/details/job-widget";
 import type { AsyncJobInspection, AsyncJobSnapshot, AsyncJobSnapshotItem, AsyncJobTree } from "./agent-session-types";
 
-/** The public summary of `job` (see {@link AsyncJobSnapshotItem}); its caption shows only while widgets are on. */
-function jobSnapshotItem(job: AsyncJob, widgets: JobWidgetRegistry | undefined): AsyncJobSnapshotItem {
+import type { JobWidgetView } from "../tools/details/job-widget";
+export type { JobWidgetView };
+
+export interface JobWidgetEntry {
+	id: string;
+	type: string;
+	view: JobWidgetView;
+}
+
+/** The public summary of `job` (see {@link AsyncJobSnapshotItem}). */
+function jobSnapshotItem(job: AsyncJob, _widgets: unknown): AsyncJobSnapshotItem {
 	return {
 		id: job.id,
 		type: job.type,
 		status: job.status,
 		label: job.label,
 		intent: job.intent,
-		caption: widgets?.caption(job),
+		caption: undefined,
 		command: job.process?.command,
 		startTime: job.startTime,
 		endTime: job.endTime,
@@ -49,8 +56,8 @@ export function asyncJobSnapshot(
  * which is what lets its spec be written.
  */
 export function runningJobWidgets(manager: AsyncJobManagerApi, agentId: string | undefined): JobWidgetEntry[] {
-	const widgets = manager.widgets;
-	if (!widgets) return [];
+	const widgets = manager.widgets as { view?: (job: AsyncJob) => JobWidgetView | undefined } | undefined;
+	if (!widgets?.view) return [];
 	const entries: JobWidgetEntry[] = [];
 	for (const job of manager.getRunningJobs(agentId ? { ownerId: agentId } : undefined)) {
 		const view = widgets.view(job);
@@ -120,7 +127,7 @@ export function requestJobTreeCaptions(manager: AsyncJobManagerApi, rootId: stri
 	if (!widgets) return;
 	const parents = jobTreeParents(manager);
 	for (const job of manager.getRunningJobs()) {
-		if (inJobTree(job, rootId, parents)) widgets.requestCaption(job);
+		if (inJobTree(job, rootId, parents)) widgets.requestCaption?.(job);
 	}
 }
 

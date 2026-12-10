@@ -1,6 +1,23 @@
 import { type EditInspection, editInspect } from "@oh-my-pi/pi-natives";
-import type { FileDiagnosticsResult } from "./lsp";
 import type { OutputMeta } from "../output-meta-format";
+
+/** Outcome of automatic file formatting. */
+export enum FileFormatResult {
+	UNCHANGED = "unchanged",
+	FORMATTED = "formatted",
+	FAILED = "failed",
+	UNSUPPORTED = "unsupported",
+}
+
+/** Diagnostics and formatting status for one file. */
+export interface FileDiagnosticsResult {
+	server?: string;
+	messages: string[];
+	summary: string;
+	errored: boolean;
+	unreported?: string[];
+	formatter?: FileFormatResult;
+}
 import {
 	HASHLINE_TAG_SUFFIX_RE,
 	HL_FILE_PREFIX,

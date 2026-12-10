@@ -4,8 +4,14 @@
  */
 import type { Judge, JudgmentState, NoulQuestion } from "@oh-my-pi/pi-ai";
 import { isRecord, logger, untilAborted } from "@oh-my-pi/pi-utils";
-import { jevPrefix, JUDGED_CONTENT_MAX_TOKENS, JUDGED_RULE_THRESHOLD } from "../export/ttsr";
 import type { ApprovalPolicy } from "./approval";
+
+const JUDGED_RULE_THRESHOLD = 0.7;
+const JUDGED_CONTENT_MAX_TOKENS = 2000;
+const jevPrefix = (text: string, maxTokens: number): string => {
+	const limit = maxTokens * 4;
+	return text.length <= limit ? text : `${text.slice(0, limit)}…`;
+};
 import type { InterceptionResult } from "./bash-interceptor";
 import { DEFAULT_TOOL_INTERCEPTOR_RULES, type ToolInterceptorRule } from "./settings";
 

@@ -39,7 +39,7 @@ enable it. Installer-created legacy policies are unchanged.
 
 To update, change the version, asset, tarball SHA-256 and arm64 CDHashes in the
 pin file using the new upstream release, update the compiled constants in
-`CuaPolicy.swift` (tests enforce agreement), then test, rebuild, re-sign the outer
+`CuaDriverPin.swift` (tests enforce agreement), then test, rebuild, re-sign the outer
 helper app and upgrade normally. Keep the upstream executable signature intact.
 Updates and real TCC inheritance checks require the normal signing/deployment
 workflow; an ad-hoc build does not establish the production helper's grants.

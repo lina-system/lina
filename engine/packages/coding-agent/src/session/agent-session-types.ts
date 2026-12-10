@@ -20,7 +20,6 @@ import type {
 	ToolChoice,
 } from "@oh-my-pi/pi-ai";
 import type { postmortem } from "@oh-my-pi/pi-utils";
-import type { AdvisorConfig } from "../advisor/advisor-config-types";
 import type { AsyncJob, AsyncJobDeliveryState, AsyncJobManager, AsyncJobManagerApi } from "../async";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import type { AgentDefinition } from "../task/types";
@@ -31,17 +30,12 @@ import type { PromptTemplate } from "../config/prompt-templates";
 import type { Settings } from "../config/settings";
 import type { ThinkingLevelCeiling } from "../thinking/levels";
 import type { SkillsSettings } from "../extensibility/settings";
-import type { CursorMcpResourceAdapter } from "../cursor";
-import type { RawSseDebugBuffer } from "../debug/raw-sse-buffer";
-import type { EvalPreludeDefinition } from "../eval/preludes";
-import type { TtsrManager } from "../export/ttsr";
-import type { LoadedCustomCommand } from "../extensibility/custom-commands";
+import type { LoadedCustomCommand } from "../extensibility/extensions/get-commands-handler";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { ExtensionRunner, PreparedExtension } from "../extensibility/extensions";
 import type { MCPLoadResult } from "../mcp";
 import type { CacheWarmer } from "./cache-warmer";
 import type { ContextUsage } from "../extensibility/extensions/types";
-import type { MCPEvalNamespaceCatalog } from "../mcp/eval-namespaces";
 import type { Skill, SkillWarning } from "../extensibility/skills";
 import type { FileSlashCommand } from "../extensibility/slash-commands";
 import type { SecretObfuscator } from "../secrets/obfuscator";
@@ -49,14 +43,15 @@ import type { SessionSecrets } from "../secrets/session-secrets";
 import type { ImageDescriptions } from "../utils/image-vision-fallback";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { ShellStream } from "../tools/shell-steps";
-import type { JobWidgetView } from "../tools/details/job-widget";
+import type { EvalPreludeDefinition } from "../system-prompt";
+import type { JobWidgetView } from "./async-job-views";
+export type { JobWidgetEntry, JobWidgetView } from "./async-job-views";
 import type { RichText, RichTextPart, ShellTrace } from "@oh-my-pi/pi-wire";
 import type { SystemPromptSources } from "./context-usage";
 import type { ToolSession } from "../tools";
 import type { ToolCommandState } from "../tools/tool-commands";
 import type { CodexAutoRedeemCoordinator } from "./codex-auto-reset";
 import type { SettingsGatedToolDelta, SystemPromptRebuilder } from "./session-tools";
-import type { AdvisorToolFactory } from "./session-advisors";
 import type { CostGateApi } from "./cost-gate";
 import type { SessionManager } from "./session-manager";
 
@@ -282,7 +277,7 @@ export interface AgentSessionConfig {
 	/** Loaded skills already discovered by the SDK. */
 	skills?: Skill[];
 	/** MCP eval namespace hints; {@link AgentSession.startHintCompression} starts them. */
-	mcpNamespaces?: MCPEvalNamespaceCatalog;
+	mcpNamespaces?: unknown;
 	/** Skill loading warnings already captured by the SDK. */
 	skillWarnings?: SkillWarning[];
 	/** Whether runtime reloads may rediscover disk-backed skills. */
@@ -377,7 +372,7 @@ export interface AgentSessionConfig {
 	/** Raw SSE hook used by the active session request path. */
 	onSseEvent?: SimpleStreamOptions["onSseEvent"];
 	/** Per-session raw SSE diagnostic buffer. */
-	rawSseDebugBuffer?: RawSseDebugBuffer;
+	rawSseDebugBuffer?: unknown;
 	/** Current session message-to-LLM conversion pipeline, for the destination receiving the request. */
 	convertToLlm?: (messages: AgentMessage[], model: Model | undefined) => Message[] | Promise<Message[]>;
 	/** System prompt builder that can consider tool availability. */
@@ -399,7 +394,7 @@ export interface AgentSessionConfig {
 	/** Installs a host-owned MCP instructions source; see {@link AgentSession.setMcpServerInstructionsSource}. */
 	setMcpServerInstructionsSource?: (source: (() => Map<string, string> | undefined) | undefined) => void;
 	/** Time-traveling stream-rule manager. */
-	ttsrManager?: TtsrManager;
+	ttsrManager?: unknown;
 	/** Secret obfuscator for provider and edit content. */
 	obfuscator?: SecretObfuscator;
 	/** Registry and vault lifecycle shared with the SDK's provider and tool boundaries. */
@@ -423,36 +418,15 @@ export interface AgentSessionConfig {
 	/** Whether the provider prompt-cache key was explicit or fork-inherited. */
 	providerPromptCacheKeySource?: "explicit" | "fork";
 	/** Builds each advisor's own tool slate against a tool session no other advisor shares. */
-	advisorTools?: AdvisorToolFactory;
-	/**
-	 * The execute-time context for the advisor's loop and bridge tools.
-	 *
-	 * `ExtensionToolWrapper` reads `tools.approvalMode`, per-tool
-	 * `tools.approval.<tool>` policies and `autoApprove` only from this context;
-	 * with none it fails closed to `always-ask` with empty policies (no user
-	 * grant), so a bridge tool that needs a prompt cannot run unattended.
-	 */
+	advisorTools?: unknown;
 	advisorGetToolContext?: (toolCall?: ToolCallContext) => AgentToolContext | undefined;
-	/**
-	 * The live MCP connections the advisor's Cursor resource frames answer from.
-	 *
-	 * Advisors share the session's connections and may be granted tools from
-	 * those same servers; without this their `list_mcp_resources` reports an
-	 * empty catalog and every `read_mcp_resource` a `not_found`.
-	 */
-	advisorMcpResources?: CursorMcpResourceAdapter;
-	/** Preloaded watchdog prompt content for the advisor. */
+	advisorMcpResources?: unknown;
 	advisorWatchdogPrompt?: string;
-	/** Shared advisor instructions loaded from WATCHDOG.yml. */
 	advisorSharedInstructions?: string;
-	/** Shared non-blocker budget from top-level WATCHDOG.yml maxNotesPerUpdate. */
 	advisorSharedMaxNotesPerUpdate?: number;
-	/** Project context rendered for advisor sessions. */
 	advisorContextPrompt?: string;
-	/** Memory backend developer instructions rendered for advisor sessions. */
 	advisorMemoryPrompt?: string;
-	/** Advisors discovered from WATCHDOG.yml. */
-	advisorConfigs?: AdvisorConfig[];
+	advisorConfigs?: unknown[];
 	/** Config problems collected during WATCHDOG.yml discovery. */
 	advisorConfigWarnings?: string[];
 	/** User configuration directory used to rediscover the advisor roster. */
@@ -615,8 +589,13 @@ export interface RoleModelCycleResult {
 	role: string;
 }
 
-import type { ResolvedRoleModel } from "../modes/view-model/overlays/model-picker";
-export type { ResolvedRoleModel } from "../modes/view-model/overlays/model-picker";
+/** Configured role resolved to a concrete model. */
+export interface ResolvedRoleModel {
+	role: string;
+	model: Model;
+	thinkingLevel?: ConfiguredThinkingLevel;
+	explicitThinkingLevel: boolean;
+}
 import type { AiuTotals } from "./aiu-billing";
 
 /** Resolvable role models and the currently active index. */

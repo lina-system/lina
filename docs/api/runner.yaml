@@ -1,777 +1,121 @@
-# The runner protocol of a work machine (lina#1152, build 3 design on lina#1306). The Rust core serves it
-# (`lina-core serve`, crates/lina-core/src/serve/runner.rs) from the one work record. crates/lina-core/tests/runner.rs
-# drives the poll and the end report through the real `lina-core serve` (check W3), with scripted clients and with the
-# real `lina-runner` (crates/lina-core/src/bin/lina-runner), which is the client of this contract on a work machine.
-# crates/lina-core/tests/runner_join.rs drives the join (check W11).
 openapi: 3.0.3
-info:
-  title: LINA runner API
-  version: 0.1.0
-  description: >
-    A work machine joins by trading its join code for a machine token, then authenticates with that token as
-    `Authorization: Bearer <token>`; the token of a machine that is removed or never joined is refused. A claim token
-    holds one run until the run ends, is cancelled or is taken by another machine. Each poll renews the lease of every
-    claim the runner sends. A running run whose lease ran out is silent: its row does not change, and its claim still
-    renews, uploads and ends it. For the hold, no other machine may take it. The hold is the larger of
-    `lina-core serve --hold <seconds>`, 1800 by default, and the time the run had been running when its lease ran out,
-    and at most 12 hours. After the hold, a poll with room and the task's tool that gets no queued run may take it, from
-    one lease after the core started: in one commit the silent run is rejected with cause `lost` and the task's next
-    attempt runs under the poll's new claim. The core's 10-second pass rejects a lapsed run only when it has no machine.
-    A report under a claim that does not hold the run changes nothing. The runner retries its uploads and its end report
-    until the core answers. `lina-core serve --lease <seconds>` sets the lease, 90 seconds by default. A body that is
-    not the declared JSON, or a run that is not a uuid, is answered 400, 415 or 422 with a plain-text body before the
-    token is read. Inputs are not served yet.
-servers:
-  - url: /api/lina/runner
+info: {title: LINA runner API, version: 0.1.0, description: LINA runner API}
+servers: [{url: /api/lina/runner}]
 paths:
   /join:
     post:
       operationId: runnerJoin
-      summary: Trades a join code for the machine's token; it takes no bearer token.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/JoinRequest"
-      responses:
-        "200":
-          description: The machine joined. The code works no more.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/JoinAnswer"
-        "401":
-          description: "`bad_code`: the join code is unknown, used or past its time. Nothing is stored."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          $ref: "#/components/responses/StoreError"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/JoinRequest'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/JoinAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /poll:
     post:
       operationId: runnerPoll
-      summary: Renews the leases of the runs the runner holds and hands out at most one new run; it answers at once.
-      description: >
-        A new run carries the files of its task's skills. When the core cannot give them, as when a named or called
-        skill is missing, the run ends unverified with cause `skills: ...` and this poll hands out no run. A new run
-        also carries the values of the vault items its task names. When the core cannot read them, this poll hands out
-        no run either: with secrets off or the secrets backend away, the same run goes back to the queue for 5 minutes
-        with cause `secrets: ...`, as no new attempt; for anything else, as a missing item or a value too short to use,
-        it ends unverified with cause `secrets: ...`. The read of the vault has 20 seconds, and a read that takes longer
-        counts as the backend away. It also
-        carries the files of the tasks its task comes after, read before the secrets; when one of them cannot be read,
-        the run ends unverified with cause `after: ...` and this poll hands out no run. The answer also carries the
-        notes left for the runs whose claims the poll renewed.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/PollRequest"
-      responses:
-        "200":
-          description: The new run, if any, and the held runs to stop.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PollAnswer"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/StoreError"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/end:
     post:
       operationId: runnerEnd
-      summary: >
-        The claim holder's end report; the run moves from running to checking, back to queued when the report has
-        `limit_until`, or to unverified when it has `leak`.
-      parameters:
-        - name: run
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/EndReport"
-      responses:
-        "204":
-          description: >
-            The run moved from running to checking with the report; with `limit_until`, back to queued for that time;
-            with `leak`, to unverified with cause `secrets: the value of "<title>" was in <file>`, and nothing is
-            verified.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          description: >
-            `stale_claim`: the claim does not hold the run (it was cancelled, lost or ended). Nothing is stored.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          $ref: "#/components/responses/StoreError"
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EndReport'}}}}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/artifacts/{name}:
     put:
       operationId: runnerArtifactPut
-      summary: Uploads one file of a running run under its claim; the run's result may name it in `artifacts`.
-      description: >
-        `name` may hold `/` to put the file in a folder of the run's. The core stages the bytes under the run and
-        records their sha256, replacing an earlier upload of the same name. When the run ends, the core's check
-        rejects the run if its result names a file that was not uploaded. On a core with a large-file store
-        (`lina-core serve --large-files`) a body may be up to 8 MiB, and a larger file goes by
-        `POST /runs/{run}/large-artifacts/{name}`. On a core with none a body may be up to 64 MiB.
-      parameters:
-        - name: run
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - name: name
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: x-lina-claim
-          in: header
-          required: true
-          description: The claim the run was given with.
-          schema:
-            type: string
-            format: uuid
-        - name: x-lina-sha256
-          in: header
-          required: true
-          description: The sha256 of the body, in hex.
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/octet-stream:
-            schema:
-              type: string
-              format: binary
-      responses:
-        "204":
-          description: The file is staged and recorded.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          description: >
-            `stale_claim`: the claim does not hold the run (it was cancelled, lost or ended), or is missing. The run's
-            row is not changed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "413":
-          description: >
-            `large_file`: on a core with a large-file store, the body is over 8 MiB; nothing is staged. The file goes
-            by `POST /runs/{run}/large-artifacts/{name}`. On a core with none, a body over 64 MiB is refused as before.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "422":
-          description: >
-            `invalid_name`: the name is empty, absolute, or has an empty, `.` or `..` part; `hash_mismatch`: the hash
-            is not the body's; or `pointer_as_file`: the body is exactly a pointer's three lines (`lina-large-file 1`,
-            `sha256 <hex>`, `size <bytes>`), which only the core writes. Nothing is staged.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: >
-            `store_error`: the store failed; or `stage_failed`: the core could not write the file. Nothing names the
-            file, so the upload may be sent again.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "507":
-          description: >
-            `staging_full`: the files the core has staged and this one would pass 4 GiB in all. Nothing is staged. The
-            core is full until the forge takes its files, so the upload is sent again later.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: name, in: path, required: true, schema: {type: string}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}, {name: x-lina-sha256, in: header, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '413': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/Unauthorized'}, '507': {$ref: '#/components/responses/Unauthorized'}}
   /runs/{run}/large-artifacts/{name}:
     post:
       operationId: runnerLargeArtifact
-      summary: >
-        Records one file over 8 MiB of a running run under its claim, or hands out the signed address to upload it to
-        the large-file store first.
-      description: >
-        The same request is sent twice. When the store does not hold the object, the answer is `202` with an address;
-        the runner sends `PUT <url>` with exactly those headers and the file's bytes, with a `Content-Length`, and then
-        this request again. When the store holds an object of this sha256 and size, the core writes the run's row of
-        `work.artifacts` with `large` set and answers `204`. The core never reads the bytes and keeps nothing between
-        the two requests, so the request is safe to repeat at any point. The checks run in this order: the token, the
-        store, the name, the size, the claim, the store's HEAD.
-      parameters:
-        - name: run
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - name: name
-          in: path
-          required: true
-          description: The file's name in the run, as for the PUT; it may hold `/`.
-          schema:
-            type: string
-        - name: x-lina-claim
-          in: header
-          required: true
-          description: The claim the run was given with.
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/LargeFile"
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: name, in: path, required: true, schema: {type: string}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/LargeFile'}}}}
       responses:
-        "202":
-          description: >
-            The store does not hold the object. Upload it to this address, then send the request again.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Upload"
-        "204":
-          description: The store holds the object, and the run's row is written with `large` set.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          description: >
-            `stale_claim`: the claim does not hold the run (it was cancelled, lost or ended), or is missing. The run's
-            row is not changed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "413":
-          description: "`too_large`: the size is over 5 GiB, the most one PUT to the store carries."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "422":
-          description: >
-            `invalid_name`: as for the PUT; or `small_file`: the size is 8 MiB or less, and the file goes by
-            `PUT /runs/{run}/artifacts/{name}`.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          $ref: "#/components/responses/StoreError"
-        "502":
-          $ref: "#/components/responses/LargeFilesError"
-        "503":
-          $ref: "#/components/responses/LargeFilesOff"
+        '202': {content: {application/json: {schema: {$ref: '#/components/schemas/Upload'}}}}
+        '204': {}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Unauthorized'}
+        '413': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/LargeFilesError'}
+        '503': {$ref: '#/components/responses/LargeFilesOff'}
   /large-files/{sha256}:
     get:
       operationId: runnerLargeFile
-      summary: A signed address to download one object of the large-file store.
-      description: >
-        The address is a signed GET of the object of this sha256 in the store's first bucket, never in the brain's.
-        Knowing the hash is the proof that the runner read the pointer, so no claim is needed. The core signs without
-        asking the store: an object that is gone shows as the store's own 404 to the one who fetches it. A sha256
-        that is not 64 hex digits is answered 400 with a plain-text body before the token is read.
-      parameters:
-        - name: sha256
-          in: path
-          required: true
-          description: The object's sha256, 64 hex digits.
-          schema:
-            type: string
-      responses:
-        "200":
-          description: The address.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Download"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "503":
-          $ref: "#/components/responses/LargeFilesOff"
+      parameters: [{name: sha256, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '503': {$ref: '#/components/responses/LargeFilesOff'}}
 components:
   responses:
-    Unauthorized:
-      description: "`unauthorized`: the bearer token matches no machine that is joined and not removed."
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/Error"
-    StoreError:
-      description: "`store_error`: the store failed; the core's log has the detail."
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/Error"
-    LargeFilesError:
-      description: >
-        `large_files_error`: the large-file store could not be asked; the core's log has the detail. Nothing is
-        written.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/Error"
-    LargeFilesOff:
-      description: >
-        `large_files_off`: the core has no large-file store (no `--large-files`). A runner then sends the file by
-        `PUT /runs/{run}/artifacts/{name}`.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/Error"
+    Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    LargeFilesError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    LargeFilesOff: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
-    JoinRequest:
-      type: object
-      required: [code]
-      properties:
-        code:
-          type: string
-          description: The code of the command `lina-core machine invite` printed.
-    JoinAnswer:
-      type: object
-      required: [machine, token]
-      properties:
-        machine:
-          type: string
-          format: uuid
-        token:
-          type: string
-          description: >
-            32 random bytes as 64 lowercase hex characters. The core keeps only its sha256, so only this answer
-            carries it.
+    JoinRequest: {type: object, required: [code], properties: {code: {type: string}}}
+    JoinAnswer: {type: object, required: [machine, token], properties: {machine: {type: string, format: uuid}, token: {type: string}}}
     PollRequest:
       type: object
       required: [room, tools, claims, facts]
       properties:
-        facts:
-          $ref: "#/components/schemas/Facts"
-        room:
-          type: integer
-          minimum: 0
-          description: >
-            The runner's free slots: `slots`, less 1 for each ordinary run it holds, less `gpu_slots` for each batch GPU
-            run it holds, never below 0. With none, or with no tools, it gets no new run.
-        free_gpus:
-          type: array
-          description: >
-            The offered GPUs that are free, by index. A GPU is free when the runner holds no run on it (a run is held
-            until its end report is in), proves no tool on it, the drive of the run given it has ended, and no process of the process group
-            its tool led is still alive. A stopped run's slots are free at once, its GPU only when that group is gone.
-            A batch run, whose task needs `gpu_memory`, is handed out only with a GPU of this list that fits. The core
-            trusts the list and leaves no GPU out because of its own rows. Left out, it is empty, which gets no batch
-            run.
-          items:
-            type: integer
-            minimum: 0
-        tools:
-          type: array
-          description: The tools that passed their proof run. Only these take runs.
-          items:
-            type: string
-          example: [claude]
-        failing:
-          type: array
-          description: >
-            The tools that failed their proof run. A failing tool takes no runs. The core keeps them as the machine's
-            data: each with its kind, exit code, tail and since when. A tool keeps its since while it stays failing,
-            and leaves when it passes or a poll no longer names it. A change appends one `work` event of kind
-            `machine`. No to-do is raised. Left out, it is empty.
-          items:
-            type: object
-            required: [tool, kind]
-            properties:
-              tool:
-                type: string
-              kind:
-                type: string
-                enum: [no_start, version, timeout, no_token, sandbox, unknown]
-                default: unknown
-                description: >
-                  `no_start`: the tool or its proof run could not start or be set up. `version`: `--version` did not end
-                  with code 0. `timeout`: `--version` or the proof run passed its time limit. `no_token`: the proof run
-                  ended and wrote no token, or a tool's own proof ended with another code than 0 or left its file
-                  missing or empty. `sandbox`: the machine cannot start the tool's sandbox and the runner is not
-                  set to `unconfined`; `tail` is the tool's own line that says so. `unknown` is what the core reads from a runner that sends no kind, or a
-                  word it does not know.
-              exit_code:
-                type: integer
-                nullable: true
-                description: The code the `--version` call or the proof run ended with; null for a signal or none.
-              tail:
-                type: string
-                description: >
-                  The end of the output of `--version` or of the proof's output.log, or the OS error text for
-                  `no_start`; empty when there is none.
-        claims:
-          type: array
-          description: The runs the runner holds, each with its claim.
-          items:
-            $ref: "#/components/schemas/Held"
+        facts: {$ref: '#/components/schemas/Facts'}
+        room: {type: integer, minimum: 0}
+        free_gpus: {type: array, items: {type: integer, minimum: 0}}
+        tools: {type: array, items: {type: string}}
+        failing: {type: array, items: {type: object, required: [tool, kind], properties: {tool: {type: string}, kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown], default: unknown}, exit_code: {type: integer, nullable: true}, tail: {type: string}}}}
+        claims: {type: array, items: {$ref: '#/components/schemas/Held'}}
     Facts:
       type: object
-      description: >
-        What the machine has, sent whole with every poll. When it differs from what the core holds, the core stores it
-        and appends one `work` event of kind `machine`.
       required: [os, arch, cpus, memory, slots, steady, fast_link]
       properties:
-        os:
-          type: string
-          enum: [linux, macos]
-        arch:
-          type: string
-          description: The runner's build target.
-          example: x86_64
-        cpus:
-          type: integer
-          minimum: 0
-          description: Logical processors.
-        memory:
-          type: integer
-          minimum: 0
-          description: The machine's memory, in MiB.
-        permissions:
-          type: array
-          description: >
-            The grants that hold now. The runner sends them before every poll. A name is present only when the screen
-            driver says that grant holds. Absent means none.
-          items:
-            type: string
-            enum: [screen_recording, accessibility]
-        unconfined:
-          type: array
-          description: >
-            The tools that passed their proof without their sandbox, which this machine cannot start. Only a runner
-            whose state.json sets `unconfined` (`lina-runner join --unconfined`) runs a tool so. Absent means none.
-          items:
-            type: string
-        user_setup:
-          type: array
-          description: >
-            The tools that passed their proof and still read the machine user's own instruction files, memory or
-            settings, because the tool's row has no switch that leaves those out and keeps the sign-in. The core still
-            hands such a tool a run. Absent means none.
-          items:
-            type: string
-        gpus:
-          type: array
-          description: >
-            The offered GPUs whose memory was read. The runner reads them before every poll. Absent means none.
-          items:
-            type: object
-            required: [index, memory]
-            properties:
-              index:
-                type: integer
-                minimum: 0
-                description: The GPU's index on the machine.
-              memory:
-                type: integer
-                minimum: 0
-                description: The GPU's memory, in MiB.
-        gpu_slots:
-          type: integer
-          minimum: 1
-          description: The slots a batch GPU run holds, `--gpu-slots` at join; absent reads as 1.
-        slots:
-          type: integer
-          minimum: 0
-          description: The runs the machine drives at once, `--room` at join.
-        steady:
-          type: boolean
-          description: False when the machine may go away or restart without warning, `--unsteady` at join.
-        fast_link:
-          type: boolean
-          description: False when the machine's link is slow, `--slow-link` at join.
-    Held:
-      type: object
-      required: [run, claim]
-      properties:
-        run:
-          type: string
-          format: uuid
-        claim:
-          type: string
-          format: uuid
+        os: {type: string, enum: [linux, macos]}
+        arch: {type: string}
+        cpus: {type: integer, minimum: 0}
+        memory: {type: integer, minimum: 0}
+        permissions: {type: array, items: {type: string, enum: [screen_recording, accessibility]}}
+        unconfined: {type: array, items: {type: string}}
+        user_setup: {type: array, items: {type: string}}
+        gpus: {type: array, items: {type: object, required: [index, memory], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}}}}
+        gpu_slots: {type: integer, minimum: 1}
+        slots: {type: integer, minimum: 0}
+        steady: {type: boolean}
+        fast_link: {type: boolean}
+    Held: {type: object, required: [run, claim], properties: {run: {type: string, format: uuid}, claim: {type: string, format: uuid}}}
     PollAnswer:
       type: object
       required: [run, stop, notes, lease]
-      properties:
-        run:
-          nullable: true
-          allOf:
-            - $ref: "#/components/schemas/Given"
-        stop:
-          type: array
-          description: The run of each sent claim the core could not renew; the runner stops it.
-          items:
-            type: string
-            format: uuid
-        notes:
-          type: array
-          description: >
-            The notes the goal session left for the held runs since the last poll, in the order they were left. Each is
-            handed once. The runner gives each to its run's tool, which takes it at its next step. A tool that cannot
-            take a message while it runs gets none.
-          items:
-            type: object
-            required: [run, words]
-            properties:
-              run:
-                type: string
-                format: uuid
-              words:
-                type: string
-        lease:
-          type: number
-          description: The core's lease in seconds, which paces the runner's polls.
+      properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}}}}, lease: {type: number}}
     Given:
       type: object
       required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu]
       properties:
-        run:
-          type: string
-          format: uuid
-        claim:
-          type: string
-          format: uuid
-          description: Sent with every later poll and with the end report.
-        task:
-          type: string
-          format: uuid
-        tool:
-          type: string
-          description: The task's tool, else the first of the runner's tools whose row in the tool table has no needs.
-        brief:
-          type: string
-          description: The run's brief, ending with the rules of its task's kind.
-        repo:
-          type: string
-          nullable: true
-          description: The repository of a task of kind code.
-        base:
-          type: string
-          nullable: true
-        gpu:
-          type: integer
-          nullable: true
-          minimum: 0
-          description: >
-            The GPU a batch run holds, by its index on the machine: the smallest of the poll's `free_gpus` that fits the
-            task's `gpu_memory`. Null for any other run. `lina-runner` starts a batch run's tool with
-            `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=<index>`, so it sees that GPU only, numbered as
-            `nvidia-smi` numbers it.
-        skills:
-          nullable: true
-          description: The skills of the run's task; null when the task names none.
-          allOf:
-            - $ref: "#/components/schemas/Skills"
-        secrets:
-          type: array
-          description: >
-            The vault items the run's task names, in its order, each with its value; empty when the task names none.
-            The core recorded each use before it answered and keeps no value after. `lina-runner` sets each `env` on
-            the tool's process, names each item in the brief by its title, masks each value in the run's log, and
-            searches every push, upload and `RESULT.md` for the values before they leave the machine; a value found
-            is the end report's `leak` (docs/core/runner.md).
-          items:
-            type: object
-            required: [item, env, file, value]
-            properties:
-              item:
-                type: string
-                description: The item's title.
-              env:
-                type: string
-                description: The variable the tool reads, in capital letters, digits and `_`.
-              file:
-                type: boolean
-                description: >
-                  Whether the variable holds the path of a file that holds the value, for a program that wants a key
-                  file.
-              value:
-                type: string
-                format: byte
-                description: The value in base64.
-        after:
-          type: array
-          description: >
-            The files of the last proven or accepted run of each task the run's task comes after, by task number and
-            name; empty when there are none. The runner writes each to work/after/<task>/<name>, read-only.
-          items:
-            type: object
-            required: [task, name, content]
-            properties:
-              task:
-                type: integer
-                description: The number of the task in its goal.
-              name:
-                type: string
-                description: The name the task's run uploaded the file under.
-              content:
-                type: string
-                format: byte
-                description: The file's bytes in base64, or a large file's pointer.
+        run: {type: string, format: uuid}
+        claim: {type: string, format: uuid}
+        task: {type: string, format: uuid}
+        tool: {type: string}
+        brief: {type: string}
+        repo: {type: string, nullable: true}
+        base: {type: string, nullable: true}
+        gpu: {type: integer, nullable: true, minimum: 0}
+        skills: {nullable: true, allOf: [{$ref: '#/components/schemas/Skills'}]}
+        secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean}, value: {type: string, format: byte}}}}
+        after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
     Skills:
       type: object
       required: [version, skills]
-      properties:
-        version:
-          type: string
-          description: >
-            The version of the core's skills folder the files were read from: 16 hex characters of a sha256 over every
-            skill in it.
-        skills:
-          type: array
-          description: The task's skills in its order, then the skills they call, breadth first, each once.
-          items:
-            type: object
-            required: [name, files]
-            properties:
-              name:
-                type: string
-              files:
-                type: array
-                items:
-                  type: object
-                  required: [path, content, executable]
-                  properties:
-                    path:
-                      type: string
-                      description: Relative to the skill's folder, with `/` between its parts.
-                    content:
-                      type: string
-                      format: byte
-                      description: The file's bytes in base64.
-                    executable:
-                      type: boolean
-                      description: >
-                        Whether any execute bit is set on the file in the core's skills folder. The runner sets that
-                        bit on the file it writes.
+      properties: {version: {type: string}, skills: {type: array, items: {type: object, required: [name, files], properties: {name: {type: string}, files: {type: array, items: {type: object, required: [path, content, executable], properties: {path: {type: string}, content: {type: string, format: byte}, executable: {type: boolean}}}}}}}}
     EndReport:
       type: object
       required: [claim, cause, exit_code, result, head]
       properties:
-        claim:
-          type: string
-          format: uuid
-        cause:
-          type: string
-          enum: [exit, timeout, stopped]
-        exit_code:
-          type: integer
-          nullable: true
-        result:
-          type: string
-          nullable: true
-          description: The text of the run's RESULT.md. `lina-runner` sends its first 64 KiB.
-        head:
-          type: string
-          nullable: true
-          description: The commit the runner pushed.
-        line:
-          type: string
-          nullable: true
-          description: >
-            The tool's last non-empty line. When the core cannot read a result from a run of another kind than code,
-            the cause carries how the tool ended, its exit code when it had one, and this line. Left out when the tool
-            wrote nothing. An older runner sends none.
-        limit_until:
-          type: integer
-          nullable: true
-          description: >
-            When the tool stopped on its usage limit: the time the limit resets, in seconds since the epoch. The core
-            then puts the same run back to queued with no claim, not before that time, with cause `usage limit`; it
-            is not verified and no new attempt is made. Left out or null, the run moves to checking. `lina-runner` sets
-            it when the tool exited with a code other than 0, or with none, and what the run added to its log names a
-            usage limit (docs/core/runner.md).
-        leak:
-          type: object
-          nullable: true
-          required: [item, file]
-          description: >
-            A value of the run's secrets that the runner found in what it was about to send: a push, `RESULT.md` or
-            an upload. It then pushed and uploaded nothing more, and `result` and `limit_until` are null. The core
-            ends the run unverified under the claim with cause `secrets: the value of "<item>" was in <file>`, and
-            verifies nothing; the run waits for the goal's agent. Left out or null, the runner found none.
-          properties:
-            item:
-              type: string
-              description: The item's title.
-            file:
-              type: string
-              description: >
-                What held the value: `RESULT.md`; a file's name as `RESULT.md` gives it; for a push, a blob's path in
-                the repository, `the message of commit <first 12 hex digits of its id>`, or `a file name in <folder>`
-                (`a file name` for the top folder).
-    LargeFile:
-      type: object
-      required: [sha256, size]
-      properties:
-        sha256:
-          type: string
-          description: The file's sha256, 64 hex digits.
-        size:
-          type: integer
-          minimum: 0
-          description: The file's bytes.
-    Upload:
-      type: object
-      required: [url, headers, expires_at]
-      properties:
-        url:
-          type: string
-          description: A signed PUT of the object, keyed by its sha256, in the store's first bucket.
-        headers:
-          type: object
-          additionalProperties:
-            type: string
-          description: >
-            The headers the PUT must carry, exactly: `x-amz-checksum-sha256`, so the store refuses other bytes, and
-            the `content-type` of the name's extension.
-        expires_at:
-          type: integer
-          description: When the address stops working, in seconds since the epoch; one hour after it was signed.
-    Download:
-      type: object
-      required: [url, expires_at]
-      properties:
-        url:
-          type: string
-          description: A signed GET of the object in the store's first bucket.
-        expires_at:
-          type: integer
-          description: When the address stops working, in seconds since the epoch; one hour after it was signed.
-    Error:
-      type: object
-      required: [error]
-      properties:
-        error:
-          type: object
-          required: [code, message]
-          properties:
-            code:
-              type: string
-            message:
-              type: string
+        claim: {type: string, format: uuid}
+        cause: {type: string, enum: [exit, timeout, stopped]}
+        exit_code: {type: integer, nullable: true}
+        result: {type: string, nullable: true}
+        head: {type: string, nullable: true}
+        line: {type: string, nullable: true}
+        limit_until: {type: integer, nullable: true}
+        leak: {type: object, nullable: true, required: [item, file], properties: {item: {type: string}, file: {type: string}}}
+    LargeFile: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
+    Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Download: {type: object, required: [url, expires_at], properties: {url: {type: string}, expires_at: {type: integer}}}
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

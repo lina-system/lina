@@ -1,7 +1,6 @@
 import { type OutputMeta } from "../output-meta-format";
 import type { RenderResultOptions } from "./renderer";
 import { type ShellTrace } from "@oh-my-pi/pi-wire";
-import type { SpotlightDetails } from "./spotlight";
 import { type ToolCommandRenderDispatch } from "./tool-commands";
 
 /**
@@ -60,8 +59,6 @@ export interface BashToolDetails {
 	 * (content) for one it created. Only eligible text up to 4 MiB in the destination Git worktree.
 	 */
 	changes?: ToolCommandRenderDispatch[];
-	/** What the session's Spotlight shaping did to the output. */
-	spotlight?: SpotlightDetails;
 	/** Live ACP update only; completed results refer to released terminals. */
 	terminalId?: string;
 	service?: {

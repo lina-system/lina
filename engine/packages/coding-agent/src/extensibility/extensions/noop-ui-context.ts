@@ -1,5 +1,4 @@
-import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { extensionTheme } from "../../ui/extensions/render-output";
+import { noOpExtensionTheme } from "./render-types";
 import type { ExtensionUIContext } from "./types";
 
 /**
@@ -29,7 +28,7 @@ export function createNoOpUIContext(getLinkClicksAvailable: () => boolean): Exte
 		editor: async () => undefined,
 		addAutocompleteProvider: () => {},
 		get theme() {
-			return extensionTheme(currentTheme());
+			return noOpExtensionTheme();
 		},
 		getAllThemes: () => Promise.resolve([]),
 		getTheme: () => Promise.resolve(undefined),

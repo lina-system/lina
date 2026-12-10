@@ -11,7 +11,6 @@ it.each(["1-100", "50+150", "50-", "raw", "raw:1-100", "1-100:raw", "raw:-100", 
 
 it.each([
 	["skill://plugin:name:1-5", "skill://plugin:name", "1-5"],
-	["ssh://host:2222/etc/hosts:1-5", "ssh://host:2222/etc/hosts", "1-5"],
 	["local:/notes.md:2-2", "local://notes.md", "2-2"],
 ])("peels a read selector from %s without losing URI identity", (input, path, sel) => {
 	expect(router.split(input)).toEqual({ path, sel });
@@ -27,14 +26,11 @@ it.each([
 	"mcp://server/resource:conflicts",
 	"/abs/path:1-50",
 	"http://example.com:1-50",
-	"ssh://host:2222",
 ])("does not reinterpret %s as a selector", path => {
 	expect(router.split(path)).toEqual({ path });
 });
 
 it.each([
-	["ssh://h/f:RAW", "ssh://h/f"],
-	["ssh://h/f:Conflicts", "ssh://h/f"],
 	["vault://note:raw", "vault://note"],
 	["local:/foo.txt:conflicts", "local://foo.txt"],
 	["/tmp/local:1-20", "/tmp/local:1-20"],
@@ -42,9 +38,6 @@ it.each([
 	expect(router.peelWriteSelector(input, "write")).toBe(path);
 });
 
-it.each(["vault://note:1-20", "local:/foo.txt:5", "ssh://h/f:-10", "ssh://h/f:raw:1-20", "ssh://h/f:conflicts:1-20"])(
-	"rejects write to partial resource %s",
-	input => {
-		expect(() => router.peelWriteSelector(input, "write")).toThrow(/whole file/);
-	},
-);
+it.each(["vault://note:1-20", "local:/foo.txt:5"])("rejects write to partial resource %s", input => {
+	expect(() => router.peelWriteSelector(input, "write")).toThrow(/whole file/);
+});

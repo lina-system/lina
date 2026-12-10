@@ -14,7 +14,6 @@ import {
 	getSessionsDir,
 } from "@oh-my-pi/pi-utils/dirs";
 import { resolveClaudePaths } from "../config/claude-paths";
-import { daemonDir } from "../daemon/paths";
 import type { ResolveContext } from "../internal-urls/types";
 
 /** Locations, not filename rules: native collectors also check resolved paths and built-in credential names. */
@@ -33,7 +32,6 @@ export function getFileChangePrivacy({
 	add(getBlobsDir());
 	add(getLogsDir());
 	add(getDaemonDir());
-	add(daemonDir());
 	add(getNativesDir());
 	add(getAuthBrokerSnapshotCachePath());
 	function addDatabase(file: string): void {

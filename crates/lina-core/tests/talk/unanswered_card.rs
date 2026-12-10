@@ -1,539 +1,477 @@
-//! A card nobody has answered yet (lina#1429, lina#117): on the engine the turn that asked ends at once, the question
-//! stays as the person's to-do, and the answer, on the item or typed, starts a new turn. The answer to a to-do an agent
-//! opened in its conversation starts one too (lina#1586), except a tick of empty text, which ends it and starts none
-//! (lina#1830).
+use super::*;
 
-use std::fs;
-use std::time::{Duration, Instant};
+const WHY: &str = "world/other-writable permissions";
+const VAULT: &str = "test-vault";
+const PASSWORD: &str = "a-password-of-some-length";
+const TOKEN_IN_CMD: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
-use crate::magpie::{Magpie, Reply, Request};
-use crate::server::{Core, TOKEN};
-use crate::support;
-use serde_json::{Value, json};
-
-use super::{
-    alpha, client, data, events, history, in_scratch, post, results, runs, text_of, workdir,
-};
-
-/// How the result of a call that waits on the person's yes opens (docs/core/engine.md, "The card").
-pub(super) const CARD: &str = "This call did not run: it needs the person's yes.";
-
-/// A command the danger rules ask about that does nothing but add one line to a log when it runs. A command of a turn
-/// writes only in its scratch folder (lina#295), so the log is there.
 fn asking() -> Value {
     json!({"command": r#"chmod 777 no-such-file; echo run >> "$TMPDIR/log""#})
 }
-
-/// How often [`asking`] ran in the one conversation of this core.
 fn ran(core: &Core) -> usize {
     in_scratch(&core.home, "log")
-        .filter(|log| log.exists())
-        .map_or(0, |log| runs(&log))
+        .filter(|p| p.exists())
+        .map_or(0, |p| runs(&p))
 }
 
-/// Why the terminal's danger rules ask about [`asking`]: the words of its card.
-const WHY: &str = "world/other-writable permissions";
-
-fn bash(id: &str, arguments: &Value) -> Reply {
-    Reply::Calls(vec![(id.to_owned(), "bash".to_owned(), arguments.clone())])
+fn clarifies() -> Vec<Reply> {
+    rs! { call1("call_clarify", "clarify", json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"})), says("I asked."), says("Friday it is.") }
 }
 
-fn says(text: &str) -> Reply {
-    Reply::Stream(vec![text.to_owned()], None)
-}
-
-/// The call's result in this request says it waits on the person's yes.
-fn assert_carded(request: &Request, call: &str) {
-    let (answered, text) = results(&request.body).pop().unwrap();
-    assert_eq!(answered, call);
-    assert!(text.contains(CARD), "{text}");
-}
-
-/// The model asks which day with a clarify call that recommends Friday, then answers whatever comes next.
-fn clarifies() -> Magpie {
-    Magpie::start(vec![
-        Reply::Calls(vec![(
-            "call_clarify".into(),
-            "clarify".into(),
-            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}),
-        )]),
-        says("I asked."),
-        says("Friday it is."),
-    ])
-}
-
-fn api(core: &Core) -> String {
-    core.agents.strip_suffix("/agents").unwrap().to_owned()
-}
-
-/// Sends a request with the session token: the response's status and JSON body.
-async fn exchange(request: reqwest::RequestBuilder) -> (u16, Value) {
-    let response = request
-        .header("x-hermes-session-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
-    (response.status().as_u16(), response.json().await.unwrap())
-}
-
-/// The person's open items.
-pub(super) async fn on_person(core: &Core) -> Vec<Value> {
-    let url = format!("{}/work/items?on_person=true", api(core));
-    let (status, listed) = exchange(client().get(url)).await;
-    assert_eq!(status, 200);
-    listed["items"].as_array().unwrap().clone()
-}
-
-pub(super) async fn item(core: &Core, id: &Value) -> Value {
-    let url = format!("{}/work/items/{}", api(core), id.as_str().unwrap());
-    let (status, item) = exchange(client().get(url)).await;
-    assert_eq!(status, 200);
-    item
-}
-
-pub(super) async fn answer(core: &Core, id: &Value, body: Value) -> (u16, Value) {
-    let url = format!("{}/work/items/{}/answer", api(core), id.as_str().unwrap());
-    exchange(client().post(url).json(&body)).await
-}
-
-/// The requests magpie got, once it got `count`.
-pub(super) async fn requests(magpie: &Magpie, count: usize) -> Vec<Request> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let sent = magpie.requests();
-        if sent.len() >= count {
-            return sent;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "magpie got {} requests",
-            sent.len()
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-/// The content of the last message of the person a request carries.
-pub(super) fn last_said(request: &Request) -> String {
-    let last = request.body["messages"]
-        .as_array()
-        .unwrap()
+async fn card_msg(core: &Core) -> Value {
+    let h = hist(core).await;
+    let cards: Vec<_> = arr(&h["messages"])
         .iter()
-        .rfind(|message| message["role"] == "user")
-        .unwrap();
-    text_of(last)
-}
-
-/// The one card of the agent's conversation, as the app reads its history: a message with no text pointing at an item.
-async fn card(core: &Core) -> Value {
-    let history = history(core, "alpha").await;
-    let cards: Vec<&Value> = history["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|message| message["ref"]["kind"] == "item")
+        .filter(|m| m["ref"]["kind"] == "item")
         .collect();
-    assert_eq!(cards.len(), 1, "{history}");
-    assert_eq!(cards[0]["role"], "assistant");
-    assert_eq!(cards[0]["content"], "");
+    assert!(
+        cards.len() == 1 && cards[0]["role"] == "assistant" && cards[0]["content"] == "",
+        "{h}"
+    );
     cards[0].clone()
 }
 
-/// The turn that asked and ended with its question unanswered, read whole; its question is the one open to-do.
-async fn left_unanswered(core: &Core) -> (Vec<super::Frame>, Value) {
-    let frames = post(core, "alpha", "Book the meeting.").await;
+async fn left_unanswered(core: &Core) -> (Vec<Frame>, Value) {
+    let f = say(core, "Book the meeting.").await;
     let todos = on_person(core).await;
-    assert_eq!(todos.len(), 1);
-    (frames, todos[0].clone())
+    assert!(todos.len() == 1);
+    (f, todos[0].clone())
 }
 
-#[tokio::test]
-async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo() {
-    let database = support::database("unanswered_card_ends");
-    alpha(&database);
-    let magpie = clarifies();
-    let core = Core::start(&database, &magpie);
-
-    let (frames, todo) = left_unanswered(&core).await;
-
-    let ended = events(&frames);
-    assert_eq!(ended[ended.len() - 2..], ["run.completed", "done"]);
-    assert!(data(&frames, "clarify.request").is_empty());
-    assert_eq!(todo["kind"], "todo");
-    assert_eq!(todo["state"], "waiting");
-    assert_eq!(todo["title"], "Which day?");
-    assert_eq!(todo["agent"], "alpha");
-    assert_eq!(todo["todo"]["options"], json!(["Monday", "Friday"]));
-    assert_eq!(todo["todo"]["recommend"], "Friday");
-    assert_eq!(card(&core).await["ref"]["id"], todo["id"]);
-    // No route of an open stream takes an answer for it.
-    let late = client()
-        .post(format!("{}/clarify/call_clarify", api(&core)))
-        .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"answer": "Friday"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(late.status(), 404);
-    // The model was told the question is a card, and nothing asks it again until the person answers.
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    let (call, result) = results(&sent[1].body).pop().unwrap();
-    assert_eq!(call, "call_clarify");
-    let result: Value = serde_json::from_str(&result).unwrap();
-    assert!(result["asked"].is_string(), "{result}");
+async fn opened(core: &Core) -> Value {
+    until("one open todo", || async {
+        let ts = on_person(core).await;
+        (ts.len() == 1).then(|| ts[0].clone())
+    })
+    .await
 }
 
-#[tokio::test]
-async fn a_judgement_question_left_unanswered_becomes_a_todo_that_is_a_judgement() {
-    let database = support::database("unanswered_card_judgement");
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![(
-            "call_clarify".into(),
-            "clarify".into(),
-            json!({"question": "Pay the deposit?", "judgement": true}),
-        )]),
-        says("I asked."),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    let (_, todo) = left_unanswered(&core).await;
-
-    assert_eq!(todo["todo"]["judgement"], true);
-}
-
-/// The message of the turn an answer on a to-do's card queues.
 fn answered_words(what: &str, said: &str) -> String {
     format!(
         "My answer to \"{what}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer."
     )
 }
 
-#[tokio::test]
-async fn answering_the_todo_as_recommended_starts_a_turn_that_carries_the_recommendation() {
-    let database = support::database("unanswered_card_answer");
-    alpha(&database);
-    let magpie = clarifies();
-    let core = Core::start(&database, &magpie);
-    let (_, todo) = left_unanswered(&core).await;
-
-    let (status, answered) = answer(&core, &todo["id"], json!({"rest": "as_recommended"})).await;
-
-    assert_eq!(status, 200);
-    assert_eq!(answered["items"][0]["id"], todo["id"]);
-    let sent = requests(&magpie, 3).await;
+fn assert_done_item(item: &Value, by: &str, ans: Value) {
     assert!(
-        last_said(&sent[2]).ends_with(&answered_words("Which day?", "Friday")),
-        "{}",
-        last_said(&sent[2])
+        item["state"] == "done"
+            && item["todo"]["answered_by"] == by
+            && item["todo"]["answer"] == ans
     );
-    let done = item(&core, &todo["id"]).await;
-    assert_eq!(done["state"], "done");
-    assert_eq!(done["todo"]["answer"], "Friday");
-    assert_eq!(done["todo"]["answered_by"], "person");
 }
 
 #[tokio::test]
-async fn a_message_typed_later_answers_the_todo_and_opens_the_turn() {
-    let database = support::database("unanswered_card_typed");
-    alpha(&database);
-    let magpie = clarifies();
-    let core = Core::start(&database, &magpie);
-    let (_, todo) = left_unanswered(&core).await;
-
-    let typed = post(&core, "alpha", "Friday, please.").await;
-
-    let ended = events(&typed).join(" ");
-    assert!(ended.ends_with("run.completed done"), "{ended}");
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 3);
-    assert!(last_said(&sent[2]).ends_with("\n\nFriday, please."));
-    let done = item(&core, &todo["id"]).await;
-    assert_eq!(done["state"], "done");
-    assert_eq!(done["todo"]["answer"], "Friday, please.");
-    assert_eq!(done["todo"]["answered_by"], "person");
-}
-
-#[tokio::test]
-async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
-    let database = support::database("unanswered_card_approval");
-    alpha(&database);
-    let command = asking();
-    let magpie = Magpie::start(vec![
-        bash("call_run", &command),
-        says("I asked."),
-        bash("call_again", &command),
-        says("Sent."),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    post(&core, "alpha", "Send the report.").await;
-
-    let todos = on_person(&core).await;
-    assert_eq!(todos.len(), 1);
-    assert_eq!(todos[0]["title"], WHY);
-    assert_eq!(todos[0]["todo"]["options"], json!(["approve", "reject"]));
-    assert!(todos[0]["todo"].get("recommend").is_none());
-    assert_eq!(todos[0]["todo"]["judgement"], true);
-    assert_eq!(card(&core).await["ref"]["id"], todos[0]["id"]);
-    assert_eq!(ran(&core), 0);
-
-    let (status, _) = answer(&core, &todos[0]["id"], json!({"option": "approve"})).await;
-
-    assert_eq!(status, 200);
-    let sent = requests(&magpie, 4).await;
-    assert_eq!(ran(&core), 1);
-    let (call, result) = results(&sent[3].body).pop().unwrap();
-    assert_eq!(call, "call_again");
-    assert!(!result.contains(CARD), "{result}");
-    assert_eq!(on_person(&core).await, Vec::<Value>::new());
-}
-
-/// The person's one open to-do, once there is one.
-async fn opened(core: &Core) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let [todo] = &on_person(core).await[..] {
-            return todo.clone();
-        }
-        assert!(Instant::now() < deadline, "no to-do opened");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+async fn unanswered_cards_and_clarify_flows() {
+    // 1. Unanswered question stays as todo; /clarify route 404; judgement flag kept.
+    {
+        let (_db, m, core) = start_alpha("unanswered_card_ends", clarifies());
+        let (f, todo) = left_unanswered(&core).await;
+        ev_end(&f, "run.completed done");
+        assert!(
+            data(&f, "clarify.request").is_empty()
+                && todo["kind"] == "todo"
+                && todo["state"] == "waiting"
+                && todo["title"] == "Which day?"
+        );
+        assert!(
+            todo["agent"] == "alpha"
+                && todo["todo"]["options"] == json!(["Monday", "Friday"])
+                && todo["todo"]["recommend"] == "Friday"
+        );
+        assert!(
+            card_msg(&core).await["ref"]["id"] == todo["id"]
+                && post_json(&core, "/clarify/call_clarify", &json!({"answer": "Friday"}))
+                    .await
+                    .0
+                    == 404
+        );
+        let sent = m.requests();
+        assert!(sent.len() == 2);
+        let (c, r) = results(&sent[1].body).pop().unwrap();
+        assert!(
+            c == "call_clarify" && serde_json::from_str::<Value>(&r).unwrap()["asked"].is_string()
+        );
+    }
+    {
+        let a = json!({"question": "Pay the deposit?", "judgement": true});
+        let (_db, _m, core) = start_alpha(
+            "unanswered_card_judgement",
+            rs! { call1("call_clarify", "clarify", a), says("I asked.") },
+        );
+        assert!(left_unanswered(&core).await.1["todo"]["judgement"] == true);
+    }
+    // 2. Answering as_recommended or typing later answers todo and opens turn.
+    {
+        let (_db, m, core) = start_alpha("unanswered_card_answer", clarifies());
+        let (_, todo) = left_unanswered(&core).await;
+        let id = vs(&todo, "id");
+        let ans = ans_ok(&core, id, json!({"rest": "as_recommended"})).await;
+        assert!(ans["items"][0]["id"] == todo["id"]);
+        let sent = until_requests(&m, 3).await;
+        assert!(last_said(&sent[2]).ends_with(&answered_words("Which day?", "Friday")));
+        assert_done_item(&item_json(&core, id).await, "person", json!("Friday"));
+    }
+    {
+        let (_db, m, core) = start_alpha("unanswered_card_typed", clarifies());
+        let (_, todo) = left_unanswered(&core).await;
+        let typed = say(&core, "Friday, please.").await;
+        ev_end(&typed, "run.completed done");
+        let sent = m.requests();
+        assert!(sent.len() == 3 && last_said(&sent[2]).ends_with("\n\nFriday, please."));
+        assert_done_item(
+            &item_json(&core, vs(&todo, "id")).await,
+            "person",
+            json!("Friday, please."),
+        );
+    }
+    // 3. Clarify options, recommend, limits, stop withdrawal, and multi-sentence refusal.
+    for (db, args_str, rec) in [
+        (
+            "talk_clarify",
+            r#"{"question": "Which day?", "choices": ["Monday", "Friday"]}"#,
+            None,
+        ),
+        (
+            "talk_clarify_recommend",
+            r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}"#,
+            Some("Friday"),
+        ),
+    ] {
+        let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", args_str)]), says("I asked."), says("Friday it is.") };
+        let (_db, m, core) = start_alpha(db, r);
+        let (_, todo) = left_unanswered(&core).await;
+        assert!(
+            todo["title"] == "Which day?"
+                && todo["todo"]["options"] == json!(["Monday", "Friday"])
+                && todo["todo"].get("recommend").and_then(Value::as_str) == rec
+        );
+        carded(&m, "call_clarify");
+        ans_ok(&core, vs(&todo, "id"), json!({"option": "Friday"})).await;
+        let sent = until_requests(&m, 3).await;
+        assert!(last_said(&sent[2]).ends_with(&answered_words("Which day?", "Friday")));
+    }
+    for (db, args_str, expected) in [
+        (
+            "talk_clarify_limits",
+            r#"{"question": "Which one?", "choices": ["a", "b", "c", "d", "e"]}"#,
+            "Validation failed for tool \"clarify\"",
+        ),
+        (
+            "talk_clarify_recommend_refused",
+            r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Sunday"}"#,
+            "recommend must be one of the choices, or be left out.",
+        ),
+    ] {
+        let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", args_str)]), says("I will pick.") };
+        let (_db, m, core) = start_alpha(db, r);
+        let f = say(&core, "Choose.").await;
+        assert!(!events(&f).contains(&"clarify.request"));
+        ev_end(&f, "run.completed done");
+        has! { &result(&m, "call_clarify"); expected };
+        assert!(on_person(&core).await.is_empty());
+    }
+    {
+        let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", r#"{"question": "Which day?"}"#)]), Reply::Hold(vec!["I asked.".into()]), says("Noted.") };
+        let (_db, m, core) = start_alpha("talk_clarify_stop", r);
+        let (mut stream, mut body) = (
+            send(&core, "alpha", "Book the meeting.").await,
+            String::new(),
+        );
+        read(&mut stream, &mut body, Some("assistant.delta")).await;
+        let card = on_person(&core).await.remove(0);
+        assert!(stop(&core, "alpha", Some(TOKEN)).await.status() == 204);
+        read(&mut stream, &mut body, None).await;
+        say(&core, "Never mind.").await;
+        let sent = m.requests();
+        assert!(sent.len() == 3);
+        let msgs = arr(&sent[2].body["messages"]);
+        let at = msgs
+            .iter()
+            .position(|m| m["tool_calls"][0]["id"] == "call_clarify")
+            .unwrap();
+        assert!(
+            msgs[at]["role"] == "assistant"
+                && msgs[at + 1]["role"] == "tool"
+                && msgs[at + 1]["tool_call_id"] == "call_clarify"
+        );
+        carded(&m, "call_clarify");
+        let cid = vs(&card, "id");
+        assert_done_item(&item_json(&core, cid).await, "core", Value::Null);
+        assert!(answer_card(&core, cid, json!({"text": "Friday"})).await.0 == 409);
+    }
+    {
+        let q1 = r#"{"question": "Keep the old backups after the move? If there is no answer, I will delete them in a week.", "choices": ["Delete after a week", "Keep them all"], "recommend": "Delete after a week"}"#;
+        let q2 = r#"{"question": "Keep the old backups after the move?", "choices": ["Delete after a week", "Keep them all"], "recommend": "Delete after a week"}"#;
+        let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", q1)]), Reply::Said(vec![], vec![raw_call("call_clarify_again", "clarify", q2)]), says("I asked."), says("Keeping them.") };
+        let (_db, m, core) = start_alpha("talk_clarify_sole_sentence", r);
+        ev_end(&say(&core, "Move the backups.").await, "run.completed done");
+        let todos = on_person(&core).await;
+        assert!(
+            todos.len() == 1
+                && todos[0]["title"] == "Keep the old backups after the move?"
+                && todos[0]["todo"]["recommend"] == "Delete after a week"
+        );
+        let sent = m.requests();
+        assert!(sent.len() == 3);
+        has! { vs(&result_of(&sent[1].body, "call_clarify"), "error"); "one sentence" };
+        assert!(result_of(&sent[2].body, "call_clarify_again")["asked"].is_string());
+        ans_ok(
+            &core,
+            vs(&todos[0], "id"),
+            json!({"option": "Keep them all"}),
+        )
+        .await;
+        let sent = until_requests(&m, 4).await;
+        assert!(
+            last_said(&sent[3])
+                .contains("My answer to \"Keep the old backups after the move?\": Keep them all")
+        );
     }
 }
 
-/// The yes is used up when its call starts, not by the turn it opened: a turn that asks something else and never
-/// makes the call leaves it for the call's next repeat.
 #[tokio::test]
-async fn a_yes_is_kept_while_the_turn_it_opened_does_not_make_the_call() {
-    let database = support::database("unanswered_card_kept");
-    alpha(&database);
-    let command = asking();
-    let magpie = Magpie::start(vec![
-        bash("call_run", &command),
-        says("I asked."),
-        Reply::Calls(vec![(
-            "call_clarify".into(),
-            "clarify".into(),
-            json!({"question": "Which day?"}),
-        )]),
-        says("I asked."),
-        bash("call_third", &command),
-        says("Sent."),
-    ]);
-    let core = Core::start(&database, &magpie);
-    post(&core, "alpha", "Send the report.").await;
-    let approval = opened(&core).await;
-    assert_eq!(
-        answer(&core, &approval["id"], json!({"option": "approve"}))
-            .await
-            .0,
-        200
-    );
-    requests(&magpie, 4).await;
-    let question = opened(&core).await;
-    assert_eq!(question["title"], "Which day?");
-    assert!(question["todo"].get("recommend").is_none());
-    assert_eq!(ran(&core), 0);
-
-    let (status, _) = answer(&core, &question["id"], json!({"text": "Friday"})).await;
-
-    assert_eq!(status, 200);
-    let sent = requests(&magpie, 6).await;
-    assert_eq!(ran(&core), 1);
-    let (call, result) = results(&sent[5].body).pop().unwrap();
-    assert_eq!(call, "call_third");
-    assert!(!result.contains(CARD), "{result}");
-}
-
-#[tokio::test]
-async fn an_approval_given_on_its_todo_is_for_the_summary_the_person_saw() {
-    let database = support::database("unanswered_card_summary");
-    alpha(&database);
-    let folder = workdir(&database, "unanswered_card_summary");
-    let file = folder.join("AGENTS.md");
-    let _ = fs::remove_file(&file);
-    let write = |id: &str| {
-        Reply::Calls(vec![(
-            id.to_owned(),
-            "write".to_owned(),
-            json!({"path": "AGENTS.md", "content": "new\n"}),
-        )])
-    };
-    let magpie = Magpie::start(vec![
-        write("call_write"),
-        says("I asked."),
-        write("call_again"),
-        says("I asked again."),
-    ]);
-    let core = Core::start(&database, &magpie);
-    post(&core, "alpha", "Write the rules.").await;
-    let todo = opened(&core).await;
-    let named = folder.canonicalize().unwrap().join("AGENTS.md");
-    assert_eq!(todo["title"], format!("write: create {}", named.display()));
-    fs::write(&file, "mine\n").unwrap();
-
-    let (status, _) = answer(&core, &todo["id"], json!({"option": "approve"})).await;
-
-    assert_eq!(status, 200);
-    let sent = requests(&magpie, 4).await;
-    assert_carded(&sent[3], "call_again");
-    let asked = opened(&core).await;
-    assert_eq!(
-        asked["title"],
-        format!("write: overwrite {}", named.display())
-    );
-    assert_eq!(fs::read_to_string(&file).unwrap(), "mine\n");
-}
-
-#[tokio::test]
-async fn the_answer_to_a_todo_the_agent_opened_reaches_the_agent() {
-    let database = support::database("own_todo_answer");
-    alpha(&database);
-    let arguments = json!({"what": "Which venue?", "why": "The booking waits on it.", "recommend": "Hall",
-        "options": ["Hall", "Garden"]});
-    let mut asked = 0;
-    // The answer turn closes the to-do all the same, by the id its own todo_open returned.
-    let magpie = Magpie::answering(move |request| {
-        asked += 1;
-        match asked {
-            1 => Reply::Calls(vec![(
-                "call_todo".into(),
-                "todo_open".into(),
-                arguments.clone(),
-            )]),
-            2 => Reply::Stream(vec!["I asked you.".into()], None),
-            3 => {
-                let opened: Value = serde_json::from_str(&results(&request.body)[0].1).unwrap();
-                Reply::Calls(vec![(
-                    "call_close".into(),
-                    "todo_close".into(),
-                    json!({"todo": opened["todo"], "answer": "Hall", "source": "this_turn"}),
-                )])
+async fn approvals_yes_persistence_summary_and_agent_todos() {
+    // 1. Approved command runs once unasked; yes kept across intermediate clarify turn; write summary matches create vs overwrite.
+    {
+        let cmd = asking();
+        let r = rs! { call1("call_run", "bash", cmd.clone()), says("I asked."), call1("call_again", "bash", cmd), says("Sent.") };
+        let (_db, m, core) = start_alpha("unanswered_card_approval", r);
+        say(&core, "Send the report.").await;
+        let todos = on_person(&core).await;
+        assert!(
+            todos.len() == 1
+                && todos[0]["title"] == WHY
+                && todos[0]["todo"]["options"] == json!(["approve", "reject"])
+        );
+        assert!(
+            todos[0]["todo"]["judgement"] == true && todos[0]["todo"].get("recommend").is_none()
+        );
+        assert!(card_msg(&core).await["ref"]["id"] == todos[0]["id"] && ran(&core) == 0);
+        ans_ok(&core, vs(&todos[0], "id"), json!({"option": "approve"})).await;
+        let sent = until_requests(&m, 4).await;
+        let (c, res) = results(&sent[3].body).pop().unwrap();
+        assert!(
+            ran(&core) == 1
+                && c == "call_again"
+                && !res.contains(CARD)
+                && on_person(&core).await.is_empty()
+        );
+    }
+    {
+        let cmd = asking();
+        let r = rs! { call1("call_run", "bash", cmd.clone()), says("I asked."), call1("call_clarify", "clarify", json!({"question": "Which day?"})), says("I asked."), call1("call_third", "bash", cmd), says("Sent.") };
+        let (_db, m, core) = start_alpha("unanswered_card_kept", r);
+        say(&core, "Send the report.").await;
+        let app = opened(&core).await;
+        ans_ok(&core, vs(&app, "id"), json!({"option": "approve"})).await;
+        until_requests(&m, 4).await;
+        let q = opened(&core).await;
+        assert!(
+            q["title"] == "Which day?" && q["todo"].get("recommend").is_none() && ran(&core) == 0
+        );
+        ans_ok(&core, vs(&q, "id"), json!({"text": "Friday"})).await;
+        let sent = until_requests(&m, 6).await;
+        let (c, res) = results(&sent[5].body).pop().unwrap();
+        assert!(ran(&core) == 1 && c == "call_third" && !res.contains(CARD));
+    }
+    {
+        let db = alpha_db("unanswered_card_summary");
+        let folder = workdir(&db, "unanswered_card_summary");
+        let file = folder.join("AGENTS.md");
+        let _ = fs::remove_file(&file);
+        let wr = |id: &str| {
+            call1(
+                id,
+                "write",
+                json!({"path": "AGENTS.md", "content": "new\n"}),
+            )
+        };
+        let (m, core) = run(
+            &db,
+            rs! { wr("call_write"), says("I asked."), wr("call_again"), says("I asked again.") },
+        );
+        say(&core, "Write the rules.").await;
+        let todo = opened(&core).await;
+        let named = folder.canonicalize().unwrap().join("AGENTS.md");
+        assert!(todo["title"] == format!("write: create {}", named.display()));
+        fs::write(&file, "mine\n").unwrap();
+        ans_ok(&core, vs(&todo, "id"), json!({"option": "approve"})).await;
+        let sent = until_requests(&m, 4).await;
+        has! { &results(&sent[3].body).pop().unwrap().1; CARD };
+        assert!(
+            opened(&core).await["title"] == format!("write: overwrite {}", named.display())
+                && fs::read_to_string(&file).unwrap() == "mine\n"
+        );
+    }
+    // 2. Agent-opened todo answers (option, tick, words).
+    {
+        let args = json!({"what": "Which venue?", "why": "The booking waits on it.", "recommend": "Hall", "options": ["Hall", "Garden"]});
+        let mut step = 0;
+        let m = Magpie::answering(move |req| {
+            step += 1;
+            match step {
+                1 => call1("call_todo", "todo_open", args.clone()),
+                2 => says("I asked you."),
+                3 => {
+                    let opened: Value = serde_json::from_str(&results(&req.body)[0].1).unwrap();
+                    call1(
+                        "call_close",
+                        "todo_close",
+                        json!({"todo": opened["todo"], "answer": "Hall", "source": "this_turn"}),
+                    )
+                }
+                _ => says("Garden it is."),
             }
-            _ => Reply::Stream(vec!["Garden it is.".into()], None),
+        });
+        let db = alpha_db("own_todo_answer");
+        let core = Core::start(&db, &m);
+        say(&core, "Book the party.").await;
+        let todos = on_person(&core).await;
+        assert!(todos.len() == 1);
+        ans_ok(&core, vs(&todos[0], "id"), json!({"option": "Garden"})).await;
+        let sent = until_requests(&m, 4).await;
+        assert!(last_said(&sent[2]).ends_with(&answered_words("Which venue?", "Garden")));
+        let res = result_of(&sent[3].body, "call_close");
+        assert!(res["already_ended"] == todos[0]["id"] && res["answer"] == "Garden");
+        until("history updated", || async {
+            let h = hist(&core).await;
+            let msgs = arr(&h["messages"]);
+            let last = msgs.last().unwrap();
+            (last["role"] == "assistant" && last["content"] == "Garden it is.").then(|| {
+                let marked: Vec<_> = msgs.iter().filter(|m| m.get("answers").is_some()).collect();
+                assert!(
+                    marked.len() == 1
+                        && marked[0]["role"] == "user"
+                        && marked[0]["answers"] == todos[0]["id"]
+                );
+            })
+        })
+        .await;
+    }
+    for (db, payload, is_tick) in [
+        ("own_todo_tick", json!({"text": ""}), true),
+        ("own_todo_words", json!({"text": "The garden"}), false),
+    ] {
+        let r = rs! { rcall!("call_todo", todo_open {"what": "Which venue?", "why": "The booking waits on it."}), says("I asked you."), says("Noted.") };
+        let (_db, m, core) = start_alpha(db, r);
+        say(&core, "Book the party.").await;
+        let todo = opened(&core).await;
+        let id = vs(&todo, "id");
+        let (asked, before) = (m.requests().len(), hist(&core).await);
+        ans_ok(&core, id, payload).await;
+        if is_tick {
+            assert!(
+                hist(&core).await["messages"] == before["messages"] && m.requests().len() == asked
+            );
+            assert_done_item(&item_json(&core, id).await, "person", json!(""));
+        } else {
+            let sent = until_requests(&m, asked + 1).await;
+            assert!(
+                sent.len() == asked + 1
+                    && last_said(&sent[asked])
+                        .ends_with(&answered_words("Which venue?", "The garden"))
+            );
+            until("words history", || async {
+                let h = hist(&core).await;
+                let msgs = arr(&h["messages"]);
+                let last = msgs.last().unwrap();
+                (last["role"] == "assistant" && last["content"] == "Noted.").then(|| {
+                    assert!(m.requests().len() == asked + 1);
+                    let marked: Vec<_> =
+                        msgs.iter().filter(|m| m.get("answers").is_some()).collect();
+                    assert!(marked.len() == 1 && marked[0]["answers"] == todo["id"]);
+                })
+            })
+            .await;
         }
-    });
-    let core = Core::start(&database, &magpie);
-    post(&core, "alpha", "Book the party.").await;
-    let todos = on_person(&core).await;
-    assert_eq!(todos.len(), 1);
-
-    let (status, _) = answer(&core, &todos[0]["id"], json!({"option": "Garden"})).await;
-
-    assert_eq!(status, 200);
-    let sent = requests(&magpie, 4).await;
-    assert!(
-        last_said(&sent[2]).ends_with(&answered_words("Which venue?", "Garden")),
-        "{}",
-        last_said(&sent[2])
-    );
-    let (call, result) = results(&sent[3].body).pop().unwrap();
-    assert_eq!(call, "call_close");
-    let result: Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["already_ended"], todos[0]["id"], "{result}");
-    assert_eq!(result["answer"], "Garden", "{result}");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let history = history(&core, "alpha").await;
-        let last = history["messages"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()
-            .clone();
-        if last["role"] == "assistant" && last["content"] == "Garden it is." {
-            let marked: Vec<&Value> = history["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|message| message.get("answers").is_some())
-                .collect();
-            assert_eq!(marked.len(), 1, "{history}");
-            assert_eq!(marked[0]["role"], "user");
-            assert_eq!(marked[0]["answers"], todos[0]["id"]);
-            break;
-        }
-        assert!(Instant::now() < deadline, "{history}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
-const VENUE: &str = "Which venue?";
-
-fn opens_a_todo() -> Magpie {
-    Magpie::start(vec![
-        Reply::Calls(vec![(
-            "call_todo".into(),
-            "todo_open".into(),
-            json!({"what": VENUE, "why": "The booking waits on it."}),
-        )]),
-        Reply::Stream(vec!["I asked you.".into()], None),
-        Reply::Stream(vec!["Noted.".into()], None),
-    ])
-}
-
-async fn asked_about(name: &str) -> (support::Database, Magpie, Core, Value, usize) {
-    let database = support::database(name);
-    alpha(&database);
-    let magpie = opens_a_todo();
-    let core = Core::start(&database, &magpie);
-    post(&core, "alpha", "Book the party.").await;
-    let todo = opened(&core).await;
-    let asked = magpie.requests().len();
-    (database, magpie, core, todo, asked)
-}
-
 #[tokio::test]
-async fn a_tick_on_a_todo_the_agent_opened_writes_no_row_and_asks_nothing() {
-    let (_database, magpie, core, todo, asked) = asked_about("own_todo_tick").await;
-    let before = history(&core, "alpha").await;
-
-    let (status, _) = answer(&core, &todo["id"], json!({"text": ""})).await;
-
-    assert_eq!(status, 200);
-    assert_eq!(
-        history(&core, "alpha").await["messages"],
-        before["messages"]
-    );
-    assert_eq!(magpie.requests().len(), asked);
-    let done = item(&core, &todo["id"]).await;
-    assert_eq!(done["state"], "done");
-    assert_eq!(done["todo"]["answered_by"], "person");
-    assert_eq!(done["todo"]["answer"], "");
-}
-
-#[tokio::test]
-async fn words_on_a_todo_the_agent_opened_ask_the_model_once() {
-    let (_database, magpie, core, todo, asked) = asked_about("own_todo_words").await;
-
-    let (status, _) = answer(&core, &todo["id"], json!({"text": "The garden"})).await;
-
-    assert_eq!(status, 200);
-    let sent = requests(&magpie, asked + 1).await;
-    assert_eq!(sent.len(), asked + 1);
-    assert!(
-        last_said(&sent[asked]).ends_with(&answered_words(VENUE, "The garden")),
-        "{}",
-        last_said(&sent[asked])
-    );
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let history = history(&core, "alpha").await;
-        let last = history["messages"].as_array().unwrap().last().unwrap();
-        if last["role"] == "assistant" && last["content"] == "Noted." {
-            assert_eq!(magpie.requests().len(), asked + 1);
-            let marked: Vec<&Value> = history["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|message| message.get("answers").is_some())
-                .collect();
-            assert_eq!(marked.len(), 1, "{history}");
-            assert_eq!(marked[0]["answers"], todo["id"]);
-            break;
-        }
-        assert!(Instant::now() < deadline, "{history}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
+    // 1. Dangerous command card carries code and masked command.
+    {
+        let cmd = format!("chmod 777 no-such-file; echo {TOKEN_IN_CMD}");
+        let (_db, _m, core) = start_alpha(
+            "engine_approval_card_command",
+            rs! { bash("call_find", &cmd), says("I asked.") },
+        );
+        say_ok(&core, "Clean up the folder.").await;
+        let items = on_person(&core).await;
+        assert!(items.len() == 1);
+        let item = item_json(&core, vs(&items[0], "id")).await;
+        assert!(
+            item["todo"] == items[0]["todo"]
+                && item["todo"]["options"] == json!(["approve", "reject"])
+        );
+        let app = &item["todo"]["approval"];
+        assert!(
+            app["code"] == "world_writable"
+                && app.as_object().unwrap().len() == 2
+                && vs(app, "target").starts_with("chmod 777 no-such-file; echo ")
+        );
+        lacks! { &item.to_string(); TOKEN_IN_CMD };
+    }
+    // 2. History lists command card after the message that led to it.
+    {
+        let r =
+            rs! { says("Hello."), bash("call_find", "chmod 777 no-such-file"), says("I asked.") };
+        let (_db, _m, core) = start_alpha("engine_approval_card_order", r);
+        say(&core, "Hi.").await;
+        say(&core, "Clean up the folder.").await;
+        let listed: Vec<String> = arr(&hist(&core).await["messages"])
+            .iter()
+            .map(|m| {
+                if m["ref"]["kind"] == "item" {
+                    "card".into()
+                } else {
+                    format!(
+                        "{}: {}",
+                        vs(m, "role"),
+                        vs(m, "content").rsplit("\n\n").next().unwrap()
+                    )
+                }
+            })
+            .collect();
+        let exp = [
+            "user: Hi.",
+            "assistant: Hello.",
+            "user: Clean up the folder.",
+            "card",
+            "approval: world/other-writable permissions",
+            "assistant: I asked.",
+        ];
+        assert!(listed == exp);
+    }
+    // 3. Secret delete and share approval cards carry code/target/data and no password.
+    let share_app = json!({"target": "mail", "code": "secret_share", "data": {"title": "mail", "vault": VAULT, "addresses": ["friend@example.com"], "expires_in": 604_800, "once": true}});
+    let del_app = json!({"target": "mail", "code": "secret_delete", "data": {"title": "mail", "vault": VAULT}});
+    for (db, call_args, exp_approval) in [
+        (
+            "engine_approval_card_secret",
+            json!({"action": "delete", "title": "mail"}),
+            del_app,
+        ),
+        (
+            "engine_approval_card_share",
+            json!({"action": "share", "title": "mail", "addresses": ["friend@example.com"], "once": true}),
+            share_app,
+        ),
+    ] {
+        let (_db, _m, core) = core_with_vault(
+            db,
+            json!({"mail": {"password": PASSWORD}}),
+            rs! { call1("call_secret", "secrets", call_args), says("I asked.") },
+            &["--secrets", VAULT],
+        );
+        say_ok(&core, "Secret action.").await;
+        let items = on_person(&core).await;
+        assert!(items.len() == 1);
+        let item = item_json(&core, vs(&items[0], "id")).await;
+        assert!(
+            item["todo"]["approval"] == exp_approval
+                && item["todo"]["options"] == json!(["approve", "reject"])
+        );
+        lacks! { &item.to_string(); PASSWORD };
     }
 }

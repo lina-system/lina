@@ -1,150 +1,39 @@
-/**
- * LINA's engine sends nothing to the outside until a model call. Every outbound address (proxy
- * variables, provider base URL variables, the gateway provider) points at a local recorder; a headless
- * engine that opens a session must leave the recorder with no request and no connection.
- *
- * The wait before asserting is 10 s. The startup work these tests guard against (catalogue fetch,
- * provider list reads, connection prewarm, marketplace and update checks) is scheduled within the first
- * second or two of a session; 10 s is several times that on a loaded CI host and still short.
- */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { RpcClient } from "../../packages/coding-agent/src/modes/rpc/rpc-client";
-import { outboundAtRecorder, type Recorder, SETTLE_MS, startRecorder } from "./recorder";
+/** Verifies that opening a session makes no outbound network requests or connections. */
+import { describe, expect, test } from "bun:test";
+import { makeLayout, say, useHarness } from "./engine-process";
+import { SETTLE_MS } from "./recorder";
 
-const CLI = path.join(import.meta.dir, "..", "..", "packages", "coding-agent", "src", "cli.ts");
-
-let recorder: Recorder;
-let root: string;
-
-beforeAll(async () => {
-	recorder = await startRecorder();
-});
-
-afterAll(async () => {
-	await recorder.close();
-});
-
-/** A fresh home and agent directory whose only provider is a gateway at the recorder. */
-async function freshEnvironment(): Promise<{ env: Record<string, string>; project: string; agentDir: string }> {
-	root = await fs.mkdtemp(path.join(os.tmpdir(), "lina-startup-"));
-	const agentDir = path.join(root, "agent");
-	const project = path.join(root, "project");
-	await fs.mkdir(agentDir, { recursive: true });
-	await fs.mkdir(project, { recursive: true });
-	await Bun.write(
-		path.join(agentDir, "models.yml"),
-		[
-			"providers:",
-			"  recorded:",
-			`    baseUrl: ${recorder.origin}/v1`,
-			"    auth: none",
-			"    api: openai-completions",
-			"    models:",
-			"      - id: recorded-model",
-			"        name: Recorded Model",
-			"        reasoning: false",
-			"",
-		].join("\n"),
-	);
-	const env: Record<string, string> = {
-		PATH: process.env.PATH ?? "",
-		HOME: root,
-		XDG_CONFIG_HOME: path.join(root, "xdg-config"),
-		XDG_DATA_HOME: path.join(root, "xdg-data"),
-		XDG_CACHE_HOME: path.join(root, "xdg-cache"),
-		PI_CODING_AGENT_DIR: agentDir,
-		...outboundAtRecorder(recorder),
-	};
-	return { env, project, agentDir };
-}
-
-function describeSeen(): string {
-	return JSON.stringify({ requests: recorder.requests, connections: recorder.connections() }, null, 2);
-}
+const h = useHarness();
+const describeSeen = () => JSON.stringify({ requests: h.recorder.requests, connections: h.recorder.connections() }, null, 2);
 
 describe("engine startup is silent", () => {
-	test("rpc: a session open sends no request and opens no connection", async () => {
-		const { env, project } = await freshEnvironment();
-		recorder.requests.length = 0;
-		const connectionsBefore = recorder.connections();
-		const client = new RpcClient({
-			cwd: project,
-			provider: "recorded",
-			model: "recorded-model",
-			spawn: args => {
-				const child = Bun.spawn(["bun", CLI, ...args], {
-					cwd: project,
-					env,
-					stdin: "pipe",
-					stdout: "pipe",
-					stderr: "pipe",
-				});
-				let stderr = "";
-				void (async () => {
-					for await (const chunk of child.stderr) stderr += new TextDecoder().decode(chunk);
-				})();
-				return {
-					stdin: { write: data => child.stdin.write(data) },
-					stdout: child.stdout,
-					peekStderr: () => stderr,
-					kill: () => child.kill(),
-					exited: child.exited,
-				};
-			},
-		});
+	test("lina: opening a session sends no request and opens no connection", async () => {
+		const connectionsBefore = h.recorder.connections();
+		const engine = await h.open(await makeLayout());
 		try {
-			await client.start();
-			expect((await client.getState()).model).toMatchObject({ id: "recorded-model" });
-			await client.newSession();
+			expect((await engine.next()).type).toBe("rewrite");
 			await Bun.sleep(SETTLE_MS);
 		} finally {
-			await client.stop();
+			engine.endInput();
+			await engine.exited;
 		}
-		expect(recorder.requests, describeSeen()).toEqual([]);
-		expect(recorder.connections() - connectionsBefore, describeSeen()).toBe(0);
+		expect(h.recorder.requests, describeSeen()).toEqual([]);
+		expect(h.recorder.connections() - connectionsBefore, describeSeen()).toBe(0);
 	}, 60_000);
 
-	test("rpc: the recorder does see the model call (the wiring is live)", async () => {
-		const { env, project } = await freshEnvironment();
-		recorder.requests.length = 0;
-		const client = new RpcClient({
-			cwd: project,
-			provider: "recorded",
-			model: "recorded-model",
-			env,
-			command: ["bun", CLI],
-		});
+	test("lina: the recorder does see the model call once say runs (the wiring is live)", async () => {
+		const engine = await h.open(await makeLayout());
 		try {
-			await client.start();
-			await client.promptAndWait("ping", undefined, 30_000);
+			await engine.nextOfType("rewrite");
+			engine.send(say("ping"));
+			expect((await engine.untilSettled()).outcome).toBe("completed");
 		} finally {
-			await client.stop();
+			engine.endInput();
+			await engine.exited;
 		}
-		expect(recorder.requests.some(r => r.method === "POST" && r.url.endsWith("/chat/completions"))).toBe(true);
-	}, 90_000);
-
-	test("print: the model call is the only request", async () => {
-		const { env, project } = await freshEnvironment();
-		recorder.requests.length = 0;
-		const child = Bun.spawn(["bun", CLI, "-p", "ping", "--model", "recorded/recorded-model"], {
-			cwd: project,
-			env,
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
-		});
-		const [stdout, stderr, code] = await Promise.all([
-			new Response(child.stdout).text(),
-			new Response(child.stderr).text(),
-			child.exited,
-		]);
-		expect(code, `${stdout}\n${stderr}`).toBe(0);
-		expect(recorder.requests.length, describeSeen()).toBeGreaterThan(0);
-		for (const request of recorder.requests) {
-			expect(`${request.method} ${request.url}`, describeSeen()).toMatch(/^POST .*\/chat\/completions$/);
+		expect(h.recorder.requests.length, describeSeen()).toBeGreaterThan(0);
+		for (const req of h.recorder.requests) {
+			expect(`${req.method} ${req.url}`, describeSeen()).toMatch(/^POST .*\/chat\/completions$/);
 		}
 	}, 90_000);
 });

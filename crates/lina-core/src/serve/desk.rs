@@ -1,7 +1,5 @@
-//! The Desk (lina#1422): the workbench the person and the agents share, held as the forge's repositories, one for each
-//! area some goal names, the inbox, and the brain repository when the forge has it (lina#1505). This file is the Desk's
-//! boundary: a request's repository, path and commits are checked here, once, before any of them reaches a git command
-//! line.
+//! The Desk (lina#1422), run artifact reads and forge background syncs (artifacts + brain).
+//! This file is the Desk's boundary: repository, path and commits are checked here once before reaching git.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -9,9 +7,9 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{StatusCode, Uri, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -20,18 +18,19 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::large_files::{
-    Ask, FileBody, large_answer, large_files_error, pointer_as_file, store, store_for,
-    upload_answer,
+    Ask, FileBody, check_or_upload, large_answer, large_artifact, pointer_as_file, store, store_for,
 };
-use super::{App, Refusal, query};
-use crate::artifacts;
+use super::runner::TICK;
+use super::{App, AppState, JsonRes, Refusal, Res, query};
+use crate::artifacts::{self, Unread};
+use crate::brain;
 use crate::forge::{self, Author, Change, Forge as _, ForgeError, Git, Listed, ListedKind};
 use crate::large_files::{Bucket, For, Pointer};
-use crate::work::{self, GoalFolder};
+use crate::store;
+use crate::work::{self, GoalFolder, RunId};
 
 const MAX_HITS: usize = 200;
 
-/// The `Content-Type` of a file by its extension, matched ignoring case; any other is application/octet-stream.
 const MEDIA_TYPES: &[(&str, &str)] = &[
     ("csv", "text/csv; charset=utf-8"),
     (
@@ -66,7 +65,6 @@ const MEDIA_TYPES: &[(&str, &str)] = &[
     ),
 ];
 
-/// `file_limit` is the largest body of a save.
 pub(super) fn routes(file_limit: usize) -> Router<Arc<App>> {
     Router::new()
         .route("/desk/accept", post(accept))
@@ -81,117 +79,68 @@ pub(super) fn routes(file_limit: usize) -> Router<Arc<App>> {
         .route("/desk/restore", post(restore))
         .route("/desk/search", get(search))
         .route("/desk/tree", get(tree))
-}
-
-fn invalid_path() -> Refusal {
-    Refusal::new(
-        StatusCode::BAD_REQUEST,
-        "invalid_path",
-        "path must be a file's path inside the repository",
-    )
-}
-
-fn invalid_commit() -> Refusal {
-    Refusal::new(
-        StatusCode::BAD_REQUEST,
-        "invalid_commit",
-        "a commit is 40 or 64 hex digits",
-    )
-}
-
-fn invalid_query() -> Refusal {
-    Refusal::new(
-        StatusCode::BAD_REQUEST,
-        "invalid_query",
-        "q must not be empty",
-    )
-}
-
-fn invalid_body() -> Refusal {
-    Refusal::new(
-        StatusCode::BAD_REQUEST,
-        "invalid_body",
-        "the body must be {repo, path, commit}",
-    )
-}
-
-fn invalid_accept() -> Refusal {
-    Refusal::new(
-        StatusCode::BAD_REQUEST,
-        "invalid_body",
-        "the body must be {repo, path}",
-    )
+        .route("/runs/{run}/artifacts/{*name}", get(artifact))
 }
 
 fn unknown_repo() -> Refusal {
-    Refusal::new(
-        StatusCode::NOT_FOUND,
-        "unknown_repo",
-        "the Desk has no repository of this name",
-    )
+    Refusal::not_found("unknown_repo", "the Desk has no repository of this name")
 }
 
-fn unknown_file() -> Refusal {
-    Refusal::new(
-        StatusCode::NOT_FOUND,
-        "unknown_file",
-        "the repository has no such file or version",
-    )
+fn unknown_artifact() -> Refusal {
+    Refusal::not_found("unknown_artifact", "the run uploaded no file of this name")
 }
 
 /// The detail goes to stderr, never into the answer.
-fn forge_error(error: &dyn Display) -> Refusal {
-    eprintln!("lina-core: the Desk's forge: {error}");
-    Refusal::new(
-        StatusCode::BAD_GATEWAY,
-        "forge_error",
-        "the forge that holds the Desk cannot be reached",
-    )
+fn forge_error(context: &str, message: &str, error: &dyn Display) -> Refusal {
+    eprintln!("lina-core: {context}: {error}");
+    Refusal::new(StatusCode::BAD_GATEWAY, "forge_error", message)
 }
 
 fn refused(error: ForgeError) -> Refusal {
     match error {
-        ForgeError::Missing => unknown_file(),
-        error => forge_error(&error),
+        ForgeError::Missing => {
+            Refusal::not_found("unknown_file", "the repository has no such file or version")
+        }
+        error => forge_error(
+            "the Desk's forge",
+            "the forge that holds the Desk cannot be reached",
+            &error,
+        ),
     }
 }
 
 fn forge(app: &App) -> Result<&Git, Refusal> {
-    app.services
-        .forge
-        .as_deref()
-        .ok_or_else(|| forge_error(&"the core runs with no --forge"))
+    app.services.forge.as_deref().ok_or_else(|| {
+        forge_error(
+            "the Desk's forge",
+            "the forge that holds the Desk cannot be reached",
+            &"the core runs with no --forge",
+        )
+    })
 }
 
-/// A path inside the repository, as `artifacts::valid` has it.
 fn file_path(value: Option<String>) -> Result<String, Refusal> {
-    value
-        .filter(|path| artifacts::valid(path))
-        .ok_or_else(invalid_path)
+    value.filter(|path| artifacts::valid(path)).ok_or_else(|| {
+        Refusal::bad_request(
+            "invalid_path",
+            "path must be a file's path inside the repository",
+        )
+    })
 }
 
-/// Lowercase hex digits only, so a commit never reaches git as an option or a revision expression.
+/// Lowercase hex digits only, so a commit never reaches git as an option or revision expression.
 fn hex_commit(value: Option<String>) -> Result<String, Refusal> {
     value
-        .filter(|commit| {
-            matches!(commit.len(), 40 | 64)
-                && commit
-                    .bytes()
-                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        .filter(|c| {
+            matches!(c.len(), 40 | 64) && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         })
-        .ok_or_else(invalid_commit)
+        .ok_or_else(|| Refusal::bad_request("invalid_commit", "a commit is 40 or 64 hex digits"))
 }
 
 async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
-    app.services
-        .store
-        .shared(async |transaction| work::area_repos(transaction).await)
-        .await
-        .map_err(Refusal::store)
+    app.shared(async |tx| work::area_repos(tx).await).await
 }
 
-/// The Desk repository a request names: the inbox, an area repository the inventory still names, or the brain
-/// repository when the forge has it. No other name reaches the forge.
 async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     let repo = repo.ok_or_else(unknown_repo)?;
     if repo == forge::INBOX || (work::valid_area(&repo) && areas(app).await?.contains(&repo)) {
@@ -203,7 +152,13 @@ async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     Err(unknown_repo())
 }
 
-/// The forge has a `brain` repository. One that does not is not a failure of the Desk's other repositories.
+async fn forge_target<'a>(app: &'a App, uri: &Uri) -> Result<(&'a Git, String, String), Refusal> {
+    let path = file_path(query(uri, "path"))?;
+    let forge = forge(app)?;
+    let repo = desk_repo(app, query(uri, "repo")).await?;
+    Ok((forge, repo, path))
+}
+
 async fn brain_present(app: &App) -> Result<bool, Refusal> {
     match forge(app)?.head(forge::BRAIN).await {
         Ok(_) => Ok(true),
@@ -222,44 +177,48 @@ fn bucket(repo: &str) -> Bucket {
 }
 
 pub(super) fn media_type(path: &str) -> &'static str {
-    let extension = std::path::Path::new(path)
+    let ext = std::path::Path::new(path)
         .extension()
         .and_then(OsStr::to_str)
         .unwrap_or_default();
     MEDIA_TYPES
         .iter()
-        .find(|(known, _)| known.eq_ignore_ascii_case(extension))
+        .find(|(known, _)| known.eq_ignore_ascii_case(ext))
         .map_or("application/octet-stream", |(_, media)| media)
 }
 
-/// An author as `/desk/history` and `/desk/tree` name one: a commit by the core is the agents'.
 fn author(author: &Author) -> Value {
     let kind = if author.is_core() { "agent" } else { "person" };
     json!({"kind": kind, "name": author.name})
 }
 
-/// A repository in the contract's `DeskRepo` shape. A folder whose path is a goal's id also carries that goal, and
-/// each goal of this repository whose folder holds no file yet is listed as an empty folder changed at its start.
 fn listed(repo: &str, mut entries: Vec<Listed>, goals: &HashMap<Uuid, GoalFolder>) -> Value {
     for folder in goals.values() {
         let id = folder.goal.to_string();
-        if forge::repo(folder.area.as_deref()) != repo
-            || entries.iter().any(|entry| entry.path == id)
-        {
+        if forge::repo(folder.area.as_deref()) != repo || entries.iter().any(|e| e.path == id) {
             continue;
         }
         // git lists a folder's own path with a `/` after it when it orders the root's names.
         let key = format!("{id}/");
         let at = entries
             .iter()
-            .position(|entry| root_name(entry) > key)
+            .position(|entry| {
+                let root = match entry.path.split_once('/') {
+                    Some((root, _)) => format!("{root}/"),
+                    None if matches!(entry.kind, ListedKind::Folder) => format!("{}/", entry.path),
+                    None => entry.path.clone(),
+                };
+                root > key
+            })
             .unwrap_or(entries.len());
-        let empty = Listed {
-            path: id,
-            changed_at: folder.started_at,
-            kind: ListedKind::Folder,
-        };
-        entries.insert(at, empty);
+        entries.insert(
+            at,
+            Listed {
+                path: id,
+                changed_at: folder.started_at,
+                kind: ListedKind::Folder,
+            },
+        );
     }
     let entries: Vec<Value> = entries
         .iter()
@@ -273,9 +232,7 @@ fn listed(repo: &str, mut entries: Vec<Listed>, goals: &HashMap<Uuid, GoalFolder
                         .and_then(|id| goals.get(&id))
                     {
                         value["goal"] = json!({
-                            "id": goal.goal,
-                            "title": goal.title,
-                            "started_at": goal.started_at,
+                            "id": goal.goal, "title": goal.title, "started_at": goal.started_at,
                             "state": if goal.done { "done" } else { "open" },
                         });
                     }
@@ -292,56 +249,33 @@ fn listed(repo: &str, mut entries: Vec<Listed>, goals: &HashMap<Uuid, GoalFolder
     json!({"repo": repo, "entries": entries})
 }
 
-/// The first name of an entry's path as git orders the root: a folder's with a `/` after it.
-fn root_name(entry: &Listed) -> String {
-    match entry.path.split_once('/') {
-        Some((root, _)) => format!("{root}/"),
-        None if matches!(entry.kind, ListedKind::Folder) => format!("{}/", entry.path),
-        None => entry.path.clone(),
-    }
-}
-
-async fn goal_folders(app: &App) -> Result<HashMap<Uuid, GoalFolder>, Refusal> {
-    let rows = app
-        .services
-        .store
-        .shared(async |transaction| work::goal_folders(transaction).await)
-        .await
-        .map_err(Refusal::store)?;
-    Ok(rows
-        .into_iter()
-        .map(|folder| (folder.goal, folder))
-        .collect())
-}
-
-async fn tree(State(app): State<Arc<App>>) -> Result<Json<Value>, Refusal> {
+async fn tree(State(app): AppState) -> JsonRes {
     let forge = forge(&app)?;
-    let goals = goal_folders(&app).await?;
+    let goals: HashMap<Uuid, GoalFolder> = app
+        .shared(async |tx| work::goal_folders(tx).await)
+        .await?
+        .into_iter()
+        .map(|f| (f.goal, f))
+        .collect();
     let mut areas_listed = Vec::new();
     for area in areas(&app).await? {
         let repo = forge::repo(Some(&area));
         let entries = match forge.listing(repo).await {
             Ok(entries) => entries,
-            // A repository not created yet holds no file, and still holds the folder of each goal in its area now.
+            // An uncreated area repo still shows the folders of goals currently in that area.
             Err(error)
                 if forge::repository_absent(&error)
-                    && goals
-                        .values()
-                        .any(|goal| goal.area.as_deref() == Some(&area)) =>
+                    && goals.values().any(|g| g.area.as_deref() == Some(&area)) =>
             {
                 Vec::new()
             }
-            // A name kept after the last goal left, whose repository was never created.
             Err(error) if forge::repository_absent(&error) => continue,
             Err(error) => return Err(refused(error)),
         };
         areas_listed.push(json!({"area": area, "repos": [listed(repo, entries, &goals)]}));
     }
     let inbox = forge.listing(forge::INBOX).await.map_err(refused)?;
-    let mut body = json!({
-        "areas": areas_listed,
-        "inbox": listed(forge::INBOX, inbox, &goals),
-    });
+    let mut body = json!({"areas": areas_listed, "inbox": listed(forge::INBOX, inbox, &goals)});
     if brain_present(&app).await? {
         let entries = forge.listing(forge::BRAIN).await.map_err(refused)?;
         body["brain"] = listed(forge::BRAIN, entries, &goals);
@@ -349,13 +283,31 @@ async fn tree(State(app): State<Arc<App>>) -> Result<Json<Value>, Refusal> {
     Ok(Json(body))
 }
 
-async fn file(State(app): State<Arc<App>>, uri: Uri) -> Result<Response, Refusal> {
-    let path = file_path(query(&uri, "path"))?;
+async fn write_commit(
+    forge: &Git,
+    repo: &str,
+    path: String,
+    bytes: Vec<u8>,
+    device: &Device,
+    message: &str,
+) -> JsonRes {
+    let commit = forge
+        .commit(
+            repo,
+            Change::Write(&[(path, bytes)]),
+            &device.author(),
+            message,
+        )
+        .await
+        .map_err(refused)?;
+    Ok(Json(json!({"commit": commit})))
+}
+
+async fn file(State(app): AppState, uri: Uri) -> Res {
     let commit = query(&uri, "commit")
-        .map(|commit| hex_commit(Some(commit)))
+        .map(|c| hex_commit(Some(c)))
         .transpose()?;
-    let forge = forge(&app)?;
-    let repo = desk_repo(&app, query(&uri, "repo")).await?;
+    let (forge, repo, path) = forge_target(&app, &uri).await?;
     let bytes = forge
         .read(&repo, commit.as_deref(), &path)
         .await
@@ -366,12 +318,7 @@ async fn file(State(app): State<Arc<App>>, uri: Uri) -> Result<Response, Refusal
     Ok(([(header::CONTENT_TYPE, media_type(&path))], bytes).into_response())
 }
 
-async fn save(
-    State(app): State<Arc<App>>,
-    device: Device,
-    uri: Uri,
-    FileBody(body): FileBody,
-) -> Result<Json<Value>, Refusal> {
+async fn save(State(app): AppState, device: Device, uri: Uri, FileBody(body): FileBody) -> JsonRes {
     let path = file_path(query(&uri, "path"))?;
     if Pointer::parse(&body).is_some() {
         return Err(pointer_as_file());
@@ -379,26 +326,10 @@ async fn save(
     let forge = forge(&app)?;
     let repo = desk_repo(&app, query(&uri, "repo")).await?;
     let message = format!("Save {path}");
-    let commit = forge
-        .commit(
-            &repo,
-            Change::Write(&[(path, body.to_vec())]),
-            &device.author(),
-            &message,
-        )
-        .await
-        .map_err(refused)?;
-    Ok(Json(json!({"commit": commit})))
+    write_commit(forge, &repo, path, body.to_vec(), &device, &message).await
 }
 
-/// A large file's save, asked twice: a signed upload until the store holds the named bytes, then the pointer committed
-/// as `Save <path>`, the same write as the PUT's. The core keeps nothing between the two asks.
-async fn save_large(
-    State(app): State<Arc<App>>,
-    device: Device,
-    uri: Uri,
-    Json(ask): Json<Ask>,
-) -> Result<Response, Refusal> {
+async fn save_large(State(app): AppState, device: Device, uri: Uri, Json(ask): Json<Ask>) -> Res {
     store(&app)?;
     let path = file_path(query(&uri, "path"))?;
     let large_files = store_for(&app, ask.size)?;
@@ -406,58 +337,37 @@ async fn save_large(
     let repo = desk_repo(&app, query(&uri, "repo")).await?;
     let bucket = bucket(&repo);
     let _pin = large_files.using(ask.sha256).await;
-    let holds = large_files
-        .holds(bucket, &ask.sha256, ask.size)
-        .await
-        .map_err(|error| large_files_error(&error))?;
-    if !holds {
-        let upload = large_files.upload(For::App, bucket, &ask.sha256, media_type(&path));
-        return Ok(upload_answer(upload));
+    if let Some(answer) = check_or_upload(large_files, bucket, &ask, For::App, &path).await? {
+        return Ok(answer);
     }
     let pointer = Pointer {
         sha256: ask.sha256,
         size: ask.size,
     };
     let message = format!("Save {path}");
-    let commit = forge
-        .commit(
-            &repo,
-            Change::Write(&[(path, pointer.bytes())]),
-            &device.author(),
-            &message,
-        )
+    write_commit(forge, &repo, path, pointer.bytes(), &device, &message)
         .await
-        .map_err(refused)?;
-    Ok(Json(json!({"commit": commit})).into_response())
+        .map(IntoResponse::into_response)
 }
 
-async fn history(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
-    let path = file_path(query(&uri, "path"))?;
-    let forge = forge(&app)?;
-    let repo = desk_repo(&app, query(&uri, "repo")).await?;
+async fn history(State(app): AppState, uri: Uri) -> JsonRes {
+    let (forge, repo, path) = forge_target(&app, &uri).await?;
     let versions: Vec<Value> = forge
         .history(&repo, &path)
         .await
         .map_err(refused)?
         .into_iter()
-        .map(|version| {
-            json!({
-                "commit": version.commit,
-                "at": version.at,
-                "author": author(&version.author),
-                "message": version.message,
-            })
-        })
+        .map(|v| json!({"commit": v.commit, "at": v.at, "author": author(&v.author), "message": v.message}))
         .collect();
     Ok(Json(json!({"versions": versions})))
 }
 
-async fn diff(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
-    let path = file_path(query(&uri, "path"))?;
-    let from = hex_commit(query(&uri, "from"))?;
-    let to = hex_commit(query(&uri, "to"))?;
-    let forge = forge(&app)?;
-    let repo = desk_repo(&app, query(&uri, "repo")).await?;
+async fn diff(State(app): AppState, uri: Uri) -> JsonRes {
+    let (from, to) = (
+        hex_commit(query(&uri, "from"))?,
+        hex_commit(query(&uri, "to"))?,
+    );
+    let (forge, repo, path) = forge_target(&app, &uri).await?;
     let diff = forge
         .diff(&repo, &path, &from, &to)
         .await
@@ -465,7 +375,6 @@ async fn diff(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refu
     Ok(Json(json!({"diff": diff})))
 }
 
-/// The contract's `DeskRestore`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Restore {
@@ -474,13 +383,10 @@ struct Restore {
     commit: String,
 }
 
-/// A new commit on the head with the file's bytes at `commit`; the history is never rewritten.
-async fn restore(
-    State(app): State<Arc<App>>,
-    device: Device,
-    body: Bytes,
-) -> Result<Json<Value>, Refusal> {
-    let Json(restore) = Json::<Restore>::from_bytes(&body).map_err(|_| invalid_body())?;
+async fn restore(State(app): AppState, device: Device, body: Bytes) -> JsonRes {
+    let Json(restore) = Json::<Restore>::from_bytes(&body).map_err(|_| {
+        Refusal::bad_request("invalid_body", "the body must be {repo, path, commit}")
+    })?;
     let path = file_path(Some(restore.path))?;
     let commit = hex_commit(Some(restore.commit))?;
     let forge = forge(&app)?;
@@ -490,19 +396,9 @@ async fn restore(
         .await
         .map_err(refused)?;
     let message = format!("Restore {path} to {}", &commit[..12]);
-    let restored = forge
-        .commit(
-            &repo,
-            Change::Write(&[(path, bytes)]),
-            &device.author(),
-            &message,
-        )
-        .await
-        .map_err(refused)?;
-    Ok(Json(json!({"commit": restored})))
+    write_commit(forge, &repo, path, bytes, &device, &message).await
 }
 
-/// Each id once, in the order first met.
 fn once_each(ids: impl Iterator<Item = Uuid>) -> Vec<Uuid> {
     let mut seen = Vec::new();
     for id in ids {
@@ -513,8 +409,6 @@ fn once_each(ids: impl Iterator<Item = Uuid>) -> Vec<Uuid> {
     seen
 }
 
-/// The goal and name of a run's file at `path`: it is at `<goal>/<name>` (forge::path), and no run wrote a path of
-/// another shape.
 fn run_file(path: &str) -> Option<(Uuid, &str)> {
     path.split_once('/')
         .and_then(|(goal, name)| Some((Uuid::parse_str(goal).ok()?, name)))
@@ -522,13 +416,12 @@ fn run_file(path: &str) -> Option<(Uuid, &str)> {
 }
 
 /// Reads only the store, so it answers with no forge.
-async fn lookup(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
+async fn lookup(State(app): AppState, uri: Uri) -> JsonRes {
     let path = file_path(query(&uri, "path"))?;
     let repo = desk_repo(&app, query(&uri, "repo")).await?;
     looked_up(&app, repo, path).await
 }
 
-/// The contract's `DeskAccept`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Accept {
@@ -536,65 +429,47 @@ struct Accept {
     path: String,
 }
 
-/// The person takes the runs' file at the path: from now on the lookup says it is final. It answers the lookup.
-async fn accept(
-    State(app): State<Arc<App>>,
-    _device: Device,
-    body: Bytes,
-) -> Result<Json<Value>, Refusal> {
-    let Json(accept) = Json::<Accept>::from_bytes(&body).map_err(|_| invalid_accept())?;
+async fn accept(State(app): AppState, _device: Device, body: Bytes) -> JsonRes {
+    let Json(accept) = Json::<Accept>::from_bytes(&body)
+        .map_err(|_| Refusal::bad_request("invalid_body", "the body must be {repo, path}"))?;
     let path = file_path(Some(accept.path))?;
     let repo = desk_repo(&app, Some(accept.repo)).await?;
     if let Some((goal, name)) = run_file(&path) {
-        app.services
-            .store
-            .shared(async |transaction| work::artifact_accept(transaction, &repo, goal, name).await)
-            .await
-            .map_err(Refusal::store)?;
+        app.shared(async |tx| work::artifact_accept(tx, &repo, goal, name).await)
+            .await?;
     }
     looked_up(&app, repo, path).await
 }
 
-/// The contract's `ArtifactLookup` of a file.
-async fn looked_up(app: &App, repo: String, path: String) -> Result<Json<Value>, Refusal> {
+async fn looked_up(app: &App, repo: String, path: String) -> JsonRes {
     let touches = match run_file(&path) {
-        Some((goal, name)) => app
-            .services
-            .store
-            .shared(async |transaction| work::artifact_lookup(transaction, &repo, goal, name).await)
-            .await
-            .map_err(Refusal::store)?,
+        Some((goal, name)) => {
+            app.shared(async |tx| work::artifact_lookup(tx, &repo, goal, name).await)
+                .await?
+        }
         None => Vec::new(),
     };
     let artifacts: Vec<Value> = touches
         .iter()
-        .map(|touch| {
+        .map(|t| {
             json!({
-                "run": touch.run,
-                "task": touch.task,
-                "goal": touch.goal,
-                "repo": repo,
-                "path": path,
-                "commit": touch.commit,
-                "kind": if touch.accepted { "final" } else { "draft" },
+                "run": t.run, "task": t.task, "goal": t.goal, "repo": repo, "path": path,
+                "commit": t.commit, "kind": if t.accepted { "final" } else { "draft" },
             })
         })
         .collect();
     Ok(Json(json!({
-        "repo": repo,
-        "path": path,
-        "artifacts": artifacts,
-        "runs": once_each(touches.iter().map(|touch| touch.run)),
-        "tasks": once_each(touches.iter().map(|touch| touch.task)),
-        "goals": once_each(touches.iter().map(|touch| touch.goal)),
+        "repo": repo, "path": path, "artifacts": artifacts,
+        "runs": once_each(touches.iter().map(|t| t.run)),
+        "tasks": once_each(touches.iter().map(|t| t.task)),
+        "goals": once_each(touches.iter().map(|t| t.goal)),
     })))
 }
 
-/// The inbox first, then the brain repository when the forge has it, then the areas in name order, until MAX_HITS.
-async fn search(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
+async fn search(State(app): AppState, uri: Uri) -> JsonRes {
     let q = query(&uri, "q")
         .filter(|q| !q.is_empty())
-        .ok_or_else(invalid_query)?;
+        .ok_or_else(|| Refusal::bad_request("invalid_query", "q must not be empty"))?;
     let forge = forge(&app)?;
     let areas = areas(&app).await?;
     let mut repos = Vec::with_capacity(areas.len() + 2);
@@ -610,12 +485,83 @@ async fn search(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Re
             Err(error) if forge::repository_absent(&error) && repo != forge::INBOX => continue,
             Err(error) => return Err(refused(error)),
         };
-        hits.extend(found.into_iter().take(MAX_HITS - hits.len()).map(
-            |hit| json!({"repo": repo, "path": hit.path, "line": hit.line, "text": hit.text}),
-        ));
+        hits.extend(
+            found
+                .into_iter()
+                .take(MAX_HITS - hits.len())
+                .map(|h| json!({"repo": repo, "path": h.path, "line": h.line, "text": h.text})),
+        );
         if hits.len() == MAX_HITS {
             break;
         }
     }
     Ok(Json(json!({"hits": hits})))
+}
+
+async fn artifact(State(app): AppState, Path((run, name)): Path<(Uuid, String)>) -> Res {
+    let run = RunId(run);
+    let artifact = app
+        .shared(async |tx| work::artifact(tx, run, &name).await)
+        .await?
+        .ok_or_else(unknown_artifact)?;
+    if artifact.large {
+        return large_artifact(&app, &artifact.sha256, artifact.bytes);
+    }
+    let bytes = artifacts::read_settled(
+        &app.services.store,
+        &app.services.home,
+        app.services.forge.as_deref(),
+        run,
+        &name,
+        &artifact,
+    )
+    .await
+    .map_err(Refusal::store)?
+    .map_err(|unread| match unread {
+        Unread::Missing => unknown_artifact(),
+        Unread::Forge(error) => forge_error(
+            "reading a file from the forge",
+            "the forge that holds the file cannot be read",
+            &error,
+        ),
+    })?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
+pub(super) async fn committing(app: Arc<App>) {
+    let forge = app
+        .services
+        .forge
+        .as_deref()
+        .expect("the core commits only to a forge");
+    if let Err(error) = forge.check_out_inbox().await {
+        eprintln!("lina-core: checking out the inbox: {error}");
+    }
+    let mut interval = tokio::time::interval(TICK);
+    loop {
+        interval.tick().await;
+        forge::drive(&app.services.store, &app.services.home, forge).await;
+    }
+}
+
+/// Indexes the brain repo every TICK; logs only when the failure message changes so absent brain repos do not spam.
+pub(super) async fn indexing(app: Arc<App>) {
+    let forge = app
+        .services
+        .forge
+        .as_deref()
+        .expect("the core indexes only a forge");
+    let mut interval = tokio::time::interval(TICK);
+    let mut failed = None;
+    loop {
+        interval.tick().await;
+        let failure = brain::sync(&app.services.store, forge)
+            .await
+            .err()
+            .map(|e| store::detail(&e));
+        if let Some(failure) = failure.as_ref().filter(|_| failure != failed) {
+            eprintln!("lina-core: the brain's index: {failure}");
+        }
+        failed = failure;
+    }
 }

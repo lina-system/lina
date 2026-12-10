@@ -656,50 +656,6 @@ describe("Kimi K2 leaked markup healing", () => {
 	});
 });
 
-describe("Ollama provider DSML envelope healing", () => {
-	const deepseekCloud = model("ollama-chat", "ollama-cloud", "deepseek-v4-pro", "https://ollama.com");
-	/** Ollama NDJSON fetch: one content line per string, then a done line. */
-	const ndjsonFetch = (modelId: string, contents: string[]): FetchImpl => {
-		const lines = [
-			...contents.map(content => ({ model: modelId, message: { role: "assistant", content }, done: false })),
-			{ model: modelId, done: true, done_reason: "stop", prompt_eval_count: 1, eval_count: 1 },
-		];
-		return async () =>
-			new Response(`${lines.map(line => JSON.stringify(line)).join("\n")}\n`, {
-				headers: { "content-type": "application/x-ndjson" },
-			});
-	};
-
-	it("emits a healed tool call, suppresses leaked text, and promotes stop", async () => {
-		const fetch = ndjsonFetch("deepseek-v4-pro", [
-			" 精神精神\n\n",
-			`${REPORTED_DSML_LEAK}\nThat should give us the package list.`,
-		]);
-		const result = await stream(deepseekCloud, userContext(), { apiKey: "test-key", fetch }).result();
-
-		expect(result.content.map(block => (block.type === "text" ? block.text : block.type))).toEqual([
-			" 精神精神\n\n",
-			"toolCall",
-			"\nThat should give us the package list.",
-		]);
-		const [call] = summarize(result).calls;
-		expect(call?.name).toBe("bash");
-		expect(call?.arguments).toMatchObject(REPORTED_ARGS);
-		expect(String(call?.arguments.command)).toContain("docker run");
-		expect(result.stopReason).toBe("toolUse");
-	});
-
-	it("leaves non-DeepSeek Ollama content untouched", async () => {
-		const prose = "Inline `<｜literal｜>` token in prose.";
-		const result = await stream({ ...deepseekCloud, id: "gpt-oss:120b", name: "GPT OSS 120B" }, userContext(), {
-			apiKey: "test-key",
-			fetch: ndjsonFetch("gpt-oss:120b", [prose]),
-		}).result();
-		expect(summarize(result).text).toBe(prose);
-		expect(result.stopReason).toBe("stop");
-	});
-});
-
 describe("OpenAI completions MiniMax thinking healing", () => {
 	const healedThinking = (thinking: string, thinkingSignature?: string) => ({
 		type: "thinking" as const,

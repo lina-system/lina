@@ -59,7 +59,6 @@ it("reports project .omp edits inside relocated worktrees without journaling sib
 	const own = path.join(repo, "own");
 	const parent = path.join(repo, "parent");
 	const kube = path.join(repo, "cluster");
-	const daemon = path.join(repo, "service");
 	const journals = path.join(repo, "journals");
 	const restore = __saveDirsForTests();
 	try {
@@ -67,7 +66,6 @@ it("reports project .omp edits inside relocated worktrees without journaling sib
 		await withEnv(
 			{
 				OMP_WORKTREE_DIR: work,
-				OMP_DAEMON_DIR: daemon,
 				PI_CODING_AGENT_SESSION_DIR: journals,
 				KUBECONFIG: [temp.join("another-cluster"), kube].join(path.delimiter),
 			},
@@ -88,7 +86,6 @@ it("reports project .omp edits inside relocated worktrees without journaling sib
 					kube,
 					path.join(own, "private.txt"),
 					path.join(parent, "private.txt"),
-					path.join(daemon, "private.txt"),
 					path.join(journals, "other.txt"),
 					temp.join("custom-agent", "internal.txt"),
 				]) {

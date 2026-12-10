@@ -37,7 +37,6 @@ function createSession(directory: string): ToolSession {
 			"async.enabled": false,
 			"bash.autoBackground.enabled": false,
 			"bashInterceptor.enabled": false,
-			"lsp.enabled": false,
 		}),
 		getClientBridge: () => undefined,
 		getArtifactsDir: () => path.join(directory, "artifacts"),

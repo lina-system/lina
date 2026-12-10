@@ -6,7 +6,6 @@ import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import type { CreateAgentSessionOptions } from "@oh-my-pi/pi-coding-agent/sdk";
 import { closeSessionIndex } from "@oh-my-pi/pi-coding-agent/session/session-index";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { closeTranscriptIndex } from "@oh-my-pi/pi-coding-agent/session/transcript-index";
 import { __saveDirsForTests, removeSyncWithRetries, setAgentDir } from "@oh-my-pi/pi-utils";
 
 /**
@@ -29,7 +28,6 @@ export function useTempAgentDir(prefix: string): { dir: string; cwd: string } {
 		try {
 			// Windows cannot delete the open history.db.
 			closeSessionIndex();
-			closeTranscriptIndex();
 		} finally {
 			restoreDirs?.();
 			removeSyncWithRetries(dirs.dir);

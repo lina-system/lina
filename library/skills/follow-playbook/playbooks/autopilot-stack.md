@@ -1,8 +1,5 @@
 ### Autopilot-stack
-
-Run the Autopilot-full playbook, but do not merge.
-
-1. **In place of step 5, stop at verified.** Stop when each PR is verified and green at its current head, then hand the PRs to the person. After the handoff, nobody pushes without the person's go. Every audit tick prompt names this file, so each tick sees the no-merge rule.
-2. **Stack a PR only when it builds on another PR.** This is the one exception to step 3. Base the PR on the other PR's branch in place of trunk, per `playbooks/opening-a-pr.md`. In place of step 2's rebase onto trunk, each PR rebases onto its parent PR's branch, and the stack root rebases onto trunk. A new head on the lower PR restacks the PRs above it, and a PR whose `git patch-id` the restack leaves unchanged keeps its verdict.
-
-**Reply:** list each PR with its verdict, in place of what merged.
+Run `playbooks/autopilot-full.md`, stopping at verified without merging:
+1. **In place of step 5, stop at verified:** hand green, verified PRs to the person; nobody pushes after handoff without go. Name this file in every audit tick prompt.
+2. **Stack only when building on another PR** (`playbooks/opening-a-pr.md`): rebase stack root onto trunk and upper PRs onto parent branches; unchanged `git patch-id` preserves a verdict.
+**Reply:** each PR with its verdict in place of what merged.

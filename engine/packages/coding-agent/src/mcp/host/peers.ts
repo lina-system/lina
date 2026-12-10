@@ -5,7 +5,7 @@
  * the two apart, and re-adoption of subprocess peers after a daemon re-exec.
  */
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
-import type { ManagedChild, ManagedChildState } from "../../daemon/module";
+import type { ManagedChild, ManagedChildState } from "../spawn-child";
 import { type MCPTransportKind, MCPTransportError, normalizeMCPTransportError } from "../errors";
 import {
 	isModernErrorCode,

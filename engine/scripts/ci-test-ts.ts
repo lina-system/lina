@@ -12,12 +12,11 @@ type Mode =
 	| "workspace"
 	| "native"
 	| "coding-agent-singleton"
-	| "coding-agent-ui"
 	| "coding-agent-runtime"
 	| "coding-agent-native"
 	| "coding-agent-heavy";
 
-type CodingAgentBucket = "singleton" | "ui" | "runtime" | "native";
+type CodingAgentBucket = "singleton" | "runtime" | "native";
 
 interface TestCommand {
 	label: string;
@@ -58,7 +57,6 @@ const validModes: Record<Mode, true> = {
 	workspace: true,
 	native: true,
 	"coding-agent-singleton": true,
-	"coding-agent-ui": true,
 	"coding-agent-runtime": true,
 	"coding-agent-native": true,
 	"coding-agent-heavy": true,
@@ -86,7 +84,6 @@ const validModes: Record<Mode, true> = {
 // chunk keeps each process under the threshold.
 const codingAgentBucketPlans: Record<CodingAgentBucket, { label: string; parallel: number; chunkSize?: number }> = {
 	singleton: { label: "singleton/global-state bucket", parallel: 1 },
-	ui: { label: "UI/TUI bucket", parallel: 1, chunkSize: 5 },
 	runtime: { label: "runtime/session bucket", parallel: 1, chunkSize: 10 },
 	native: { label: "native/tooling/browser/unit bucket", parallel: 1, chunkSize: 10 },
 };
@@ -99,31 +96,13 @@ const fastWorkspacePackages = [
 	"packages/utils",
 	"packages/catalog",
 	"packages/ai",
-	"packages/snapcompact",
 	"packages/agent",
-	"packages/mnemopi",
 ];
 
 // These suites cover the native package, TUI/browser-ish behavior, local servers,
 // or coding-agent-adjacent benchmark paths. Keep them low-concurrency and in jobs
 // that have downloaded the Linux x64 native addon artifacts.
-const nativeAndIntegrationPackages = [
-	"packages/natives",
-	"packages/tui",
-	"packages/collab-web",
-	"packages/typescript-edit-benchmark",
-];
-
-const projectToolTestCommand: TestCommand = {
-	label: ".omp/tests (project-local TUI debug tool)",
-	cwd: ".",
-	command: ["bun", "test", ...onlyFailuresArgs, "./.omp/tests/tui.test.ts"],
-	parallel: 1,
-};
-
-// Packages the CI buckets deliberately skip but a local full run should still
-// cover. robomp-web lives under python/robomp and is outside every CI TS bucket.
-const localOnlyWorkspacePackages = ["python/robomp/web"];
+const nativeAndIntegrationPackages = ["packages/natives"];
 
 const codingAgentNativePathPatterns = [
 	/(^|\/)[^/]*(bash|native|browser|cmux|mnemopi|hindsight|memory)[^/]*\.test\.ts$/i,
@@ -140,11 +119,6 @@ const codingAgentNativePathPatterns = [
 const codingAgentSingletonPathPatterns = [
 	/^test\/(settings|config|fast-mode-scope|autocomplete-max-visible)[^/]*\.test\.ts$/,
 	/^test\/[^/]*(singleton|global-state|fake-timer)[^/]*\.test\.ts$/,
-];
-
-const codingAgentUiPathPatterns = [
-	/^test\/modes\//,
-	/^test\/(interactive-mode|main-interactive|input-controller|streaming|status-line|keybindings|editor|hook|theme|setup-wizard|job-renderer|tool-args-reveal|tool-execution)[^/]*\.test\.ts$/,
 ];
 
 const codingAgentRuntimePathPatterns = [
@@ -193,16 +167,6 @@ const codingAgentSingletonContentPatterns = [
 	/(^|[^\w$.])(process\.env|Bun\.env)\[[^\]]+\]\s*=/,
 	/delete\s+(process\.env|Bun\.env)(\.[A-Za-z0-9_]+|\[[^\]]+\])/,
 	/Object\.assign\((process\.env|Bun\.env),/,
-];
-
-const codingAgentUiContentMarkers = [
-	"@oh-my-pi/pi-tui",
-	"InteractiveMode",
-	"InputController",
-	"StatusLine",
-	"ToolExecutionComponent",
-	"render(",
-	"renderToString",
 ];
 
 const codingAgentRuntimeContentMarkers = ["AgentSession", "SessionManager", "AuthStorage", "Bun.sleep", "setTimeout("];
@@ -299,9 +263,6 @@ function classifyCodingAgentTest(testFile: string, content: string): CodingAgent
 	) {
 		return "native";
 	}
-	if (matchesAnyPath(testFile, codingAgentUiPathPatterns) || hasAnyMarker(content, codingAgentUiContentMarkers)) {
-		return "ui";
-	}
 	if (
 		matchesAnyPath(testFile, codingAgentSingletonPathPatterns) ||
 		hasAnyMarker(content, codingAgentSingletonContentMarkers) ||
@@ -324,7 +285,6 @@ async function getCodingAgentTestPartition(): Promise<CodingAgentTestPartition> 
 		const testFiles = (await collectTestsUnder(path.join(codingAgentDir, "test"), codingAgentDir)).sort();
 		const partition: CodingAgentTestPartition = {
 			singleton: [],
-			ui: [],
 			runtime: [],
 			native: [],
 		};
@@ -561,11 +521,9 @@ async function commandsForMode(mode: Mode): Promise<TestCommand[]> {
 		case "workspace":
 			return fastWorkspacePackages.map(pkg => workspaceTestCommand(pkg, 8));
 		case "native":
-			return [...nativeAndIntegrationPackages.map(pkg => workspaceTestCommand(pkg, 4)), projectToolTestCommand];
+			return nativeAndIntegrationPackages.map(pkg => workspaceTestCommand(pkg, 4));
 		case "coding-agent-singleton":
 			return await codingAgentTestCommands("singleton");
-		case "coding-agent-ui":
-			return await codingAgentTestCommands("ui");
 		case "coding-agent-runtime":
 			return await codingAgentTestCommands("runtime");
 		case "coding-agent-native":
@@ -573,7 +531,6 @@ async function commandsForMode(mode: Mode): Promise<TestCommand[]> {
 		case "coding-agent-heavy":
 			return [
 				...(await codingAgentTestCommands("singleton")),
-				...(await codingAgentTestCommands("ui")),
 				...(await codingAgentTestCommands("runtime")),
 				...(await codingAgentTestCommands("native")),
 			];
@@ -584,16 +541,12 @@ async function commandsForMode(mode: Mode): Promise<TestCommand[]> {
 				...(await commandsForMode("coding-agent-heavy")),
 			];
 		// `local-ts` is the full local TypeScript run that root `bun run test:ts`
-		// drives: every package the old `--workspaces` fan-out covered (the CI
-		// `all` set plus robomp-web, which CI omits), routed through
-		// this one quiet runner so the whole suite shares one progress stream and
-		// one failure report.
+		// drives, routed through one quiet runner so the whole suite shares one
+		// progress stream and one failure report.
 		case "local-ts":
 			return [
 				...fastWorkspacePackages.map(pkg => workspaceTestCommand(pkg, 8, { extraArgs: onlyFailuresArgs })),
 				...nativeAndIntegrationPackages.map(pkg => workspaceTestCommand(pkg, 4, { extraArgs: onlyFailuresArgs })),
-				projectToolTestCommand,
-				...localOnlyWorkspacePackages.map(pkg => workspaceTestCommand(pkg, 4, { extraArgs: onlyFailuresArgs })),
 				...(await commandsForMode("coding-agent-heavy")),
 			];
 		// `local` is what root `bun run test` drives: the full TS suite plus the

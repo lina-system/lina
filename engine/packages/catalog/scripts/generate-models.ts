@@ -11,10 +11,9 @@ const COPILOT_PREMIUM_MULTIPLIERS: Record<string, number> = {
 
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { discoverAuthStorage } from "@oh-my-pi/pi-ai/auth-broker/discover";
-import { getGitLabDuoModels } from "@oh-my-pi/pi-ai/providers/gitlab-duo";
+import { AuthStorage } from "@oh-my-pi/pi-ai";
 import { getProviderDefinition } from "@oh-my-pi/pi-ai/registry";
-import { $env } from "@oh-my-pi/pi-utils";
+import { $env, getAgentDbPath } from "@oh-my-pi/pi-utils";
 import { buildModel } from "../src/build";
 import { isExcludedModel, isRetiredProvider } from "../src/compat/behavior";
 import { collapseVariants } from "../src/compat/collapse";
@@ -193,7 +192,7 @@ async function resolveProviderApiKey(providerId: string, catalog: CatalogDiscove
 	}
 
 	try {
-		const authStorage = await discoverAuthStorage();
+		const authStorage = await AuthStorage.create(getAgentDbPath());
 		try {
 			const storedApiKey = await authStorage.keys.get(providerId);
 			if (storedApiKey) {
@@ -485,52 +484,6 @@ function applyFireworksDeepSeekReasoningShape(models: readonly ModelSpec[]): Mod
 	});
 }
 
-/**
- * Resolve every stored Codex OAuth account and union their account-scoped
- * `/models` catalogs through the same manager path the runtime uses (#6265).
- * Fails closed: any account that cannot resolve or fetch aborts discovery and
- * returns [] (non-authoritative), so a partial per-account snapshot never
- * replaces the previous bundle's model set.
- */
-async function fetchCodexDiscoveryModels(): Promise<ModelSpec<"openai-codex-responses">[]> {
-	const accounts: OpenAICodexAccount[] = [];
-	try {
-		const authStorage = await discoverAuthStorage();
-		try {
-			const accesses = await authStorage.oauth.accessAll("openai-codex");
-			for (const access of accesses) {
-				if (!access.ok) {
-					console.warn(`Codex account failed to resolve (${access.error}), keeping previous models.`);
-					return [];
-				}
-				accounts.push({ accessToken: access.accessToken, accountId: access.accountId });
-			}
-		} finally {
-			authStorage.close();
-		}
-	} catch (error) {
-		console.warn(
-			"Warning: Failed to retrieve Codex credentials:",
-			error instanceof Error ? error.message : String(error),
-		);
-		return [];
-	}
-	if (accounts.length === 0) {
-		console.log("No Codex credentials found, will use previous models.");
-		console.log("Tip: If you are logged in under a specific profile, run with OMP_PROFILE=<name>.");
-		return [];
-	}
-	console.log(`Fetching models from Codex API for ${accounts.length} account(s)...`);
-	const options = openaiCodexModelManagerOptions({ resolveAccounts: async () => accounts });
-	const models = await options.fetchDynamicModels?.();
-	if (!models) {
-		console.warn("Codex API fetch failed, keeping previous models.");
-		return [];
-	}
-	console.log(`Fetched ${models.length} models from Codex API`);
-	return [...models];
-}
-
 async function generateModels(selectedProvider?: string) {
 	// Retire a single provider without refreshing unrelated model rows.
 	if (selectedProvider !== undefined && isRetiredProvider(selectedProvider)) {
@@ -572,15 +525,13 @@ async function generateModels(selectedProvider?: string) {
 	);
 	const catalogProviderModels = catalogProviderModelBatches.flatMap(batch => batch.models);
 	const bundledModelsDevModels = modelsDevModels.filter(model => !authoritativeCatalogProviders.has(model.provider));
-	// getGitLabDuoModels returns built models; project back to spec stage for the bundle.
-	const gitLabDuoModels = getGitLabDuoModels().map(model => toModelSpec(model));
 	// Combine models. stencil.so has priority unless a provider's successful endpoint
 	// discovery is authoritative; those endpoint snapshots replace stencil.so rows.
 	// `exclude-models` filters upstream rows as they enter (here, special
 	// discovery, previous snapshot); authored seed rows never pass through it, so
 	// a family exclusion cannot drop a provider's own seeded row.
 	let allModels = applyGlobalModelsDevFallback(
-		filterModelsDevCatalogRows([...bundledModelsDevModels, ...catalogProviderModels, ...gitLabDuoModels]),
+		filterModelsDevCatalogRows([...bundledModelsDevModels, ...catalogProviderModels]),
 		modelsDevModels,
 	);
 
@@ -596,19 +547,12 @@ async function generateModels(selectedProvider?: string) {
 	// Deduped behind any identical previous-snapshot entry.
 	allModels.push(...buildFireworksFastSeed());
 
-	const specialDiscoverySources = [
-		{ label: "Codex", providerId: "openai-codex", authoritative: true, fetch: fetchCodexDiscoveryModels },
-	] as const;
-	const specialDiscoveries = await Promise.all(
-		specialDiscoverySources
-			.filter(source => selectedProvider === undefined || source.providerId === selectedProvider)
-			.map(async source => ({
-				label: source.label,
-				providerId: source.providerId,
-				authoritative: source.authoritative,
-				models: await source.fetch(),
-			})),
-	);
+	const specialDiscoveries: Array<{
+		label: string;
+		providerId: string;
+		authoritative: boolean;
+		models: ReturnType<typeof filterModelsDevCatalogRows>;
+	}> = [];
 	const authoritativeSpecialDiscoveryProviders = new Set<string>();
 	for (const discovery of specialDiscoveries) {
 		if (discovery.models.length > 0) {

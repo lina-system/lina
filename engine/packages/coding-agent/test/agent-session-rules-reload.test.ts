@@ -73,52 +73,6 @@ it("resolves rule://<name> for a rulebook rule created after startup once the co
 	expect(await readRule()).toContain("RULEBOOK_BODY");
 });
 
-it("re-arms once-mode TTSR rules for a new session but not when clearing the same session", async () => {
-	await using kit = newKit();
-	await Bun.write(
-		kit.dir.join(".omp", "rules", "new-session-probe.md"),
-		"---\ndescription: New session probe\ncondition: zzprobe\nscope: tool:read\ninterruptMode: never\n---\nReview the probe.\n",
-	);
-	await Bun.write(kit.dir.join("zzprobe.txt"), "Probe file");
-	const session = await kit.start();
-	session.agent.streamFn = createMockModel({
-		handler: ({ messages }) => ({
-			content:
-				messages.at(-1)?.role === "user"
-					? [{ type: "toolCall", name: "read", arguments: { path: "zzprobe.txt" } }]
-					: ["Done"],
-		}),
-	}).stream;
-	const triggered: string[] = [];
-	session.subscribe(event => {
-		if (event.type === "ttsr_triggered" && event.rules.some(rule => rule.name === "new-session-probe")) {
-			triggered.push(session.sessionManager.getSessionId());
-		}
-	});
-	const runProbe = async () => {
-		await session.prompt("Read the probe file");
-		await session.waitForIdle();
-		expect(JSON.stringify(session.messages.findLast(message => message.role === "toolResult"))).toContain(
-			"Probe file",
-		);
-	};
-
-	const firstId = session.sessionManager.getSessionId();
-	await runProbe();
-	expect(triggered).toEqual([firstId]);
-
-	await session.resetSessionContext();
-	expect(session.sessionManager.getSessionId()).toBe(firstId);
-	await runProbe();
-	expect(triggered).toEqual([firstId]);
-
-	expect(await session.newSession()).toBe(true);
-	const newId = session.sessionManager.getSessionId();
-	expect(newId).not.toBe(firstId);
-	await runProbe();
-	expect(triggered).toEqual([firstId, newId]);
-});
-
 it("keeps a Settings-only extension rule across rebuilds only in the session that enables it", async () => {
 	await using disabledKit = newKit();
 	await using enabledKit = newKit();

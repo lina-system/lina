@@ -14,7 +14,6 @@ import { SkillProtocolHandler } from "@oh-my-pi/pi-coding-agent/internal-urls/sk
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import { toolText } from "./helpers/tool-text";
 
 function makeSkillMd(name: string, dir: string) {
 	return `---\nname: ${name}\ndescription: ${name} skill.\n---\n\n# ${name} from ${dir}\n`;
@@ -127,11 +126,7 @@ describe("skill:// resolution honors skills.customDirectories (#7190)", () => {
 		const outOfRange = await read(args.path);
 		expect(outOfRange.details?.displayContent).toBeUndefined();
 		expect(text(outOfRange)).toContain(`[Skill file: ${helper.filePath}]`);
-		for (const expanded of [false, true]) {
-			expect(toolText({ name: "read", args, result: outOfRange, expanded })).toContain(
-				"Line 9999 is beyond end of file",
-			);
-		}
+		expect(text(outOfRange)).toContain("Line 9999 is beyond end of file");
 		expect(text(await read("skill://helper:raw"))).toBe(await Bun.file(helper.filePath).text());
 	});
 

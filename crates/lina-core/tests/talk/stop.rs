@@ -1,808 +1,573 @@
-//! The stop path, and what a stop or a kill of the core ends and keeps, on a turn on the engine.
+use std::sync::{Arc, Mutex, mpsc};
 
-use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+use super::*;
 
-use crate::magpie::{Magpie, Reply};
-use crate::server::{Core, TOKEN};
-use crate::support;
-use crate::support::Database;
-use serde_json::{Value, json};
+const STOPPED: Duration = Duration::from_secs(5);
+const UNREAD: usize = 16 << 20;
+const REL: &str = "DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);";
 
-use super::engine_images::{images, url};
-use super::{
-    Frame, WAIT, alpha, data, events, frames, gone, heard, held, history, hold, owner, pid, post,
-    read, requests, results, runs, send, states, stop, stored, talk, text_of, turns, workdir,
-    written,
-};
-
-#[tokio::test]
-async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
-    let database = support::database("talk_stop_stream");
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        Reply::Hold(vec!["Half of ".into(), "an answer".into()]),
-        Reply::Stream(vec!["A whole answer.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-    let mut first = send(&core, "alpha", "First.").await;
-    let mut first_body = String::new();
-    read(&mut first, &mut first_body, Some("an answer")).await;
-    // A message sent "after this" waits for the running turn; one sent plainly would steer it.
-    let waiting = json!({"message": "Second.", "after_this": true});
-    let mut second = talk(&core, "alpha", waiting).await;
-    let mut second_body = String::new();
-    read(&mut second, &mut second_body, Some("event: talk.started")).await;
-
-    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-
-    read(&mut first, &mut first_body, None).await;
-    read(&mut second, &mut second_body, None).await;
-    let (first, second) = (frames(&first_body), frames(&second_body));
-    assert_eq!(
-        events(&first),
-        [
-            "talk.started",
-            "run.started",
-            "message.started",
-            "assistant.delta",
-            "run.cancelled",
-            "done"
-        ]
-    );
-    assert_eq!(events(&second), ["talk.started", "run.cancelled", "done"]);
-    assert_eq!(second[0].data["delivery"], "queued");
-    assert_eq!(
-        data(&first, "run.cancelled")[0]["message_id"],
-        data(&first, "message.started")[0]["message"]["id"]
-    );
-    assert_eq!(
-        data(&second, "run.cancelled")[0]["message_id"],
-        second[0].data["message_id"]
-    );
-    let (turns, messages) = stored(&database).await;
-    assert_eq!(turns, ["interrupted", "interrupted"]);
-    let roles: Vec<&str> = messages.iter().map(|message| message.0.as_str()).collect();
-    assert_eq!(roles, ["user", "assistant", "user"]);
-    assert_eq!(messages[1].1, streamed(&first));
-    assert_eq!(messages[1].1, "Half of an answer");
-
-    let third = post(&core, "alpha", "Third.").await;
-
-    assert_eq!(
-        data(&third, "assistant.completed")[0]["content"],
-        "A whole answer."
-    );
-    let sent = requests(&magpie);
-    assert_eq!(sent.len(), 2);
-    // What the stop cut reaches the next turn as the history shows it: the answer the person read, and the message
-    // of the turn that waited (lina#282).
-    let roles: Vec<&str> = sent[1][1..]
-        .iter()
-        .map(|message| message["role"].as_str().unwrap())
-        .collect();
-    assert_eq!(roles, ["user", "assistant", "user", "user"]);
-    heard(&sent[1][1], &json!(messages[0].1));
-    assert_eq!(text_of(&sent[1][2]), "Half of an answer");
-    assert_eq!(text_of(&sent[1][3]), messages[2].1);
-    heard(
-        sent[1].last().unwrap(),
-        &third[1].data["user_message"]["content"],
-    );
-}
-
-/// What the deltas of a stream said, in order.
 fn streamed(frames: &[Frame]) -> String {
     data(frames, "assistant.delta")
         .iter()
-        .map(|delta| delta["delta"].as_str().unwrap())
+        .map(|d| vs(d, "delta"))
         .collect()
 }
 
-/// The owner's message and its turn's state, then the message the agent said after it, as the history gives them.
-fn last_turn(history: &Value) -> (Value, Value) {
-    let messages = history["messages"].as_array().unwrap();
-    let owner = messages
-        .iter()
-        .rposition(|message| message["role"] == "user")
-        .unwrap();
-    (
-        json!([messages[owner]["content"], messages[owner]["state"]]),
-        messages.get(owner + 1).map_or(Value::Null, |reply| {
-            json!([reply["id"], reply["role"], reply["content"]])
-        }),
-    )
+fn last_turn(h: &Value) -> (Value, Value) {
+    let msgs = arr(&h["messages"]);
+    let i = msgs.iter().rposition(|m| m["role"] == "user").unwrap();
+    let r = msgs
+        .get(i + 1)
+        .map_or(Value::Null, |r| json!([r["id"], r["role"], r["content"]]));
+    (json!([msgs[i]["content"], msgs[i]["state"]]), r)
 }
 
-#[tokio::test]
-async fn a_reload_after_a_stop_shows_the_turn_interrupted_and_its_partial_reply() {
-    let database = support::database("talk_stop_history");
-    alpha(&database);
-    let magpie = Magpie::start(vec![Reply::Hold(vec![
-        "stop01 ".into(),
-        "stop02 ".into(),
-        "stop03".into(),
-    ])]);
-    let core = Core::start(&database, &magpie);
-    let mut stream = send(&core, "alpha", "Count.").await;
-    let mut body = String::new();
-    read(&mut stream, &mut body, Some("stop03")).await;
-    let content = stored(&database).await.1[0].1.clone();
-    let (owner, reply) = last_turn(&history(&core, "alpha").await);
-    assert_eq!(owner, json!([content, "running"]));
-    assert_eq!(reply, Value::Null);
-
-    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-    read(&mut stream, &mut body, None).await;
-    let frames = frames(&body);
-    let id = &data(&frames, "message.started")[0]["message"]["id"];
-    assert_eq!(data(&frames, "run.cancelled")[0]["message_id"], *id);
-    for _ in 0..2 {
-        let seen = history(&core, "alpha").await;
-        let (owner, reply) = last_turn(&seen);
-        assert_eq!(owner, json!([content, "interrupted"]));
-        assert_eq!(reply, json!([id, "assistant", "stop01 stop02 stop03"]));
-        assert!(seen["reply"].is_null());
-    }
-}
-
-/// A stop without the token, or with a wrong one, is refused.
 async fn refused(core: &Core) {
-    for token in [None, Some("wrong-token")] {
-        let response = stop(core, "alpha", token).await;
-        assert_eq!(response.status(), 401);
-        assert_eq!(
-            response.json::<Value>().await.unwrap(),
-            json!({"error": {"code": "unauthorized", "message": "the session token is missing or wrong"}})
-        );
+    let exp =
+        json!({"error":{"code":"unauthorized","message":"the session token is missing or wrong"}});
+    for tok in [None, Some("wrong-token")] {
+        let r = stop(core, "alpha", tok).await;
+        assert!(r.status() == 401 && r.json::<Value>().await.unwrap() == exp);
     }
 }
 
-#[tokio::test]
-async fn the_stop_path_takes_the_token_and_changes_nothing_when_no_turn_runs() {
-    let database = support::database("talk_stop_idle");
-    alpha(&database);
-    let (release, gate) = mpsc::channel();
-    let magpie = Magpie::start(vec![Reply::Gated(vec!["An answer.".into()], gate)]);
-    let core = Core::start(&database, &magpie);
-    refused(&core).await;
-    let mut running = send(&core, "alpha", "Hello.").await;
-    let mut body = String::new();
-    read(&mut running, &mut body, Some("event: assistant.delta")).await;
-    refused(&core).await;
-    release.send(()).unwrap();
-    read(&mut running, &mut body, None).await;
-    let frames = frames(&body);
-    let events = events(&frames);
-    assert_eq!(
-        events[events.len() - 3..],
-        ["assistant.completed", "run.completed", "done"]
-    );
-    let before = history(&core, "alpha").await;
-
-    // beta never talked; it is not even an agent.
-    for agent in ["alpha", "beta"] {
-        assert_eq!(stop(&core, agent, Some(TOKEN)).await.status(), 204);
-    }
-
-    assert_eq!(turns(&database).await, ["complete"]);
-    assert_eq!(history(&core, "alpha").await, before);
+async fn stop_204(core: &Core) {
+    assert!(stop(core, "alpha", Some(TOKEN)).await.status() == 204);
 }
 
-/// A `bash` call that says in `log`, a file in its scratch folder, that it ran, and ends.
-fn ran(id: &str, log: &str) -> (String, String, Value) {
-    let command = format!(r#"echo run >> "$TMPDIR/{log}"; echo ok"#);
-    (
-        id.to_owned(),
-        "bash".to_owned(),
-        json!({"command": command}),
-    )
-}
-
-/// A `bash` call that says in `log`, a file in its scratch folder, that it ran and under which pid, and then does not
-/// end.
-fn holds(id: &str, log: &str) -> (String, String, Value) {
-    let command =
-        format!(r#"echo run >> "$TMPDIR/{log}"; echo "pid $$" >> "$TMPDIR/{log}"; exec sleep 300"#);
-    (
-        id.to_owned(),
-        "bash".to_owned(),
-        json!({"command": command}),
-    )
-}
-
-/// A turn whose host tool call and command have their results stored ends while its final answer streams, by a kill
-/// of the core or by a stop: the calls and their results stay, the next request carries them, the command ran once,
-/// and the host tool's call keeps its `done` row.
-async fn a_stored_result_stays(name: &str, kill: bool) {
-    let database = support::database(name);
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![("call_list".into(), "work_list".into(), json!({}))]),
-        Reply::Calls(vec![ran("call_run", "log")]),
-        Reply::Hold(vec!["Half of ".into(), "an answer".into()]),
-        Reply::Stream(vec!["A whole answer.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
+async fn stop_at_hold(
+    db_name: &str,
+    cond: &str,
+    r: Vec<Reply>,
+    setup: impl FnOnce(&Database, &PathBuf),
+) -> (Database, Magpie, Core, Vec<Frame>) {
+    let (db, m, core) = start_alpha(db_name, r);
+    setup(&db, &core.home);
+    let own = owner(&db).await;
+    hold(&own, cond).await;
     let mut first = send(&core, "alpha", "First.").await;
+    held(&own).await;
+    if cond.contains("call_b") {
+        until_requests(&m, 2).await;
+    }
+    tokio::time::timeout(STOPPED, async {
+        stop_204(&core).await;
+        while turns(&db).await != ["interrupted"] {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stop did not end the turn within STOPPED");
     let mut body = String::new();
-    // The final answer streams once the round's results are stored.
-    read(&mut first, &mut body, Some("event: assistant.delta")).await;
-    let log = written(&core.home, "log").await;
-    let core = if kill {
-        // Drop kills the core with SIGKILL.
-        drop(core);
-        Core::start(&database, &magpie)
-    } else {
-        assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-        read(&mut first, &mut body, None).await;
-        let first = frames(&body);
-        assert_eq!(
-            events(&first),
-            [
-                "talk.started",
-                "run.started",
-                "tool.started",
-                "tool.completed",
-                "tool.started",
-                "tool.completed",
-                "message.started",
-                "assistant.delta",
-                "run.cancelled",
-                "done"
-            ]
+    tokio::time::timeout(STOPPED, read(&mut first, &mut body, None))
+        .await
+        .expect("stream did not end");
+    ev_end(&frames(&body), "run.cancelled done");
+    db_batch(&db, REL).await;
+    let second = say(&core, "Second.").await;
+    (db, m, core, second)
+}
+
+#[tokio::test]
+async fn stop_stream_history_auth_and_idle() {
+    // 1. Running + queued turn stopped; next turn gets partial reply + queued prompt.
+    {
+        let r = rs! { Reply::Hold(vec!["Half of ".into(), "an answer".into()]), says("A whole answer.") };
+        let (db, m, core) = start_alpha("talk_stop_stream", r);
+        let (mut f1, mut b1) = (send(&core, "alpha", "First.").await, String::new());
+        read(&mut f1, &mut b1, Some("an answer")).await;
+        let q = json!({"message": "Second.", "after_this": true});
+        let (mut f2, mut b2) = (talk(&core, "alpha", q).await, String::new());
+        read(&mut f2, &mut b2, Some("event: talk.started")).await;
+        stop_204(&core).await;
+        read(&mut f1, &mut b1, None).await;
+        read(&mut f2, &mut b2, None).await;
+        let (first, second) = (frames(&b1), frames(&b2));
+        ev_is(
+            &first,
+            "talk.started run.started message.started assistant.delta run.cancelled done",
         );
-        assert_eq!(
-            data(&first, "run.cancelled")[0]["message_id"],
-            data(&first, "message.started")[0]["message"]["id"]
-        );
-        assert_eq!(turns(&database).await, ["interrupted"]);
-        core
-    };
-
-    let second = post(&core, "alpha", "Second.").await;
-
-    let events = events(&second);
-    assert_eq!(
-        events[events.len() - 3..],
-        ["assistant.completed", "run.completed", "done"]
-    );
-    assert_eq!(stored(&database).await.0, ["interrupted", "complete"]);
-    let sent = requests(&magpie);
-    assert_eq!(sent.len(), 4);
-    // The request whose answer was cut: the owner's message, then each call and its result.
-    let roles: Vec<&str> = sent[2][1..]
-        .iter()
-        .map(|message| message["role"].as_str().unwrap())
-        .collect();
-    assert_eq!(roles, ["user", "assistant", "tool", "assistant", "tool"]);
-    assert_eq!(sent[2][2]["tool_calls"][0]["id"], "call_list");
-    assert_eq!(sent[2][3]["tool_call_id"], "call_list");
-    assert_eq!(sent[2][4]["tool_calls"][0]["id"], "call_run");
-    assert_eq!(sent[2][5]["tool_call_id"], "call_run");
-    // The engine adds how long a command took when that is over a second.
-    let printed = sent[2][5]["content"].as_str().unwrap();
-    assert_eq!(printed.lines().next(), Some("ok"), "{printed}");
-    assert!(printed == "ok\n" || printed.contains("[took "), "{printed}");
-    assert_eq!(sent[3][..sent[2].len()], sent[2]);
-    heard(
-        sent[3].last().unwrap(),
-        &second[1].data["user_message"]["content"],
-    );
-    if kill {
-        // A kill leaves the core no time to keep what the cut answer said.
-        assert_eq!(sent[3].len(), sent[2].len() + 1);
-    } else {
-        // The answer the stop cut, as the person read it (lina#282).
-        assert_eq!(sent[3].len(), sent[2].len() + 2);
-        assert_eq!(sent[3][sent[2].len()]["role"], "assistant");
-        assert_eq!(text_of(&sent[3][sent[2].len()]), "Half of an answer");
-    }
-    assert_eq!(runs(&log), 1);
-    // Only a host tool's call has a row; the engine's own command has none (docs/core/engine.md).
-    assert_eq!(
-        states(&database).await,
-        [("call_list".into(), "done".into())]
-    );
-}
-
-#[tokio::test]
-async fn a_tool_result_stored_before_a_kill_stays_and_the_tool_ran_once() {
-    a_stored_result_stays("talk_kill_after_result", true).await;
-}
-
-#[tokio::test]
-async fn a_stop_after_a_stored_tool_result_keeps_the_call_and_its_result() {
-    a_stored_result_stays("talk_stop_after_result", false).await;
-}
-
-#[tokio::test]
-async fn a_stop_ends_the_running_commands_and_the_next_request_says_they_were_cut() {
-    cut_off_calls("talk_stop_tools", false).await;
-}
-
-#[tokio::test]
-async fn a_kill_ends_the_running_commands_and_the_next_request_says_their_outcome_is_unknown() {
-    cut_off_calls("talk_kill_tools", true).await;
-}
-
-/// A turn ends while two commands run, by a stop or by a kill of the core and the next start: both processes end, the
-/// turn is interrupted, and the next request carries each call with a result that says it was cut off; neither ran
-/// twice.
-async fn cut_off_calls(name: &str, kill: bool) {
-    let database = support::database(name);
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![holds("call_one", "one"), holds("call_other", "other")]),
-        Reply::Stream(vec!["Moving on.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-    let mut first = send(&core, "alpha", "First.").await;
-    let mut body = String::new();
-    // The engine starts a command without waiting for the core to store the answer that calls it. The frame of the
-    // second call says both calls are stored, so a kill after it finds them.
-    read(&mut first, &mut body, Some(r#""call_id":"call_other""#)).await;
-    let (one, other) = (
-        written(&core.home, "one").await,
-        written(&core.home, "other").await,
-    );
-    let pids = [pid(&one).await, pid(&other).await];
-
-    let core = if kill {
-        // Drop kills the core with SIGKILL.
-        drop(core);
-        Core::start(&database, &magpie)
-    } else {
-        assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-        read(&mut first, &mut body, None).await;
-        assert_eq!(
-            events(&frames(&body)),
-            [
-                "talk.started",
-                "run.started",
-                "tool.started",
-                "tool.started",
-                "tool.failed",
-                "tool.failed",
-                "run.cancelled",
-                "done"
-            ]
-        );
-        core
-    };
-    for pid in &pids {
-        gone(pid).await;
-    }
-    let (turns, messages) = stored(&database).await;
-    assert_eq!(turns, ["interrupted"]);
-    let rows: Vec<(&str, Option<i32>, Option<&str>)> = messages
-        .iter()
-        .map(|(role, _, calls, call)| (role.as_str(), *calls, call.as_deref()))
-        .collect();
-    // A stop has the engine close each call; a kill leaves it no time to, and the next start closes them.
-    let closed: &[(&str, Option<i32>, Option<&str>)] = if kill {
-        &[]
-    } else {
-        &[
-            ("tool", None, Some("call_one")),
-            ("tool", None, Some("call_other")),
-        ]
-    };
-    assert_eq!(
-        rows[..2],
-        [("user", None, None), ("assistant", Some(2), None)]
-    );
-    assert_eq!(rows[2..], *closed);
-    // The cut-off calls ran in the engine: the session's lines are their only record, with no row to mark unknown.
-    assert_eq!(states(&database).await, []);
-
-    let second = post(&core, "alpha", "Second.").await;
-
-    assert_eq!(
-        events(&second),
-        [
-            "talk.started",
-            "run.started",
-            "message.started",
-            "assistant.delta",
-            "assistant.completed",
-            "run.completed",
-            "done"
-        ]
-    );
-    assert_eq!(stored(&database).await.0, ["interrupted", "complete"]);
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    let cut = results(&sent[1].body);
-    let ids: Vec<&str> = cut.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(ids, ["call_one", "call_other"]);
-    let told = if kill {
-        "outcome is unknown"
-    } else {
-        "[cancelled]"
-    };
-    for (_, result) in &cut {
-        assert!(result.contains(told), "{result}");
-    }
-    heard(
-        sent[1].body["messages"].as_array().unwrap().last().unwrap(),
-        &second[1].data["user_message"]["content"],
-    );
-    assert_eq!((runs(&one), runs(&other)), (1, 1));
-}
-
-/// The text of a reply many times larger than the socket buffers between the core and a reader that reads none of it.
-const UNREAD: usize = 16 << 20;
-
-#[tokio::test]
-async fn a_stop_ends_the_turn_while_its_reader_reads_nothing() {
-    let database = support::database("talk_stop_stalled_reader");
-    alpha(&database);
-    let chunk = "x".repeat(32 << 10);
-    let chunks = UNREAD / chunk.len();
-    let magpie = Magpie::start(vec![Reply::Hold(vec![chunk; chunks])]);
-    let core = Core::start(&database, &magpie);
-    let mut unread = send(&core, "alpha", "Say a lot.").await;
-    // magpie sent the whole reply, so the core has streamed far more of it than the sockets to the reader hold.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while magpie.written() == 0 {
+        ev_is(&second, "talk.started run.cancelled done");
+        assert!(second[0].data["delivery"] == "queued");
         assert!(
-            Instant::now() < deadline,
-            "magpie never sent the whole reply"
+            f0(&first, "run.cancelled")["message_id"]
+                == f0(&first, "message.started")["message"]["id"]
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(f0(&second, "run.cancelled")["message_id"] == second[0].data["message_id"]);
+        let (ts, msgs) = stored(&db).await;
+        assert!(
+            ts == ["interrupted", "interrupted"]
+                && msgs.iter().map(|m| m.0.as_str()).collect::<Vec<_>>()
+                    == ["user", "assistant", "user"]
+        );
+        assert!(msgs[1].1 == streamed(&first) && msgs[1].1 == "Half of an answer");
+        let third = say(&core, "Third.").await;
+        assert!(reply_text(&third) == "A whole answer.");
+        let sent = requests(&m);
+        assert!(sent.len() == 2 && roles(&sent[1][1..]) == ["user", "assistant", "user", "user"]);
+        heard(&sent[1][1], &json!(msgs[0].1));
+        assert!(text_of(&sent[1][2]) == "Half of an answer" && text_of(&sent[1][3]) == msgs[2].1);
+        heard(
+            sent[1].last().unwrap(),
+            &third[1].data["user_message"]["content"],
+        );
     }
-
-    // No bound tighter than the harness's own: on the engine the time a stop takes grows with the answer sent so
-    // far (lina#286).
-    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-    tokio::time::timeout(WAIT, async {
-        while turns(&database).await != ["interrupted"] {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    // 2. Reload after stop shows interrupted turn and partial reply.
+    {
+        let hold = Reply::Hold(vec!["stop01 ".into(), "stop02 ".into(), "stop03".into()]);
+        let (db, _m, core) = start_alpha("talk_stop_history", rs! { hold });
+        let (mut stream, mut body) = (send(&core, "alpha", "Count.").await, String::new());
+        read(&mut stream, &mut body, Some("stop03")).await;
+        let content = stored(&db).await.1[0].1.clone();
+        assert!(last_turn(&hist(&core).await) == (json!([content, "running"]), Value::Null));
+        stop_204(&core).await;
+        read(&mut stream, &mut body, None).await;
+        let f = frames(&body);
+        let id = &f0(&f, "message.started")["message"]["id"];
+        assert!(f0(&f, "run.cancelled")["message_id"] == *id);
+        for _ in 0..2 {
+            let seen = hist(&core).await;
+            let exp = (
+                json!([content, "interrupted"]),
+                json!([id, "assistant", "stop01 stop02 stop03"]),
+            );
+            assert!(last_turn(&seen) == exp && seen["reply"].is_null());
         }
-    })
-    .await
-    .expect("the stop did not end the turn");
-
-    let mut body = String::new();
-    read(&mut unread, &mut body, None).await;
-    let frames = frames(&body);
-    let events = events(&frames);
-    assert_eq!(events[events.len() - 2..], ["run.cancelled", "done"]);
+    }
+    // 3. Auth refusal while idle/running + no-op stop when idle.
+    {
+        let db = alpha_db("talk_stop_idle");
+        let (release, gate) = mpsc::channel();
+        let (_m, core) = run(&db, rs! { Reply::Gated(vec!["An answer.".into()], gate) });
+        refused(&core).await;
+        let (mut running, mut body) = (send(&core, "alpha", "Hello.").await, String::new());
+        read(&mut running, &mut body, Some("event: assistant.delta")).await;
+        refused(&core).await;
+        release.send(()).unwrap();
+        read(&mut running, &mut body, None).await;
+        ev_end(&frames(&body), "assistant.completed run.completed done");
+        let before = hist(&core).await;
+        for agent in ["alpha", "beta"] {
+            assert!(stop(&core, agent, Some(TOKEN)).await.status() == 204);
+        }
+        assert!(turns(&db).await == ["complete"] && hist(&core).await == before);
+    }
 }
 
-/// A stop sent while `@url` is still being fetched ends the turn before the model is called. The page answers
-/// only after the stop, so the stop is in flight during the fetch and the stored message still holds the page.
 #[tokio::test]
-async fn a_stop_sent_while_a_url_is_fetched_ends_the_turn_before_the_model() {
-    let database = support::database("talk_stop_during_fetch");
-    alpha(&database);
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let address = listener.local_addr().unwrap();
-    let (accepted_tx, accepted_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(socket.try_clone().unwrap());
-        let mut line = String::new();
-        while reader.read_line(&mut line).unwrap() > 2 {
-            line.clear();
-        }
-        accepted_tx.send(()).unwrap();
-        release_rx.recv().unwrap();
-        let body = "fetched-during-stop-1435";
-        write!(
-            socket,
-            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
+async fn stop_and_kill_preserve_stored_results_and_cut_running_commands() {
+    let ran = |id: &str, log: &str| bash(id, &format!(r#"echo run >> "$TMPDIR/{log}"; echo ok"#));
+    let holds = |id: &str, log: &str| {
+        call(
+            id,
+            "bash",
+            json!({
+                "command": format!(
+                    r#"echo run >> "$TMPDIR/{log}"; echo "pid $$" >> "$TMPDIR/{log}"; exec sleep 300"#
+                )
+            }),
         )
-        .unwrap();
-    });
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["Should not run.".into()], None)]);
-    let core = Core::start(&database, &magpie);
-    let agents = core.agents.clone();
-    let message = format!("Summarize @url:http://{address}/page.txt.");
-    let posted = tokio::spawn(async move {
-        let response = super::client()
-            .post(format!("{agents}/alpha/talk"))
-            .header("x-hermes-session-token", TOKEN)
-            .json(&json!({"message": message}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
-        super::whole(response).await
-    });
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while accepted_rx.try_recv().is_err() {
-        assert!(Instant::now() < deadline, "the fetch never started");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    for (db_name, kill) in [
+        ("talk_kill_after_result", true),
+        ("talk_stop_after_result", false),
+    ] {
+        let r = rs! { call1("call_list", "work_list", json!({})), ran("call_run", "log"), Reply::Hold(vec!["Half of ".into(), "an answer".into()]), says("A whole answer.") };
+        let (db, m, core) = start_alpha(db_name, r);
+        let (mut first, mut body) = (send(&core, "alpha", "First.").await, String::new());
+        read(&mut first, &mut body, Some("event: assistant.delta")).await;
+        let log = written(&core.home, "log").await;
+        let core = if kill {
+            drop(core);
+            Core::start(&db, &m)
+        } else {
+            stop_204(&core).await;
+            read(&mut first, &mut body, None).await;
+            let f = frames(&body);
+            ev_is(
+                &f,
+                "talk.started run.started tool.started tool.completed tool.started tool.completed message.started assistant.delta run.cancelled done",
+            );
+            assert!(
+                f0(&f, "run.cancelled")["message_id"] == f0(&f, "message.started")["message"]["id"]
+                    && turns(&db).await == ["interrupted"]
+            );
+            core
+        };
+        let second = say(&core, "Second.").await;
+        ev_end(&second, "assistant.completed run.completed done");
+        assert!(stored(&db).await.0 == ["interrupted", "complete"]);
+        let sent = requests(&m);
+        assert!(
+            sent.len() == 4
+                && roles(&sent[2][1..]) == ["user", "assistant", "tool", "assistant", "tool"]
+        );
+        assert!(
+            sent[2][2]["tool_calls"][0]["id"] == "call_list"
+                && sent[2][3]["tool_call_id"] == "call_list"
+        );
+        assert!(
+            sent[2][4]["tool_calls"][0]["id"] == "call_run"
+                && sent[2][5]["tool_call_id"] == "call_run"
+        );
+        let out = vs(&sent[2][5], "content");
+        assert!(
+            out.lines().next() == Some("ok") && (out == "ok\n" || out.contains("[took ")),
+            "{out}"
+        );
+        assert!(sent[3][..sent[2].len()] == sent[2]);
+        heard(
+            sent[3].last().unwrap(),
+            &second[1].data["user_message"]["content"],
+        );
+        if kill {
+            assert!(sent[3].len() == sent[2].len() + 1);
+        } else {
+            assert!(
+                sent[3].len() == sent[2].len() + 2
+                    && sent[3][sent[2].len()]["role"] == "assistant"
+                    && text_of(&sent[3][sent[2].len()]) == "Half of an answer"
+            );
+        }
+        assert!(runs(&log) == 1 && states(&db).await == [("call_list".into(), "done".into())]);
     }
-
-    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-    release_tx.send(()).unwrap();
-
-    let stream = frames(&posted.await.unwrap());
-    assert_eq!(events(&stream), ["talk.started", "run.cancelled", "done"]);
-    assert_eq!(
-        data(&stream, "run.cancelled")[0]["message_id"],
-        stream[0].data["message_id"]
-    );
-    let (turns, messages) = stored(&database).await;
-    assert_eq!(turns, ["interrupted"]);
-    assert_eq!(messages[0].0, "user");
-    assert!(
-        messages[0].1.contains("fetched-during-stop-1435"),
-        "{:?}",
-        messages[0].1
-    );
-    assert!(magpie.requests().is_empty());
+    for (db_name, kill) in [("talk_stop_tools", false), ("talk_kill_tools", true)] {
+        let cs = Reply::Calls(vec![holds("call_one", "one"), holds("call_other", "other")]);
+        let (db, m, core) = start_alpha(db_name, rs! { cs, says("Moving on.") });
+        let (mut first, mut body) = (send(&core, "alpha", "First.").await, String::new());
+        read(&mut first, &mut body, Some(r#""call_id":"call_other""#)).await;
+        let (one, other) = (
+            written(&core.home, "one").await,
+            written(&core.home, "other").await,
+        );
+        let pids = [pid(&one).await, pid(&other).await];
+        let core = if kill {
+            drop(core);
+            Core::start(&db, &m)
+        } else {
+            stop_204(&core).await;
+            read(&mut first, &mut body, None).await;
+            ev_is(
+                &frames(&body),
+                "talk.started run.started tool.started tool.started tool.failed tool.failed run.cancelled done",
+            );
+            core
+        };
+        for p in &pids {
+            gone(p).await;
+        }
+        let (ts, msgs) = stored(&db).await;
+        assert!(ts == ["interrupted"]);
+        let rows: Vec<_> = msgs
+            .iter()
+            .map(|(r, _, c, id)| (r.as_str(), *c, id.as_deref()))
+            .collect();
+        let closed: &[(&str, Option<i32>, Option<&str>)] = if kill {
+            &[]
+        } else {
+            &[
+                ("tool", None, Some("call_one")),
+                ("tool", None, Some("call_other")),
+            ]
+        };
+        assert!(
+            rows[..2] == [("user", None, None), ("assistant", Some(2), None)]
+                && rows[2..] == *closed
+                && states(&db).await.is_empty()
+        );
+        let second = say(&core, "Second.").await;
+        assert!(
+            events(&second) == TURN_EVENTS && stored(&db).await.0 == ["interrupted", "complete"]
+        );
+        let sent = m.requests();
+        assert!(sent.len() == 2 && res_ids(&sent[1].body) == ["call_one", "call_other"]);
+        let told = if kill {
+            "outcome is unknown"
+        } else {
+            "[cancelled]"
+        };
+        for (_, r) in results(&sent[1].body) {
+            has! { &r; told };
+        }
+        heard(
+            arr(&sent[1].body["messages"]).last().unwrap(),
+            &second[1].data["user_message"]["content"],
+        );
+        assert!((runs(&one), runs(&other)) == (1, 1));
+    }
 }
 
-/// A message sent to steer a turn that the stop then cut, before the engine took it in, reaches the next turn as the
-/// history shows it (lina#282, lina#251).
 #[tokio::test]
-async fn a_steer_the_stop_cut_reaches_the_next_turn() {
-    let database = support::database("talk_stop_steer");
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        Reply::Hold(vec!["Half of ".into(), "an answer".into()]),
-        Reply::Stream(vec!["A whole answer.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-    let mut first = send(&core, "alpha", "First.").await;
-    let mut first_body = String::new();
-    read(&mut first, &mut first_body, Some("an answer")).await;
-    let mut second = talk(
-        &core,
-        "alpha",
-        json!({"message": "Wait, one more thing.", "images": [url()]}),
-    )
-    .await;
-    let mut second_body = String::new();
-    read(&mut second, &mut second_body, Some("event: talk.started")).await;
-
-    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-    read(&mut first, &mut first_body, None).await;
-    read(&mut second, &mut second_body, None).await;
-    let third = post(&core, "alpha", "Third.").await;
-
-    let (_, messages) = stored(&database).await;
-    // A message with an image is stored with a line in its place, which the request carries as the image itself.
-    let steering = messages
-        .iter()
-        .find(|message| message.0 == "user" && message.1.contains("Wait, one more thing."))
-        .expect("the steer is stored")
-        .1
-        .strip_suffix("\n[image]")
-        .expect("the steer is stored with its image");
-    let words = |message: &Value| -> String {
-        message["content"]
-            .as_array()
+async fn stop_during_stalled_reader_fetch_steer_and_db_locks() {
+    // 1. Stalled reader.
+    {
+        let chunk = "x".repeat(32 << 10);
+        let (db, m, core) = start_alpha(
+            "talk_stop_stalled_reader",
+            rs! { Reply::Hold(vec![chunk; UNREAD / (32 << 10)]) },
+        );
+        let mut unread = send(&core, "alpha", "Say a lot.").await;
+        until("magpie written", || async {
+            (m.written() > 0).then_some(())
+        })
+        .await;
+        stop_204(&core).await;
+        tokio::time::timeout(WAIT, async {
+            while turns(&db).await != ["interrupted"] {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("stop did not end turn");
+        let mut body = String::new();
+        read(&mut unread, &mut body, None).await;
+        ev_end(&frames(&body), "run.cancelled done");
+    }
+    // 2. Stop while @url is being fetched.
+    {
+        let (db, m, core) = start_alpha("talk_stop_during_fetch", rs! { says("Should not run.") });
+        let ((acc_tx, acc_rx), (rel_tx, rel_rx)) =
+            (mpsc::channel(), tokio::sync::oneshot::channel::<()>());
+        let (acc_tx, rel_rx) = (
+            Arc::new(Mutex::new(Some(acc_tx))),
+            Arc::new(Mutex::new(Some(rel_rx))),
+        );
+        let addr = serve(axum::Router::new().route(
+            "/page.txt",
+            axum::routing::get(move || {
+                let (acc, rel) = (acc_tx.lock().unwrap().take(), rel_rx.lock().unwrap().take());
+                async move {
+                    acc.unwrap().send(()).unwrap();
+                    let _ = rel.unwrap().await;
+                    "fetched-during-stop-1435"
+                }
+            }),
+        ))
+        .await;
+        let (agents, msg) = (
+            core.agents.clone(),
+            format!("Summarize @url:http://{addr}/page.txt."),
+        );
+        let posted = tokio::spawn(async move {
+            let r = client()
+                .post(format!("{agents}/alpha/talk"))
+                .header("x-hermes-session-token", TOKEN)
+                .json(&json!({"message": msg}))
+                .send()
+                .await
+                .unwrap();
+            assert!(r.status() == 200);
+            whole(r).await
+        });
+        until("fetch start", || async { acc_rx.try_recv().ok() }).await;
+        stop_204(&core).await;
+        let _ = rel_tx.send(());
+        let stream = frames(&posted.await.unwrap());
+        ev_is(&stream, "talk.started run.cancelled done");
+        assert!(f0(&stream, "run.cancelled")["message_id"] == stream[0].data["message_id"]);
+        let (ts, msgs) = stored(&db).await;
+        assert!(ts == ["interrupted"] && msgs[0].0 == "user" && m.requests().is_empty());
+        has! { &msgs[0].1; "fetched-during-stop-1435" };
+    }
+    // 3. Steer cut by stop reaches next turn with its image.
+    {
+        let r = rs! { Reply::Hold(vec!["Half of ".into(), "an answer".into()]), says("A whole answer.") };
+        let (db, m, core) = start_alpha("talk_stop_steer", r);
+        let (mut f1, mut b1) = (send(&core, "alpha", "First.").await, String::new());
+        read(&mut f1, &mut b1, Some("an answer")).await;
+        let q = json!({"message": "Wait, one more thing.", "images": [url()]});
+        let (mut f2, mut b2) = (talk(&core, "alpha", q).await, String::new());
+        read(&mut f2, &mut b2, Some("event: talk.started")).await;
+        stop_204(&core).await;
+        read(&mut f1, &mut b1, None).await;
+        read(&mut f2, &mut b2, None).await;
+        let third = say(&core, "Third.").await;
+        let (_, msgs) = stored(&db).await;
+        let steer = msgs
+            .iter()
+            .find(|m| m.0 == "user" && m.1.contains("Wait, one more thing."))
             .unwrap()
-            .iter()
-            .filter_map(|part| part["text"].as_str())
-            .collect()
-    };
-    let sent = requests(&magpie);
-    assert_eq!(sent.len(), 2);
-    assert!(
-        sent[1]
-            .iter()
-            .any(|message| message["role"] == "user" && words(message) == steering),
-        "{:?}",
-        sent[1]
-    );
-    assert_eq!(images(&sent[1]), [url()], "the steer's image goes with it");
-    heard(
-        sent[1].last().unwrap(),
-        &third[1].data["user_message"]["content"],
-    );
-}
-
-/// A stop that ends a new conversation's first turn before its engine kept a line leaves the person's message in the
-/// next turn's request (lina#282).
-#[tokio::test]
-async fn a_stop_before_a_new_conversation_has_a_line_leaves_its_message_in_the_next_request() {
-    let database = support::database("talk_stop_unlined");
-    alpha(&database);
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["A whole answer.".into()], None)]);
-    let core = Core::start(&database, &magpie);
-    // The turn's setup stores a note of this skill, and that insert waits on an advisory lock this test holds.
-    let skill = core.home.join("skills").join("notes");
-    fs::create_dir_all(&skill).unwrap();
-    fs::write(
-        skill.join("SKILL.md"),
-        "---\nname: notes\ndescription: The notes skill.\n---\n# notes\n",
-    )
-    .unwrap();
-    let owner = owner(&database).await;
-    hold(&owner, "NEW.native ? 'skills'").await;
-    let mut first = send(&core, "alpha", "First.").await;
-    held(&owner).await;
-
-    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-    let mut body = String::new();
-    read(&mut first, &mut body, None).await;
-    owner
-        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
-        .await
-        .unwrap();
-    let second = post(&core, "alpha", "Second.").await;
-
-    assert_eq!(
-        data(&second, "assistant.completed")[0]["content"],
-        "A whole answer."
-    );
-    let sent = requests(&magpie);
-    assert_eq!(sent.len(), 1);
-    let said: Vec<String> = sent[0][1..]
-        .iter()
-        .filter(|message| message["role"] == "user")
-        .map(text_of)
-        .collect();
-    assert_eq!(said.len(), 2, "{said:?}");
-    assert!(said[0].ends_with("First."), "{said:?}");
-    assert!(said[1].ends_with("Second."), "{said:?}");
-}
-
-/// A stop ends its turn within this, however long the stall it meets lasts.
-const STOPPED_WITHIN: Duration = Duration::from_secs(5);
-
-/// Posts a stop, and waits for the store to show the turn interrupted; both within STOPPED_WITHIN.
-async fn stopped_within(core: &Core, database: &Database) {
-    tokio::time::timeout(STOPPED_WITHIN, async {
-        assert_eq!(stop(core, "alpha", Some(TOKEN)).await.status(), 204);
-        while turns(database).await != ["interrupted"] {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the stop did not end the turn within STOPPED_WITHIN");
-}
-
-/// lina#281.
-#[tokio::test]
-async fn a_stop_ends_the_turn_while_its_results_wait_to_be_stored() {
-    let database = support::database("talk_stop_storing");
-    alpha(&database);
-    let workdir = workdir(&database, "talk_stop_storing");
-    for name in ["a", "b"] {
-        fs::write(
-            workdir.join(format!("{name}.txt")),
-            format!("file {name}\n"),
-        )
-        .unwrap();
+            .1
+            .strip_suffix("\n[image]")
+            .unwrap();
+        let words = |m: &Value| {
+            arr(&m["content"])
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<String>()
+        };
+        let sent = requests(&m);
+        assert!(
+            sent.len() == 2
+                && sent[1]
+                    .iter()
+                    .any(|m| m["role"] == "user" && words(m) == steer)
+                && images(&sent[1]) == [url()]
+        );
+        heard(
+            sent[1].last().unwrap(),
+            &third[1].data["user_message"]["content"],
+        );
     }
-    let read_call = |id: &str, file: &str| {
-        let path = workdir.join(file);
-        (
-            id.to_owned(),
-            "read".to_owned(),
-            json!({"path": path.to_str().unwrap()}),
+    // 4. Stop before new conversation has a line; while tool results wait; while answer waits.
+    {
+        let (_db, m, _c, second) = stop_at_hold(
+            "talk_stop_unlined",
+            "NEW.native ? 'skills'",
+            rs! { says("A whole answer.") },
+            |_, h| {
+                write_skill(
+                    &h.join("skills/notes"),
+                    "name: notes\ndescription: The notes skill.",
+                    "# notes\n",
+                );
+            },
         )
-    };
-    // The engine asks the model again as soon as the results are out: that call waits until the stop.
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![
-            read_call("call_a", "a.txt"),
-            read_call("call_b", "b.txt"),
-        ]),
-        Reply::Hold(vec!["Waiting.".into()]),
-        Reply::Stream(vec!["Next answer.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-    // The insert of the second tool row waits on an advisory lock this test holds.
-    let owner = owner(&database).await;
-    hold(&owner, "NEW.tool_call_id = 'call_b'").await;
-    let mut first = send(&core, "alpha", "First.").await;
-    held(&owner).await;
-    // A stop before that call would leave the held reply to the next turn.
-    tokio::time::timeout(WAIT, async {
-        while magpie.requests().len() < 2 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        .await;
+        assert!(reply_text(&second) == "A whole answer.");
+        let sent = requests(&m);
+        assert!(sent.len() == 1);
+        let said: Vec<_> = sent[0][1..]
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(text_of)
+            .collect();
+        assert!(
+            said.len() == 2 && said[0].ends_with("First.") && said[1].ends_with("Second."),
+            "{said:?}"
+        );
+    }
+    {
+        let wd = scratch("talk_stop_storing_wd");
+        for n in ["a", "b"] {
+            fs::write(wd.join(format!("{n}.txt")), format!("file {n}\n")).unwrap();
         }
-    })
-    .await
-    .expect("the engine did not ask the model again");
-
-    stopped_within(&core, &database).await;
-
-    let mut body = String::new();
-    tokio::time::timeout(STOPPED_WITHIN, read(&mut first, &mut body, None))
-        .await
-        .expect("the stream did not end within STOPPED_WITHIN");
-    let first = frames(&body);
-    let events_of_first = events(&first);
-    assert_eq!(
-        events_of_first[events_of_first.len() - 2..],
-        ["run.cancelled", "done"]
-    );
-    // The stop cancelled the insert that waited on the lock, with its connection; the trigger goes.
-    owner
-        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
-        .await
-        .unwrap();
-    let second = post(&core, "alpha", "Second.").await;
-
-    let events = events(&second);
-    assert_eq!(
-        events[events.len() - 3..],
-        ["assistant.completed", "run.completed", "done"]
-    );
-    // The result whose insert the stop cancelled is not stored.
-    let (_, messages) = stored(&database).await;
-    assert!(
-        messages.iter().all(|message| !message.1.contains("file b")),
-        "{messages:?}"
-    );
-    // Nothing of the row that was never stored reaches the next request.
-    let sent = magpie.requests();
-    let last = &sent.last().unwrap().body;
-    let answered = results(last);
-    assert!(
-        answered.iter().all(|(_, text)| !text.contains("file b")),
-        "{answered:?}"
-    );
-    heard(
-        last["messages"].as_array().unwrap().last().unwrap(),
-        &second[1].data["user_message"]["content"],
-    );
+        let rc =
+            |id: &str, f: &str| call(id, "read", json!({"path": wd.join(f).to_str().unwrap()}));
+        let r = rs! { Reply::Calls(vec![rc("call_a", "a.txt"), rc("call_b", "b.txt")]), Reply::Hold(vec!["Waiting.".into()]), says("Next answer.") };
+        let (db, m, _c, second) = stop_at_hold(
+            "talk_stop_storing",
+            "NEW.tool_call_id = 'call_b'",
+            r,
+            |db, _| {
+                db.lina_core(&["agent", "set", "alpha", "--workdir", wd.to_str().unwrap()]);
+            },
+        )
+        .await;
+        ev_end(&second, "assistant.completed run.completed done");
+        assert!(stored(&db).await.1.iter().all(|m| !m.1.contains("file b")));
+        let last = last_body(&m);
+        assert!(results(&last).iter().all(|(_, t)| !t.contains("file b")));
+        heard(
+            arr(&last["messages"]).last().unwrap(),
+            &second[1].data["user_message"]["content"],
+        );
+    }
+    {
+        let r = rs! { says("A first answer."), says("A second answer.") };
+        let (db, m, _c, second) = stop_at_hold(
+            "talk_stop_answering",
+            "NEW.role = 'assistant'",
+            r,
+            |_, _| {},
+        )
+        .await;
+        assert!(reply_text(&second) == "A second answer.");
+        let (ts, msgs) = stored(&db).await;
+        assert!(
+            ts == ["interrupted", "complete"]
+                && msgs.iter().map(|m| m.0.as_str()).collect::<Vec<_>>()
+                    == ["user", "user", "assistant"]
+        );
+        let sent = requests(&m);
+        assert!(sent.len() == 2 && roles(&sent[1][1..]) == ["user", "user"]);
+    }
 }
 
-/// lina#281.
 #[tokio::test]
-async fn a_stop_ends_the_turn_while_its_answer_waits_to_be_stored() {
-    let database = support::database("talk_stop_answering");
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        Reply::Stream(vec!["A first answer.".into()], None),
-        Reply::Stream(vec!["A second answer.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-    // The insert of the answer waits on an advisory lock this test holds.
-    let owner = owner(&database).await;
-    hold(&owner, "NEW.role = 'assistant'").await;
-    let mut first = send(&core, "alpha", "First.").await;
-    held(&owner).await;
-
-    stopped_within(&core, &database).await;
-
-    // The lock is still held, and the stream ends all the same.
-    let mut body = String::new();
-    tokio::time::timeout(STOPPED_WITHIN, read(&mut first, &mut body, None))
-        .await
-        .expect("the stream did not end within STOPPED_WITHIN");
-    let first = frames(&body);
-    let first_events = events(&first);
-    assert_eq!(
-        first_events[first_events.len() - 2..],
-        ["run.cancelled", "done"]
-    );
-    owner
-        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
-        .await
-        .unwrap();
-    let second = post(&core, "alpha", "Second.").await;
-
-    assert_eq!(
-        data(&second, "assistant.completed")[0]["content"],
-        "A second answer."
-    );
-    let (turns, messages) = stored(&database).await;
-    assert_eq!(turns, ["interrupted", "complete"]);
-    // The answer the store never took is not kept, and the next request does not carry it.
-    let roles: Vec<&str> = messages.iter().map(|message| message.0.as_str()).collect();
-    assert_eq!(roles, ["user", "user", "assistant"]);
-    let sent = requests(&magpie);
-    assert_eq!(sent.len(), 2);
-    let roles: Vec<&str> = sent[1][1..]
-        .iter()
-        .map(|message| message["role"].as_str().unwrap())
-        .collect();
-    assert_eq!(roles, ["user", "user"]);
+async fn stop_closes_open_cards_and_withdraws_them() {
+    let stopped = async |name: &str, c: (&str, &str, Value), after: Vec<Reply>| {
+        let mut r =
+            rs! { call1(c.0, c.1, c.2), Reply::Hold(vec!["Half of ".into(), "an answer".into()]) };
+        r.extend(after);
+        let (db, m, core) = start_alpha(name, r);
+        let (mut stream, mut body) = (
+            send(&core, "alpha", "Tidy the folder.").await,
+            String::new(),
+        );
+        read(&mut stream, &mut body, Some("an answer")).await;
+        let cards = on_person(&core).await;
+        assert!(cards.len() == 1, "{cards:?}");
+        stop_204(&core).await;
+        read(&mut stream, &mut body, None).await;
+        ev_end(&frames(&body), "run.cancelled done");
+        assert!(turns(&db).await == ["interrupted"]);
+        (db, m, core, cards[0].clone())
+    };
+    let closed = async |core: &Core, id: &str, ans: Value| {
+        assert!(on_person(core).await.is_empty());
+        let ended = item_json(core, id).await;
+        assert!(
+            ended["state"] == "done"
+                && ended["todo"]["answered_by"] == "core"
+                && ended["todo"]["answer"].is_null()
+        );
+        let (st, err) = answer_card(core, id, ans).await;
+        assert!(st == 409 && err["error"]["code"] == "not_open");
+    };
+    // 1. Approval card closed and late approve gives no grant.
+    {
+        let cmd = r#"chmod 777 no-such-file; echo run >> "$TMPDIR/ran""#;
+        let c = ("call_find", "bash", json!({"command": cmd}));
+        let (db, m, core, card) = stopped(
+            "talk_stop_approval_card",
+            c,
+            rs! { bash("call_again", cmd), says("I asked again.") },
+        )
+        .await;
+        assert!(card["todo"]["options"] == json!(["approve", "reject"]));
+        closed(&core, vs(&card, "id"), json!({"option": "approve"})).await;
+        assert!(
+            db_cnt(&db, "memory.call_grants").await == 0 && turns(&db).await == ["interrupted"]
+        );
+        say_ok(&core, "Go on.").await;
+        let (id, res) = results(&last_body(&m)).pop().unwrap();
+        assert!(
+            id == "call_again"
+                && res.contains(CARD)
+                && !in_scratch(&core.home, "ran").is_some_and(|r| r.exists())
+        );
+        let again = on_person(&core).await;
+        assert!(again.len() == 1 && again[0]["id"] != card["id"]);
+    }
+    // 2. Question card closed and late answer starts no turn.
+    {
+        let (db, m, core, card) = stopped(
+            "talk_stop_question_card",
+            ("call_ask", "clarify", json!({"question": "Which day?"})),
+            vec![],
+        )
+        .await;
+        assert!(card["title"] == "Which day?");
+        closed(&core, vs(&card, "id"), json!({"text": "Friday"})).await;
+        assert!(turns(&db).await == ["interrupted"] && m.requests().len() == 2);
+    }
+    // 3. Next turn tells model question is withdrawn, once.
+    {
+        let (_db, m, core, _card) = stopped(
+            "talk_stop_card_withdrawn",
+            ("call_ask", "clarify", json!({"question": "Which day?"})),
+            rs! { says("Noted."), says("Yes.") },
+        )
+        .await;
+        let next = say_ok(&core, "Never mind.").await;
+        let told = heard(
+            requests(&m)[2].last().unwrap(),
+            &next[1].data["user_message"]["content"],
+        );
+        has! { &told; "they are withdrawn, no answer to them will come" };
+        assert!(told.ends_with("\n- Which day?"), "{told}");
+        let later = say(&core, "Are you there?").await;
+        lacks! { &heard(requests(&m)[3].last().unwrap(), &later[1].data["user_message"]["content"]); "withdrawn" };
+    }
 }

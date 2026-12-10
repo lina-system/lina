@@ -28,36 +28,6 @@ afterEach(async () => {
 	mock.restore();
 });
 
-// Contract: a session whose eval tool runs JavaScript starts without connecting Codex Desktop's bundled `node_repl`
-// (a second JavaScript kernel inherited from Codex's config), and one whose eval cannot run JavaScript still connects
-// it. Regression guard: the session's transform context must reach discovery, or the server is spawned as before.
-describe("createAgentSession built-in MCP transforms", () => {
-	it.each<{ lane: string; values: Record<string, unknown>; dropped: string[]; servers: string[] }>([
-		{ lane: "drops it while eval runs JavaScript", values: {}, dropped: ["node_repl"], servers: [] },
-		{
-			lane: "starts it when eval cannot run JavaScript",
-			values: { "eval.js": false },
-			dropped: [],
-			servers: ["node_repl"],
-		},
-	])("Codex's node_repl: $lane", async ({ values, dropped, servers }) => {
-		const project = kit.dir.join("project");
-		// The binary does not exist: a session that keeps the server only fails to spawn it.
-		await Bun.write(
-			kit.dir.join("project", ".codex", "config.toml"),
-			'[mcp_servers.node_repl]\ncommand = "/nonexistent/cua_node/bin/node_repl"\n',
-		);
-		const { mcpManager } = await kit.create({
-			cwd: project,
-			agentDir: project,
-			settings: Settings.isolated({ "browser.enabled": false, "disassembler.backend": "none", ...values }),
-			enableMCP: true,
-		});
-		expect([...mcpManager!.getBuiltinDrops().keys()]).toEqual(dropped);
-		expect(mcpManager!.getAllServerNames()).toEqual(servers);
-	});
-});
-
 // Contract for B1 (interactive MCP deferral): with `hasUI`, MCP discovery is deferred off the first-paint path, so an
 // explicitly requested MCP tool whose server has not connected yet MUST still be a known tool (a deterministic "still
 // connecting" placeholder), not an "unknown tool". Without `hasUI` there is no deferral, so an MCP tool name with no

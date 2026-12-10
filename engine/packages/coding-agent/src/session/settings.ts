@@ -14,7 +14,6 @@ import {
 	SERVICE_TIER_OPENAI_OPTIONS,
 	SERVICE_TIER_OPENAI_VALUES,
 } from "../config/service-tier";
-import { DaemonProviderSlots } from "../daemon/modules/provider-slots";
 import {
 	TINY_MODEL_DEVICE_DEFAULT,
 	TINY_MODEL_DEVICE_SETTING_OPTIONS,
@@ -29,11 +28,10 @@ import { DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS, MAX_WEB_SEARCH_TIMEOUT_SECONDS } fr
 import { compileModelPatterns } from "../utils/model-patterns";
 import { DEFAULT_USAGE_RESERVE_PCT } from "@oh-my-pi/pi-ai/auth-storage";
 import { configureProviderStoreResponses } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
-import { configureCodexAccessPrograms } from "@oh-my-pi/pi-ai/providers/openai-codex/access-programs";
-import { configureProviderMaxInFlightRequests, configureProviderSlotBroker } from "@oh-my-pi/pi-ai/stream";
+import { configureProviderMaxInFlightRequests } from "@oh-my-pi/pi-ai/stream";
 import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
-import { formatKeyHint } from "../ui/keys/hints";
 import { AUTO_THINKING, getConfiguredThinkingLevelMetadata, getThinkingLevelMetadata } from "../thinking/levels";
+import { MAGIC_KEYWORDS, type MagicKeywordId } from "./magic-keywords-table";
 
 const EMPTY_NUMBER_RECORD: Record<string, number> = {};
 const EMPTY_STRING_ARRAYS_RECORD: Record<string, string[]> = {};
@@ -255,8 +253,6 @@ export const cfgProvidersMaxInFlightRequests = register({
 effect(cfgProvidersMaxInFlightRequests, limits =>
 	configureProviderMaxInFlightRequests(normalizeProviderMaxInFlightRequests(limits)),
 );
-// The limits bind every omp process of this config root, through the daemon.
-configureProviderSlotBroker(new DaemonProviderSlots());
 
 export const cfgImagesDescribeForTextModels = register({
 	id: "images.describeForTextModels",
@@ -270,6 +266,136 @@ export const cfgImagesDescribeForTextModels = register({
 			"When an image is attached to a model without vision support, save it under local:// and inject a description from a vision-capable model instead of dropping it",
 	},
 });
+
+export const cfgImagesBlockImages = register({
+	id: "images.blockImages",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "appearance",
+		group: "Images",
+		label: "Block Images",
+		description: "Prevent images from being sent to LLM providers",
+	},
+});
+
+export const cfgStartupQuiet = register({
+	id: "startup.quiet",
+	prepaint: true,
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "interaction",
+		group: "Startup & Updates",
+		label: "Quiet Startup",
+		description: "Skip welcome screen and startup status messages",
+	},
+});
+
+export const cfgGitChildRepoDiscovery = register({
+	id: "git.childRepoDiscovery",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "interaction",
+		group: "Git",
+		label: "Discover Child Repository",
+		description:
+			"Outside a repository, scan direct child directories and adopt a single child checkout for the status line, git/PR lookup, and prompt context.",
+	},
+});
+
+export const cfgThemeDark = register({
+	id: "theme.dark",
+	prepaint: true,
+	type: "string",
+	default: "titanium",
+	ui: {
+		tab: "appearance",
+		group: "Theme",
+		label: "Dark Theme",
+		description: "Theme used when the terminal has a dark background",
+		options: "runtime",
+	},
+});
+
+export const cfgThemeLight = register({
+	id: "theme.light",
+	prepaint: true,
+	type: "string",
+	default: "light",
+	ui: {
+		tab: "appearance",
+		group: "Theme",
+		label: "Light Theme",
+		description: "Theme used when the terminal has a light background",
+		options: "runtime",
+	},
+});
+
+export const cfgSteeringMode = register({
+	id: "steeringMode",
+	type: "enum",
+	values: ["all", "one-at-a-time"] as const,
+	default: "one-at-a-time",
+	ui: {
+		tab: "interaction",
+		group: "Input",
+		label: "Steering Mode",
+		description: "How to process queued messages while agent is working",
+	},
+});
+
+export const cfgFollowUpMode = register({
+	id: "followUpMode",
+	type: "enum",
+	values: ["all", "one-at-a-time"] as const,
+	default: "one-at-a-time",
+	ui: {
+		tab: "interaction",
+		group: "Input",
+		label: "Follow-Up Mode",
+		description: "How to drain follow-up messages after a turn completes",
+	},
+});
+
+export const cfgInterruptMode = register({
+	id: "interruptMode",
+	type: "enum",
+	values: ["immediate", "wait"] as const,
+	default: "immediate",
+	ui: {
+		tab: "interaction",
+		group: "Input",
+		label: "Interrupt Mode",
+		description: "When steering messages interrupt tool execution",
+	},
+});
+
+export const cfgMagicKeywordsEnabled = register({
+	id: "magicKeywords.enabled",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "interaction",
+		group: "Magic Keywords",
+		label: "Magic Keywords",
+		description: `Enable hidden notices for standalone ${MAGIC_KEYWORDS.map(keyword => keyword.word).join(", ")} keywords`,
+	},
+});
+
+/** One `magicKeywords.<id>` toggle per registered keyword, keyed by keyword id. */
+export const cfgMagicKeyword = Object.fromEntries(
+	MAGIC_KEYWORDS.map(keyword => [
+		keyword.id,
+		register({
+			id: `magicKeywords.${keyword.id}`,
+			type: "boolean",
+			default: true,
+			ui: { tab: "interaction", group: "Magic Keywords", label: keyword.label, description: keyword.description },
+		}),
+	]),
+) as Record<MagicKeywordId, Setting<boolean>>;
 
 // ────────────────────────────────────────────────────────────────────────
 // Model
@@ -896,6 +1022,18 @@ export const cfgRetryMaxDelayMs = register({
 	},
 });
 
+export const cfgImagesNoAutoResize = register({
+	id: "images.noAutoResize",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "appearance",
+		group: "Images",
+		label: "No Auto Resize",
+		description: "Do not automatically resize large images before sending them to the model.",
+	},
+});
+
 export const cfgRetryWaitForUsageReset = register({
 	id: "retry.waitForUsageReset",
 	type: "boolean",
@@ -905,7 +1043,7 @@ export const cfgRetryWaitForUsageReset = register({
 		group: "Retry & Fallback",
 		label: "Wait For Usage Reset",
 		get description() {
-			return `Usage-limit waits within retry.maxDelayMs are already allowed. Enable this to also wait past that cap when the provider reports a reset time, such as a 5-hour or weekly quota window. Waits are abortable (${formatKeyHint("escape")}) but also hold subagents, so leave off for unattended runs.`;
+			return "Usage-limit waits within retry.maxDelayMs are already allowed. Enable this to also wait past that cap when the provider reports a reset time, such as a 5-hour or weekly quota window. Waits are abortable (Esc) but also hold subagents, so leave off for unattended runs.";
 		},
 	},
 });
@@ -1365,9 +1503,8 @@ export const cfgProvidersOpenaiCodexDaybreak = register({
 			"Automatically request the Daybreak Blue cyber access program on ChatGPT accounts eligible for it. OpenAI may use content from Daybreak Blue sessions to improve its models. Does not cover dedicated Daybreak Blue models (gpt-daybreak-blue-*), which may still run as Daybreak sessions.",
 	},
 });
-// Sessions pass their own value per request; this process-wide default covers
-// callers without a session stream function (titles, commit messages, memories).
-effect(cfgProvidersOpenaiCodexDaybreak, enabled => configureCodexAccessPrograms(enabled));
+// Sessions pass their own value per request; Daybreak Blue access program tuning is disabled.
+effect(cfgProvidersOpenaiCodexDaybreak, () => {});
 
 export const cfgProvidersCacheRetention = register({
 	id: "providers.cacheRetention",

@@ -3,8 +3,7 @@ import XCTest
 
 final class OutboxTests: XCTestCase {
     func testRetentionAndPrivateModes() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: home) }
+        let home = try makeTempDir(create: false)
         let outbox = Outbox(home: home.path)
         let first = try outbox.writePNG(Data([1, 2, 3]))
         let second = try outbox.writePNG(Data([4]))
@@ -17,16 +16,13 @@ final class OutboxTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: second))
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: second)), Data([4]))
         for (path, mode) in [(home.appendingPathComponent("outbox").path, 0o700), (second, 0o600)] {
-            let attrs = try FileManager.default.attributesOfItem(atPath: path)
-            XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, mode)
+            XCTAssertEqual(try posixMode(of: path), mode)
         }
         try outbox.cleanup(now: now.addingTimeInterval(3600))
         XCTAssertFalse(FileManager.default.fileExists(atPath: second))
     }
     func testOutboxRefusesSymlinkAndDoesNotTraverseChildren() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: home) }
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let home = try makeTempDir()
         let target = home.appendingPathComponent("target")
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         let path = home.appendingPathComponent("outbox")

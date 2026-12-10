@@ -11,7 +11,6 @@ import { type } from "@oh-my-pi/omptype";
 import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import { buildOpenAiNativeHistory } from "@oh-my-pi/pi-agent-core/compaction";
 import type { AssistantMessage, Context, ImageContent, Message } from "@oh-my-pi/pi-ai";
-import { convertMessages } from "@oh-my-pi/pi-ai/providers/google-shared";
 import { buildParams } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import type {
 	ResponseFileSearchToolCall,
@@ -1798,55 +1797,6 @@ describe("SecretObfuscator cross-turn cache stability", () => {
 });
 
 describe("assistant replay thought signatures", () => {
-	// A signature attests to the bytes it was computed over, so a rewritten payload
-	// must not keep it. https://ai.google.dev/gemini-api/docs/thought-signatures
-	it("drops the functionCall signature when obfuscation rewrites the tool call arguments", () => {
-		const secret = "REPLAY_SIGNATURE_SECRET_1234";
-		const obfuscator = new SecretObfuscator([plain(secret)]);
-		const model = getBundledModel<"google-generative-ai">("google", "gemini-3.5-flash");
-		const message = assistant(
-			[
-				{
-					type: "toolCall",
-					id: "call_rewritten",
-					name: "bash",
-					arguments: { command: `deploy --token ${secret}` },
-					thoughtSignature: "c2lnbmVkLW9yaWdpbmFsLWNhbGw=",
-				},
-				{
-					type: "toolCall",
-					id: "call_untouched",
-					name: "grep",
-					arguments: { pattern: "needle" },
-					thoughtSignature: "c2lnbmVkLXVudG91Y2hlZC1jYWxs",
-				},
-			],
-			{ api: model.api, provider: model.provider, model: model.id, stopReason: "toolUse" },
-		);
-
-		const [obfuscated] = obfuscateMessages(obfuscator, [message]) as [AssistantMessage];
-		const [rewritten, untouched] = obfuscated.content;
-		if (rewritten?.type !== "toolCall" || untouched?.type !== "toolCall") {
-			throw new Error("expected two replayed tool calls");
-		}
-		expect(JSON.stringify(rewritten.arguments)).not.toContain(secret);
-		expect(rewritten.thoughtSignature).toBeUndefined();
-		expect(untouched.thoughtSignature).toBe("c2lnbmVkLXVudG91Y2hlZC1jYWxs");
-
-		// On the wire the rewritten call falls back to the provider's unsigned rules.
-		const contents = convertMessages(model, { systemPrompt: [], messages: [obfuscated] });
-		const [rewrittenPart, untouchedPart] = contents.find(entry => entry.role === "model")?.parts ?? [];
-		expect(rewrittenPart?.functionCall?.name).toBe("bash");
-		expect(String(rewrittenPart?.functionCall?.args?.command)).not.toContain(secret);
-		expect(rewrittenPart?.thoughtSignature).not.toBe("c2lnbmVkLW9yaWdpbmFsLWNhbGw=");
-		expect(untouchedPart?.thoughtSignature).toBe("c2lnbmVkLXVudG91Y2hlZC1jYWxs");
-
-		expect(deobfuscateToolArguments(obfuscator, rewritten.arguments)).toEqual({
-			command: `deploy --token ${secret}`,
-		});
-		expect(obfuscateMessages(obfuscator, [obfuscated])).toEqual([obfuscated]);
-	});
-
 	// A chat-completions turn keeps `reasoning_details` on the first thinking block;
 	// they hold every block's raw text and call signatures, so any rewrite drops them.
 	it("drops the turn's reasoning_details envelope when obfuscation rewrites any thinking or arguments", () => {

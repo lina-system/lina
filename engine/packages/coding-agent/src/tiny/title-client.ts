@@ -13,16 +13,8 @@ import * as os from "node:os";
 import { $env, logger, prompt } from "@oh-my-pi/pi-utils";
 import type { Setting } from "../config/registry";
 import { isSettingsInitialized, settings } from "../config/settings";
-
-import { stageRunnerScript } from "../eval/runner-cache";
 import { ModelDownloadActivity } from "../downloads/model-downloads";
 import titleSystemPrompt from "../prompts/system/title-system.md" with { type: "text" };
-import {
-	INFER_CONNECTION_CLOSED,
-	InferConnection,
-	type InferOpenSpec,
-	smokeTestInferWorker,
-} from "../daemon/modules/infer";
 import { inferenceWorkerEnv, resolveWorkerSpawnCmd, SMOKE_TEST_TIMEOUT_MS } from "../subprocess/worker-client";
 import { MLX_DEVICE, resolveTinyModelDevicePreference, tinyMlxSupported, tinyModelDeviceSettingToEnv } from "./device";
 import { tinyModelDtypeSettingToEnv } from "./dtype";
@@ -42,6 +34,34 @@ import {
 	type TinyWorkerResponse,
 } from "./title-protocol";
 import { cfgProvidersTinyModelDevice, cfgProvidersTinyModelDtype } from "../session/settings";
+
+const INFER_CONNECTION_CLOSED = "infer connection closed";
+
+interface InferOpenSpec {
+	key: string;
+	params: Record<string, unknown>;
+}
+
+class InferConnection<Req, _Res> {
+	constructor(
+		_open: () => Promise<InferOpenSpec>,
+		_onMessage: (message: _Res) => void,
+		private readonly onError: (error: Error) => void,
+	) {}
+	send(_req: Req): void {
+		this.onError(new Error("tiny worker daemon inference is disabled"));
+	}
+	abandon(_id: string): void {}
+	async close(): Promise<void> {}
+}
+
+async function stageRunnerScript(_name: string, _ext: string, _content: string): Promise<string> {
+	throw new Error("tiny worker script staging is disabled");
+}
+
+async function smokeTestInferWorker(_spec: InferOpenSpec, _timeoutMs: number): Promise<void> {
+	throw new Error("tiny worker smoke test is disabled");
+}
 
 const TITLE_PREFILL = "<title>";
 const TITLE_CLOSE = "</title>";

@@ -50,8 +50,6 @@ const codex: Model = {
 		endpoint: "https://chatgpt.com/backend-api/codex/responses/compact",
 	},
 };
-const frame = { data: "ZmFrZQ==", mimeType: "image/png", cols: 64, rows: 40, chars: 4 };
-const frameImage = { type: "image", data: "ZmFrZQ==", mimeType: "image/png" };
 const newCompaction = { type: "compaction", encrypted_content: "new_encrypted" };
 
 async function loadLargeSessionEntries(): Promise<SessionEntry[]> {
@@ -455,87 +453,12 @@ describe("compact", () => {
 			},
 			"",
 		],
-		[
-			"snapcompact frames, summarizing the archive text",
-			{ snapcompact: { frames: [frame], totalChars: 31, truncatedChars: 0, text: "Archived snapcompact source" } },
-			"Archived snapcompact source",
-		],
-		[
-			"legacy frame-only snapcompact archive",
-			{ snapcompact: { frames: [frame], totalChars: 4, truncatedChars: 0 } },
-			"",
-		],
 	])("local compaction drops %s from preserveData", async (_name, carried, expectedPrompt) => {
 		const entries = [...archive("Previous summary", { otherState: "keep-me", ...carried }), ...turns([4000, 9000])];
 		const spy = summarize("History summary", "Turn prefix summary", "Short summary");
 		const result = await compact(prepare(entries, { keepRecentTokens: 1000, remoteEnabled: true }), sonnet, "key");
 		expect(promptText(spy)).toContain(expectedPrompt);
 		expect(result.preserveData).toEqual({ otherState: "keep-me" });
-	});
-
-	it("keeps snapcompact archive text when only a split-turn prefix is summarized", async () => {
-		const [oldUser, oldAssistant, retainedUser] = convo("Archived turn", "Archived answer", "Turn spanning archive");
-		const previous = compaction("Split snapcompact frame summary", retainedUser.id, {
-			otherState: "keep-me",
-			snapcompact: { frames: [frame], totalChars: 34, truncatedChars: 0, text: "Archived split snapcompact source" },
-		});
-		const entries = [
-			oldUser,
-			oldAssistant,
-			retainedUser,
-			previous,
-			msg(assistant("Prefix answer")),
-			msg(assistant("Kept answer")),
-		];
-		const preparation = prepare(entries, { keepRecentTokens: 1, remoteEnabled: true });
-		expect(preparation.isSplitTurn).toBe(true);
-		expect(preparation.messagesToSummarize).toHaveLength(0);
-		expect(preparation.turnPrefixMessages).toMatchObject([
-			{ role: "user", content: "Turn spanning archive" },
-			{ role: "assistant", content: [{ type: "text", text: "Prefix answer" }] },
-		]);
-
-		const spy = summarize("Archived history summary", "Turn prefix summary", "Short summary");
-		const result = await compact(preparation, sonnet, "key");
-		expect(promptText(spy)).toContain("Archived split snapcompact source");
-		expect(result.summary).toContain("Archived history summary");
-		expect(result.summary).toContain("Turn prefix summary");
-		expect(result.summary).not.toContain("Archived split snapcompact source");
-		expect(result.summary).not.toContain("No prior history.");
-		expect(result.preserveData).toEqual({ otherState: "keep-me" });
-	});
-
-	it("sends snapcompact archive text to OpenAI remote compaction and strips frames", async () => {
-		const entries = [
-			...archive("Snapcompact frame summary", {
-				otherState: "keep-me",
-				snapcompact: {
-					frames: [frame],
-					totalChars: 38,
-					truncatedChars: 0,
-					text: "Archived remote snapcompact source",
-				},
-			}),
-			...turns([4000, 9000], (text, u) => openaiAssistant(text, gpt51, u)),
-		];
-		const remoteOutput = [userItem("Compacted retained user"), newCompaction];
-		const remote = remoteFetch({ output: remoteOutput });
-		summarize("History summary");
-		const result = await compactWith(prepare(entries, { keepRecentTokens: 1000, remoteEnabled: true }), gpt51, {
-			fetch: remote.fetch,
-		});
-		const input: Array<{ type?: string; role?: string; content?: Array<{ type?: string; text?: string }> }> =
-			remote.body().input;
-		const hasArchive = input.some(
-			item =>
-				item.type === "message" &&
-				item.role === "user" &&
-				item.content?.some(
-					block => block.type === "input_text" && block.text?.includes("Archived remote snapcompact source"),
-				),
-		);
-		expect(hasArchive).toBe(true);
-		expect(result.preserveData).toEqual(preserved(remoteOutput, { otherState: "keep-me" }));
 	});
 });
 
@@ -745,15 +668,11 @@ describe("buildSessionContext", () => {
 		// Keeping from the first entry drops nothing but adds the summary.
 		expect(buildSessionContext([u1, a1, keepFirst, u2, b]).messages.length).toBe(5);
 
-		const latest = compaction("Second summary", u3.id, {
-			snapcompact: { frames: [frame], totalChars: 4, truncatedChars: 0 },
-		});
+		const latest = compaction("Second summary", u3.id);
 		const loaded = buildSessionContext([u1, a1, keepFirst, u2, b, u3, c, latest, ...convo("4", "d")]);
 		expect(loaded.messages.map(m => m.role)).toEqual(["compactionSummary", "user", "assistant", "user", "assistant"]);
-		// Snapcompact frames re-attach as summary images.
 		expect(loaded.messages[0]).toMatchObject({
 			summary: expect.stringContaining("Second summary"),
-			images: [frameImage],
 		});
 	});
 
@@ -761,9 +680,7 @@ describe("buildSessionContext", () => {
 		const [u1, a1] = convo("1", "a");
 		const compact1 = compaction("First summary", u1.id);
 		const u2 = msg(user("2"));
-		const compact2 = compaction("Second summary", u2.id, {
-			snapcompact: { frames: [frame], totalChars: 4, truncatedChars: 0 },
-		});
+		const compact2 = compaction("Second summary", u2.id);
 		const entries = [u1, a1, compact1, u2, compact2, msg(user("3"))];
 
 		// Superseded summaries are elided; only the active compaction keeps its text.
@@ -781,24 +698,10 @@ describe("buildSessionContext", () => {
 		expect(first.summary).not.toContain("First summary");
 		expect(transcript.messages[4]).toMatchObject({
 			summary: expect.stringContaining("Second summary"),
-			images: [frameImage],
 		});
 
 		// LLM context is untouched by the option.
 		expect(buildSessionContext(entries).messages.map(m => m.role)).toEqual(["compactionSummary", "user", "user"]);
-	});
-
-	it("renders a snapcompact frame rescue as one replacement divider", () => {
-		const [u1, a1] = convo("1", "a");
-		const stale = compaction("Oversized archive", u1.id);
-		Object.assign(stale, { method: "snapcompact", tokensBefore: 188_789, tokensAfter: 168_131 });
-		const rebuilt = compaction("Rebuilt archive", u1.id);
-		Object.assign(rebuilt, { method: "snapcompact", tokensBefore: 188_789, tokensAfter: 163_107 });
-
-		const transcript = buildSessionContext([u1, a1, stale, rebuilt], undefined, undefined, { transcript: true });
-		const dividers = transcript.messages.filter(message => message.role === "compactionSummary");
-		expect(dividers).toHaveLength(1);
-		expect(dividers[0]).toMatchObject({ summary: "Rebuilt archive", tokensBefore: 188_789, tokensAfter: 163_107 });
 	});
 
 	it("transcript collapse option elides compacted display history", () => {

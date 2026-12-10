@@ -1,7 +1,5 @@
 import type { Api, AssistantMessage, ImageContent, Model } from "@oh-my-pi/pi-ai";
 import { renderDemotedThinking } from "@oh-my-pi/pi-ai/dialect/demotion";
-import { isFactoryDroidGeminiWire, keepsFactoryGeminiReasoning } from "@oh-my-pi/pi-ai/providers/factory-droid/gemini";
-import { ollamaChatDropsOwnThinking } from "@oh-my-pi/pi-ai/providers/ollama";
 import {
 	completionsDropsOwnThinking,
 	getReasoningOpaqueReplay,
@@ -18,12 +16,12 @@ import {
 	shouldDropTruncatedThinkingOnlyAssistant,
 } from "@oh-my-pi/pi-ai/providers/transform-messages";
 import { parseReasoningDetailsSignature, replaysSignedReasoningText } from "@oh-my-pi/pi-ai/utils/reasoning-source";
+import { resolveImageTokenization, type ImageTokenization } from "@oh-my-pi/pi-catalog/compat/image-tokenization";
 import { resolveThinkingReplayTokens, type ThinkingReplayTokens } from "@oh-my-pi/pi-catalog/compat/thinking-replay";
 import type { ModelTokenizer } from "@oh-my-pi/pi-catalog/types";
 import * as natives from "@oh-my-pi/pi-natives";
 import { isRecord, materializeString, stringifyJson } from "@oh-my-pi/pi-utils";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 import { isEstimateCacheable, messageEstimateVersion } from "./compaction/message-cache";
 import { base64ImageSize, estimateImageTokens, type ImageDetail, type ImageSize } from "./image-tokens";
 import type { AgentMessage } from "./types";
@@ -54,14 +52,22 @@ export function tokenizerEncodingForModel(model: Pick<Model, "tokenizer"> | null
 	return model?.tokenizer ? NATIVE_ENCODING[model.tokenizer] : null;
 }
 
-type TokenizerModel = Pick<Model, "tokenizer"> &
-	snapcompact.ShapeTarget & {
-		compat?: Model["compat"];
-		compatConfig?: Model["compatConfig"];
-		thinking?: Model["thinking"];
-		reasoning?: boolean;
-		requestModelId?: string;
-	};
+type TokenizerModel = Pick<Model, "tokenizer"> & {
+	api?: Api;
+	provider?: string;
+	id?: string;
+	compat?: Model["compat"];
+	compatConfig?: Model["compatConfig"];
+	thinking?: Model["thinking"];
+	reasoning?: boolean;
+	requestModelId?: string;
+};
+
+const FRAME_TOKEN_ESTIMATE = 1_568;
+
+function resolveFrameBillingKey(rule: ImageTokenization | undefined): string {
+	return rule ? JSON.stringify(rule) : "default";
+}
 
 /** The api/provider/model a {@link Tokenizer} counts for. */
 interface ModelIdentity {
@@ -265,19 +271,17 @@ function createMessageCounter(options: natives.MessageCounterOptions): natives.M
  */
 function messageCounterOptions(
 	encoding: natives.Encoding | null,
-	frameBilling: snapcompact.FrameBilling,
+	imageRule: ImageTokenization | undefined,
 	model: ModelIdentity | undefined,
 ): natives.MessageCounterOptions {
 	return {
 		encoding: encoding ?? undefined,
 		estimate: testEnv,
-		// {@link Tokenizer.imageTokens} for an image block a request carries.
 		image: image =>
-			isImageBlock(image) ? estimateImageTokens(base64ImageSize(image.data), image.detail, frameBilling.rule) : 0,
-		// One snapcompact frame at the model's price for its pixel size; unreadable frames cost the ceiling.
+			isImageBlock(image) ? estimateImageTokens(base64ImageSize(image.data), image.detail, imageRule) : 0,
 		frame: data => {
 			const size = base64ImageSize(data);
-			return size ? snapcompact.frameTokens(frameBilling, size) : snapcompact.FRAME_TOKEN_ESTIMATE;
+			return size ? estimateImageTokens(size, undefined, imageRule) : FRAME_TOKEN_ESTIMATE;
 		},
 		// The visible text a demoted thinking block is sent as; empty thinking is dropped.
 		demote: thinking => (model && thinking.trim() ? renderDemotedThinking(model.id, thinking) : undefined),
@@ -349,7 +353,7 @@ interface MessageEstimate {
  */
 export class Tokenizer {
 	readonly #encoding: natives.Encoding | null;
-	readonly #frameBilling: snapcompact.FrameBilling;
+	readonly #imageRule: ImageTokenization | undefined;
 	readonly frameBillingKey: string;
 	readonly #reasoningReader: ModelIdentity | undefined;
 	/** The counted model's identity, set even when filtering leaves no reasoning reader. */
@@ -358,7 +362,6 @@ export class Tokenizer {
 	readonly #filtersReasoningHistory: boolean;
 	/** Which turns the reader's encoder rebuilds a stripped reasoning item for, carrying the thinking text. */
 	readonly #rebuiltThinkingTurns: RebuiltThinkingTurns | null;
-	readonly #dropsOllamaThinking: boolean;
 	readonly #dropsCompletionsThinking: boolean;
 	readonly #opaqueReplayPolicy: "none" | "optional" | "always";
 	/** Claude's own API and prefix-bound hosts keep another model's signature from their deployment. */
@@ -404,13 +407,12 @@ export class Tokenizer {
 	 */
 	constructor(model?: TokenizerModel | null, options?: TokenizerOptions) {
 		this.#encoding = tokenizerEncodingForModel(model);
-		this.#frameBilling = snapcompact.frameBilling(model ?? undefined);
-		this.frameBillingKey = snapcompact.frameBillingKey(this.#frameBilling);
+		this.#imageRule = model ? resolveImageTokenization(model) : undefined;
+		this.frameBillingKey = resolveFrameBillingKey(this.#imageRule);
 		this.#reasoningReader = reasoningReplayReader(model);
 		this.#model = modelIdentity(model);
 		this.#filtersReasoningHistory = filtersReasoningHistory(model);
 		this.#rebuiltThinkingTurns = rebuiltThinkingTurns(model);
-		this.#dropsOllamaThinking = ollamaChatDropsOwnThinking(model);
 		this.#dropsCompletionsThinking = completionsDropsOwnThinking(model);
 		this.#opaqueReplayPolicy = opaqueReplayPolicy(model);
 		const compat = model?.compat;
@@ -418,14 +420,11 @@ export class Tokenizer {
 			model?.api === "anthropic-messages" &&
 			((compat !== undefined && "officialEndpoint" in compat && compat.officialEndpoint) ||
 				model.thinking?.prefixBinding === true);
-		this.#factoryGeminiWire =
-			model?.api === "factory-droid-agent" &&
-			model.id !== undefined &&
-			isFactoryDroidGeminiWire({ id: model.id, requestModelId: model.requestModelId });
+		this.#factoryGeminiWire = false;
 		this.reasoningReplayKey = reasoningReplayKey(model);
 		this.thinkingReplayTokens = resolveThinkingReplayTokens(model ?? {});
 		this.nativeHistoryReplay = options?.nativeHistoryReplay ?? true;
-		this.#counter = createMessageCounter(messageCounterOptions(this.#encoding, this.#frameBilling, this.#model));
+		this.#counter = createMessageCounter(messageCounterOptions(this.#encoding, this.#imageRule, this.#model));
 	}
 
 	get encoding(): natives.Encoding | null {
@@ -510,7 +509,7 @@ export class Tokenizer {
 	 * catalog image rule, or the generic estimate when it has none.
 	 */
 	imageTokens(size: ImageSize | null | undefined, detail?: ImageDetail): number {
-		return estimateImageTokens(size, detail, this.#frameBilling.rule);
+		return estimateImageTokens(size, detail, this.#imageRule);
 	}
 
 	/**
@@ -541,7 +540,7 @@ export class Tokenizer {
 	#receivesReasoningPayload(message: AssistantMessage): boolean {
 		const reader = this.#reasoningReader;
 		if (reader === undefined) return true;
-		if (this.#factoryGeminiWire) return keepsFactoryGeminiReasoning(message);
+		if (this.#factoryGeminiWire) return false;
 		return !dropsForeignReasoningPayload(message, reader);
 	}
 
@@ -696,12 +695,6 @@ export class Tokenizer {
 			return rebuilt ? natives.ThinkingReplay.Text : natives.ThinkingReplay.Dropped;
 		}
 		const reader = this.#reasoningReader;
-		if (reader?.api === "ollama-chat") {
-			// `transformMessages` drops another model's empty thinking and demotes
-			// the rest to visible text; only the reader's own thinking stays native.
-			if (!isSameModelTurn(message, reader)) return natives.ThinkingReplay.Demoted;
-			if (this.#dropsOllamaThinking) return natives.ThinkingReplay.Dropped;
-		}
 		// Chat-completions drops its own thinking unless LiteLLM replays it in
 		// `thinking_blocks` or signed `reasoning_details` text replays with it.
 		if (this.#dropsCompletionsThinking && reader !== undefined && isSameModelTurn(message, reader)) {
@@ -742,12 +735,11 @@ export class Tokenizer {
 	countsAlike(model: TokenizerModel | null | undefined, options?: TokenizerOptions): boolean {
 		return (
 			tokenizerEncodingForModel(model) === this.#encoding &&
-			snapcompact.frameBillingKey(snapcompact.frameBilling(model ?? undefined)) === this.frameBillingKey &&
+			resolveFrameBillingKey(model ? resolveImageTokenization(model) : undefined) === this.frameBillingKey &&
 			reasoningReplayKey(model) === this.reasoningReplayKey &&
 			filtersReasoningHistory(model) === this.#filtersReasoningHistory &&
 			rebuiltThinkingTurns(model) === this.#rebuiltThinkingTurns &&
 			resolveThinkingReplayTokens(model ?? {}) === this.thinkingReplayTokens &&
-			ollamaChatDropsOwnThinking(model) === this.#dropsOllamaThinking &&
 			completionsDropsOwnThinking(model) === this.#dropsCompletionsThinking &&
 			opaqueReplayPolicy(model) === this.#opaqueReplayPolicy &&
 			(options?.nativeHistoryReplay ?? true) === this.nativeHistoryReplay

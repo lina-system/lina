@@ -2,12 +2,12 @@ import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import {
 	type CompactionPreparation,
 	type CompactionSettings,
+	createFileOps,
 	DEFAULT_COMPACTION_SETTINGS,
 } from "@oh-my-pi/pi-agent-core/compaction";
 import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import * as ai from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 import { vi } from "bun:test";
 import { createAssistantMessage } from "../helpers";
 
@@ -46,7 +46,7 @@ export function makePreparation(
 		recentMessages: [userMessage("recent msg")],
 		isSplitTurn: false,
 		tokensBefore: 12_345,
-		fileOps: snapcompact.createFileOps(),
+		fileOps: createFileOps(),
 		settings: { ...DEFAULT_COMPACTION_SETTINGS, remoteEnabled: false, ...settings },
 		...overrides,
 	};

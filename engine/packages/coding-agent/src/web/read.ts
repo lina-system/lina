@@ -7,7 +7,6 @@ import {
 	type ReaderResponse,
 } from "@oh-my-pi/pi-natives";
 import { ToolAbortError } from "../tools/tool-errors";
-import { browse } from "./browse";
 import { HttpSession } from "./http-session";
 
 /** Default cookie jar for reads without an explicit session or transport. */
@@ -53,7 +52,7 @@ export async function readUrl(url: string, options: ReadOptions): Promise<ReadOu
 	callerHeaders.delete("user-agent");
 	const reader = new Reader({
 		...readerOptions,
-		browser: !fetchOverride && readerOptions.browser,
+		browser: false,
 		userAgents: userAgent === null ? readerOptions.userAgents : [userAgent],
 	});
 	let step = reader.open(url);
@@ -65,8 +64,14 @@ export async function readUrl(url: string, options: ReadOptions): Promise<ReadOu
 		if (!target) throw new Error(`Web reader ${step.kind} step is missing its URL`);
 		let response: ReaderResponse;
 		if (step.kind === "browse") {
-			response = await browse(target, signal ?? new AbortController().signal, timeoutMs);
-			pageStatus = response.status;
+			response = {
+				url: target,
+				status: 0,
+				headers: [],
+				body: new Uint8Array(),
+				error: "Headless browser fallback is unavailable",
+			} as unknown as ReaderResponse;
+			pageStatus = 0;
 		} else {
 			// A compressed refetch repeats the caller's own request.
 			const initial = step.purpose === "page" || step.purpose === "refetch";

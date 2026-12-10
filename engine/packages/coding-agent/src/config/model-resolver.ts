@@ -25,7 +25,7 @@ import type { ModelSpeed } from "./service-tier";
  */
 
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
-import type { ModelRoleLookup } from "../modes/view-model/overlays/model-browser";
+import type { ModelRoleLookup } from "./model-roles";
 import type { Api, Model, ModelSpec } from "@oh-my-pi/pi-ai";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { roleDefaultModels } from "@oh-my-pi/pi-catalog/compat/behavior";

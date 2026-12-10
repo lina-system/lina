@@ -9,7 +9,6 @@ import {
 	resolveBlobRefsInEntries,
 } from "@oh-my-pi/pi-coding-agent/session/session-loader";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 
 const timestamp = new Date(0).toISOString();
 const header = { type: "session", version: 3, id: "session", timestamp, cwd: "/tmp" };
@@ -73,17 +72,6 @@ describe("read-only session blob hydration", () => {
 	});
 
 	it.each([
-		{
-			name: "archived snapcompact frames",
-			preserveData: (ref: string) => ({
-				[snapcompact.PRESERVE_KEY]: {
-					frames: [{ data: ref, mimeType: "image/png", cols: 1, rows: 1, chars: 1 }],
-					totalChars: 1,
-					truncatedChars: 0,
-					text: "archived source",
-				},
-			}),
-		},
 		{
 			name: "a remote-compaction replacement history",
 			preserveData: (ref: string) => ({

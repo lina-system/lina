@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import * as path from "node:path";
 import { clearCache as clearFsCache } from "@oh-my-pi/pi-coding-agent/capability/fs";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgEvalJs } from "@oh-my-pi/pi-coding-agent/eval/settings";
 import { loadAllMCPConfigs } from "@oh-my-pi/pi-coding-agent/mcp/config";
 import { cfgMcpBuiltinTransforms } from "@oh-my-pi/pi-coding-agent/mcp/settings";
 import { resolveMCPTransformContext } from "@oh-my-pi/pi-coding-agent/mcp/transforms";
@@ -89,13 +88,10 @@ describe("built-in MCP transforms", () => {
 		expect(dropped).toEqual(["codex_win"]);
 	});
 
-	test("the session context follows mcp.builtinTransforms and eval.js", () => {
+	test("the session context follows mcp.builtinTransforms", () => {
 		const settings = Settings.isolated();
-		expect(resolveMCPTransformContext(settings, { evalActive: true })).toEqual({ evalJs: true });
-		expect(resolveMCPTransformContext(settings, { evalActive: false })).toEqual({ evalJs: false });
-
-		cfgEvalJs.set(settings, false);
 		expect(resolveMCPTransformContext(settings, { evalActive: true })).toEqual({ evalJs: false });
+		expect(resolveMCPTransformContext(settings, { evalActive: false })).toEqual({ evalJs: false });
 
 		cfgMcpBuiltinTransforms.set(settings, false);
 		expect(resolveMCPTransformContext(settings, { evalActive: true })).toBeUndefined();

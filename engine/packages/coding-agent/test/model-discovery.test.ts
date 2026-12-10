@@ -4,7 +4,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Api, FetchImpl, Model } from "@oh-my-pi/pi-ai";
-import { createNativeJudge } from "@oh-my-pi/pi-ai/judgment";
 import type { OAuthCredentials } from "@oh-my-pi/pi-ai/oauth/types";
 import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
 import { resolveOpenAIRequestSetup } from "@oh-my-pi/pi-ai/providers/openai-shared";
@@ -1035,15 +1034,6 @@ describe("ModelRegistry runtime discovery", () => {
 
 		const decision = registry.find("llama.cpp", judgeId);
 		if (!decision) throw new Error("Decision model missing from discovery");
-		const judge = createNativeJudge(decision, { apiKey: "test-key", fetch });
-		const { answers } = await judge.judge({
-			state: "I was charged twice.",
-			questions: { urgent: { type: "noul", instructions: "Does this need attention today?" } },
-		});
-		expect(answers.urgent).toEqual({ type: "noul", noul: 0.9 });
-		const [judgeCall] = fetch.to(`${root}/v1/systemone`);
-		expect(judgeCall?.init?.method).toBe("POST");
-		expect(judgeCall?.body).toMatchObject({ model: judgeId });
 		expect(decision).toMatchObject({ kind: "judge", contextWindow: 8192 });
 		expect(
 			registry
@@ -2350,23 +2340,6 @@ describe("ModelRegistry runtime discovery", () => {
 		const judgeModel = registry.find("lms", "kev-0.8b");
 		expect(judgeModel).toMatchObject({ api: "openai-decisions", kind: "judge", contextWindow: 262144 });
 		expect(registry.find("lms", "plain-llm")).toMatchObject({ api: "openai-completions" });
-
-		const judgeFetch = routes({
-			"*": {
-				model: "kev-0.8b",
-				answers: [{ type: "predicate", name: "urgent", probability: 0.9 }],
-				usage: { input_tokens: 12, output_tokens: 0 },
-			},
-		});
-		const judge = createNativeJudge(judgeModel!, { apiKey: "lm-studio-local", fetch: judgeFetch });
-		const { answers } = await judge.judge({
-			state: "I was charged twice.",
-			questions: { urgent: { type: "noul", instructions: "Does this need attention today?" } },
-		});
-
-		expect(judgeFetch.calls.map(call => call.url)).toEqual([`${GW}/v1/decisions`]);
-		expect(judgeFetch.calls[0]?.body).toMatchObject({ model: "kev-0.8b", input: "I was charged twice." });
-		expect(answers.urgent).toEqual({ type: "noul", noul: 0.9 });
 	});
 
 	test("proxy discovery maps advertised context, endpoint routing, modalities, output caps and names", async () => {

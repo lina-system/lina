@@ -14,7 +14,6 @@ import {
 } from "@oh-my-pi/pi-coding-agent/exec/bash-executor";
 import * as direnvModule from "@oh-my-pi/pi-coding-agent/exec/direnv";
 import { cfgBashDirenvLoadTimeoutMs, cfgShellPath } from "@oh-my-pi/pi-coding-agent/exec/settings";
-import { evaluateLoopCondition } from "@oh-my-pi/pi-coding-agent/modes/loop-condition";
 import {
 	defaultShellVizPreferences,
 	persistedShellTrace,
@@ -489,81 +488,6 @@ describe("executeBash", () => {
 		expect(result.output).not.toContain("fish-login-side-effect");
 	});
 
-	it.skipIf(!pty || !zshPath)("runs zsh shortcut commands on a headless PTY with a color-capable TTY", async () => {
-		fs.writeFileSync(path.join(tempDir, ".zshrc"), "alias pi_pty_alias='printf pty-alias-ok'\n");
-		pinShell(zshPath!, zshEnv(tempDir));
-		const rawChunks: string[] = [];
-		const result = await run("pi_pty_alias; [ -t 1 ] && printf ' is-tty'; printf ' \\033[31mred\\033[0m'", {
-			timeout: 15000,
-			sessionKey: "zsh-pty",
-			useUserShell: true,
-			pty: { cols: 80, rows: 24, onChunk: chunk => rawChunks.push(chunk) },
-		});
-		expect(result).toMatchObject({ cancelled: false, exitCode: 0 });
-		expect(result.output).toContain("pty-alias-ok");
-		expect(result.output).toContain("is-tty");
-		// Captured output stays sanitized; raw ANSI reaches the renderer callback.
-		expect(result.output).not.toContain("\u001b[31m");
-		expect(rawChunks.join("")).toContain("\u001b[31mred\u001b[0m");
-	});
-
-	it.skipIf(!pty || !zshPath)(
-		"lets the user answer a prompt in a zsh shortcut command through the PTY stdin writer (#17210)",
-		async () => {
-			// Without any startup file zsh-newuser-install (Debian/Ubuntu) blocks on a menu first.
-			fs.writeFileSync(path.join(tempDir, ".zshrc"), "");
-			pinShell(zshPath!, zshEnv(tempDir));
-			// Answer once the prompt is on screen and stdin is writable, in either callback order.
-			let screen = "";
-			let write: ((data: string) => void) | undefined;
-			let answered = false;
-			const answer = () => {
-				if (answered || !write || !screen.includes("Choose [Y/n]:")) return;
-				answered = true;
-				write("y");
-			};
-			const result = await run("printf 'Choose [Y/n]: '; read -k 1 answer; printf '\\nANSWER=%s\\n' \"$answer\"", {
-				timeout: 15000,
-				useUserShell: true,
-				pty: {
-					cols: 80,
-					rows: 24,
-					onStdin: writer => {
-						write = writer;
-						answer();
-					},
-					onChunk: chunk => {
-						screen += chunk;
-						answer();
-					},
-				},
-			});
-			expect(result.timedOut).toBeUndefined();
-			expect(result.exitCode).toBe(0);
-			expect(result.output).toContain("ANSWER=y");
-		},
-	);
-
-	it.skipIf(!pty || !zshPath)(
-		"answers a terminal cursor query from a zsh shortcut command so the probe gets its reply (#10214)",
-		async () => {
-			fs.writeFileSync(path.join(tempDir, ".zshrc"), "");
-			pinShell(zshPath!, zshEnv(tempDir));
-			// The probe writes a cursor-position query and waits 3 s for the reply, as gh's terminal probe does.
-			const result = await run(
-				"printf '\\033[6n'; if read -t 3 -s -d R pos; then echo cursor-reply-ok; else echo no-cursor-reply; fi",
-				{
-					timeout: 15000,
-					sessionKey: "zsh-query",
-					useUserShell: true,
-					pty: { cols: 80, rows: 24, onChunk: () => {} },
-				},
-			);
-			expect(result.cancelled).toBe(false);
-			expect(result.output).toContain("cursor-reply-ok");
-		},
-	);
-
 	itUnix("returns a real PID for background external commands", async () => {
 		// Redirected so the job does not hold the output pipe open.
 		const result = await run(`${shellQuote(sleepBin)} 30 >/dev/null 2>&1 & echo $!`);
@@ -623,76 +547,6 @@ describe("executeBash", () => {
 		vi.restoreAllMocks();
 		await run("export PI_AFTER_ABORT=still_persistent", { sessionKey });
 		expect((await run("printf '%s\n' \"$PI_AFTER_ABORT\"", { sessionKey })).output.trim()).toBe("still_persistent");
-	});
-
-	it("releases a session's own and namespaced shells, leaving other sessions alone", async () => {
-		// Shells live under the session key or `<label>:<session id>` (a /loop condition uses
-		// `loop-condition:<id>`). Release collects both; other sessions' shells are kept.
-		const id = crypto.randomUUID();
-		const other = crypto.randomUUID();
-		const colonId = `/work/repo:${crypto.randomUUID()}`; // session ids may contain a colon
-		const pathLike = `/work/repo:${id}`; // a path prefix is no namespace of `id`
-		const cont = { kind: "continue" } as const;
-		const runIn = (sessionKey: string, command: string) => run(command, { sessionKey });
-		const loop = (sessionId: string, command: string) =>
-			evaluateLoopCondition({ command, until: false }, { cwd: tempDir, timeoutMs: 5000, sessionId });
-		try {
-			for (const [key, name] of [
-				[id, "PI_PLAIN"],
-				[other, "PI_OTHER"],
-				[pathLike, "PI_PATH_KEY"],
-				[colonId, "PI_COLON"],
-			]) {
-				await runIn(key, `${name}=kept`);
-				if (key !== pathLike) expect(await loop(key, `${name}_LOOP=kept`)).toEqual(cont);
-			}
-			releaseShellSessions(id);
-			releaseShellSessions(colonId);
-			for (const [key, name] of [
-				[id, "PI_PLAIN"],
-				[colonId, "PI_COLON"],
-			]) {
-				expect((await runIn(key, `printf "[%s]" "$${name}"`)).output).toBe("[]");
-				expect(await loop(key, `test -z "$${name}_LOOP"`)).toEqual(cont);
-			}
-			expect((await runIn(pathLike, 'printf "[%s]" "$PI_PATH_KEY"')).output).toBe("[kept]");
-			expect((await runIn(other, 'printf "[%s]" "$PI_OTHER"')).output).toBe("[kept]");
-			expect(await loop(other, 'test "$PI_OTHER_LOOP" = kept')).toEqual(cont);
-		} finally {
-			for (const key of [id, other, colonId, pathLike]) releaseShellSessions(key);
-		}
-	});
-
-	itUnix("retains live background jobs when an in-use namespaced shell is released before settling", async () => {
-		const id = crypto.randomUUID();
-		const pidFile = path.join(tempDir, "pid");
-		const gateFile = path.join(tempDir, "gate");
-		const liveJobsSpy = vi.spyOn(piNatives.Shell.prototype, "liveBackgroundJobCount");
-		const loop = (command: string) =>
-			evaluateLoopCondition({ command, until: false }, { cwd: tempDir, timeoutMs: 5000, sessionId: id });
-		let pid: number | undefined;
-		try {
-			const pending = loop(
-				`PI_IN_USE_LOOP=kept; ${shellQuote(sleepBin)} 30 >/dev/null 2>&1 & echo $! > ${shellQuote(pidFile)}; while [ ! -f ${shellQuote(gateFile)} ]; do sleep 0.02; done`,
-			);
-			pid = await waitForPid(pidFile);
-			// The cached key goes now; the shell cannot be retained while still in use.
-			releaseShellSessions(id);
-			expect(liveJobsSpy).not.toHaveBeenCalled();
-			fs.writeFileSync(gateFile, "ok");
-			expect(await pending).toEqual({ kind: "continue" });
-			expect(liveJobsSpy).toHaveBeenCalledTimes(1);
-			// Drop the spy's `mock.contexts` so it does not keep the released Shell alive across gc.
-			liveJobsSpy.mockRestore();
-			// A follow-up starts a fresh shell; the released one stays retained while its child runs.
-			expect(await loop('test -z "$PI_IN_USE_LOOP"')).toEqual({ kind: "continue" });
-			Bun.gc(true);
-			await Bun.sleep(50);
-			expect(isAlive(pid)).toBe(true);
-		} finally {
-			killPid(pid);
-			releaseShellSessions(id);
-		}
 	});
 
 	it("aborts the shell without aborting its native signal when the JavaScript timeout fallback wins", async () => {

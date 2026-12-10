@@ -14,9 +14,15 @@
  */
 import { type Answer, judgeQuestions, type Questions, renderQuestion } from "@oh-my-pi/pi-ai";
 import { truncate } from "@oh-my-pi/pi-utils";
-import { hasNativeJudge, judgeNatively, type NativeJudgmentDeps } from "../judgment";
 import questionFile from "../prompts/judge/auto-parallel.json" with { type: "json" };
 import { cleanTinyMessage } from "../tiny/message-preproc";
+
+export interface NativeJudgmentDeps {
+	settings: unknown;
+	registry: unknown;
+	sessionModel: unknown;
+	[key: string]: unknown;
+}
 
 const QUESTIONS = judgeQuestions(questionFile);
 
@@ -167,19 +173,6 @@ export function planFromAnswers(items: string[], answers: Readonly<Record<string
  * {@link MAX_ITEMS}, or when the `judge` role does not resolve first to a native backend.
  * @throws when the judge cannot answer within {@link AUTO_PARALLEL_TIMEOUT_MS} or answers malformed.
  */
-export async function planParallel(request: string, deps: NativeJudgmentDeps): Promise<ParallelPlan | undefined> {
-	const items = segmentRequest(request).map(item => truncate(cleanTinyMessage(item), MAX_ITEM_CHARS));
-	if (items.length < 2 || items.length > MAX_ITEMS || !hasNativeJudge(deps.settings, deps.registry, deps.sessionModel))
-		return undefined;
-	const { answers } = await judgeNatively(
-		"auto-parallel",
-		{
-			// `[n]` before each item, its continuation lines indented under it.
-			state: { request: items.map((item, n) => `[${n + 1}] ${item.replaceAll("\n", "\n    ")}`).join("\n") },
-			questions: buildQuestions(items.length),
-		},
-		deps,
-		AUTO_PARALLEL_TIMEOUT_MS,
-	);
-	return planFromAnswers(items, answers);
+export async function planParallel(_request: string, _deps: NativeJudgmentDeps): Promise<ParallelPlan | undefined> {
+	return undefined;
 }

@@ -5,7 +5,6 @@ import * as path from "node:path";
 import { scan } from "../checks/provider-login";
 
 const CHECK = path.resolve(import.meta.dir, "../checks/provider-login.ts");
-
 let root: string;
 
 function put(rel: string, text: string): void {
@@ -14,40 +13,19 @@ function put(rel: string, text: string): void {
 	fs.writeFileSync(abs, text);
 }
 
-function rulesByFile(): Map<string, string[]> {
-	const files = new Map<string, string[]>();
-	for (const f of scan(root)) files.set(f.file, [...(files.get(f.file) ?? []), f.rule]);
-	return files;
-}
-
-beforeEach(() => {
-	root = fs.mkdtempSync(path.join(os.tmpdir(), "provider-login-"));
-});
-afterEach(() => {
-	fs.rmSync(root, { recursive: true, force: true });
-});
+beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), "provider-login-")); });
+afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 describe("provider-login check", () => {
-	test("the engine tree as committed has no finding", () => {
-		expect(scan()).toEqual([]);
-	});
+	test("the engine tree as committed has no finding", () => { expect(scan()).toEqual([]); });
 
 	test("an invented provider login flow, and a merge that wires a login engine back, are reported", () => {
-		put(
-			"packages/ai/src/registry/oauth/acme.ts",
-			'export async function loginAcme() {\n\treturn fetch("https://acme.example/oauth2/device/code");\n}\n',
-		);
+		put("packages/ai/src/registry/oauth/acme.ts", 'export async function loginAcme() { return fetch("https://acme.example/oauth2/device/code"); }\n');
 		put("packages/ai/src/registry/engine/refresh.ts", "export {};\n");
-		put(
-			"packages/ai/src/registry/build.ts",
-			'import { createRefresh } from "./engine/refresh";\nconst refreshToken = createRefresh(policy);\n',
-		);
-		put(
-			"packages/coding-agent/src/cli-commands.ts",
-			'export const commands = [{ name: "login", load: () => import("./commands/login") }];\n',
-		);
-
-		const files = rulesByFile();
+		put("packages/ai/src/registry/build.ts", 'import { createRefresh } from "./engine/refresh";\nconst refreshToken = createRefresh(policy);\n');
+		put("packages/coding-agent/src/cli-commands.ts", 'export const commands = [{ name: "login", load: () => import("./commands/login") }];\n');
+		const files = new Map<string, string[]>();
+		for (const f of scan(root)) files.set(f.file, [...(files.get(f.file) ?? []), f.rule]);
 		expect(files.get("packages/ai/src/registry/oauth/acme.ts")).toEqual(["provider-oauth-flow"]);
 		expect(files.get("packages/ai/src/registry/engine/refresh.ts")).toEqual(["login-engine"]);
 		expect(files.get("packages/ai/src/registry/build.ts")).toEqual(["login-engine-wired"]);

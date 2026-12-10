@@ -1,7 +1,6 @@
 // A declining model's output must never reach the final turn, gateway client, or replay.
 import { describe, expect, it } from "bun:test";
 import { type AnthropicOptions, streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { encodeStream } from "@oh-my-pi/pi-ai/providers/anthropic-messages-server";
 import type { MessageParam } from "@oh-my-pi/pi-ai/providers/anthropic-wire";
 import type { AssistantMessageEvent, FetchImpl } from "@oh-my-pi/pi-ai/types";
 import { type AnthropicEvent, textBlock, thinkingBlock, toolUseBlock, wholeBlock } from "./helpers/tai10-anthropic";
@@ -125,16 +124,6 @@ describe("server-side fallback handoff", () => {
 		expect(message.stopReason).toBe("error");
 		expect(message.content.some(block => block.type === "toolCall")).toBe(false);
 		expect(toolCallIds(events)).toEqual([]);
-	});
-
-	it("never forwards the declined call to a gateway client", async () => {
-		const { options } = scriptedAnthropic([servedTurnEvents]);
-		const sse = await new Response(
-			encodeStream(streamAnthropic(model, { messages: [user] }, { ...options, fallbacks }), "claude-fable-5"),
-		).text();
-
-		expect(sse).toContain("toolu_served");
-		expect(sse).not.toContain("toolu_declined");
 	});
 
 	it.each([

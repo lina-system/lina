@@ -13,7 +13,6 @@
  *   5. always         — `alwaysApply === true`
  *   6. rulebook       — has a `description`
  */
-import type { TtsrManager } from "../export/ttsr";
 import { BUILTIN_DEFAULTS_PROVIDER_ID, type Rule, ruleAppliesToAgent } from "./rule";
 
 export interface RuleBuckets {
@@ -46,14 +45,10 @@ export function disabledRuleNames(disabledRules: readonly string[] | undefined):
 	return disabled;
 }
 
-/**
- * Filter and bucket rules, registering TTSR rules on `ttsrManager` as a side
- * effect. Disabled rules are dropped before any bucket assignment, so a
- * disabled rule is neither matched as TTSR nor surfaced via `rule://`.
- */
+/** Filter and bucket rules into always-apply and rulebook buckets. */
 export function bucketRules(
 	rules: readonly Rule[],
-	ttsrManager: TtsrManager,
+	_ttsrManager?: unknown,
 	options: BucketRulesOptions = {},
 ): RuleBuckets {
 	const includeBuiltin = options.builtinRules !== false;
@@ -67,17 +62,10 @@ export function bucketRules(
 		includedRules.push(rule);
 	}
 
-	const replacedTtsrNames = options.replaceTtsrRules ? ttsrManager.replaceRules(includedRules) : undefined;
 	const rulebookRules: Rule[] = [];
 	const alwaysApplyRules: Rule[] = [];
 
 	for (const rule of includedRules) {
-		const hasTtsrCondition =
-			(rule.condition && rule.condition.length > 0) ||
-			(rule.astCondition && rule.astCondition.length > 0) ||
-			rule.question !== undefined;
-		const isTtsrRule = hasTtsrCondition ? (replacedTtsrNames?.has(rule.name) ?? ttsrManager.addRule(rule)) : false;
-		if (isTtsrRule) continue;
 		if (rule.alwaysApply === true) {
 			alwaysApplyRules.push(rule);
 			continue;

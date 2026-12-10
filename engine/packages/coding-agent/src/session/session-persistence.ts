@@ -1,7 +1,6 @@
 import type { CursorHistoryPayload } from "@oh-my-pi/pi-ai";
 import { isAnthropicServerToolHistoryBlock } from "@oh-my-pi/pi-ai/providers/anthropic-wire";
 import { countNewlines, isRecord, stringifyJson } from "@oh-my-pi/pi-utils";
-import { PRESERVE_KEY as SNAPCOMPACT_PRESERVE_KEY } from "@oh-my-pi/snapcompact";
 import {
 	type BlobStore,
 	externalizeImageDataSync,
@@ -16,12 +15,6 @@ const TRUNCATION_NOTICE = "\n\n[Session persistence truncated large content]";
 /** Minimum base64 length to externalize to blob store (skip tiny inline images) */
 const BLOB_EXTERNALIZE_THRESHOLD = 1024;
 const TEXT_CONTENT_KEY = "content";
-/** Parent key under which snapcompact persists its base64 PNG frame archive
- *  (`preserveData.snapcompact.frames[]`). Frame objects are image payloads, so
- *  their base64 must externalize to the blob store rather than fall through to
- *  generic string truncation, which appends {@link TRUNCATION_NOTICE} and
- *  corrupts the base64 the provider decodes on resume. */
-const SNAPCOMPACT_FRAMES_KEY = "frames";
 
 function truncateString(value: string, maxLength: number): string {
 	if (value.length <= maxLength) return value;
@@ -68,16 +61,14 @@ export function isImageDataPayload(value: unknown): value is { data: string; mim
 /**
  * True when an image payload sits in a persistence position whose base64 is
  * externalized to the blob store instead of truncated as a generic string: a
- * `content` image block, an `images[]` entry, or a snapcompact frame under
- * `frames[]`. The eager load path uses the same position check but deliberately
- * leaves snapcompact frames as references for lazy context rebuilding.
+ * `content` image block or an `images[]` entry.
  */
 export function isExternalizableImagePosition(
 	value: unknown,
 	key: string | undefined,
 ): value is { data: string; mimeType?: string } {
 	if (!isImageDataPayload(value)) return false;
-	return (key === TEXT_CONTENT_KEY && isImageBlock(value)) || key === "images" || key === SNAPCOMPACT_FRAMES_KEY;
+	return (key === TEXT_CONTENT_KEY && isImageBlock(value)) || key === "images";
 }
 
 function shouldExternalizeImagePayload(
@@ -179,38 +170,6 @@ function externalizeCursorHistoryRecords(entry: FileEntry, blobStore: BlobStore)
 export function forgetExternalizedBlobs(blobStore: BlobStore): void {
 	externalizedImageRefs.delete(blobStore);
 	externalizedCursorHistories.delete(blobStore);
-}
-
-/** True for the snapcompact archive slot, `preserveData[PRESERVE_KEY]`. */
-function isSnapcompactArchiveSlot(
-	key: string | undefined,
-	childKey: string,
-	value: unknown,
-): value is Record<string, unknown> {
-	return key === "preserveData" && childKey === SNAPCOMPACT_PRESERVE_KEY && isRecord(value);
-}
-
-/**
- * The snapcompact archive under `preserveData[PRESERVE_KEY]`: its frames
- * externalize to the blob store, and every other field persists verbatim. The
- * next compaction re-renders the archive from `text`, so a cut would drop the
- * newest history uncounted and render {@link TRUNCATION_NOTICE} into the frames.
- */
-function persistSnapcompactArchive(archive: Record<string, unknown>, blobStore: BlobStore): Record<string, unknown> {
-	const frames = truncateForPersistence(archive.frames, blobStore, SNAPCOMPACT_FRAMES_KEY);
-	const persisted = frames === archive.frames ? archive : { ...archive, frames };
-	const view = archive.withoutThinking;
-	if (!isRecord(view) || !isRecord(view.archive)) return persisted;
-	const viewArchive = persistSnapcompactArchive(view.archive, blobStore);
-	return viewArchive === view.archive
-		? persisted
-		: { ...persisted, withoutThinking: { ...view, archive: viewArchive } };
-}
-
-function snapcompactArchiveNeedsRewrite(archive: Record<string, unknown>): boolean {
-	if (persistenceNodeNeedsRewrite(archive.frames, SNAPCOMPACT_FRAMES_KEY)) return true;
-	const view = archive.withoutThinking;
-	return isRecord(view) && isRecord(view.archive) && snapcompactArchiveNeedsRewrite(view.archive);
 }
 
 /**
@@ -341,9 +300,7 @@ function truncateForPersistence(obj: unknown, blobStore: BlobStore, key?: string
 				changed = true;
 				continue;
 			}
-			const newValue = isSnapcompactArchiveSlot(key, childKey, value)
-				? persistSnapcompactArchive(value, blobStore)
-				: truncateForPersistence(value, blobStore, childKey);
+			const newValue = truncateForPersistence(value, blobStore, childKey);
 			if (newValue !== value) changed = true;
 			entries.push([childKey, newValue]);
 		}
@@ -422,10 +379,6 @@ function persistenceNodeNeedsRewrite(obj: unknown, key?: string): boolean {
 		for (const childKey in obj) {
 			if (!Object.hasOwn(obj, childKey)) continue;
 			const value = (obj as Record<string, unknown>)[childKey];
-			if (isSnapcompactArchiveSlot(key, childKey, value)) {
-				if (snapcompactArchiveNeedsRewrite(value)) return true;
-				continue;
-			}
 			if (persistenceNodeNeedsRewrite(value, childKey)) return true;
 		}
 		return false;

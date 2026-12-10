@@ -2,76 +2,23 @@
 name: modelchk
 description: "Size a task's run before spending it: the cheapest sufficient capability tier (fast, standard, frontier) and the reasoning effort within it, on a neutral scale that binds to whatever levels the model exposes. Use when work seems over- or under-powered, costly, ambiguous, or high-risk, or asks which model class and how much thinking is enough."
 ---
-
 Size the run before spending it: how strong a model, and how hard it should think.
 
 ## Goal
+`modelchk` is read-only and advisory: one assessment of risk and complexity sizes two independent dials (**capability tier** and **reasoning effort**) plus a **task domain** label. It never chooses, routes, switches, pins, spawns, sets, or requires any concrete model or level.
+- **Capability tier** (cheapest sufficient class): `fast` (local, mechanical, reversible, cheap complete verification), `standard` (ordinary repo reasoning, multi-step drafting, normal code/docs/skills), `frontier` (architecture, high ambiguity, safety/security/privacy/data-loss/release risk, cross-domain, costly wrong assumptions).
+- **Reasoning effort** (position on model's ladder, never vendor levels): `glance` (floor: direct path), `measured` (default or middle), `thorough` (above-default: check alternatives/assumptions), `exhaustive` (ceiling: exhaust search and re-check). Effort buys deliberation, not capability.
+- **Task domain** (sizes nothing; names what measured capability matters): `coding`, `agentic`, `reasoning`, `writing`, `knowledge`, `general`.
+A tier is a capability claim, never a price claim: binders resolve against live enabled evaluations in that domain, breaking ties by cheapest price (unpriced measured models rank after priced ones; higher measurement wins equal price; price rank stands in only when no source is enabled/readable or covers <2 candidates, stated explicitly). Explicit user model-to-tier mappings outrank measurements and price; unlisted models are unmeasured (kept out until user-mapped, stated explicitly); public source terms allow reporting scores/attribution while credentialed data stays internal (report attribution and tier only).
 
-`modelchk` is read-only and advisory. One assessment of risk and complexity sizes two dials: capability tier and reasoning effort. It does not choose, route, switch, pin, spawn, set, or require any concrete model or level.
-
-**Capability tier** is the cheapest sufficient class:
-
-- `fast` for local, mechanical, reversible work with cheap, complete verification.
-- `standard` for ordinary repo-grounded reasoning, multi-step drafting, normal coding, and conventional documentation or skill work.
-- `frontier` for architecture, high ambiguity, safety/security/privacy/data-loss risk, release-critical review, cross-domain scope, or work where one wrong assumption wastes a large run.
-
-**Reasoning effort** is how hard the model should deliberate. The skill recommends an intent; the executor chooses the model and resolves that intent to its actual level. From least to most deliberation:
-
-- `glance`: minimal deliberation; take the direct path. Resolves to the model's floor.
-- `measured`: ordinary deliberation. Resolves to the model's default, or the middle of its ladder if no default is named.
-- `thorough`: work the alternatives and check assumptions. Resolves above the everyday setting, short of the top.
-- `exhaustive`: maximal deliberation; exhaust the search and re-check the work. Resolves to the model's ceiling.
-
-The axes are independent. A bounded but fiddly task can be `fast` + `thorough`; a quick expert call can be `frontier` + `glance`. In most work they move together, parting when a cheap task needs hard thinking or a strong model needs only a quick call. Effort buys deliberation, never capability, and more effort is not more correct.
-
-**Task domain** is the kind of capability the tier is measured in. It sizes nothing. It tells whoever binds the tier which measured strength matters, because models of one price class differ by domain:
-
-- `coding`: writing, changing, or reviewing code in a repository.
-- `agentic`: long multi-step tool use, where the work is completing a run of actions without derailing.
-- `reasoning`: math, logic, planning, or analysis whose answer is derived rather than looked up.
-- `writing`: prose meant for a reader, such as documents, messages, or copy.
-- `knowledge`: research and factual recall across sources.
-- `general`: none of the above dominates.
-
-A tier is a capability claim, never a price claim. A binder resolves it against measured capability in the named domain, read live from a regularly refreshed evaluation source the person has enabled, and uses price only to choose the cheapest model among those that measure sufficient. A measured model with no known price stays eligible and ranks after the priced ones. Equal measurements give an equal tier whatever order the candidates are listed in, and one model offered through two routes is one model. Among sufficient models at one price, the higher measurement wins before listing order. Price rank stands in for capability only when no source is enabled, the source cannot be read, or it measures fewer than two of the candidates, and the binder says which. Three limits hold on any source:
-
-- An explicit user mapping of a model to a tier outranks every measurement and every price rank.
-- A model the source does not list is unmeasured, not weak: it stays out of the measured ranking until a user mapping places it, and the binder says so.
-- The source's terms decide what may be shown. Open data can be reported with its scores and attribution; data read under the person's own credential informs the choice and stays internal, so only the attribution and the resulting tier are shown.
-
-## Workflow
-
-1. Frame the exact work unit: task, artifact, review, rerun, or plan.
-2. Assess risk and complexity once for both coordinates:
-   - file, module, or ownership boundary crossing;
-   - reversibility and blast radius;
-   - safety, security, privacy, publishing, or data-loss risk;
-   - novelty, ambiguity, and long-context synthesis load;
-   - need for external research, adversarial review, or careful release sequencing;
-   - cost of a wrong answer.
-3. Choose the cheapest capability tier whose ceiling covers the work's judgment and risk.
-4. Default effort to track tier (`fast`→`glance`, `standard`→`measured`, `frontier`→`thorough`), reserving `exhaustive` for the hardest, highest-stakes work. Raise effort when an otherwise cheap task needs ambiguity resolved, long multi-step reasoning, or adversarial self-check; lower it for bounded work under a strong model.
-5. Name the one task domain the work depends on most. Pick `general` rather than guess when none dominates.
-6. Report both coordinates and the domain, one shared rationale, `move up if...` and `move down if...` triggers for each dial, and the proof surface: verification still needed regardless of tier or effort.
-7. Stop.
-
-## Rules
-
-- Size two dials only: capability tier and reasoning effort. The task domain labels which capability the tier is measured in and sizes nothing. Call count and skill order belong to routing, owned by the workflow recommendation.
-- Size cognitive spend only: which capability tier and how much reasoning effort. Context budget, fan-out width, and tool-permission scope are orchestration dials and stay outside this skill, even when they share the risk assessment.
-- Use neutral language: `fast`/`standard`/`frontier` for tier, `glance`/`measured`/`thorough`/`exhaustive` for effort, and one of the six words above for domain. Effort names positions on the active model's ladder (floor, default, above-default, ceiling), never vendor levels.
-- Bind effort to positions, not level names. If a model lacks an interior level, collapse that rung to the nearest available setting; never resolve outside its range.
-- Default to the cheapest sufficient tier and the effort the work needs, not the strongest of either.
-- Effort budgets deliberation, not capability or answer length. Never raise effort to buy capability; raise the tier.
-- This skill has no routing authority. The person, harness, or executor decides what runs and sets the actual level.
-- Do not name concrete model products, vendors, versions, or evaluation sources in durable mechanism text.
-- Risk beats size: a one-file high-risk change can need `frontier`; a broad mechanical rename can stay `fast` + `thorough` with complete verification.
-- Verification is separate. Neither dial replaces tests, review, command output, manual QA, or other proof.
-- Do not execute the task being sized, change configuration, call another model, or alter provider settings.
-- Do not override an explicit user tier or effort choice. Report a visible mismatch.
+## Workflow & Rules
+1. Frame the exact work unit (task, artifact, review, rerun, plan).
+2. Assess risk/complexity once: boundary crossings, reversibility/blast radius, safety/security/privacy/publishing/data-loss risk, novelty/ambiguity/context load, external research/adversarial review/release sequencing, cost of wrong answer.
+3. Pick cheapest sufficient capability tier; default effort to track tier (`fast`->`glance`, `standard`->`measured`, `frontier`->`thorough`, reserving `exhaustive` for hardest/highest-stakes), raising for ambiguity/long reasoning/adversarial self-check or lowering for bounded work on a strong model.
+4. Pick the single dominant task domain (`general` if none dominates) and output the report below, then stop.
+- **Rules:** Size only the two cognitive dials (context budget, fan-out, permissions, call count, and skill order stay outside). Collapse missing interior effort rungs to nearest available setting without exceeding range. Never name concrete models, vendors, versions, or eval sources in durable mechanism text. Risk beats size. Neither dial replaces verification. Never execute the task, change config, call another model, or override an explicit user choice (report visible mismatches).
 
 ## Verification
-
 ```text
 recommended_tier: fast|standard|frontier
 recommended_effort: glance|measured|thorough|exhaustive
@@ -81,11 +28,4 @@ move_up_if: <signals that would justify a stronger tier or higher effort>
 move_down_if: <signals that would justify a cheaper tier or lower effort>
 proof_surface: <verification still required, independent of tier and effort>
 ```
-
-Before finishing, confirm the report:
-
-- names exactly one tier (`fast`/`standard`/`frontier`), one effort (`glance`/`measured`/`thorough`/`exhaustive`), and one task domain;
-- states the cheapest sufficient tier and the effort the work needs, not the strongest of either;
-- gives move-up and move-down triggers covering both dials;
-- names the proof surface;
-- makes no routing, switching, provider, vendor, product, version, or concrete-level claim, and names no orchestration dial beyond the two cognitive-spend ones.
+Confirm the report gives one tier, one effort, one domain, cheapest sufficient tier, move-up/move-down triggers for both dials, and proof surface, with no routing/switching/provider/vendor/concrete-level or extra orchestration claims.

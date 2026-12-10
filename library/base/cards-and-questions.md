@@ -26,4 +26,4 @@ How you write the text of a card. The app draws each card's frame, mark, state a
 2. Two or three options (10 each), in one grammatical form, excluding each other, never yes or no, "other" or "later". When the options are pictures, each has its picture.
 3. The reason (two to four lines of 30): the background, the ground for the recommended option and the effect of each option. Anything prepared for the decision is one link.
 
-Recommend an option only on real ground. It comes first and filled, no word marks it, and it is what happens if the person never answers. With no real ground every option is plain and the reason says so.
+Recommend an option only on real ground. It comes first and filled, no word marks it, and silence never chooses it. With no real ground every option is plain and the reason says so.

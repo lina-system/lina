@@ -19,14 +19,6 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 });
 
-function recordFrame(session: AgentSession, bulk: string): void {
-	const data = `data: ${bulk}`;
-	session.rawSseDebugBuffer.recordEvent(
-		{ event: "content_block_delta", data, raw: ["event: content_block_delta", data] },
-		session.agent.state.model,
-	);
-}
-
 function expectReleased(session: AgentSession): void {
 	expect(session.sessionManager.getEntries()).toHaveLength(0);
 	expect(session.agent.state.messages).toHaveLength(0);
@@ -71,7 +63,7 @@ async function parkMessageEnd(text: string, sessionManager?: SessionManager, aft
 // Regression #8003: a parked keep-alive subagent's disposed AgentSession stays reachable, so
 // dispose() must shed transcripts, provider context, session entries, and raw-SSE frames.
 describe("AgentSession dispose releases retained memory", () => {
-	it("releases all in-memory transcript copies and the raw-SSE buffer on dispose", async () => {
+	it("releases all in-memory transcript copies on dispose", async () => {
 		const { session } = createTestSession({ config: { agentId: "Main" } });
 		const bulk = "x".repeat(4096);
 		session.agent.replaceMessages([{ role: "user", content: [{ type: "text", text: bulk }], timestamp: Date.now() }]);
@@ -79,17 +71,13 @@ describe("AgentSession dispose releases retained memory", () => {
 		appendOnlyContext.syncMessages([{ role: "user", content: bulk }]);
 		session.agent.setAppendOnlyContext(appendOnlyContext);
 		session.sessionManager.appendMessage({ role: "user", content: bulk, timestamp: Date.now() });
-		recordFrame(session, bulk);
 		expect(appendOnlyContext.log.length).toBeGreaterThan(0);
 		expect(session.sessionManager.getEntries().length).toBeGreaterThan(0);
-		expect(session.rawSseDebugBuffer.toRawText().length).toBeGreaterThan(0);
 
 		await session.dispose();
 
 		expectReleased(session);
-		expect(session.rawSseDebugBuffer.toRawText()).toBe("");
 		expect(session.agent.appendOnlyContext).toBeUndefined();
-		expect(session.rawSseDebugBuffer.snapshot().records).toHaveLength(0);
 	});
 
 	it("rejects late artifact writes while dispose is waiting for its final close", async () => {
@@ -114,7 +102,6 @@ describe("AgentSession dispose releases retained memory", () => {
 	it("waits for the active turn to settle before releasing memory", async () => {
 		const { session, agent } = createTestSession({ config: { agentId: "Main" } });
 		const bulk = "y".repeat(4096);
-		recordFrame(session, bulk);
 		const order: string[] = [];
 		const reachedSettle = Promise.withResolvers<void>();
 		const settle = Promise.withResolvers<void>();
@@ -155,7 +142,6 @@ describe("AgentSession dispose releases retained memory", () => {
 		await disposing;
 		expect(order.indexOf("reset")).toBeGreaterThan(order.indexOf("waitForIdle:end"));
 		expect(agent.state.messages).toHaveLength(0);
-		expect(session.rawSseDebugBuffer.snapshot().records).toHaveLength(0);
 	});
 
 	it("drains pending notifications before releasing retained session memory", async () => {

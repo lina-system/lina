@@ -22,25 +22,11 @@
 #![allow(clippy::trivially_copy_pass_by_ref, reason = "napi env idiom")]
 #![feature(alloc_error_hook)]
 
-pub mod altgr;
-pub mod appearance;
-pub mod applefm;
-pub mod ast;
-pub mod audio;
 pub mod block;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod bundled_libc;
-pub mod clipboard;
-pub mod console_input;
-pub mod console_threads;
 pub mod crash_handler;
-#[cfg(target_os = "linux")]
-mod dbus_rt;
-pub mod desktop;
-pub mod devicecheck;
 pub mod diff;
-/// Directory change watching via `ReadDirectoryChangesW` (Windows).
-pub mod dir_watch;
 pub mod edit;
 pub mod fd;
 pub mod file_lock;
@@ -48,37 +34,20 @@ pub mod glob;
 pub mod grammars;
 pub mod grep;
 pub mod held_files;
-pub mod highlight;
-/// HDiffPatch single-stream binary patch application.
-pub mod hpatch;
-/// Local IPC over Unix domain sockets / Windows named pipes.
-pub mod ipc;
 pub mod js;
-pub mod keys;
 pub mod line_match;
-pub mod live;
 pub mod memory;
-pub mod mermaid;
-mod nonce;
-pub mod oauth_callback;
 /// PDF inspection and Markdown conversion.
 pub mod pdf;
-pub mod predict;
 pub mod sixel;
-pub mod snapcompact;
-pub mod spelling;
 pub mod svg;
 pub mod utok;
 pub mod vcs;
 pub mod web;
 pub use omp_ast::language;
 
-pub mod power;
-
 pub mod iso;
-pub mod prof;
 pub mod ps;
-pub mod pty;
 pub mod rawproc;
 pub mod shell;
 pub mod summary;
@@ -87,10 +56,7 @@ pub mod task;
 pub(crate) mod testing;
 pub mod text;
 pub mod tokens;
-pub mod transcripts;
-pub mod tts;
 pub(crate) mod utils;
-pub mod vectors;
 pub mod workspace;
 
 #[cfg(target_os = "windows")]

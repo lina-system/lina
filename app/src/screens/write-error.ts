@@ -3,15 +3,9 @@ import { W } from "../words";
 
 export type WriteKind = "comment" | "answer" | "reopen" | "signIn";
 
-/**
- * A text the writing guide refuses (lina-app#183). `lina work` ends that refusal with `Guide: <path> · work fields
- * <field>` (ko `가이드: …`) and the core's 400 carries that last line; the rules it hit (`Rule hit: <rule> …`, ko
- * `걸린 규칙: …`) are read only when the detail carries them. The app never judges the text itself, so its line cannot
- * drift from the core's rules; with no rule named it reads every rule.
- */
 const GUIDE = /(?:^|\n)\s*(?:Guide|가이드): .* · work fields (.+)$/;
 const RULE_HIT = /(?:Rule hit|걸린 규칙): (.+)/g;
-/** The core's rule names (hermes_cli/work/writing_fields.py, en and ko) and the word the line uses for each. */
+
 const GUIDE_RULES: readonly (readonly [RegExp, string])[] = [
   [/^(?:issue or PR number|task id|이슈·PR 번호|작업 번호)/, W.guideRule.number],
   [/^(?:command or option|명령과 옵션)/, W.guideRule.command],
@@ -29,10 +23,6 @@ function guideRefusal(detail: string): string {
   return rules.length ? W.errGuide([...new Set(rules)].join(", "), subject) : W.errGuideAny(subject);
 }
 
-/**
- * Every refusal the core sends (hermes_cli/lina_board_write.py and the `lina work` messages it passes on, in the
- * work record's locale, ko or en) and the one line the screen shows for it, or the function that reads it.
- */
 export const REFUSALS: readonly (readonly [RegExp, string | ((detail: string) => string)])[] = [
   [GUIDE, guideRefusal],
   [/열린 할 일이 남아 있어 완료로 표시하지 않았다|still has open to-dos, so it was not marked done/, W.errOpenTodos],
@@ -49,12 +39,10 @@ export const REFUSALS: readonly (readonly [RegExp, string | ((detail: string) =>
   [/^no work machine has this name$|^the machine reports no runner of this name$/, W.notFound],
 ];
 
-/** A 409 the core words in a way this table does not know yet still reads by the action that got it. */
 const CONFLICT: Partial<Record<WriteKind, string>> = {
   answer: W.errNoDecision,
 };
 
-/** A text over the route's limit: a comment takes 2000 characters, a new to-do 25 (lina-app#154). The line names the core's number. */
 const TEXT_LIMIT = /^text must be 1-(\d+) characters after trimming$/;
 
 export function writeError(kind: WriteKind, result: Extract<WriteResult<unknown>, { ok: false }>): string {
@@ -64,6 +52,6 @@ export function writeError(kind: WriteKind, result: Extract<WriteResult<unknown>
   const known = result.detail ? REFUSALS.find(([pattern]) => pattern.test(result.detail ?? "")) : undefined;
   if (known) return typeof known[1] === "string" ? known[1] : known[1](result.detail ?? "");
   if (result.status === 409 && CONFLICT[kind]) return CONFLICT[kind];
-  // The core's own words are English or internal: a refusal this table does not know reads one neutral line (lina-app#154).
+
   return result.detail ? W.saveFailed : W.writeFailed;
 }

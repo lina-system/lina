@@ -1,47 +1,52 @@
-//! Splits a streamed reply into messages at a `[next]` outside code and, in a turn the person opened, at a blank line
-//! between two blocks. Holds back a reply that may be only a bare marker such as `[read]`, which a model sometimes
-//! says before its tool calls.
+//! Splits a streamed reply into messages at `[next]` outside code and, in a turn the person opened, at a blank line
+//! between two blocks. Holds back a reply that may be only a bare marker such as `[read]` before tool calls.
 
 pub const MARKER: &str = "[next]";
 
 pub enum Piece {
-    /// A message begins; its first text follows.
     Start,
     Text(String),
 }
 
-/// The last line outside a code block that held text, which decides whether a blank line after it ends the message.
-#[derive(Clone, Copy, PartialEq)]
+pub(crate) fn collect(pieces: Vec<Piece>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for piece in pieces {
+        match piece {
+            Piece::Start => out.push(String::new()),
+            Piece::Text(t) => out.last_mut().expect("text follows a start").push_str(&t),
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Block {
+    #[default]
     Text,
     Heading,
     List,
     Table,
 }
 
+#[derive(Default)]
 pub struct Splitter {
-    /// The reply so far while all of it could still be a bare marker line; nothing of it has gone on.
+    /// Reply so far while it could still be a bare marker line; nothing has been emitted.
     bare: Option<String>,
-    /// A blank line between two blocks ends the message.
+    /// Whether a blank line between blocks ends the message.
     blank: bool,
-    /// The line being read, as read so far.
     line: String,
-    /// The open code block's fence character and length.
     fence: Option<(char, usize)>,
-    /// The length of the backtick run that opened the code span the line is in; 0 outside one.
+    /// Backtick count of the open inline code span, or 0 outside one.
     span: usize,
-    /// A run of backticks just read, not yet known to open or close a span.
     ticks: usize,
-    /// A start of the marker read outside code, held while it could still become the marker.
+    /// Prefix of [`MARKER`] read outside code while it could still complete the marker.
     mark: String,
     block: Block,
-    /// The text after a blank line below a list or a table, held until it shows whether it carries that block on.
+    /// Text after a blank line below a list or table, held until it shows whether it continues that block.
     after: Option<String>,
-    /// A message has started and not yet ended.
     open: bool,
-    /// Whitespace at the end of the open message, passed on only if more of its text follows.
+    /// Trailing whitespace held so no message ends with whitespace.
     gap: String,
-    /// Text passed on since the last piece.
     text: String,
     pieces: Vec<Piece>,
 }
@@ -51,17 +56,7 @@ impl Splitter {
         Self {
             bare: Some(String::new()),
             blank,
-            line: String::new(),
-            fence: None,
-            span: 0,
-            ticks: 0,
-            mark: String::new(),
-            block: Block::Text,
-            after: None,
-            open: false,
-            gap: String::new(),
-            text: String::new(),
-            pieces: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -83,7 +78,12 @@ impl Splitter {
 
     /// Ends the reply. A reply that ended with tool calls and said only a bare marker says nothing.
     pub fn finish(mut self, calls: bool) -> Vec<Piece> {
-        if calls && self.bare.as_deref().is_some_and(is_bare) {
+        if calls
+            && self
+                .bare
+                .as_deref()
+                .is_some_and(|t| could_be_bare(t) && t.trim_end().ends_with(']'))
+        {
             return Vec::new();
         }
         self.release();
@@ -102,7 +102,6 @@ impl Splitter {
         self.pieces
     }
 
-    /// Passes the held reply on unchanged; from here on text goes on as it comes.
     fn release(&mut self) {
         for ch in self.bare.take().unwrap_or_default().chars() {
             self.read(ch);
@@ -169,7 +168,6 @@ impl Splitter {
         self.pass(ch.encode_utf8(&mut [0; 4]));
     }
 
-    /// A run of backticks opens a code span, or closes the open one when it is as long.
     fn settle_ticks(&mut self) {
         if self.ticks == 0 {
             return;
@@ -214,12 +212,12 @@ impl Splitter {
         if self.block == Block::List && line.starts_with([' ', '\t']) {
             return;
         }
-        self.block = if text
+        let heading = text
             .trim_start_matches('#')
             .chars()
             .next()
-            .is_none_or(char::is_whitespace)
-        {
+            .is_none_or(char::is_whitespace);
+        self.block = if heading {
             Block::Heading
         } else if text.starts_with('|') {
             Block::Table
@@ -236,7 +234,6 @@ impl Splitter {
         self.block = Block::Text;
     }
 
-    /// Passes text on, so that no message starts or ends with whitespace.
     fn pass(&mut self, text: &str) {
         for ch in text.chars() {
             if ch.is_whitespace() {
@@ -264,8 +261,6 @@ impl Splitter {
     }
 }
 
-/// Whether the text after a blank line carries on the list or table above it: a table row, or a list item or an
-/// indented line. None until its first text shows it.
 fn carries_on(block: Block, after: &str) -> Option<bool> {
     let start = after.len() - after.trim_start().len();
     let text = &after[start..];
@@ -275,36 +270,28 @@ fn carries_on(block: Block, after: &str) -> Option<bool> {
     if block == Block::Table {
         return Some(text.starts_with('|'));
     }
-    let indented = start > after[..start].rfind('\n').map_or(0, |newline| newline + 1);
-    if indented {
+    if start > after[..start].rfind('\n').map_or(0, |n| n + 1) {
         return Some(true);
     }
     list_item(text)
 }
 
-/// Whether a line's text starts a list item: `-`, `*`, `+` or a number with `.` or `)`, then a space. None while too
-/// little of it has come to say.
 fn list_item(text: &str) -> Option<bool> {
-    let rest = match text.strip_prefix(['-', '*', '+']) {
-        Some(rest) => rest,
-        None => {
-            let rest = text.trim_start_matches(|ch: char| ch.is_ascii_digit());
-            if rest.len() == text.len() {
-                return Some(false);
-            }
-            if rest.is_empty() {
-                return None;
-            }
-            match rest.strip_prefix(['.', ')']) {
-                Some(rest) => rest,
-                None => return Some(false),
-            }
+    let rest = if let Some(r) = text.strip_prefix(['-', '*', '+']) {
+        r
+    } else {
+        let r = text.trim_start_matches(|c: char| c.is_ascii_digit());
+        if r.len() == text.len() {
+            return Some(false);
         }
+        if r.is_empty() {
+            return None;
+        }
+        r.strip_prefix(['.', ')'])?
     };
     rest.chars().next().map(|ch| ch == ' ' || ch == '\t')
 }
 
-/// Whether the text could still grow into a bare marker line: `[`, a name, `]`, with whitespace around it.
 fn could_be_bare(text: &str) -> bool {
     let text = text.trim_start();
     let Some(rest) = text.strip_prefix('[') else {
@@ -318,162 +305,77 @@ fn could_be_bare(text: &str) -> bool {
     }
     let rest = chars.as_str();
     let end = rest
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-')))
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
         .unwrap_or(rest.len());
     rest[end..]
         .strip_prefix(']')
         .map_or(end == rest.len(), |after| after.trim().is_empty())
 }
 
-fn is_bare(text: &str) -> bool {
-    could_be_bare(text) && text.trim_end().ends_with(']')
-}
-
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use super::*;
 
-    /// The messages a reply streamed in these deltas becomes.
     fn messages(blank: bool, deltas: &[&str]) -> Vec<String> {
-        let mut splitter = Splitter::new(blank);
-        let mut pieces: Vec<Piece> = deltas
-            .iter()
-            .flat_map(|delta| splitter.push(delta))
-            .collect();
-        pieces.extend(splitter.finish(false));
-        let mut messages: Vec<String> = Vec::new();
-        for piece in pieces {
-            match piece {
-                Piece::Start => messages.push(String::new()),
-                Piece::Text(text) => messages
-                    .last_mut()
-                    .expect("text follows a start")
-                    .push_str(&text),
-            }
-        }
-        messages
+        let mut s = Splitter::new(blank);
+        let mut pieces: Vec<Piece> = deltas.iter().flat_map(|d| s.push(d)).collect();
+        pieces.extend(s.finish(false));
+        collect(pieces)
     }
 
-    /// The messages of the reply streamed whole, which every cut of it into two deltas also gives.
     fn split(blank: bool, reply: &str) -> Vec<String> {
         let whole = messages(blank, &[reply]);
         for (cut, _) in reply.char_indices().skip(1) {
-            assert_eq!(
-                messages(blank, &[&reply[..cut], &reply[cut..]]),
-                whole,
-                "cut at {cut} of {reply:?}"
-            );
+            assert_eq!(messages(blank, &[&reply[..cut], &reply[cut..]]), whole, "cut at {cut} of {reply:?}");
         }
         whole
     }
 
     #[test]
-    fn three_paragraphs_are_three_messages() {
-        assert_eq!(
-            split(true, "One.\n\nTwo is longer.\n\n\nThree.\n"),
-            ["One.", "Two is longer.", "Three."]
-        );
-    }
-
-    #[test]
-    fn a_loose_list_stays_one_message_between_two_paragraphs() {
+    fn split_cases_across_all_two_delta_cuts() {
         let list = "- milk\n\n- eggs,\n  two dozen\n\n  and fresh\n\n1. bread";
-        assert_eq!(
-            split(true, &format!("You need:\n\n{list}\n\nThat is all.")),
-            ["You need:", list, "That is all."]
-        );
-    }
-
-    #[test]
-    fn a_list_with_a_code_block_stays_whole_and_ends_at_the_next_paragraph() {
-        let list = "1. a\n\n   ```\n   x\n   ```\n\n2. b";
-        assert_eq!(
-            split(true, &format!("{list}\n\nThen:\n\n- c")),
-            [list, "Then:", "- c"]
-        );
-    }
-
-    #[test]
-    fn a_paragraph_that_ends_the_reply_after_a_list_is_its_own_message() {
-        assert_eq!(split(true, "- apples\n\n2026"), ["- apples", "2026"]);
-        assert_eq!(split(true, "- apples\n\n2026\n"), ["- apples", "2026"]);
-    }
-
-    #[test]
-    fn a_heading_or_a_table_inside_a_list_item_keeps_the_list_whole() {
+        let code_list = "1. a\n\n   ```\n   x\n   ```\n\n2. b";
         let heading = "- first\n\n  ## Details\n\n  More detail.\n\n- second";
-        assert_eq!(
-            split(true, &format!("{heading}\n\nAfter.")),
-            [heading, "After."]
-        );
-        let table = "- first\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n\n- second";
-        assert_eq!(
-            split(true, &format!("{table}\n\nAfter.")),
-            [table, "After."]
-        );
-    }
-
-    #[test]
-    fn a_blank_line_inside_a_code_block_does_not_end_the_message() {
+        let ltable = "- first\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n\n- second";
         let code = "```python\nx = 1\n\n\ny = 2\n```";
-        assert_eq!(split(true, &format!("{code}\n\nDone.")), [code, "Done."]);
-    }
-
-    #[test]
-    fn a_table_stays_whole_and_a_heading_stays_with_its_block() {
         let table = "## Totals\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n| 3 | 4 |";
-        assert_eq!(split(true, &format!("{table}\n\nOK.")), [table, "OK."]);
+        let cases: &[(bool, &str, &[&str])] = &[
+            (true, "One.\n\nTwo is longer.\n\n\nThree.\n", &["One.", "Two is longer.", "Three."]),
+            (true, &format!("You need:\n\n{list}\n\nThat is all."), &["You need:", list, "That is all."]),
+            (true, &format!("{code_list}\n\nThen:\n\n- c"), &[code_list, "Then:", "- c"]),
+            (true, "- apples\n\n2026", &["- apples", "2026"]),
+            (true, "- apples\n\n2026\n", &["- apples", "2026"]),
+            (true, &format!("{heading}\n\nAfter."), &[heading, "After."]),
+            (true, &format!("{ltable}\n\nAfter."), &[ltable, "After."]),
+            (true, &format!("{code}\n\nDone."), &[code, "Done."]),
+            (true, &format!("{table}\n\nOK."), &[table, "OK."]),
+            (false, "One.\n\nTwo.", &["One.\n\nTwo."]),
+            (false, "One.\n[next]\nTwo.", &["One.", "Two."]),
+            (true, "\n[next]\nOne.\n  [next]  \n[next]\nTwo.\n[next]", &["One.", "Two."]),
+            (false, "Hi! [next]\nThere.", &["Hi!", "There."]),
+            (false, "Hi!\n[next] There.", &["Hi!", "There."]),
+            (false, "Hi![next]There. [nex[next]", &["Hi!", "There. [nex"]),
+            (true, "Write `[next]` or ``a ` [next]``.", &["Write `[next]` or ``a ` [next]``."]),
+            (false, "```\n[next]\n```", &["```\n[next]\n```"]),
+            (false, "a[next]```\nb\n\n[next]\n```", &["a", "```\nb\n\n[next]\n```"]),
+            (true, "```a``` b\n\nc [next] d", &["```a``` b", "c", "d"]),
+        ];
+        for &(blank, reply, expected) in cases {
+            assert_eq!(split(blank, reply), expected, "blank={blank} {reply:?}");
+        }
     }
 
     #[test]
-    fn a_blank_line_split_across_two_deltas_ends_the_message() {
-        assert_eq!(messages(true, &["One.\n", "\nTwo."]), ["One.", "Two."]);
-        assert_eq!(
-            messages(true, &["- a\n\n", "- b\n\n", "After."]),
-            ["- a\n\n- b", "After."]
-        );
-    }
-
-    #[test]
-    fn a_blank_line_does_not_end_the_message_outside_the_persons_turn() {
-        assert_eq!(split(false, "One.\n\nTwo."), ["One.\n\nTwo."]);
-        assert_eq!(split(false, "One.\n[next]\nTwo."), ["One.", "Two."]);
-    }
-
-    #[test]
-    fn a_marker_on_its_own_line_ends_the_message_as_before() {
-        assert_eq!(
-            split(true, "\n[next]\nOne.\n  [next]  \n[next]\nTwo.\n[next]"),
-            ["One.", "Two."]
-        );
-    }
-
-    #[test]
-    fn a_marker_beside_text_ends_the_message_and_is_never_shown() {
-        assert_eq!(split(false, "Hi! [next]\nThere."), ["Hi!", "There."]);
-        assert_eq!(split(false, "Hi!\n[next] There."), ["Hi!", "There."]);
-        assert_eq!(
-            split(false, "Hi![next]There. [nex[next]"),
-            ["Hi!", "There. [nex"]
-        );
-    }
-
-    #[test]
-    fn a_marker_in_code_is_text() {
-        assert_eq!(
-            split(true, "Write `[next]` or ``a ` [next]``."),
-            ["Write `[next]` or ``a ` [next]``."]
-        );
-        let code = "```\n[next]\n```";
-        assert_eq!(split(false, code), [code]);
-        assert_eq!(
-            split(false, "a[next]```\nb\n\n[next]\n```"),
-            ["a", "```\nb\n\n[next]\n```"]
-        );
-        assert_eq!(
-            split(true, "```a``` b\n\nc [next] d"),
-            ["```a``` b", "c", "d"]
-        );
+    fn split_markers_and_blank_lines_across_deltas() {
+        let cases: &[(bool, &[&str], &[&str])] = &[
+            (true, &["One.\n", "\nTwo."], &["One.", "Two."]),
+            (true, &["- a\n\n", "- b\n\n", "After."], &["- a\n\n- b", "After."]),
+            (false, &["One. [ne", "xt] Two."], &["One.", "Two."]),
+        ];
+        for &(blank, deltas, expected) in cases {
+            assert_eq!(messages(blank, deltas), expected);
+        }
     }
 
     #[test]
@@ -484,16 +386,10 @@ mod tests {
             "Run this:\n\n```sh\nmake\n\nmake test\n```\n\nThen tell me.",
             "You need:\n\n- milk\n\n- eggs,\n  two dozen\n\n1. bread\n\nThat is all.",
         ] {
-            let characters: Vec<String> = reply.chars().map(String::from).collect();
-            let characters: Vec<&str> = characters.iter().map(String::as_str).collect();
+            let chars: Vec<String> = reply.chars().map(String::from).collect();
+            let chars: Vec<&str> = chars.iter().map(String::as_str).collect();
             let whole = messages(true, &[reply]);
-            assert!(whole.len() > 1, "{reply:?} splits");
-            assert_eq!(messages(true, &characters), whole, "{reply:?}");
+            assert!(whole.len() > 1 && messages(true, &chars) == whole, "{reply:?}");
         }
-    }
-
-    #[test]
-    fn a_marker_split_across_two_deltas_ends_the_message() {
-        assert_eq!(messages(false, &["One. [ne", "xt] Two."]), ["One.", "Two."]);
     }
 }

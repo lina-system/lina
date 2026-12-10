@@ -1,0 +1,543 @@
+import { expect, test, type Page } from "@playwright/test";
+import { agentTalkPath, routePath, type RouteName } from "../src/api/client";
+import { APP, dragBy, escapeUntilGone, expectCounts, expectTexts, expectVisible, findClippedText, gotoSynthetic, onPhone, serveCore, settledAnimations, visibleLines } from "./helpers";
+import { LONG_TALK_TURNS, longTalk } from "./long-talk";
+
+const SCENE = `${APP}&chats=demo&cards=demo&reports=demo`;
+const CHAT = `${SCENE}#/talk/ag-1`;
+const LIST = `${APP}&chats=demo`;
+
+const byId = (page: Page, id: string) => page.getByTestId(id);
+const side = (page: Page) => byId(page, "side-panel");
+const chat = (page: Page) => byId(page, "agent-talk");
+const goalCard = (page: Page, id: string) => page.locator(`[data-testid=item-card][data-item="${id}"]`);
+const navLink = (page: Page, index: number) => byId(page, `nav-talk-${index}`).getByRole("link");
+const openG7 = (page: Page) => goalCard(page, "G7").getByRole("button", { name: "가족 사진첩 정리" }).click();
+const scrollerSel = (phone: boolean) => (phone ? ".phone-main" : ".agent-talk-turns");
+const sideId = (page: Page, id: string) => side(page).getByTestId(id);
+const openList = (page: Page) => page.goto(`${LIST}#/talk`);
+
+const topEdge = (page: Page, phone: boolean) =>
+  page.evaluate((sel) => { const s = document.querySelector(sel)!; const top = s.getBoundingClientRect().top; const items = [...document.querySelectorAll("ol.talk > li")]; const index = items.findIndex((item) => item.getBoundingClientRect().bottom > top + 1); return { scrollTop: Math.round(s.scrollTop), index, offset: Math.round(items[index]!.getBoundingClientRect().top - top) }; }, scrollerSel(phone));
+
+const clearanceAboveStatus = (page: Page) =>
+  page.evaluate(() => Math.round((document.querySelector("[data-testid=doing-line]") ?? document.querySelector("[data-testid=agent-talk] textarea"))!.getBoundingClientRect().top - [...document.querySelectorAll("ol.talk > li")].at(-1)!.getBoundingClientRect().bottom));
+
+test.describe("the chat list", () => {
+  test("rows in order: the to-do row with its count, the agents heading, then the agents by newest message", async ({ page }) => {
+    await page.goto(`${LIST}#/talk`);
+    expect(await page.getByTestId("sidebar").locator("[data-testid=nav-todos], h2.nav-head, [data-testid^=nav-talk-]").evaluateAll((all) => all.map((el) => (el.tagName === "H2" ? `heading:${el.textContent}` : (el as HTMLElement).dataset.testid)))).toEqual(["nav-todos", "heading:에이전트", "nav-talk-0", "nav-talk-2", "nav-talk-1"]);
+    await expect(page.getByTestId("nav-todos")).toContainText("할 일");
+    await expect(page.getByTestId("nav-todos").getByTestId("nav-count")).toHaveText("6");
+    for (const [i, name] of [[0, "Pesk"], [2, "Quenna"], [1, "Mirel"]] as const) expect(await navLink(page, i).getAttribute("aria-label")).toBe(name);
+  });
+
+  test("each agent row has a face, a name and its last message in one line", async ({ page }) => {
+    await page.goto(`${LIST}#/talk`);
+    for (const [row, name, preview] of [["nav-talk-0", "Pesk", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."], ["nav-talk-2", "Quenna", "금요일까지 정리해서 올릴게요."]] as const) {
+      const [one, last] = [page.getByTestId(row), page.getByTestId(row).getByTestId("talk-preview")];
+      await expectCounts([[one.locator(".mark"), 1]]);
+      await expectTexts([[one.locator(".nav-label"), name], [last, preview]]);
+      const look = await last.evaluate((el) => ({ wrap: getComputedStyle(el).whiteSpace, tall: el.getBoundingClientRect().height, line: parseFloat(getComputedStyle(el).lineHeight), right: el.getBoundingClientRect().right }));
+      expect(look.wrap === "nowrap" && look.tall < look.line * 1.5 && look.right <= (await one.boundingBox())!.x + (await one.boundingBox())!.width).toBe(true);
+    }
+    await expectCounts([[page.getByTestId("nav-talk-1").locator(".mark"), 1], [page.getByTestId("nav-talk-1").getByTestId("talk-preview"), 0]]);
+  });
+
+  test("a mark shows on an agent with a running goal", async ({ page }) => {
+    await page.goto(`${LIST}#/talk`);
+    await expectCounts([[page.getByTestId("nav-talk-0").getByTestId("talk-running"), 1], [page.getByTestId("nav-talk-1").getByTestId("talk-running"), 1], [page.getByTestId("nav-talk-2").getByTestId("talk-running"), 0]]);
+  });
+
+  test("the dot is on a chat this device has not shown, gone after opening it and still gone after a reload", async ({ page }, info) => {
+    const phone = onPhone(info);
+    await page.goto(LIST);
+    const dotted = () => page.locator("[data-testid^=nav-talk-]").evaluateAll((rows) => rows.filter((r) => r.querySelector("[data-testid=talk-unseen]")).map((r) => (r as HTMLElement).dataset.testid));
+    await expect.poll(dotted).toEqual(phone ? ["nav-talk-0", "nav-talk-2"] : ["nav-talk-2"]);
+    await navLink(page, 2).click();
+    await expect(byId(page, "agent-talk-name")).toHaveText("Quenna");
+    if (phone) await byId(page, "chat-back").click();
+    await expect.poll(dotted).toEqual(phone ? ["nav-talk-0"] : []);
+    await page.reload();
+    await expect(byId(page, "freshness-line")).toHaveText("");
+    if (phone && (await byId(page, "chat-back").count())) await byId(page, "chat-back").click();
+    await expectVisible(byId(page, "nav-talk-0"));
+    await expect.poll(dotted).toEqual(phone ? ["nav-talk-0"] : []);
+  });
+
+  test("the search opens by its field, filters as typed, opens a goal in its agent's sidebar and closes with Escape", async ({ page }, info) => {
+    await openList(page);
+    await byId(page, "chat-search").click();
+    const [palette, field] = [byId(page, "search-palette"), byId(page, "search-palette").getByRole("textbox", { name: "검색" })];
+    await expectVisible(palette);
+    await expect(field).toBeFocused();
+    expect(await palette.getByTestId("search-row").count()).toBeGreaterThan(3);
+    await field.pressSequentially("릴리");
+    for (const [term, kind, match] of [[null, "goal", "릴리스 노트 정리"], ["Pes", "agent", "Pesk"], ["릴리", "goal", "릴리스 노트 정리"]] as const) {
+      if (term) await field.fill(term);
+      await expectCounts([[palette.getByTestId("search-row"), 1]]);
+      await expect(palette.locator(`[data-testid=search-row][data-kind=${kind}]`)).toContainText(match);
+    }
+    await palette.locator("[data-testid=search-row][data-kind=goal]").click();
+    await expectCounts([[palette, 0]]);
+    await expect(page).toHaveURL(/#\/talk\/ag-1\/items\/G1$/);
+    await expectTexts([[sideId(page, "side-title"), "목표"]]);
+    await expect(side(page)).toContainText("릴리스 노트 정리");
+    if (onPhone(info)) return;
+    await byId(page, "chat-search").click();
+    await expectVisible(palette);
+    await escapeUntilGone(page, palette);
+    await expectVisible(side(page));
+  });
+
+  test("a to-do the search finds opens the to-do list with its keeper's chat at the to-do's card", async ({ page }, info) => {
+    await page.goto(`${SCENE}#/talk`);
+    await byId(page, "chat-search").click();
+    const palette = byId(page, "search-palette");
+    await palette.getByRole("textbox", { name: "검색" }).fill("세탁소");
+    await expectCounts([[palette.getByTestId("search-row"), 1]]);
+    await palette.locator("[data-testid=search-row][data-kind=todo]").click();
+    await expectCounts([[palette, 0]]);
+    await expect(page).toHaveURL(/#\/todos/);
+    await expect(onPhone(info) ? byId(page, "agent-talk-name") : byId(page, "todo-panel").getByTestId("panel-name")).toHaveText("Pesk");
+    await expectVisible(chat(page));
+    await expect(goalCard(page, "c-todo")).toBeInViewport();
+  });
+
+  test("Control+K opens the search, Escape and its close button close it", async ({ page }) => {
+    await openList(page);
+    await expectVisible(byId(page, "sidebar"));
+    for (const close of [() => escapeUntilGone(page, byId(page, "search-palette")), () => byId(page, "search-close").click()]) {
+      await page.keyboard.press("Control+k");
+      await expectVisible(byId(page, "search-palette"));
+      await close();
+      await expectCounts([[byId(page, "search-palette"), 0]]);
+    }
+  });
+
+  test("the footer stays inside the window while the rows scroll", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize()!.width, height: 330 });
+    await openList(page);
+    const [foot, rows] = [byId(page, "sidebar-foot"), page.locator(".sidebar-scroll")];
+    await expectVisible(foot.getByTestId("person"), foot.getByTestId("nav-desk"), foot.getByTestId("nav-settings"));
+    const reach = await rows.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
+    expect(reach.scroll, "the rows are longer than their room").toBeGreaterThan(reach.client);
+    const before = (await foot.boundingBox())!;
+    expect(before.y + before.height).toBeLessThanOrEqual(330);
+    await rows.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    expect(await rows.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    expect(await foot.boundingBox()).toEqual(before);
+    await expect(byId(page, "nav-talk-1")).toBeInViewport();
+  });
+});
+
+test.describe("the first screen", () => {
+  test("a phone opens on the list, with no chat drawn", async ({ page }, info) => {
+    test.skip(!onPhone(info), "phone only");
+    await page.goto(LIST);
+    await expectVisible(page.getByTestId("sidebar"), page.getByTestId("nav-talk-0"));
+    await expectCounts([[chat(page), 0], [page.getByTestId("chat-back"), 0]]);
+  });
+
+  test("a wide window opens on the list and the chat of the agent set as lina_agent", async ({ page }, info) => {
+    test.skip(onPhone(info), "wide only");
+    await page.goto(LIST);
+    await expectVisible(page.getByTestId("sidebar"), chat(page));
+    await expect(page.getByTestId("agent-talk-name")).toHaveText("Pesk");
+    await expect(navLink(page, 0)).toHaveAttribute("aria-current", "page");
+    await expectCounts([[side(page), 0]]);
+  });
+
+  test("the chat-back control returns a phone to the list", async ({ page }, info) => {
+    test.skip(!onPhone(info), "phone only");
+    await page.goto(LIST);
+    await navLink(page, 0).click();
+    await expectVisible(chat(page));
+    await page.getByTestId("chat-back").click();
+    await expectVisible(page.getByTestId("nav-talk-0"));
+    await expectCounts([[chat(page), 0]]);
+  });
+});
+
+test("the write field holds no model control", async ({ page }) => {
+  await page.goto(CHAT);
+  await expectVisible(chat(page).getByRole("textbox", { name: "메시지" }));
+  const form = chat(page).locator(".agent-talk-form");
+  await expectCounts([[form.locator("select, [role=combobox], [aria-haspopup=listbox], [aria-haspopup=menu]"), 0]]);
+  expect(await form.innerText()).not.toMatch(/model|모델/i);
+  const buttons = await form.locator("button:not([data-testid=doing-line])").evaluateAll((all) => all.map((e) => e.getAttribute("aria-label") ?? e.textContent?.trim()));
+  expect(buttons.every((name) => name === "보내기" || name === "멈추기" || name === "중단"), JSON.stringify(buttons)).toBe(true);
+});
+
+test.describe("the sidebar's stack", () => {
+  test("the panel button opens the agent's page, with one close control and no back control", async ({ page }) => {
+    await page.goto(CHAT);
+    await expect(byId(page, "talk-panel")).toHaveAttribute("aria-pressed", "false");
+    await byId(page, "talk-panel").click();
+    await expect(byId(page, "talk-panel")).toHaveAttribute("aria-pressed", "true");
+    await expectVisible(sideId(page, "side-agent"), sideId(page, "side-agent").getByRole("heading", { name: "Pesk" }));
+    await expectCounts([[sideId(page, "side-agent").locator(".mark"), 1], [sideId(page, "side-back"), 0], [sideId(page, "side-close"), 1]]);
+    await expect(page).toHaveURL(/#\/talk\/ag-1\/me$/);
+  });
+
+  const atAgent = async (page: Page) => { await expectVisible(sideId(page, "side-agent")); await expectCounts([[sideId(page, "side-back"), 0]]); };
+
+  test("a card opens its item with back and close, back returns to the agent's page, and closing clears the stack", async ({ page }) => {
+    await page.goto(CHAT);
+    await openG7(page);
+    await expect(page).toHaveURL(/#\/talk\/ag-1\/items\/G7$/);
+    await expectTexts([[sideId(page, "side-title"), "목표"]]);
+    await expect(side(page)).toContainText("가족 사진첩 정리");
+    await expectCounts([[sideId(page, "side-back"), 1], [sideId(page, "side-close"), 1]]);
+    await sideId(page, "side-back").click();
+    await atAgent(page);
+    await openG7(page);
+    await expectTexts([[sideId(page, "side-title"), "목표"]]);
+    await sideId(page, "side-close").click();
+    await expectCounts([[side(page), 0]]);
+    await expect(page).toHaveURL(/#\/talk\/ag-1$/);
+    await byId(page, "talk-panel").click();
+    await atAgent(page);
+    await expect(page).toHaveURL(/#\/talk\/ag-1\/me$/);
+  });
+
+  test("from the activity a goal row stacks on top and back returns to the activity", async ({ page }) => {
+    const atActivity = async () => { await expectTexts([[sideId(page, "side-title"), "활동"]]); await expectVisible(sideId(page, "side-activity")); };
+    await page.goto(CHAT);
+    await byId(page, "doing-line").click();
+    await atActivity();
+    await sideId(page, "side-goal").first().getByRole("button").click();
+    await expectTexts([[sideId(page, "side-title"), "목표"]]);
+    await expectCounts([[sideId(page, "side-back"), 1]]);
+    await sideId(page, "side-back").click();
+    await atActivity();
+    await sideId(page, "side-back").click();
+    await expectVisible(sideId(page, "side-agent"));
+  });
+
+  for (const [depth, open] of [["the agent's page", (p: Page) => byId(p, "talk-panel").click()], ["a card's item", openG7], ["a goal in the activity", async (p: Page) => { await byId(p, "doing-line").click(); await sideId(p, "side-goal").first().getByRole("button").click(); await expectCounts([[sideId(p, "side-back"), 1]]); }]] as const) {
+    test(`the browser's back from ${depth} returns to the plain conversation in one step`, async ({ page }) => {
+      await page.goto(CHAT); await expectVisible(chat(page)); await open(page); await expectVisible(side(page));
+      await page.goBack(); await expectCounts([[side(page), 0]]); await expect(page).toHaveURL(/#\/talk\/ag-1$/); await expectVisible(chat(page));
+    });
+  }
+
+  test("Escape closes the sidebar", async ({ page }) => { await page.goto(CHAT); await byId(page, "talk-panel").click(); await expectVisible(side(page)); await escapeUntilGone(page, side(page)); });
+
+  test("another agent has its own state, and on a wide window the first agent's open sidebar is still there on return", async ({ page }, info) => {
+    const phone = onPhone(info);
+    await page.goto(CHAT);
+    await openG7(page);
+    await expect(sideId(page, "side-title")).toHaveText("목표");
+    if (phone) await byId(page, "chat-back").click();
+    await navLink(page, 2).click();
+    await expect(byId(page, "agent-talk-name")).toHaveText("Quenna");
+    await expectCounts([[side(page), 0]]);
+    await byId(page, "talk-panel").click();
+    await expectVisible(sideId(page, "side-agent"));
+    if (phone) await byId(page, "chat-back").click();
+    await navLink(page, 0).click();
+    await expect(byId(page, "agent-talk-name")).toHaveText("Pesk");
+    if (phone) await expectCounts([[side(page), 0]]);
+    else { await expect(page).toHaveURL(/#\/talk\/ag-1\/items\/G7$/); await expect(sideId(page, "side-title")).toHaveText("목표"); }
+  });
+});
+
+test.describe("the chat never moves", () => {
+  test("opening, switching and closing the sidebar keeps the message at the top edge where it was", async ({ page }, info) => {
+    const phone = onPhone(info);
+    await page.goto(CHAT);
+    await expectVisible(goalCard(page, "G9"));
+    await page.locator(scrollerSel(phone)).evaluate((el) => (el.scrollTop = el.scrollHeight - el.clientHeight - 700));
+    await settledAnimations(page);
+    const start = await topEdge(page, phone);
+    expect(start.scrollTop, "the chat is scrolled up from its end").toBeGreaterThan(0);
+    const steps: [string, () => Promise<unknown>][] = [
+      ["opened on the agent's page", () => page.getByTestId("talk-panel").click()],
+      ["switched to the activity", async () => { await page.getByTestId("side-close").click(); await expectCounts([[side(page), 0]]); await page.getByTestId("doing-line").click(); await expectVisible(side(page).getByTestId("side-activity")); }],
+      ["switched to a goal", () => side(page).getByTestId("side-goal").first().getByRole("button").click()],
+      ["went back", () => side(page).getByTestId("side-back").click()],
+    ];
+    for (const [name, act] of steps) { await act(); await settledAnimations(page); await expect.poll(async () => { const now = await topEdge(page, phone); return { index: now.index, offset: now.offset }; }, { message: name }).toEqual({ index: start.index, offset: start.offset }); }
+    await side(page).getByTestId("side-close").click();
+    await expectCounts([[side(page), 0]]);
+    await settledAnimations(page);
+    await expect.poll(() => topEdge(page, phone), { message: "closed" }).toEqual(start);
+  });
+
+  test("at its end the last message stays above the status line with the sidebar closed and open", async ({ page }, info) => {
+    const phone = onPhone(info);
+    const check = (m: string) => expect.poll(() => clearanceAboveStatus(page), { message: m }).toBeGreaterThanOrEqual(0);
+    await page.goto(CHAT);
+    await expectVisible(goalCard(page, "G9"));
+    await page.locator(scrollerSel(phone)).evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await settledAnimations(page);
+    await check("closed");
+    await byId(page, "talk-panel").click();
+    await expectVisible(side(page));
+    await settledAnimations(page);
+    if (phone) await expect(side(page)).toHaveAttribute("data-height", "half");
+    await check("open");
+    await sideId(page, "side-close").click();
+    await expectCounts([[side(page), 0]]);
+    await check("closed again");
+  });
+});
+
+test.describe("the phone's sheet", () => {
+  test.beforeEach(({}, info) => { test.skip(!onPhone(info), "phone only"); });
+
+  test("opens at half height over the lower part, the chat's head and thread above it", async ({ page }) => {
+    await page.goto(CHAT);
+    await byId(page, "talk-panel").click();
+    await expect(side(page)).toHaveAttribute("data-form", "sheet");
+    await expect(side(page)).toHaveAttribute("data-height", "half");
+    await settledAnimations(page);
+    const height = page.viewportSize()!.height;
+    const [sheet, head, reply] = await Promise.all([side(page).boundingBox(), byId(page, "agent-talk-name").boundingBox(), chat(page).getByTestId("talk-group").first().boundingBox()]);
+    expect(sheet!.height / height > 0.4 && sheet!.height / height < 0.7 && Math.round(sheet!.y + sheet!.height) === height && head!.y + head!.height < sheet!.y).toBe(true);
+    expect(await page.evaluate(() => document.querySelector(".phone-main")!.getBoundingClientRect().top)).toBeLessThan(sheet!.y);
+    expect(await chat(page).getByTestId("talk-group").evaluateAll((all, edge) => all.some((each) => each.getBoundingClientRect().bottom <= edge && each.getBoundingClientRect().height > 0), sheet!.y)).toBe(true);
+    expect(reply!.width).toBeGreaterThan(0);
+  });
+
+  test("the grab drags it up to full height, down to half, and down again closes it", async ({ page }) => {
+    await page.goto(CHAT);
+    await byId(page, "talk-panel").click();
+    await settledAnimations(page);
+    const dragSheet = async (dy: number) => { await dragBy(page, byId(page, "side-grab"), 0, dy); await settledAnimations(page); };
+    await dragSheet(-300);
+    await expect(side(page)).toHaveAttribute("data-height", "full");
+    expect(((await side(page).boundingBox())!).height / page.viewportSize()!.height).toBeGreaterThan(0.75);
+    await dragSheet(200);
+    await expect(side(page)).toHaveAttribute("data-height", "half");
+    await dragSheet(300);
+    await expectCounts([[side(page), 0]]);
+    await expect(page).toHaveURL(/#\/talk\/ag-1$/);
+  });
+
+  test("the chat-back control returns to the list from an open sheet", async ({ page }) => {
+    await page.goto(`${SCENE}#/talk`);
+    await navLink(page, 0).click();
+    await page.getByTestId("talk-panel").click();
+    await expectVisible(side(page));
+    await page.getByTestId("chat-back").click();
+    await expectVisible(page.getByTestId("nav-talk-0"));
+    await expectCounts([[chat(page), 0], [side(page), 0]]);
+  });
+});
+
+test.describe("the status line and a report", () => {
+  test("the status line opens the activity", async ({ page }) => {
+    await page.goto(CHAT);
+    await page.getByTestId("doing-line").click();
+    await expect(side(page).getByTestId("side-title")).toHaveText("활동");
+    await expectVisible(side(page).getByTestId("side-activity"));
+    await expect(side(page).getByTestId("side-goal")).not.toHaveCount(0);
+    await expect(page).toHaveURL(/#\/talk\/ag-1\/activity$/);
+  });
+
+  test("a report card opens the report in the same sidebar", async ({ page }, info) => {
+    await page.goto(CHAT);
+    await chat(page).getByTestId("report-card").first().click();
+    await expect(page).toHaveURL(/#\/talk\/ag-1\/reports\//);
+    await expect(side(page)).toHaveAttribute("data-form", onPhone(info) ? "sheet" : "aside");
+    await expect(side(page).getByTestId("side-title")).toHaveText("보고서");
+    await expectVisible(side(page).getByRole("heading", { level: 1 }), chat(page));
+  });
+});
+
+test("a window too narrow for the chat and the sidebar shows the sheet form", async ({ page }, info) => {
+  test.skip(onPhone(info), "wide only");
+  await page.goto(CHAT);
+  await page.getByTestId("talk-panel").click();
+  await expect(side(page)).toHaveAttribute("data-form", "aside");
+  await page.setViewportSize({ width: 900, height: 800 });
+  await expect(side(page)).toHaveAttribute("data-form", "sheet");
+  await expectVisible(chat(page));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(side(page)).toHaveAttribute("data-form", "aside");
+});
+
+test("screen text: the list, the search, the chat's head and the sidebar's agent page and activity add no sentence", async ({ page }, info) => {
+  const LABELS = new Set(["할 일", "에이전트", "검색", "활동", "닫기", "목표", "보고서", "데스크", "설정", "LINA"]);
+  const STATE = /^(진행 중|예정|대기|결정 필요|결정 대기|문제 생김|중단됨|완료)( · .+)?$/;
+  const phone = onPhone(info);
+  await openList(page);
+  const list = await visibleLines(byId(page, "sidebar"));
+  await byId(page, "chat-search").click();
+  const search = await visibleLines(byId(page, "search-palette"));
+  await escapeUntilGone(page, byId(page, "search-palette"));
+  await page.goto(CHAT);
+  await expectVisible(chat(page));
+  const raw = await page.evaluate(() => { const s = (window as unknown as { __linaScene: { rows: unknown[]; agents: unknown } }).__linaScene; const f = (v: unknown): string[] => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(f) : []); return [...f(s.rows), ...f(s.agents)]; });
+  const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);
+  const head = await visibleLines(page.locator(phone ? ".navbar" : ".toolbar"));
+  await byId(page, "talk-panel").click();
+  const agent = await visibleLines(side(page));
+  await sideId(page, "side-close").click();
+  await byId(page, "doing-line").click();
+  await expectVisible(sideId(page, "side-activity"));
+  const activity = await visibleLines(side(page));
+  await sideId(page, "side-goal").first().getByRole("button").click();
+  const seen = { list, search, head, agent, activity, item: await visibleLines(sideId(page, "side-head")) };
+  for (const [surface, words] of Object.entries(seen)) expect(words.filter((l) => !LABELS.has(l) && !data.has(l) && !STATE.test(l) && !/^(\p{L}|\d+)$/u.test(l)), surface).toEqual([]);
+  console.log(`screen text at ${phone ? 390 : 1280}: ${JSON.stringify(seen)}`);
+  await info.attach("screen-text.json", { body: JSON.stringify(seen, null, 2), contentType: "application/json" });
+});
+
+test.describe("talk tab and sidebar rows", () => {
+  test("an older address with a goal opens it in the agent's sidebar, and back returns to the agent's page", async ({ page }) => {
+    await page.goto(`${APP}#/talk/ag-1?goal=G1`);
+    await expectTexts([[side(page).getByTestId("side-title"), "목표"], [side(page).locator("article.detail .detail-title"), "릴리스 노트 정리"]]);
+    await expectCounts([[page.getByTestId("agent-card"), 0], [page.getByText("에이전트 · 목표"), 0]]);
+    await expectVisible(chat(page));
+    await side(page).getByTestId("side-back").click();
+    await expectVisible(page.getByTestId("side-agent"), chat(page));
+  });
+
+  test("on a wide window an agent row stays inside the sidebar", async ({ page }, info) => {
+    test.skip(onPhone(info), "wide sidebar only");
+    await page.goto(`${APP}#/talk`);
+    const row = page.getByTestId("nav-talk-1");
+    await expectCounts([[row.getByTestId("talk-preview"), 0], [row.getByTestId("talk-running"), 1], [row.getByTestId("talk-stopped"), 0]]);
+    const [sidebar, dot] = await Promise.all([page.locator(".sidebar").boundingBox(), row.getByTestId("talk-wait").boundingBox()]);
+    expect(dot!.x >= sidebar!.x && dot!.x + dot!.width <= sidebar!.x + sidebar!.width).toBe(true);
+    expect(await navLink(page, 1).getAttribute("aria-label")).not.toMatch(/진행 중|중단됨/);
+  });
+
+  test("an agent row with no last line draws no preview (lina-app#219)", async ({ page }) => {
+    await page.goto(`${APP}#/talk`);
+    await expect(page.getByTestId("nav-talk-0").getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
+    await expectCounts([[page.getByTestId("nav-talk-1").getByTestId("talk-preview"), 0], [page.getByTestId("nav-talk-1").getByTestId("talk-stopped"), 0], [page.getByTestId("nav-talk-1").getByTestId("talk-wait"), 1], [page.getByTestId("agent-card"), 0]]);
+  });
+
+  test("the current sidebar row's words reach 4.5:1 as drawn in dark at 1280 (lina-app#232)", async ({ page }, info) => {
+    test.skip(info.project.name !== "wide-dark", "dark wide sidebar only");
+    for (const hash of ["#/talk/ag-1", "#/talk/ag-2"]) {
+      await page.goto(`${APP}${hash}`); await expectVisible(chat(page)); await expectCounts([[page.locator(".sidebar .nav-row.is-current a"), 1]]);
+      const words = await page.locator(".sidebar .nav-row.is-current a, .sidebar .nav-row.is-current a *").evaluateAll((all) => {
+        for (const anim of document.getAnimations()) if (anim.effect?.getComputedTiming().endTime !== Infinity) anim.finish();
+        type Rgba = [number, number, number, number];
+        const [parse, over, lum] = [(v: string) => v.match(/[\d.]+/g)!.map(Number).concat(1).slice(0, 4) as Rgba, (t: Rgba, b: Rgba) => [0, 1, 2].map((i) => t[i] * t[3] + b[i] * (1 - t[3])).concat(1) as Rgba, (rgb: Rgba) => [0.2126, 0.7152, 0.0722].reduce((s, w, i) => { const c = rgb[i] / 255; return s + (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4) * w; }, 0)];
+        return all.filter((el) => [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim())).map((el) => {
+          const layers: Rgba[] = [];
+          for (let at: Element | null = el; at && (!layers.length || layers.at(-1)![3] < 1); at = at.parentElement) { const c = parse(getComputedStyle(at).backgroundColor); if (c[3] > 0) layers.push(c); }
+          const surface = layers.reduceRight((under, layer) => over(layer, under), [0, 0, 0, 1] as Rgba);
+          const [a, b] = [lum(over(parse(getComputedStyle(el).color), surface)), lum(surface)];
+          return { text: el.textContent, colour: getComputedStyle(el).color, surface: surface.slice(0, 3).map(Math.round).join(","), ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+        });
+      });
+      expect(words.length, hash).toBeGreaterThan(0);
+      for (const each of words) { console.log(`contrast ${hash} ${JSON.stringify(each)}`); expect(each.ratio, `${hash} ${JSON.stringify(each)}`).toBeGreaterThanOrEqual(4.5); }
+    }
+  });
+
+  test("a question opened in 대화 has no answer field and no 대화 box of its own", async ({ page }, info) => {
+    await gotoSynthetic(page, "#/talk/ag-3?goal=G3-ask");
+    await expect(page.getByTestId("item-keeper")).toHaveText(/ 챙김$/);
+    await expectCounts([[page.getByTestId("decision-answer"), 0], [page.getByRole("textbox", { name: "답 달기" }), 0], [page.getByTestId("talk"), 0]]);
+    await page.screenshot({ path: info.outputPath("talk-goal.png") });
+    await expectCounts([[chat(page).getByRole("textbox", { name: "메시지" }), 1], [page.getByRole("textbox", { name: "메시지" }), 1], [page.getByTestId("item-chat"), 0]]);
+  });
+});
+
+test.describe("talk goals and long layout", () => {
+  test.use({ serviceWorkers: "block" });
+  const goto = async (page: Page, url: string) => { await page.goto(url); await expect(page.getByTestId("freshness-line")).toHaveText(""); };
+  const openLong = async (page: Page) => { await serveCore(page, { talk: longTalk("ag-1", Math.floor(Date.now() / 1000)) }); await goto(page, "/app/#/talk/ag-1"); };
+
+  test("on a phone the card is absent and the conversation is on screen", async ({ page }, info) => {
+    test.skip(!onPhone(info), "phone layout only");
+    await serveCore(page, { talk: { agent: "ag-1", session_id: null, messages: [] } });
+    await page.goto("/app/#/talk/ag-1");
+    await expectVisible(chat(page));
+    await expectCounts([[page.getByTestId("agent-card"), 0], [page.getByText("에이전트 · 목표"), 0]]);
+  });
+
+  for (const colorScheme of ["light", "dark"] as const) {
+    test.describe(`long talk phone ${colorScheme}`, () => {
+      test.skip(({ viewport }) => (viewport?.width ?? 0) > 500, "phone layout only");
+      test.use({ colorScheme });
+
+      test("a conversation three screens long stays on screen and the card is absent", async ({ page }) => {
+        await openLong(page);
+        await expectCounts([[page.getByTestId("talk-reply"), LONG_TALK_TURNS], [page.getByTestId("agent-card"), 0], [page.getByText("에이전트 · 목표"), 0]]);
+        const size = await page.locator(".phone-main").evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
+        expect(size.scroll, "the conversation is at least three screens").toBeGreaterThanOrEqual(3 * size.client);
+      });
+
+      test("the conversation head picture stays 38 px", async ({ page }) => { await openLong(page); const mark = (await page.locator(".navbar .talk-head > .mark").boundingBox())!; expect([mark.width, mark.height]).toEqual([38, 38]); });
+    });
+  }
+
+  test("wide: the conversation head picture is 36 px, centred in the toolbar", async ({ page }, info) => {
+    test.skip((page.viewportSize()?.width ?? 0) < 900, "wide layout only");
+    await openLong(page);
+    const [toolbar, mark] = await Promise.all([page.locator(".toolbar").boundingBox(), page.locator(".toolbar .talk-head > .mark").boundingBox()]);
+    await page.screenshot({ path: info.outputPath(`talk-head-1280-${info.project.name}.png`) });
+    expect([mark!.width, mark!.height]).toEqual([36, 36]);
+    expect(mark!.y - toolbar!.y).toBeGreaterThanOrEqual(7);
+    expect(toolbar!.y + toolbar!.height - (mark!.y + mark!.height)).toBeGreaterThanOrEqual(7);
+  });
+
+  const LONG_KEYS = new Set(["title", "direction", "done_when"]);
+  const lengthen = (v: unknown): unknown => Array.isArray(v) ? v.map(lengthen) : !v || typeof v !== "object" ? v : Object.fromEntries(Object.entries(v).map(([k, f]) => [k, LONG_KEYS.has(k) && typeof f === "string" && f.length > 3 ? `${f} 그리고 휴대폰 폭과 넓은 창에서 같은 순서로 다시 확인하기` : lengthen(f)]));
+  const serveLengthened = (page: Page) =>
+    serveCore(page, {
+      transform: lengthen,
+      prepare: (source) => { const first = source.scene.rows.find((row) => row.kind === "goal" && row.agent === "ag-1")!; for (let i = 0; i < 6; i += 1) source.scene.rows.push({ ...first, id: `GX${i + 1}`, title: `문서 사이트 첫 화면 손보기 ${i + 1}단계`, due: null }); },
+      onApi: async (route, url, source) => {
+        if (url.pathname === agentTalkPath("ag-1")) {
+          const h = await source.agentTalkHistory("ag-1");
+          if (h.kind !== "data") throw new Error("no synthetic history");
+          await route.fulfill({ json: { ...h.data, messages: Array.from({ length: 12 }, (_, i) => ({ ...h.data.messages[i % h.data.messages.length], id: `turn-${i}`, timestamp: (h.data.messages[0].timestamp ?? 0) + i * 60 })) } });
+          return true;
+        }
+        if (url.pathname === routePath("reports", "").split("?")[0]) { await route.fulfill({ json: { reports: [] } }); return true; }
+        const id = url.pathname.startsWith(routePath("item" as RouteName, "")) ? decodeURIComponent(url.pathname.slice(routePath("item" as RouteName, "").length)) : "";
+        const res = id && !id.includes("/") ? await source.read("item", id) : null;
+        if (res?.kind === "data") await route.fulfill({ json: lengthen(res.data) });
+        return res?.kind === "data";
+      },
+    });
+
+  test("at 1280: nothing is cut in 대화, and the card is absent", async ({ page }, info) => {
+    test.skip((page.viewportSize()?.width ?? 0) < 1000, "wide layout only");
+    await serveLengthened(page);
+    await goto(page, "/app/#/talk/ag-1");
+    await expectVisible(chat(page));
+    await expectCounts([[byId(page, "agent-card"), 0], [byId(page, "detail-loading"), 0]]);
+    await page.screenshot({ path: info.outputPath("talk-1280.png") });
+    expect(await findClippedText(page, ".talk-preview")).toEqual([]);
+  });
+
+  test.describe("at 390 lengthened", () => {
+    test.skip(({ viewport }) => (viewport?.width ?? 0) > 500, "phone layout only");
+    test.use({ colorScheme: "dark" });
+    test.beforeEach(async ({ page }) => { await serveLengthened(page); await page.goto("/app/#/talk/ag-1"); });
+
+    test("the 대화 field bar is opaque over the turns, with the goal list open", async ({ page }, info) => {
+      await expectVisible(byId(page, "talk-mine").first());
+      await expectCounts([[byId(page, "agent-card"), 0]]);
+      const why = chat(page).getByRole("textbox", { name: "메시지" });
+      await expectVisible(why);
+      await page.screenshot({ path: info.outputPath("talk-composer-390.png") });
+      expect(await page.locator(".agent-talk-form").evaluate((bar) => getComputedStyle(bar).backgroundColor)).not.toMatch(/rgba\(.*, 0(\.\d+)?\)|transparent/);
+      for (const at of ["start", "end"] as const) {
+        await page.locator(".phone-main").evaluate((main, end) => (main.scrollTop = end === "end" ? main.scrollHeight : 0), at);
+        expect(await why.evaluate((line) => { const r = line.getBoundingClientRect(); const mid = r.top + r.height / 2; return [[r.left + r.width / 2, mid], [r.left + r.height / 2, mid], [r.right - r.height / 2, mid]].every(([x, y]) => { const el = document.elementFromPoint(x, y); return el !== null && line.contains(el); }); }), at).toBe(true);
+      }
+    });
+
+    test("a chat's back control returns to the list, whose rows reach the to-do list", async ({ page }, info) => {
+      await byId(page, "chat-back").click();
+      const list = byId(page, "sidebar");
+      await expectVisible(list.getByTestId("nav-todos"));
+      await expect(list.getByTestId("nav-settings")).toBeInViewport();
+      await page.screenshot({ path: info.outputPath("talk-list-390.png") });
+      await list.getByTestId("nav-todos").getByRole("link").click();
+      await expect(page).toHaveURL(/#\/todos$/);
+    });
+  });
+});

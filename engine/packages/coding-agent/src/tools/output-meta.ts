@@ -747,18 +747,6 @@ async function wrappedExecute(
 		// Re-throw with formatted message so agent-loop sets isError flag
 		throw new Error(renderError(e));
 	}
-	// The Spotlight experiment shapes what the agent's own calls return; calls a tool or script makes stay whole.
-	const shape = context?.spotlightShape;
-	if (shape && isAgentCall(this, toolCallId, context)) {
-		result = await shape({
-			tool: this.name,
-			toolCallId,
-			args: context.toolSecrets?.sanitizeArguments(params, this.name) ?? params,
-			own,
-			result,
-			signal,
-		});
-	}
 	return result;
 }
 

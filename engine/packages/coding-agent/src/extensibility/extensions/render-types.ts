@@ -1,7 +1,41 @@
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import type { JSXNode } from "@oh-my-pi/pi-tui";
-import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import type { TspText } from "@oh-my-pi/pi-wire";
+
+export interface Theme {
+	readonly name?: string;
+	readonly dark?: boolean;
+	style(tokens: string | undefined, text: string): string;
+	fg(color: string, text: string): string;
+	fgResolved(color: string, text: string): string;
+	bg(color: string, text: string): string;
+	palette(slot: number, text: string): string;
+	has(color: string): boolean;
+	fgSgr(color: string): string;
+	hex(color: string): string;
+	readonly symbols?: unknown;
+}
+
+export type JSXNode = unknown;
+export type KeyEvent = unknown;
+export type MouseTracking = unknown;
+export type KeyId = string;
+export type Keybinding = string;
+export type AppKeybinding = string;
+export type KeybindingsManager = Record<string, unknown>;
+export type AutocompleteItem = { value: string; label: string; description?: string };
+export type AutocompleteProvider = Record<string, unknown>;
+export type ComposerDecoration = unknown;
+export type ComposerDecorator = unknown;
+export type SubmitTransform = unknown;
+export type VimMode = string;
+export type ComposerChromeContext = Record<string, unknown>;
+export type ComposerRowContext = Record<string, unknown>;
+export type ComposerRowRender = unknown;
+export type ComposerShape = Record<string, unknown>;
+export type CodeReviewAnnotation = Record<string, unknown>;
+export type TextReviewAnnotation = Record<string, unknown>;
+export type LiveTranscript = Record<string, unknown>;
+export type LoopLimitConfig = Record<string, unknown>;
 import type { TodoItem } from "../../tools/details/todo";
 import type {
 	BashExecutionMessage,
@@ -204,3 +238,25 @@ export type HookMessageRenderer<T = unknown> = (
 	options: HookMessageRenderOptions,
 	theme: ExtensionTheme,
 ) => ExtensionRender | undefined;
+
+export function noOpExtensionTheme(): ExtensionTheme {
+	const passthrough = (text: string) => text;
+	const styled = (_k: string | number | undefined, text: string) => text;
+	return {
+		name: "noop",
+		dark: true,
+		style: styled,
+		fg: styled,
+		fgResolved: styled,
+		bg: styled,
+		palette: styled,
+		has: () => false,
+		fgSgr: () => "",
+		hex: () => "",
+		bold: passthrough,
+		italic: passthrough,
+		underline: passthrough,
+		strikethrough: passthrough,
+		inverse: passthrough,
+	};
+}

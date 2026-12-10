@@ -1,5 +1,4 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "bun:test";
-import { generateOpenAIImage } from "@oh-my-pi/pi-ai/images/openai-images";
 import { resolveOpenAIRequestSetup } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
@@ -373,12 +372,6 @@ describe("XAI_BASE_URL credential routing agrees across chat, images, and search
 		Bun.env.XAI_BASE_URL = `${ENV_BASE_URL}/`;
 		const xaiModel = { ...model, provider, baseUrl: BUNDLED_BASE_URL };
 		const chat = resolveOpenAIRequestSetup(xaiModel, { apiKey: bearer, messages: [] }).baseUrl;
-		const images = capture({ data: [{ b64_json: "aGVsbG8=", media_type: "image/png" }] });
-		await generateOpenAIImage(
-			{ ...xaiModel, id: "grok-imagine-image" },
-			{ prompt: "a cat" },
-			{ apiKey: bearer, fetch: images.fetch },
-		);
 
 		const routingAuth = createInMemoryAuthStorage();
 		try {
@@ -390,9 +383,8 @@ describe("XAI_BASE_URL credential routing agrees across chat, images, and search
 			await searchXAI(
 				params(searched.fetch, { model: xaiModel, authStorage: routingAuth, modelRegistry: registry }),
 			);
-			expect({ chat, images: images.seen.url, search: searched.seen.url }).toEqual({
+			expect({ chat, search: searched.seen.url }).toEqual({
 				chat: expected,
-				images: `${expected}/images/generations`,
 				search: `${expected}/responses`,
 			});
 		} finally {

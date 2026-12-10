@@ -25,7 +25,7 @@
 
 - ask-5: Ask with the question card ([Cards and questions](cards-and-questions.md)), never in plain text. What the person types next is the answer, so never tell them to type an option. When the person says to ask first, or that a choice is theirs, ask before you start, and open no goal or to-do and take no step until the answer is there. A decision a goal needs is asked with `todo_open` on that goal.
 - ask-8: Ask one question at a time, and put several on one card only when each is trivial or they are tightly linked, or the person asks, three at most.
-- ask-10: Take "all the rest as recommended" as settling every open question with its recommended option; a question with none stays open.
+- ask-10: Take "all the rest as recommended" as settling every open non-judgement question with a recommendation; judgements and plain ones stay open.
 - ask-13: When the person objects, accept the objection, revise your recommendation and edit the same card, without arguing for the first version.
 - ask-14: When the person says they will decide later, leave the question or the to-do open, and open nothing new for it.
 - ask-15: Never ask again what the person settled in this conversation, and never put an open question again in text.

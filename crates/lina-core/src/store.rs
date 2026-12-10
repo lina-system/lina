@@ -1,7 +1,3 @@
-//! The one store. SQL runs with an agent's rights only inside [`Store::scoped`], and on the shared work record inside
-//! [`Store::shared`]; the reads of `memory.events`, which has no agent, are fixed statements, and the store wakes the
-//! events sockets after each commit.
-
 use std::error::Error;
 use std::iter;
 use std::time::Duration;
@@ -15,11 +11,6 @@ use tokio_postgres::{Client, Config, NoTls};
 
 pub use deadpool_postgres::Transaction;
 
-const LAST_EVENT: &str = "SELECT coalesce(max(seq), 0) FROM memory.events";
-
-const EVENTS_AFTER: &str = "SELECT seq, source, kind, id, floor(extract(epoch FROM at))::bigint
-    FROM memory.events WHERE seq > $1 ORDER BY seq";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentId(String);
 
@@ -27,7 +18,6 @@ impl AgentId {
     pub fn new(id: impl Into<String>) -> Self {
         Self(id.into())
     }
-
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -49,17 +39,24 @@ pub enum StoreError {
     Build(#[from] BuildError),
 }
 
-/// Refuses any user but lina_app, which owns no table, so row-level security always applies.
+/// Refuses any user except `lina_app` so row-level security always applies.
 fn app_config(app_dsn: &str) -> Result<Config, StoreError> {
-    let mut config: Config = app_dsn.parse().map_err(|_| StoreError::NotAppDsn)?;
-    if config.get_user() != Some("lina_app") {
+    let mut cfg: Config = app_dsn.parse().map_err(|_| StoreError::NotAppDsn)?;
+    if cfg.get_user() != Some("lina_app") {
         return Err(StoreError::NotAppDsn);
     }
-    config.connect_timeout(Duration::from_secs(10));
-    Ok(config)
+    cfg.connect_timeout(Duration::from_secs(10));
+    Ok(cfg)
 }
 
-/// The owner's pool, for the writes of the owner's own paths that `lina_app` cannot make (`memory.agents`).
+async fn build_pool(cfg: Config, pool_size: usize) -> Result<Pool, StoreError> {
+    let pool = Pool::builder(Manager::new(cfg, NoTls))
+        .max_size(pool_size)
+        .build()?;
+    drop(pool.get().await?);
+    Ok(pool)
+}
+
 #[derive(Clone)]
 pub struct OwnerStore {
     pool: Pool,
@@ -67,46 +64,31 @@ pub struct OwnerStore {
 
 impl OwnerStore {
     pub async fn connect(config: Config, pool_size: usize) -> Result<Self, StoreError> {
-        let pool = Pool::builder(Manager::new(config, NoTls))
-            .max_size(pool_size)
-            .build()?;
-        drop(pool.get().await?);
-        Ok(Self { pool })
+        Ok(Self {
+            pool: build_pool(config, pool_size).await?,
+        })
     }
-
     pub async fn client(&self) -> Result<Object, StoreError> {
         Ok(self.pool.get().await?)
     }
 }
 
-/// How long a start tries for the core lock before it refuses. A core killed a moment ago still holds it until the
-/// store's side of its connection notices the client is gone, which takes well under a second; a supervisor that
-/// restarts a crashed core at once meets that moment. Five seconds covers it on a loaded host and still refuses a
-/// second core beside a living one soon.
+/// Covers TCP close detection on a crashed prior core while refusing a living second core soon.
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 
-/// The one core of a store: a session-level advisory lock on a connection outside the pool. The lock ends with that
-/// connection, so a turn left unfinished when it was taken belongs to a core that died.
 pub struct CoreLock {
     _client: Client,
     connection: JoinHandle<Result<(), tokio_postgres::Error>>,
 }
 
 impl CoreLock {
-    /// Takes the lock, trying for up to [`LOCK_WAIT`], then ends every turn left queued or running as interrupted.
     pub async fn take(app_dsn: &str) -> Result<CoreLock, StoreError> {
         let (client, connection) = app_config(app_dsn)?.connect(NoTls).await?;
         let connection = tokio::spawn(connection);
         let deadline = tokio::time::Instant::now() + LOCK_WAIT;
         loop {
-            let locked: bool = client
-                .query_one(
-                    "SELECT pg_try_advisory_lock(hashtextextended('lina.core', 0))",
-                    &[],
-                )
-                .await?
-                .get(0);
-            if locked {
+            let sql = "SELECT pg_try_advisory_lock(hashtextextended('lina.core', 0))";
+            if client.query_one(sql, &[]).await?.get::<_, bool>(0) {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -121,7 +103,6 @@ impl CoreLock {
         })
     }
 
-    /// Returns when the lock's connection ends; the lock has then ended with it.
     pub async fn lost(self) -> StoreError {
         match self.connection.await {
             Ok(Err(error)) => error.into(),
@@ -130,7 +111,6 @@ impl CoreLock {
     }
 }
 
-/// One row of `memory.events`; it serializes as the contract's `ChangeEvent`.
 #[derive(Serialize)]
 pub struct EventRow {
     #[serde(skip)]
@@ -138,24 +118,19 @@ pub struct EventRow {
     pub source: String,
     pub kind: String,
     pub id: String,
-    /// Epoch seconds.
     pub at: i64,
 }
 
-/// A pooled connection that goes back to the pool only once its transaction committed. A transaction dropped
-/// mid-statement leaves that statement running on the server with the transaction's locks, and closing the connection
-/// does not stop it, so the connection is closed and the statement cancelled. The connection serves no later
-/// transaction, so the cancel reaches none of theirs. Outside a runtime the cancel is not sent, since spawning there
-/// panics.
+/// Closes and cancels an uncommitted dropped connection so aborted statements cannot hold locks.
 struct Lease(Option<Object>);
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if let Some(object) = self.0.take() {
-            let cancel = object.cancel_token();
-            drop(Object::take(object));
-            if let Ok(runtime) = Handle::try_current() {
-                runtime.spawn(async move {
+        if let Some(obj) = self.0.take() {
+            let cancel = obj.cancel_token();
+            drop(Object::take(obj));
+            if let Ok(rt) = Handle::try_current() {
+                rt.spawn(async move {
                     let _ = cancel.cancel_query(NoTls).await;
                 });
             }
@@ -163,38 +138,30 @@ impl Drop for Lease {
     }
 }
 
-/// Sets whose rows the rest of the transaction reads and writes, until it ends or is set again.
 pub(crate) async fn scope(
     transaction: &Transaction<'_>,
     agent: &AgentId,
 ) -> Result<(), StoreError> {
-    transaction
-        .query_one(
-            "SELECT set_config('lina.agent_id', $1, true)",
-            &[&agent.as_str()],
-        )
-        .await?;
+    let sql = "SELECT set_config('lina.agent_id', $1, true)";
+    transaction.query_one(sql, &[&agent.as_str()]).await?;
     Ok(())
 }
 
-/// A handle on the pool; a clone shares the pool and the wake, for a tool whose run outlives the borrow of the turn.
 #[derive(Clone)]
 pub struct Store {
     pool: Pool,
-    /// The core is the only writer of `memory.events`, so it wakes its own sockets after every commit.
     wake: watch::Sender<()>,
 }
 
 impl Store {
-    /// A pool that is never asked for a connection. A test clones it into tool closures and must not query.
     #[cfg(test)]
     pub(crate) fn unconnected() -> Self {
-        let config =
-            app_config("postgres://lina_app@127.0.0.1/lina").expect("the test DSN names lina_app");
-        let pool = Pool::builder(Manager::new(config, NoTls))
+        let cfg =
+            app_config("postgres://lina_app@127.0.0.1/lina").expect("test DSN names lina_app");
+        let pool = Pool::builder(Manager::new(cfg, NoTls))
             .max_size(1)
             .build()
-            .expect("an unconnected pool builds without a server");
+            .expect("unconnected pool builds without a server");
         Self {
             pool,
             wake: watch::Sender::new(()),
@@ -202,20 +169,13 @@ impl Store {
     }
 
     pub async fn connect(app_dsn: &str, pool_size: usize) -> Result<Store, StoreError> {
-        let config = app_config(app_dsn)?;
-        let pool = Pool::builder(Manager::new(config, NoTls))
-            .max_size(pool_size)
-            .build()?;
-        // A store that cannot be reached fails here, not at the first request.
-        drop(pool.get().await?);
+        let pool = build_pool(app_config(app_dsn)?, pool_size).await?;
         Ok(Store {
             pool,
             wake: watch::Sender::new(()),
         })
     }
 
-    /// One transaction with `lina.agent_id` set for that transaction only.
-    /// It commits when `work` returns Ok. In every other case it rolls back.
     pub async fn scoped<R>(
         &self,
         agent: &AgentId,
@@ -224,8 +184,6 @@ impl Store {
         self.transaction(Some(agent), work).await
     }
 
-    /// One transaction with no character set, for the work record, which every character shares; every table with
-    /// the agent policy shows no row in it. It commits and rolls back as [`Store::scoped`] does.
     pub async fn shared<R>(
         &self,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
@@ -242,46 +200,42 @@ impl Store {
         let client = lease
             .0
             .as_mut()
-            .expect("the lease holds its connection until it ends");
-        let transaction = client.transaction().await?;
+            .expect("lease holds its connection until it ends");
+        let tx = client.transaction().await?;
         if let Some(agent) = agent {
-            scope(&transaction, agent).await?;
+            scope(&tx, agent).await?;
         }
-        let result = work(&transaction).await?;
-        transaction.commit().await?;
+        let result = work(&tx).await?;
+        tx.commit().await?;
         drop(lease.0.take());
         self.notify();
         Ok(result)
     }
 
-    /// Wakes every events socket, for a write another connection committed.
     pub fn notify(&self) {
         self.wake.send_replace(());
     }
 
-    /// A receiver that sees each wake from now on.
     pub fn subscribe(&self) -> watch::Receiver<()> {
         self.wake.subscribe()
     }
 
-    /// The `seq` of the last event, or 0 when there is none.
     pub async fn last_event(&self) -> Result<i64, StoreError> {
-        let client = self.pool.get().await?;
-        Ok(client.query_one(LAST_EVENT, &[]).await?.get(0))
+        let sql = "SELECT coalesce(max(seq), 0) FROM memory.events";
+        Ok(self.pool.get().await?.query_one(sql, &[]).await?.get(0))
     }
 
-    /// The events after `seq`, in order.
     pub async fn events_after(&self, seq: i64) -> Result<Vec<EventRow>, StoreError> {
-        let client = self.pool.get().await?;
-        let rows = client.query(EVENTS_AFTER, &[&seq]).await?;
+        let sql = "SELECT seq, source, kind, id, floor(extract(epoch FROM at))::bigint FROM memory.events WHERE seq > $1 ORDER BY seq";
+        let rows = self.pool.get().await?.query(sql, &[&seq]).await?;
         Ok(rows
             .iter()
-            .map(|row| EventRow {
-                seq: row.get(0),
-                source: row.get(1),
-                kind: row.get(2),
-                id: row.get(3),
-                at: row.get(4),
+            .map(|r| EventRow {
+                seq: r.get(0),
+                source: r.get(1),
+                kind: r.get(2),
+                id: r.get(3),
+                at: r.get(4),
             })
             .collect())
     }
@@ -289,17 +243,13 @@ impl Store {
 
 pub(crate) const STORE_FAILED: &str = "the store failed; the core's log has the detail";
 
-/// The detail of a store error goes to stderr only; tokio-postgres keeps the server's message in the source.
 pub(crate) fn report(error: &StoreError) {
     eprintln!("lina-core: {}", detail(error));
 }
 
-/// An error with every cause under it.
 pub(crate) fn detail(error: &dyn Error) -> String {
-    iter::successors(error.source(), |&cause| cause.source())
-        .fold(error.to_string(), |message, cause| {
-            format!("{message}: {cause}")
-        })
+    iter::successors(error.source(), |&c| c.source())
+        .fold(error.to_string(), |msg, c| format!("{msg}: {c}"))
 }
 
 pub(crate) fn stored(error: StoreError) -> String {

@@ -40,8 +40,8 @@ import {
 } from "../config/service-tier";
 import type { Settings } from "../config/settings";
 import { containsMagicKeyword } from "./magic-keywords";
-import type { ModelRoleLookup } from "../modes/view-model/overlays/model-browser";
-import type { MagicKeywordId } from "../modes/magic-keywords";
+import type { ModelRoleLookup } from "../config/model-roles";
+import type { MagicKeywordId } from "./magic-keywords-table";
 import {
 	AUTO_THINKING,
 	automaticThinkingLevel,
@@ -767,7 +767,10 @@ export class ModelControls {
 						signal: controller.signal,
 						metadataResolver: provider => this.#host.agent.metadataForProvider(provider),
 						onUsage: usage => {
-							const entryId = this.#host.sessionManager.appendModelUsage(usage, usageOwner);
+							const entryId = this.#host.sessionManager.appendModelUsage(
+								usage as import("./session-entries").ModelUsageRecord,
+								usageOwner,
+							);
 							if (entryId) usageOwner.parentId = entryId;
 						},
 						telemetry: this.#host.agent.telemetry,

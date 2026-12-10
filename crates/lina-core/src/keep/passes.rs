@@ -1,23 +1,10 @@
-//! `lina-core keep channels pass <channel> <machine> <at> <messages>` and `... failed <channel> <machine> <at> <code>`
-//! (lina#1876): record one pass of a channel source on a machine. A pass is one read of the source; `<messages>` is how
-//! many new messages it found, and 0 is a good pass of a quiet channel. A bad argument writes nothing. The notices a
-//! failed pass or a silence gives are the goal driver's (crate::channel_notice), not intake's.
-//!
-//! A pass the channel itself refused (a code of [`REFUSED`]) puts the channel on that machine on hold: `pass` and
-//! `failed` are refused until `lift`, and `held` tells a reader whether it may read. Any other code is a fault on our
-//! side (a store that cannot be opened, the core not reached): recorded and noticed, never held, so the next pass is
-//! taken. A rate limit on a granted API that states its wait is the reader's to wait out: it reports no failed pass
-//! for it, only the pass it makes after the wait, so the core has nothing to store for it.
-//!
-//! A report older than the stored one never moves a time back or re-arms a told fault.
+//! `lina-core keep channels pass|failed|held|lift` (lina#1876).
 
 use chrono::DateTime;
-use regex::Regex;
 use tokio_postgres::Client;
 
 use crate::Error;
 
-/// What the channel itself refuses with. `rate_limited` is a limit beyond the wait the channel states.
 const REFUSED: &[&str] = &[
     "sign_in_refused",
     "grant_refused",
@@ -26,8 +13,6 @@ const REFUSED: &[&str] = &[
     "rate_limited",
 ];
 
-/// A good pass is taken only when it is newer than the stored one and the row is not held. It ends a fault, and so
-/// clears `told` and `lifted`, only when it is after the failed pass; a replay of an old report leaves them as they are.
 const GOOD: &str = "INSERT INTO channel.passes (channel, machine, good_at, good_messages)
      VALUES ($1, $2, $3::text::timestamptz, $4)
      ON CONFLICT (channel, machine) DO UPDATE SET good_at = EXCLUDED.good_at,
@@ -36,10 +21,6 @@ const GOOD: &str = "INSERT INTO channel.passes (channel, machine, good_at, good_
          lifted = CASE WHEN EXCLUDED.good_at > coalesce(passes.failed_at, '-infinity'::timestamptz) THEN false ELSE passes.lifted END
      WHERE passes.held_at IS NULL AND EXCLUDED.good_at > coalesce(passes.good_at, '-infinity')";
 
-/// A failed pass is taken only when it is newer than the stored one and the row is not held, and leaves `told` as it
-/// is, so a second failure of the same fault is not told again. The first failure after a lift is a new fault and is
-/// told. `$5` is a refusal: it holds the row, unless a good pass is already later than it (that fault was over, and no
-/// notice would tell the hold).
 const FAILED: &str = "INSERT INTO channel.passes (channel, machine, failed_at, failed_code, held_at)
      VALUES ($1, $2, $3::text::timestamptz, $4, CASE WHEN $5::boolean THEN $3::text::timestamptz END)
      ON CONFLICT (channel, machine) DO UPDATE SET failed_at = EXCLUDED.failed_at,
@@ -51,8 +32,7 @@ const FAILED: &str = "INSERT INTO channel.passes (channel, machine, failed_at, f
              AND EXCLUDED.failed_at > coalesce(passes.good_at, '-infinity') THEN EXCLUDED.failed_at END)
      WHERE passes.held_at IS NULL AND EXCLUDED.failed_at > coalesce(passes.failed_at, '-infinity')";
 
-/// Lifting keeps the failed pass, told, as the mark a replay of that refusal is older than, so a replay neither holds
-/// the row again nor is told again. `lifted` makes the next failed pass after it a new fault.
+/// Lifting keeps failed_at/told so an older replay neither re-holds nor re-notifies; `lifted` arms the next failure.
 const LIFT: &str = "UPDATE channel.passes SET held_at = NULL, told = true, lifted = true
      WHERE channel = $1 AND machine = $2 AND held_at IS NOT NULL";
 
@@ -63,17 +43,7 @@ async fn is_held(client: &Client, channel: &str, machine: &str) -> Result<bool, 
     Ok(client
         .query_opt(HELD, &[&channel, &machine])
         .await?
-        .is_some_and(|row| row.get(0)))
-}
-
-/// Fails when `channel` on `machine` is on hold, before anything is written.
-async fn open(client: &Client, channel: &str, machine: &str) -> Result<(), Error> {
-    if is_held(client, channel, machine).await? {
-        return Err(Error::Pass(format!(
-            "{channel} on {machine} is on hold until the person lifts it"
-        )));
-    }
-    Ok(())
+        .is_some_and(|r| r.get(0)))
 }
 
 fn named<'a>(value: &'a str, what: &'static str) -> Result<&'a str, Error> {
@@ -83,13 +53,27 @@ fn named<'a>(value: &'a str, what: &'static str) -> Result<&'a str, Error> {
     Ok(value)
 }
 
-fn time(value: &str) -> Result<String, Error> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|at| at.to_rfc3339())
-        .map_err(|_| Error::Pass("<at> must be an RFC 3339 time with a time zone".to_owned()))
+fn validate_base<'a>(
+    channel: &'a str,
+    machine: &'a str,
+    at: &str,
+) -> Result<(&'a str, &'a str, String), Error> {
+    let (channel, machine) = (named(channel, "<channel>")?, named(machine, "<machine>")?);
+    let at = DateTime::parse_from_rfc3339(at)
+        .map(|dt| dt.to_rfc3339())
+        .map_err(|_| Error::Pass("<at> must be an RFC 3339 time with a time zone".to_owned()))?;
+    Ok((channel, machine, at))
 }
 
-/// Keeps a good pass of `channel` on `machine` at `at` that found `messages` new messages.
+async fn ensure_open(client: &Client, channel: &str, machine: &str) -> Result<(), Error> {
+    if is_held(client, channel, machine).await? {
+        return Err(Error::Pass(format!(
+            "{channel} on {machine} is on hold until the person lifts it"
+        )));
+    }
+    Ok(())
+}
+
 pub async fn good(
     client: &Client,
     channel: &str,
@@ -97,16 +81,12 @@ pub async fn good(
     at: &str,
     messages: &str,
 ) -> Result<(), Error> {
-    let (channel, machine, at) = (
-        named(channel, "<channel>")?,
-        named(machine, "<machine>")?,
-        time(at)?,
-    );
+    let (channel, machine, at) = validate_base(channel, machine, at)?;
     let count = Some(messages)
-        .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
-        .and_then(|text| text.parse::<i32>().ok())
+        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|t| t.parse::<i32>().ok())
         .ok_or_else(|| Error::Pass("<messages> must be a whole number, 0 or more".to_owned()))?;
-    open(client, channel, machine).await?;
+    ensure_open(client, channel, machine).await?;
     client
         .execute(GOOD, &[&channel, &machine, &at, &count])
         .await?;
@@ -114,7 +94,6 @@ pub async fn good(
     Ok(())
 }
 
-/// Keeps a pass of `channel` on `machine` at `at` that could not read, for the reason `code`.
 pub async fn failed(
     client: &Client,
     channel: &str,
@@ -122,17 +101,19 @@ pub async fn failed(
     at: &str,
     code: &str,
 ) -> Result<(), Error> {
-    let (channel, machine, at) = (
-        named(channel, "<channel>")?,
-        named(machine, "<machine>")?,
-        time(at)?,
-    );
-    if !Regex::new("^[a-z][a-z0-9_]{0,39}$").unwrap().is_match(code) {
+    let (channel, machine, at) = validate_base(channel, machine, at)?;
+    let valid = !code.is_empty()
+        && code.len() <= 40
+        && code.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if !valid {
         return Err(Error::Pass(
             "<code> must be lower-case letters, digits and underscores, starting with a letter, at most 40".to_owned(),
         ));
     }
-    open(client, channel, machine).await?;
+    ensure_open(client, channel, machine).await?;
     let refused = REFUSED.contains(&code);
     client
         .execute(FAILED, &[&channel, &machine, &at, &code, &refused])
@@ -141,21 +122,17 @@ pub async fn failed(
     Ok(())
 }
 
-/// Prints `held` or `not held` for `channel` on `machine`, so a reader asks before it reads.
 pub async fn held(client: &Client, channel: &str, machine: &str) -> Result<(), Error> {
     let (channel, machine) = (named(channel, "<channel>")?, named(machine, "<machine>")?);
-    println!(
-        "{}",
-        if is_held(client, channel, machine).await? {
-            "held"
-        } else {
-            "not held"
-        }
-    );
+    let status = if is_held(client, channel, machine).await? {
+        "held"
+    } else {
+        "not held"
+    };
+    println!("{status}");
     Ok(())
 }
 
-/// Lifts the hold of `channel` on `machine`. A channel that is not on hold fails and nothing is written.
 pub async fn lift(client: &Client, channel: &str, machine: &str) -> Result<(), Error> {
     let (channel, machine) = (named(channel, "<channel>")?, named(machine, "<machine>")?);
     if client.execute(LIFT, &[&channel, &machine]).await? == 0 {

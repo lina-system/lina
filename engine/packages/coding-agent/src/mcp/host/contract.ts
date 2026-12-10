@@ -21,8 +21,45 @@
  * declared here.
  */
 import { type } from "@oh-my-pi/omptype";
-import type { UnitPolicy } from "../../daemon/daemon-types";
 import { stableStringifyJson } from "@oh-my-pi/pi-utils";
+
+export interface UnitPolicy {
+	hold: "leases" | "persist" | "detached";
+	idleMs: number;
+	onIdle: "stop" | "flush-stop";
+	cap?: number;
+	restart: "no" | "on-failure" | "always";
+	survive: "exec" | "detached" | "none";
+}
+
+export interface ModuleClient {
+	connectionId: string;
+	pid: number;
+	build: string;
+	session?: string;
+	project?: string;
+}
+
+export interface ModuleTunnel {
+	readonly client: ModuleClient;
+	send(data: string | Uint8Array): boolean;
+	drained(): Promise<void>;
+	start(onData: (chunk: Uint8Array) => void, onClose: () => void): void;
+	close(): void;
+}
+
+export interface ModuleUnit {
+	label: string;
+	pids(): number[];
+	ready: Promise<void>;
+	busy(): boolean;
+	attach(tunnel: ModuleTunnel, channel: string | undefined): void | Promise<void>;
+	released?(client: ModuleClient): void;
+	flush?(): Promise<void>;
+	stop(reason: string): Promise<void>;
+	readonly exited: Promise<{ exitCode?: number; reason?: string }>;
+	snapshot?(): unknown;
+}
 import { MCPTransportError } from "../errors";
 import type { JsonRpcError, MCPRequestIdFormat } from "../types";
 

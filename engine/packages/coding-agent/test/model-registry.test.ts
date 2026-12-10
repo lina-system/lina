@@ -755,72 +755,42 @@ describe("ModelRegistry", () => {
 					usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
 				},
 			];
-			const gatewayStream = "https://gateway.example/v1/pi/stream";
 			const modelBase = "https://model.example/v1";
 
-			test.each([
-				["a new custom model on lazy find", "pi-native", undefined, false, gatewayStream],
-				["a same-ID replacement with its own model baseUrl", "pi-native", modelBase, true, gatewayStream],
-				["a custom model without provider transport", undefined, modelBase, false, `${modelBase}/chat/completions`],
-			] as const)(
-				"%s streams through the expected route",
-				async (_name, transport, modelBaseUrl, replacesBundled, url) => {
-					if (replacesBundled) {
-						const bundledModel = row("openai", id, "openai-completions", "https://bundled.example/v1", {
-							headers: customModel.headers,
-						});
-						const getBundledModels = catalogModels.getBundledModels;
-						spies.push(
-							spyOn(catalogModels, "getBundledModels").mockImplementation(provider =>
-								provider === "openai" ? [bundledModel] : getBundledModels(provider),
-							),
-						);
-					}
-					const registry = await createFromYaml({
-						openai: {
-							...customProvider("openai-completions", "https://gateway.example", {
-								...customModel,
-								...(modelBaseUrl && { baseUrl: modelBaseUrl }),
-							}),
-							apiKey: "gateway-bearer",
-							headers: { "X-Route": "provider" },
-							...(transport && { transport }),
-						},
-					});
-					// A fresh full snapshot must not reuse a model already composed by find().
-					const model = replacesBundled
-						? providerModels(registry, "openai").find(model => model.id === id)
-						: registry.find("openai", id);
-					if (!model) throw new Error("custom transport fixture was not loaded");
-					let request: Request | undefined;
-					const fetch: FetchImpl = async (input, init) => {
-						request = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
-						const events = transport ? nativeEvents : completionEvents;
-						const payload = `${events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`;
-						return new Response(payload, { headers: { "Content-Type": "text/event-stream" } });
-					};
-					const context = { messages: [{ role: "user" as const, content: "Reply OK.", timestamp: 0 }] };
-					const result = await streamSimple(model, context, {
-						apiKey: await registry.getApiKey(model),
-						fetch,
-					}).result();
-					if (!request) throw new Error("custom transport fixture did not make a request");
+			test("a custom model without provider transport streams through the expected route", async () => {
+				const registry = await createFromYaml({
+					openai: {
+						...customProvider("openai-completions", "https://gateway.example", {
+							...customModel,
+							baseUrl: modelBase,
+						}),
+						apiKey: "gateway-bearer",
+						headers: { "X-Route": "provider" },
+					},
+				});
+				const model = registry.find("openai", id);
+				if (!model) throw new Error("custom transport fixture was not loaded");
+				let request: Request | undefined;
+				const fetch: FetchImpl = async (input, init) => {
+					request = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
+					const payload = `${completionEvents.map(event => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`;
+					return new Response(payload, { headers: { "Content-Type": "text/event-stream" } });
+				};
+				const context = { messages: [{ role: "user" as const, content: "Reply OK.", timestamp: 0 }] };
+				const result = await streamSimple(model, context, {
+					apiKey: await registry.getApiKey(model),
+					fetch,
+				}).result();
+				if (!request) throw new Error("custom transport fixture did not make a request");
 
-					expect(result.content).toEqual(expect.arrayContaining([{ type: "text", text: "OK" }]));
-					expect(result.stopReason).toBe("stop");
-					expect(request.url).toBe(url);
-					expect(request.headers.get("X-Route")).toBe("model");
-					const body = (await request.json()) as Record<string, unknown>;
-					if (transport) {
-						expect(request.method).toBe("POST");
-						expect(body).toMatchObject({ modelId: `openai/${id}`, stream: true });
-						expect(request.headers.get("Authorization")).toBe("Bearer gateway-bearer");
-					} else {
-						expect(body.model).toBe(id);
-						expect(body.modelId).toBeUndefined();
-					}
-				},
-			);
+				expect(result.content).toEqual(expect.arrayContaining([{ type: "text", text: "OK" }]));
+				expect(result.stopReason).toBe("stop");
+				expect(request.url).toBe(`${modelBase}/chat/completions`);
+				expect(request.headers.get("X-Route")).toBe("model");
+				const body = (await request.json()) as Record<string, unknown>;
+				expect(body.model).toBe(id);
+				expect(body.modelId).toBeUndefined();
+			});
 		});
 
 		test("same-name custom provider merges its models into the built-ins and reroutes them all", () => {

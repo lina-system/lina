@@ -33,9 +33,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Metal toolchain
-        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
-
       - name: Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
 

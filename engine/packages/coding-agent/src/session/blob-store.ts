@@ -9,7 +9,11 @@ import {
 	parseBlobRef as parseCanonicalBlobRef,
 } from "@oh-my-pi/pi-ai/utils/blob-ref";
 import { isEexist, isEnoent, logger, Snowflake } from "@oh-my-pi/pi-utils";
-import type { LazyFrameData } from "@oh-my-pi/snapcompact";
+
+export interface LazyFrameData {
+	bytes: number;
+	read: () => string;
+}
 
 export { BLOB_HASH_RE, isBlobRef };
 

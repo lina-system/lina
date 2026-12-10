@@ -16,12 +16,10 @@ import type { EffectiveExtensionRoots } from "../../capability/types";
 import { type CustomTool, loadCapability } from "../../discovery";
 import type { ExecOptions } from "../../exec/exec";
 import { execCommand } from "../../exec/exec";
-import type { HookUIContext } from "../../extensibility/hooks/types";
-import { getAllPluginToolPaths } from "../../extensibility/plugins/loader";
-import { loadLegacyPiModule } from "../plugins/legacy-pi-compat";
-import { getCodingAgentApi } from "../host-api";
+import { createNoOpUIContext } from "../extensions/noop-ui-context";
+import type { ExtensionUIContext } from "../extensions/types";
 import * as typebox from "../legacy-typebox";
-import { createNoOpUIContext, resolvePath, withHostGuard } from "../utils";
+import { resolvePath, withHostGuard } from "../utils";
 import type { CustomToolAPI, CustomToolFactory, LoadedCustomTool, ToolLoadError } from "./types";
 
 interface LoadToolResult {
@@ -96,9 +94,7 @@ async function loadTool(
 		// `reload: false`: a tool module and its helpers are evaluated once per
 		// process and shared, as with a native import; each session still calls
 		// the factory with its own API.
-		const module = (await logger.time("module", () =>
-			withHostGuard(() => loadLegacyPiModule(resolvedPath, { reload: false })),
-		)) as {
+		const module = (await logger.time("module", () => withHostGuard(() => import(resolvedPath)))) as {
 			default?: unknown;
 		};
 		const factory = customToolFactoryOf(module);
@@ -168,14 +164,14 @@ export class CustomToolLoader {
 			cwd,
 			exec: (command: string, args: string[], options?: ExecOptions) =>
 				execCommand(command, args, options?.cwd ?? cwd, options),
-			ui: createNoOpUIContext(),
+			ui: createNoOpUIContext(() => false),
 			hasUI: false,
 			logger,
 			typebox,
 			arktype: type,
 			zod,
 			get pi() {
-				return getCodingAgentApi();
+				return {};
 			},
 			pushPendingAction: action => {
 				if (!pushPendingAction) {
@@ -221,7 +217,7 @@ export class CustomToolLoader {
 		}
 	}
 
-	setUIContext(uiContext: HookUIContext, hasUI: boolean): void {
+	setUIContext(uiContext: ExtensionUIContext, hasUI: boolean): void {
 		this.#sharedApi.ui = uiContext;
 		this.#sharedApi.hasUI = hasUI;
 	}
@@ -249,7 +245,7 @@ export async function loadCustomTools(
 	return {
 		tools: loader.tools,
 		errors: loader.errors,
-		setUIContext: (uiContext: HookUIContext, hasUI: boolean) => {
+		setUIContext: (uiContext: ExtensionUIContext, hasUI: boolean) => {
 			loader.setUIContext(uiContext, hasUI);
 		},
 	};
@@ -320,14 +316,7 @@ export async function discoverCustomToolPaths(
 		});
 	}
 
-	// 2. Plugin tools: ~/.omp/plugins/node_modules/*/
-	if (ambient) {
-		for (const pluginPath of await getAllPluginToolPaths(cwd)) {
-			addPath(pluginPath, { provider: "plugin", providerName: "Plugin", level: "user" });
-		}
-	}
-
-	// 3. Explicitly configured paths (can override/add)
+	// 2. Explicitly configured paths (can override/add)
 	for (const configPath of configuredPaths) {
 		addPath(resolvePath(configPath, cwd), { provider: "config", providerName: "Config", level: "project" });
 	}
