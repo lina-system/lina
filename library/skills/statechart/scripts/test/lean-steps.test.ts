@@ -19,9 +19,12 @@ import { checkTree } from "../lean/passes.ts";
 import { contract } from "../lean/passes.ts";
 import { foldSiblings } from "../lean/passes.ts";
 import { inlineBlocks } from "../lean/passes.ts";
-import { markBlocks } from "../lean/passes.ts";
+import { analyzeProofMarks } from "../lean/passes.ts";
 import { analyzeTrust } from "../lean/passes.ts";
 import { compileLean } from "../lean/pipeline.ts";
+
+const markBlocks = (input: Parameters<typeof analyzeProofMarks>[0]) =>
+  analyzeProofMarks(input).roots;
 
 const goal = (id: number, overrides: Partial<Goal> = {}): Goal => ({
   id,

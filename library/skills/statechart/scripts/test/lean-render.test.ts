@@ -111,6 +111,19 @@ test("encodeText breaks arbitrary runs of dashes and brackets", () => {
   }
 });
 
+// The guide groups selectors with :is(), so expand it before looking for a class's rule.
+const expandIs = (selector: string): string[] => {
+  const group = selector.match(/:is\(([^()]*)\)/);
+  if (!group) return [selector];
+  return group[1].split(",").flatMap((one) => expandIs(selector.replace(group[0], one.trim())));
+};
+const selectorsOf = (css: string) =>
+  new Set(
+    Array.from(css.matchAll(/([^{}]+)\{[^{}]*\}/g), ([, list]) => list.split(/,(?![^()]*\))/))
+      .flat()
+      .flatMap((selector) => expandIs(selector.trim())),
+  );
+
 test("references/render.md defines light and dark CSS rules for every Lean flowchart class", () => {
   const allLeanClasses = [
     "target",
@@ -129,10 +142,13 @@ test("references/render.md defines light and dark CSS rules for every Lean flowc
     "stub",
     "note",
   ];
+  const [light, dark, ...more] = theme.split("@media (prefers-color-scheme: dark) {");
+  assert.ok(dark !== undefined && more.length === 0, "expected one dark block");
+  const lightRules = selectorsOf(light);
+  const darkRules = selectorsOf(dark);
   for (const cls of new Set([...usedClasses, ...allLeanClasses])) {
-    const pattern = new RegExp(`\\.pele \\.${cls} rect\\b`, "g");
-    const hits = theme.match(pattern) ?? [];
-    assert.ok(hits.length >= 2, `Expected light and dark CSS rules for .pele .${cls}`);
+    assert.ok(lightRules.has(`.pele .${cls} rect`), `Expected a light CSS rule for .pele .${cls}`);
+    assert.ok(darkRules.has(`.pele .${cls} rect`), `Expected a dark CSS rule for .pele .${cls}`);
   }
 });
 
