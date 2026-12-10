@@ -9,7 +9,7 @@ One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), named as the dom
 | Schema | Holds |
 | --- | --- |
 | `talk` | conversations, turns, `session_lines`, messages, message parts, tool calls, summaries, notices |
-| `goals` | goals, tasks, runs, artifacts, todos, decisions, retros, routines and their fires, machines, reports and their versions |
+| `goals` | goals, tasks, runs, artifacts, todos, decisions, retros, routines and their fires, nodes, reports and their versions |
 | `memory` | sources and spans, `standing_rules`, pages, aliases, lines and line sources ([pages.md](core/pages.md)), embeddings (`qwen3-embedding-8b`, 1,024 dims) and chunks, the channel intake (`channel_*`), people and their links, the search function |
 | `world` | agents, the person, tastes |
 | `permissions` | call grants, pairings, secret store connections and uses |

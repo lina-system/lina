@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use lina_core::goals::runner_tools::{Brief, Mode, Tool, UPDATE, VERSION};
+use lina_core::goals::node_tools::{Brief, Mode, Tool, UPDATE, VERSION};
 use lina_core::goals::{Failure, FailureKind, Gpu, Permissions};
 use rustix::process::Signal;
 use serde_json::Value;
@@ -71,7 +71,7 @@ fn keep_gpus(found: Vec<(u32, Option<u64>)>, offered: Option<&[u32]>) -> Vec<Gpu
         .filter(|(idx, _)| offered.is_none_or(|o| o.contains(idx)))
         .filter_map(|(index, mem)| {
             if mem.is_none() {
-                eprintln!("lina-runner: GPU {index} is left out: its memory could not be read");
+                eprintln!("lina-node: GPU {index} is left out: its memory could not be read");
             }
             Some(Gpu {
                 index,
@@ -96,11 +96,11 @@ async fn ask_gpus(mut cmd: Command, limit: Duration) -> Vec<(u32, Option<u64>)> 
             .collect(),
         Err(TimedErr::Io(e)) if e.kind() == ErrorKind::NotFound => Vec::new(),
         Err(TimedErr::Io(e)) => {
-            eprintln!("lina-runner: no GPU is read: nvidia-smi failed: {e}");
+            eprintln!("lina-node: no GPU is read: nvidia-smi failed: {e}");
             Vec::new()
         }
         Err(TimedErr::Timeout) => {
-            eprintln!("lina-runner: no GPU is read: nvidia-smi did not answer in {limit:?}");
+            eprintln!("lina-node: no GPU is read: nvidia-smi did not answer in {limit:?}");
             Vec::new()
         }
     }
@@ -164,7 +164,7 @@ pub struct Kept {
     pub binary: PathBuf,
     pub gpu: Option<u32>,
     proof: Option<Proof>,
-    /// Runner start counts as updated so the first vendor update runs one period later.
+    /// Node start counts as updated so the first vendor update runs one period later.
     updated: Instant,
     checking: bool,
     proving: bool,
@@ -325,8 +325,8 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
         }
         Err(failure) => {
             match &failure {
-                None => eprintln!("lina-runner: {name} is not on this machine"),
-                Some(f) => eprintln!("lina-runner: {name} failed: {f:?}"),
+                None => eprintln!("lina-node: {name} is not on this machine"),
+                Some(f) => eprintln!("lina-node: {name} failed: {f:?}"),
             }
             Some(Proof {
                 version: String::new(),
@@ -345,11 +345,11 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             let _ = notes.send((index, Note::Proving));
             let passed = prove(&job).await;
             match &passed {
-                Ok(Mode::Confined) => eprintln!("lina-runner: {name} {ver} proven"),
+                Ok(Mode::Confined) => eprintln!("lina-node: {name} {ver} proven"),
                 Ok(Mode::Unconfined) => {
-                    eprintln!("lina-runner: {name} {ver} proven without its sandbox")
+                    eprintln!("lina-node: {name} {ver} proven without its sandbox")
                 }
-                Err(f) => eprintln!("lina-runner: {name} {ver} failed: {f:?}"),
+                Err(f) => eprintln!("lina-node: {name} {ver} failed: {f:?}"),
             }
             Some(Proof {
                 version: ver,
@@ -387,16 +387,15 @@ fn combined(out: &Output) -> String {
 
 async fn update(name: &str, binary: &Path) {
     match run_arg(binary, UPDATE, UPDATE_LIMIT).await {
-        Ok(out) if out.status.success() => eprintln!(
-            "lina-runner: {name} updated: {}",
-            tail(combined(&out).trim())
-        ),
+        Ok(out) if out.status.success() => {
+            eprintln!("lina-node: {name} updated: {}", tail(combined(&out).trim()))
+        }
         Ok(out) => eprintln!(
-            "lina-runner: {name} update ended with {}: {}",
+            "lina-node: {name} update ended with {}: {}",
             out.status,
             tail(combined(&out).trim())
         ),
-        Err(f) => eprintln!("lina-runner: {name} update: {f:?}"),
+        Err(f) => eprintln!("lina-node: {name} update: {f:?}"),
     }
 }
 

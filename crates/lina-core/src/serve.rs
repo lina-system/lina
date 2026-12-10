@@ -7,8 +7,8 @@ mod gate;
 mod items;
 mod large_files;
 mod magpie;
+mod node;
 mod push;
-mod runner;
 mod settings;
 mod talk;
 
@@ -268,15 +268,15 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         // Beside `/api/lina`: work machines use a machine token, and `/pair` trades a pairing code before having one.
         .nest(
             "/api/lina/runner",
-            runner::routes(large_files::file_limit(&app)).merge(large_files::routes()),
+            node::routes(large_files::file_limit(&app)).merge(large_files::routes()),
         )
         .route("/api/lina/pair", post(devices::pair))
         .with_state(Arc::clone(&app));
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
-    tokio::spawn(runner::leases(Arc::clone(&app)));
-    tokio::spawn(runner::verifying(Arc::clone(&app)));
+    tokio::spawn(node::leases(Arc::clone(&app)));
+    tokio::spawn(node::verifying(Arc::clone(&app)));
     if goal_driver {
         tokio::spawn(talk::goals(Arc::clone(&app)));
     } else {

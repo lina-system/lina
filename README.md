@@ -40,7 +40,7 @@ How LINA is built is in [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITEC
 
 | Path | What lives here |
 | --- | --- |
-| `crates/` | Rust core (`lina-core`), work-machine runner (`lina-runner`), Telegram bridge (`lina-telegram`), and mock gateway (`lina-mock-magpie`) |
+| `crates/` | Rust core (`lina-core`), the node program (`lina-node`), Telegram bridge (`lina-telegram`), and mock gateway (`lina-mock-magpie`) |
 | `engine/` | Agent execution engine, built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
 | `app/` | Web app and smart-glasses lens |
 | `helper/macos/` | Native macOS helper and screen/accessibility driver |
@@ -64,7 +64,7 @@ gateway.
    gh attestation verify lina-core-<version>-linux-<arch>.tar.gz --repo lina-system/lina   # optional
    ```
 
-2. Unpack `lina-server` binaries. It holds `lina-core`, `lina-runner`, `lina-telegram`, the agent engine
+2. Unpack `lina-server` binaries. It holds `lina-core`, `lina-node`, `lina-telegram`, the agent engine
    `lina-engine`, the library skills (`skills/`), the database's first-start script (`store/initdb`) and the licence
    files (`licenses/`).
 
@@ -167,7 +167,7 @@ upgrade command with automated rollback is tracked in #554.
 
    If an earlier `dev` install kept its bare repositories in `~/lina-server/forge` with `LINA_HOME=~/lina-server/home`,
    pass `--forge "file://$HOME/lina-server/forge/{repo}.git"` for the backup above first. Copy the current release
-   binaries (`lina-core`, `lina-runner`, `lina-telegram`, `lina-engine`), `skills/`, and `www/` aside before unpacking
+   binaries (`lina-core`, `lina-node`, `lina-telegram`, `lina-engine`), `skills/`, and `www/` aside before unpacking
    so you can switch back. Then move the bare repositories from `~/lina-server/forge/` to `~/lina-server/repos/`, move
    persistent state (`profiles/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from
    `~/lina-server/home/` into `~/lina-server/`, and update `LINA_HOME=~/lina-server` and
@@ -201,8 +201,8 @@ upgrade command with automated rollback is tracked in #554.
    `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous release
    binaries, `skills/`, and `www/`, and start the previous build. A dump taken before store migration `0204` names a
    database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
-   ([docs/store.md](docs/store.md)). Otherwise start `lina-server` and upgrade `lina-runner` and `lina-engine` on LINA
-   Worker machines.
+   ([docs/store.md](docs/store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-engine` on each
+   node.
 
 ### Moving an older install (`~/lina` and `lina-db`)
 

@@ -6,7 +6,7 @@ Shared across all agents (`goals.*` tables carry no agent RLS; `crates/lina-core
 
 | Table / View | Purpose |
 | --- | --- |
-| `goals.machines` | Joined runners (`name`, `keeper`, SHA-256 join code/token, `facts`, `failing`, `removed_at`) |
+| `goals.nodes` | Joined runners (`name`, `keeper`, SHA-256 join code/token, `facts`, `failing`, `removed_at`) |
 | `goals.goals`, `goals.goal_titles` | Goals (`purpose`, `area`, `direction`, `open\|stopped\|done`, `task_id` for linked goals, title history) |
 | `goals.tasks` | Planned tasks (`n`, `purpose`, `done_when`, `code\|other`, `repo`, `brief`, `after`, `doer`, `needs`, `skills`, `secrets`, `planned\|done\|dropped`) |
 | `goals.runs` | Attempts (`queued\|running\|checking\|unverified\|proven\|accepted\|rejected\|cancelled`, unique live index, `line`, `gpu`) |
@@ -14,7 +14,7 @@ Shared across all agents (`goals.*` tables carry no agent RLS; `crates/lina-core
 | `goals.todos` | Person/agent to-dos (`what`, `why`, `options`, `recommend`, `opened_by`, `judgement`, `shown_at`, `once_key`, `same_as`, `answer`, `note`, `answer_source`) |
 | `goals.decisions`, `goals.retros` | Goal decisions (`person\|agent\|default`, tier `1..3`, `why`, `data`) and completion retros |
 | `permissions.secret_uses`, `permissions.connections` | Audit trail of vault item reads/writes (no values/hashes) and last vault check per item |
-| `goals.routines`, `goals.fires`, `talk.notices`, `goals.machine_asks`, `goals.run_notes`, `permissions.pairings`, `goals.area_repos` | Scheduled prompts/core jobs, notices, machine restart/sign-in asks, live run notes, paired devices, persistent areas |
+| `goals.routines`, `goals.fires`, `talk.notices`, `goals.node_asks`, `goals.run_notes`, `permissions.pairings`, `goals.area_repos` | Scheduled prompts/core jobs, notices, machine restart/sign-in asks, live run notes, paired devices, persistent areas |
 | `goals.goal_stand` | Live goal state (`done\|stopped\|not_started\|stuck\|running\|waiting`, `detail`, `waits`) |
 | `goals.items` | Unified `goal`/`task`/`todo` rows served by `GET /api/lina/work/items` |
 | `world.agent_list` | Live non-deleted agents (`id`, `name`, `specialty`, `last_message_at`, `model`, `effort`) |

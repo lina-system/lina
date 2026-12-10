@@ -1,26 +1,26 @@
-//! Consolidated `lina-runner`, staging, secrets, skills, upkeep, GPU proof, and large-files integration tests.
+//! Consolidated `lina-node`, staging, secrets, skills, upkeep, GPU proof, and large-files integration tests.
 
 #[allow(dead_code)]
-mod lina_runner;
+mod lina_node;
 use lina_mock_magpie as magpie;
 #[allow(dead_code)]
 mod server;
 mod support;
 
 #[cfg(target_os = "linux")]
-#[path = "runner_suite/gpu_proof.rs"]
+#[path = "node_suite/gpu_proof.rs"]
 mod gpu_proof;
-#[path = "runner_suite/large_files.rs"]
+#[path = "node_suite/large_files.rs"]
 mod large_files;
-#[path = "runner_suite/runner.rs"]
-mod runner;
-#[path = "runner_suite/secrets.rs"]
+#[path = "node_suite/node.rs"]
+mod node;
+#[path = "node_suite/secrets.rs"]
 mod secrets;
-#[path = "runner_suite/skills.rs"]
+#[path = "node_suite/skills.rs"]
 mod skills;
-#[path = "runner_suite/staging.rs"]
+#[path = "node_suite/staging.rs"]
 mod staging;
-#[path = "runner_suite/upkeep.rs"]
+#[path = "node_suite/upkeep.rs"]
 mod upkeep;
 
 use std::os::unix::fs::PermissionsExt;
@@ -35,7 +35,7 @@ use lina_core::goals::{
 };
 use lina_core::permissions::secrets::Entry as SecretEntry;
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
-use lina_runner::Scratch;
+use lina_node::Scratch;
 use magpie::Magpie;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -189,7 +189,7 @@ async fn run_lease(
     shared(store, async |tx| {
         let r = tx
             .query_one(
-                "SELECT state, cause, machine_id, lease_until, result FROM goals.runs WHERE run_id = $1",
+                "SELECT state, cause, node_id, lease_until, result FROM goals.runs WHERE run_id = $1",
                 &[&run.0],
             )
             .await?;
@@ -254,7 +254,7 @@ async fn polls(store: &Store, machine: MachineId, n: usize) {
         shared(store, async |tx| {
             Ok(tx
                 .query_one(
-                    "SELECT seen_at FROM goals.machines WHERE machine_id = $1",
+                    "SELECT seen_at FROM goals.nodes WHERE node_id = $1",
                     &[&machine.0],
                 )
                 .await?
@@ -287,7 +287,7 @@ impl ScriptedRunner {
     fn of(core: &Core, token: impl Into<String>) -> Self {
         Self {
             client: reqwest::Client::new(),
-            base: format!("{}/api/lina/runner", lina_runner::base(core)),
+            base: format!("{}/api/lina/runner", lina_node::base(core)),
             token: token.into(),
         }
     }
@@ -348,7 +348,7 @@ impl Harness {
         let (db, store, magpie) = env(name).await;
         let core = core(&db, &magpie);
         let scratch = Scratch::new(name);
-        let bin = lina_runner::stand_in(&scratch.0);
+        let bin = lina_node::stand_in(&scratch.0);
         Self {
             db,
             magpie,
@@ -368,7 +368,7 @@ impl Harness {
         Self::start(name, |d, m| Core::start_with(d, m, vars)).await
     }
     fn install(&self, name: &str, script: &str) {
-        lina_runner::install(&self.bin, name, script);
+        lina_node::install(&self.bin, name, script);
     }
     async fn join(&self, name: &str) -> (MachineId, String) {
         join_machine(&self.store, name).await
@@ -379,11 +379,11 @@ impl Harness {
     fn task_dir(&self, folder: &str, task: TaskId) -> PathBuf {
         self.dir(folder).join(format!("tasks/{}", task.0))
     }
-    fn runner(&self, folder: &str, token: &str, room: u32, extra: &[&str]) -> lina_runner::Runner {
-        lina_runner::Runner::start(&self.dir(folder), &self.core, token, room, &self.bin, extra)
+    fn runner(&self, folder: &str, token: &str, room: u32, extra: &[&str]) -> lina_node::Runner {
+        lina_node::Runner::start(&self.dir(folder), &self.core, token, room, &self.bin, extra)
     }
-    async fn gate(&self) -> lina_runner::Gate {
-        lina_runner::Gate::start(&self.core).await
+    async fn gate(&self) -> lina_node::Gate {
+        lina_node::Gate::start(&self.core).await
     }
     fn scripted(&self, token: &str) -> ScriptedRunner {
         ScriptedRunner::of(&self.core, token)
@@ -439,11 +439,9 @@ impl Drop for JoinedChild {
 
 fn spawn_joined(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> JoinedChild {
     fs::create_dir_all(home).unwrap();
-    let base = lina_runner::base(&h.core);
+    let base = lina_node::base(&h.core);
     let out = Command::new(env!("CARGO_BIN_EXE_lina-core"))
-        .args([
-            "machine", "invite", name, "--keeper", "alpha", "--core", base,
-        ])
+        .args(["node", "invite", name, "--keeper", "alpha", "--core", base])
         .env("LINA_STORE_DSN", h.db.app_dsn())
         .output()
         .unwrap();
@@ -457,12 +455,12 @@ fn spawn_joined(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> JoinedC
     let [program, args @ ..] = cmd.as_slice() else {
         panic!("no command printed: {printed:?}")
     };
-    assert_eq!(*program, "lina-runner", "{printed:?}");
+    assert_eq!(*program, "lina-node", "{printed:?}");
     assert_eq!(args.first(), Some(&"join"), "{printed:?}");
     let path =
         std_env::join_paths([h.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
     JoinedChild(
-        Command::new(env!("CARGO_BIN_EXE_lina-runner"))
+        Command::new(env!("CARGO_BIN_EXE_lina-node"))
             .args(args)
             .args(extra)
             .env("HOME", home)
@@ -472,6 +470,50 @@ fn spawn_joined(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> JoinedC
             .spawn()
             .unwrap(),
     )
+}
+
+#[tokio::test]
+async fn a_machine_joined_as_lina_runner_runs_from_its_folder_under_the_new_name() {
+    let h = Harness::with_args("node_moved", &["--lease", LEASE]).await;
+    let (id, token) = h.join("box").await;
+    let home = h.dir("home");
+    let (former, folder) = (home.join(".lina-runner"), home.join(".lina-node"));
+    let state = json!({"core": lina_node::base(&h.core), "token": token, "room": 1}).to_string();
+    fs::create_dir_all(former.join("tasks/kept/work")).unwrap();
+    fs::write(former.join("state.json"), &state).unwrap();
+    fs::write(former.join("tasks/kept/work/made"), "so far").unwrap();
+    // A large file the task fetched: the cache holds it and the task links to it by the cache's full path.
+    fs::create_dir_all(former.join("files")).unwrap();
+    fs::create_dir_all(former.join("tasks/kept/work/large/clips")).unwrap();
+    fs::write(former.join("files/abc"), "a large file").unwrap();
+    std::os::unix::fs::symlink(
+        former.join("files/abc"),
+        former.join("tasks/kept/work/large/clips/a.mp4"),
+    )
+    .unwrap();
+    let path =
+        std_env::join_paths([h.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    let _node = JoinedChild(
+        Command::new(env!("CARGO_BIN_EXE_lina-node"))
+            .arg("run")
+            .env("HOME", &home)
+            .env("PATH", path)
+            .spawn()
+            .unwrap(),
+    );
+    h.polls(id, 1).await;
+    assert_eq!(
+        fs::read_to_string(folder.join("state.json")).unwrap(),
+        state
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("tasks/kept/work/made")).unwrap(),
+        "so far"
+    );
+    let linked = folder.join("tasks/kept/work/large/clips/a.mp4");
+    assert_eq!(fs::read_link(&linked).unwrap(), folder.join("files/abc"));
+    assert_eq!(fs::read_to_string(&linked).unwrap(), "a large file");
+    assert!(!former.exists());
 }
 
 #[tokio::test]
@@ -511,7 +553,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     let home = h.dir("home");
     let started = Instant::now();
     let machine = spawn_joined(&h, "box", &home, &[]);
-    let folder = home.join(".lina-runner");
+    let folder = home.join(".lina-node");
     let tasks = folder.join("tasks");
     while !fs::read_dir(&tasks)
         .ok()
@@ -523,11 +565,11 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert_eq!(names_in(&home), [".lina-runner"]);
+    assert_eq!(names_in(&home), [".lina-node"]);
     assert_eq!(names_in(&folder), ["state.json", "tasks"]);
 
     let (box_id, facts, tools, seen): (Uuid, Value, Value, bool) = h.shared(async |tx| {
-        let r = tx.query_one("SELECT machine_id, facts, tools, seen_at IS NOT NULL FROM goals.machines WHERE name = 'box'", &[]).await?;
+        let r = tx.query_one("SELECT node_id, facts, tools, seen_at IS NOT NULL FROM goals.nodes WHERE name = 'box'", &[]).await?;
         Ok((r.get(0), r.get(1), r.get(2), r.get(3)))
     }).await;
     assert_eq!(
@@ -558,7 +600,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
         h.shared(async |tx| {
             let r = tx
                 .query_one(
-                    "SELECT state, machine_id FROM goals.runs WHERE run_id = $1",
+                    "SELECT state, node_id FROM goals.runs WHERE run_id = $1",
                     &[&run.0],
                 )
                 .await?;
@@ -601,10 +643,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
         let f: Value = h
             .shared(async |tx| {
                 Ok(tx
-                    .query_one(
-                        "SELECT facts FROM goals.machines WHERE name = 'marked'",
-                        &[],
-                    )
+                    .query_one("SELECT facts FROM goals.nodes WHERE name = 'marked'", &[])
                     .await?
                     .get(0))
             })
@@ -626,7 +665,7 @@ const REPORT: &str = "{ printf 'result: done\\nstands: The report is written.\\n
 
 struct Researched {
     h: Harness,
-    _runner: Option<lina_runner::Runner>,
+    _runner: Option<lina_node::Runner>,
     token: String,
     goal: GoalId,
     research: TaskId,

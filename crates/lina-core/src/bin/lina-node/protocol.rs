@@ -1,4 +1,4 @@
-//! Runner protocol client (docs/api/runner.yaml) and direct large-file store transfers.
+//! Node protocol client (docs/api/nodes.yaml) and direct large-file store transfers.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -250,7 +250,7 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
-    /// Delivers the end report; 4xx (stale claim) is treated as finished so the runner moves on.
+    /// Delivers the end report; 4xx (stale claim) is treated as finished so the node moves on.
     pub async fn end(&self, held: Held, report: &Report) -> Result<(), CallError> {
         #[derive(Serialize)]
         struct End<'a> {

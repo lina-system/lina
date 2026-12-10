@@ -1,10 +1,10 @@
 # LINA Helper
 
-One signed macOS app that holds the privacy permissions (Accessibility, Screen Recording, later Full Disk Access and Automation) on an agent Mac. LINA Worker (`lina-runner`), local tools, and scripts ask it to perform bounded actions (take a screenshot, read the accessibility tree, or drive the screen through the bundled `cua-driver`) over a local socket instead of each tool getting its own grant.
+One signed macOS app that holds the privacy permissions (Accessibility, Screen Recording, later Full Disk Access and Automation) on an agent Mac. The node program (`lina-node`), local tools, and scripts ask it to perform bounded actions (take a screenshot, read the accessibility tree, or drive the screen through the bundled `cua-driver`) over a local socket instead of each tool getting its own grant.
 
 - Bundle ID `app.lina-os.helper`, installed at `/Applications/LINA Helper.app`, signed by the team Developer ID. Same bundle ID and same team signature keep grants across updates and reboots.
 - Requests: newline-delimited JSON over a Unix socket in the user's Application Support folder; peer UID and code signature checked; actions limited by a root-owned policy file; every request in an audit log.
-- On macOS work machines, LINA Worker (`lina-runner`) queries `/Applications/LINA Helper.app/Contents/Helpers/cua-driver permissions status --json` to report macOS `screen_recording` and `accessibility` grants back to the LINA server and LINA web app. Local callers and SSH scripts invoke `lina-helperctl`. See [docs/install.md](docs/install.md) for installation and upgrades.
+- On macOS nodes, `lina-node` queries `/Applications/LINA Helper.app/Contents/Helpers/cua-driver permissions status --json` to report macOS `screen_recording` and `accessibility` grants back to the LINA server and LINA web app. Local callers and SSH scripts invoke `lina-helperctl`. See [docs/install.md](docs/install.md) for installation and upgrades.
 - No MDM, no generic command execution, no edits to the TCC database.
 
 Full design: [docs/design.md](docs/design.md).

@@ -79,6 +79,8 @@ struct Compared {
     before_database: String,
     missing: Vec<TableColumns>,
     changed: Vec<Changed>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rewritten: Vec<Rows>,
     added_tables: Vec<String>,
     added_columns: Vec<TableColumns>,
     added_rows: Vec<Rows>,
@@ -125,20 +127,49 @@ const TABLES: &str = "SELECT n.nspname::text, c.relname::text, \
     AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp\\_%' \
     GROUP BY n.nspname, c.relname ORDER BY n.nspname, c.relname";
 
-/// Where each table went when the store took the domain names (`services/store/renames.tsv`: kind, old name, new
-/// name). A report taken before that move compares a table with the one it became.
-fn moved() -> HashMap<&'static str, &'static str> {
-    include_str!(concat!(
+/// What became of the names a report taken before the store took the domain names holds
+/// (`services/store/renames.tsv`: kind, old name, new name), so that report compares a table with the one it became.
+#[derive(Default)]
+struct Renames {
+    /// A table's old name to its name now.
+    tables: HashMap<&'static str, &'static str>,
+    /// A table's old name and a column's old name to the column's name now.
+    columns: HashMap<(&'static str, &'static str), &'static str>,
+    /// Tables, by their old names, whose rows a migration wrote again in place: their digests cannot be compared.
+    rewritten: HashSet<&'static str>,
+}
+
+fn renames() -> Renames {
+    let mut renames = Renames::default();
+    let lines = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../services/store/renames.tsv"
     ))
-    .lines()
-    .filter_map(|line| {
+    .lines();
+    for line in lines {
         let mut fields = line.split('\t');
-        (fields.next()? == "table").then_some(())?;
-        Some((fields.next()?, fields.next()?))
-    })
-    .collect()
+        let (Some(kind), Some(was), Some(is)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        match kind {
+            "table" => {
+                renames.tables.insert(was, is);
+            }
+            "rows" => {
+                renames.rewritten.insert(was);
+            }
+            "column" => {
+                if let (Some((table, column)), Some((_, now))) =
+                    (was.rsplit_once('.'), is.rsplit_once('.'))
+                {
+                    renames.columns.insert((table, column), now);
+                }
+            }
+            _ => {}
+        }
+    }
+    renames
 }
 
 fn quote(id: &str) -> String {
@@ -201,6 +232,7 @@ async fn compare(
         before_database: before.database.clone(),
         missing: Vec::new(),
         changed: Vec::new(),
+        rewritten: Vec::new(),
         added_tables: Vec::new(),
         added_columns: Vec::new(),
         added_rows: Vec::new(),
@@ -213,15 +245,17 @@ async fn compare(
             .cloned()
             .collect::<Vec<_>>()
     };
-    let moved = moved();
+    let renames = renames();
     for had in &before.tables {
         let was = format!("{}.{}", had.schema, had.table);
-        let kept = now.get(&(&*had.schema, &*had.table)).map(|t| (&*was, t));
+        let kept = now
+            .get(&(&*had.schema, &*had.table))
+            .map(|t| (&*was, t, false));
         let found = kept.or_else(|| {
-            let is = *moved.get(&*was)?;
-            Some((is, now.get(&is.split_once('.')?)?))
+            let is = *renames.tables.get(&*was)?;
+            Some((is, now.get(&is.split_once('.')?)?, true))
         });
-        let Some((name, (t, split))) = found else {
+        let Some((name, (t, split), moved)) = found else {
             cmp.missing.push(TableColumns {
                 table: was,
                 columns: Vec::new(),
@@ -229,10 +263,16 @@ async fn compare(
             continue;
         };
         let name = name.to_owned();
-        let (gone, added) = (
-            diff(&had.columns, &t.columns),
-            diff(&t.columns, &had.columns),
-        );
+        // The report's columns by their names now, in the report's order: the digest follows that order.
+        let columns: Vec<String> = had
+            .columns
+            .iter()
+            .map(|c| match renames.columns.get(&(&*was, &**c)) {
+                Some(now) if !t.columns.contains(c) => (*now).to_owned(),
+                _ => c.clone(),
+            })
+            .collect();
+        let (gone, added) = (diff(&columns, &t.columns), diff(&t.columns, &columns));
         if !added.is_empty() {
             cmp.added_columns.push(TableColumns {
                 table: name.clone(),
@@ -246,10 +286,10 @@ async fn compare(
             });
             continue;
         }
-        let (old, new) = if t.columns == had.columns {
+        let (old, new) = if t.columns == columns {
             *split
         } else {
-            scan(tx, &t.schema, &t.table, &had.columns, &before.boundary).await?
+            scan(tx, &t.schema, &t.table, &columns, &before.boundary).await?
         };
         let (prev, total) = ((had.rows, had.hash), (old.0 + new.0, old.1 + new.1));
         if old == prev {
@@ -264,6 +304,11 @@ async fn compare(
         } else if total == prev {
             // Whole-table rewrite (such as a dump/restore) moves all rows past the old snapshot.
             cmp.same += 1;
+        } else if moved && renames.rewritten.contains(&*was) && total.0 == prev.0 {
+            cmp.rewritten.push(Rows {
+                table: name,
+                rows: total.0,
+            });
         } else {
             cmp.changed.push(Changed {
                 table: name,
@@ -277,7 +322,10 @@ async fn compare(
         .iter()
         .flat_map(|t| {
             let was = format!("{}.{}", t.schema, t.table);
-            [moved.get(&*was).map(|is| (*is).to_owned()), Some(was)]
+            [
+                renames.tables.get(&*was).map(|is| (*is).to_owned()),
+                Some(was),
+            ]
         })
         .flatten()
         .collect();
@@ -383,6 +431,12 @@ pub async fn run(file: &str, flags: &[&str]) -> Result<(), Error> {
         println!(
             "changed: {} ({} rows before, {} now)",
             ch.table, ch.before_rows, ch.rows
+        );
+    }
+    for r in &c.rewritten {
+        println!(
+            "rewritten by a migration: {} ({} rows, as before)",
+            r.table, r.rows
         );
     }
     for t in &c.added_tables {

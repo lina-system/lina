@@ -73,7 +73,7 @@ describe.each([["1280", true], ["390", false]])("at %s", (_width, wide) => {
 
 describe("in the default scene", () => {
   const scene = new SyntheticSource().scene, rev = scene.settings.revisions.at(-1);
-  const device = Object.keys(rev?.devices?.workers ?? {})[0];
+  const device = Object.keys(rev?.devices?.nodes ?? {})[0];
   const routes = [...SCREENS, "#/goals/G5", ...SETTINGS_SCREENS, `#/settings/device/${encodeURIComponent(device)}`];
   const latinData = new Set([...scene.agents.agents.map((a) => a.name), ...scene.settings.models.map((m) => m.id), ...Object.values(rev?.worker?.runners ?? {}).flatMap((r) => [r.model ?? "", r.fallback_model ?? ""].map((v) => v.split("/").at(-1)?.split(":")[0] ?? ""))].flatMap((n) => n.match(/[A-Za-z]{2,}/g) ?? []));
 

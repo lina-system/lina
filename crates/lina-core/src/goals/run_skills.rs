@@ -29,7 +29,7 @@ pub struct Skill {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillFile {
     pub path: String,
-    /// Preserved across the runner boundary because the runner never sees the core's skills folder.
+    /// Preserved across the node boundary because the node never sees the core's skills folder.
     pub executable: bool,
     #[serde(serialize_with = "encode", deserialize_with = "decode")]
     pub content: Vec<u8>,

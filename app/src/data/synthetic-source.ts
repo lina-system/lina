@@ -557,8 +557,8 @@ export class SyntheticSource implements Source {
     return this.writeSettings("rollback", () => revisions[revisions.length - 2], { kind: "rollback", principal: SETTINGS_WRITER.principal, device: SETTINGS_WRITER.device }, revisionOf(this.scene.settings).id);
   }
   settingsWrittenElsewhere(device = "솔방울"): void {
-    const cap = currentSettings(this.scene.settings).devices?.workers?.[device]?.cap ?? 1;
-    this.settingsPatchedElsewhere({ devices: { workers: { [device]: { cap: cap + 1 } } } });
+    const cap = currentSettings(this.scene.settings).devices?.nodes?.[device]?.cap ?? 1;
+    this.settingsPatchedElsewhere({ devices: { nodes: { [device]: { cap: cap + 1 } } } });
   }
   settingsPatchedElsewhere(patch: SettingsPatch): { ok: true; rev: string } | { ok: false; detail: string } {
     const settings = mergePatch(currentSettings(this.scene.settings), patch), errors = validate(settings);

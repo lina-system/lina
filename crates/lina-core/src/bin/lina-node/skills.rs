@@ -1,5 +1,5 @@
 //! Renders run skills into the tool's project skills folder under work/ with `lina-` prefixes and
-//! `.lina-runner` markers so repository-owned skills are never overwritten or deleted.
+//! `.lina-node` markers so repository-owned skills are never overwritten or deleted.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -7,14 +7,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use lina_core::artifacts;
+use lina_core::goals::node_tools::{TOOLS, Tool};
 use lina_core::goals::run_skills::Skills;
-use lina_core::goals::runner_tools::{TOOLS, Tool};
 
 use crate::folder::{self, Dir};
 use crate::seal;
 
 const PREFIX: &str = "lina-";
-pub(crate) const MARKER: &str = ".lina-runner";
+pub(crate) const MARKER: &str = ".lina-node";
+/// What the program wrote while it was `lina-runner`: a task folder from then still holds it.
+const FORMER_MARKER: &str = ".lina-runner";
 
 pub(crate) fn refused(why: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
@@ -38,7 +40,9 @@ fn unlinked(work: &Path, relative: &str) -> Option<PathBuf> {
 
 pub(crate) fn marked(folder: &Path) -> bool {
     fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir())
-        && fs::symlink_metadata(folder.join(MARKER)).is_ok_and(|m| m.is_file())
+        && [MARKER, FORMER_MARKER]
+            .iter()
+            .any(|mark| fs::symlink_metadata(folder.join(mark)).is_ok_and(|m| m.is_file()))
 }
 
 fn clean(work: &Path, checkout: bool) -> io::Result<()> {
@@ -217,6 +221,10 @@ mod tests {
 
         render(&w1, codex, &named(&["b"]), false).unwrap();
         assert!(!w1.join(".claude/skills/lina-a").exists());
+        let former = w1.join(folder(codex)).join("lina-b");
+        fs::rename(former.join(MARKER), former.join(FORMER_MARKER)).unwrap();
+        render(&w1, codex, &named(&["b"]), false).unwrap();
+        assert!(former.join(MARKER).is_file() && !former.join(FORMER_MARKER).exists());
         let mark_out = t1.path().join("out/skills/lina-a");
         write(&mark_out.join(MARKER), "");
         fs::remove_dir_all(w1.join(".claude")).unwrap();

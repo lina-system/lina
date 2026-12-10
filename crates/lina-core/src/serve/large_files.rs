@@ -1,4 +1,4 @@
-//! Large-file routes and helpers shared by Desk and runner artifact paths (docs/design/storage-by-address.md).
+//! Large-file routes and helpers shared by Desk and node artifact paths (docs/design/storage-by-address.md).
 
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::desk::media_type;
-use super::runner::{Machine, invalid_name, stale_claim};
+use super::node::{Machine, invalid_name, stale_claim};
 use super::{App, AppState, JsonRes, Refusal, Res};
 use crate::artifacts;
 use crate::goals::{self, Claim, RunId};

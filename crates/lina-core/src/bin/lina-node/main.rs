@@ -1,4 +1,4 @@
-//! `lina-runner`: polls the core, drives runs in task folders, renews leases, and reports outcomes.
+//! `lina-node`: polls the core, drives runs in task folders, renews leases, and reports outcomes.
 
 mod disk;
 mod drive;
@@ -14,13 +14,13 @@ use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use lina_core::goals::runner_tools::{self, Mode};
+use lina_core::goals::node_tools::{self, Mode};
 use lina_core::goals::{Facts, Gpu, Os, Permissions as HostPermissions};
 use rustix::io::Errno;
 use rustix::process::{self, Pid};
@@ -36,12 +36,12 @@ use protocol::{CallError, Core, Failing, Given, Held};
 use upkeep::{Every, Kept, Note};
 
 const USAGE: &str = "\
-usage: lina-runner --version
-       lina-runner join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
+usage: lina-node --version
+       lina-node join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
                         [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
-       lina-runner run <folder> [--push-every <seconds>] [--wall <seconds>]
+       lina-node run [<folder>] [--push-every <seconds>] [--wall <seconds>]
                         [--update-every <seconds>] [--retry-every <seconds>] [--disk <GiB>]
-       lina-runner fetch [--disk <GiB>] <pointer path | sha256>";
+       lina-node fetch [--disk <GiB>] <pointer path | sha256>";
 
 const DEFAULT_LIMITS: Limits = Limits {
     push_every: Duration::from_secs(600),
@@ -71,6 +71,8 @@ enum Error {
     NoHome,
     #[error("could not write state.json: {0}")]
     Write(io::Error),
+    #[error("could not move ~/.lina-runner to ~/.lina-node: {0}")]
+    Moved(io::Error),
     #[error(transparent)]
     Fetch(#[from] FetchError),
     #[error("could not remove the secrets an earlier run left: {0}")]
@@ -228,12 +230,12 @@ impl Runner {
             Ok(Some(fits)) => fits,
             Ok(None) => !self.full,
             Err(e) => {
-                eprintln!("lina-runner: could not measure the disk: {e}");
+                eprintln!("lina-node: could not measure the disk: {e}");
                 true
             }
         };
         if !fits && !self.full {
-            eprintln!("lina-runner: {}", Full(gib));
+            eprintln!("lina-node: {}", Full(gib));
         }
         self.full = !fits;
         fits
@@ -271,7 +273,7 @@ impl Runner {
         {
             Ok(answer) => answer,
             Err(error) => {
-                eprintln!("lina-runner: {error}");
+                eprintln!("lina-node: {error}");
                 return PAUSE;
             }
         };
@@ -340,7 +342,7 @@ impl Runner {
                         _ = &mut stopped => return,
                         res = core.end(held, &report) => match res {
                             Ok(()) => break,
-                            Err(e) => eprintln!("lina-runner: run {}: {e}", held.run),
+                            Err(e) => eprintln!("lina-node: run {}: {e}", held.run),
                         },
                     }
                     tokio::select! {
@@ -359,7 +361,7 @@ impl Runner {
             });
         }
         self.drives.insert(task, drive);
-        eprintln!("lina-runner: took run {run} of task {task}");
+        eprintln!("lina-node: took run {run} of task {task}");
     }
 
     async fn serve(
@@ -463,7 +465,11 @@ async fn dispatch(args: &[String]) -> Result<(), Error> {
             let (state, folder) = parse_join(core, flags).ok_or(Error::Usage)?;
             join(code, state, folder).await
         }
-        [cmd, folder, flags @ ..] if cmd == "run" => {
+        [cmd, rest @ ..] if cmd == "run" => {
+            let (folder, flags) = match rest {
+                [folder, flags @ ..] if !folder.starts_with("--") => (PathBuf::from(folder), flags),
+                flags => (home_folder()?, flags),
+            };
             let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
             for pair in flags.chunks(2) {
                 let [flag, val] = pair else {
@@ -478,7 +484,7 @@ async fn dispatch(args: &[String]) -> Result<(), Error> {
                     _ => return Err(Error::Usage),
                 }
             }
-            run(Path::new(folder), limits, every).await
+            run(&folder, limits, every).await
         }
         [cmd, flags @ .., target] if cmd == "fetch" => {
             let disk = match flags {
@@ -492,12 +498,52 @@ async fn dispatch(args: &[String]) -> Result<(), Error> {
     }
 }
 
+/// The folder of a node that names none: `~/.lina-node`. A machine joined while the program was `lina-runner`
+/// keeps its state, task folders and file cache in `~/.lina-runner`; that folder is moved here once, whole.
+fn home_folder() -> Result<PathBuf, Error> {
+    let home = env::home_dir().ok_or(Error::NoHome)?;
+    let (folder, former) = (home.join(".lina-node"), home.join(".lina-runner"));
+    if !folder.join("state.json").exists() && former.join("state.json").is_file() {
+        // Links first: a move cut short is taken up again, and a link already turned is left alone.
+        for task in fs::read_dir(former.join("tasks")).into_iter().flatten() {
+            let large = task.map_err(Error::Moved)?.path().join("work/large");
+            if fs::symlink_metadata(&large).is_ok_and(|m| m.is_dir()) {
+                relink(&large, &former, &folder).map_err(Error::Moved)?;
+            }
+        }
+        fs::rename(&former, &folder).map_err(Error::Moved)?;
+        eprintln!(
+            "lina-node: moved {} to {}",
+            former.display(),
+            folder.display()
+        );
+    }
+    Ok(folder)
+}
+
+/// Turns the large-file links under `dir` to the file cache's place after the move: each holds the cache's full path.
+fn relink(dir: &Path, former: &Path, folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let kind = fs::symlink_metadata(&path)?;
+        if kind.is_dir() {
+            relink(&path, former, folder)?;
+        } else if kind.is_symlink()
+            && let Ok(kept) = fs::read_link(&path)?.strip_prefix(former)
+        {
+            fs::remove_file(&path)?;
+            symlink(folder.join(kept), &path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Opens state.json mode 0600 before calling join so an unwritable folder fails while the code is
 /// still valid.
 async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(), Error> {
     let folder = match folder {
         Some(f) => f,
-        None => env::home_dir().ok_or(Error::NoHome)?.join(".lina-runner"),
+        None => home_folder()?,
     };
     let mut file = (|| {
         fs::create_dir_all(&folder)?;
@@ -519,7 +565,7 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
         .map_err(Error::Write)?;
     drop(file);
     eprintln!(
-        "lina-runner: joined as machine {}; its folder is {}",
+        "lina-node: joined as machine {}; its folder is {}",
         joined.machine,
         folder.display()
     );
@@ -530,12 +576,12 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
     let ((reported, reports), (notes, noted)) =
         (mpsc::unbounded_channel(), mpsc::unbounded_channel());
-    let tools: Vec<Kept> = runner_tools::found()
+    let tools: Vec<Kept> = node_tools::found()
         .into_iter()
         .map(|(t, b)| Kept::new(t, b))
         .collect();
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
-    eprintln!("lina-runner: tools on PATH: {}", names.join(" "));
+    eprintln!("lina-node: tools on PATH: {}", names.join(" "));
     let runner = Runner {
         folder: folder.to_owned(),
         core: Arc::new(Core::new(&state.core, state.token)?),
@@ -564,7 +610,7 @@ async fn main() -> ExitCode {
         .map(|a| a.into_string().ok())
         .collect();
     if args.as_deref() == Some(&["--version".to_owned()]) {
-        println!("lina-runner {}", lina_core::VERSION);
+        println!("lina-node {}", lina_core::VERSION);
         return ExitCode::SUCCESS;
     }
     let result = match args.as_deref() {
@@ -574,7 +620,7 @@ async fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("lina-runner: {error}");
+            eprintln!("lina-node: {error}");
             ExitCode::FAILURE
         }
     }
@@ -594,7 +640,7 @@ pub(crate) mod test_support {
     pub struct TempDir(PathBuf);
     impl TempDir {
         pub fn new(tag: &str) -> Self {
-            let p = env::temp_dir().join(format!("lina-runner-{tag}-{}-{}", std::process::id(), Uuid::new_v4()));
+            let p = env::temp_dir().join(format!("lina-node-{tag}-{}-{}", std::process::id(), Uuid::new_v4()));
             let _ = fs::remove_dir_all(&p);
             fs::create_dir_all(&p).unwrap();
             Self(p)

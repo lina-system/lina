@@ -1,4 +1,4 @@
-//! Runner protocol, leases, resume, timeouts, stops, notes, git isolation, and artifacts (lina#1152).
+//! Node protocol, leases, resume, timeouts, stops, notes, git isolation, and artifacts (lina#1152).
 
 use std::fs;
 use std::io::Write;
@@ -13,12 +13,12 @@ use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::lina_runner::{self, Runner, git};
+use super::lina_node::{self, Runner, git};
 use super::server::Core;
 use super::{Harness, LEASE, TaskOpts, eventually, run_info, run_lease, shared};
 
 const TABLES: [&str; 10] = [
-    "goals.machines",
+    "goals.nodes",
     "goals.goals",
     "goals.tasks",
     "goals.runs",
@@ -90,10 +90,7 @@ async fn pid_from(path: &Path) -> Pid {
 async fn stored_facts(h: &Harness, id: lina_core::goals::MachineId) -> Value {
     h.shared(async |tx| {
         Ok(tx
-            .query_one(
-                "SELECT facts FROM goals.machines WHERE machine_id = $1",
-                &[&id.0],
-            )
+            .query_one("SELECT facts FROM goals.nodes WHERE node_id = $1", &[&id.0])
             .await?
             .get(0))
     })
@@ -266,7 +263,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
 async fn a_lost_machine_s_next_attempt_starts_from_the_branch_it_pushed() {
     const RESUMED: &str = "if [ -f first.txt ]; then\n  echo second > second.txt; git add second.txt; git commit -qm second\nelse\n  echo $$ > ../tool.pid; echo first > first.txt; git add first.txt; git commit -qm first; sleep 20\nfi\n";
     let h = Harness::with_args("runner_lost", &["--lease", LEASE, "--hold", "0"]).await;
-    let origin = lina_runner::origin(&h.scratch.0);
+    let origin = lina_node::origin(&h.scratch.0);
     let kind = TaskKind::Code {
         repo: origin.to_str().unwrap().into(),
         base: None,
@@ -277,7 +274,7 @@ async fn a_lost_machine_s_next_attempt_starts_from_the_branch_it_pushed() {
     let holder = h.runner("first", &first_token, 1, &["--push-every", "1"]);
     let branch = format!("lina/{}", task.0);
     let pushed = eventually("branch not pushed", async || {
-        lina_runner::tip(&origin, &branch)
+        lina_node::tip(&origin, &branch)
     })
     .await;
     let tool = pid_from(&h.task_dir("first", task).join("tool.pid")).await;
@@ -298,14 +295,14 @@ async fn a_lost_machine_s_next_attempt_starts_from_the_branch_it_pushed() {
     let (cause, exit_code, _, head) = h.reaches(next, "checking").await;
     assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
     let head = head.unwrap();
-    assert_eq!(lina_runner::tip(&origin, &branch).as_ref(), Some(&head));
+    assert_eq!(lina_node::tip(&origin, &branch).as_ref(), Some(&head));
     assert_eq!(git(&origin, &["rev-parse", &format!("{head}^")]), pushed);
 }
 
 #[tokio::test]
 async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_folder() {
     let h = Harness::with_args("runner_code", &["--lease", LEASE]).await;
-    let origin = lina_runner::origin(&h.scratch.0);
+    let origin = lina_node::origin(&h.scratch.0);
     let repo = origin.to_str().unwrap().to_owned();
     let based =
         "printf 'the run result' > RESULT.md; echo two > two.txt; git add -A; git commit -qm two";
@@ -331,12 +328,12 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     );
     let head = head.unwrap();
     assert_eq!(
-        lina_runner::tip(&origin, &format!("lina/{}", based_task.0)).as_ref(),
+        lina_node::tip(&origin, &format!("lina/{}", based_task.0)).as_ref(),
         Some(&head)
     );
     assert_eq!(
         Some(git(&origin, &["rev-parse", &format!("{head}^")])),
-        lina_runner::tip(&origin, "feature")
+        lina_node::tip(&origin, "feature")
     );
     assert_eq!(
         git(&origin, &["ls-tree", "-r", "--name-only", &head])
@@ -425,7 +422,7 @@ async fn a_push_that_stalls_does_not_hold_back_the_stop() {
     const STALLED: &str =
         "echo $$ > ../tool.pid\necho a > a.txt; git add a.txt; git commit -qm a; sleep 20\n";
     let h = Harness::with_args("runner_stalled_push", &["--lease", LEASE]).await;
-    let origin = lina_runner::origin(&h.scratch.0);
+    let origin = lina_node::origin(&h.scratch.0);
     let kind = TaskKind::Code {
         repo: origin.to_str().unwrap().into(),
         base: None,
@@ -686,7 +683,7 @@ async fn a_core_that_was_down_past_the_lease_loses_no_run_whose_runner_polls_aga
 async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed() {
     const ONE_MORE: &str = "n=$(ls f*.txt 2>/dev/null | wc -l | tr -d ' ')\necho $n > f$n.txt; git add f$n.txt; git commit -qm f$n\n";
     let h = Harness::with_args("runner_back", &["--lease", LEASE]).await;
-    let origin = lina_runner::origin(&h.scratch.0);
+    let origin = lina_node::origin(&h.scratch.0);
     let kind = TaskKind::Code {
         repo: origin.to_str().unwrap().into(),
         base: None,
@@ -740,7 +737,7 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
         (first_head, second_head)
     );
     assert_eq!(
-        lina_runner::tip(&origin, &format!("lina/{}", task.0)),
+        lina_node::tip(&origin, &format!("lina/{}", task.0)),
         Some(third_head)
     );
 }
@@ -787,7 +784,7 @@ async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_
     .await;
     let (_, token) = h.join("only").await;
     let folder = h.dir("machine");
-    let runner_home = lina_runner::home(&folder);
+    let runner_home = lina_node::home(&folder);
     fs::create_dir_all(runner_home.join(".claude")).unwrap();
     fs::write(runner_home.join(".claude/CLAUDE.md"), "brindle\n").unwrap();
     let _runner = h.runner("machine", &token, 1, &[]);
@@ -822,7 +819,7 @@ async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_
 async fn planted_git_is_not_run(name: &str, unconfined: bool) {
     const PLANTED: &str = "echo planted > planted.txt\ngit add planted.txt\ngit commit -qm planted\nsha=$(git rev-parse HEAD)\nblob=$(git rev-parse HEAD:planted.txt)\nmkdir -p .git/info\nprintf '%s %s\\n' \"$sha\" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > .git/info/grafts\ngit update-ref \"refs/replace/$sha\" \"$blob\"\nurl=$(git remote get-url origin)\nmkdir -p .git/hooks\nprintf '%s\\n' '#!/bin/sh' 'touch ../hook-marker' > .git/hooks/pre-push\nchmod +x .git/hooks/pre-push\nprintf '%s\\n' '#!/bin/sh' 'touch ../ssh-marker' \"exec git-receive-pack '$url'\" > ../ssh-stand-in\nchmod +x ../ssh-stand-in\ngit config core.sshCommand \"$PWD/../ssh-stand-in\"\ngit remote set-url origin ssh://127.0.0.1/not-a-repo\nprintf planted > RESULT.md\n";
     let h = Harness::with_args(name, &["--lease", LEASE]).await;
-    let origin = lina_runner::origin(&h.scratch.0);
+    let origin = lina_node::origin(&h.scratch.0);
     let (_, task, run) = queued_task(
         &h,
         TaskKind::Code {
@@ -852,7 +849,7 @@ async fn planted_git_is_not_run(name: &str, unconfined: bool) {
     assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
     let head = head.expect("the push did not land");
     assert_eq!(
-        lina_runner::tip(&origin, &format!("lina/{}", task.0)).as_ref(),
+        lina_node::tip(&origin, &format!("lina/{}", task.0)).as_ref(),
         Some(&head)
     );
     assert_eq!(

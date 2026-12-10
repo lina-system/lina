@@ -1,3 +1,11 @@
+column	channel.passes.machine	memory.channel_passes.node
+column	goals.machine_asks.machine_id	goals.node_asks.node_id
+column	goals.machines.machine_id	goals.nodes.node_id
+column	goals.runs.machine_id	goals.runs.node_id
+column	memory.channel_passes.machine	memory.channel_passes.node
+column	work.machine_asks.machine_id	goals.node_asks.node_id
+column	work.machines.machine_id	goals.nodes.node_id
+column	work.runs.machine_id	goals.runs.node_id
 domain	memory.taste_route	world.taste_route
 domain	memory.taste_status	world.taste_status
 domain	memory.taste_strength	world.taste_strength
@@ -29,6 +37,7 @@ function	brain.use_line	memory.use_line
 function	brain.write_line	memory.write_line
 function	channel.extract_next	memory.channel_extract_next
 function	channel.notices_due	memory.channel_notices_due
+function	goals.machine_has	goals.node_has
 function	memory.cited_uids	talk.cited_uids
 function	memory.default_source_id	talk.default_source_id
 function	memory.grade_of_speaker	talk.grade_of_speaker
@@ -45,7 +54,7 @@ function	roster.person_of	memory.person_of
 function	vec.drop_vector	memory.drop_vector
 function	vec.put	memory.put_vector
 function	work.gpu_for	goals.gpu_for
-function	work.machine_has	goals.machine_has
+function	work.machine_has	goals.node_has
 index	brain.aliases_pkey	memory.aliases_pkey
 index	brain.aliases_slug	memory.aliases_slug
 index	brain.extracted_pkey	memory.extracted_pkey
@@ -75,6 +84,11 @@ index	channel.passes_pkey	memory.channel_passes_pkey
 index	channel.rooms_account_id_key_key	memory.channel_rooms_account_id_key_key
 index	channel.rooms_pkey	memory.channel_rooms_pkey
 index	channel.silences_pkey	memory.channel_silences_pkey
+index	goals.machine_asks_one_open	goals.node_asks_one_open
+index	goals.machine_asks_pkey	goals.node_asks_pkey
+index	goals.machines_name_key	goals.nodes_name_key
+index	goals.machines_pkey	goals.nodes_pkey
+index	goals.machines_token_sha256_key	goals.nodes_token_sha256_key
 index	memory.agents_deleted_at	world.agents_deleted_at
 index	memory.agents_pkey	world.agents_pkey
 index	memory.call_grants_pkey	permissions.call_grants_pkey
@@ -150,11 +164,11 @@ index	work.goal_titles_pkey	goals.goal_titles_pkey
 index	work.goals_conversation_id_key	goals.goals_conversation_id_key
 index	work.goals_pkey	goals.goals_pkey
 index	work.goals_task_id_key	goals.goals_task_id_key
-index	work.machine_asks_one_open	goals.machine_asks_one_open
-index	work.machine_asks_pkey	goals.machine_asks_pkey
-index	work.machines_name_key	goals.machines_name_key
-index	work.machines_pkey	goals.machines_pkey
-index	work.machines_token_sha256_key	goals.machines_token_sha256_key
+index	work.machine_asks_one_open	goals.node_asks_one_open
+index	work.machine_asks_pkey	goals.node_asks_pkey
+index	work.machines_name_key	goals.nodes_name_key
+index	work.machines_pkey	goals.nodes_pkey
+index	work.machines_token_sha256_key	goals.nodes_token_sha256_key
 index	work.notices_owed	talk.notices_owed
 index	work.notices_pkey	talk.notices_pkey
 index	work.pairings_pkey	permissions.pairings_pkey
@@ -180,6 +194,7 @@ index	work.tasks_pkey	goals.tasks_pkey
 index	work.todos_once	goals.todos_once
 index	work.todos_open	goals.todos_open
 index	work.todos_pkey	goals.todos_pkey
+rows	work.settings	public.settings
 sequence	brain.line_events_event_id_seq	memory.line_events_event_id_seq
 sequence	brain.lines_line_id_seq	memory.lines_line_id_seq
 sequence	brain.page_ids	memory.page_ids
@@ -210,6 +225,8 @@ table	channel.messages	memory.channel_messages
 table	channel.passes	memory.channel_passes
 table	channel.rooms	memory.channel_rooms
 table	channel.silences	memory.channel_silences
+table	goals.machine_asks	goals.node_asks
+table	goals.machines	goals.nodes
 table	memory.agents	world.agents
 table	memory.call_grants	permissions.call_grants
 table	memory.conversations	talk.conversations
@@ -242,8 +259,8 @@ table	work.decisions	goals.decisions
 table	work.fires	goals.fires
 table	work.goal_titles	goals.goal_titles
 table	work.goals	goals.goals
-table	work.machine_asks	goals.machine_asks
-table	work.machines	goals.machines
+table	work.machine_asks	goals.node_asks
+table	work.machines	goals.nodes
 table	work.notices	talk.notices
 table	work.pairings	permissions.pairings
 table	work.person	world.person

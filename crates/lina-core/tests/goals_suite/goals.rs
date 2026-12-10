@@ -348,7 +348,7 @@ async fn reading_the_record_changes_no_row() {
         .await
         .unwrap();
     let tables = [
-        "goals.machines",
+        "goals.nodes",
         "goals.goals",
         "goals.tasks",
         "goals.runs",
@@ -576,7 +576,7 @@ async fn a_silent_machine_s_run_is_held_until_its_hold_is_over() {
     let taken = r.take(second, "codex").await.expect("hold is over");
     ne! { taken.run, run };
     eq! { r.one("SELECT state || ' ' || cause FROM goals.runs WHERE run_id = $1", run.0).await, "rejected lost" };
-    eq! { r.one("SELECT state || ' ' || machine_id FROM goals.runs WHERE run_id = $1", taken.run.0).await, format!("running {}", second.0) };
+    eq! { r.one("SELECT state || ' ' || node_id FROM goals.runs WHERE run_id = $1", taken.run.0).await, format!("running {}", second.0) };
     ok! { !r.end(run, cl.claim).await };
 }
 
@@ -612,7 +612,7 @@ async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
     let ss = async |h: Duration| r.item(task.0, h).await["task"]["runs"][0]["silent_since"].clone();
     let cancel = async |h: Duration| sh! { &r.s, |tx| goals::run_cancel_silent(tx, run, h).await };
     eq! { (ss(HOLD).await, cancel(HOLD).await, r.rst(run).await), (Value::Null, false, "running".into()) };
-    let seen = r.one("SELECT floor(extract(epoch FROM seen_at))::bigint::text FROM goals.machines WHERE machine_id = $1", m.0).await;
+    let seen = r.one("SELECT floor(extract(epoch FROM seen_at))::bigint::text FROM goals.nodes WHERE node_id = $1", m.0).await;
     eq! { ss(Duration::ZERO).await.to_string(), seen };
     ok! { cancel(Duration::ZERO).await };
     eq! { r.one("SELECT state || ' ' || cause FROM goals.runs WHERE run_id = $1", run.0).await, "cancelled lost" };
@@ -688,7 +688,7 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
     let until = SystemTime::now() + Duration::from_millis(150);
     ok! { sh! { &r.s, |tx| goals::run_waits(tx, run, cl.claim, until, "usage limit").await } };
     let item = r.item(ts[0].0, LEASE).await;
-    let row = r.one("SELECT coalesce(tool, '<null>') || ' ' || coalesce(machine_id::text, '<null>') || ' ' || coalesce(gpu::text, '<null>') FROM goals.runs WHERE run_id = $1", run.0).await;
+    let row = r.one("SELECT coalesce(tool, '<null>') || ' ' || coalesce(node_id::text, '<null>') || ' ' || coalesce(gpu::text, '<null>') FROM goals.runs WHERE run_id = $1", run.0).await;
     eq! { (&item["task"]["runs"][0]["state"], &item["task"]["runs"][0]["machine"], row.as_str()), (&json!("queued"), &Value::Null, "<null> <null> <null>") };
     eq! { r.c_opt(two, "codex", &[1], LEASE).await, None, "not_before not passed" };
     tokio::time::sleep(Duration::from_millis(200)).await;

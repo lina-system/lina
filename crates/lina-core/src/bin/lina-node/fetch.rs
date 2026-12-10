@@ -1,4 +1,4 @@
-//! `lina-runner fetch`: downloads a large file (pointer or sha256) into files/<sha256> and
+//! `lina-node fetch`: downloads a large file (pointer or sha256) into files/<sha256> and
 //! links it into work/large/.
 
 use std::env;

@@ -11,11 +11,11 @@ Storage splits across three addresses: Postgres (`LINA_STORE_DSN`), Git forge (`
 ## Away from the core (claims & holds)
 
 - Runner lease defaults to `90s`, renewed per poll. When a machine goes silent, its run stays `running` for `--hold <sec>` (default `1800s`, scaled up to elapsed run time capped at `12h`) before another matching machine may atomically claim the next attempt (`run_take` marks the old run `rejected/lost`, stale uploads get `409 stale_claim`). Silent runs expose `silent_since` and allow manual cancel via `POST /runs/{run}/cancel`.
-- Core-hosted plain subagent runs (`machine_id IS NULL`) keep the 10-second lost-lease sweep.
+- Core-hosted plain subagent runs (`node_id IS NULL`) keep the 10-second lost-lease sweep.
 
 ## Work machine local copy
 
-`lina-runner fetch` verifies SHA-256 into shared machine cache `files/<sha256>` and read-only links into `work/large/` (git-ignored). Combined `tasks/` + `files/` stays under `--disk <GiB>` (default `50 GiB`), evicting LRU unused `files/` first (and any untouched > 30d), then oldest `tasks/`.
+`lina-node fetch` verifies SHA-256 into shared machine cache `files/<sha256>` and read-only links into `work/large/` (git-ignored). Combined `tasks/` + `files/` stays under `--disk <GiB>` (default `50 GiB`), evicting LRU unused `files/` first (and any untouched > 30d), then oldest `tasks/`.
 
 ## Backup and restore
 

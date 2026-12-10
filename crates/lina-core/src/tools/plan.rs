@@ -20,7 +20,7 @@ const BUDGET: usize = 4_000;
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
-const PROVEN: &str = "SELECT DISTINCT k FROM goals.machines m,
+const PROVEN: &str = "SELECT DISTINCT k FROM goals.nodes m,
         jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
     WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
     ORDER BY k";

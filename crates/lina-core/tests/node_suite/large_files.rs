@@ -24,7 +24,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use super::lina_runner::{self, Runner, Scratch, git};
+use super::lina_node::{self, Runner, Scratch, git};
 use super::magpie::Magpie;
 use super::server::{self, Core, OWNER_ADDRESS, TOKEN, owner_args};
 use super::support::Database;
@@ -301,17 +301,14 @@ fn sizes(folder: &Path) -> Vec<u64> {
 
 fn desk_write(core: &Core, method: Method, path: &str) -> reqwest::RequestBuilder {
     reqwest::Client::new()
-        .request(
-            method,
-            format!("{}/api/lina{path}", lina_runner::base(core)),
-        )
+        .request(method, format!("{}/api/lina{path}", lina_node::base(core)))
         .header("x-hermes-session-token", TOKEN)
         .header("x-forwarded-for", OWNER_ADDRESS)
 }
 
 async fn desk_read(core: &Core, path: &str) -> reqwest::Response {
     let r = reqwest::Client::new()
-        .get(format!("{}/api/lina{path}", lina_runner::base(core)))
+        .get(format!("{}/api/lina{path}", lina_node::base(core)))
         .header("x-hermes-session-token", TOKEN)
         .send()
         .await
@@ -380,7 +377,7 @@ async fn a_runs_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
     let (_, token) = join_machine(&store, "filmer").await;
     let fake = Fake::start().await;
     let core = with_store(&db, &magpie, &fake, &["--forge", &forge_url]);
-    let bin = lina_runner::stand_in(&scratch.0);
+    let bin = lina_node::stand_in(&scratch.0);
     let _runner = Runner::start(&scratch.0.join("machine"), &core, &token, 1, &bin, &[]);
 
     eventually("run not proven", async || {
@@ -432,7 +429,7 @@ async fn a_runs_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
     let resp = reqwest::Client::new()
         .get(format!(
             "{}/api/lina/runs/{}/artifacts/big.mp4",
-            lina_runner::base(&core),
+            lina_node::base(&core),
             run.0
         ))
         .header("x-hermes-session-token", TOKEN)
@@ -450,7 +447,7 @@ async fn a_large_file_is_fetched_once_for_the_machine_and_linked_read_only_into_
     let sha256 = hex(&Sha256::digest(&film));
     let fake = Fake::start().await;
     fake.put("files", &sha256, &film);
-    let runner_bin = env!("CARGO_BIN_EXE_lina-runner");
+    let runner_bin = env!("CARGO_BIN_EXE_lina-node");
     let brief = |before: &str, target: &str| {
         format!(
             "{before}mkdir -p sub && cd sub\nif '{runner_bin}' fetch {target} 2> ../said; then said=fetched; else said=$(cat ../said); fi\nprintf 'result: done\\nstands: It is fetched.\\nnext: none\\n\\n%s\\n' \"$said\" > ../RESULT.md\n"
@@ -459,7 +456,7 @@ async fn a_large_file_is_fetched_once_for_the_machine_and_linked_read_only_into_
     let (_, by_hash, _) = queued_task(&store, &brief("", &sha256)).await;
     let (_, token) = join_machine(&store, "fetcher").await;
     let core = with_store(&db, &magpie, &fake, &[]);
-    let bin = lina_runner::stand_in(&scratch.0);
+    let bin = lina_node::stand_in(&scratch.0);
     let folder = scratch.0.join("machine");
     let _runner = Runner::start(&folder, &core, &token, 1, &bin, &[]);
     let outcome = async |task: TaskId| {

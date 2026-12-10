@@ -6,7 +6,7 @@ Status: v0 design, 2026-10-26. Target Mac: agent-mac (macOS 27.0.1, GUI user `ag
 
 macOS grants privacy permissions (TCC) per app. Every tool that needs the screen, input or protected files on `agent-mac` gets its own grant: standalone `cua-driver` holds Accessibility and Screen Recording, the `unlock/` agent holds Accessibility, Screen Sharing holds its own, and each new tool would need another round of clicks in System Settings over Screen Sharing. A new build of an unsigned or ad-hoc tool loses its grant.
 
-LINA Helper is one signed app that holds the grants. LINA Worker (`lina-runner`), local tools, and scripts ask it to perform a bounded action through a local socket. Grants are given once, to one stable identity, and survive updates and reboots.
+LINA Helper is one signed app that holds the grants. The node program (`lina-node`), local tools, and scripts ask it to perform a bounded action through a local socket. Grants are given once, to one stable identity, and survive updates and reboots.
 
 Non-goals: MDM or configuration profiles (not used), a generic remote shell, bypassing system privacy prompts, FileVault/initial-login recovery.
 
@@ -141,9 +141,9 @@ The unlock package imported under `unlock/` has four parts: an AuthorizationPlug
 
 ## 9. LINA client integration
 
-LINA runs across the LINA server (`lina-core` + engine + store), the LINA web app, and LINA Worker (`lina-runner`) on each work machine.
+LINA runs across the LINA server (`lina-core` + engine + store), the LINA web app, and a node (`lina-node`) on each work machine.
 
-- On macOS work machines, `lina-runner` runs `/Applications/LINA Helper.app/Contents/Helpers/cua-driver permissions status --json` (with `CUA_DRIVER_HOST_BUNDLE_ID=app.lina-os.helper`) to report `screen_recording` and `accessibility` grants in machine facts so the LINA server schedules GUI tasks only where grants are active.
+- On macOS work machines, `lina-node` runs `/Applications/LINA Helper.app/Contents/Helpers/cua-driver permissions status --json` (with `CUA_DRIVER_HOST_BUNDLE_ID=app.lina-os.helper`) to report `screen_recording` and `accessibility` grants in machine facts so the LINA server schedules GUI tasks only where grants are active.
 - Direct helper calls from scripts or SSH sessions invoke `lina-helperctl` (`ACTION [--arg k=v ...] [--json ARGS] [--out PATH|-] [--caller NAME]`), passing JSON arguments without shell interpolation.
 - `cua-driver` runs inside the helper as an embedded child under `operate` and inherits the helper's grants; see `docs/fleet.md` §5. Rollout to the other Macs, the user-mode install and the per-Mac policy profiles are in `docs/fleet.md`.
 

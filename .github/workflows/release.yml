@@ -116,12 +116,12 @@ jobs:
       - name: Build the binaries
         run: |
           cargo build --release --locked \
-            --bin lina-core --bin lina-runner --bin lina-telegram
+            --bin lina-core --bin lina-node --bin lina-telegram
       - name: The binaries report the version
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          for bin in lina-core lina-runner lina-telegram; do
+          for bin in lina-core lina-node lina-telegram; do
             test "$(target/release/$bin --version)" = "$bin $VERSION"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -129,7 +129,7 @@ jobs:
           name: core-${{ matrix.target }}
           path: |
             target/release/lina-core
-            target/release/lina-runner
+            target/release/lina-node
             target/release/lina-telegram
           retention-days: 7
           if-no-files-found: error

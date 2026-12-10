@@ -111,7 +111,7 @@ function DeviceRowView({ row }: { row: DeviceRow }) {
   if (row.role === "person") return <SettingRow title={row.name} sub={W.statusOnly} />;
   const connection = row.connected === null ? "" : row.connected ? W.connected : W.offline, failing = row.runners.filter((r) => r.state === "failing").map((r) => r.name);
   const sub = [connection, failing.length ? W.runnerFailing(failing.join(", ")) : ""].filter(Boolean).join(SEP);
-  return <SwitchRow to={pageHref(`device/${row.name}`)} title={row.name} label={`${row.name} ${W.turnOn}`} sub={sub} on={row.device.off !== true} disabled={locked} onChange={(on) => edits.change(`device:${row.name}:off`, { devices: { workers: { [row.name]: { off: on ? null : true } } } })} error={edits.error(`device:${row.name}:off`)} />;
+  return <SwitchRow to={pageHref(`device/${row.name}`)} title={row.name} label={`${row.name} ${W.turnOn}`} sub={sub} on={row.device.off !== true} disabled={locked} onChange={(on) => edits.change(`device:${row.name}:off`, { devices: { nodes: { [row.name]: { off: on ? null : true } } } })} error={edits.error(`device:${row.name}:off`)} />;
 }
 
 function DevicesGroup() {
@@ -248,7 +248,7 @@ function DevicePage({ name }: { name: string }) {
   const { edits, settings, store, locked } = useSettings(), row = devicesOf(settings, store.get("devices")).find((e) => e.name === name);
   if (!row) return <p class="empty">{W.notFound}</p>;
   if (row.role === "person") return <Group label={name}><SettingRow title={name} sub={W.statusOnly} /></Group>;
-  const key = (f: string) => `device:${name}:${f}`, save = (f: string, fields: SettingsPatch) => edits.change(key(f), { devices: { workers: { [name]: fields } } }), device = row.device;
+  const key = (f: string) => `device:${name}:${f}`, save = (f: string, fields: SettingsPatch) => edits.change(key(f), { devices: { nodes: { [name]: fields } } }), device = row.device;
   const sw = (f: "off" | "no_repo" | "fast", title: string, on: boolean, patch: (next: boolean) => SettingsPatch, label?: string) => <SwitchRow title={title} label={label} on={on} disabled={locked} onChange={(next) => save(f, patch(next))} error={edits.error(key(f))} />;
   const cap = capOf(row), capK = capField(row.role);
   return (

@@ -19,7 +19,8 @@ pub(crate) mod drive;
 pub(crate) mod end;
 mod goal;
 pub(crate) mod guidance;
-mod machine;
+mod node;
+pub mod node_tools;
 mod plan;
 mod read;
 mod routine;
@@ -27,7 +28,6 @@ mod run;
 pub mod run_after;
 pub mod run_result;
 pub mod run_skills;
-pub mod runner_tools;
 pub(crate) mod session;
 pub(crate) mod subagent;
 pub mod tick;
@@ -55,7 +55,7 @@ pub use goal::{
     goal_area_by_person, goal_done, goal_done_by_person, goal_folders, goal_open, goal_rename,
     goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
-pub use machine::{
+pub use node::{
     Ask, Asked, Facts, FailingTool, Failure, FailureKind, Gpu, Grant, Os, Permissions, machine_ask,
     machine_ask_end, machine_by_token, machine_invite, machine_join, machine_remove, machine_seen,
     machine_tools,

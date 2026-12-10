@@ -6,14 +6,14 @@ Decisions (the owner, 2026-10-26):
 
 - LINA Helper goes on every Mac, and the agents use it.
 - Every Mac uses the same setting: input allowed (`operate`) and a per-Mac audit log.
-- Screen control is **one path: cua-driver**. LINA Worker (`lina-runner`) and MCP clients talk to `cua-driver`. LINA Helper is the macOS-permission shell that cua runs inside, plus helper-only actions. There is no second click path.
+- Screen control is **one path: cua-driver**. The node program (`lina-node`) and MCP clients talk to `cua-driver`. LINA Helper is the macOS-permission shell that cua runs inside, plus helper-only actions. There is no second click path.
 
 ## 1. Layers
 
 1. **Permissions (TCC).** On each Mac only `/Applications/LINA Helper.app` holds Accessibility and Screen & System Audio Recording (later Full Disk Access and Automation). Fixed bundle ID `app.lina-os.helper`, Developer ID team `<TEAMID>`: rebuilds and upgrades keep the grants.
 2. **cua daemon.** The helper runs the bundled cua-driver 0.38.0 as an embedded child (one per Mac user) while the profile is `operate`. The child inherits the helper's grants (TCC responsibility chain); it holds none of its own. Every screen read, click and keystroke from an agent is done by this daemon.
 3. **Audit gate.** Agents never reach the daemon directly. The public socket `~/Library/Application Support/LINA Helper/run/cua.sock` is the helper's gate: one audit line per request, then the request is forwarded to the private `run/cua-daemon.sock`. The gate also enforces the input lease (§4).
-4. **LINA Worker.** On macOS work machines, `lina-runner` checks grants through the bundled `cua-driver` executable and schedules GUI work reported by the LINA server and LINA web app.
+4. **Node.** On macOS work machines, `lina-node` checks grants through the bundled `cua-driver` executable and schedules GUI work reported by the LINA server and LINA web app.
 
 ## 2. Machines
 
@@ -72,7 +72,7 @@ Each Mac keeps its own log (§3). Helper actions carry the caller and the SSH or
 
 ## 7. LINA side
 
-- **LINA Worker (`lina-runner`)**: on macOS, `crates/lina-core/src/bin/lina-runner/permissions.rs` probes `/Applications/LINA Helper.app/Contents/Helpers/cua-driver permissions status --json` with `CUA_DRIVER_HOST_BUNDLE_ID=app.lina-os.helper` and reports `screen_recording` and `accessibility` permissions in machine `facts` to the LINA server.
+- **Node (`lina-node`)**: on macOS, `crates/lina-core/src/bin/lina-node/upkeep.rs` probes `/Applications/LINA Helper.app/Contents/Helpers/cua-driver permissions status --json` with `CUA_DRIVER_HOST_BUNDLE_ID=app.lina-os.helper` and reports `screen_recording` and `accessibility` permissions in machine `facts` to the LINA server.
 - **LINA server and LINA web app**: schedule work onto macOS workers whose reported facts satisfy a task's permission needs.
 - **Direct CLI**: `lina-helperctl` talks to `run/helper.sock` for status, permissions, screenshots, accessibility trees, and lease management (`cua.lease`, `cua.release`, `cua.status`, `cua.restart`).
 

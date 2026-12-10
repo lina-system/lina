@@ -43,7 +43,7 @@ compares as text and sorts above `2`.
 
 What reports it, with the rule above for builds that are not releases:
 
-- `lina-core --version`, `lina-runner --version` and `lina-telegram --version` (`crates/lina-core/build.rs`).
+- `lina-core --version`, `lina-node --version` and `lina-telegram --version` (`crates/lina-core/build.rs`).
 - `GET /api/lina/status/checks`, field `core_version` (`docs/api/board-client.yaml`).
 - The app's settings screen, group 버전: the app's own version and the core's (`app/scripts/version.ts`).
 

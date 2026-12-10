@@ -680,7 +680,7 @@ async fn a_save_to_the_goals_inbox_folder_after_the_move_moves_on_the_next_pass(
 #[tokio::test]
 async fn a_goal_whose_newer_files_went_straight_to_the_area_keeps_both_versions() {
     let (c, g, r, inbox) = Ctx::given("move-newer").await;
-    let q = "SELECT machine_id FROM goals.machines WHERE name = 'box'";
+    let q = "SELECT node_id FROM goals.nodes WHERE name = 'box'";
     let m: Uuid = c
         .shared(async |tx| Ok(tx.query_one(q, &[]).await?.get(0)))
         .await;

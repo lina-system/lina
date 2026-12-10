@@ -52,7 +52,7 @@ const USAGE: &str = "usage: lina-core --version
                                              [--state on|off]
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
-       lina-core machine invite <name> --keeper <agent> --core <url>
+       lina-core node invite <name> --keeper <agent> --core <url>
        lina-core secrets check --secrets <vault>
        lina-core turn failure <turn-id>
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
@@ -591,7 +591,7 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
             goals::machine_invite(tx, name, &keeper, &code, Duration::from_secs(600)).await
         })
         .await?;
-    println!("lina-runner join {core} {code}");
+    println!("lina-node join {core} {code}");
     Ok(())
 }
 
@@ -653,7 +653,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["data", "lines"] => data_lines(&mut owner_store().await?).await,
         ["data", "read-back", flags @ ..] => read_back::run(flags).await,
         ["data", "report", file, flags @ ..] => data_report::run(file, flags).await,
-        ["machine", "invite", name, flags @ ..] => machine_invite(name, flags).await,
+        ["node", "invite", name, flags @ ..] => machine_invite(name, flags).await,
         ["migrate"] => migrate_run(&mut owner_client().await?).await,
         ["agent", "list"] => Ok(agent::list(&owner_client().await?, &levels().await).await?),
         ["agent", "set", id, flags @ ..] => {

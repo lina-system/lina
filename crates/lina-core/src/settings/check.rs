@@ -72,7 +72,7 @@ const WORKER: Object = obj!(true, [], [
     "routing" => Shape::List(&Shape::Fields(&RULE), Some(64)),
 ]);
 const DEVICES: Object =
-    obj!(true, [], ["workers" => Shape::Names(&Shape::Fields(&DEVICE), Some(128))]);
+    obj!(true, [], ["nodes" => Shape::Names(&Shape::Fields(&DEVICE), Some(128))]);
 const TODOS: Object = obj!(true, [], ["ceiling" => Shape::Whole(Some(1)), "times" => Shape::List(&Shape::Clock, Some(24))]);
 const SETTINGS: Object = obj!(true, [], [
     "channels" => Shape::Names(&Shape::Bool, None), "devices" => Shape::Fields(&DEVICES),
