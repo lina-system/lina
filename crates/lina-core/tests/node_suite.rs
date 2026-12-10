@@ -482,6 +482,15 @@ async fn a_machine_joined_as_lina_runner_runs_from_its_folder_under_the_new_name
     fs::create_dir_all(former.join("tasks/kept/work")).unwrap();
     fs::write(former.join("state.json"), &state).unwrap();
     fs::write(former.join("tasks/kept/work/made"), "so far").unwrap();
+    // A large file the task fetched: the cache holds it and the task links to it by the cache's full path.
+    fs::create_dir_all(former.join("files")).unwrap();
+    fs::create_dir_all(former.join("tasks/kept/work/large/clips")).unwrap();
+    fs::write(former.join("files/abc"), "a large file").unwrap();
+    std::os::unix::fs::symlink(
+        former.join("files/abc"),
+        former.join("tasks/kept/work/large/clips/a.mp4"),
+    )
+    .unwrap();
     let path =
         std_env::join_paths([h.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
     let _node = JoinedChild(
@@ -501,6 +510,9 @@ async fn a_machine_joined_as_lina_runner_runs_from_its_folder_under_the_new_name
         fs::read_to_string(folder.join("tasks/kept/work/made")).unwrap(),
         "so far"
     );
+    let linked = folder.join("tasks/kept/work/large/clips/a.mp4");
+    assert_eq!(fs::read_link(&linked).unwrap(), folder.join("files/abc"));
+    assert_eq!(fs::read_to_string(&linked).unwrap(), "a large file");
     assert!(!former.exists());
 }
 
