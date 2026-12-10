@@ -64,6 +64,7 @@ describe("push notifications and bell notices", () => {
     const pushKey = vi.spyOn(iosSrc, "pushKey");
     const iosOut = await openBell(iosSrc, browser({ ios: true, standalone: false }).host);
     expect([iosOut.row().dataset.state, within(iosOut.row()).getByTestId("push-line").textContent]).toEqual(["home", "공유 › 홈 화면에 추가 후 켤 수 있음"]);
+    expect(within(iosOut.row()).queryByRole("switch")).toBeNull();
     expect(pushKey).not.toHaveBeenCalled();
     iosOut.view.unmount();
 
@@ -71,6 +72,7 @@ describe("push notifications and bell notices", () => {
       const { view, row } = await openBell(new SyntheticSource(), dev.host);
       await waitFor(() => expect(row().dataset.state).toBe("ready"));
       expect(within(row()).getByRole("switch", { name: "알림 받기" }).getAttribute("aria-checked")).toBe("false");
+      expect(within(row()).queryByTestId("push-line")).toBeNull();
       expect(dev.asked).toEqual([]);
       view.unmount();
     }
@@ -82,6 +84,7 @@ describe("push notifications and bell notices", () => {
       const { view, row } = await openBell(new SyntheticSource(), dev.host);
       await waitFor(() => expect(row().dataset.state).toBe(state));
       expect(within(row()).getByTestId("push-line").textContent).toBe(line);
+      expect(within(row()).queryByRole("switch")).toBeNull();
       view.unmount();
     }
 
@@ -92,18 +95,25 @@ describe("push notifications and bell notices", () => {
     await waitFor(() => expect(row().dataset.state).toBe("ready"));
     fireEvent.click(within(row()).getByRole("switch", { name: "알림 받기" }));
     await waitFor(() => expect(row().dataset.state).toBe("on"));
+    expect(dev.asked).toEqual(["granted"]);
     expect(subSpy).toHaveBeenCalledWith({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });
+    const held = await dev.manager!.getSubscription();
+    expect([...source.push.subscriptions.keys()]).toEqual([held!.endpoint]);
+    expect(within(row()).getByRole("switch").getAttribute("aria-checked")).toBe("true");
     fireEvent.click(within(row()).getByRole("switch", { name: "알림 받기" }));
     await waitFor(() => expect(row().dataset.state).toBe("ready"));
     expect(source.push.subscriptions.size).toBe(0);
     expect(await dev.manager!.getSubscription()).toBeNull();
     vSub.unmount();
 
+    const deniedSrc = new SyntheticSource();
     const denied = browser({ answer: "denied" });
-    const dOut = await openBell(new SyntheticSource(), denied.host);
+    const dOut = await openBell(deniedSrc, denied.host);
     await waitFor(() => expect(dOut.row().dataset.state).toBe("ready"));
     fireEvent.click(within(dOut.row()).getByRole("switch", { name: "알림 받기" }));
     await waitFor(() => expect(dOut.row().dataset.state).toBe("blocked"));
+    expect(deniedSrc.push.subscriptions.size).toBe(0);
+    expect(await denied.manager!.getSubscription()).toBeNull();
     dOut.view.unmount();
 
     const rotSrc = new SyntheticSource();
@@ -115,16 +125,20 @@ describe("push notifications and bell notices", () => {
     const rOut = await openBell(rotSrc, rotDev.host);
     await waitFor(() => expect(rOut.row().dataset.state).toBe("on"));
     expect(rotSrc.push.subscriptions.has(changed!.endpoint)).toBe(true);
+    expect(changed!.endpoint).not.toBe(first.endpoint);
+    expect(rotDev.asked).toEqual([]);
     rOut.view.unmount();
 
     class Refusing extends SyntheticSource {
       override async savePushSubscription(): Promise<WriteResult<PushSubscriptionResult>> { return { ok: false, status: 429, detail: "too many writes" }; }
     }
-    const refOut = await openBell(new Refusing(), browser().host);
+    const refDev = browser();
+    const refOut = await openBell(new Refusing(), refDev.host);
     await waitFor(() => expect(refOut.row().dataset.state).toBe("ready"));
     fireEvent.click(within(refOut.row()).getByRole("switch", { name: "알림 받기" }));
     await waitFor(() => expect(within(refOut.row()).getByTestId("push-error").textContent).toBe("켜지 못함"));
     expect(refOut.row().dataset.state).toBe("ready");
+    expect(await refDev.manager!.getSubscription()).toBeNull();
     refOut.view.unmount();
 
     const badBody: PushSubscriptionRequest = { endpoint: "https://push.example.com/x", keys: { p256dh: `B${"A".repeat(86)}`, auth: "A".repeat(22) } };
@@ -137,11 +151,12 @@ describe("push notifications and bell notices", () => {
     const closed: CloseMatch[] = [];
     const actions = new Actions(new Store(source), () => {}, globalThis, (m) => closed.push(m));
     actions.answer("d1", { kind: "item", id: "T2" }, { text: "네" });
+    expect(closed).toEqual([]);
     actions.endToast();
     await waitFor(() => expect(closed).toEqual([{ tags: ["blocked:T2"], prefixes: ["ask:T2:", "question:T2:"] }]));
     actions.answer("d2", { kind: "card", id: "k-102-ask" }, { text: "네" });
     actions.endToast();
-    await waitFor(() => expect(closed).toHaveLength(2));
+    await waitFor(() => expect(closed).toEqual([{ tags: ["blocked:T2"], prefixes: ["ask:T2:", "question:T2:"] }, { tags: ["blocked:k-102-ask"], prefixes: ["ask:k-102-ask:", "question:k-102-ask:"] }]));
 
     const dev = browser();
     const src2 = new SyntheticSource();
@@ -186,7 +201,14 @@ describe("push notifications and bell notices", () => {
     act(() => s1.noticeArrives(word("6f1d2c3a-0000-4000-8000-000000000009", "회의록 요약을 목표에 붙였어요.", at)));
     await waitFor(() => expect(lines1()[0]).toBe("회의록 요약을 목표에 붙였어요."));
     expect(v1.getAllByTestId("notice")[0].textContent).toBe(`회의록 요약을 목표에 붙였어요.${clock(at)}`);
+    expect(v1.getAllByTestId("notice")[0].querySelector(".notice-dot")?.classList.contains("is-unread")).toBe(true);
+    const laterRead = vi.spyOn(s1, "markNoticesRead");
     await waitFor(() => expect(v1.getByTestId("bell-dot")).toBeTruthy());
+    expect(laterRead).not.toHaveBeenCalled();
+    fireEvent.click(v1.getByTestId("bell"));
+    fireEvent.click(v1.getByTestId("bell"));
+    await waitFor(() => expect(v1.queryByTestId("bell-dot")).toBeNull());
+    expect(laterRead).toHaveBeenCalledTimes(1);
     v1.unmount();
 
     const sFail = new SyntheticSource();
@@ -195,9 +217,11 @@ describe("push notifications and bell notices", () => {
     sFail.read = ((n, id) => (failing && n === "notices" ? Promise.resolve({ kind: "failed", offline: false, at: 0 }) : rFail(n, id))) as typeof sFail.read;
     const vFail = render(<App store={new Store(sFail)} pushHost={browser().host} />);
     await waitFor(() => expect(vFail.getByTestId("read-again")).toBeTruthy());
+    expect(vFail.queryByTestId("bell-dot")).toBeNull();
     failing = false;
     fireEvent.click(vFail.getByTestId("read-again"));
     await waitFor(() => expect(vFail.getByTestId("bell-dot")).toBeTruthy());
+    expect(vFail.queryByTestId("read-again")).toBeNull();
     vFail.unmount();
 
     const sMany = new SyntheticSource();
@@ -207,6 +231,7 @@ describe("push notifications and bell notices", () => {
     sMany.scene.notices.at(-1)!.kind = "secret_write";
     sMany.scene.notices.at(-1)!.data = { action: "add", title: "결제 키", vault: "작업" };
     const oldestId = sMany.scene.notices.at(-1)!.id;
+    const newestId = sMany.scene.notices[0].id;
     const through = vi.spyOn(sMany, "markNoticesRead");
     const one = vi.spyOn(sMany, "markNoticeRead");
     const devPush = browser();
@@ -214,9 +239,19 @@ describe("push notifications and bell notices", () => {
     const linesM = () => within(vMany.getByTestId("notices")).queryAllByTestId("notice-line").map((l) => l.textContent);
     await waitFor(() => expect(linesM()).toHaveLength(100));
     expect(linesM()[0]).toBe("기록 150");
+    expect(linesM()).not.toContain("기록 1");
     await waitFor(() => expect(vMany.queryByTestId("bell-dot")).toBeNull());
     expect(one).not.toHaveBeenCalled();
-    expect(through).toHaveBeenCalledTimes(1);
+    expect(through.mock.calls.map((call) => call[0])).toEqual([newestId]);
+    expect(sMany.scene.notices.every((notice) => notice.read)).toBe(true);
+    atEnd(vMany.getByTestId("notices"));
+    await waitFor(() => expect(linesM()).toHaveLength(150));
+    expect(linesM().at(-1)).toBe("비밀 정보 추가 · 결제 키");
+    fireEvent.click(vMany.getByTestId("bell"));
+    expect(vMany.queryByTestId("notices")).toBeNull();
+    fireEvent.click(vMany.getByTestId("bell"));
+    await waitFor(() => expect(linesM()).toHaveLength(100));
+    expect(through).toHaveBeenCalledTimes(2);
     atEnd(vMany.getByTestId("notices"));
     await waitFor(() => expect(linesM()).toHaveLength(150));
     expect(linesM().at(-1)).toBe("비밀 정보 추가 · 결제 키");
