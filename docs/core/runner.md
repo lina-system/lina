@@ -21,7 +21,7 @@ Every `POST /poll` reports:
 
 ## Execution, leases, holds & files
 
-- Supported tools (`runner_tools.rs`): `claude` (`--safe-mode`, `--settings {"ultracode":false}`, stream-json `notes`), `codex`, `cursor-agent`, `agy`, `aside`, `transcribe` (`gpu_memory: 8000`, `steady`, real 5m proof). Sandbox failures report `kind: sandbox`; `--unconfined` confines tools via Linux Landlock or macOS `sandbox-exec`.
+- Supported tools (`runner_tools.rs`): `claude` (`--safe-mode`, `--settings {"ultracode":false}`, stream-json `notes`), `codex`, `cursor-agent`, `agy`, `transcribe` (`gpu_memory: 8000`, `steady`, real 5m proof). Sandbox failures report `kind: sandbox`; `--unconfined` confines tools via Linux Landlock or macOS `sandbox-exec`.
 - Lease defaults to `90s` (`--lease`). Silent runs hold for `max(--hold 1800s, min(run_elapsed, 12h))` before another machine claims them via `run_take` (`409 stale_claim` to late uploads/reports); silent runs expose `silent_since` and cancel via `POST /runs/{run}/cancel`. Plain subagent runs (`machine_id IS NULL`) re-queue after 10s lease loss.
 - `POST /runs/{run}/end` submits `RESULT.md` (`<= 64 KiB`), `line`, or usage-limit `limit_until` (re-queues same row with `not_before`, skipping uploads).
 - Large files (`> 8 MiB` with `--large-files`, `<= 5 GiB`) upload via `POST /runs/{run}/large-artifacts/{name}` (`202` signed `PUT` -> `204`) and download via `GET /large-files/{sha256}` (`503 large_files_off` without store). `lina-runner fetch` caches files under `files/<sha256>` (`0444`, symlinked into `work/large/`), bounding `tasks/` + `files/` under `--disk` (`50 GiB` default, 30d TTL).
