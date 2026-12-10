@@ -1,6 +1,6 @@
 # Tools
 
-A turn exposes core host tools (the core runs them itself) and engine tools (file, shell, search — the engine asks the core before each call, see [engine.md](engine.md#what-the-core-answers)).
+A turn exposes core host tools (the core runs them itself) and engine tools (file, shell, and search; the engine asks the core before each call, see [engine.md](engine.md#turns-goals-and-subagents)).
 
 ## Host tools
 
@@ -11,7 +11,7 @@ A turn exposes core host tools (the core runs them itself) and engine tools (fil
 | App conversation | `clarify`, `goal_open`, `goal_tell`, `open`, `remember`, `report`, `routine_set`, `search`, `secrets`, `skill_view`, `skills_list`, `todo_close`, `todo_open`, `work_list` |
 | Goal | `goal_set`, `notice`, `open`, `plan`, `report`, `run_note`, `search`, `secrets`, `todo_close`, `todo_open`, `verify`, `work_list` ([goal.md](goal.md#the-tools)) |
 | Voice check | card tools (`secrets` only with a vault, [voice.md](voice.md)) |
-| Subagent run | `artifact` ([engine.md](engine.md#a-subagent-run-on-the-engine)) |
+| Subagent run | `artifact` ([engine.md](engine.md#turns-goals-and-subagents)) |
 
 A `tool_call` runs once and returns JSON. Tools that need the person ask without blocking ([questions.md](questions.md)). Goal tools are detailed in [goal.md](goal.md#the-tools).
 

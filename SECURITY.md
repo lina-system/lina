@@ -21,7 +21,7 @@ Only the latest `v0.0.1-alpha.N` release receives security fixes. Older alpha re
 
 ### In scope
 
-- Core (`crates/lina-core`, `crates/lina-cli`, `crates/lina-store-reader`, and `services/store/`).
+- Core (`crates/lina-core` and `services/store/`).
 - Agent engine (`engine/`, built as `lina-engine`).
 - Runner (`crates/lina-core/src/bin/lina-runner`, built as `lina-runner`).
 - Web app (`app/`).

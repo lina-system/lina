@@ -7,12 +7,12 @@
 ## Automations
 
 All five routes require the session token; the four mutations require the owner-device gate (`unknown_agent`, `unknown_automation`).
-- `GET /agents/{agent}/automations` — returns routines (`id`, `kind: "routine"`, `name`, `when`, `state`, `next_run`, last 10 `fires`).
-- `POST .../{id}/pause` | `resume` | `run` — toggles state (`resume` skips past slots) or queues an immediate turn (`run`).
-- `DELETE .../{id}` — marks `removed` (`204`, retains historical `fires`, emits `work` `routine` event).
+- `GET /agents/{agent}/automations`: returns routines (`id`, `kind: "routine"`, `name`, `when`, `state`, `next_run`, last 10 `fires`).
+- `POST .../{id}/pause` | `resume` | `run`: toggles state (`resume` skips past slots) or queues an immediate turn (`run`).
+- `DELETE .../{id}`: marks `removed` (`204`, retains historical `fires`, emits `work` `routine` event).
 
 ## Core jobs
 
 Built-in core rows (`0173_nightly_batch.sql`, `job` column, no keeper/conversation/fire rows or missed retries):
-- `keep`: `*/5 * * * *` `UTC` — runs [`lina-core keep`](keep.md) on `serve --spool`.
-- `nightly`: `0 3 * * *` `UTC` — wakes [the nightly batch](refine.md#the-nightly-batch).
+- `keep`: `*/5 * * * *` `UTC`: runs [`lina-core keep`](keep.md) on `serve --spool`.
+- `nightly`: `0 3 * * *` `UTC`: wakes [the nightly batch](refine.md#the-six-refiners).

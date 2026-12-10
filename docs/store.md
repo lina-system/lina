@@ -27,7 +27,7 @@ All persistent state lives in PostgreSQL with `pgvector` under `services/store/`
 
 ## Migrations
 
-`lina-core migrate` connects with `LINA_STORE_OWNER_DSN` and applies pending `services/store/migrations/NNNN_<name>.sql` files inside individual transactions recorded in `memory.schema_migrations`.
+`lina-core migrate` connects with `LINA_STORE_OWNER_DSN` and applies pending `NNNN_<name>.sql` files from `services/store/migrations/` inside individual transactions recorded in `memory.schema_migrations`.
 - Never edit or delete an already applied migration.
 - Never add destructive `DROP` / `DELETE` / `TRUNCATE` statements (`scripts/ci/check_migration_data.py`).
 - Every new migration takes the next number above `dev` before merging (`scripts/ci/check_migration_numbers.py`), and refuses to apply out-of-order files below the highest applied version.
