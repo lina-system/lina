@@ -356,7 +356,7 @@ export interface components {
     };
     parameters: {
         /** @description The client that sends the message. A client names itself once per build. */
-        Client: "web" | "desktop" | "mobile" | "glasses" | "telegram";
+        Client: "web" | "desktop" | "mobile" | "glasses" | "telegram" | "terminal";
     };
     requestBodies: never;
     headers: never;

@@ -612,7 +612,7 @@ export interface components {
     parameters: {
         Board: string;
         /** @description The client that sends the words the owner typed. A client names itself once per build. */
-        Client: "web" | "desktop" | "mobile" | "glasses" | "telegram";
+        Client: "web" | "desktop" | "mobile" | "glasses" | "telegram" | "terminal";
         Id: string;
         IfNoneMatch: string;
     };
