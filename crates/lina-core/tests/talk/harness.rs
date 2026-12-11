@@ -826,6 +826,11 @@ pub async fn db_col<T: for<'a> FromSql<'a>>(db: &Database, sql: &str) -> Vec<T> 
     db_rows(db, sql).await.iter().map(|r| r.get(0)).collect()
 }
 
+/// The `input` of every message row that kept one, oldest first: the client that sent it and its parts (lina#646).
+pub async fn kept_input(db: &Database) -> Vec<Value> {
+    db_col(db, "SELECT native->'input' FROM talk.messages WHERE native->'input' IS NOT NULL ORDER BY message_id").await
+}
+
 pub async fn until<T, F, Fut>(what: &str, mut check: F) -> T
 where
     F: FnMut() -> Fut,

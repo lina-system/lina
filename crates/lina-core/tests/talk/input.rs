@@ -9,7 +9,7 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::support::s3::{Fake, KEY_ID, SECRET};
+use crate::support::s3::{DAY, Fake, KEY_ID, SECRET, unix_now};
 
 const GOLDEN: &str = include_str!("golden/plain_request.json");
 const PLAIN: &str = "  Plan the week.\n\n한국어도 그대로, let x = 1; PATH=/usr/bin  ";
@@ -86,6 +86,13 @@ async fn steered_by(core: &Core, release: &mpsc::Sender<()>, client: &str, body:
     read(&mut first, &mut b1, None).await;
 }
 
+/// The inputs kept by the steered message alone: `steered_by` opens its turn with a message that kept one as well.
+async fn steered_input(db: &Database) -> Vec<Value> {
+    let mut kept = kept_input(db).await;
+    kept.remove(0);
+    kept
+}
+
 fn gated() -> (mpsc::Sender<()>, Vec<Reply>) {
     let (release, gate) = mpsc::channel();
     let replies =
@@ -112,18 +119,18 @@ async fn holders(db: &Database, m: &Magpie, secret: &str) -> (i64, usize) {
     (q1(db, sql, &[&secret]).await, sent)
 }
 
-async fn kept_input(db: &Database) -> Vec<Value> {
-    db_col(db, "SELECT native->'input' FROM talk.messages WHERE native->'input' IS NOT NULL ORDER BY message_id").await
+/// A message with one of every kind of part, and the input its row keeps of it.
+struct EveryPart {
+    db: Database,
+    body: Value,
+    kept: Value,
 }
 
-#[tokio::test]
-async fn a_steered_message_keeps_every_part_and_its_client() {
-    let db = alpha_db("input_parts");
-    let work = workdir(&db, "input_parts");
+async fn every_part(name: &str, client: &str) -> EveryPart {
+    let db = alpha_db(name);
+    let work = workdir(&db, name);
     fs::write(work.join("notes.txt"), "Read me.\n").unwrap();
     let addr = serve_text("/page.txt", "A page.").await;
-    let (release, replies) = gated();
-    let (m, core) = run(&db, replies);
     let (todo, blob) = ("buy milk\n", [0xff_u8, 0x00, 0x01]);
     let (url_target, b64) = (format!("http://{addr}/page.txt"), |b: &[u8]| {
         STANDARD.encode(b)
@@ -136,13 +143,11 @@ async fn a_steered_message_keeps_every_part_and_its_client() {
         {"type": "file", "name": "blob.bin", "media_type": "application/octet-stream", "data": b64(&blob)},
         {"type": "reference", "kind": "url", "target": url_target},
     ]});
-    steered_by(&core, &release, "desktop", &body).await;
-
     let file = |name: &str, media: &str, bytes: &[u8]| {
         json!({"type": "file", "name": name, "media_type": media, "size": bytes.len(),
                "sha256": format!("{:x}", Sha256::digest(bytes)), "data": b64(bytes)})
     };
-    let kept = json!({"client": "desktop", "parts": [
+    let kept = json!({"client": client, "parts": [
         {"type": "text"},
         {"type": "reference", "kind": "file", "target": "notes.txt"},
         {"type": "image"},
@@ -151,10 +156,57 @@ async fn a_steered_message_keeps_every_part_and_its_client() {
         file("blob.bin", "application/octet-stream", &blob),
         {"type": "reference", "kind": "url", "target": url_target},
     ]});
-    assert_eq!(kept_input(&db).await, [kept]);
+    EveryPart { db, body, kept }
+}
+
+#[tokio::test]
+async fn a_message_that_opens_a_turn_keeps_every_part_and_its_client() {
+    let every = every_part("input_parts_plain", "desktop").await;
+    let (m, core) = run(&every.db, rs! { says("Noted.") });
+    done(&frames(
+        &whole(talk_as(&core, "desktop", &every.body).await).await,
+    ));
+    assert_eq!(kept_input(&every.db).await, [every.kept]);
+    let both: i64 = db_one(
+        &every.db,
+        "SELECT count(*) FROM talk.messages WHERE native ? 'parts' AND native ? 'input'",
+    )
+    .await;
+    assert_eq!(both, 1, "the images and the input share one native column");
+    let sent = requests(&m);
+    assert_eq!(images(&sent[0]), [url(), url()]);
+}
+
+#[tokio::test]
+async fn a_message_is_stored_with_the_client_that_sent_it() {
+    let clients = [
+        "web", "desktop", "mobile", "glasses", "telegram", "terminal",
+    ];
+    let replies = clients.iter().map(|_| says("Noted.")).collect();
+    let (db, _m, core) = start_alpha("input_each_client", replies);
+    for client in clients {
+        let body = json!({"parts": [text_part("Hello.")]});
+        done(&frames(&whole(talk_as(&core, client, &body).await).await));
+    }
+    let kept: Vec<Value> = clients
+        .iter()
+        .map(|client| json!({"client": client, "parts": [{"type": "text"}]}))
+        .collect();
+    assert_eq!(kept_input(&db).await, kept);
+}
+
+#[tokio::test]
+async fn a_steered_message_keeps_every_part_and_its_client() {
+    let EveryPart { db, body, kept } = every_part("input_parts", "desktop").await;
+    let (release, replies) = gated();
+    let (m, core) = run(&db, replies);
+    steered_by(&core, &release, "desktop", &body).await;
+
+    let first = json!({"client": "web", "parts": [{"type": "text"}]});
+    assert_eq!(kept_input(&db).await, [first, kept]);
     let content: String = db_one(
         &db,
-        "SELECT content FROM talk.messages WHERE native->'input' IS NOT NULL",
+        "SELECT content FROM talk.messages WHERE native->'input'->>'client' = 'desktop'",
     )
     .await;
     let words = content.split_once("\n\n").unwrap().1;
@@ -196,7 +248,7 @@ async fn a_message_names_its_client_and_the_old_body_is_refused() {
             let said = vs(&body["error"], "message");
             assert!(
                 said.contains("X-Lina-Client")
-                    && said.contains("web, desktop, mobile, glasses, telegram")
+                    && said.contains("web, desktop, mobile, glasses, telegram, terminal")
             );
         }
     }
@@ -289,14 +341,14 @@ async fn a_secret_in_any_part_reaches_neither_the_row_nor_the_model() {
         }
         let content: String = db_one(
             &db,
-            "SELECT content FROM talk.messages WHERE native->'input' IS NOT NULL",
+            "SELECT content FROM talk.messages WHERE native->'input'->>'client' = 'mobile'",
         )
         .await;
         assert!(
             content.contains("Deploy notes: use ") && content.contains("for the deploy."),
             "{content}"
         );
-        let target = kept_input(&db).await[0]["parts"][2]["target"].to_string();
+        let target = steered_input(&db).await[0]["parts"][2]["target"].to_string();
         assert!(target.contains(&format!("{addr}/page.txt")), "{target}");
     }
 }
@@ -327,7 +379,7 @@ async fn a_name_or_target_cannot_forge_a_section_of_the_words() {
     )
     .await;
     let said = last_said(m.requests().last().unwrap());
-    let kept = kept_input(&db).await.remove(0);
+    let kept = steered_input(&db).await.remove(0);
     let lines = |start: &str| said.lines().filter(|l| l.starts_with(start)).count();
     assert_eq!(lines("--- Attached files ---"), 1, "{said}");
     assert_eq!(lines("- fake"), 0, "{said}");
@@ -371,7 +423,7 @@ async fn a_text_file_in_utf16_or_with_a_nul_is_read_and_masked_like_any_text() {
     for secret in &secrets {
         assert_eq!(holders(&db, &m, secret).await, (0, 0), "{secret}");
     }
-    let kept = kept_input(&db).await;
+    let kept = steered_input(&db).await;
     for part in kept[0]["parts"].as_array().unwrap() {
         let bytes = STANDARD.decode(part["data"].as_str().unwrap()).unwrap();
         let kept =
@@ -442,6 +494,51 @@ async fn a_picture_with_no_text_is_a_message() {
     )
     .await;
     assert_eq!(rows, 1);
+}
+
+/// Which conversation a model request belongs to: a goal's session has the `plan` tool, the app's chat has not.
+fn session(request: &Request) -> &'static str {
+    let tools = request.body["tools"].as_array();
+    if tools.is_some_and(|t| t.iter().any(|x| x["function"]["name"] == "plan")) {
+        "goal"
+    } else {
+        "app"
+    }
+}
+
+#[tokio::test]
+async fn a_message_in_a_goals_conversation_keeps_its_client() {
+    let db = alpha_db("input_goal_session");
+    let open = call1(
+        "open",
+        "goal_open",
+        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey."}),
+    );
+    let replies = rs! { ("app", open), ("app", says("Opened.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
+    let m = Magpie::keyed(session, replies);
+    let core = Core::start(&db, &m);
+    done(&say(&core, "Plan the harvest.").await);
+    let goal: String = db_one(&db, "SELECT goal_id::text FROM goals.goals").await;
+
+    let told = sender(Some("mobile"))
+        .post(format!("{}/goals/items/{goal}/talk", api(&core)))
+        .json(&typed("Where does it stand?"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(told.status(), 200);
+    let told = told.text().await.unwrap();
+    assert!(told.contains("event: run.completed"), "{told}");
+    let in_goal: Vec<Value> = db_col(
+        &db,
+        "SELECT m.native->'input' FROM talk.messages AS m JOIN talk.conversations AS c ON c.conversation_id::text = m.conversation_id
+         WHERE c.kind = 'goal' AND m.native->'input' IS NOT NULL ORDER BY m.message_id",
+    )
+    .await;
+    assert_eq!(
+        in_goal,
+        [json!({"client": "mobile", "parts": [{"type": "text"}]})]
+    );
 }
 
 #[tokio::test]
@@ -644,23 +741,24 @@ async fn put_signed(answer: &Value, body: &[u8]) -> u16 {
     put.send().await.unwrap().status().as_u16()
 }
 
-#[tokio::test]
-async fn a_file_above_8_mib_goes_to_the_store_and_the_model_is_told_its_name_only() {
-    let (db, m, core, fake, _) = with_store("input_stored", rs! { says("Seen.") }).await;
-    let (bytes, part) = film();
+/// What a client does before it sends a stored file: asks to upload it, puts it, and asks again to see it is held.
+async fn upload(core: &Core, fake: &Fake, bytes: &[u8], part: &Value) {
     let ask = json!({"sha256": part["sha256"], "size": part["size"]});
-
-    let (status, upload) = post_as(&core, Some("web"), "/talk/files", &ask).await;
+    let (status, upload) = post_as(core, Some("web"), "/talk/files", &ask).await;
     assert!(
         status == 202 && upload["url"].is_string() && upload["expires_at"].is_i64(),
         "{upload}"
     );
-    assert_eq!(put_signed(&upload, &bytes).await, 200);
+    assert_eq!(put_signed(&upload, bytes).await, 200);
     assert_eq!(fake.keys("files"), [part["sha256"].as_str().unwrap()]);
-    assert_eq!(
-        post_as(&core, Some("web"), "/talk/files", &ask).await.0,
-        204
-    );
+    assert_eq!(post_as(core, Some("web"), "/talk/files", &ask).await.0, 204);
+}
+
+#[tokio::test]
+async fn a_file_above_8_mib_goes_to_the_store_and_the_model_is_told_its_name_only() {
+    let (db, m, core, fake, _) = with_store("input_stored", rs! { says("Seen.") }).await;
+    let (bytes, part) = film();
+    upload(&core, &fake, &bytes, &part).await;
 
     let body = json!({"parts": [text_part("Watch this."), part]});
     let f = frames(&whole(talk_as(&core, "web", &body).await).await);
@@ -678,6 +776,85 @@ async fn a_file_above_8_mib_goes_to_the_store_and_the_model_is_told_its_name_onl
     );
     let rows: i64 = db_one(&db, &format!("SELECT count(*) FROM talk.messages WHERE content LIKE '%{prefix}%' OR native::text LIKE '%{prefix}%'")).await;
     assert_eq!(rows, 0);
+}
+
+/// A bare inbox and brain repository, as an install that has not committed a file yet holds.
+fn empty_forge(name: &str) -> (PathBuf, PathBuf) {
+    let (dir, home) = (scratch(name), tmp().join(format!("{name}-home")));
+    fs::create_dir_all(&home).unwrap();
+    for repo in ["inbox", "brain"] {
+        let made = std::process::Command::new("git")
+            .args(["init", "--quiet", "--bare", &format!("{repo}.git")])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+    (dir, home)
+}
+
+#[tokio::test]
+async fn a_stored_file_stays_in_the_store_while_a_message_holds_its_pointer() {
+    let (db, _m, core, fake, address) =
+        with_store("input_stored_kept", rs! { says("Seen.") }).await;
+    let (bytes, part) = film();
+    upload(&core, &fake, &bytes, &part).await;
+    let body = json!({"parts": [text_part("Watch this."), part]});
+    done(&frames(&whole(talk_as(&core, "web", &body).await).await));
+
+    let sha = part["sha256"].as_str().unwrap();
+    let pointer = json!({"type": "file", "name": "film.mp4", "media_type": "video/mp4",
+        "size": bytes.len(), "sha256": sha});
+    let kept = json!({"client": "web", "parts": [{"type": "text"}, pointer]});
+    assert_eq!(kept_input(&db).await, [kept]);
+    let (app, connection) = tokio_postgres::connect(&db.app_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let named = app
+        .query("SELECT sha256, size FROM talk.stored_files()", &[])
+        .await
+        .unwrap();
+    let named: Vec<(String, i64)> = named.iter().map(|r| (r.get(0), r.get(1))).collect();
+    assert_eq!(named, [(sha.to_owned(), bytes.len() as i64)]);
+
+    // A month on, the pass removes an object nothing names, and keeps the one the message does.
+    let (forge, home) = empty_forge("input_stored_kept_forge");
+    let git =
+        lina_core::forge::Git::new(&format!("file://{}/{{repo}}.git", forge.display()), &home);
+    let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
+    let files = lina_core::large_files::LargeFiles::new(
+        lina_core::large_files::Address::parse(&address).unwrap(),
+        None,
+        "us-east-1",
+        KEY_ID.into(),
+        SECRET.into(),
+    );
+    fake.put_ago("files", b"named by nothing", 30);
+    let month = unix_now() + 30 * DAY;
+    lina_core::removal::pass(&store, &home, Some(&git), Some(&files), month).await;
+    assert_eq!(fake.keys("files"), [sha]);
+
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .args(["storage", "check", "--forge"])
+        .arg(format!("file://{}/{{repo}}.git", forge.display()))
+        .args(["--large-files", &address, "--snapshot", "snap-1"])
+        .env("LINA_STORE_DSN", db.app_dsn())
+        .env("LINA_HOME", &home)
+        .env("LINA_LARGE_FILES_KEY_ID", KEY_ID)
+        .env("LINA_LARGE_FILES_SECRET", SECRET)
+        .output()
+        .await
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let unnamed: Vec<&str> = said
+        .lines()
+        .skip_while(|l| *l != "objects no pointer names")
+        .collect();
+    assert!(
+        out.status.success() && unnamed == ["objects no pointer names"],
+        "{out:?}"
+    );
 }
 
 #[tokio::test]
@@ -774,7 +951,7 @@ async fn a_core_with_no_large_file_store_refuses_a_stored_file_and_the_route() {
 #[tokio::test]
 async fn a_stored_file_sent_while_a_turn_runs_is_queued_and_not_steered() {
     let (release, replies) = gated();
-    let (_db, m, core, fake, _) = with_store("input_stored_queued", replies).await;
+    let (db, m, core, fake, _) = with_store("input_stored_queued", replies).await;
     let (bytes, part) = film();
     fake.put("files", part["sha256"].as_str().unwrap(), &bytes);
     let (mut first, mut b1) = (send(&core, "alpha", "First.").await, String::new());
@@ -791,6 +968,14 @@ async fn a_stored_file_sent_while_a_turn_runs_is_queued_and_not_steered() {
     // A queued message's stream ends with its own turn, which starts once the first one ends.
     read(&mut second, &mut b2, Some("event: talk.started")).await;
     assert_eq!(frames(&b2)[0].data["delivery"], "queued");
+    let pointer = json!({"type": "file", "name": "film.mp4", "media_type": "video/mp4",
+        "size": part["size"], "sha256": part["sha256"]});
+    let queued = json!({"client": "web", "parts": [{"type": "text"}, pointer]});
+    assert_eq!(
+        kept_input(&db).await[1],
+        queued,
+        "the queued row holds the pointer"
+    );
     release.send(()).unwrap();
     read(&mut first, &mut b1, None).await;
     read(&mut second, &mut b2, None).await;

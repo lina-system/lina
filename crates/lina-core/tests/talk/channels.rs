@@ -538,6 +538,38 @@ async fn telegram_sends_text_pictures_and_files_to_the_model() {
 }
 
 #[tokio::test]
+async fn telegram_messages_are_stored_with_the_client_telegram() {
+    let (db, _m, core) = start_alpha("telegram_client", rs! { says("Got it."), says("Got it.") });
+    let (url, bot) = start_bot().await;
+    let _cl = start_tg(&url, &core, &scratch("telegram_client"));
+    host(
+        &bot,
+        "photo-big",
+        "photos/file_7.jpg",
+        &STANDARD.decode(JPEG).unwrap(),
+        false,
+    );
+    let sizes = json!([{"file_id": "photo-big", "width": 1280, "height": 960, "file_size": 90000}]);
+
+    deliver(&bot, 1, OWNER, "Plan the week.");
+    heard_answers(&bot, 1).await;
+    deliver_fields(
+        &bot,
+        2,
+        OWNER,
+        json!({"photo": sizes, "caption": "What is this?"}),
+    );
+    heard_answers(&bot, 2).await;
+    assert_eq!(
+        kept_input(&db).await,
+        [
+            json!({"client": "telegram", "parts": [{"type": "text"}]}),
+            json!({"client": "telegram", "parts": [{"type": "text"}, {"type": "image"}]}),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn telegram_tells_the_owner_about_a_failed_file_and_never_the_token() {
     let (_db, m, core) = start_alpha("telegram_files_fail", rs! { says("Got it.") });
     let dir = scratch("telegram_files_fail");
