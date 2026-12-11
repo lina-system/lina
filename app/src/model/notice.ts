@@ -22,7 +22,7 @@ export function noticeLine(notice: Notice): string {
   if (notice.kind === "secret_write") return [SECRET_WRITE[String(data.action)] ?? SECRET_WRITE.change, data.title].filter(Boolean).join(" · ");
   if (notice.kind === "tool_failing") {
     const tools = Array.isArray(data.tools) ? data.tools.map((each: { tool?: unknown }) => String(each.tool)) : [];
-    return [data.machine, W.runnerFailing(tools.join(", "))].filter(Boolean).join(" · ");
+    return [data.machine, W.toolFailing(tools.join(", "))].filter(Boolean).join(" · ");
   }
   return "";
 }

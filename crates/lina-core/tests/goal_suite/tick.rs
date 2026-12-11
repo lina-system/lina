@@ -44,7 +44,7 @@ async fn routine_events(s: &Store, cursor: i64) -> (Vec<Uuid>, i64) {
     let ids = events
         .iter()
         .map(|e| {
-            assert_eq!((e.source.as_str(), e.kind.as_str()), ("work", "routine"));
+            assert_eq!((e.source.as_str(), e.kind.as_str()), ("goals", "routine"));
             e.id.parse().unwrap()
         })
         .collect();

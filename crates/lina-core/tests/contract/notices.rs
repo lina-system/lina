@@ -20,7 +20,7 @@ async fn mark(c: &Core, id: &str) -> Answer {
     post_empty(c, "POST /notices/{id}/read", &p).await
 }
 async fn events(s: &Store, notice: &str) -> i64 {
-    sh! { s, |tx| Ok(tx.query_one("SELECT count(*) FROM public.events WHERE source = 'work' AND kind = 'notice' AND id = $1", &[&notice]).await?.get(0)) }
+    sh! { s, |tx| Ok(tx.query_one("SELECT count(*) FROM public.events WHERE source = 'goals' AND kind = 'notice' AND id = $1", &[&notice]).await?.get(0)) }
 }
 fn notice_ids(r: &Value) -> Vec<String> {
     mapv(arr(&r["notices"]), |n| n["id"].as_str().unwrap().to_owned())
