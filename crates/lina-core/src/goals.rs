@@ -63,7 +63,7 @@ pub use node::{
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
 pub use read::{
     Agent, Filter, Item, Machine, Person, Reading, Stand, Told, agent_served, agents, item, items,
-    machines, person, stand, todo_keeper, todo_told, todos_raised,
+    machines, person, stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
 pub use routine::{
     Automation, Due, Fire, Fired, Job, JobDue, Move, RoutineChange, automation, automations,

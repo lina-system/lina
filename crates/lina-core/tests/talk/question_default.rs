@@ -187,3 +187,34 @@ async fn a_to_do_with_no_options_needs_no_recommendation_and_never_goes_ahead_an
         "a judgement with a recommendation does not go ahead"
     );
 }
+
+#[tokio::test]
+async fn a_to_do_asked_again_with_options_goes_ahead_like_a_new_one() {
+    let plain = json!({"what": "Pick the paint", "why": "The wall waits on it."});
+    let choice = json!({"what": "Pick the paint", "why": "The wall waits on it.", "options": ["White", "Grey"], "recommend": "White"});
+    let (db, m, core) = start_alpha(
+        "question_default_again",
+        rs! { call1("call_plain", "todo_open", plain), says("Asked."), call1("call_choice", "todo_open", choice), says("Asked again.") },
+    );
+    ev_end(&say(&core, "Paint the wall.").await, "run.completed done");
+    ev_end(&say(&core, "Which paint then?").await, "run.completed done");
+    assert!(
+        !result(&m, "call_choice").contains("error"),
+        "{}",
+        result(&m, "call_choice")
+    );
+    let rows: Vec<bool> = qrows(
+        &db,
+        "SELECT auto_at IS NOT NULL FROM goals.todos WHERE what = 'Pick the paint'",
+        &[],
+    )
+    .await
+    .iter()
+    .map(|r| r.get(0))
+    .collect();
+    assert_eq!(
+        rows,
+        [true],
+        "the to-do asked again with options took no wait"
+    );
+}

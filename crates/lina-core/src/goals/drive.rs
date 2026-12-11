@@ -226,7 +226,7 @@ async fn went_on(
     todo: TodoId,
     goal: Option<GoalId>,
 ) -> Result<Option<Turn>, StoreError> {
-    let Some(told) = goals::todo_told(tx, todo).await? else {
+    let Some(told) = goals::todo_went(tx, todo).await? else {
         return Ok(None);
     };
     let Some(row) = talk::agent(tx, &told.keeper).await? else {

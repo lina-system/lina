@@ -1816,7 +1816,7 @@ async fn a_goal_naming_its_agents_decision_the_same_makes_it_the_goals_one_card(
     assert!(todos(&s).await.len() == 2 && cards(&s, todo).await == 1);
     let held_msg = twin_held(todo, "your conversation");
     let (r1, r2) = (result_of(&m, "goal", 1), result_of(&m, "goal", 2));
-    assert!(r1["held"] == held_msg && r2 == json!({"todo": todo}));
+    assert!(r1["held"] == held_msg && r2 == json!({"todo": todo, "go_on_with": EARLIER}));
     let oid = todo_by_what(&s, other).await;
     answer(&c, oid, json!({"text": "Yes."})).await;
     wait_goal(&m, 4).await;
@@ -2221,4 +2221,18 @@ async fn a_judgement_that_goes_ahead_is_recorded_with_the_tier_of_an_answer_to_i
     })
     .await;
     assert_eq!(row, ("default".into(), Some(3)));
+}
+
+#[tokio::test]
+async fn a_question_on_a_goal_asked_from_a_conversation_goes_ahead_in_the_goals_session() {
+    let (_db, s) = store("todo_default_goal_from_chat").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut new = new_todo(Some(goal), None, "Which wood?", &opts);
+    (new.why, new.recommend) = ("The cut waits on it.", "Oak");
+    let todo = insert_todo(&s, new).await;
+    let at = SystemTime::now();
+    shared(&s, async |tx| goals::todo_wait(tx, todo, at).await).await;
+    let turns = goals::go_ahead(&s, DateTime::from(at)).await;
+    assert_eq!(turns.len(), 1, "no turn went on with the recommendation");
 }

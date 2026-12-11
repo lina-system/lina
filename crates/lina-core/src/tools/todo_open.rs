@@ -201,10 +201,11 @@ async fn open(
         (goal, task, args.recommend.as_deref().unwrap_or_default());
     (new.options, new.judgement, new.held, new.opened_by) =
         (&args.options, args.judgement, held, OpenedBy::Agent);
-    let todo = match same_as.map(TodoId) {
+    // A to-do asked again keeps its card; it goes ahead like a new one.
+    let (todo, again) = match same_as.map(TodoId) {
         Some(same) => match goals::todo_same(tx, agent, same, new).await? {
-            Same::Merged(todo) => return card_res(tx, chat, conversation, todo, Some(held)).await,
-            Same::Opened(todo) => todo,
+            Same::Merged(todo) => (todo, true),
+            Same::Opened(todo) => (todo, false),
             Same::NotHeld => {
                 return refuse("same_as is not an open to-do you keep with these choices");
             }
@@ -228,13 +229,18 @@ async fn open(
                         .collect();
                     return Err(json!({"held": list, "error": "No to-do opened: you already keep an open to-do with these choices. Call again with same_as set to its id if it is the same decision, or with different: true if it is not."}).into());
                 }
-                if let Some(todo) = goals::todo_ask_again(tx, agent, new).await? {
-                    return card_res(tx, chat, conversation, todo, Some(held)).await;
+            }
+            let asked = match args.different {
+                true => None,
+                false => goals::todo_ask_again(tx, agent, new).await?,
+            };
+            match asked {
+                Some(todo) => (todo, true),
+                None => {
+                    let todo = goals::todo_open(tx, agent, new).await?;
+                    (todo.expect("a to-do with no once key always opens"), false)
                 }
             }
-            goals::todo_open(tx, agent, new)
-                .await?
-                .expect("a to-do with no once key always opens")
         }
     };
     // Outside the gate a question goes ahead on its recommendation (lina#112): at once in a goal's session, which
@@ -248,7 +254,9 @@ async fn open(
             None => goals::todo_wait(tx, todo, SystemTime::now() + goals::question_wait()).await?,
         }
     }
-    let mut out = if held {
+    let mut out = if again {
+        card_res(tx, chat, conversation, todo, Some(held)).await?
+    } else if held {
         json!({"todo": todo.0, "shown": "at the next set time, or sooner when the goal has no other work"})
     } else {
         card_res(tx, chat, conversation, todo, None).await?
