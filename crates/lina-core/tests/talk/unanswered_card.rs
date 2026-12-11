@@ -466,7 +466,7 @@ async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
         let (_db, _m, core) = core_with_vault(
             db,
             json!({"mail": {"password": PASSWORD}}),
-            rs! { call1("call_secret", "secrets", call_args), says("I asked.") },
+            rs! { rcall!("call_kind", kind {"kind": "run-operations"}), call1("call_secret", "secrets", call_args), says("I asked.") },
             &["--secrets", VAULT],
         );
         say_ok(&core, "Secret action.").await;

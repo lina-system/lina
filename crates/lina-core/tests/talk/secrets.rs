@@ -205,7 +205,7 @@ async fn secrets_share_reject_and_delete_approve_cards() {
         let db = alpha_db("talk_secrets_share");
         let h = home("talk_secrets_share");
         let share = json!({"action": "share", "title": "mail", "addresses": ["friend@example.com"], "once": true});
-        let r = rs! { sec("call_empty", json!({"action": "share", "title": "mail", "addresses": []})), sec("call_share", share), says("Done."), says("Done.") };
+        let r = rs! { rcall!("call_kind", kind {"kind": "run-operations"}), sec("call_empty", json!({"action": "share", "title": "mail", "addresses": []})), sec("call_share", share), says("Done."), says("Done.") };
         let m = Magpie::start(r);
         let core = core_vault(&db, &m, &h, &items);
         say(&core, "Share the mail login with my friend.").await;
@@ -237,7 +237,7 @@ async fn secrets_share_reject_and_delete_approve_cards() {
         let db = alpha_db("talk_secrets_delete");
         let h = home("talk_secrets_delete");
         let del = json!({"action": "delete", "title": "mail"});
-        let r = rs! { sec("call_delete", del.clone()), says("Done."), sec("call_again", del), sec("call_after", json!({"action": "list"})), says("Done.") };
+        let r = rs! { rcall!("call_kind", kind {"kind": "run-operations"}), sec("call_delete", del.clone()), says("Done."), sec("call_again", del), sec("call_after", json!({"action": "list"})), says("Done.") };
         let m = Magpie::start(r);
         let core = core_vault(&db, &m, &h, &items);
         say(&core, "Delete the mail login.").await;

@@ -538,9 +538,12 @@ fn card_questions_and_approvals_score_as_the_person_sees_them_and_continue() {
             json!({"command": "git push --force"}),
         )
     };
+    let kind = |id: &str| call(id, "kind", json!({"kind": "run-operations"}));
     let mut s3 = fresh(GREETING);
-    s3[0] = app();
-    s3.insert(1, said(GREETING));
+    s3[0] = kind("call_kind");
+    s3.insert(1, app());
+    s3.insert(2, said(GREETING));
+    s3.push(kind("call_kind_after"));
     s3.push(app());
     s3.extend(long());
     let c3 = s3.len();

@@ -79,7 +79,7 @@ async fn call_records_clarify_bash_and_secrets() {
     }
     // 2. Bash approval card with reject and typed answer.
     {
-        let r = rs! { bash("call_ls", "true"), bash("call_push", PUSH), says("I will wait."), says("Left alone."), bash("call_other", "git push --force origin release"), says("I will wait."), says("As you say.") };
+        let r = rs! { rcall!("call_kind", kind {"kind": "run-operations"}), bash("call_ls", "true"), bash("call_push", PUSH), says("I will wait."), says("Left alone."), rcall!("call_kind_other", kind {"kind": "run-operations"}), bash("call_other", "git push --force origin release"), says("I will wait."), says("As you say.") };
         let (db, m, core) = start_alpha("engine_records_ask", r);
         say(&core, "Push it.").await;
         let entry = questions(&hist(&core).await);
@@ -96,7 +96,7 @@ async fn call_records_clarify_bash_and_secrets() {
                 && entry[0]["question"]["state"] == "unanswered"
         );
         let id = card_id(&core).await;
-        answer_wait(&db, &core, &id, json!({"option": "reject"}), &m, 4).await;
+        answer_wait(&db, &core, &id, json!({"option": "reject"}), &m, 5).await;
         say(&core, "Push the release branch.").await;
         say(&core, "No, leave the branch.").await;
         let hist = hist(&core).await;
@@ -125,7 +125,7 @@ async fn call_records_clarify_bash_and_secrets() {
             .iter()
             .map(|r| vs(r, "call").into())
             .collect();
-        assert!(recorded == ["call_push", "call_other"]);
+        assert!(recorded == ["call_kind", "call_push", "call_kind_other", "call_other"]);
     }
     // 3. Secret uses recorded before and after approval card without leaking value.
     {
@@ -133,6 +133,7 @@ async fn call_records_clarify_bash_and_secrets() {
         let r = rs! {
             rcall!("call_add", secrets {"action": "add", "title": "chat", "fields": [{"label": "password", "source": "generate"}]}),
             rcall!("call_change", secrets {"action": "change", "title": "chat", "field": {"label": "password", "source": "generate"}}),
+            rcall!("call_kind", kind {"kind": "run-operations"}),
             call1("call_delete", "secrets", del.clone()), says("I will wait."),
             call1("call_again", "secrets", del), says("Deleted."),
         };
@@ -151,7 +152,7 @@ async fn call_records_clarify_bash_and_secrets() {
                 && entry[0]["data"] == json!({"title": "mail", "vault": VAULT})
         );
         let id = card_id(&core).await;
-        answer_wait(&db, &core, &id, json!({"option": "approve"}), &m, 6).await;
+        answer_wait(&db, &core, &id, json!({"option": "approve"}), &m, 7).await;
         let sent = m.requests();
         assert!(
             result_of(&sent[2].body, "call_add")
@@ -162,7 +163,7 @@ async fn call_records_clarify_bash_and_secrets() {
                 == json!({"action": "change", "title": "chat", "fields": ["password"], "vault": VAULT})
         );
         assert!(
-            result_of(&sent[5].body, "call_again")
+            result_of(&sent[6].body, "call_again")
                 == json!({"action": "delete", "title": "mail", "vault": VAULT})
         );
         let rows = db_rows(
@@ -187,6 +188,7 @@ async fn call_records_clarify_bash_and_secrets() {
                     row("call_add", "secrets", 0, false, None),
                     row("call_change", "secrets", 0, false, None),
                     row("call_delete", "secrets", 0, true, Some("approve")),
+                    row("call_kind", "kind", 0, false, None),
                     row("call_again", "secrets", 1, false, None)
                 ]
         );
