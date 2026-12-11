@@ -967,44 +967,67 @@ const GIT_SETTINGS: [&str; 8] = [
     "gpg.program=",
 ];
 
-/// Runs git in a repository the agent may have configured, so with none of the core's keys in its environment and
-/// none of the user's or the system's git config, and with no program the repository's config names: every filter it
-/// sets up runs nothing, and every merge driver is git's own text merge.
+/// The settings of any config the keeper's git takes on: each only shapes the bytes git writes for a tracked file, and
+/// names no program, so an undo puts back the bytes the user's own git wrote.
+const GIT_BYTES: [&str; 4] = [
+    "core.autocrlf",
+    "core.eol",
+    "core.symlinks",
+    "core.attributesfile",
+];
+
+/// Runs git in a repository the agent may have configured, so with none of the core's keys in its environment, with
+/// no program the repository's, the user's or the system's config names (every filter runs nothing, and every merge
+/// driver is git's own text merge), and of the user's and the system's config only [`GIT_BYTES`].
 fn git_run(dir: &Path, args: &[&str]) -> Option<String> {
     let mut settings: Vec<String> = GIT_SETTINGS.iter().map(|s| (*s).to_owned()).collect();
-    if let Some(named) = git_once(
+    let pattern = format!(
+        r"^(filter|merge)\.|^({})$",
+        GIT_BYTES.join("|").replace('.', r"\.")
+    );
+    // Reading config runs nothing, so this one call may read the user's and the system's.
+    let config = git_once(
         dir,
         &settings,
-        &[
-            "config",
-            "--name-only",
-            "--get-regexp",
-            r"^(filter|merge)\.",
-        ],
-    ) {
-        let mut drivers: Vec<(&str, &str)> = named
-            .lines()
-            .filter_map(|key| {
-                let (section, rest) = key.split_once('.')?;
-                Some((section, rest.rsplit_once('.')?.0))
-            })
-            .collect();
-        drivers.sort_unstable();
-        drivers.dedup();
-        for (section, name) in drivers {
-            settings.extend(match section {
-                "filter" => ["clean=", "smudge=", "process=", "required=false"]
-                    .map(|s| format!("filter.{name}.{s}"))
-                    .to_vec(),
-                _ => vec![format!("merge.{name}.driver=git merge-file -q %A %O %B")],
-            });
-        }
+        &["config", "-z", "--get-regexp", &pattern],
+        true,
+    )
+    .unwrap_or_default();
+    // Each entry is `key NL value`, or the key alone for a boolean set with no value.
+    let entries: Vec<(&str, Option<&str>)> = config
+        .split('\0')
+        .filter(|e| !e.is_empty())
+        .map(|e| e.split_once('\n').map_or((e, None), |(k, v)| (k, Some(v))))
+        .collect();
+    let mut drivers: Vec<(&str, &str)> = entries
+        .iter()
+        .filter_map(|(key, _)| {
+            let (section, rest) = key.split_once('.')?;
+            Some((section, rest.rsplit_once('.')?.0))
+        })
+        .filter(|(section, _)| matches!(*section, "filter" | "merge"))
+        .collect();
+    drivers.sort_unstable();
+    drivers.dedup();
+    for (section, name) in drivers {
+        settings.extend(match section {
+            "filter" => ["clean=", "smudge=", "process=", "required=false"]
+                .map(|s| format!("filter.{name}.{s}"))
+                .to_vec(),
+            _ => vec![format!("merge.{name}.driver=git merge-file -q %A %O %B")],
+        });
     }
-    git_once(dir, &settings, args)
+    // The last value read is the one git uses.
+    for (key, value) in entries.iter().filter(|(k, _)| GIT_BYTES.contains(k)) {
+        settings.push(value.map_or_else(|| (*key).to_owned(), |v| format!("{key}={v}")));
+    }
+    git_once(dir, &settings, args, false)
 }
 
-fn git_once(dir: &Path, settings: &[String], args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+/// Runs git with `settings`, reading the user's and the system's config only when `user_config`.
+fn git_once(dir: &Path, settings: &[String], args: &[&str], user_config: bool) -> Option<String> {
+    let mut command = Command::new("git");
+    command
         .env_clear()
         .envs(
             GIT_ENV
@@ -1012,10 +1035,13 @@ fn git_once(dir: &Path, settings: &[String], args: &[&str]) -> Option<String> {
                 .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
         )
         .env("LC_ALL", "C")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if !user_config {
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+    let out = command
         .args(settings.iter().flat_map(|s| ["-c", s.as_str()]))
         .arg("-C")
         .arg(dir)
@@ -1457,18 +1483,8 @@ fn clear_for_stash(root: &Path, stash: &str, head: &str) {
     }
 }
 
-/// Every path git tracks in the commit HEAD was on, at the branch it was on as that branch is now, in the kept changes
-/// (work tree and index), and in the index now.
-/// The tracked files a filter applies to, when the repository's config sets one up. Git only reads the attributes.
+/// The tracked files a filter applies to, whichever config sets it up. Git only reads the attributes.
 fn filtered(root: &Path) -> HashSet<PathBuf> {
-    if git(
-        root,
-        &["config", "--name-only", "--get-regexp", r"^filter\."],
-    )
-    .is_none_or(|n| n.is_empty())
-    {
-        return HashSet::new();
-    }
     let excluded = [":(exclude,attr:!filter)", ":(exclude,attr:-filter)"];
     git(
         root,
@@ -1481,6 +1497,8 @@ fn filtered(root: &Path) -> HashSet<PathBuf> {
     .collect()
 }
 
+/// Every path git tracks in the commit HEAD was on, at the branch it was on as that branch is now, in the kept changes
+/// (work tree and index), and in the index now.
 fn tracked_by(root: &Path, repo: &Repo) -> Vec<PathBuf> {
     let mut trees = vec![repo.head.clone()];
     if let Some(branch) = &repo.branch {
