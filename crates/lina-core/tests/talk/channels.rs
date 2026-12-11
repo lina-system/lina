@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxumPath, State};
+use axum::http::{Method, Uri};
 use axum::response::Response;
 use axum::routing::{get as axum_get, post as axum_post};
 use axum::{Json, Router};
@@ -14,8 +15,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
+use sha2::{Digest, Sha256};
 
 use crate::server::{OWNER_ADDRESS, owner_args};
+use crate::support::s3::{Fake, KEY_ID, SECRET};
 
 use super::*;
 
@@ -184,6 +187,8 @@ async fn bot_file(
 struct TgClient {
     child: Child,
     log: PathBuf,
+    /// The bridge's own temp folder, which holds nothing once it has answered.
+    tmp: PathBuf,
 }
 impl Drop for TgClient {
     fn drop(&mut self) {
@@ -205,6 +210,8 @@ async fn start_bot() -> (String, Arc<Mutex<Bot>>) {
 
 fn start_tg(bot_api: &str, core: &Core, dir: &Path) -> TgClient {
     let log = dir.join("stderr");
+    let tmp = dir.join("tmp");
+    fs::create_dir_all(&tmp).unwrap();
     let stderr = File::options()
         .append(true)
         .create(true)
@@ -225,11 +232,12 @@ fn start_tg(bot_api: &str, core: &Core, dir: &Path) -> TgClient {
         .arg(dir.join("receipts.json"))
         .env("TELEGRAM_BOT_TOKEN", BOT_TOKEN)
         .env("LINA_APP_TOKEN", TOKEN)
+        .env("TMPDIR", &tmp)
         .stdout(Stdio::null())
         .stderr(stderr)
         .spawn()
         .unwrap();
-    TgClient { child, log }
+    TgClient { child, log, tmp }
 }
 
 /// An update from `from` whose message holds `fields`, such as its text or its photo.
@@ -536,42 +544,22 @@ async fn telegram_sends_text_pictures_and_files_to_the_model() {
 }
 
 #[tokio::test]
-async fn telegram_tells_the_owner_about_a_big_or_failed_file_and_never_the_token() {
-    const BIG: u64 = 8 * 1024 * 1024;
+async fn telegram_tells_the_owner_about_a_failed_file_and_never_the_token() {
     let (_db, m, core) = start_alpha("telegram_files_fail", rs! { says("Got it.") });
     let dir = scratch("telegram_files_fail");
     let (url, bot) = start_bot().await;
     let cl = start_tg(&url, &core, &dir);
-    let document = |id: &str, size: u64| json!({"document": {"file_id": id, "file_name": "big.bin", "mime_type": "application/octet-stream", "file_size": size}});
-
-    // Announced above the limit: nothing is downloaded and no turn runs.
-    deliver_fields(&bot, 1, OWNER, document("announced", BIG + 1));
-    let told = "I can take files up to 8 MiB for now.";
-    assert!(heard_answers(&bot, 1).await == [told]);
-    assert!(bot.lock().unwrap().file_calls.is_empty() && bot.lock().unwrap().downloads.is_empty());
-
-    // Announced small but growing past the limit: the download stops and the owner is told the same.
-    host(
-        &bot,
-        "grows",
-        "documents/file_2.bin",
-        &vec![7; BIG as usize + 1],
-        false,
-    );
-    deliver_fields(&bot, 2, OWNER, document("grows", 10));
-    assert!(heard_answers(&bot, 2).await[1] == told);
-    assert!(bot.lock().unwrap().downloads == ["documents/file_2.bin"]);
 
     // A download that breaks off is told in the chat, without the bot token that is in the file's address.
     host(&bot, "torn", "photos/file_3.jpg", b"never whole", true);
     deliver_fields(
         &bot,
-        3,
+        1,
         OWNER,
         json!({"photo": [{"file_id": "torn", "width": 9, "height": 9}]}),
     );
-    let heard = heard_answers(&bot, 3).await;
-    assert!(heard[2].contains("error") && heard.len() == 3);
+    let heard = heard_answers(&bot, 1).await;
+    assert!(heard[0].contains("error") && heard.len() == 1);
     for text in heard
         .iter()
         .chain([&fs::read_to_string(&cl.log).unwrap_or_default()])
@@ -579,4 +567,166 @@ async fn telegram_tells_the_owner_about_a_big_or_failed_file_and_never_the_token
         lacks! { text; BOT_TOKEN, "synthetic-bot-token", "/file/" };
     }
     assert!(m.requests().is_empty());
+
+    // The size Telegram announces picks nothing: a file announced above 8 MiB whose bytes are few goes inline.
+    host(&bot, "small", "documents/file_4.bin", &[0xff; 12], false);
+    deliver_fields(
+        &bot,
+        2,
+        OWNER,
+        json!({"document": {"file_id": "small", "file_name": "data.bin", "mime_type": "application/octet-stream", "file_size": 9 * 1024 * 1024}}),
+    );
+    assert!(heard_answers(&bot, 2).await[1] == "Got it.");
+    has! { &last_read(&m).0; "--- Attached files ---\n- data.bin (application/octet-stream, 12 bytes)" };
+    assert!(bot.lock().unwrap().downloads == ["photos/file_3.jpg", "documents/file_4.bin"]);
+}
+
+/// A little over 8 MiB.
+const FILM: usize = 8 * 1024 * 1024 + 1000;
+
+fn film() -> Vec<u8> {
+    (0..FILM).map(|i| (i * 7 % 251) as u8).collect()
+}
+
+/// The owner's document message for [`film`], hosted by the fake Bot API.
+fn deliver_film(bot: &Arc<Mutex<Bot>>, id: i64, bytes: &[u8]) {
+    host(bot, "film", "documents/file_5.mp4", bytes, false);
+    let document = json!({"file_id": "film", "file_name": "film.mp4", "mime_type": "video/mp4", "file_size": FILM});
+    deliver_fields(
+        bot,
+        id,
+        OWNER,
+        json!({"document": document, "caption": "Watch this."}),
+    );
+}
+
+fn left_in(tmp: &Path) -> Vec<String> {
+    fs::read_dir(tmp)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// A core with a stand-in large-file store at `address`.
+fn start_with_store(name: &str, replies: Vec<Reply>, address: &str) -> (Database, Magpie, Core) {
+    let (db, m) = (alpha_db(name), Magpie::start(replies));
+    let vars = [
+        ("LINA_LARGE_FILES_KEY_ID", KEY_ID),
+        ("LINA_LARGE_FILES_SECRET", SECRET),
+    ];
+    let core = Core::launch(&db, &m, &vars, &["--large-files", address]);
+    (db, m, core)
+}
+
+#[tokio::test]
+async fn telegram_sends_a_file_above_8_mib_to_the_large_file_store_once() {
+    let fake = Fake::start().await;
+    let (_db, m, core) = start_with_store(
+        "telegram_large",
+        rs! { says("Seen."), says("Seen again.") },
+        &fake.address(),
+    );
+    let dir = scratch("telegram_large");
+    let (url, bot) = start_bot().await;
+    let cl = start_tg(&url, &core, &dir);
+    let (bytes, sha) = (film(), format!("{:x}", Sha256::digest(film())));
+    let key = ("files".to_owned(), sha.clone());
+
+    deliver_film(&bot, 1, &bytes);
+    let heard = heard_answers(&bot, 1).await;
+    assert!(heard == ["Seen."]);
+    assert!(fake.keys("files") == [sha.as_str()]);
+    let (held, stamp) = fake.objects.lock().unwrap()[&key].clone();
+    assert!(held == bytes);
+    let said = last_read(&m).0;
+    has! { &said; "Watch this.", "--- Attached files ---\n- film.mp4 (video/mp4, 8389608 bytes)" };
+    let prefix = STANDARD.encode(&bytes[..48]);
+    assert!(
+        m.requests()
+            .iter()
+            .all(|r| !r.body.to_string().contains(&prefix))
+    );
+    for text in heard
+        .iter()
+        .chain([&fs::read_to_string(&cl.log).unwrap_or_default()])
+    {
+        lacks! { text; BOT_TOKEN, &fake.base, "X-Amz" };
+    }
+    assert!(left_in(&cl.tmp).is_empty());
+
+    // The store holds it now: the ask answers 204, nothing is put again, and the message is admitted.
+    deliver_film(&bot, 2, &bytes);
+    assert!(heard_answers(&bot, 2).await[1] == "Seen again.");
+    assert!(fake.objects.lock().unwrap()[&key].1 == stamp);
+    assert!(
+        m.requests().len() == 2
+            && last_read(&m)
+                .0
+                .contains("film.mp4 (video/mp4, 8389608 bytes)")
+    );
+    assert!(left_in(&cl.tmp).is_empty());
+}
+
+#[tokio::test]
+async fn telegram_tells_the_owner_when_the_core_has_no_large_file_store() {
+    let (_db, m, core) = start_alpha("telegram_no_store", vec![]);
+    let dir = scratch("telegram_no_store");
+    let (url, bot) = start_bot().await;
+    let cl = start_tg(&url, &core, &dir);
+    deliver_film(&bot, 1, &film());
+    let heard = heard_answers(&bot, 1).await;
+    assert!(heard == ["This LINA takes files up to 8 MiB because it has no large-file store."]);
+    assert!(m.requests().is_empty());
+    for text in heard
+        .iter()
+        .chain([&fs::read_to_string(&cl.log).unwrap_or_default()])
+    {
+        lacks! { text; BOT_TOKEN, "http" };
+    }
+    assert!(left_in(&cl.tmp).is_empty());
+}
+
+/// A store that holds nothing and refuses every upload with a body that repeats the signed address. It returns the
+/// methods it saw.
+async fn refusing_store() -> (String, Arc<Mutex<Vec<String>>>) {
+    async fn refuse(
+        State(seen): State<Arc<Mutex<Vec<String>>>>,
+        method: Method,
+        uri: Uri,
+    ) -> (StatusCode, String) {
+        seen.lock().unwrap().push(method.to_string());
+        match method {
+            Method::HEAD => (StatusCode::NOT_FOUND, String::new()),
+            Method::PUT => (StatusCode::FORBIDDEN, format!("refused {uri}")),
+            _ => (StatusCode::METHOD_NOT_ALLOWED, String::new()),
+        }
+    }
+    let seen = Arc::<Mutex<Vec<String>>>::default();
+    let addr = serve(Router::new().fallback(refuse).with_state(Arc::clone(&seen))).await;
+    (addr.to_string(), seen)
+}
+
+#[tokio::test]
+async fn telegram_tells_the_owner_when_the_store_refuses_the_upload_and_never_the_address() {
+    let (store, seen) = refusing_store().await;
+    let (_db, m, core) =
+        start_with_store("telegram_refused", vec![], &format!("http://{store}/files"));
+    let dir = scratch("telegram_refused");
+    let (url, bot) = start_bot().await;
+    let cl = start_tg(&url, &core, &dir);
+    deliver_film(&bot, 1, &film());
+    let heard = heard_answers(&bot, 1).await;
+    assert!(
+        heard.len() == 1 && heard[0].contains("large-file store"),
+        "{heard:?}"
+    );
+    assert!(seen.lock().unwrap().iter().any(|m| m == "PUT"));
+    assert!(m.requests().is_empty());
+    for text in heard
+        .iter()
+        .chain([&fs::read_to_string(&cl.log).unwrap_or_default()])
+    {
+        lacks! { text; BOT_TOKEN, &store, "X-Amz", "/files/" };
+    }
+    assert!(left_in(&cl.tmp).is_empty());
 }
