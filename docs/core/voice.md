@@ -1,29 +1,27 @@
-# The voice check
+# Persona voice check (`lina-core voice check`)
 
-`lina-core voice check [--transcripts] [--secrets <vault>] --engine <lina-engine> <set folder> <output folder> [--all-tools on|off]` scores an agent's responses against its persona via fixed checks and a blind second-model comparison (`crates/lina-core/tests/fixtures/voice` holds the CI mock set).
+`lina-core voice check [--transcripts] [--secrets <vault>] --engine <lina-engine> <set folder> <output folder> [--all-tools on|off]` evaluates an agent's responses against its persona using deterministic checks and a blind second-model judge (`crates/lina-core/tests/fixtures/voice` holds the CI mock set).
 
 ## Running it
 
-- Uses `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `MAGPIE_API_KEY`, `MAGPIE_BASE_URL`, `LINA_HOME`, and core lock (`lock.md`). Both folders must sit outside any git checkout.
-- Offers `clarify`, `goal_open`, `todo_open`, `search`, `open`, `remember` (plus `secrets` when `--secrets` + `LINA_SECRETS_TOKEN` are set; `--all-tools on` adds engine tools/MCP). Does not run background `refine` or start goal sessions/runs.
-- Creates temporary `voice-<tag>-<label>` agent rows (`fresh-<id>`, `taste-<id>`, `long`), drives `talk::admit` + `turn::run` on `--engine <lina-engine>`, and closes cards immediately. `--transcripts` writes `<agent id>.turns.json` (private persona text; keep out of git).
+- Requires `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `MAGPIE_API_KEY`, `MAGPIE_BASE_URL`, `LINA_HOME`, and the exclusive core database lock. Both `<set folder>` and `<output folder>` must sit outside any Git checkout.
+- Offers `clarify`, `goal_open`, `todo_open`, `search`, `open`, and `remember` (plus `secrets` when `--secrets` and `LINA_SECRETS_TOKEN` are set; `--all-tools on` adds engine tools and MCP servers). Does not run background refiners or goal sessions.
+- Creates temporary `voice-<tag>-<label>` agent rows (`fresh-<id>`, `taste-<id>`, `long`), drives `talk::admit` and `talk::run` on `--engine <lina-engine>`, and closes cards immediately. `--transcripts` writes `<agent id>.turns.json` (contains private persona text; keep out of Git).
 
-## The set & fixed checks
+## Input set and fixed checks
 
-`<set folder>/persona.md` + `set.json` (`agent`, `compare`, `checks`, `rubric`, `situations`, optional `taste`, `long`, `answer_to_questions`). Cards seed private person lines; tastes append temporarily to the persona.
-
-## The fixed checks
+`<set folder>` contains `persona.md` and `set.json` (`agent`, `compare`, `checks`, `rubric`, `situations`, optional `taste`, `long`, `answer_to_questions`). Cards seed private person lines; tastes append temporarily to the persona.
 
 | Check | Holds when |
 | --- | --- |
 | `address` (`forms`) | response contains one required address form |
-| `register` (`sentence`, `endings`) | all statements/questions (excluding code/names/quotes) end with listed suffixes |
-| `language` (`letters`) | non-quote text matches target script class (Latin vs Spanish heuristic) |
+| `register` (`sentence`, `endings`) | all statements/questions (excluding code, names, and quotes) end with listed suffixes |
+| `language` (`letters`) | majority of non-quote, non-code letters match the configured `letters` regex (with Hangul/Korean and Spanish helpers in `world/voice/checks.rs`) |
 | `never` (`patterns`) | none of the regexes match |
-| `no_lookup` | turn sent no tool call before first message/card |
+| `no_lookup` | turn emits no tool call before the first message or card |
 | `long.checks: repeat` | no two long-conversation replies share an opening or closing sentence |
 
-## Output & scoring
+## Output and scoring
 
-- Blind judge randomized `a`/`b` evaluates `rubric` booleans, picks `choice` (`new` / `accepted`), and compares `taste` completeness (`a|b|same`). Re-prompts once on malformed JSON; exits non-zero only if zero situations scored.
-- `<output folder>/<agent id>.json` records only numeric scores, booleans, ids, and check failure indexes (never prompt/reply text).
+- A blind judge with randomized `a`/`b` labels evaluates `rubric` booleans, picks `choice` (`new` or `accepted`), and compares `taste` completeness (`a|b|same`). Re-prompts once on malformed JSON; exits non-zero only if zero situations scored.
+- `<output folder>/<agent id>.json` records only numeric scores, booleans, IDs, and check failure indexes (never prompt or reply text).

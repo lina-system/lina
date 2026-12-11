@@ -1,26 +1,30 @@
-# Storage backups and integrity checks
+# Storage, backups, and consistency checks
 
-Admin commands outside `lina-core serve` ([design](../design/storage-by-address.md#backup-and-restore)):
+`lina-core` owns placement across three stores ([ARCHITECTURE.md](../../ARCHITECTURE.md#storage-layout)): the PostgreSQL database ([docs/store.md](../store.md)), the Forge, and the large-file store. Local `LINA_HOME` folders (`artifacts/`, `desk/inbox/`, `forge/`, `scratch/`, `tool-results/`) are caches and staging only, never source of truth.
+
+## Current storage layout
+
+- **Forge (`--forge <git url with {repo}>`).** Today, the Forge is a set of bare Git repositories: one per Desk area, `inbox` (unsorted Desk intake), and `brain` (Brain markdown knowledge). Files up to 8 MiB store directly as Git blobs (up to 64 MiB when `--large-files` is unset). A self-hosted Forge with branches, PRs, and check hooks is the [ARCHITECTURE.md](../../ARCHITECTURE.md#storage-layout) target.
+- **Large-file store (`--large-files <S3 endpoint>/<bucket>`).** Today, large-file storage is an optional S3-compatible backend (`--large-files-app`, `--large-files-region`, `LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`). Payloads above 8 MiB (up to 5 GiB) store by SHA-256 content hash in `<bucket>` (Desk) and `<bucket>-brain` (Brain); Git commits hold a 3-line `lina-large-file 1` pointer instead of the payload. Uploads use a two-step core-verified presigned `PUT` (`202` -> `204`, 1-hour URL) so pointers are never committed for unverified objects. A built-in server-local default backend for installs without external S3 is not built yet.
+- **Staging and garbage collection (`crates/lina-core/src/removal.rs`).** Staging under `LINA_HOME/artifacts/` caps at 4 GiB (`507 staging_full`). A daily sweep prunes unreferenced S3 objects and rejected staging files after 7 days (failing closed whenever Forge reference enumeration is incomplete) and prunes `scratch/` and `tool-results/` after 30 days.
 
 ## `lina-core storage backup`
 
-```
+```sh
 lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
 ```
 
 Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder>/<UTC date>.partial/` atomically before renaming to `<UTC date>`:
-1. `db.dump` (`pg_dump` custom format) written before git bundles so commits match rows.
-2. `<repo>.bundle` for every ref in each Desk area repo, `inbox`, and `brain` if present (missing area/inbox fails).
+1. `db.dump` (`pg_dump` custom format) written before Git bundles so commits match rows.
+2. `<repo>.bundle` for every ref in each Desk area repo, `inbox`, and `brain` (missing area or `inbox` fails).
 
-Cleans `*.partial`, folders older than `--keep` (default `30` days), and `db.dump` and `brain.bundle` older than `30` days.
-
-Nothing runs `lina-core storage backup` on a schedule. Backups the person sets per server are tracked in #587.
+Cleans leftover `*.partial` folders, folders older than `--keep` (default `30` days), and `db.dump` / `brain.bundle` older than `30` days. Nothing runs `storage backup` on a schedule yet; owner-configured backup schedules are tracked in #587.
 
 ## `lina-core storage check`
 
-```
+```sh
 lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                         [--large-files-region <name>] [--snapshot <name>]
 ```
 
-Read-only post-restore check using `LINA_STORE_DSN`, `LINA_HOME` (clones Desk repos temporarily under `LINA_HOME/forge/`), and S3 credentials. Outputs tab-separated UTC RFC 3339 sections: `snapshot`, `db`, `head` per repo, `rows whose commit the forge lacks`, `pointers whose object the store lacks`, and `objects no pointer names`. Exits `0` only if the first two anomaly lists are empty (`1` otherwise).
+Read-only post-restore check using `LINA_STORE_DSN`, `LINA_HOME` (clones repos temporarily under `LINA_HOME/forge/`), and S3 credentials when `--large-files` is set. Prints tab-separated UTC RFC 3339 sections: `snapshot`, `db`, `head` per repo, `rows whose commit the forge lacks`, `pointers whose object the store lacks`, and `objects no pointer names`. Exits `0` only when the first two anomaly sections are empty (`1` otherwise).
