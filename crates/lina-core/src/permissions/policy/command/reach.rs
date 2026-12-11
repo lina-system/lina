@@ -137,12 +137,37 @@ fn one(words: &[String], producer: Option<&[String]>, reach: &mut Reach) {
         "cp" | "mv" | "install" => copies(args, reach),
         "cd" | "pushd" => match operands(args, &[]).next() {
             None => reach.dirs.push("~".to_owned()),
-            Some(dir) if named(dir) && dir != "-" => reach.dirs.push(dir.to_owned()),
+            Some(dir) if named(dir) && dir != "-" => change_dir(dir, reach),
             Some(_) => reach.unnamed = true,
         },
         "popd" => reach.unnamed = true,
         "git" => git(args, reach),
         _ => {}
+    }
+}
+
+/// The most folders `cd` may name in one command before what it changes counts as unnamed.
+const MOST_DIRS: usize = 16;
+
+/// A relative `cd` may follow any earlier one, so it is joined to each of them as well as taken alone.
+fn change_dir(dir: &str, reach: &mut Reach) {
+    let relative = !dir.starts_with(['/', '~', '$']);
+    let joined: Vec<String> = if relative {
+        reach
+            .dirs
+            .iter()
+            .map(|d| format!("{}/{dir}", d.trim_end_matches('/')))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for d in std::iter::once(dir.to_owned()).chain(joined) {
+        if !reach.dirs.contains(&d) {
+            reach.dirs.push(d);
+        }
+    }
+    if reach.dirs.len() > MOST_DIRS {
+        reach.unnamed = true;
     }
 }
 
@@ -343,6 +368,7 @@ mod tests {
             assert!(!r.unnamed, "{text}");
         }
         assert_eq!(reach("cd /srv && rm -rf old").dirs, v(&["/srv"]));
+        assert_eq!(reach("cd a && cd b && rm victim").dirs, v(&["a", "b", "a/b"]));
     }
 
     #[test]

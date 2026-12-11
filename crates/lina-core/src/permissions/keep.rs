@@ -150,19 +150,24 @@ fn keep(reach: &Reach, place: &Place, strict: bool) -> Result<Option<Handle>, Un
             .into_iter()
             .filter(|p| p.is_file())
         {
-            add(p, Act::Replace);
+            for w in written(p) {
+                add(w, Act::Replace);
+            }
         }
     }
     for (sources, dest) in &reach.copies {
         for d in resolve(dest, &bases, place) {
-            if d.is_dir() {
-                for s in sources {
-                    if let Some(name) = Path::new(s).file_name() {
-                        add(d.join(name), Act::Replace);
-                    }
-                }
+            let names: Vec<PathBuf> = if d.is_dir() {
+                sources
+                    .iter()
+                    .filter_map(|s| Path::new(s).file_name())
+                    .map(|n| d.join(n))
+                    .collect()
             } else {
-                add(d, Act::Replace);
+                vec![d]
+            };
+            for w in names.into_iter().flat_map(written) {
+                add(w, Act::Replace);
             }
         }
     }
@@ -293,6 +298,17 @@ fn store(
         });
     }
     Ok(entries)
+}
+
+/// What a write over `path` may change: the path itself, and, for a symlink, the file it points to, which a redirect
+/// or `cp` writes through while `sed -i` or `mv` replaces the link.
+fn written(path: PathBuf) -> Vec<PathBuf> {
+    let through = path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+        .then(|| fs::canonicalize(&path).ok())
+        .flatten();
+    std::iter::once(path).chain(through).collect()
 }
 
 /// The folder the command runs in and each folder `cd` names, for relative words.
@@ -620,8 +636,8 @@ fn clone(from: &Path, to: &Path) -> Result<(), Unkept> {
     }
 }
 
-/// How each entry looks now: for a path its tree of names, kinds, sizes, modes and change times; for a repository its
-/// HEAD and status. `None` when it cannot be read whole.
+/// How each entry looks now: for a path its tree of names, kinds, sizes, modes and change times; for a repository
+/// [`repo_print`]. `None` when it cannot be read whole.
 pub fn prints(entries: &[Entry]) -> Vec<Option<String>> {
     entries
         .iter()
@@ -631,22 +647,43 @@ pub fn prints(entries: &[Entry]) -> Vec<Option<String>> {
                 let mut seen = 0;
                 tree_print(path, Path::new(""), &mut hash, &mut seen).then(|| hex(hash))
             }
-            Entry::Git { repo, .. } => {
-                let head = git(repo, &["rev-parse", "HEAD"])?;
-                let branch = git(repo, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
-                let status = git(
-                    repo,
-                    &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-                )?;
-                let mut hash = Sha256::new();
-                for part in [head, branch, status] {
-                    hash.update(part.as_bytes());
-                    hash.update([0]);
-                }
-                Some(hex(hash))
-            }
+            Entry::Git { repo, .. } => repo_print(repo),
         })
         .collect()
+}
+
+/// A repository's HEAD, branch, the trees of its uncommitted work and index, and the size and change time of each
+/// untracked file: everything an undo's reset and stash apply would write over.
+fn repo_print(repo: &Path) -> Option<String> {
+    let head = git(repo, &["rev-parse", "HEAD"])?;
+    let branch = git(repo, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
+    let trees = match git(repo, &["stash", "create"]).filter(|s| !s.is_empty()) {
+        Some(stash) => git(
+            repo,
+            &[
+                "rev-parse",
+                &format!("{stash}^{{tree}}"),
+                &format!("{stash}^2^{{tree}}"),
+            ],
+        )?,
+        None => "clean".to_owned(),
+    };
+    let untracked = git(repo, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let mut hash = Sha256::new();
+    for part in [&head, &branch, &trees] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    for name in untracked.split('\0').filter(|n| !n.is_empty()) {
+        let meta = repo.join(name).symlink_metadata().ok()?;
+        let changed = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        hash.update(format!("{name}\0{}\0{changed}\n", meta.len()).as_bytes());
+    }
+    Some(hex(hash))
 }
 
 fn tree_print(path: &Path, rel: &Path, hash: &mut Sha256, seen: &mut usize) -> bool {
@@ -876,7 +913,7 @@ mod tests {
     fn each_delete_form_is_kept_by_a_link_and_undone_byte_for_byte() {
         for text in [
             "rm -r data", "rm -rf data notes.txt", "rm notes.txt", "find data -name '*.txt' -delete",
-            "find data -name '*.txt' -exec rm {} +", "ls data/*.txt | xargs rm", "cd data && rm -r deep",
+            "find data -name '*.txt' -exec rm {} +", "ls data/*.txt | xargs rm", "cd data && rm -r deep", "cd data && cd deep && rm b.txt",
         ] {
             let room = Room::new();
             room.put(TREE);
@@ -906,6 +943,19 @@ mod tests {
             assert_ne!(before[changed], ran[changed], "{text}");
             assert_eq!(before[changed], undone[changed], "{text}");
             assert!(handle.entries.iter().all(|e| matches!(e, Entry::Path { how: How::Copied, .. })), "{text}: {handle:?}");
+        }
+    }
+
+    #[test]
+    fn a_write_through_a_symlink_keeps_the_file_it_points_to() {
+        for text in ["printf new > link.txt", "mv other.txt link.txt", "cp other.txt link.txt"] {
+            let room = Room::new();
+            room.put(&[("real.txt", "old real"), ("other.txt", "other")]);
+            symlink("real.txt", room.work.join("link.txt")).unwrap();
+            let (_, [before, ran, undone]) = room.round(text);
+            assert_ne!(before, ran, "{text}");
+            assert_eq!((&before["link.txt"], &before["real.txt"]), (&undone["link.txt"], &undone["real.txt"]), "{text}");
+            assert!(room.work.join("link.txt").symlink_metadata().unwrap().file_type().is_symlink(), "{text}");
         }
     }
 
@@ -955,6 +1005,16 @@ mod tests {
         room.sh("echo later > f");
         assert!(matches!(restore(&room.kept, &handle), Err(Unrestored::Changed(_))));
         assert_eq!(fs::read_to_string(room.work.join("f")).unwrap(), "later\n");
+        // A file left dirty by the command and edited again keeps its status, and still counts as changed.
+        let room = Room::new();
+        room.repo();
+        room.sh("git commit -qm g && echo dirty > g");
+        let mut handle = room.kept("git checkout -- f");
+        room.sh("git checkout -- f");
+        handle.after = Some(prints(&handle.entries));
+        room.sh("echo newer > g");
+        assert!(matches!(restore(&room.kept, &handle), Err(Unrestored::Changed(_))));
+        assert_eq!(fs::read_to_string(room.work.join("g")).unwrap(), "newer\n");
     }
 
     #[test]
