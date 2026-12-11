@@ -109,3 +109,59 @@ async fn a_command_whose_scope_is_too_large_to_keep_asks_on_its_own_card() {
     ans_ok(&core, vs(&cs[0], "id"), json!({"option": "approve"})).await;
     assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
 }
+
+#[tokio::test]
+async fn a_terminal_starts_in_its_own_work_folder_where_a_delete_is_kept_and_never_writes_the_engines_state()
+ {
+    let plant = r#"touch "$LINA_ENGINE_HOME/planted""#;
+    let (db, m, core) = start_alpha(
+        "kept_work_folder",
+        rs! {
+            bash("call_pwd", "pwd"), bash("call_plant", plant), bash("call_rm", "rm notes.txt"), says("Asked."),
+            bash("call_rm", "rm notes.txt"), says("Done.")
+        },
+    );
+    say(&core, "Tidy up.").await;
+    let conversation: String =
+        db_one(&db, "SELECT conversation_id::text FROM talk.conversations").await;
+    let work = fs::canonicalize(core.home.join("work").join(&conversation)).unwrap();
+    assert_eq!(fs::canonicalize(printed(&m, "call_pwd")).unwrap(), work);
+    assert!(!core.home.join("engine/planted").exists());
+    let refused: Vec<String> = db_col(
+        &db,
+        "SELECT what FROM permissions.decisions WHERE kind = 'refused'",
+    )
+    .await;
+    assert_eq!(refused, [plant]);
+    if lina_core::wire::landlock::available() {
+        // The terminal is held to its scratch folder: it cannot write its work folder, so nothing needs keeping.
+        assert_eq!(ended_turns(&db, 1).await, ["complete"]);
+        return;
+    }
+    fs::write(work.join("notes.txt"), "old notes").unwrap();
+    let cs = on_person(&core).await;
+    ans_ok(&core, vs(&cs[0], "id"), json!({"option": "approve"})).await;
+    assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+    assert!(!work.join("notes.txt").exists());
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let kept: i64 = s
+        .shared(async |tx| {
+            let r = tx
+                .query_one(
+                    "SELECT decision_id FROM permissions.decisions WHERE kind = 'kept'",
+                    &[],
+                )
+                .await?;
+            Ok(r.get(0))
+        })
+        .await
+        .unwrap();
+    let undone = decision::undo(&s, &core.home.join(keep::FOLDER), kept)
+        .await
+        .unwrap();
+    assert!(undone.is_ok(), "{undone:?}");
+    assert_eq!(
+        fs::read_to_string(work.join("notes.txt")).unwrap(),
+        "old notes"
+    );
+}
