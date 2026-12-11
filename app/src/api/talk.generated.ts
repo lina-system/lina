@@ -210,12 +210,59 @@ export interface components {
             event: "run.started";
         };
         SentMessageId: string;
+        TalkFile: {
+            /** @description The file's bytes in base64, at most 8 MiB decoded. */
+            data: string;
+            media_type: string;
+            name: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "file";
+        };
+        TalkImage: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "image";
+            /** @description A data URL, data:image/<type>;base64,<data>. */
+            url: string;
+        };
+        TalkPart: components["schemas"]["TalkText"] | components["schemas"]["TalkImage"] | components["schemas"]["TalkScreenCapture"] | components["schemas"]["TalkFile"] | components["schemas"]["TalkReference"];
+        TalkReference: {
+            /** @enum {string} */
+            kind: "file" | "url";
+            target: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "reference";
+        };
         TalkRequest: {
             /** @default false */
             after_this: boolean;
-            /** @default [] */
-            images: string[];
-            message: string;
+            /** @description At least one part has content. The text parts together hold at most 4000 characters, and the images and files together at most 20 MiB as sent. */
+            parts: components["schemas"]["TalkPart"][];
+        };
+        TalkScreenCapture: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "screen_capture";
+            /** @description A data URL of the client's screen, data:image/<type>;base64,<data>. */
+            url: string;
+        };
+        TalkText: {
+            text: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "text";
         };
         ToolEvent: {
             data: components["schemas"]["GatewayFrame"] & {
@@ -250,7 +297,10 @@ export interface components {
             };
         };
     };
-    parameters: never;
+    parameters: {
+        /** @description The client that sends the message. A client names itself once per build. */
+        Client: "web" | "desktop" | "mobile" | "glasses" | "telegram";
+    };
     requestBodies: never;
     headers: never;
     pathItems: never;
@@ -282,7 +332,10 @@ export interface operations {
     talkWithAgent: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description The client that sends the message. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
             path: {
                 agent: string;
             };
@@ -352,7 +405,10 @@ export interface operations {
     talkWithItemAgent: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description The client that sends the message. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
             path: {
                 item_id: string;
             };
