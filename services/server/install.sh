@@ -5,7 +5,7 @@
 #   curl -fsSL <url of this script> | bash -s -- [options]
 #
 # Two ways in, one script. Run alone (piped, or a copy with no lina-core beside it), it fetches the archive, checks
-# it and unpacks it into ~/lina-server, then runs the copy there with the same arguments. Run from ~/lina-server, it
+# it and unpacks it into ~/lina-server, then runs the copy there with the inputs it was given. Run from ~/lina-server, it
 # sets the server up: a list of steps, each of which probes the real state and acts only when it is not there yet.
 set -euo pipefail
 

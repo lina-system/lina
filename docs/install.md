@@ -16,7 +16,8 @@ OpenAI-compatible gateway. If something is missing, the command names everything
 ### What the command does
 
 It downloads `lina-server-<version>-linux-<arch>.tar.gz` and `SHA256SUMS` from the release, checks the archive against
-the sums, unpacks it into `~/lina-server`, and runs the `install.sh` from the archive. That script sets the server up
+the sums, checks its build attestation when `gh` is on the machine (and says so when it is not), unpacks it into
+`~/lina-server`, and runs the `install.sh` from the archive. That script sets the server up
 in steps. Each step looks at what is already there and acts only when it is not:
 
 | Step | What it does | Skipped when |
@@ -32,8 +33,10 @@ It ends by saying whether anything changed, then prints the address of the app, 
 a node ([docs/core/nodes.md](core/nodes.md)). A second run on an installed server changes nothing and says so.
 
 The command stops, with one line and no partial work, when the machine is not Linux x86_64 or arm64, when
-`~/lina-server` holds another version (see Upgrade below), and when a `lina-server-pgdata` volume or
-`~/lina-server/lina-core` exists without `~/lina-server/env` (an install this command did not make).
+`~/lina-server` holds another version (see Upgrade below), and when it finds an install this command did not make: a
+`lina-server-pgdata` volume without `~/lina-server/env`, or a `~/lina-server/lina-core` with neither `env` nor
+`install.sh` beside it. A run cut short is not such an install: run the command again and it goes on from the step it
+stopped at.
 
 ### Giving the inputs without prompts
 
