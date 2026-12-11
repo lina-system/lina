@@ -1,0 +1,141 @@
+//! The route behind the nodes screen's join button: `POST /nodes/invites`.
+
+use reqwest::Method;
+use serde_json::{Value, json};
+
+use crate::magpie::Magpie;
+use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
+use crate::support::Database;
+use crate::{api_json, db_init, owner, start_gated};
+
+struct Served {
+    db: Database,
+    core: Core,
+    _magpie: Magpie,
+}
+
+impl Served {
+    async fn start(name: &str, keeper: bool) -> Self {
+        let db = db_init(name, &["alpha"]);
+        if keeper {
+            db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+        }
+        let magpie = Magpie::start(Vec::new());
+        let (core, _) = start_gated(&db, &magpie, name);
+        Self {
+            db,
+            core,
+            _magpie: magpie,
+        }
+    }
+
+    async fn press(&self, from: Option<&str>, body: &Value) -> (u16, Value) {
+        api_json(&self.core, Method::POST, "/nodes/invites", from, Some(body)).await
+    }
+
+    async fn join(&self, code: &str) -> (u16, Value) {
+        api_json(
+            &self.core,
+            Method::POST,
+            "/node/join",
+            None,
+            Some(&json!({"code": code})),
+        )
+        .await
+    }
+
+    async fn nodes(&self) -> Vec<Value> {
+        let (status, read) = api_json(&self.core, Method::GET, "/nodes", None, None).await;
+        eq! { status, 200, "{read}" };
+        read["nodes"].as_array().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn the_button_answers_a_code_that_joins_once_and_names_the_node_before_it_joins() {
+    let s = Served::start("node_invite_code", true).await;
+    let (status, invite) = s
+        .press(Some(OWNER_ADDRESS), &json!({"name": "  box  "}))
+        .await;
+    eq! { status, 200, "{invite}" };
+    let mut keys: Vec<_> = invite.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    eq! { keys, ["code", "expires_in", "name"] };
+    eq! { (&invite["name"], &invite["expires_in"]), (&json!("box"), &json!(600)) };
+    let code = invite["code"].as_str().unwrap();
+
+    let waiting = s.nodes().await;
+    eq! { waiting.len(), 1 };
+    eq! { (&waiting[0]["name"], &waiting[0]["keeper"], &waiting[0]["joined"]), (&json!("box"), &json!("alpha"), &json!(false)) };
+
+    let (status, joined) = s.join(code).await;
+    eq! { status, 200, "{joined}" };
+    ok! { joined["token"].as_str().is_some_and(|t| !t.is_empty()), "{joined}" };
+    let (status, again) = s.join(code).await;
+    eq! { (status, &again["error"]["code"]), (401, &json!("bad_code")) };
+    eq! { s.nodes().await[0]["joined"], true };
+}
+
+#[tokio::test]
+async fn pressing_again_replaces_an_unused_code_and_a_name_that_joined_is_refused() {
+    let s = Served::start("node_invite_again", true).await;
+    let first = s
+        .press(Some(OWNER_ADDRESS), &json!({"name": "box"}))
+        .await
+        .1;
+    let first = first["code"].as_str().unwrap().to_owned();
+
+    // The first code ran out unused: the name must not be stranded.
+    owner(&s.db)
+        .await
+        .execute(
+            "UPDATE goals.nodes SET join_until = now() - interval '1 second' WHERE name = 'box'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (status, second) = s.press(Some(OWNER_ADDRESS), &json!({"name": "box"})).await;
+    eq! { status, 200, "{second}" };
+    let second = second["code"].as_str().unwrap().to_owned();
+    ok! { first != second, "a new code each press" };
+    eq! { s.nodes().await.len(), 1 };
+
+    // A third press while the second still holds replaces it: only the newest code joins.
+    let third = s
+        .press(Some(OWNER_ADDRESS), &json!({"name": "box"}))
+        .await
+        .1;
+    let third = third["code"].as_str().unwrap().to_owned();
+    eq! { s.join(&first).await.0, 401 };
+    eq! { s.join(&second).await.0, 401 };
+    eq! { s.join(&third).await.0, 200 };
+
+    let (status, taken) = s.press(Some(OWNER_ADDRESS), &json!({"name": "box"})).await;
+    eq! { (status, &taken["error"]["code"]), (409, &json!("node_exists")) };
+    eq! { s.nodes().await.len(), 1 };
+}
+
+#[tokio::test]
+async fn only_the_owners_device_presses_the_button_with_a_name_and_an_agent_to_keep_the_node() {
+    let s = Served::start("node_invite_refused", true).await;
+    for from in [Some(OTHER_ADDRESS), None] {
+        let (status, refused) = s.press(from, &json!({"name": "box"})).await;
+        eq! { (status, &refused["error"]["code"]), (403, &json!("not_owner_device")) };
+    }
+    for body in [
+        json!({}),
+        json!({"name": "   "}),
+        json!({"name": "x".repeat(65)}),
+    ] {
+        let (status, refused) = s.press(Some(OWNER_ADDRESS), &body).await;
+        eq! { (status, &refused["error"]["code"]), (400, &json!("invalid_name")), "{body}" };
+    }
+    eq! { s.nodes().await.len(), 0 };
+
+    let bare = Served::start("node_invite_no_keeper", false).await;
+    let (status, refused) = bare
+        .press(Some(OWNER_ADDRESS), &json!({"name": "box"}))
+        .await;
+    eq! { (status, &refused["error"]["code"]), (409, &json!("no_keeper")) };
+    eq! { bare.nodes().await.len(), 0 };
+}

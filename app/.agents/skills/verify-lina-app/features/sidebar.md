@@ -14,6 +14,7 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 - Back: the head's back control removes one step and shows only when the stack is deeper than the agent's page. `닫기` closes the sidebar and clears its stack: the panel button always opens it on the agent's page again, never on the item that was open. Escape closes it too, unless it is meant for a field, the bell's list, the search or a large image.
 - History: opening the sidebar from the plain conversation adds one history entry; moving inside an open sidebar replaces it. So the browser's back, from any depth, returns to the plain conversation in one step.
 - Each agent has its own stack. On a wide window the agent's list row opens its chat with the sidebar as it was left, so returning to an agent shows its sidebar still open; a phone's list opens each chat plain.
+- The footer of the sidebar, in the wide sidebar and in the phone's chat list, holds the person, then the Desk, the nodes and the settings, in that order; each opens its screen and the open one is current (nodes.md).
 - The head says what the top is by one word: `목표` for a goal, `할 일` for a to-do, `작업` for a work card, `보고서` for a report, `활동` for the activity, the file's name for a file, and nothing for the agent's page. No sentence is added. Screens inside draw no close or back of their own.
 - The activity: the status line above the field (a button in a chat) opens it. It holds the step of the turn that goes, when one does, and the agent's open goals, each opening that goal on top.
 - A report opens in the same place, above the agent's page (reports.md).
@@ -38,6 +39,7 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 - A card's title in the chat, a report card, a file strip.
 - The status line above the field.
 - A goal in the chat list's search.
+- The footer rows `데스크`, `노드` and `설정`.
 - Address `/app/#/talk/<agent>/me`, `/app/#/talk/<agent>/activity`, `/app/#/talk/<agent>/items/<id>`.
 
 ## Driving it with verify.mjs
@@ -54,6 +56,7 @@ Preconditions:
 - **Still.** In the first agent's chat scrolled up 700 px from its end, open the panel, switch to the activity and a goal, go back and close: the message at the top edge and its offset are the same at every step, and the scroll is the same after the close. At its end the last message's bottom is above the status line, closed and open.
 - **Forms.** At 1280 the sidebar is `data-form` `aside`; at 900 wide it is `sheet`. At 390 it is a sheet, `data-height` `half`, its height between 40 % and 70 % of the screen; dragging the grab bar up reads `full`, down `half`, down again closes it.
 - **The list's order and dot.** On `#/talk` the rows read `nav-talk-0`, `nav-talk-2`, `nav-talk-1` (the newest message first, the agent with none last); a phone's list dots the first two (`talk-unseen`), a wide window's list dots the third; opening a chat clears its dot, and it stays clear after a reload.
+- **Footer.** On `#/talk` the footer's rows are `nav-desk`, `nav-nodes`, `nav-settings` in that order; `nav-nodes` opens `#/nodes` and, on a wide window, is current.
 - **Spec.** `npx playwright test tests/chat-list-sidebar.spec.ts` (after `npm run build`) drives all of it at 1280 light and dark and 390, with the search, the footer, the first screens and the words each surface shows.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/sidebar/sidebar-1280.{png,aria.yml,json}` and `sidebar-390.{png,aria.yml,json}`.
 
