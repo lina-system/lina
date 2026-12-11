@@ -220,6 +220,7 @@ enum Answer {
     },
     Verdict {
         id: String,
+        call: String,
         verdict: frame::Verdict,
     },
 }
@@ -248,11 +249,24 @@ struct Stream<'a> {
     scope: Option<Uuid>,
     answer: Option<Answering>,
     started: HashSet<String>,
-    calls: HashMap<String, ToolCall>,
+    calls: HashMap<String, Shown>,
     /// The text sent of each answer whose line has not yet been read, by the engine's answer id (lina#286).
     said: HashMap<String, String>,
     /// After a stop, the lines read since; a stopped stream sends no more of an answer.
     late: Option<Vec<String>>,
+}
+
+/// Where a tool call stands on the stream. The engine asks the core before it runs one of its tools, and a call the core
+/// blocks or turns into a card never runs, so the stream does not show it as started until the core allows it.
+enum Shown {
+    /// Seen on a line of the answer, the verdict not in.
+    Held(ToolCall),
+    /// Shown as started, and not ended.
+    Open(ToolCall),
+    /// Allowed before the line that holds it came.
+    Allowed,
+    /// Blocked or carded: shows nothing, started or ended.
+    Refused,
 }
 
 struct Answering {
@@ -357,8 +371,8 @@ impl<'a> Stream<'a> {
                 }
                 Derived::Tool {
                     call_id, failed, ..
-                } => {
-                    if let Some(call) = self.calls.remove(call_id) {
+                } => match self.calls.remove(call_id) {
+                    Some(Shown::Open(call)) => {
                         send(
                             self.frames,
                             Frame::ToolEnded {
@@ -367,7 +381,19 @@ impl<'a> Stream<'a> {
                             },
                         );
                     }
-                }
+                    // The engine ended it without asking (a tool it does not have), so it shows as it always did.
+                    Some(Shown::Held(call)) => {
+                        send(self.frames, Frame::ToolStarted(call.clone()));
+                        send(
+                            self.frames,
+                            Frame::ToolEnded {
+                                call,
+                                failed: *failed,
+                            },
+                        );
+                    }
+                    _ => {}
+                },
             }
         }
         if !answer {
@@ -377,9 +403,32 @@ impl<'a> Stream<'a> {
         self.finish_answer(answer, !calls.is_empty());
         for call in calls {
             let call = tool_call(tools, call);
-            self.calls.insert(call.call_id.clone(), call.clone());
-            send(self.frames, Frame::ToolStarted(call));
+            let id = call.call_id.clone();
+            let state = match self.calls.remove(&id) {
+                Some(Shown::Refused) => Shown::Refused,
+                Some(Shown::Allowed) => self.start(call),
+                _ if tools.hosts(&call.tool_name) => self.start(call),
+                _ => Shown::Held(call),
+            };
+            self.calls.insert(id, state);
         }
+    }
+
+    fn start(&self, call: ToolCall) -> Shown {
+        send(self.frames, Frame::ToolStarted(call.clone()));
+        Shown::Open(call)
+    }
+
+    /// The core's first verdict on a call decides whether it starts. A later ask on a call that runs is the search gate
+    /// leaving files out of it, not a refusal of the call.
+    fn verdict(&mut self, id: &str, allowed: bool) {
+        let state = match (self.calls.remove(id), allowed) {
+            (Some(Shown::Held(call)), true) => self.start(call),
+            (None, true) => Shown::Allowed,
+            (None | Some(Shown::Held(_)), false) => Shown::Refused,
+            (Some(later), _) => later,
+        };
+        self.calls.insert(id.to_owned(), state);
     }
 
     fn send(&mut self, answer: &str, bubbles: &mut usize, pieces: Vec<Piece>) {
@@ -496,7 +545,9 @@ pub async fn run(
     };
     if !matches!(ended, Ended::Completed) {
         for call in stream.calls.into_values() {
-            send(&frames, Frame::ToolEnded { call, failed: true });
+            if let Shown::Open(call) = call {
+                send(&frames, Frame::ToolEnded { call, failed: true });
+            }
         }
     }
     match ended {
@@ -859,7 +910,7 @@ impl<'a> Conversing<'a, '_> {
                                 Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
                                 None => host.ask(&ask).await,
                             };
-                            Answer::Verdict { id: ask.id, verdict }
+                            Answer::Verdict { id: ask.id, call: ask.call, verdict }
                         });
                     }
                     Some(Report::Event(Event::Piece { answer, text })) => {
@@ -927,7 +978,7 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    fn flush_kept(&self, kept: Vec<Answer>) {
+    fn flush_kept(&mut self, kept: Vec<Answer>) {
         kept.into_iter().for_each(|a| self.answer(a));
     }
 
@@ -969,10 +1020,14 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    fn answer(&self, answer: Answer) {
+    fn answer(&mut self, answer: Answer) {
         match answer {
             Answer::Result { id, text, is_error } => self.handle.tool_result(id, text, is_error),
-            Answer::Verdict { id, verdict } => self.handle.verdict(id, verdict),
+            Answer::Verdict { id, call, verdict } => {
+                self.stream
+                    .verdict(&call, matches!(verdict, frame::Verdict::Allow));
+                self.handle.verdict(id, verdict);
+            }
         }
     }
 

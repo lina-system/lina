@@ -668,7 +668,7 @@ async fn a_clarify_call_answers_at_once_and_is_the_persons_todo() {
 }
 
 #[tokio::test]
-async fn the_stream_shows_each_tool_call_from_its_start_to_its_end() {
+async fn the_stream_shows_each_tool_call_that_runs_from_its_start_to_its_end() {
     let c = TurnCtx::new("tool_frames").await;
     let push = "git push --force origin main";
     let calls = json!({"type": "message", "id": "t1", "message": {"role": "assistant", "timestamp": 1, "content": [
@@ -700,9 +700,7 @@ async fn the_stream_shows_each_tool_call_from_its_start_to_its_end() {
         tools,
         [
             ("tool.started", "h-1", "memory", "notes"),
-            ("tool.started", "x-1", "running_a_command", push),
             ("tool.completed", "h-1", "memory", "notes"),
-            ("tool.failed", "x-1", "running_a_command", push),
         ],
         "{stream:?}"
     );
@@ -827,7 +825,7 @@ async fn a_read_whose_result_line_comes_in_a_rewrite_is_a_source() {
 #[tokio::test]
 async fn a_call_the_engine_never_answered_ends_failed_with_the_turn() {
     let c = TurnCtx::new("open_call").await;
-    let call = json!({"type": "message", "id": "t1", "message": {"role": "assistant", "timestamp": 1, "content": [{"type": "toolCall", "id": "x-1", "name": "bash", "arguments": {"command": "make"}}]}}).to_string();
+    let call = json!({"type": "message", "id": "t1", "message": {"role": "assistant", "timestamp": 1, "content": [{"type": "toolCall", "id": "x-1", "name": "search", "arguments": {"query": "make"}}]}}).to_string();
     let stream = c
         .post(&format!(
             "send-and-die:{}",
