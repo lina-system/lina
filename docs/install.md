@@ -2,101 +2,74 @@
 
 ## Install
 
-These steps install a release on one Linux machine (x86_64 or arm64) from the archives on the
-[releases page](https://github.com/lina-system/lina/releases), with no checkout of this repository. You need Docker
-(for the database), `git`, and a Magpie model gateway: its address and a key. LINA requires a Magpie gateway because it
-uses Magpie's quota, usage, and account endpoints and `<provider>/<id>` model names, not an arbitrary OpenAI-compatible
-gateway.
+One command installs a LINA server on one Linux machine (x86_64 or arm64) from the newest release, first run included:
 
-1. Download `lina-core-<version>-linux-<arch>.tar.gz`, `lina-app-<version>.tar.gz` and `SHA256SUMS` from the release,
-   and check them:
+```sh
+curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/services/server/install.sh | bash
+```
 
-   ```sh
-   sha256sum -c --ignore-missing SHA256SUMS
-   gh attestation verify lina-core-<version>-linux-<arch>.tar.gz --repo lina-system/lina   # optional
-   ```
+`main` holds releases, so the script there matches the newest release. You need Docker with its Compose plugin, `git`,
+`curl`, a systemd user session, and a Magpie model gateway: its address and a key. LINA requires a Magpie gateway
+because it uses Magpie's quota, usage, and account endpoints and `<provider>/<id>` model names, not an arbitrary
+OpenAI-compatible gateway. If something is missing, the command names everything missing at once and changes nothing.
 
-2. Unpack `lina-server` binaries. It holds `lina-core`, `lina-node`, `lina-telegram`, the agent engine
-   `lina-engine`, the library skills (`skills/`), the database's first-start script (`store/initdb`) and the licence
-   files (`licenses/`).
+### What the command does
 
-   ```sh
-   rm -rf ~/lina-server/skills && mkdir -p ~/lina-server && tar -xzf lina-core-<version>-linux-<arch>.tar.gz -C ~/lina-server --strip-components=1
-   cd ~/lina-server && ./lina-core --version
-   ```
+It downloads `lina-server-<version>-linux-<arch>.tar.gz` and `SHA256SUMS` from the release, checks the archive against
+the sums, unpacks it into `~/lina-server`, and runs the `install.sh` from the archive. That script sets the server up
+in steps. Each step looks at what is already there and acts only when it is not:
 
-3. Start the database: Postgres 15 with pgvector (or use [services/store/compose.yaml](../services/store/compose.yaml) with `PGDATA` inside `lina-server-pgdata`). The first-start script creates the app's login role, the schemas, and row-level security once on an empty volume. Pick two passwords.
+| Step | What it does | Skipped when |
+| --- | --- | --- |
+| Settings | Asks for what it lacks and writes `~/lina-server/env` (mode 600) with the listen address, the app token, the store passwords, and the gateway address and key. | `~/lina-server/env` exists. The file is never rewritten. |
+| Store | Starts Postgres with pgvector from `store/compose.yaml` (Compose project `lina-server`, volume `lina-server-pgdata`). The first start creates the app's login role, the schemas, and row-level security. | The store's database container is running and healthy. |
+| Tables | Runs `lina-core migrate`. | No migration is pending. |
+| Agent and person | Creates the agent `lina` with your model and time zone, and you as the person. | The agent `lina` exists. |
+| Service | Installs `~/.config/systemd/user/lina-server.service`, enables and starts it, and turns on lingering so it runs without a login. | The installed unit equals the archive's and is enabled and active. |
+| First message | Sends one message to LINA and prints the answer. | The agent `lina` already has a conversation. |
 
-   ```sh
-   docker run -d --name lina-server-db --restart unless-stopped -p 127.0.0.1:54320:5432 \
-     -e POSTGRES_USER=lina -e POSTGRES_DB=lina -e POSTGRES_PASSWORD=<owner password> \
-     -e LINA_APP_PASSWORD=<app password> \
-     -v lina-server-pgdata:/var/lib/postgresql/data -v ~/lina-server/store/initdb:/docker-entrypoint-initdb.d:ro \
-     pgvector/pgvector:0.8.7-pg15-bookworm
-   ```
+It ends by saying whether anything changed, then prints the address of the app, where the app token is, and how to join
+a node ([docs/core/nodes.md](core/nodes.md)). A second run on an installed server changes nothing and says so.
 
-4. Create the tables, the first agent, and yourself. The model is a `<provider>/<id>` name your Magpie gateway lists.
+The command stops, with one line and no partial work, when the machine is not Linux x86_64 or arm64, when
+`~/lina-server` holds another version (see Upgrade below), and when a `lina-server-pgdata` volume or
+`~/lina-server/lina-core` exists without `~/lina-server/env` (an install this command did not make).
 
-   ```sh
-   export LINA_STORE_OWNER_DSN=postgres://lina:<owner password>@127.0.0.1:54320/lina
-   export LINA_STORE_DSN=postgres://lina_app:<app password>@127.0.0.1:54320/lina
-   ./lina-core migrate
-   ./lina-core agent set lina --model <provider>/<id> --display-name LINA --timezone <your time zone>
-   ./lina-core person set --lina-agent lina --name <your name>
-   ```
+### Giving the inputs without prompts
 
-5. Make the Forge repositories: one bare Git repository per repo (`inbox` for Desk intake, `brain` for Brain knowledge). Keep the bare repositories outside `$LINA_HOME/forge`
-   (which `lina-core serve` clears on startup as its clone scratch folder). On one machine, two empty repositories will
-   do:
+On a terminal, the command asks for what it needs. Without one, it stops and names what is missing. Give the inputs
+as flags, and the gateway key in the environment (never as a flag, because flags show in the process list):
 
-   ```sh
-   mkdir -p ~/lina-server/repos && for r in inbox brain; do git init -q --bare ~/lina-server/repos/$r.git; done
-   ```
+```sh
+export MAGPIE_API_KEY=<key>
+curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/services/server/install.sh \
+  | bash -s -- --gateway <gateway url>/v1 --model <provider>/<id> --name <your name>
+```
 
-6. Start `lina-server` (or install [docs/systemd/lina-server.service](systemd/lina-server.service)). Keep
-   `LINA_STORE_DSN` and `LINA_STORE_OWNER_DSN` from step 4 in the environment; `lina-core serve` requires both.
-   Setting `LINA_HOME=~/lina-server` lets `lina-core` read the unpacked `skills/` folder directly with no copy step.
-   `LINA_APP_TOKEN` is the token the LINA web app and your requests carry; keep it secret. `MAGPIE_BASE_URL` and
-   `MAGPIE_API_KEY` are the Magpie gateway's address and key (the key is required even when the gateway takes none).
-   `LINA_EMBEDDING_MODEL` must be an embedding model the gateway answers: `lina-core` tries it once at start, and when
-   the gateway refuses it memory search stays off and it says so.
+The model is a `<provider>/<id>` name your gateway lists. The time zone is read from the machine. `--from <folder>`
+takes the archive and `SHA256SUMS` from a folder you downloaded them to, instead of the release page.
 
-   ```sh
-   export LINA_HOME=~/lina-server LINA_APP_TOKEN=$(openssl rand -hex 24)
-   export MAGPIE_BASE_URL=<gateway url>/v1 MAGPIE_API_KEY=<key> LINA_EMBEDDING_MODEL=<embedding model>
-   ./lina-core serve --listen 127.0.0.1:8642 --engine ~/lina-server/lina-engine --forge "file://$HOME/lina-server/repos/{repo}.git"
-   ```
+### Where things live
 
-7. Talk to LINA. The answer streams back as server-sent events, and `GET` on the same address returns the
-   conversation:
+Everything is in `~/lina-server`, which is also `LINA_HOME`:
 
-   ```sh
-   curl -N -H "X-Lina-Token: $LINA_APP_TOKEN" -H 'content-type: application/json' \
-     -d '{"message":"Hello"}' http://127.0.0.1:8642/api/lina/agents/lina/talk
-   ```
+| Path | What it is |
+| --- | --- |
+| `env` | The settings the service reads. Keep it private: it holds the app token, the store passwords, and the gateway key. |
+| `lina-core`, `lina-node`, `lina-telegram`, `lina-engine` | The binaries of the archive. |
+| `app/` | The web app's build, which `lina-core` serves. |
+| `skills/`, `store/`, `licenses/` | The library skills, the store's Compose file and first-start script, and the licence files. |
+| `repos/` | The bare Git repositories of Forge, which the core makes itself. |
 
-8. Serve the **LINA web app**. `lina-core` serves only `/api/lina`, so a web server serves the web app under `/app/` and passes `/api/lina` to `lina-core`, on one origin. With [Caddy](https://caddyserver.com), for example:
+The store's data is in the Docker volume `lina-server-pgdata`.
 
-   ```sh
-   mkdir -p ~/lina-server/www && tar -xzf lina-app-<version>.tar.gz -C ~/lina-server/www --strip-components=1
-   cat > ~/lina-server/Caddyfile <<EOF
-   :8080 {
-     handle /api/lina/* {
-       reverse_proxy 127.0.0.1:8642
-     }
-     handle_path /app/* {
-       root * $HOME/lina-server/www/app
-       try_files {path} /index.html
-       file_server
-     }
-   }
-   EOF
-   caddy run --config ~/lina-server/Caddyfile
-   ```
+### The app and its address
 
-   Open `http://<this machine>:8080/app/`; the LINA web app asks for `LINA_APP_TOKEN` once. Changes from the app (settings,
-   answers, to-dos) are taken only from your own devices: start `lina-core` with `--owner-login` and `--owner-devices` on
-   a Tailscale network ([docs/core/README.md](core/README.md#owner-client-gate)).
+`lina-core` serves the web app under `/app/` on its own listener, so no web server is needed. The service listens on
+`127.0.0.1:8642`. To change the address, edit `LINA_LISTEN` in `~/lina-server/env`, then run
+`systemctl --user restart lina-server`. Open `<address>/app/`; the app asks for `LINA_APP_TOKEN` once. Changes from the
+app (settings, answers, to-dos) are taken only from your own devices: start `lina-core` with `--owner-login` and
+`--owner-devices` on a Tailscale network ([docs/core/README.md](core/README.md#owner-client-gate)).
 
 ## Upgrade
 
@@ -119,23 +92,27 @@ upgrade command with automated rollback is tracked in #554.
 
    If an earlier `dev` install kept its bare repositories in `~/lina-server/forge` with `LINA_HOME=~/lina-server/home`,
    pass `--forge "file://$HOME/lina-server/forge/{repo}.git"` for the backup above first. Copy the current release
-   binaries (`lina-core`, `lina-node`, `lina-telegram`, `lina-engine`), `skills/`, and `www/` aside before unpacking
+   binaries (`lina-core`, `lina-node`, `lina-telegram`, `lina-engine`), `skills/`, and `app/` aside before unpacking
    so you can switch back. Then move the bare repositories from `~/lina-server/forge/` to `~/lina-server/repos/`, move
    persistent state (`profiles/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from
    `~/lina-server/home/` into `~/lina-server/`, and update `LINA_HOME=~/lina-server` and
    `--forge "file://$HOME/lina-server/repos/{repo}.git"` in your service unit or environment before restarting
    (`lina-core serve` clears `$LINA_HOME/forge` on startup).
-3. Clear `~/lina-server/skills`, unpack the new `lina-core` archive into `~/lina-server` and the new `lina-app` archive
-   into `~/lina-server/www`, apply pending migrations, and backfill session lines for any conversation that has none
+3. Clear `~/lina-server/skills` and `~/lina-server/app`, unpack the new `lina-server` archive into `~/lina-server`,
+   apply pending migrations, and backfill session lines for any conversation that has none
    yet (`data lines` skips conversations that already have session lines; see
    [Cut over a database](core/engine.md#cut-over-a-database)):
 
    ```sh
-   rm -rf ~/lina-server/skills && tar -xzf lina-core-<version>-linux-<arch>.tar.gz -C ~/lina-server --strip-components=1
-   rm -rf ~/lina-server/www && mkdir -p ~/lina-server/www && tar -xzf lina-app-<version>.tar.gz -C ~/lina-server/www --strip-components=1
+   rm -rf ~/lina-server/skills ~/lina-server/app
+   tar -xzf lina-server-<version>-linux-<arch>.tar.gz -C ~/lina-server --strip-components=1
    ./lina-core migrate
    ./lina-core data lines
    ```
+
+   The one archive holds the web app too, in `~/lina-server/app`. Earlier installs kept it in `~/lina-server/www/app`
+   behind their own web server: point that web server at the new folder, or add `--app ~/lina-server/app` to the
+   `lina-core serve` command and drop the web server.
 
 4. Compare the database before and after migration and check storage consistency:
 
@@ -151,7 +128,7 @@ upgrade command with automated rollback is tracked in #554.
    `lina-core`, drop the database, restore `<backup folder>/<UTC date>/db.dump` with
    `pg_restore --create --dbname postgres <backup>` as the owner role (never pass `--no-owner`), run
    `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous release
-   binaries, `skills/`, and `www/`, and start the previous build. A dump taken before store migration `0204` names a
+   binaries, `skills/`, and `app/`, and start the previous build. A dump taken before store migration `0204` names a
    database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
    ([docs/store.md](store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-engine` on each
    node.
