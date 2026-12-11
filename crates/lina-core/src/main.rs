@@ -47,6 +47,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep channels failed <channel> <machine> <at> <code>
        lina-core keep channels held <channel> <machine>
        lina-core keep channels lift <channel> <machine>
+       lina-core person show
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
@@ -503,6 +504,16 @@ async fn migrate_run(client: &mut Client) -> Result<(), Error> {
     Ok(())
 }
 
+/// One line, `<LINA agent>\t<watch agent>\t<name>` with an unset one empty, or nothing before the person is set.
+async fn person_show(client: &Client) -> Result<(), Error> {
+    let sql = "SELECT coalesce(lina_agent, ''), coalesce(watch_agent, ''), coalesce(name, '') FROM world.person";
+    if let Some(row) = client.query_opt(sql, &[]).await? {
+        let (lina, watch, name): (String, String, String) = (row.get(0), row.get(1), row.get(2));
+        println!("{lina}\t{watch}\t{name}");
+    }
+    Ok(())
+}
+
 async fn person_set(client: &mut Client, flags: &[&str]) -> Result<(), Error> {
     if flags.is_empty() {
         return Err(Error::Usage);
@@ -705,6 +716,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(people::propose(&mut owner).await?)
         }
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
+        ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
         ["roster", "answer", pair, answer] => {
             let pair = pair.parse().map_err(|_| Error::Usage)?;

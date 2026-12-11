@@ -318,17 +318,27 @@ machine_zone() {
     echo "$zone"
 }
 
+# The agent and the person are two commits, so a run cut short between them leaves the agent alone: probe each.
 step_agent() {
-    local agents
+    local agents person did=() list
     agents=$(core agent list)
-    if awk -F'\t' '$1 == "lina" { found = 1 } END { exit !found }' <<<"$agents"; then
-        there agent
-        return 0
+    person=$(core person show)
+    if ! awk -F'\t' '$1 == "lina" { found = 1 } END { exit !found }' <<<"$agents"; then
+        inputs model
+        core agent set lina --model "$model" --display-name LINA --timezone "$(machine_zone)"
+        did+=("set up LINA as $model")
     fi
-    inputs model name
-    core agent set lina --model "$model" --display-name LINA --timezone "$(machine_zone)"
-    core person set --lina-agent lina --name "$name"
-    acted agent "set up LINA as $model for $name"
+    if [[ -z ${person%%$'\t'*} ]]; then
+        inputs name
+        core person set --lina-agent lina --name "$name"
+        did+=("made LINA the agent of $name")
+    fi
+    if ((${#did[@]})); then
+        printf -v list '%s, ' "${did[@]}"
+        acted agent "${list%, }"
+    else
+        there agent
+    fi
 }
 
 journal_tail() {
@@ -394,8 +404,9 @@ EOF
 step_answer() {
     # A token in a curl config on stdin, not on its command line, so it never shows in ps.
     local history stream=$work/talk.out answers
+    # A first message that failed is in the history with no answer after it, and the next run sends it again.
     history=$(talk --max-time 10)
-    if [[ $history == *'"role"'* ]]; then
+    if [[ $history == *'"role":"assistant"'* ]]; then
         there "first answer"
         return 0
     fi
