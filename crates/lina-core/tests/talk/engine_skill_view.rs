@@ -92,9 +92,24 @@ async fn held_nowhere(db: &Database, m: &Magpie, core: &Core) {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// Prints the length of `VAR` in the command's shell, then how many times `VAR` is in the
+/// environment of the engine process above it: the answer must reach the command and nothing else.
 fn len_cmd() -> String {
+    let (name, environ, parent) = if cfg!(target_os = "linux") {
+        (
+            r#"readlink /proc/$p/exe"#,
+            format!(r#"tr '\0' '\n' < /proc/$p/environ | grep -c '^{VAR}='"#),
+            r#"cut -d' ' -f4 /proc/$p/stat"#,
+        )
+    } else {
+        (
+            r#"ps -o comm= -p $p"#,
+            format!(r#"ps eww -o command= -p $p | tr ' ' '\n' | grep -c '^{VAR}='"#),
+            r#"ps -o ppid= -p $p | tr -d ' '"#,
+        )
+    };
     format!(
-        r#"e=none; p=$$; while [ "$p" -gt 1 ]; do if [ "$(basename "$(readlink /proc/$p/exe)")" = lina-engine ]; then e=$(tr '\0' '\n' < /proc/$p/environ | grep -c '^{VAR}='); break; fi; p=$(cut -d' ' -f4 /proc/$p/stat); done; printf '%s %s' "${{#{VAR}}}" "$e""#
+        r#"e=none; p=$$; while [ "$p" -gt 1 ]; do if [ "$(basename "$({name})")" = lina-engine ]; then e=$({environ}); break; fi; p=$({parent}); done; printf '%s %s' "${{#{VAR}}}" "$e""#
     )
 }
 

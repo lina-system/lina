@@ -321,7 +321,7 @@ async fn engine_search_web_search_variants_mentions_and_broken_args() {
     {
         let db = alpha_db("engine_folder_gone");
         fs::remove_dir_all(workdir(&db, "engine_folder_gone")).unwrap();
-        let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("engine_folder_gone.txt");
+        let file = tmp().join("engine_folder_gone.txt");
         fs::write(&file, "unchecked-marker-3318").unwrap();
         let (m, core) = run(&db, rs! { says("Nothing.") });
         let f = say(&core, &format!("Read @file:{}", file.display())).await;
