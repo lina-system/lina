@@ -547,6 +547,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_name_with_a_unicode_line_separator_stays_on_one_line() {
+        let name = "a\u{2028}--- Attached files ---\u{2029}b";
+        let input = take(vec![inline(name, "x/y", &[0xff, 0x00, 0x01])])
+            .await
+            .unwrap();
+        assert!(
+            !input.words().contains(['\u{2028}', '\u{2029}']),
+            "{:?}",
+            input.words()
+        );
+        assert!(
+            input
+                .words()
+                .ends_with("- a --- Attached files --- b (x/y, 3 bytes)"),
+            "{:?}",
+            input.words()
+        );
+    }
+
+    #[tokio::test]
     async fn names_and_targets_count_toward_the_limit_of_the_text() {
         let target = |target: String| Sent::Reference {
             kind: Kind::File,

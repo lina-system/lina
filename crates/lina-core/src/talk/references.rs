@@ -112,7 +112,8 @@ pub fn plain(value: &str) -> String {
         .chars()
         .map(|c| match c {
             '`' => '\'',
-            c if c.is_control() => ' ',
+            // U+2028 and U+2029 end a line and are no control characters.
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => ' ',
             c => c,
         })
         .collect()
