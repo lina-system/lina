@@ -2202,3 +2202,23 @@ async fn a_question_in_a_conversation_nobody_answers_in_time_goes_ahead_and_the_
         "{said}"
     );
 }
+
+#[tokio::test]
+async fn a_judgement_that_goes_ahead_is_recorded_with_the_tier_of_an_answer_to_it() {
+    let (_db, s) = store("todo_default_tier").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let opts = ["Pay".to_owned(), "Wait".to_owned()];
+    let mut new = new_todo(Some(goal), None, "Pay the deposit?", &opts);
+    (new.why, new.recommend, new.judgement) = ("The order waits on it.", "Wait", true);
+    let todo = insert_todo(&s, new).await;
+    let at = SystemTime::now();
+    shared(&s, async |tx| goals::todo_wait(tx, todo, at).await).await;
+    goals::go_ahead(&s, DateTime::from(at)).await;
+    let q = "SELECT origin, tier FROM goals.decisions WHERE todo_id = $1";
+    let row: (String, Option<i16>) = shared(&s, async |tx| {
+        let r = tx.query_one(q, &[&todo.0]).await?;
+        Ok((r.get(0), r.get(1)))
+    })
+    .await;
+    assert_eq!(row, ("default".into(), Some(3)));
+}

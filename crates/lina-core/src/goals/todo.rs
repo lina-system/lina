@@ -95,7 +95,7 @@ const DUE_DEFAULT: &str = "SELECT todo_id FROM goals.todos WHERE state = 'open' 
 const DEFAULTED: &str =
     "UPDATE goals.todos SET state = 'done', answer = recommend, ended_by = 'core', state_at = now()
     WHERE todo_id = $1 AND state = 'open' AND recommend <> ''
-    RETURNING goal_id, what, recommend, once_key, created_at";
+    RETURNING goal_id, what, recommend, once_key, created_at, judgement";
 const WENT_AHEAD: &str =
     "SELECT recommend FROM goals.decisions d JOIN goals.todos w USING (todo_id)
     WHERE d.todo_id = $1 AND d.origin = 'default' ORDER BY d.decision_id DESC LIMIT 1";
@@ -564,7 +564,7 @@ pub async fn todo_default(
     }
     let goal = row.get::<_, Option<Uuid>>(0).map(GoalId);
     if let Some(goal) = goal {
-        went_ahead(tx, goal, todo, what, recommend).await?;
+        went_ahead(tx, goal, todo, what, recommend, row.get(5)).await?;
     }
     Ok(Some(goal))
 }
@@ -576,13 +576,15 @@ pub async fn went_ahead(
     todo: TodoId,
     what: &str,
     recommend: &str,
+    judgement: bool,
 ) -> Result<(), StoreError> {
     touch(tx, goal).await?;
     let sentence = format!("{what} -> {recommend}");
     let decision = Decision {
         content: Content::Sentence(&sentence),
         origin: Origin::Default,
-        tier: None,
+        // The tier the person's answer to the same question gets (crate::goals::todo_close).
+        tier: judgement.then_some(3),
         todo: Some(todo),
         message: None,
         why: Some("nobody answered"),

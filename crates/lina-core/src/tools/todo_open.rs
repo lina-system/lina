@@ -242,7 +242,9 @@ async fn open(
     let go_on_with = (!new.recommend.is_empty()).then_some(new.recommend);
     if let Some(recommend) = go_on_with {
         match &conv_goal {
-            Some(g) => goals::went_ahead(tx, g.id, todo, &args.what, recommend).await?,
+            Some(g) => {
+                goals::went_ahead(tx, g.id, todo, &args.what, recommend, args.judgement).await?
+            }
             None => goals::todo_wait(tx, todo, SystemTime::now() + goals::question_wait()).await?,
         }
     }
