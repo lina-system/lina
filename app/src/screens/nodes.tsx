@@ -40,7 +40,7 @@ function JoinSheet({ onClose }: { onClose: () => void }) {
       <div class="settings-sheet" role="dialog" aria-modal="true" aria-label={W.nodeJoin} data-testid="node-sheet" data-step={step.kind}>
         {step.kind === "naming" ? (
           <>
-            <KoreanInput label={W.nodeName} value={name} onValue={setName} onEnter={() => void send()} disabled={busy} autoFocus />
+            <KoreanInput label={W.nodeName} value={name} onValue={setName} onEnter={() => void send()} disabled={busy} inline autoFocus />
             <ErrorLine line={error} />
             <button type="button" class="settings-sheet-button" disabled={!text || busy} onClick={() => void send()} data-testid="node-invite">{W.nodeInvite}</button>
           </>
