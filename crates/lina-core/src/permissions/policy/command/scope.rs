@@ -8,7 +8,7 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-use super::scan::{command_starts, read_word, skip_space, strip_word_syntax};
+use super::scan::{command_starts, next_char, read_word, skip_space, strip_word_syntax};
 use super::words::{command_words, redirection_len, shell_payloads};
 
 /// Programs that change nothing, with the options [`reads`] rules out.
@@ -92,7 +92,11 @@ fn reads(words: &[String]) -> bool {
         return false;
     };
     match program.rsplit('/').next().unwrap_or_default() {
-        "find" => !args.iter().any(|a| FIND_ACTS.contains(&a.as_str())),
+        // An option the shell still expands (`-{delete,print}`, `-del*`) may become one of them when it runs.
+        "find" => !args.iter().any(|a| {
+            FIND_ACTS.contains(&a.as_str())
+                || (a.starts_with('-') && a.contains(['{', '*', '?', '[']))
+        }),
         "rg" => !args.iter().any(|a| a.starts_with("--pre")),
         "git" => {
             let mut rest = args.iter();
@@ -187,6 +191,61 @@ pub fn named(text: &str) -> Vec<String> {
     found
 }
 
+/// The words of `text` that may be paths under the folder it runs in, such as `build/notes.txt`, read as the shell
+/// reads them: quotes and escapes removed and the parts of one word joined, so `'build/my 'notes.txt` is
+/// `build/my notes.txt`. A word that holds more words, such as the script of `bash -c` or a `$(...)`, is read again, and the value
+/// after the `=` of a word is one too. Most are not paths at all, so the caller keeps those that exist. A glob or a
+/// variable ends the word as in [`named`]; a word starting with `/`, `~`, `$` or `-` and a URL are no such path.
+pub fn relative(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    relative_words(text, &mut found);
+    found
+}
+
+fn relative_words(text: &str, found: &mut Vec<String>) {
+    let mut pos = 0;
+    while pos < text.len() {
+        let (ws, we) = read_word(text, pos);
+        if ws == we {
+            // An operator such as `;`, `&&`, `>` or `(`, which ends a word as a space does.
+            pos = if ws < text.len() {
+                next_char(text, ws)
+            } else {
+                ws
+            };
+            continue;
+        }
+        pos = we;
+        let raw = &text[ws..we];
+        let word = strip_word_syntax(raw);
+        // A quoted script holds words of its own, and so does the command of a `$(...)` or backtick substitution, read
+        // from the raw word so its own quotes still join its words. Each pass removes quotes or a substitution's
+        // opening, so the reading ends.
+        if word != raw && word.contains(|c: char| c.is_whitespace() || "'\";&|<>()".contains(c)) {
+            relative_words(&word, found);
+        }
+        let opened = raw.replace("$(", "  ").replace('`', " ");
+        if opened != raw {
+            relative_words(&opened, found);
+        }
+        let value = word.split_once('=').map(|(_, v)| v);
+        for word in std::iter::once(word.as_str()).chain(value) {
+            if word.starts_with(['/', '~', '$', '-']) || word.contains("://") {
+                continue;
+            }
+            let cut = word.find(['*', '?', '[', '{', '$']).unwrap_or(word.len());
+            let path = match word[..cut].rfind('/') {
+                Some(at) if cut < word.len() => &word[..at],
+                None if cut < word.len() => "",
+                _ => &word[..cut],
+            };
+            if !path.is_empty() && !found.iter().any(|f| f == path) {
+                found.push(path.to_owned());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
@@ -200,7 +259,7 @@ mod tests {
         }
         for text in ["rm x", "echo hi > f", "cat a >> b", "find . -delete", "find . -exec rm {} +", "git push", "git diff --output=x",
                      "ls $(rm x)", "ls `rm x`", "bash -c 'ls'", "python3 -c 'import os'", "sort -o f f", "rg --pre sh x",
-                     "ls; rm x", "X=1", "cat <(rm x)"] {
+                     "ls; rm x", "X=1", "cat <(rm x)", "find . -{delete,print}", "find . -del*", "find . -exec[d]ir rm {} +"] {
             assert!(!read_only(text), "{text}");
         }
     }
@@ -218,6 +277,24 @@ mod tests {
             assert!(found.iter().any(|f| f == p), "{p}: {found:?}");
         }
         assert!(!found.iter().any(|f| f.contains("not a")), "{found:?}");
+    }
+
+    #[test]
+    fn a_relative_word_is_read_whole_and_inside_a_script() {
+        for (text, path) in [
+            ("rm 'build/my 'notes.txt", "build/my notes.txt"),
+            ("rm build/my\\ notes.txt", "build/my notes.txt"),
+            ("printf x>build/a&&rm build/b", "build/b"),
+            ("bash -c 'rm \"build/my notes.txt\"'", "build/my notes.txt"),
+            ("python3 -c \"import shutil; shutil.rmtree('build/out')\"", "build/out"),
+            ("tool --out=build/c", "build/c"),
+            ("echo $(rm build/d)", "build/d"),
+            ("echo \"`rm 'build/my e'`\"", "build/my e"),
+            ("rm build/*.o", "build"),
+        ] {
+            assert!(relative(text).iter().any(|w| w == path), "{text}: {:?}", relative(text));
+        }
+        assert_eq!(relative("curl https://example.com/a -o /srv/a ~/x $HOME/y"), ["curl"]);
     }
 
     #[test]

@@ -295,6 +295,7 @@ async fn serve_core(
         tailscale: "tailscale".into(),
     };
     let c = lina_core::serve::Core {
+        app: None,
         cors: None,
         engine: server::engine(),
         forge: None,
@@ -1634,7 +1635,9 @@ async fn a_held_judgement_is_shown_by_the_pass_once_its_goals_other_task_has_end
     let agent = AgentId::new(AGENT);
     let lease = Duration::from_secs(60);
     let cl = shared(&s, async |tx| {
-        let mc = goals::machine_invite(tx, "bench", &agent, "bench", lease).await?;
+        let mc = goals::machine_invite(tx, "bench", &agent, "bench", lease)
+            .await?
+            .unwrap();
         goals::run_claim(tx, mc, &["claude".to_owned()], &[], lease).await
     });
     let cl = cl.await.expect("a queued run to claim");

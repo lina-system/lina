@@ -283,6 +283,28 @@ fn person_ok(db: &Database, args: &[&str]) {
     ok! { out.status.success(), "{}", String::from_utf8_lossy(&out.stderr) };
 }
 
+fn person_shown(db: &Database) -> String {
+    let out = owner_cli(db, &["person", "show"]);
+    ok! { out.status.success(), "{}", String::from_utf8_lossy(&out.stderr) };
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// What an installer reads to tell a person who is set up from one who is not.
+#[tokio::test]
+async fn person_show_prints_nothing_before_the_person_is_set_and_one_line_after() {
+    let app = App::new("settings_person_show").await;
+    set_agents(&app.db, &["alpha", "beta"]);
+
+    eq! { person_shown(&app.db), "" };
+    person_ok(
+        &app.db,
+        &["--lina-agent", "alpha", "--name", "Ada Lovelace"],
+    );
+    eq! { person_shown(&app.db), "alpha\t\tAda Lovelace\n" };
+    person_ok(&app.db, &["--watch-agent", "beta"]);
+    eq! { person_shown(&app.db), "alpha\tbeta\tAda Lovelace\n" };
+}
+
 #[tokio::test]
 async fn the_settings_read_names_the_lina_agent_and_the_person() {
     let app = App::new("settings_person").await;

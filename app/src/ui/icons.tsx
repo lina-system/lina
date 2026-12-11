@@ -21,6 +21,7 @@ export const CodeIcon = () => <Icon size={16}><path d="m8.5 7.5-4.5 4.5 4.5 4.5M
 export const DocsIcon = () => <Icon size={16}><path d="M6.5 3.5h7l4 4v13h-11z" /><path d="M13.5 3.5v4h4M9 12h6M9 15.5h6" /></Icon>;
 export const ResearchIcon = () => <Icon size={16}><circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" /></Icon>;
 export const DeviceKindIcon = () => <Icon size={16}><rect x="3.5" y="5" width="17" height="11" rx="2" /><path d="M9 19.5h6M12 16v3.5" /></Icon>;
+export const NodeIcon = () => <Icon><rect x="3.5" y="4.5" width="17" height="6" rx="2" /><rect x="3.5" y="13.5" width="17" height="6" rx="2" /><path d="M7 7.5h.01M7 16.5h.01" /></Icon>;
 export const ReportIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4M9.5 12h5.5M9.5 15h5.5M9.5 18h3.5" /></Icon>;
 export const FolderIcon = () => <Icon><path d="M3.5 6.5v12h17v-10h-9l-2-2.5h-6z" /></Icon>;
 export const FileIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4" /></Icon>;

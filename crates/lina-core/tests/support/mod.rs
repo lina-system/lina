@@ -8,6 +8,7 @@ use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -102,8 +103,12 @@ fn owner_dsn(port: &str, database: &str) -> String {
     format!("host=127.0.0.1 port={port} user=lina password={OWNER_PASSWORD} dbname={database}")
 }
 
-/// The db service's image line, so the tests always run the image the store runs.
-fn image() -> &'static str {
+/// The db service's image line, so the tests always run the image the store runs. On CI, `LINA_TEST_IMAGE` names the
+/// same image already on the runner (scripts/ci/test_image.py checks its digest), so a test never pulls it.
+fn image() -> String {
+    if let Ok(local) = std::env::var("LINA_TEST_IMAGE") {
+        return local;
+    }
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../services/store/compose.yaml"
@@ -115,6 +120,7 @@ fn image() -> &'static str {
             .filter(|image| image.starts_with("pgvector/pgvector:"))
     })
     .unwrap()
+    .to_owned()
 }
 
 fn initdb() -> PathBuf {
@@ -315,6 +321,7 @@ fn start_container(name: String) -> Store {
     static REAPED: Once = Once::new();
     REAPED.call_once(reap_dead_containers);
     let watchdog = watchdog(r#"cat >/dev/null; docker rm --force "$1""#, &[&name]);
+    let image = image();
 
     run(docker(&["run", "--detach", "--rm", "--name", &name])
         .args(["--publish", "127.0.0.1::5432"])
@@ -328,7 +335,7 @@ fn start_container(name: String) -> Store {
             initdb().display()
         ))
         .args([
-            image(),
+            image.as_str(),
             "postgres",
             "-c",
             "fsync=off",
@@ -370,10 +377,26 @@ fn start_container(name: String) -> Store {
     }
 }
 
+/// A name no other store can have: the pid separates processes, and the number after it rises on every call. The
+/// clock supplies that number, so a pid reused from a dead run does not meet its leftover folder; the clock alone
+/// ticks in whole microseconds on macOS, so two threads that read it together would get one number.
+#[allow(dead_code)]
+pub fn store_name() -> String {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = u64::try_from(now.as_nanos()).unwrap();
+    let mut number = 0;
+    LAST.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+        number = now.max(last + 1);
+        Some(number)
+    })
+    .unwrap();
+    format!("lina-core-test-{}-{number}", process::id())
+}
+
 /// A store as an install's first start leaves it, before any migration.
 fn start() -> Store {
-    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let name = format!("lina-core-test-{}-{}", process::id(), started.as_nanos());
+    let name = store_name();
     match local_postgres() {
         Some(bin) => start_local(bin, &name),
         None => start_container(name),

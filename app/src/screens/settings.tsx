@@ -3,7 +3,7 @@ import { useState } from "preact/hooks";
 import { SETTINGS_HISTORY, type MachineTool, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsRule, type SettingsRunner } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import {
-  ACCESS, agentLine, BUILTIN_RUNNER, capField, capOf, CAP_MAX, CAP_MIN, defaultRunner, devicesOf, EFFORTS, effortOf, effortWord,
+  ACCESS, agentLine, BUILTIN_RUNNER, capField, capOf, CAP_MAX, CAP_MIN, connectionWord, defaultRunner, devicesOf, EFFORTS, effortOf, effortWord,
   findModel, historyLine, machineToolLine, modelGroups, modelLabel, modelName, modelValue, newRule, parseModel, pickModel,
   quotaWord, RULE_SIZES, ruleLabel, rulesOf, runnerLine, runnerName, runnerOn, runnerTable, warningLines, type DeviceRow, type RuleSize,
 } from "../model/settings";
@@ -52,7 +52,7 @@ function Group({ title, label, head, foot, error, testid, children }: { title?: 
 }
 const Lines = ({ title, sub }: { title: string; sub?: string | null }) => <span class="lines"><span class="title one-line">{title}</span>{sub ? <span class="sub one-line">{sub}</span> : null}</span>;
 
-function SettingRow({ title, sub, value, valueTone, error, to, locked = false, disclosure = true, control, testid = "row" }: { title: string; sub?: string | null; value?: string; valueTone?: string; error?: string; to?: string; locked?: boolean; disclosure?: boolean; control?: ComponentChildren; testid?: string }) {
+export function SettingRow({ title, sub, value, valueTone, error, to, locked = false, disclosure = true, control, testid = "row" }: { title: string; sub?: string | null; value?: string; valueTone?: string; error?: string; to?: string; locked?: boolean; disclosure?: boolean; control?: ComponentChildren; testid?: string }) {
   const { selected } = useApp(), label = [title, sub, value].filter(Boolean).join(SEP);
   const body = <><Lines title={title} sub={sub} />{value ? <span class={valueTone ? `settings-value ${valueTone}` : "settings-value one-line"}>{value}</span> : null}</>;
   return (
@@ -109,7 +109,7 @@ function RulesGroup() {
 function DeviceRowView({ row }: { row: DeviceRow }) {
   const { edits, locked } = useSettings();
   if (row.role === "person") return <SettingRow title={row.name} sub={W.statusOnly} />;
-  const connection = row.connected === null ? "" : row.connected ? W.connected : W.offline, failing = row.tools.filter((r) => r.state === "failing").map((r) => r.name);
+  const connection = connectionWord(row), failing = row.tools.filter((r) => r.state === "failing").map((r) => r.name);
   const sub = [connection, failing.length ? W.toolFailing(failing.join(", ")) : ""].filter(Boolean).join(SEP);
   return <SwitchRow to={pageHref(`device/${row.name}`)} title={row.name} label={`${row.name} ${W.turnOn}`} sub={sub} on={row.device.off !== true} disabled={locked} onChange={(on) => edits.change(`device:${row.name}:off`, { devices: { nodes: { [row.name]: { off: on ? null : true } } } })} error={edits.error(`device:${row.name}:off`)} />;
 }

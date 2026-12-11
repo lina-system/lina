@@ -112,19 +112,27 @@ async fn stop_stream_history_auth_and_idle() {
             &third[1].data["user_message"]["content"],
         );
     }
-    // 2. Reload after stop shows interrupted turn and partial reply.
+    // 2. Reload mid-answer shows its text so far; after a stop, the interrupted turn and its partial reply.
     {
         let hold = Reply::Hold(vec!["stop01 ".into(), "stop02 ".into(), "stop03".into()]);
         let (db, _m, core) = start_alpha("talk_stop_history", rs! { hold });
         let (mut stream, mut body) = (send(&core, "alpha", "Count.").await, String::new());
         read(&mut stream, &mut body, Some("stop03")).await;
         let content = stored(&db).await.1[0].1.clone();
-        assert!(last_turn(&hist(&core).await) == (json!([content, "running"]), Value::Null));
+        let running = hist(&core).await;
+        assert_eq!(
+            last_turn(&running),
+            (json!([content, "running"]), Value::Null)
+        );
+        let id = f0(&frames(&body), "message.started")["message"]["id"].clone();
+        assert_eq!(
+            running["reply"],
+            json!([{"id": id, "content": "stop01 stop02 stop03"}])
+        );
         stop_204(&core).await;
         read(&mut stream, &mut body, None).await;
         let f = frames(&body);
-        let id = &f0(&f, "message.started")["message"]["id"];
-        assert!(f0(&f, "run.cancelled")["message_id"] == *id);
+        assert!(f0(&f, "run.cancelled")["message_id"] == id);
         for _ in 0..2 {
             let seen = hist(&core).await;
             let exp = (
@@ -312,16 +320,27 @@ async fn stop_during_stalled_reader_fetch_steer_and_db_locks() {
         })
         .await;
         stop_204(&core).await;
-        tokio::time::timeout(WAIT, async {
+        tokio::time::timeout(STOPPED, async {
             while turns(&db).await != ["interrupted"] {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("stop did not end turn");
+        .expect("the stop did not end the turn within STOPPED");
         let mut body = String::new();
         read(&mut unread, &mut body, None).await;
-        ev_end(&frames(&body), "run.cancelled done");
+        let f = frames(&body);
+        ev_end(&f, "run.cancelled done");
+        // The stored reply keeps only what the stream sent, not the rest of what the model produced.
+        let said = streamed(&f);
+        let (_, msgs) = stored(&db).await;
+        let kept: Vec<_> = msgs.iter().filter(|m| m.0 == "assistant").collect();
+        assert!(
+            kept.len() == 1 && !kept[0].1.is_empty() && said.starts_with(&kept[0].1),
+            "{} stored, {} sent",
+            kept.iter().map(|m| m.1.len()).sum::<usize>(),
+            said.len()
+        );
     }
     // 2. Stop while @url is being fetched.
     {

@@ -1,15 +1,16 @@
-import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
-import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
+import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
 import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
-import { layoutMessages, layoutRows } from "../fixtures/chat-layout";
+import { layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
 import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
 
 export const SYNTHETIC_CORE_VERSION = "0.0.1-alpha.1+dev.0.synthetic", SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
 export const TALK_FRAME_MS = 400, AGENT_REPLY_DELTAS = ["네, 보고 있어요. ", "지금 하는 일을 ", "정리해서 바로 ", "알려 드릴게요."] as const, APP_FIRST_LINE = "[LINA app]";
+export const NODE_INVITE_CODE = "k7m2-p9x4", NODE_INVITE_S = 600, NODE_JOIN_MS = 2_500;
 export const STREAM_TICK_MS = 300, STREAM_HISTORY = 200, STREAM_DROP_AFTER_MS = 3_000, STREAM_RESYNC_AFTER_MS = 2_000, STREAM_RESTART_AFTER_MS = 3_000, STREAM_TALK_AFTER_MS = 3_000;
 export const OTHER_DEVICE_ITEM = "청구서 보내기", OTHER_DEVICE_MESSAGE = "배포 순서는 정해졌어요?";
 export const SYNTHETIC_PUSH_KEY = "BPkTOtYKP-jDfBYNqtOrQaKFX_KfJI3EtwD82LPKIPadvD4wW3jXqRXfGTDYvnX9VdTs8mJIRKCvV_80hq2OkUc";
@@ -206,6 +207,7 @@ export class SyntheticSource implements Source {
   private readonly cardsDemo: boolean;
   private readonly chatsDemo: boolean;
   private readonly layoutDemo: boolean;
+  private readonly longDemo: boolean;
   private readonly script: StreamScript;
   private streamDown: boolean;
   private tokenRefused = false;
@@ -220,9 +222,10 @@ export class SyntheticSource implements Source {
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; layout?: boolean } = {}) {
+  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; layout?: boolean; long?: boolean } = {}) {
     this.reportsDemo = options.reports ?? false; this.todoCards = options.todoList ?? false; this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false;
     this.layoutDemo = options.layout ?? false;
+    this.longDemo = options.long ?? false;
     this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; this.talkRefusal = options.talk ?? null;
     this.push = { enabled: !options.pushOff, subscriptions: new Map(), saves: 0, removes: 0 };
     this.script = options.live ?? "ok"; this.streamDown = this.script === "down";
@@ -481,7 +484,7 @@ export class SyntheticSource implements Source {
     if (!kept) {
       const noon = noonYesterdaySeconds(), [first, , third] = this.scene.agents.agents;
       if (this.layoutDemo && agent === first?.id) {
-        kept = layoutMessages(agent, this.scene.now, userMsg, botMsg);
+        kept = (this.longDemo ? longMessages : layoutMessages)(agent, this.scene.now, userMsg, botMsg);
       } else if (agent === first?.id) {
         kept = [userMsg(`seed-${agent}-user`, "어디까지 왔어요?", noon), botMsg(`seed-${agent}-assistant`, "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", noon + 60), ...(this.reportsDemo ? reportMessages(noon + 120) : []), ...(this.cardsDemo ? cardMessages(agent, noon + 180) : [])];
       } else if (this.chatsDemo && agent === third?.id) {
@@ -551,6 +554,23 @@ export class SyntheticSource implements Source {
     if (!found) return fail(404, "the machine reports no tool of this name");
     found.signingIn = true; this.changed(work("machine", name));
     return okData({ ok: true, device: name, action: "sign-in", state: "started" });
+  }
+
+  async inviteNode(name: string): Promise<WriteResult<NodeInvite>> {
+    const nodes = this.scene.devices.nodes, keeper = this.scene.agents.agents[0]?.id;
+    if (name.trim().length < 1 || name.length > 64) return fail(400, "name must be 1 to 64 characters", "invalid_name");
+    if (nodes.some((e) => e.name === name && e.joined)) return fail(409, "a node of this name has joined", "node_exists");
+    if (!keeper) return fail(409, "no agent can keep this node", "no_keeper");
+    if (!nodes.some((e) => e.name === name)) nodes.push({ ...machineRow(name, keeper, null, 1, 0, []), os: null, arch: null, cpus: null, memory: null });
+    this.changed(work("machine", name));
+    setTimeout(() => this.nodeJoins(name), NODE_JOIN_MS);
+    return okData({ name, code: NODE_INVITE_CODE, expires_in: NODE_INVITE_S });
+  }
+  nodeJoins(name: string): void {
+    const node = this.scene.devices.nodes.find((e) => e.name === name);
+    if (!node || node.joined) return;
+    Object.assign(node, machineRow(name, node.keeper, this.scene.devices.at, 1, 0, ["글결"]));
+    this.changed(work("machine", name));
   }
 
   async patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {

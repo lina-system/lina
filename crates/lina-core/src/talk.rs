@@ -8,6 +8,7 @@ mod notice;
 pub mod point;
 pub(crate) mod references;
 pub(crate) mod run;
+pub(crate) mod running;
 pub(crate) mod shells;
 pub(crate) mod speech;
 pub(crate) mod split;

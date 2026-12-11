@@ -54,8 +54,20 @@ All spacing is on an 8 px scale.
   button share one row.
 - The thread scrolls under the composer. Nothing of the thread shows at its rounded corners or in the strip below it.
 - The docked approval card with its kind label, the composer, and the button back to the latest are one floating layer.
-  The layer is opaque. What scrolls under it fades out over its top edge (16 px), and the layer keeps 8 px of its own
-  page above the docked label. No part of the layer overlaps another.
+  What scrolls under it fades out over its top edge (16 px), and the layer keeps 8 px of its own page above the docked
+  label. No part of the layer overlaps another.
+
+## Glass
+
+- Only the composer and the docked approval card are glass. Nothing else in the app is.
+- Each pane has a strong blur (24 px), a tint, a thin low-alpha rim and a highlight. Chromium also bends what passes
+  behind the pane at its rounded edge (refraction). Safari and iPhone get the blur, the rim and the highlight.
+- The thread shows through a pane only blurred and tinted. Around the panes, in the gaps between them, at their rounded
+  corners and in the strip below the composer, the page stays: nothing of the thread shows there.
+- The tint keeps words behind a pane at most 1.5:1 against it, also where a browser draws no blur, and under half of
+  the contrast of the composer's progress row, its faintest own words. Text behind never competes with the pane's own.
+- Reduced transparency and more contrast turn both panes into the solid surface: no blur, no rim, an opaque fill.
+- `app/scripts/scroll-bench.mjs` measures what the glass costs while the thread scrolls under it (lina#669).
 
 ## Approval card
 
@@ -91,6 +103,12 @@ The code of these parts is in `app/src/kit/`; where it comes from is recorded in
   turn did. One finished step is one row: mark, name, input, time. Several make a summary row (the first step's name,
   how many more, total time) that opens to one row per step. While a step runs, the row says what is going on, how many
   steps are done, and opens by itself.
+- **What a search found.** A web search keeps up to three pages it found with its step, and a page read keeps the address
+  a redirect took it to (lina#686). They stay with the step in the history, so they are there after a reload. Opened,
+  the step shows one line per page under its input: the site and the title (`forum.restic.net · Retry a failed backup`), or the
+  address when there is no title, behind a thin line on the left. A step that found pages opens even when it is the
+  turn's only step. The pages are written by the web, not the owner: the core marks them untrusted and masks them like
+  other tool output, the app draws them as plain text and never as links, and the model is not sent them.
 - **Code.** A head row with the language and a copy button, then numbered lines. The numbers are not part of the text that
   is copied or selected.
 - **Tables.** A header row, stripes, numbers aligned right, and sideways scrolling inside the table's own box.

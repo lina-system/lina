@@ -583,6 +583,60 @@ fn a_repository_missing_its_head_comes_back() {
 }
 
 #[test]
+fn a_lone_file_removed_from_git_comes_back_and_never_over_a_newer_one() {
+    for name in ["config", "HEAD", "index"] {
+        let room = Room::new();
+        room.repo();
+        let path = room.work.join(".git").join(name);
+        let (bytes, staged) = (
+            fs::read(&path).unwrap(),
+            git(&room.work, &["ls-files", "-s"]),
+        );
+        let text = format!("rm .git/{name}");
+        let [before, _, undone] = room.round(&text);
+        assert_eq!(before, undone, "{name}");
+        assert_eq!(git(&room.work, &["ls-files", "-s"]), staged, "{name}");
+        if name != "index" {
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{name}");
+        }
+        let mut handle = room.kept(&text);
+        room.sh(&text);
+        handle.after = Some(prints(&room.kept, &handle));
+        fs::write(&path, "newer").unwrap();
+        assert!(
+            matches!(restore(&room.kept, &handle), Err(Unrestored::Changed(p)) if p.contains(&path)),
+            "{name}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"newer", "{name}");
+    }
+}
+
+#[test]
+fn a_packed_ref_moved_after_the_command_is_never_put_back_to_its_old_value() {
+    let room = Room::new();
+    room.repo();
+    git(&room.work, &["tag", "v1"]);
+    let first = git(&room.work, &["rev-parse", "v1"]);
+    let [before, _, undone] = room.round("git pack-refs --all");
+    assert_eq!(before, undone);
+    assert_eq!(git(&room.work, &["rev-parse", "v1"]), first);
+
+    let text = "git pack-refs --all";
+    let mut handle = room.kept(text);
+    room.sh(text);
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("git commit -q --allow-empty -m newer && git tag -f v1 && git pack-refs --all");
+    let newer = git(&room.work, &["rev-parse", "v1"]);
+    assert_ne!(newer, first);
+    let tag = room.work.join(".git/refs/tags/v1");
+    assert!(
+        matches!(restore(&room.kept, &handle), Err(Unrestored::Changed(p)) if p.contains(&tag)),
+        "the newer tag was not reported"
+    );
+    assert_eq!(git(&room.work, &["rev-parse", "v1"]), newer);
+}
+
+#[test]
 fn stored_files_of_a_snapshot_being_made_are_not_collected() {
     let room = Room::new();
     room.put(TREE);
@@ -637,6 +691,47 @@ fn folders_a_build_makes_again_are_left_out_of_a_work_tree_and_nothing_else() {
             .any(|n| n.starts_with("target") || n.starts_with("node_modules")),
         "{names:?}"
     );
+}
+
+#[test]
+fn a_path_named_inside_a_build_folder_is_kept_in_every_spelling() {
+    let room = Room::new();
+    room.repo();
+    let notes = room.work.join("build/notes.txt");
+    for text in [
+        "rm 'build/my notes.txt'",
+        "rm 'build/my 'notes.txt",
+        "rm build/my\\ notes.txt",
+        "rm \"build/my \"notes.txt",
+        "echo $(rm 'build/my notes.txt')",
+        "echo \"$(rm 'build/my notes.txt')\"",
+        "echo `rm \"build/my notes.txt\"`",
+    ] {
+        room.put(&[("build/my notes.txt", "spaced notes")]);
+        let [before, ran, after] = room.round(text);
+        assert_ne!(before, ran, "{text}");
+        assert_eq!(before, after, "{text}");
+    }
+    for text in [
+        "rm build/notes.txt".to_owned(),
+        "rm ./build/notes.txt".to_owned(),
+        "rm 'build/notes.txt'".to_owned(),
+        "rm \"build\"/notes.txt".to_owned(),
+        "mkdir -p src && rm src/../build/notes.txt".to_owned(),
+        "printf changed >build/notes.txt".to_owned(),
+        "printf more>>build/notes.txt".to_owned(),
+        "true&&rm build/notes.txt".to_owned(),
+        "echo $(rm build/notes.txt)".to_owned(),
+        "echo `rm build/notes.txt`".to_owned(),
+        "echo \"$(rm 'build/notes.txt')\"".to_owned(),
+        format!("rm {}", notes.display()),
+        format!("rm '{}'", notes.display()),
+    ] {
+        room.put(&[("build/notes.txt", "untracked notes")]);
+        let [before, ran, after] = room.round(&text);
+        assert_ne!(before, ran, "{text}");
+        assert_eq!(before, after, "{text}");
+    }
 }
 
 #[test]
@@ -861,6 +956,39 @@ fn reads_the_scratch_folder_the_home_and_the_store_are_not_kept() {
         command("rm -rf /", &room.place()),
         Err(Unkept::Inside(_))
     ));
+}
+
+/// A path written through a symlink to it (on macOS `/tmp` is `/private/tmp`) is the same place: the store, the core's
+/// folder, the scratch folder and the home folder are told apart by where a path leads, not how it is spelled.
+#[test]
+fn a_path_through_a_symlink_is_judged_where_it_leads() {
+    let room = Room::new();
+    let link = room.root.with_extension("link");
+    std::os::unix::fs::symlink(&room.root, &link).unwrap();
+    let core = room.kept.parent().unwrap();
+    fs::create_dir_all(core.join("engine")).unwrap();
+    fs::write(room.scratch.join("draft"), "x").unwrap();
+    let via = |p: &Path| link.join(p.strip_prefix(&room.root).unwrap());
+    assert!(matches!(
+        command(
+            &format!("rm -rf {}", via(&room.kept).display()),
+            &room.place()
+        ),
+        Err(Unkept::Inside(_))
+    ));
+    assert_eq!(
+        command(
+            &format!("rm -rf {}", via(&room.home).display()),
+            &room.place()
+        ),
+        Err(Unkept::Inside(room.home.clone()))
+    );
+    for named in [core.join("engine"), room.scratch.join("draft")] {
+        let handle = room.kept(&format!("rm -rf {}", via(&named).display()));
+        let roots: Vec<&Path> = handle.roots.iter().map(|r| r.path.as_path()).collect();
+        assert_eq!(roots, [room.work.as_path()], "{}", named.display());
+    }
+    fs::remove_file(link).unwrap();
 }
 
 #[test]

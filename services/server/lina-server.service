@@ -1,0 +1,12 @@
+[Unit]
+Description=LINA server
+
+[Service]
+Type=simple
+EnvironmentFile=%h/lina-server/env
+ExecStart=%h/lina-server/lina-core serve --listen ${LINA_LISTEN} --engine %h/lina-server/lina-engine --forge file://%h/lina-server/repos/{repo}.git --app %h/lina-server/app $LINA_SERVE_FLAGS
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

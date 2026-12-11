@@ -8,6 +8,7 @@ use crate::forge::Git;
 use crate::model::{Embedding, Magpie};
 use crate::permissions::secrets::Vault;
 use crate::store::Store;
+use crate::talk::running::Running;
 use crate::talk::shells::Shells;
 use crate::talk::steer::Steers;
 
@@ -24,6 +25,7 @@ pub struct Services {
     pub home: PathBuf,
     pub model: Magpie,
     pub refine: Notify,
+    pub running: Running,
     pub secrets: Option<Arc<Vault>>,
     pub shells: Shells,
     pub steers: Steers,

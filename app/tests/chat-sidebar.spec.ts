@@ -119,7 +119,7 @@ test.describe("the chat list", () => {
     await page.setViewportSize({ width: page.viewportSize()!.width, height: 330 });
     await openList(page);
     const [foot, rows] = [byId(page, "sidebar-foot"), page.locator(".sidebar-scroll")];
-    await expectVisible(foot.getByTestId("person"), foot.getByTestId("nav-desk"), foot.getByTestId("nav-settings"));
+    await expectVisible(foot.getByTestId("person"), foot.getByTestId("nav-desk"), foot.getByTestId("nav-nodes"), foot.getByTestId("nav-settings"));
     const reach = await rows.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
     expect(reach.scroll, "the rows are longer than their room").toBeGreaterThan(reach.client);
     const before = (await foot.boundingBox())!;
@@ -360,7 +360,7 @@ test("a window too narrow for the chat and the sidebar shows the sheet form", as
 });
 
 test("screen text: the list, the search, the chat's head and the sidebar's agent page and activity add no sentence", async ({ page }, info) => {
-  const LABELS = new Set(["할 일", "에이전트", "검색", "활동", "닫기", "목표", "보고서", "데스크", "설정", "LINA"]);
+  const LABELS = new Set(["할 일", "에이전트", "검색", "활동", "닫기", "목표", "보고서", "데스크", "노드", "설정", "LINA"]);
   const STATE = /^(진행 중|예정|대기|결정 필요|결정 대기|문제 생김|중단됨|완료)( · .+)?$/;
   const phone = onPhone(info);
   await openList(page);
