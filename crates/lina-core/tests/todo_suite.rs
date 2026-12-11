@@ -1173,7 +1173,9 @@ async fn planning_secrets_requires_vault_and_valid_items() {
         {"item": "mail", "field": "key", "env": "MAIL_KEY_FILE", "file": true},
     ]);
     let p1 = secret_plan(secret_task(None, nope));
-    let p2 = secret_plan(secret_task(Some("subagent"), mail.clone()));
+    let mut handed = secret_task(None, mail.clone());
+    handed["agent"] = json!("beta");
+    let p2 = secret_plan(handed);
     let p3 = secret_plan(secret_task(None, mail));
     let rep2 = vec![p1, p2, p3, ("goal", text("Task 1 signs in."))];
     let m2 = Magpie::keyed(session, rep2);
@@ -1181,7 +1183,7 @@ async fn planning_secrets_requires_vault_and_valid_items() {
 
     let want_res = [
         json!({"error": "No item is titled \"nope\" in this install's vault."}),
-        json!({"error": "the task 'Sign in' is a subagent or a handed part and takes no secrets"}),
+        json!({"error": "the part 'Sign in' is handed to an agent and takes no secrets"}),
         json!({"tasks": [{"n": 1, "title": "Sign in"}]}),
     ];
     assert!(results(&m2, 4).await == want_res);
