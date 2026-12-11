@@ -44,8 +44,12 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 The `dev` merge queue verifies every merge commit before it lands on `dev`, so `ci.yml` splits work across events instead of running the same jobs twice.
 
 - **Pull request and `merge_group`:** run `Lint`, `Rust tests (Linux)`, `Engine contract`, `Engine contract (goal)`, `Engine checks`, the three `Engine add-on and binary` targets, the six `Engine tests` buckets, `CI script tests`, `Library script tests`, `LINA Helper (macOS)`, `App (build, test and capture)`, `App glasses lens (simulator)`, and `Rust tests (macOS)` on macOS-specific changes. In `merge_group`, `scripts/ci/queue_tested.py` skips any lane job that already passed on an identical pull-request tree.
-- **Push to `dev`:** skips the merge-queue jobs above and runs post-merge verification and release builds only: `Rust tests (macOS)`, `Rust tests (Linux arm64)`, `Linux binaries (x64)`, `Linux binaries (arm64)`, and the three `Engine add-on and binary` targets when the `engine` lane changed (warming the `dev` add-on cache). A pull request with the `dev-red-fix` label also runs these post-merge jobs so a fix proves itself before merging.
+- **Push to `dev`:** skips the merge-queue jobs above and runs post-merge verification and release builds only: `Rust tests (macOS)`, `Rust tests (Linux arm64)`, `Linux binaries (x64)`, `Linux binaries (arm64)`, the three `Engine add-on and binary` targets when the `engine` lane changed (warming the `dev` add-on cache), and `Test image cache (x64)`. A pull request with the `dev-red-fix` label also runs these post-merge jobs so a fix proves itself before merging.
 - **`workflow_dispatch`:** runs every job as a full manual sweep.
+
+## The tests' Postgres image
+
+`Rust tests (Linux)`, `Rust tests (Linux arm64)`, `Engine contract` and `Engine contract (goal)` start Postgres from the pinned `pgvector/pgvector` image of `services/store/compose.yaml`. Before their tests, `.github/actions/test-image` (`scripts/ci/test_image.py`) loads it from the Actions cache, keyed by OS, architecture and the pinned digest, and keeps it only when its id is the one recorded when it was pulled by that digest. On a miss it pulls the image by its digest, up to five times with 15, 30, 60 and 120 seconds between attempts, each failure a warning that names the pull, and checks the digest. It names the image `lina-test-postgres:<digest>` in `LINA_TEST_IMAGE`, which the tests' `support` module runs instead of pulling. A push to `dev` saves the image to `dev`'s cache (`Test image cache (x64)`, and `Rust tests (Linux arm64)` for arm64), which pull requests and queue entries read.
 
 ## Runners and toolchain
 

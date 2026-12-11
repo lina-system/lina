@@ -102,8 +102,12 @@ fn owner_dsn(port: &str, database: &str) -> String {
     format!("host=127.0.0.1 port={port} user=lina password={OWNER_PASSWORD} dbname={database}")
 }
 
-/// The db service's image line, so the tests always run the image the store runs.
-fn image() -> &'static str {
+/// The db service's image line, so the tests always run the image the store runs. On CI, `LINA_TEST_IMAGE` names the
+/// same image already on the runner (scripts/ci/test_image.py checks its digest), so a test never pulls it.
+fn image() -> String {
+    if let Ok(local) = std::env::var("LINA_TEST_IMAGE") {
+        return local;
+    }
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../services/store/compose.yaml"
@@ -115,6 +119,7 @@ fn image() -> &'static str {
             .filter(|image| image.starts_with("pgvector/pgvector:"))
     })
     .unwrap()
+    .to_owned()
 }
 
 fn initdb() -> PathBuf {
@@ -315,6 +320,7 @@ fn start_container(name: String) -> Store {
     static REAPED: Once = Once::new();
     REAPED.call_once(reap_dead_containers);
     let watchdog = watchdog(r#"cat >/dev/null; docker rm --force "$1""#, &[&name]);
+    let image = image();
 
     run(docker(&["run", "--detach", "--rm", "--name", &name])
         .args(["--publish", "127.0.0.1::5432"])
@@ -328,7 +334,7 @@ fn start_container(name: String) -> Store {
             initdb().display()
         ))
         .args([
-            image(),
+            image.as_str(),
             "postgres",
             "-c",
             "fsync=off",

@@ -239,7 +239,7 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
     expected.extend(tasks.iter().map(|(t, _)| ("task".to_owned(), *t, 1)));
     expected.extend(runs.iter().map(|r| ("run".to_owned(), r.id.0, 1)));
     expected.sort();
-    let esql = "SELECT kind, id::uuid, count(*) FROM public.events WHERE source = 'work' GROUP BY kind, id";
+    let esql = "SELECT kind, id::uuid, count(*) FROM public.events WHERE source = 'goals' GROUP BY kind, id";
     let mut events: Vec<(String, Uuid, i64)> = query(&s, esql, &[])
         .await
         .into_iter()

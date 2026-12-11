@@ -10,7 +10,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoticeId(pub Uuid);
 
-const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('work', 'notice', $1)";
+const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', 'notice', $1)";
 
 async fn lock(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute(events::LOCK, &[]).await?;

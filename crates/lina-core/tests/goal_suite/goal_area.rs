@@ -37,7 +37,7 @@ async fn standing(s: &Store, title: &str) -> (Uuid, Option<String>, String) {
 }
 async fn work_events(s: &Store, goal: Uuid) -> i64 {
     let sql =
-        "SELECT count(*) FROM public.events WHERE source = 'work' AND kind = 'goal' AND id = $1";
+        "SELECT count(*) FROM public.events WHERE source = 'goals' AND kind = 'goal' AND id = $1";
     q1(s, sql, &[&goal.to_string()]).await
 }
 async fn assert_standing(
