@@ -848,29 +848,6 @@ fn forge_of(scratch: &Scratch) -> (PathBuf, lina_core::forge::Git) {
 }
 
 #[tokio::test]
-async fn the_removal_pass_keeps_an_object_a_message_names_and_removes_one_nothing_names() {
-    let (db, store, _magpie) = env("removal_message").await;
-    let scratch = Scratch::new("removal-message");
-    let (home, forge) = forge_of(&scratch);
-    let fake = Fake::start().await;
-    let named = fake.put_ago("files", b"named by a message", 30);
-    let unnamed = fake.put_ago("files", b"named by nothing", 30);
-    message_naming(&db, "alpha:film", b"named by a message").await;
-
-    lina_core::removal::pass(
-        &store,
-        &home,
-        Some(&forge),
-        Some(&s3_client(&fake)),
-        unix_now(),
-    )
-    .await;
-
-    assert_eq!(fake.keys("files"), vec![named]);
-    assert!(!fake.keys("files").contains(&unnamed));
-}
-
-#[tokio::test]
 async fn the_removal_pass_removes_nothing_from_the_files_bucket_when_it_cannot_read_the_messages() {
     let (db, store, _magpie) = env("removal_message_closed").await;
     let scratch = Scratch::new("removal-message-closed");

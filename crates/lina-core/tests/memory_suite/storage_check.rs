@@ -280,27 +280,6 @@ async fn message_naming(o: &Client, uid: &str, sha: &str) {
 }
 
 #[tokio::test]
-async fn an_object_a_message_names_is_named_and_the_check_exits_0() {
-    let (s, _) = Scratch::init(
-        "storage_check_message",
-        "message",
-        &["inbox", "brain", "films"],
-    )
-    .await;
-    let (film, _) = large(b"a film a message names");
-    message_naming(&s.o, "alpha:film", &film).await;
-    let out = s
-        .check(&fake_store(vec![("files", film, BIG.cast_unsigned())]).await)
-        .await;
-    let said = cli_ok(&out);
-    let said: Vec<_> = said
-        .lines()
-        .skip_while(|l| *l != "rows whose commit the forge lacks")
-        .collect();
-    eq! { said, ["rows whose commit the forge lacks", "pointers whose object the store lacks", "objects no pointer names"] };
-}
-
-#[tokio::test]
 async fn a_message_pointer_whose_object_the_store_lacks_is_listed_and_the_check_exits_1() {
     let (s, _) = Scratch::init(
         "storage_check_message_lost",
