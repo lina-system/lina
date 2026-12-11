@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # add_notices.sh ARCHIVE DIR: copies every licence and notice file LICENSES/release-notices.txt lists for ARCHIVE
-# (lina-core or app) into DIR/licenses/, each at its path in this repository, so two files of one name do not meet.
+# (lina-server or lina-engine) into DIR/licenses/, each at its path in this repository, so two files of one name do not meet.
 # Fails when the list names no file for ARCHIVE or a listed file is missing.
 set -euo pipefail
 

@@ -15,9 +15,9 @@ sys.path.insert(0, str(REPO / "scripts" / "ci"))
 import check_ported_notices as cpn
 
 HEAD = "| " + " | ".join(cpn.COLUMNS) + " |\n|" + " --- |" * len(cpn.COLUMNS) + "\n"
-ROW = "| Vendor | `vendor/` | example.org | MIT | `vendor/LICENSE` | None | `lina-core` | Keep. |\n"
+ROW = "| Vendor | `vendor/` | example.org | MIT | `vendor/LICENSE` | None | `lina-server` | Keep. |\n"
 OWN = "| Path | What |\n| --- | --- |\n| `LICENSE` | Own. |\n"
-RELEASE = "LICENSE lina-core lina-engine app\nvendor/LICENSE lina-core\n"
+RELEASE = "LICENSE lina-server lina-engine\nvendor/LICENSE lina-server\n"
 
 
 def _tree(root: Path, files: dict[str, str]) -> Path:
@@ -69,7 +69,7 @@ def test_a_new_inherited_source_with_no_row_fails_by_its_path(tmp_path, files, n
         (ROW.replace("`vendor/LICENSE`", "in the files"), "names no notice file"),
         (ROW.replace("`vendor/LICENSE`", " "), "empty or missing cell"),
         (ROW.replace("`vendor/LICENSE`", "`vendor/NOTICE`"), "vendor/NOTICE, which does not exist"),
-        (ROW.replace("`lina-core`", "everywhere"), "ships in 'everywhere'"),
+        (ROW.replace("`lina-server`", "everywhere"), "ships in 'everywhere'"),
     ],
 )
 def test_a_row_with_no_notice_or_no_archive_fails(tmp_path, row, said):
@@ -78,8 +78,8 @@ def test_a_row_with_no_notice_or_no_archive_fails(tmp_path, row, said):
 
 
 def test_a_shipped_slices_notice_missing_from_the_release_list_fails(tmp_path):
-    errors = cpn.check(_tree(tmp_path, {cpn.RELEASE_LIST: "LICENSE lina-core lina-engine app\n"}))
-    assert errors == [f"{cpn.RELEASE_LIST}: the archive lina-core must carry vendor/LICENSE ({cpn.TABLE})"]
+    errors = cpn.check(_tree(tmp_path, {cpn.RELEASE_LIST: "LICENSE lina-server lina-engine\n"}))
+    assert errors == [f"{cpn.RELEASE_LIST}: the archive lina-server must carry vendor/LICENSE ({cpn.TABLE})"]
 
 
 def test_without_the_table_the_check_fails(tmp_path):
@@ -91,6 +91,6 @@ def test_without_the_table_the_check_fails(tmp_path):
 def test_a_license_file_carried_by_release_list_for_package_deps_passes(tmp_path):
     files = {
         "LICENSES/Apache-2.0.txt": "Apache-2.0\n",
-        cpn.RELEASE_LIST: RELEASE + "LICENSES/Apache-2.0.txt app\n",
+        cpn.RELEASE_LIST: RELEASE + "LICENSES/Apache-2.0.txt lina-server\n",
     }
     assert cpn.check(_tree(tmp_path, files)) == []
