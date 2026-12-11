@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{
     Content, Decision, GoalId, Kind, Origin, TaskId, TodoId, decision_add, emit, event, exec,
-    exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
+    exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
 };
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -120,7 +120,9 @@ const STATE: &str = "SELECT state, options, recommend, goal_id, judgement,
 /// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
 const UNDEFAULT: &str =
     "UPDATE goals.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
-    WHERE todo_id = $1 AND state = 'done' AND ended_by = 'core' AND answer = recommend";
+    WHERE todo_id = $1 AND state = 'done' AND ended_by = 'core' AND answer = recommend
+        AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))";
+const NO_WAIT: &str = "UPDATE goals.todos SET auto_at = NULL WHERE todo_id = $1";
 const CORRECTED: &str = "UPDATE goals.todos SET note = $2 WHERE todo_id = $1 AND goal_id IS NULL";
 const IS_ITEM: &str = "SELECT EXISTS (SELECT FROM goals.items WHERE item_id = $1)";
 const RECOMMENDED: &str = "SELECT todo_id, recommend FROM goals.todos
@@ -579,6 +581,7 @@ pub async fn went_ahead(
     judgement: bool,
 ) -> Result<(), StoreError> {
     touch(tx, goal).await?;
+    exec(tx, NO_WAIT, &[&todo.0]).await?;
     let sentence = format!("{what} -> {recommend}");
     let decision = Decision {
         content: Content::Sentence(&sentence),
@@ -682,8 +685,9 @@ pub async fn todo_answer(
     };
     let rest = matches!(answer, Answer::Rest);
     let mut ended = Vec::new();
-    if defaulted {
-        exec(tx, UNDEFAULT, &[&todo.0]).await?;
+    // The same question asked again since has its own open card, which is the one to answer.
+    if defaulted && !exec_hit(tx, UNDEFAULT, &[&todo.0]).await? {
+        return Ok(Answered::NotOpen);
     }
     person_close(tx, todo, closing, rest, &mut ended).await?;
     // On a goal the decision rows record the correction (crate::goals::todo_close); elsewhere the to-do does.

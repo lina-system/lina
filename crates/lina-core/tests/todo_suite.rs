@@ -1817,6 +1817,13 @@ async fn a_goal_naming_its_agents_decision_the_same_makes_it_the_goals_one_card(
     let held_msg = twin_held(todo, "your conversation");
     let (r1, r2) = (result_of(&m, "goal", 1), result_of(&m, "goal", 2));
     assert!(r1["held"] == held_msg && r2 == json!({"todo": todo, "go_on_with": EARLIER}));
+    let tq = "SELECT tier FROM goals.decisions WHERE todo_id = $1 AND origin = 'default'";
+    let tier: Option<i16> = one_id(&s, tq, todo).await;
+    assert_eq!(
+        tier,
+        Some(3),
+        "the merged judgement went ahead without its tier"
+    );
     let oid = todo_by_what(&s, other).await;
     answer(&c, oid, json!({"text": "Yes."})).await;
     wait_goal(&m, 4).await;
@@ -2262,5 +2269,61 @@ async fn a_goal_question_that_goes_ahead_lets_its_task_start_with_the_recommenda
         item_state(&s, todo).await,
         "waiting",
         "the card stays open for the person"
+    );
+}
+
+#[tokio::test]
+async fn a_defaulted_question_asked_again_is_answered_on_its_new_card_not_the_old_one() {
+    let (_db, s) = store("todo_default_asked_again").await;
+    let key = format!("question:{}:day", Uuid::new_v4());
+    let opts = ["Monday".to_owned(), "Tuesday".to_owned()];
+    let ask = || {
+        let mut n = new_todo(None, None, "Which day?", &opts);
+        (n.recommend, n.once_key) = ("Monday", Some(key.as_str()));
+        n
+    };
+    let old = insert_todo(&s, ask()).await;
+    shared(&s, async |tx| {
+        goals::todo_default(tx, old).await.map(|_| ())
+    })
+    .await;
+    let new = insert_todo(&s, ask()).await;
+    let answered = shared(&s, async |tx| {
+        goals::todo_answer(tx, old, goals::Answer::Option("Tuesday")).await
+    })
+    .await;
+    assert_eq!(answered, goals::Answered::NotOpen);
+    let open: String = one_id(
+        &s,
+        "SELECT state FROM goals.todos WHERE todo_id = $1",
+        new.0,
+    )
+    .await;
+    assert_eq!(open, "open");
+}
+
+#[tokio::test]
+async fn a_question_that_goes_ahead_in_its_goal_stops_its_conversation_wait() {
+    let (_db, s) = store("todo_default_wait_cleared").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut new = new_todo(Some(goal), None, "Which wood?", &opts);
+    (new.why, new.recommend) = ("The cut waits on it.", "Oak");
+    let todo = insert_todo(&s, new).await;
+    let later = SystemTime::now() + Duration::from_secs(300);
+    shared(&s, async |tx| {
+        goals::todo_wait(tx, todo, later).await?;
+        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak", false).await
+    })
+    .await;
+    let waits: bool = one_id(
+        &s,
+        "SELECT auto_at IS NOT NULL FROM goals.todos WHERE todo_id = $1",
+        todo.0,
+    )
+    .await;
+    assert!(
+        !waits,
+        "a question that went ahead in its goal still waits to go ahead again"
     );
 }
