@@ -400,7 +400,7 @@ fn serve_avatar(
 fn stored_avatar(home: &FsPath, agent: &str) -> Option<(&'static str, Vec<u8>)> {
     let profile = match agent {
         "default" => home.to_path_buf(),
-        agent => home.join("profiles").join(agent),
+        agent => home.join("agents").join(agent),
     }
     .canonicalize()
     .ok()?;

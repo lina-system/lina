@@ -264,7 +264,7 @@ async fn a_run_is_given_only_the_skills_its_agent_s_role_may_start() {
         "plan-only/SKILL.md",
         "---\nname: plan-only\nroles: [planner]\n---\n",
     );
-    let profile = c.home.join("profiles/alpha/skills");
+    let profile = c.home.join("agents/alpha/skills");
     for (dir, body) in [
         (
             "ship",

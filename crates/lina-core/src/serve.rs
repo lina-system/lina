@@ -45,7 +45,7 @@ use url::form_urlencoded;
 use uuid::Uuid;
 
 use crate::{
-    events,
+    agent_folders, events,
     forge::Git,
     large_files::LargeFiles,
     memory::refine,
@@ -200,6 +200,13 @@ impl IntoResponse for Refusal {
 }
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
+    for agent in agent_folders::adopt(&core.home)? {
+        eprintln!(
+            "lina-core: moved {0}/profiles/{1} to {0}/agents/{1}",
+            core.home.display(),
+            agent
+        );
+    }
     // A crash can leave a forge call's clone behind, and no call is running yet.
     if let Some(forge) = &core.forge
         && let Err(error) = tokio::fs::remove_dir_all(&forge.scratch).await
