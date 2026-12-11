@@ -35,6 +35,8 @@ describe("router parsing, work-only remapping, motion, base/chatSide and side st
     expect(defaultListFor({ name: "talk", id: "ag-1" })).toEqual({ name: "talks" });
     expect(["#/talk", "#/talk/ag-1", "#/", "#/goals/G1", "#/items/T4", "#/todos", "#/settings", "#/settings/runner/codex"].map((s) => tabOf(parse(s)))).toEqual(["talk", "talk", "talk", "work", "work", "work", "status", "status"]);
 
+    expect([parse("#/nodes"), href({ name: "nodes" }), tabOf(parse("#/nodes")), parse("#/nodes", true)]).toEqual([{ name: "nodes" }, "#/nodes", "status", { name: "todos" }]);
+
     const sides = {
       "#/talk/ag-1/me": { kind: "agent" },
       "#/talk/ag-1/activity": { kind: "activity" },
@@ -53,7 +55,7 @@ describe("router parsing, work-only remapping, motion, base/chatSide and side st
     expect(href({ name: "talk", id: "ag-1", side: { kind: "report", id: "R1", version: 3 }, card: "C 1" })).toBe("#/talk/ag-1/reports/R1?v=3&card=C+1");
     expect(parse("#/talk/ag-1?goal=G1")).toEqual({ name: "talk", id: "ag-1", side: { kind: "item", id: "G1" } });
 
-    const hidden = ["#/talk", "#/talk/ag-1", "#/talk/ag-1?goal=G1", "#/talk/ag-1/activity", "#/settings", "#/settings/runner/codex", "#/reports/rep_1", "#/reports/rep_1?v=2"];
+    const hidden = ["#/talk", "#/talk/ag-1", "#/talk/ag-1?goal=G1", "#/talk/ag-1/activity", "#/settings", "#/settings/runner/codex", "#/nodes", "#/reports/rep_1", "#/reports/rep_1?v=2"];
     for (const s of hidden) { expect(parse(s, true)).toEqual({ name: "todos" }); expect(isHiddenInWork(parse(s, false).name)).toBe(true); }
     expect([parse("#/", true), parse("#/goals/G1", true), parse("#/items/T4", true)]).toEqual([{ name: "todos" }, { name: "goal", id: "G1" }, { name: "item", id: "T4" }]);
   });

@@ -7,7 +7,7 @@ import { sidebarAgents, type Agent, type Model } from "../model";
 import type { AgentGoals } from "../model/items";
 import { href, linkClick, navigate, type Route } from "../router";
 import { containsText } from "../text-match";
-import { DoneIcon, GearIcon, ReportIcon, SearchIcon } from "../ui/icons";
+import { DoneIcon, GearIcon, NodeIcon, ReportIcon, SearchIcon } from "../ui/icons";
 import { InstallLabel } from "../ui/install-label";
 import { AgentMark, CountPair, Disclosure, PersonFace, useApp, useDismiss } from "../ui/parts";
 import { useSideNav } from "../ui/side-nav";
@@ -82,7 +82,7 @@ export function AppSidebar({ current }: { current?: Route }) {
       </div>
       <footer class="sidebar-foot" data-testid="sidebar-foot">
         <PersonFace />
-        <ul class="nav-group"><NavRow to={{ name: "desk" }} icon={<ReportIcon />} label={W.desk} current={is("desk")} testid="nav-desk" /><NavRow to={{ name: "settings" }} icon={<GearIcon />} label={W.settings} current={is("settings") || is("setting")} testid="nav-settings" /></ul>
+        <ul class="nav-group"><NavRow to={{ name: "desk" }} icon={<ReportIcon />} label={W.desk} current={is("desk")} testid="nav-desk" /><NavRow to={{ name: "nodes" }} icon={<NodeIcon />} label={W.nodes} current={is("nodes")} testid="nav-nodes" /><NavRow to={{ name: "settings" }} icon={<GearIcon />} label={W.settings} current={is("settings") || is("setting")} testid="nav-settings" /></ul>
       </footer>
       {searching ? <SearchPalette onClose={() => setSearching(false)} /> : null}
     </nav>

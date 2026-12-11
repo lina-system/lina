@@ -38,6 +38,13 @@ const goalRow = (f: Fields & { purpose?: string; direction: string; counts?: Goa
 const taskRow = (f: Fields & { n: number; purpose?: string; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(f, false), kind: "task", task: { n: f.n, purpose: f.purpose ?? null, done_when: f.doneWhen, after: f.after ?? [], runs: f.runs } });
 const todoRow = (f: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({ ...common({ ...f, state: "waiting" }, true), kind: "todo", todo: { options: f.options ?? [], recommend: f.recommend ?? "", reason: f.reason ?? "", material: f.material ?? "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: f.goal || f.options ? "agent" : "person", judgement: false, endable: !(f.goal || f.options) } });
 
+type Machine = Scene["devices"]["nodes"][number];
+type Failure = NonNullable<Machine["runners"][number]["failure"]>;
+export const machineRow = (name: string, keeper: string, seenAt: number | null, cap: number, running: number, runners: string[], failing: Readonly<Record<string, Failure>> = {}): Machine => ({
+  name, keeper, joined: seenAt !== null, seenAt, cap, running, os: "linux", arch: "x86_64", cpus: 8, memory: 16384, steady: true, fastLink: true, unconfined: [], userSetup: [], gpus: [],
+  runners: runners.map((r) => ({ name: r, state: failing[r] ? "failing" : "passing", failure: failing[r] ?? null, signIn: failing[r]?.kind === "no_token" ? "needs_person" : "signed_in", signingIn: false })),
+});
+
 export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptions): Scene {
   const { now } = options, rng = mulberry32(seed), names = shuffle(rng, AGENT_NAMES).slice(0, options.delegatedTodos ? 4 : 3), machines = shuffle(rng, MACHINE_NAMES).slice(0, 3);
   const agentModels: Pick<AgentCard, "model" | "reasoning_effort">[] = [{ model: "anthropic/model-a", reasoning_effort: "high" }, { model: "openai/model-c", reasoning_effort: "medium" }];
@@ -128,12 +135,6 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     }
   }
   const filesName = MACHINE_NAMES.find((n) => !machines.includes(n)) ?? MACHINE_NAMES[0];
-  type Machine = Scene["devices"]["nodes"][number];
-  type Failure = NonNullable<Machine["runners"][number]["failure"]>;
-  const machineRow = (name: string, keeper: string, seenAt: number | null, cap: number, running: number, runners: string[], failing: Readonly<Record<string, Failure>> = {}): Machine => ({
-    name, keeper, joined: seenAt !== null, seenAt, cap, running, os: "linux", arch: "x86_64", cpus: 8, memory: 16384, steady: true, fastLink: true, unconfined: [], userSetup: [], gpus: [],
-    runners: runners.map((r) => ({ name: r, state: failing[r] ? "failing" : "passing", failure: failing[r] ?? null, signIn: failing[r]?.kind === "no_token" ? "needs_person" : "signed_in", signingIn: false })),
-  });
   return {
     now, rows, agents: { agents }, reports: {},
     devices: { version: 1, at: now, nodes: [
