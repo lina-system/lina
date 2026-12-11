@@ -52,6 +52,8 @@ mod nightly;
 mod pages;
 #[path = "talk/point.rs"]
 mod point;
+#[path = "talk/question_default.rs"]
+mod question_default;
 #[path = "talk/read_file.rs"]
 mod read_file;
 #[path = "talk/references.rs"]

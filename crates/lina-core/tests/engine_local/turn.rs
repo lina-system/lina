@@ -336,7 +336,9 @@ async fn the_engine_opens_at_the_turns_effort() {
 
 fn arguments(tool: &str) -> Value {
     match tool {
-        "clarify" => json!({"question": "Which day?", "choices": ["Monday", "Friday"]}),
+        "clarify" => {
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"})
+        }
         "goal_open" => {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries"})
         }
@@ -499,17 +501,17 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
 }
 
 #[tokio::test]
-async fn a_write_to_an_instruction_file_is_a_card_named_by_the_file_the_engine_resolved() {
+async fn a_write_to_a_git_config_is_a_card_named_by_the_file_the_engine_resolved() {
     let c = TurnCtx::new("write_card").await;
     let dir = c.stand_in.record.parent().unwrap();
-    let (agents, notes) = (dir.join("AGENTS.md"), dir.join("notes.md"));
+    let (config, notes) = (dir.join(".git/config"), dir.join("notes.md"));
     let asks = json!([
         ask(
-            "w-agents",
+            "w-config",
             "write",
-            json!({"path": "[AGENTS.md]", "content": "be kind"}),
+            json!({"path": "[.git/config]", "content": "[core]"}),
             "write",
-            Some(&[&agents])
+            Some(&[&config])
         ),
         ask(
             "w-notes",
@@ -521,7 +523,7 @@ async fn a_write_to_an_instruction_file_is_a_card_named_by_the_file_the_engine_r
     ]);
     c.post(&awaiting(&asks)).await;
     assert_eq!(c.answer("w-notes")["verdict"], "allow");
-    c.assert_one_card("w-agents").await;
+    c.assert_one_card("w-config").await;
 }
 
 #[tokio::test]
@@ -647,7 +649,8 @@ async fn an_engine_that_dies_leaves_its_last_standard_error_in_the_cores_log_onl
 #[tokio::test]
 async fn a_clarify_call_answers_at_once_and_is_the_persons_todo() {
     let c = TurnCtx::new("clarify").await;
-    let q = json!({"question": "Which day?", "choices": ["Monday", "Friday"]});
+    let q =
+        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
     let stream = c
         .post(&awaiting(&json!([tool_call("q-1", "clarify", q)])))
         .await;
