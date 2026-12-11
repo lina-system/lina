@@ -1,4 +1,4 @@
-//! Agent skills: `<home>/profiles/<agent>/skills` over `<home>/skills`, read from disk each call.
+//! Agent skills: `<home>/agents/<agent>/skills` over `<home>/skills`, read from disk each call.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -69,7 +69,7 @@ enum Variable {
 
 pub fn folders(home: &Path, agent: &AgentId) -> [PathBuf; 2] {
     [
-        home.join("profiles").join(agent.as_str()).join("skills"),
+        home.join("agents").join(agent.as_str()).join("skills"),
         home.join("skills"),
     ]
 }
@@ -124,7 +124,7 @@ pub fn kept_from(home: &Path, path: &Path, role: &str) -> Option<String> {
     let inside = match below.strip_prefix("skills") {
         Ok(inside) => inside,
         Err(_) => {
-            let mut own = below.strip_prefix("profiles").ok()?.components();
+            let mut own = below.strip_prefix("agents").ok()?.components();
             own.next()?;
             own.as_path().strip_prefix("skills").ok()?
         }

@@ -27,7 +27,7 @@ const ENV_FILES: &[&str] = &[
     ".env", ".env.local", ".env.development", ".env.production", ".env.test", ".env.staging", ".envrc",
 ];
 
-/// Credential stores relative to LINA home and `profiles/<name>`; directories deny everything under them.
+/// Credential stores relative to LINA home and `agents/<name>`; directories deny everything under them.
 #[rustfmt::skip]
 const STORES: &[&str] = &[
     ".env", "auth.json", "auth.lock", ".anthropic_oauth.json", "webhook_subscriptions.json",
@@ -193,18 +193,18 @@ pub(super) fn is_device(path: &Path) -> bool {
         || (p.starts_with("/proc/") && PROC_SUFFIXES.iter().any(|s| p.ends_with(s)))
 }
 
-pub(super) fn profile_roots(home: &Path) -> impl Iterator<Item = PathBuf> {
-    let profiles = fs::read_dir(home.join("profiles"))
+pub(super) fn agent_roots(home: &Path) -> impl Iterator<Item = PathBuf> {
+    let agents = fs::read_dir(home.join("agents"))
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path());
-    iter::once(home.to_owned()).chain(profiles)
+    iter::once(home.to_owned()).chain(agents)
 }
 
 #[rustfmt::skip]
 fn is_store(path: &Path, home: &Path) -> bool {
-    profile_roots(home).any(|root| {
+    agent_roots(home).any(|root| {
         STORES.iter().filter_map(|s| fs::canonicalize(root.join(s)).ok()).any(|s| path.starts_with(s))
     })
 }

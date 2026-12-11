@@ -1,5 +1,5 @@
-#ifndef HERMES_GRANT_H
-#define HERMES_GRANT_H
+#ifndef LINA_GRANT_H
+#define LINA_GRANT_H
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/types.h>

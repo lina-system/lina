@@ -12,7 +12,7 @@ export const SETTINGS_REVISED: Want = [...SETTINGS_ROUTES, ["settingsModels"]];
 export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "readIds">): Want {
   const routes: (readonly [Parameters<Store["get"]>[0], string?])[] = [];
   for (const event of events) {
-    if (event.source === "work") {
+    if (event.source === "goals") {
       if (event.kind === "notice") routes.push(["notices"], ...store.readIds("notices").map((id) => ["notices", id] as const));
       else routes.push(["items"], ...store.readIds("items").map((id) => ["items", id] as const), ["item", event.id], ...(event.kind === "machine" ? ([["devices"]] as const) : []));
     } else if (event.source === "settings") routes.push(...SETTINGS_REVISED);

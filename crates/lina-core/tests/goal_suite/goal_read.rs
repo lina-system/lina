@@ -26,7 +26,7 @@ fn home_with_skill() -> PathBuf {
     let rows = [
         (s0.as_str(), b0.as_str()),
         ("skills/folder-name", b1),
-        ("profiles/alpha/skills/profile-only", b2),
+        ("agents/alpha/skills/profile-only", b2),
     ];
     for (sub, body) in rows {
         let dir = home.join(sub);
