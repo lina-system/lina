@@ -23,6 +23,10 @@ const NAMED: &str = "SELECT native #>> '{kind,key}' FROM talk.messages
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
     ORDER BY message_id DESC LIMIT 1";
 
+/// The label goes on the one reply row the stream showed it above, by its uid.
+const LABEL: &str = "UPDATE talk.messages SET native = coalesce(native, '{}')
+        || jsonb_build_object('kind_label', $2::text) WHERE uid = $1";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Table {
@@ -79,6 +83,11 @@ pub async fn named(
         .await?
         .and_then(|row| row.get(0));
     Ok(key.and_then(|key| get(&key)))
+}
+
+pub async fn label(tx: &Transaction<'_>, uid: &str, phrase: &str) -> Result<(), StoreError> {
+    tx.execute(LABEL, &[&uid, &phrase]).await?;
+    Ok(())
 }
 
 #[cfg(test)]

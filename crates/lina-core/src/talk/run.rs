@@ -31,6 +31,7 @@ use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
+use crate::talk::kinds::{self, Kind as RequestKind, Route as KindRoute};
 use crate::talk::running::Running;
 use crate::talk::split::{Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
@@ -257,6 +258,72 @@ struct Stream<'a> {
     said: HashMap<String, String>,
     /// After a stop, the lines read since; a stopped stream sends no more of an answer.
     late: Option<Vec<String>>,
+    label: Label,
+}
+
+/// Whether and where the turn's reply carries its kind's label (lina#522): only where the agent commits, and in a
+/// turn that opens a goal the goal's card carries it.
+enum Label {
+    Pending {
+        /// The kind the turn named last, and whether a reading came with it.
+        named: Option<(&'static RequestKind, bool)>,
+        /// A call other than the kind, goal and question tools started.
+        worked: bool,
+    },
+    Carded,
+    Given {
+        uid: String,
+        phrase: &'static str,
+    },
+}
+
+impl Label {
+    fn owed(&self) -> Option<&'static str> {
+        match self {
+            Self::Pending {
+                named: Some((kind, reading)),
+                worked,
+            } if *reading || (*worked && kind.route != KindRoute::Answer) => {
+                Some(kind.phrase.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    /// The reply row the label went above, stored so the history can show it again.
+    async fn store(&self, tx: &Transaction<'_>) -> Result<(), StoreError> {
+        match self {
+            Self::Given { uid, phrase } => kinds::label(tx, uid, phrase).await,
+            _ => Ok(()),
+        }
+    }
+
+    fn calling(&mut self, call: &Call) {
+        let Self::Pending { named, .. } = self else {
+            return;
+        };
+        match call.name.as_str() {
+            "kind" => {
+                let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                if let Some(kind) = args["kind"].as_str().and_then(kinds::get) {
+                    let reading = args["reading"]
+                        .as_str()
+                        .is_some_and(|r| !r.trim().is_empty());
+                    *named = Some((kind, reading));
+                }
+            }
+            "goal_open" => *self = Self::Carded,
+            _ => {}
+        }
+    }
+
+    fn started(&mut self, tool: &str) {
+        if let Self::Pending { worked, .. } = self
+            && !matches!(tool, "kind" | "goal_open" | "clarify")
+        {
+            *worked = true;
+        }
+    }
 }
 
 /// Where a tool call stands on the stream. The engine asks the core before it runs one of its tools, and a call the core
@@ -316,6 +383,10 @@ impl<'a> Stream<'a> {
             calls: HashMap::new(),
             said: HashMap::new(),
             late: None,
+            label: Label::Pending {
+                named: None,
+                worked: false,
+            },
         }
     }
 
@@ -423,6 +494,7 @@ impl<'a> Stream<'a> {
         let answer = self.answer.take();
         self.finish_answer(answer, !calls.is_empty());
         for call in calls {
+            self.label.calling(call);
             let call = tool_call(tools, call);
             let id = call.call_id.clone();
             let state = match self.calls.remove(&id) {
@@ -435,7 +507,8 @@ impl<'a> Stream<'a> {
         }
     }
 
-    fn start(&self, call: ToolCall) -> Shown {
+    fn start(&mut self, call: ToolCall) -> Shown {
+        self.label.started(&call.tool_name);
         send(self.frames, Frame::ToolStarted(call.clone()));
         Shown::Open(call)
     }
@@ -464,7 +537,14 @@ impl<'a> Stream<'a> {
                         self.running
                             .start(self.turn.conversation, answer, id.clone());
                     }
-                    msg_started(id)
+                    let label = self.label.owed().filter(|_| self.scope.is_none());
+                    if let Some(phrase) = label {
+                        self.label = Label::Given {
+                            uid: id.clone(),
+                            phrase,
+                        };
+                    }
+                    msg_started(id, label)
                 }
                 Piece::Text(delta) => {
                     let message_id = lines::uid(
@@ -585,7 +665,17 @@ pub async fn run(
         }
     }
     match ended {
-        Ended::Completed => completed(services, &turn, &frames, &stream.started, usage).await,
+        Ended::Completed => {
+            completed(
+                services,
+                &turn,
+                &frames,
+                &stream.started,
+                &stream.label,
+                usage,
+            )
+            .await
+        }
         Ended::Failed(failure) => {
             carry(services, &turn, said, false).await;
             let tail = if stderr.is_empty() {
@@ -612,6 +702,12 @@ pub async fn run(
                 {
                     eprintln!("lina-core: a stopped answer the store held past a stop is not kept");
                 }
+            }
+            if let Err(error) = turn
+                .scoped(&services.store, async |tx| stream.label.store(tx).await)
+                .await
+            {
+                crate::store::report(&error);
             }
             carry(services, &turn, said, true).await;
             let last = interrupt(services, &turn).await;
@@ -1281,12 +1377,12 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
     }
 }
 
-fn msg_started(id: String) -> Frame {
+fn msg_started(id: String, label: Option<&'static str>) -> Frame {
     Frame::MessageStarted {
         id,
         pointer: None,
         call_id: None,
-        label: None,
+        label,
     }
 }
 
@@ -1295,6 +1391,7 @@ async fn completed(
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
     started: &HashSet<String>,
+    label: &Label,
     usage: Option<Value>,
 ) {
     let committed = turn
@@ -1302,6 +1399,7 @@ async fn completed(
             if super::complete(tx, turn, &usage).await? {
                 events::append(tx, &turn.agent).await?;
             }
+            label.store(tx).await?;
             let said: Vec<(String, String)> = tx
                 .query(SAID, &[&turn.id])
                 .await?
@@ -1322,7 +1420,7 @@ async fn completed(
     };
     for (uid, content) in said {
         if !started.contains(&uid) {
-            send(frames, msg_started(uid.clone()));
+            send(frames, msg_started(uid.clone(), None));
             send(
                 frames,
                 Frame::AssistantDelta {

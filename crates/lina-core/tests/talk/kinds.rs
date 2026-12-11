@@ -307,3 +307,54 @@ async fn the_approval_floor_asks_first_under_every_kind_and_the_label_is_the_kin
     want.extend([None, None]);
     assert_eq!(card_labels(&db).await, want);
 }
+
+#[tokio::test]
+async fn a_reply_carries_the_label_only_where_the_agent_commits() {
+    let r = rs! {
+        rcall!("call_k1", kind {"kind": "tidy-up"}),
+        rcall!("call_search", search {"query": "old notes"}),
+        says("The notes are tidy."),
+        rcall!("call_k2", kind {"kind": "tidy-up", "reading": "I read it as: sort the notes into folders and delete none."}),
+        says("I sorted the notes and deleted none."),
+        says("Half past four."),
+        rcall!("call_k4", kind {"kind": "weigh-the-reasons"}),
+        says("Both paths cost the same, so take the shorter one."),
+        rcall!("call_k5", kind {"kind": "explain-simply"}),
+        bash("call_true", "true"),
+        says("It means the build is done."),
+    };
+    let (db, _m, core) = start_alpha("talk_kind_reply", r);
+    let stored = async || -> Vec<(String, String)> {
+        db_rows(&db, "SELECT uid, native ->> 'kind_label' FROM talk.messages WHERE native ? 'kind_label' ORDER BY message_id")
+            .await
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect()
+    };
+    // 1. A kind with steps and a call that runs.
+    let f = say_ok(&core, "Tidy my notes.").await;
+    assert_eq!(labels(&f), ["Tidy up"]);
+    let labelled = data(&f, "message.started")
+        .into_iter()
+        .find(|d| d["message"]["kind_label"].is_string())
+        .unwrap()["message"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(stored().await, [(labelled, "Tidy up".to_owned())]);
+    // 2. A reading, and no other call.
+    let f = say_ok(&core, "Do something with my notes.").await;
+    assert_eq!(labels(&f), ["Tidy up"]);
+    assert_eq!(stored().await.len(), 2);
+    // 3. A plain answer.
+    let f = say_ok(&core, "What time is it?").await;
+    assert!(labels(&f).is_empty());
+    assert_eq!(stored().await.len(), 2);
+    // 4. A kind with steps, no reading, nothing else.
+    let f = say_ok(&core, "Is it worth it?").await;
+    assert!(labels(&f).is_empty());
+    // 5. A kind that answers, and a call that runs.
+    let f = say_ok(&core, "What does done mean?").await;
+    assert!(labels(&f).is_empty());
+    assert_eq!(stored().await.len(), 2);
+}
