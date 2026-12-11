@@ -41,7 +41,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
     }
     return synthetic;
   }
-  return new HttpSource();
+  return new HttpSource("web");
 }
 
 export function choosePushHost(source: Source): PushHost {
