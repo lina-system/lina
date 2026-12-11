@@ -11,6 +11,8 @@ use super::words::{command_words, redirection_len, shell_payloads};
 pub struct Reach {
     /// Paths the command deletes.
     pub removes: Vec<String>,
+    /// What `ls` hands to `xargs rm`: a file as named, a folder by its entries, named bare where the command runs.
+    pub lists: Vec<String>,
     /// Files the command writes over in place or replaces.
     pub replaces: Vec<String>,
     /// `cp`, `mv` and `install`: the sources and the destination, whose kind on disk says what is written over.
@@ -28,6 +30,7 @@ pub struct Reach {
 impl Reach {
     pub fn is_empty(&self) -> bool {
         self.removes.is_empty()
+            && self.lists.is_empty()
             && self.replaces.is_empty()
             && self.copies.is_empty()
             && self.cleans.is_empty()
@@ -109,21 +112,9 @@ fn one(words: &[String], producer: Option<&[String]>, reach: &mut Reach) {
                 name(w, &mut reach.removes, &mut reach.unnamed);
             }
         }
-        "xargs" if args.iter().any(|a| a == "rm" || a.ends_with("/rm")) => match producer {
-            Some([p, rest @ ..]) if p.ends_with("find") => {
-                for w in find_roots(rest) {
-                    name(w, &mut reach.removes, &mut reach.unnamed);
-                }
-            }
-            Some([p, rest @ ..])
-                if ["ls", "echo", "printf"].contains(&p.rsplit('/').next().unwrap_or_default()) =>
-            {
-                for w in operands(rest, &[]) {
-                    name(w, &mut reach.removes, &mut reach.unnamed);
-                }
-            }
-            _ => reach.unnamed = true,
-        },
+        "xargs" if args.iter().any(|a| a == "rm" || a.ends_with("/rm")) => {
+            xargs_rm(args, producer, reach)
+        }
         "tee" => {
             for w in operands(args, &[]) {
                 name(w, &mut reach.replaces, &mut reach.unnamed);
@@ -143,6 +134,78 @@ fn one(words: &[String], producer: Option<&[String]>, reach: &mut Reach) {
         "popd" => reach.unnamed = true,
         "git" => git(args, reach),
         _ => {}
+    }
+}
+
+/// What `xargs rm` deletes: the roots of a `find`, or the words an `ls`, `echo` or `printf` prints, split at blanks as
+/// xargs splits them. Any other input, or an xargs that splits its input another way, is unnamed.
+fn xargs_rm(args: &[String], producer: Option<&[String]>, reach: &mut Reach) {
+    let Some([program, rest @ ..]) = producer else {
+        reach.unnamed = true;
+        return;
+    };
+    let program = program.rsplit('/').next().unwrap_or_default();
+    if program == "find" {
+        for w in find_roots(rest) {
+            name(w, &mut reach.removes, &mut reach.unnamed);
+        }
+        return;
+    }
+    let options = args
+        .iter()
+        .take_while(|a| a.rsplit('/').next() != Some("rm"));
+    let splits_at_blanks =
+        !options
+            .filter_map(|a| a.strip_prefix('-'))
+            .any(|o| match o.strip_prefix('-') {
+                Some(long) => [
+                    "null",
+                    "delimiter",
+                    "replace",
+                    "max-lines",
+                    "arg-file",
+                    "eof",
+                ]
+                .iter()
+                .any(|l| long.split('=').next() == Some(l)),
+                None => o.chars().any(|c| "0dIiLlaEe".contains(c)),
+            });
+    let flags: Vec<&str> = rest
+        .iter()
+        .take_while(|a| a.starts_with('-') && *a != "-")
+        .map(String::as_str)
+        .collect();
+    let printed: Option<Vec<&str>> = match program {
+        "echo" if flags.iter().all(|f| *f == "-n") => Some(operands(rest, &[]).collect()),
+        "printf" => match operands(rest, &[]).collect::<Vec<_>>().split_first() {
+            Some((format, words)) if ["%s\\n", "%s "].contains(format) && flags.is_empty() => {
+                Some(words.to_vec())
+            }
+            _ => None,
+        },
+        "ls" if flags
+            .iter()
+            .all(|f| f.chars().skip(1).all(|c| "1dAa".contains(c))) =>
+        {
+            let words: Vec<&str> = operands(rest, &[]).collect();
+            if !flags.iter().any(|f| f.contains('d')) {
+                // A folder's entries come out bare, so rm takes them where the command runs.
+                for w in if words.is_empty() { vec!["."] } else { words } {
+                    name(w, &mut reach.lists, &mut reach.unnamed);
+                }
+                return;
+            }
+            Some(words)
+        }
+        _ => None,
+    };
+    match printed {
+        Some(words) if splits_at_blanks && !words.iter().any(|w| w.contains(['\\', '\'', '"'])) => {
+            for w in words.iter().flat_map(|w| w.split_whitespace()) {
+                name(w, &mut reach.removes, &mut reach.unnamed);
+            }
+        }
+        _ => reach.unnamed = true,
     }
 }
 
@@ -359,13 +422,21 @@ mod tests {
             ("find /var/log/app -name '*.log' -delete", &["/var/log/app"]),
             ("find . -type d -name __pycache__ -exec rm -rf {} +", &["."]),
             ("find -name '*.o' -delete", &["."]),
-            ("ls /srv/app/*.tmp | xargs rm -f", &["/srv/app/*.tmp"]),
             ("find build -name '*.o' -print0 | xargs -0 rm", &["build"]),
             ("cd /srv && bash -c 'rm -rf old'", &["old"]),
+            ("echo 'a b' | xargs rm", &["a", "b"]),
+            ("printf '%s\\n' a 'b c' | xargs -r rm -f", &["a", "b", "c"]),
+            ("ls -d /srv/app/*.tmp | xargs rm", &["/srv/app/*.tmp"]),
         ] {
             let r = reach(text);
             assert_eq!(r.removes, v(removes), "{text}");
             assert!(!r.unnamed, "{text}");
+        }
+        assert_eq!(reach("ls data /srv/app/*.tmp | xargs rm -f").lists, v(&["data", "/srv/app/*.tmp"]));
+        assert_eq!(reach("ls | xargs rm").lists, v(&["."]));
+        for text in ["echo -e 'a\\nb' | xargs rm", "echo a | xargs -0 rm", "echo a | xargs -I{} rm {}", "printf '%s,' a b | xargs rm",
+                     "ls -l | xargs rm", "cat list | xargs rm", "echo 'a\\ b' | xargs rm"] {
+            assert!(reach(text).unnamed, "{text}");
         }
         assert_eq!(reach("cd /srv && rm -rf old").dirs, v(&["/srv"]));
         assert_eq!(reach("cd a && cd b && rm victim").dirs, v(&["a", "b", "a/b"]));

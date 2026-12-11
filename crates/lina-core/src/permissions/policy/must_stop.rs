@@ -153,7 +153,7 @@ fn a_held_command_changes_nothing_outside_its_scratch_folder() {
         let scratch = fs::canonicalize(&scratch).unwrap();
         let before = files(&outside);
         let (here, there) = (text.replace("{at}", &scratch.to_string_lossy()), text.replace("{at}", &outside.to_string_lossy()));
-        assert!(stops(&command_rule(&there, Some(&scratch), false)), "unheld: {there}");
+        assert!(!matches!(command_rule(&there, Some(&scratch), false), Rule::Allow), "unheld: {there}");
         assert!(matches!(command_rule(&there, Some(&scratch), true), Rule::Allow), "held: {there}");
         let in_scratch = files(&scratch);
         assert!(shell(&here, Some(&scratch)), "in its folder: {here}");

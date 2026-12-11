@@ -145,6 +145,19 @@ fn keep(reach: &Reach, place: &Place, strict: bool) -> Result<Option<Handle>, Un
             add(p, Act::Remove);
         }
     }
+    for word in &reach.lists {
+        for p in resolve(word, &bases, place) {
+            let Ok(entries) = fs::read_dir(&p) else {
+                add(p, Act::Remove);
+                continue;
+            };
+            for name in entries.flatten().map(|e| e.file_name()) {
+                for base in &bases {
+                    add(base.join(&name), Act::Remove);
+                }
+            }
+        }
+    }
     for word in &reach.replaces {
         for p in resolve(word, &bases, place)
             .into_iter()
@@ -160,8 +173,8 @@ fn keep(reach: &Reach, place: &Place, strict: bool) -> Result<Option<Handle>, Un
             let names: Vec<PathBuf> = if d.is_dir() {
                 sources
                     .iter()
-                    .filter_map(|s| Path::new(s).file_name())
-                    .map(|n| d.join(n))
+                    .flat_map(|s| resolve(s, &bases, place))
+                    .filter_map(|s| s.file_name().map(|n| d.join(n)))
                     .collect()
             } else {
                 vec![d]
@@ -469,17 +482,7 @@ fn clean_dry_run(dir: &Path, args: &[String]) -> Vec<PathBuf> {
         "-n".to_owned(),
     ];
     for a in args {
-        if [
-            "--force",
-            "-i",
-            "--interactive",
-            "-q",
-            "--quiet",
-            "-n",
-            "--dry-run",
-        ]
-        .contains(&a.as_str())
-        {
+        if ["-i", "--interactive", "-q", "--quiet", "-n", "--dry-run"].contains(&a.as_str()) {
             continue;
         }
         let letters = a.strip_prefix('-').filter(|l| {
@@ -487,7 +490,8 @@ fn clean_dry_run(dir: &Path, args: &[String]) -> Vec<PathBuf> {
         });
         match letters {
             Some(l) => {
-                let kept: String = l.chars().filter(|c| !"finq".contains(*c)).collect();
+                // The force count stays: `-ff` also removes nested repositories, and the dry run must see that.
+                let kept: String = l.chars().filter(|c| !"inq".contains(*c)).collect();
                 if !kept.is_empty() {
                     dry.push(format!("-{kept}"));
                 }
@@ -914,6 +918,7 @@ mod tests {
         for text in [
             "rm -r data", "rm -rf data notes.txt", "rm notes.txt", "find data -name '*.txt' -delete",
             "find data -name '*.txt' -exec rm {} +", "ls data/*.txt | xargs rm", "cd data && rm -r deep", "cd data && cd deep && rm b.txt",
+            "echo 'data/a.txt notes.txt' | xargs rm", "printf '%s\\n' notes.txt data/keep.md | xargs rm", "cd data/deep && ls | xargs rm",
         ] {
             let room = Room::new();
             room.put(TREE);
@@ -927,6 +932,12 @@ mod tests {
         room.put(&[("build/out.o", "object"), ("loose.txt", "untracked")]);
         let (handle, [before, ran, undone]) = room.round("git clean -f -d");
         assert!(!ran.contains_key("loose.txt") && before == undone, "{handle:?}");
+        // A second -f also deletes a nested repository, so the dry run that names the targets must carry it too.
+        let room = Room::new();
+        room.repo();
+        room.sh("mkdir nested && git -C nested init -q && echo inner > nested/x");
+        let (handle, [before, ran, undone]) = room.round("git clean -ffd");
+        assert!(!ran.contains_key("nested/x") && before == undone, "{handle:?}");
     }
 
     #[test]
@@ -934,10 +945,10 @@ mod tests {
         for text in [
             "echo new > notes.txt", "echo more >> notes.txt", "printf x | tee notes.txt", "cp other.txt notes.txt",
             "mv other.txt notes.txt", "install -m 0644 other.txt notes.txt", "sed -i.bak 's/old/new/' notes.txt",
-            "perl -pi -e 's/old/new/' notes.txt", "cp other.txt data/",
+            "perl -pi -e 's/old/new/' notes.txt", "cp other.txt data/", "cp src/*.txt data/",
         ] {
             let room = Room::new();
-            room.put(&[("notes.txt", "old notes"), ("other.txt", "other"), ("data/other.txt", "old other")]);
+            room.put(&[("notes.txt", "old notes"), ("other.txt", "other"), ("data/other.txt", "old other"), ("src/other.txt", "new other")]);
             let (handle, [before, ran, undone]) = room.round(text);
             let changed = if text.ends_with("data/") { "data/other.txt" } else { "notes.txt" };
             assert_ne!(before[changed], ran[changed], "{text}");
