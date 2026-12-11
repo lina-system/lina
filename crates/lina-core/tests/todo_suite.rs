@@ -2342,7 +2342,9 @@ async fn a_defaulted_question_asked_again_is_answered_on_its_new_card_not_the_ol
     };
     let old = insert_todo(&s, ask()).await;
     shared(&s, async |tx| {
-        goals::todo_default(tx, old).await.map(|_| ())
+        goals::todo_default(tx, old, goals::Ending::Heard)
+            .await
+            .map(|_| ())
     })
     .await;
     let new = insert_todo(&s, ask()).await;
@@ -2489,5 +2491,81 @@ async fn a_question_revised_without_its_recommendation_holds_its_goal_again() {
     assert!(
         reading().await == Reading::Waiting,
         "a question revised without its recommendation still counts as gone ahead"
+    );
+}
+
+#[tokio::test]
+async fn a_question_asked_again_after_it_was_picked_as_due_keeps_its_new_wait() {
+    let (_db, s) = store("todo_default_rechecked").await;
+    let opts = ["Monday".to_owned(), "Tuesday".to_owned()];
+    let mut new = new_todo(None, None, "Which day?", &opts);
+    new.recommend = "Monday";
+    let todo = insert_todo(&s, new).await;
+    let now = SystemTime::now();
+    shared(&s, async |tx| goals::todo_wait(tx, todo, now).await).await;
+    let due = shared(&s, async |tx| {
+        goals::todos_default_due(tx, DateTime::from(now)).await
+    })
+    .await;
+    assert_eq!(due, [todo]);
+    // Asked again between the pick and the lock: its wait starts over.
+    let later = now + Duration::from_secs(300);
+    shared(&s, async |tx| goals::todo_wait(tx, todo, later).await).await;
+    let ended = shared(&s, async |tx| {
+        goals::todo_default(tx, todo, goals::Ending::Due(DateTime::from(now))).await
+    })
+    .await;
+    assert_eq!(
+        ended, None,
+        "a question went ahead on a wait it no longer has"
+    );
+    let state: String = one_id(
+        &s,
+        "SELECT state FROM goals.todos WHERE todo_id = $1",
+        todo.0,
+    )
+    .await;
+    assert_eq!(state, "open");
+}
+
+#[tokio::test]
+async fn a_goal_question_goes_ahead_once_when_its_session_went_ahead_after_the_pick() {
+    let (_db, s) = store("todo_default_once").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut new = new_todo(Some(goal), None, "Which wood?", &opts);
+    (new.why, new.recommend) = ("The cut waits on it.", "Oak");
+    let todo = insert_todo(&s, new).await;
+    let now = SystemTime::now();
+    shared(&s, async |tx| goals::todo_wait(tx, todo, now).await).await;
+    let due = shared(&s, async |tx| {
+        goals::todos_default_due(tx, DateTime::from(now)).await
+    })
+    .await;
+    assert_eq!(due, [todo]);
+    // The goal's session asks it again between the pick and the lock, and goes ahead on it at once.
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak", false).await
+    })
+    .await;
+    shared(&s, async |tx| {
+        goals::todo_default(tx, todo, goals::Ending::Due(DateTime::from(now))).await
+    })
+    .await;
+    let q = "SELECT count(*) FROM goals.decisions WHERE todo_id = $1 AND origin = 'default'";
+    assert_eq!(
+        one_id::<i64>(&s, q, todo.0).await,
+        1,
+        "the question went ahead twice"
+    );
+    let state: String = one_id(
+        &s,
+        "SELECT state FROM goals.todos WHERE todo_id = $1",
+        todo.0,
+    )
+    .await;
+    assert_eq!(
+        state, "open",
+        "the card the goal session leaves open was ended"
     );
 }
