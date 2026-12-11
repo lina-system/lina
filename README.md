@@ -30,9 +30,9 @@
 Personal agents that carry conversation, experience, and work through to verified outcomes. LINA is more than a single agent: inside it are agents with different names and voices that share one memory, turn conversations into goals, pick their own tools, and deliver proof rather than progress reports.
 
 - **Many voices, one shared memory.** Distinct agents build their own relationship with you while sharing one history across conversations and devices, isolated where needed by database row-level security.
-- **Legwork with proof.** Agents break goals into tasks, pick the tools and playbooks, coordinate workers across machines, and call nothing done until verified.
-- **Approval only where it counts.** Routine steps run without nagging. Actions that affect the outside, cost money, or cannot be undone ask first. Silence is never taken for consent.
-- **Outlives any device or model.** Decisions, files, and versions endure in the store and Git forge (`Desk`). Swap machines or upgrade the thinking model while keeping your memory intact.
+- **Legwork with proof.** Agents break goals into tasks, pick playbooks and work kits, dispatch workers across nodes, and call nothing done until the core verifies the evidence.
+- **Approval only where it counts.** Routine steps run without nagging. Actions on the approval floor (direct billed spending, external delivery, or irreversible acts) ask first. Silence is never taken for consent.
+- **Outlives any device or model.** Decisions, deliverables, and knowledge endure in the core database, Forge (Desk and Brain), and large-file store. Swap nodes or upgrade models while keeping your memory intact.
 
 ## Architecture
 
@@ -40,12 +40,12 @@ How LINA is built is in [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITEC
 
 | Path | What lives here |
 | --- | --- |
-| `crates/` | Rust core (`lina-core`), the node program (`lina-node`), Telegram bridge (`lina-telegram`), and mock gateway (`lina-mock-magpie`) |
-| `engine/` | Agent execution engine, built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
-| `app/` | Web app and smart-glasses lens |
-| `helper/macos/` | Native macOS helper and screen/accessibility driver |
+| `crates/` | Rust core (`lina-core`), node program (`lina-node`), Telegram bridge (`lina-telegram`), and mock gateway (`lina-mock-magpie`) |
+| `engine/` | Agent execution engine (`lina-engine`), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
+| `app/` | Web app and glasses client |
+| `helper/macos/` | macOS helper (`lina-helper`) and screen/accessibility driver |
 | `services/store/` | PostgreSQL + `pgvector` schema migrations and row-level security |
-| `library/` | Base agent rules and work skills |
+| `library/` | Built-in library (base rules, playbooks, and work kits) |
 | `docs/` | [Core docs](docs/core/README.md), OpenAPI schemas (`docs/api/`), and [delivery rules](docs/delivery.md) |
 
 ## Install
@@ -93,7 +93,7 @@ gateway.
    ./lina-core person set --lina-agent lina --name <your name>
    ```
 
-5. Make the file store: one bare Git repository per Desk folder. Keep the bare repositories outside `$LINA_HOME/forge`
+5. Make the Forge repositories: one bare Git repository per repo (`inbox` for Desk intake, `brain` for Brain knowledge). Keep the bare repositories outside `$LINA_HOME/forge`
    (which `lina-core serve` clears on startup as its clone scratch folder). On one machine, two empty repositories will
    do:
 
@@ -144,7 +144,7 @@ gateway.
 
    Open `http://<this machine>:8080/app/`; the LINA web app asks for `LINA_APP_TOKEN` once. Changes from the app (settings,
    answers, to-dos) are taken only from your own devices: start `lina-core` with `--owner-login` and `--owner-devices` on
-   a Tailscale network ([docs/core/settings.md](docs/core/settings.md#who-writes)).
+   a Tailscale network ([docs/core/README.md](docs/core/README.md#owner-client-gate)).
 
 ## Upgrade
 
@@ -152,11 +152,11 @@ Manual upgrade steps for `lina-server` ([docs/core/storage.md](docs/core/storage
 [docs/core/engine.md](docs/core/engine.md#cut-over-a-database), [docs/core/README.md](docs/core/README.md)). A shipped
 upgrade command with automated rollback is tracked in #554.
 
-1. Confirm no work run or conversation turn is in flight: check registered work machines with
-   `GET /api/lina/nodes` (read-only; it lists machines and active runs, not chat turns), check open work with
+1. Confirm no worker run or conversation turn is in flight: check registered nodes with
+   `GET /api/lina/nodes` (read-only; it lists nodes and active runs, not chat turns), check open goals with
    `GET /api/lina/goals/items`, and wait until any active conversation turn settles. Then stop `lina-server` so no row
    is written during backup and migration.
-2. Back up the database and Desk repositories with `LINA_STORE_OWNER_DSN` set, passing the instance's current `--forge`
+2. Back up the database and Forge repositories with `LINA_STORE_OWNER_DSN` set, passing the instance's current `--forge`
    URL, and record a pre-upgrade data report (use a fresh filename each time; `data report` refuses to overwrite an
    existing file):
 
@@ -237,7 +237,7 @@ an empty database. Choose one path:
   pg_restore --create --dbname "postgres://lina:<owner password>@127.0.0.1:54320/postgres" <backup folder>/<UTC date>/db.dump
   ```
 
-  Move the bare Desk repositories from `~/lina/forge/` into `~/lina-server/repos/`, move persistent state
+  Move the bare Forge repositories from `~/lina/forge/` into `~/lina-server/repos/`, move persistent state
   (`profiles/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from `~/lina/home/` into `~/lina-server/`,
   and run Upgrade steps 2 to 4 (`data report`, unpack into `~/lina-server`, `migrate`, `data lines`,
   `data report --before`, `data read-back`, and `storage check`).
@@ -247,10 +247,9 @@ The core's other flags and variables (large files, secrets, push, channels) are 
 
 ## Repository
 
-This repository continues the earlier `lina-system/lina` repository with the history of the code that carries over: the
-Rust core (`crates/`), the agent engine (`engine/`), the store migrations (`services/store/`), the web app (`app/`),
-LINA Helper (`helper/`), the base texts and skills (`library/`), and the docs (`docs/`). The earlier Python tree stays
-in the earlier repository. `dev` is the default branch; `main` holds releases.
+`dev` is the default branch; `main` holds releases. Every component of `lina-server` and its clients lives in this
+repository: the Rust core (`crates/`), the agent engine (`engine/`), database migrations (`services/store/`), the web
+and glasses client (`app/`), macOS helper (`helper/macos/`), the built-in library (`library/`), and docs (`docs/`).
 
 ## License and contributions
 

@@ -1,18 +1,18 @@
-# LINA's work-instruction skills
+# Built-in library
 
-`library/skills/` is where LINA's skills are edited. A code kit is given to a run from `library/skills`, by the task's kind of work (#538).
+`library/` holds LINA's certified built-in assets admitted through repository review and checks ([ARCHITECTURE.md](../ARCHITECTURE.md#built-in-library)). Nothing in `library/` is created or modified at runtime; owner settings and custom skills live in core storage.
 
 | Path | Contents |
-|---|---|
-| [`base/`](base/) | Core base text and conversation rules (overrides conflicting skill steps). |
-| [`skills/`](skills/) | Flat skill folders (`SKILL.md`, `scripts/`, `references/`); sibling links use `../<name>/SKILL.md`. |
+| --- | --- |
+| [`base/`](base/) | Base rules loaded at the start of every session. Overrides any conflicting playbook or work kit. |
+| [`skills/`](skills/) | Flat skill folders (`SKILL.md`, `scripts/`, `references/`) currently packaging both playbooks and work kits; sibling links use `../<name>/SKILL.md`. |
 | [`NOTICES.md`](NOTICES.md) | Pinned upstream commits and full MIT notices (mirrored in `LICENSES/`). |
 
-## How skills run in LINA
+## How assets load today
 
-- **Conversation.** A skill a conversation agent may start is scoped by that agent's role.
-- **Workflow.** The router loads a workflow when it picks that workflow's label (#537).
-- **Kit.** A kit is given by the task's kind of work. No role rule applies to it, and `disable-model-invocation` is not read on its skills.
-- **Tools:** Ask the person with `clarify` in conversation (in a run, blocking questions or unapproved external/irreversible actions stop with `result: blocked`). Open sibling skills with `skill_view` (or local path in a run), track steps with `checklist`, and search transcripts with `search`/`open`.
-- **Subagents:** Subagent findings are data only; the core chooses tier and judges success.
-- **Format & links:** Quote YAML `description`, match `name` to folder, and keep `## Workflow` calls acyclic (`## Rules` mentions are non-blocking).
+- **Base rules.** Prepended by `lina-core` to the fixed leading prompt of every session.
+- **Playbooks (conversation and goal sessions).** Conversation playbooks are scoped by agent role; routed playbooks load when the router picks their label (#537).
+- **Work kits (worker runs).** A work kit is assigned to a worker run from `library/skills/` by task kind (#538). No agent role rule applies to it, and `disable-model-invocation` is ignored on work-kit skills.
+- **Tools.** Ask the owner with `clarify` in conversation; in a worker run, blocking questions or unapproved approval-floor actions stop with `result: blocked`. Open sibling skills with `skill_view` (or a local path inside a run), track steps with `checklist`, and search transcripts with `search`/`open`.
+- **Subagents.** Subagent findings are data only; `lina-core` enforces limits and judges completion.
+- **Format and links.** Quote YAML `description`, match `name` to the folder name, and keep `## Workflow` calls acyclic (`## Rules` mentions are non-blocking).

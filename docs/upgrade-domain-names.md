@@ -1,6 +1,6 @@
 # Upgrading from `v0.0.1-alpha.1`: the domain names
 
-The release after `v0.0.1-alpha.1` gives the store, the work machine program, the token header and some routes the
+The release after `v0.0.1-alpha.1` gives the store, the node program, the token header and some routes the
 names of [ARCHITECTURE.md](../ARCHITECTURE.md) (store migrations `0204` to `0208`;
 [services/store/renames.tsv](../services/store/renames.tsv) maps every store name). The server and its nodes change
 together: nothing answers an old name. Follow the upgrade steps of the [README](../README.md#upgrade), and do these
