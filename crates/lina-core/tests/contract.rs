@@ -381,7 +381,7 @@ async fn join_machine(
     facts: goals::Facts,
 ) -> goals::MachineId {
     let tools = mapv(tools, |t| (*t).to_owned());
-    sh! { s, |tx| let m = goals::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?; goals::machine_join(tx, code, token).await?.unwrap(); goals::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
+    sh! { s, |tx| let m = goals::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?.unwrap(); goals::machine_join(tx, code, token).await?.unwrap(); goals::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
 }
 #[allow(dead_code)]
 async fn queue_run(s: &Store, task_id: TaskId, tool: Option<&str>) -> goals::RunId {
@@ -472,7 +472,7 @@ fn changes(batch: &Value) -> Vec<Value> {
     })
 }
 fn todo_event(id: impl std::fmt::Display) -> Value {
-    json!({"source": "work", "kind": "todo", "id": id.to_string()})
+    json!({"source": "goals", "kind": "todo", "id": id.to_string()})
 }
 async fn expect_todos(s: &mut Socket, ids: &[&str]) -> Value {
     let batch = next_change(s).await;
@@ -542,7 +542,7 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
     goal_missing_the_counts_fails(&read(None, None).await);
     let ts = ["Book the train", "Book the hotel", "Pack the bag"];
     let tasks = plan_t(&store, goal, &ts).await;
-    let m = sh! { &store, |tx| goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await };
+    let m = sh! { &store, |tx| Ok(goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await?.unwrap()) };
     let q = queue_run(&store, tasks[0], None).await;
     let c = claim_run(&store, m, &["codex"], &[], lease).await.unwrap();
     seq! {

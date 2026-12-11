@@ -24,8 +24,14 @@ const END: &str = "UPDATE goals.node_asks a SET state = $4, ended_at = now()
     WHERE m.node_id = a.node_id AND m.name = $1 AND a.action = $2 AND a.target = $3 AND a.ended_at IS NULL
       AND $4 ~ '^[a-z_]{1,32}$' AND $4 <> 'started'
     RETURNING a.node_id";
+/// A name that never joined takes the new code in place of the old one, so pressing the button again after a code
+/// ran out leaves nothing to clean up. A joined or removed node keeps its name and its row.
 const INVITE: &str = "INSERT INTO goals.nodes (node_id, name, keeper, join_code_sha256, join_until)
-    VALUES ($1, $2, $3, sha256(convert_to($4, 'UTF8')), now() + make_interval(secs => $5))";
+    VALUES ($1, $2, $3, sha256(convert_to($4, 'UTF8')), now() + make_interval(secs => $5))
+    ON CONFLICT (name) DO UPDATE SET keeper = EXCLUDED.keeper,
+        join_code_sha256 = EXCLUDED.join_code_sha256, join_until = EXCLUDED.join_until
+    WHERE goals.nodes.token_sha256 IS NULL AND goals.nodes.removed_at IS NULL
+    RETURNING node_id";
 const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM goals.nodes
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now())";
 const JOIN: &str = "UPDATE goals.nodes
@@ -134,14 +140,14 @@ impl Os {
 #[derive(Clone, Copy, Debug)]
 pub enum Ask<'a> {
     Restart { service: &'a str },
-    SignIn { runner: &'a str },
+    SignIn { tool: &'a str },
 }
 
 impl<'a> Ask<'a> {
     fn row(self) -> (&'static str, &'a str) {
         match self {
             Ask::Restart { service } => ("restart", service),
-            Ask::SignIn { runner } => ("sign-in", runner),
+            Ask::SignIn { tool } => ("sign-in", tool),
         }
     }
 }
@@ -152,7 +158,7 @@ pub enum Asked {
     Open,
     NoMachine,
     RunActive,
-    NoRunner,
+    NoTool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -185,29 +191,43 @@ pub struct FailingTool {
     pub failure: Failure,
 }
 
+/// How long an invite code can be used to join.
+pub const INVITE_LIFE: Duration = Duration::from_secs(600);
+
+/// A fresh single-use join code: 16 random bytes in hex.
+pub fn invite_code() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the system random source");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Opens an invite for `name`, replacing the code of an invite that was never used. `None` when a node of that name
+/// has already joined (or was removed), whose row the invite must not touch.
 pub async fn machine_invite(
     tx: &Transaction<'_>,
     name: &str,
     keeper: &AgentId,
     code: &str,
     valid: Duration,
-) -> Result<MachineId, StoreError> {
-    let machine = MachineId(Uuid::new_v4());
+) -> Result<Option<MachineId>, StoreError> {
     lock(tx).await?;
-    exec(
+    let Some(machine) = query_opt_col(
         tx,
         INVITE,
         &[
-            &machine.0,
+            &Uuid::new_v4(),
             &name,
             &keeper.as_str(),
             &code,
             &valid.as_secs_f64(),
         ],
     )
-    .await?;
-    event(tx, Kind::Machine, machine.0).await?;
-    Ok(machine)
+    .await?
+    else {
+        return Ok(None);
+    };
+    event(tx, Kind::Machine, machine).await?;
+    Ok(Some(MachineId(machine)))
 }
 
 fn valid_code(code: &str) -> bool {
@@ -293,7 +313,7 @@ pub async fn machine_ask(
     let (machine, running, reported): (Uuid, bool, bool) = (row.get(0), row.get(1), row.get(2));
     match ask {
         Ask::Restart { .. } if running => return Ok(Asked::RunActive),
-        Ask::SignIn { .. } if !reported => return Ok(Asked::NoRunner),
+        Ask::SignIn { .. } if !reported => return Ok(Asked::NoTool),
         _ => {}
     }
     if !exec_hit(tx, ASK, &[&Uuid::new_v4(), &machine, &action, &target]).await? {

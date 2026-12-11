@@ -66,10 +66,21 @@ const GOAL_WORK: &str = "This call did not run: a goal session never does the wo
 const NO_OWN_TOOLS: &str = "This tool is not available here.";
 const READ_ROW: &str = "SELECT message_id FROM talk.messages
     WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
+const CUT_LINE: &str =
+    "UPDATE talk.session_lines SET line = $3 WHERE conversation_id = $1 AND line = $2";
+const UNSAID: &str = "DELETE FROM talk.messages WHERE uid = $1";
+const RESAID: &str = "UPDATE talk.messages
+    SET content = $2, content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'), tool_calls = $3 WHERE uid = $1";
 const SAID: &str = "SELECT uid, content FROM talk.messages
     WHERE turn_id = $1 AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
+/// How long a stopped engine may take to settle before the core ends it, so a stop ends the turn within 5 s
+/// whatever the engine still has to write or abort (lina#286).
+const SETTLE: Duration = Duration::from_secs(1);
+/// The most of an answer's text the engine persists (`MAX_PERSIST_CHARS` in its session persistence); an answer the
+/// core writes for a stopped engine keeps no more, so the write stays inside the stop's bound.
+const KEPT_CHARS: usize = 500_000;
 const PREVIEW: usize = 120;
 const ENGINE_TOOLS: [(&str, Step, &str); 8] = [
     ("bash", Step::RunningACommand, "command"),
@@ -85,7 +96,8 @@ const ENGINE_TOOLS: [(&str, Step, &str); 8] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Course {
     Running,
-    Stopping,
+    /// Stopped by the person; the engine has until then to settle before it is ended (lina#286).
+    Stopping(Instant),
 }
 
 type Cover<'a> = BoxFuture<'a, Result<bool, StoreError>>;
@@ -238,6 +250,10 @@ struct Stream<'a> {
     answer: Option<Answering>,
     started: HashSet<String>,
     calls: HashMap<String, Shown>,
+    /// The text sent of each answer whose line has not yet been read, by the engine's answer id (lina#286).
+    said: HashMap<String, String>,
+    /// After a stop, the lines read since; a stopped stream sends no more of an answer.
+    late: Option<Vec<String>>,
 }
 
 /// Where a tool call stands on the stream. The engine asks the core before it runs one of its tools, and a call the core
@@ -283,6 +299,23 @@ impl<'a> Stream<'a> {
             answer: None,
             started: HashSet::new(),
             calls: HashMap::new(),
+            said: HashMap::new(),
+            late: None,
+        }
+    }
+
+    fn late(&mut self, line: String) {
+        if let Some(late) = &mut self.late {
+            late.push(line);
+        }
+    }
+
+    /// Ends the open answer with what it has sent, so the stored reply can be made to match it.
+    fn stop(&mut self) {
+        if self.late.is_none() {
+            let open = self.answer.take();
+            self.finish_answer(open, false);
+            self.late = Some(Vec::new());
         }
     }
 
@@ -298,6 +331,11 @@ impl<'a> Stream<'a> {
     }
 
     fn piece(&mut self, answer: String, text: &str) {
+        if self.late.is_some() {
+            return;
+        }
+        let text = text.replace('\0', "");
+        self.said.entry(answer.clone()).or_default().push_str(&text);
         let mut open = match self.answer.take() {
             Some(open) if open.id == answer => open,
             earlier => {
@@ -309,17 +347,25 @@ impl<'a> Stream<'a> {
                 }
             }
         };
-        let pieces = open.splitter.push(&text.replace('\0', ""));
+        let pieces = open.splitter.push(&text);
         self.send(&open.id, &mut open.bubbles, pieces);
         self.answer = Some(open);
     }
 
     fn line(&mut self, line: &str, tools: &Tools) {
+        if let Some(late) = &mut self.late {
+            late.push(line.to_owned());
+        }
         let rows = lines::derive(line, Some(self.talk));
         let (mut calls, mut answer) = (Vec::new(), false);
         for row in &rows {
             match row {
-                Derived::Assistant { calls: made, .. } => {
+                Derived::Assistant {
+                    id, calls: made, ..
+                } => {
+                    if self.late.is_none() {
+                        self.said.remove(id);
+                    }
                     answer = true;
                     calls.extend(made);
                 }
@@ -427,7 +473,7 @@ pub async fn run(
         } => Some(started),
     };
     let mut stream = Stream::new(&frames, &turn);
-    let (mut usage, mut stderr, mut said) = (None, String::new(), None);
+    let (mut usage, mut stderr, mut said, mut kept) = (None, String::new(), None, None);
     let ended = match started {
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
@@ -476,10 +522,23 @@ pub async fn run(
             if matches!(ended, Ended::Failed(_)) {
                 stderr = c.handle.stderr();
             }
+            if matches!(ended, Ended::Stopped) {
+                c.stream.stop();
+                let rows = Rows {
+                    turn: turn.id,
+                    blank: c.setup.talk,
+                    fresh: c.setup.kind == Kind::Goal,
+                };
+                kept = Some((rows, c.setup.model.clone()));
+            }
             // Drain engine reports before closing host/ending turn so trailing lines land in store.
             drop(c.handle);
             reports = c.reports;
-            while reports.recv().await.is_some() {}
+            while let Some(report) = reports.recv().await {
+                if let Report::Event(Event::Line(line)) = report {
+                    c.stream.late(line);
+                }
+            }
             host.close().await;
             ended
         }
@@ -510,6 +569,16 @@ pub async fn run(
             end_frames(&frames, Frame::Error(failure));
         }
         Ended::Stopped => {
+            if let (Some((rows, model)), Some(late)) = (kept, stream.late) {
+                // Bounded like the engine's own lines after a stop, so a stalled store never holds up a stop (lina#477).
+                let keep = keep_said(services, &turn, rows, &model, late, stream.said);
+                if tokio::time::timeout(kept::STOPPED_KEEP, keep)
+                    .await
+                    .is_err()
+                {
+                    eprintln!("lina-core: a stopped answer the store held past a stop is not kept");
+                }
+            }
             carry(services, &turn, said, true).await;
             let last = interrupt(services, &turn).await;
             end_frames(&frames, Frame::RunCancelled { message_id: last });
@@ -771,7 +840,12 @@ impl<'a> Conversing<'a, '_> {
                     if again.is_some() || matches!(length, Length::Refused { .. }) { return Ended::Stopped; }
                     if let Length::Covering { kept, .. } = mem::replace(&mut length, Length::Idle) { self.flush_kept(kept); }
                     self.handle.stop();
-                    course = Course::Stopping;
+                    self.stream.stop();
+                    course = Course::Stopping(Instant::now() + SETTLE);
+                }
+                () = tokio::time::sleep_until(match course { Course::Stopping(by) => by, Course::Running => Instant::now() }), if course != Course::Running => {
+                    self.handle.ender().end(End::Unsettled);
+                    return Ended::Stopped;
                 }
                 Ok(()) = pushes.changed(), if course == Course::Running => match self.steers().await {
                     Ok(said) if said > 0 => {
@@ -872,7 +946,7 @@ impl<'a> Conversing<'a, '_> {
                             pending += 1;
                         } else if course == Course::Running && pending == 0 && let Some(wait) = retries.wait(&outcome) {
                             again = Some(Instant::now() + wait);
-                        } else if course == Course::Stopping || pending == 0 {
+                        } else if course != Course::Running || pending == 0 {
                             if course == Course::Running && self.setup.kind == Kind::App
                                 && matches!(&outcome, Outcome::Failed(f) if too_long(f))
                             {
@@ -887,7 +961,7 @@ impl<'a> Conversing<'a, '_> {
                     }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
                     Some(Report::Event(Event::Held)) => {
-                        if course == Course::Stopping { return Ended::Stopped; }
+                        if course != Course::Running { return Ended::Stopped; }
                         length = Length::Idle;
                         match self.reopen(&host.tools, retries.stripped, &mut stop, None).await {
                             Ok(n) => pending = n,
@@ -895,7 +969,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::End(end)) => return match course {
-                        Course::Stopping => Ended::Stopped,
+                        Course::Stopping(_) => Ended::Stopped,
                         Course::Running => Ended::Failed(ended_early(&end)),
                     },
                     None => return Ended::Failed(fail(Cause::EndedEarly, "the engine session ended")),
@@ -1146,7 +1220,7 @@ fn ended_early(end: &End) -> Failure {
 
 fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
     match (course, outcome) {
-        (Course::Stopping, _) | (Course::Running, Outcome::Stopped) => Ended::Stopped,
+        (Course::Stopping(_), _) | (Course::Running, Outcome::Stopped) => Ended::Stopped,
         (Course::Running, Outcome::Completed) => Ended::Completed,
         (Course::Running, Outcome::Failed(f)) => {
             let cause = match f.status {
@@ -1236,6 +1310,123 @@ async fn completed(
             usage,
         },
     );
+}
+
+/// Makes a stopped turn's stored answers keep only what the stream sent of them (lina#286): an answer the engine
+/// stored with more is cut to it, and one the engine never stored is added as the stream sent it.
+async fn keep_said(
+    services: &Services,
+    turn: &Turn,
+    rows: Rows,
+    model: &str,
+    late: Vec<String>,
+    mut said: HashMap<String, String>,
+) {
+    let session = turn.session();
+    let uid = |id: &str, bubble| {
+        lines::uid(
+            &turn.agent,
+            turn.conversation,
+            &lines::named(rows.scope(), id),
+            bubble,
+        )
+    };
+    let kept = turn
+        .scoped(&services.store, async |tx| {
+            for line in &late {
+                let Ok(mut entry) = serde_json::from_str::<Value>(line) else { continue };
+                let message = &mut entry["message"];
+                let Some(id) = message["timestamp"].as_u64().filter(|_| message["role"] == "assistant") else { continue };
+                let id = id.to_string();
+                if !say(message, &said.remove(&id).unwrap_or_default()) {
+                    continue;
+                }
+                let cut = entry.to_string();
+                if !rows.fresh && tx.execute(CUT_LINE, &[&session.id, line, &cut]).await? == 0 {
+                    lines::append(tx, &session, Some(rows), &cut).await?;
+                    continue;
+                }
+                // Rows keep their ids, so their order against the call results stored after them holds.
+                let bubbles = |line: &str| -> HashMap<String, (String, Vec<Call>)> {
+                    lines::derive(line, Some(rows.blank))
+                        .into_iter()
+                        .filter_map(|r| match r {
+                            Derived::Assistant { id, bubble, content, calls } => Some((uid(&id, bubble), (content, calls))),
+                            Derived::Tool { .. } => None,
+                        })
+                        .collect()
+                };
+                let now = bubbles(&cut);
+                for shown in bubbles(line).into_keys() {
+                    match now.get(&shown) {
+                        Some((content, calls)) => {
+                            let calls = (!calls.is_empty()).then_some(Json(calls));
+                            tx.execute(RESAID, &[&shown, content, &calls]).await?
+                        }
+                        None => tx.execute(UNSAID, &[&shown]).await?,
+                    };
+                }
+                lines::derived(tx, &session, Some(rows), &[cut]).await?;
+            }
+            for (id, mut text) in said.into_iter().filter(|(_, t)| !t.trim().is_empty()) {
+                if let Some((end, _)) = text.char_indices().nth(KEPT_CHARS) {
+                    text.truncate(end);
+                }
+                let at: i64 = id.parse().unwrap_or_default();
+                let parent = match rows.fresh {
+                    true => Value::Null,
+                    false => lines::read(tx, &session).await?.iter().rev()
+                        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                        .find_map(|e| e.get("id").cloned())
+                        .unwrap_or(Value::Null),
+                };
+                let entry = Uuid::new_v4().simple().to_string()[..8].to_owned();
+                let when = chrono::DateTime::from_timestamp_millis(at).unwrap_or_default();
+                let message = before::assistant(vec![json!({"type": "text", "text": text})], model, "aborted", at);
+                let line = json!({"type": "message", "id": entry, "parentId": parent,
+                    "timestamp": when.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(), "message": message}).to_string();
+                match rows.fresh {
+                    true => lines::derived(tx, &session, Some(rows), &[line]).await?,
+                    false => lines::append(tx, &session, Some(rows), &line).await?,
+                }
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(error) = kept {
+        crate::store::report(&error);
+    }
+}
+
+/// Cuts an answer's text to the part `sent` begins with, keeping its other parts; false when nothing is cut. Text the
+/// engine stored beyond what the stream sent (the rest of the answer, or its own note on text it shortened) goes.
+fn say(message: &mut Value, sent: &str) -> bool {
+    let parts = message["content"].as_array().cloned().unwrap_or_default();
+    let is_text = |p: &Value| p["type"] == "text";
+    let now: Vec<&str> = parts
+        .iter()
+        .filter(|p| is_text(p))
+        .filter_map(|p| p["text"].as_str())
+        .collect();
+    let now = now.join("\n").replace('\0', "");
+    let same = now
+        .char_indices()
+        .zip(sent.chars())
+        .find(|((_, a), b)| a != b)
+        .map_or(now.len().min(sent.len()), |((at, _), _)| at);
+    if same == now.len() {
+        return false;
+    }
+    let at = parts.iter().position(is_text).unwrap_or(0);
+    let mut kept: Vec<Value> = parts.into_iter().filter(|p| !is_text(p)).collect();
+    if same > 0 {
+        kept.insert(
+            at.min(kept.len()),
+            json!({"type": "text", "text": &now[..same]}),
+        );
+    }
+    message["content"] = Value::Array(kept);
+    true
 }
 
 /// Preserves unsaved says and (on stop) partial aborted text in session lines for the next turn's request.

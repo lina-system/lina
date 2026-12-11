@@ -113,7 +113,7 @@ async fn skills_notes_incremental_adds_and_machine_isolation() {
             "# Release notes\n",
         );
         write_skill(
-            &core.home.join("profiles/alpha/skills/standup"),
+            &core.home.join("agents/alpha/skills/standup"),
             "name: standup\ndescription: Runs the daily standup.",
             "# Standup\n",
         );
@@ -164,7 +164,8 @@ async fn skills_notes_incremental_adds_and_machine_isolation() {
                     "code",
                     Duration::from_secs(60),
                 )
-                .await?;
+                .await?
+                .unwrap();
                 let fail = FailingTool {
                     tool: "claude".into(),
                     failure: Failure {

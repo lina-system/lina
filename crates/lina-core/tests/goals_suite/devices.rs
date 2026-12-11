@@ -29,7 +29,7 @@ impl Served {
         let db = db_init(name, &["alpha"]);
         let s = store(&db, 1).await;
         let m = sh! { &s, |tx| {
-            let m = goals::machine_invite(tx, "box", &AgentId::new("alpha"), "code-1", Duration::from_secs(60)).await?;
+            let m = goals::machine_invite(tx, "box", &AgentId::new("alpha"), "code-1", Duration::from_secs(60)).await?.unwrap();
             tx.execute("UPDATE goals.nodes SET tools = '{\"codex\": {}, \"claude\": {}}' WHERE node_id = $1", &[&m.0]).await?;
             Ok(m)
         } };
@@ -81,7 +81,7 @@ impl Served {
         eq! { (st, err_code(&ans)), (st_want, json!(code)), "{ans}" };
         ans
     }
-    async fn runners(&self) -> (Value, String) {
+    async fn tools(&self) -> (Value, String) {
         let r = api_get(&self.core, "/nodes").await;
         eq! { r.status(), 200 };
         let body = r.text().await.unwrap();
@@ -92,7 +92,7 @@ impl Served {
             .iter()
             .find(|m| m["name"] == "box")
             .unwrap_or_else(|| panic!("no box: {read}"));
-        (m["runners"].clone(), body)
+        (m["tools"].clone(), body)
     }
     async fn running(&self) -> Claimed {
         let g = open_goal(&self.s, "alpha", "Ship it", None).await;
@@ -104,7 +104,7 @@ impl Served {
         sh! { &self.s, |tx| Ok(tx.query("SELECT action, target, state FROM goals.node_asks ORDER BY asked_at, ask_id", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
     }
     async fn events(&self) -> Vec<String> {
-        sh! { &self.s, |tx| Ok(tx.query("SELECT id FROM public.events WHERE source = 'work' AND kind = 'machine' ORDER BY seq", &[]).await?.iter().map(|r| r.get(0)).collect()) }
+        sh! { &self.s, |tx| Ok(tx.query("SELECT id FROM public.events WHERE source = 'goals' AND kind = 'machine' ORDER BY seq", &[]).await?.iter().map(|r| r.get(0)).collect()) }
     }
 }
 
@@ -150,18 +150,18 @@ async fn a_restart_is_refused_while_a_run_is_active_and_asking_again_is_the_same
 }
 
 #[tokio::test]
-async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_runner_with_no_address_anywhere() {
+async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_tool_with_no_address_anywhere() {
     let s = Served::start("devices_sign_in").await;
     let evs = |n: usize| vec![s.m.0.to_string(); n];
     eq! { s.events().await, evs(1) };
-    let (mut answers, codex) = (Vec::new(), json!({"runner": "codex"}));
+    let (mut answers, codex) = (Vec::new(), json!({"tool": "codex"}));
     let (st, body) = s
         .post("/nodes/box/sign-in", Some(OWNER_ADDRESS), &codex)
         .await;
     eq! { (st, serde_json::from_str::<Value>(&body).unwrap()), (202, json!({"ok": true, "device": "box", "action": "sign-in", "state": "started"})), "{body}" };
     answers.push(body);
     eq! { s.events().await, evs(2) };
-    let (read, body) = s.runners().await;
+    let (read, body) = s.tools().await;
     eq! { read, json!([r_row("claude", None, false), r_row("codex", None, true)]) };
     answers.push(body);
     answers.push(
@@ -175,12 +175,12 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_runner_with_no_addre
         .await,
     );
     eq! { s.events().await, evs(2) };
-    let end = async |st: &str| sh! { &s.s, |tx| goals::machine_ask_end(tx, "box", Ask::SignIn { runner: "codex" }, st).await };
+    let end = async |st: &str| sh! { &s.s, |tx| goals::machine_ask_end(tx, "box", Ask::SignIn { tool: "codex" }, st).await };
     ok! { !end(ADDRESS).await, "an address is not one word" };
     eq! { s.events().await, evs(2) };
     ok! { end("signed_in").await };
     eq! { s.events().await, evs(3) };
-    let (read, body) = s.runners().await;
+    let (read, body) = s.tools().await;
     eq! { read, json!([r_row("claude", None, false), r_row("codex", Some("signed_in"), false)]) };
     answers.push(body);
     let rows: Vec<String> = sh! { &s.s, |tx| Ok(tx.query("SELECT row_to_json(e)::text FROM public.events e", &[]).await?.iter().map(|r| r.get(0)).collect()) };
@@ -197,11 +197,45 @@ async fn a_restart_and_a_sign_in_from_a_device_that_is_not_the_owner_s_are_refus
     let events = s.events().await;
     for (p, body) in [
         ("/nodes/box/restart", json!({"service": "worker"})),
-        ("/nodes/box/sign-in", json!({"runner": "codex"})),
+        ("/nodes/box/sign-in", json!({"tool": "codex"})),
     ] {
         for from in [Some(OTHER_ADDRESS), None] {
             s.err(p, from, &body, 403, "not_owner_device").await;
         }
     }
+    eq! { (s.asks().await, s.events().await), (vec![], events) };
+}
+
+#[tokio::test]
+async fn a_sign_in_that_still_sends_the_field_runner_is_told_to_send_tool_and_starts_nothing() {
+    let s = Served::start("devices_old_field").await;
+    let events = s.events().await;
+    let told = s
+        .err(
+            "/nodes/box/sign-in",
+            Some(OWNER_ADDRESS),
+            &json!({"runner": "codex"}),
+            400,
+            "renamed_field",
+        )
+        .await;
+    let message = serde_json::from_str::<Value>(&told).unwrap()["error"]["message"].to_string();
+    ok! { message.contains("runner") && message.contains("tool"), "{message}" };
+    s.err(
+        "/nodes/box/sign-in",
+        Some(OWNER_ADDRESS),
+        &json!({}),
+        400,
+        "invalid_tool",
+    )
+    .await;
+    s.err(
+        "/nodes/box/sign-in",
+        Some(OWNER_ADDRESS),
+        &json!({"tool": "nothing"}),
+        400,
+        "unknown_tool",
+    )
+    .await;
     eq! { (s.asks().await, s.events().await), (vec![], events) };
 }

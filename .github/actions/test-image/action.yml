@@ -1,0 +1,25 @@
+name: The core tests' Postgres image
+description: >-
+  Gets the pinned pgvector image the core's tests start (services/store/compose.yaml) from the Actions cache, or pulls
+  it by its digest with a wait between attempts, and names it LINA_TEST_IMAGE for the tests (scripts/ci/test_image.py,
+  lina#708). A push to dev or a manual run saves what it pulled, so pull requests and queue entries read it from dev's
+  cache and one Docker Hub outage does not fail them.
+
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      run: echo "digest=$(python3 scripts/ci/test_image.py --digest)" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/test-image
+        key: test-image-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.digest }}
+    - shell: bash
+      run: python3 scripts/ci/test_image.py "$RUNNER_TEMP/test-image"
+    - if: steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/test-image
+        key: ${{ steps.cache.outputs.cache-primary-key }}

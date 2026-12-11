@@ -109,10 +109,10 @@ def test_a_failed_detect_skips_nothing():
 
 def test_push_to_dev_runs_only_post_merge_jobs_and_no_merge_queue_duplicates():
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "false"}) == {
-        "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64",
+        "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
     }
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "true"}) == {
-        "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64",
+        "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
     } | _ENGINE_NATIVE_JOBS
 
 

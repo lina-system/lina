@@ -116,6 +116,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["inviteNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/person/avatar": {
         parameters: {
             query?: never;
@@ -246,7 +262,7 @@ export interface components {
              * @description Change stream event source.
              * @enum {string}
              */
-            source: "work" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports" | "agents";
+            source: "goals" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports" | "agents";
         };
         ChangeMessage: components["schemas"]["ChangeBatch"] | components["schemas"]["ChangeResync"];
         ChangeResync: {
@@ -295,6 +311,11 @@ export interface components {
             };
         };
         Errors: components["schemas"]["SourceError"][];
+        NodeInvite: {
+            code: string;
+            expires_in: number;
+            name: string;
+        };
         NodesView: {
             at: number;
             nodes: components["schemas"]["RecordNode"][];
@@ -355,7 +376,10 @@ export interface components {
             name: string;
             /** @enum {string|null} */
             os: "linux" | "macos" | null;
-            runners: {
+            running: number;
+            seenAt: number | null;
+            steady: boolean | null;
+            tools: {
                 failure: {
                     exitCode: number | null;
                     /** @enum {string} */
@@ -369,9 +393,6 @@ export interface components {
                 /** @enum {string} */
                 state: "passing" | "failing";
             }[];
-            running: number;
-            seenAt: number | null;
-            steady: boolean | null;
             unconfined: string[];
             userSetup: string[];
         };
@@ -641,7 +662,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    runner: string;
+                    tool: string;
                 };
             };
         };
@@ -658,6 +679,36 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    inviteNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeInvite"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };

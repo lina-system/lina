@@ -7,7 +7,8 @@ name: CI
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
 # (simulator), and macOS Rust tests when macOS paths change. A push to dev skips those merge-queue
 # checks on that already-verified commit and runs the post-merge checks and release builds instead:
-# Rust tests (macOS), Rust tests (Linux arm64), and Linux binaries (x64 and arm64). A manual run
+# Rust tests (macOS), Rust tests (Linux arm64), and Linux binaries (x64 and arm64), and saves the core tests' Postgres
+# image to dev's cache (Test image cache (x64)). A manual run
 # (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
 #
 # Runners: GitHub-hosted (ubuntu-24.04, ubuntu-24.04-arm, macos-latest).
@@ -201,6 +202,8 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
+      - name: Get the core tests' Postgres image
+        uses: ./.github/actions/test-image
       - name: Run Rust tests
         # One test binary at a time on GitHub runners; four made timing-bound tests fail (#219).
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace
@@ -254,6 +257,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
+      - name: Get the core tests' Postgres image
+        uses: ./.github/actions/test-image
       - name: Run the contract test
         env:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
@@ -308,12 +313,27 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
+      - name: Get the core tests' Postgres image
+        uses: ./.github/actions/test-image
       - name: Run the goal, voice, to-do and API contract tests
         env:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
+
+  test-image:
+    # Saves the core tests' Postgres image into dev's Actions cache on a push to dev (lina#708), where Rust tests
+    # (Linux) and the engine contract jobs of pull requests and queue entries read it. Rust tests (Linux arm64), on the
+    # same push, saves the arm64 copy.
+    name: Test image cache (x64)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Get the core tests' Postgres image
+        uses: ./.github/actions/test-image
 
   rust-arm64:
     # Post-merge Clippy and tests on arm64 Linux (push to dev, workflow_dispatch, or a dev-red-fix
@@ -340,6 +360,8 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
+      - name: Get the core tests' Postgres image
+        uses: ./.github/actions/test-image
       - name: Run Rust tests
         # One test binary at a time on GitHub runners; four made timing-bound tests fail (#219).
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace

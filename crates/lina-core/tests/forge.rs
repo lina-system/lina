@@ -45,7 +45,7 @@ fn git_try(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
         .args(NO_GC)
         .args(args)
         .output()
-        .unwrap();
+        .ok()?;
     o.status.success().then_some(o.stdout)
 }
 
@@ -455,7 +455,8 @@ async fn a_goal_with_no_area_commits_its_files_to_the_inbox_repository() {
 
 #[tokio::test]
 async fn a_commit_that_fails_leaves_the_staged_files_and_rows_for_the_next_pass() {
-    let (c, g, r) = Ctx::setup("failed", &[], Some("album")).await;
+    let (c, g, r) = Ctx::setup("failed", &["album"], Some("album")).await;
+    let hook = c.refuse("album");
     c.drive().await;
     let uncommitted: Vec<_> = FILES
         .iter()
@@ -465,10 +466,6 @@ async fn a_commit_that_fails_leaves_the_staged_files_and_rows_for_the_next_pass(
     for (_, b) in FILES {
         assert!(artifacts::blob(&c.home, r, &artifacts::sha256(b)).exists());
     }
-    git(&c.forge_dir, &["init", "--quiet", "--bare", "album.git"]);
-    let hook = c.refuse("album");
-    c.drive().await;
-    assert_eq!(c.rows(r).await, uncommitted);
     assert!(c.commits("album").is_empty());
     fs::remove_file(&hook).unwrap();
     c.drive_to("album", g, r).await;
@@ -855,4 +852,30 @@ async fn files_whose_names_start_like_the_logs_framing_are_listed_with_their_cha
     let mut names: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, NAMES);
+}
+
+#[tokio::test]
+async fn a_proven_runs_files_for_an_area_with_no_repository_make_it_and_land_there() {
+    let (c, g, r) = Ctx::setup("absent_area", &[], Some("album")).await;
+    c.drive_to("album", g, r).await;
+}
+
+#[tokio::test]
+async fn a_repository_on_a_percent_encoded_file_forge_is_made_where_git_reads_it() {
+    let root = folder("encoded-forge");
+    let forge = Git::new(
+        &format!("file://{}/my%20forge/{{repo}}.git", root.display()),
+        &root.join("home"),
+    );
+    let files = [("notes.md".to_owned(), b"the notes".to_vec())];
+    let commit = forge
+        .commit("album", Change::Write(&files), &Author::core(), "Save")
+        .await
+        .unwrap();
+    let made = root.join("my forge").join("album.git");
+    assert_eq!(lines(&git(&made, &["log", "--format=%H"])), vec![commit]);
+    assert_eq!(
+        forge.read("album", None, "notes.md").await.unwrap(),
+        b"the notes"
+    );
 }

@@ -54,6 +54,8 @@ mod goals;
 mod home;
 #[path = "goals_suite/node_failing.rs"]
 mod node_failing;
+#[path = "goals_suite/node_invite.rs"]
+mod node_invite;
 #[path = "goals_suite/pairing.rs"]
 mod pairing;
 #[path = "goals_suite/push.rs"]

@@ -60,7 +60,7 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 | `line` | `line` | Replay stored session line after `hello` and before `open`. |
 | `open` | `version`, `system_prompt`, `tools`, `models`, `model`, `effort` (`none..max`), `session`, `mcp_servers`, `tool_limit?`, `env?`, `ended_lines?` | Open session with fixed system prompt, host tool schemas, gateway models, MCP servers ([mcp.md](mcp.md)), and turn env. |
 | `say` | `text`, `images?`, `when` (`now\|after`), `notes?` | User input (with `notes` on turn opening only). Images normalize to `200..1568` px / `<= 500 KiB` when supported. |
-| `stop` | none | Abort active turn and queued unstarted `say` frames; settles as `stopped`. |
+| `stop` | none | Abort active turn and queued unstarted `say` frames; settles as `stopped`. The core sends no more of the answer from the moment it stops, and ends an engine that has not settled 1 s later, so a stop ends the turn within 5 s whatever the size of the answer. The stored reply keeps only the text the stream sent. |
 | `hold` | none | Pause before next top-level model request once background commands finish; responds `held`. |
 | `retry` | `images?` (`false`) | Retry failed turn without re-adding user row or re-running completed tool calls. |
 | `tool_result` | `id`, `text`, `is_error` | Host tool response. |
