@@ -58,12 +58,13 @@ flowchart LR
 
 ### Client-core UX contract
 
-Screen layouts, components, and visual styling live in separate app UI design docs under `docs/`. Six UX contracts that couple directly to backend data models are fixed at the architecture level.
+Screen layouts, components, and visual styling live in separate app UI design docs under `docs/`. Seven UX contracts that couple directly to backend data models are fixed at the architecture level.
 
 - **Unified to-do and goal board projection.** Backend ownership stays split between `goals` (goals, tasks, to-dos) and `permissions` (approval decisions, audits), while the core projects owner to-dos, pending question and approval cards, and per-agent active goals into a single read view for clients. Every client renders this shared board model.
 - **Direct links across talk, goals, and Desk.** Conversation threads render goals, questions, approvals, and reports inline as live status cards. Opening a card jumps straight to task details, reports, and linked Desk files so the owner never copies context between screens.
 - **Deterministic card completion rules.** Owner to-dos complete by checking them off, or by a numbered chat reply from an authenticated owner client whose number points into a list sent to the owner. Clarification questions (`clarify`) complete via card option selection or an ordinary chat reply. Approval-floor cards complete only via an explicit approve or reject response submitted directly on that card.
 - **Unanswered questions proceed on the recommendation (single active question).** Every question outside the approval floor carries a recommended option. A chat waits only until the owner's next message or a short timeout, whichever comes first; goals and workers do not wait, proceed on the recommendation, and leave the question open. A different answer arriving later is taken as a correction and the work follows it. Approval-floor and identity-linking questions wait for an answer. A chat shows at most one open question card at a time.
+- **Kind labels on commitments.** The core attaches a kind label, a short action phrase, to an agent message only where the agent commits: it starts work, opens a goal, shows an ask-first card, or reads an ambiguous request one way. Plain answers carry none. Every client and channel shows it, for display only.
 - **Verified progress and live sync.** Goal progress displays only the real ratio of tasks verified by the core, never model estimates. All clients subscribe to the core's live event stream so state stays synchronized across devices.
 - **Multimodal and cross-device input normalization.** Text, images, file attachments, URL or file references, and screen captures arriving from web, desktop, mobile, smart glasses, and Telegram are normalized by the core into one common input shape with secrets masked before entering conversations or goals.
 
