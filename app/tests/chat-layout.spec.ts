@@ -251,3 +251,83 @@ test.describe("agent parts (lina#668)", () => {
     }
   }
 });
+
+test.describe("glass on the floating layer (lina#669)", () => {
+  test.use({ serviceWorkers: "block" });
+  const PANES = [".agent-talk-form", ".item-card.is-docked"] as const;
+
+  async function openScrolled(page: Page, size: (typeof SIZES)[number], colorScheme: "light" | "dark") {
+    await page.setViewportSize(size.viewport);
+    await page.emulateMedia({ colorScheme });
+    await gotoSynthetic(page, "#/talk/ag-1", "&chat=long", null);
+    await expect(page.locator(".item-card.is-docked")).toBeVisible();
+    await settledAnimations(page);
+    // Read up a little, so the chat's words, tables and code pass behind both panes.
+    await page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns").evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 900; });
+  }
+
+  /** What the panes draw: their filter, and how far text behind a pane stands out from it next to the pane's own text. */
+  function readPanes(panes: readonly string[]) {
+    // A colour as computed, `rgb(...)`, `rgba(...)` or `color(srgb r g b / a)`, as 0..1 channels and alpha.
+    const parse = (value: string) => {
+      const n = (value.match(/[\d.]+/g) ?? []).map(Number), srgb = value.startsWith("color(");
+      const [r, g, b] = srgb ? n.slice(0, 3) : n.slice(0, 3).map((c) => c / 255);
+      return { r, g, b, a: n.length > 3 ? n[3] : 1 };
+    };
+    const over = (top: ReturnType<typeof parse>, under: ReturnType<typeof parse>) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1 });
+    const lum = (c: ReturnType<typeof parse>) => { const f = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+    const ratio = (x: ReturnType<typeof parse>, y: ReturnType<typeof parse>) => { const [l1, l2] = [lum(x), lum(y)].sort((p, q) => q - p); return (l1 + 0.05) / (l2 + 0.05); };
+    const probe = document.querySelector(".agent-talk")!.appendChild(document.createElement("i"));
+    probe.style.background = "var(--chat-page)";
+    const ground = parse(getComputedStyle(probe).backgroundColor);
+    probe.remove();
+    const words = parse(getComputedStyle(document.querySelector(".talk-group.is-agent .talk-bubble")!).color);
+    // The faintest words of the composer's own: its progress row.
+    const faintest = parse(getComputedStyle(document.querySelector(".agent-talk-form > .doing-line")!).color);
+    return panes.map((selector) => {
+      const pane = document.querySelector(selector)!, cs = getComputedStyle(pane);
+      const tint = parse(selector === ".agent-talk-form" ? getComputedStyle(pane, "::before").backgroundColor : cs.backgroundColor);
+      return {
+        selector, filter: cs.backdropFilter, tintAlpha: tint.a, rim: getComputedStyle(pane.querySelector(".glass-rim")!).display,
+        // Without any blur (a browser that draws none), text behind the pane through its tint, and the composer's progress row.
+        behind: +ratio(over(tint, words), over(tint, ground)).toFixed(2), own: +ratio(over(faintest, over(tint, ground)), over(tint, ground)).toFixed(2),
+        refraction: /url\(/.test(cs.backdropFilter) && document.querySelector(`${selector} .glass-defs feDisplacementMap`) !== null,
+      };
+    });
+  }
+
+  for (const size of [SIZES[0], SIZES[2]]) {
+    for (const colorScheme of ["light", "dark"] as const) {
+      test(`${size.name} ${colorScheme}: the composer and the docked card are glass, and text behind them never competes with their own`, async ({ page, browserName }, info) => {
+        await openScrolled(page, size, colorScheme);
+        await expect.poll(() => page.evaluate(readPanes, PANES).then((all) => all.every((p) => !p.refraction) === (browserName !== "chromium"))).toBe(true);
+        const panes = await page.evaluate(readPanes, PANES);
+        await page.screenshot({ path: info.outputPath(`glass-${size.name}-${colorScheme}.png`) });
+        for (const p of panes) {
+          expect(p.filter, p.selector).toMatch(/blur\(\d+px\)/);
+          expect(p.rim, p.selector).not.toBe("none");
+          // Chromium bends the backdrop at the edges; WebKit (Safari, iPhone) takes no SVG filter there and keeps the blur.
+          expect(p.refraction, p.selector).toBe(browserName === "chromium");
+          // Even before any blur, words behind the tint stand at most 1.5:1 from the pane, under half of the progress row's.
+          expect(p.behind, `${p.selector} ${JSON.stringify(p)}`).toBeLessThanOrEqual(1.5);
+          expect(p.behind * 2, `${p.selector} ${JSON.stringify(p)}`).toBeLessThanOrEqual(p.own);
+        }
+        // Nothing else in the window is glass.
+        expect(await page.locator(".glass").count()).toBe(2);
+      });
+    }
+  }
+
+  test("more contrast, and in Chromium reduced transparency, turn the glass into the solid surface", async ({ page, browserName }) => {
+    await page.emulateMedia({ contrast: "more" });
+    await openScrolled(page, SIZES[1], "light");
+    const solid = (panes: Awaited<ReturnType<typeof readPanes>>) => panes.every((p) => p.filter === "none" && p.tintAlpha === 1 && p.rim === "none");
+    expect(solid(await page.evaluate(readPanes, PANES))).toBe(true);
+    if (browserName !== "chromium") return;
+    await page.emulateMedia({ contrast: "no-preference" });
+    expect(solid(await page.evaluate(readPanes, PANES))).toBe(false);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: "reduce" }] });
+    expect(solid(await page.evaluate(readPanes, PANES))).toBe(true);
+  });
+});

@@ -332,3 +332,16 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
     ] };
     eq! { left(&c).await, Vec::<String>::new() };
 }
+
+#[test]
+fn clusters_started_together_in_one_process_get_no_shared_folder() {
+    let threads: Vec<_> = (0..64)
+        .map(|_| std::thread::spawn(|| (0..64).map(|_| support::store_name()).collect::<Vec<_>>()))
+        .collect();
+    let names: Vec<String> = threads
+        .into_iter()
+        .flat_map(|t| t.join().unwrap())
+        .collect();
+    let distinct: std::collections::BTreeSet<_> = names.iter().collect();
+    eq! { distinct.len(), names.len(), "two clusters were given one folder" };
+}
