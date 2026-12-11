@@ -63,7 +63,7 @@ Everything is in `~/lina-server`, which is also `LINA_HOME`:
 | `lina-core`, `lina-node`, `lina-telegram`, `lina-engine` | The binaries of the archive. |
 | `app/` | The web app's build, which `lina-core` serves. |
 | `skills/`, `store/`, `licenses/` | The library skills, the store's Compose file and first-start script, and the licence files. |
-| `repos/` | The bare Git repositories of Forge, which the core makes itself. |
+| `repos/` | The bare Git repositories of Forge. The core makes `inbox` as it starts and a Desk area's repository on the first write into it. The Brain's `brain` repository is optional and the core does not make it: run `git init --bare ~/lina-server/repos/brain.git` to turn the Brain on. |
 
 The store's data is in the Docker volume `lina-server-pgdata`.
 
