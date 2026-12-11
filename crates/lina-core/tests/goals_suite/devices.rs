@@ -29,7 +29,7 @@ impl Served {
         let db = db_init(name, &["alpha"]);
         let s = store(&db, 1).await;
         let m = sh! { &s, |tx| {
-            let m = goals::machine_invite(tx, "box", &AgentId::new("alpha"), "code-1", Duration::from_secs(60)).await?;
+            let m = goals::machine_invite(tx, "box", &AgentId::new("alpha"), "code-1", Duration::from_secs(60)).await?.unwrap();
             tx.execute("UPDATE goals.nodes SET tools = '{\"codex\": {}, \"claude\": {}}' WHERE node_id = $1", &[&m.0]).await?;
             Ok(m)
         } };

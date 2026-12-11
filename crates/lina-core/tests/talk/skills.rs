@@ -164,7 +164,8 @@ async fn skills_notes_incremental_adds_and_machine_isolation() {
                     "code",
                     Duration::from_secs(60),
                 )
-                .await?;
+                .await?
+                .unwrap();
                 let fail = FailingTool {
                     tool: "claude".into(),
                     failure: Failure {

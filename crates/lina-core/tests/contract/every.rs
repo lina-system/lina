@@ -152,7 +152,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         seq! { goals::machine_invite(tx, "box", &alpha, "code", Duration::from_secs(60)).await?; tx.execute("UPDATE goals.nodes SET tools = $1 WHERE name = 'box'", &[&json!({"claude": {}})]).await?; }
         let pairing = permissions::pairing_start(tx, "phone", "ABCDEFGHJK", Duration::from_secs(60)).await?;
         let silent = goals::run_queue(tx, water, NewRun { brief: "water", started_by: StartedBy::Plan, tool: None }).await?.unwrap();
-        let shed = goals::machine_invite(tx, "shed", &alpha, "shed-code", Duration::from_secs(60)).await?;
+        let shed = goals::machine_invite(tx, "shed", &alpha, "shed-code", Duration::from_secs(60)).await?.unwrap();
         goals::run_claim(tx, shed, &["codex".to_owned()], &[], Duration::ZERO).await?;
         Ok((notice, pairing, silent))
     };
