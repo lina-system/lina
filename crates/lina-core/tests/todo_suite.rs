@@ -760,6 +760,7 @@ async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
         gpu_slots: 1,
         steady: true,
         fast_link: true,
+        hostname: String::new(),
     };
     shared(s, async |tx| {
         goals::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;

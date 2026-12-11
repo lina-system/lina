@@ -63,6 +63,8 @@ const FAILING: &str = "WITH next AS (
 const REMOVE: &str = "UPDATE goals.nodes
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
     WHERE node_id = $1 AND removed_at IS NULL";
+const OWN: &str = "SELECT name, coalesce(facts->>'hostname', '') FROM goals.nodes
+    WHERE token_sha256 IS NOT NULL AND removed_at IS NULL";
 const BY_TOKEN: &str = "SELECT node_id FROM goals.nodes
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
@@ -85,6 +87,10 @@ pub struct Facts {
     pub gpu_slots: u32,
     pub steady: bool,
     pub fast_link: bool,
+    /// The name the machine gives itself, which an `ssh` target may name it by (lina#614); empty from a node too old to
+    /// say it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hostname: String,
 }
 
 fn one_slot() -> u32 {
@@ -254,6 +260,30 @@ pub async fn machine_join(
     Ok(Some(MachineId(id)))
 }
 
+/// The names an `ssh` target may give one of the person's own machines (lina#614): each joined node's name and the
+/// hostname it reported.
+pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    let rows = tx.query(OWN, &[]).await?;
+    Ok(rows
+        .iter()
+        .flat_map(|r| [r.get::<_, String>(0), r.get::<_, String>(1)])
+        .filter(|n| !n.is_empty())
+        .collect())
+}
+
+/// Whether the host of an `ssh` target (`user@host`, or a host alone) is one of `own`. Case and a trailing dot do not
+/// count, and a host matches a name by its first label too (`mac` and `mac.local`).
+pub fn own_host(target: &str, own: &[String]) -> bool {
+    let fold = |h: &str| h.trim_end_matches('.').to_ascii_lowercase();
+    let host = fold(target.rsplit_once('@').map_or(target, |(_, h)| h));
+    let label = |h: &str| h.split('.').next().unwrap_or_default().to_owned();
+    !host.is_empty()
+        && own
+            .iter()
+            .map(|n| fold(n))
+            .any(|n| n == host || label(&n) == host || n == label(&host))
+}
+
 pub async fn machine_seen(
     tx: &Transaction<'_>,
     machine: MachineId,
@@ -355,6 +385,29 @@ mod tests {
             ("bad\ncode", false),
         ] {
             assert_eq!(valid_code(code), ok, "{code:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod own_tests {
+    use super::own_host;
+
+    #[test]
+    fn an_ssh_target_is_an_own_machine_by_its_nodes_name_or_hostname() {
+        let own = ["build-box".to_owned(), "Studio.local".to_owned()];
+        for target in [
+            "build-box",
+            "me@build-box",
+            "BUILD-BOX.",
+            "studio",
+            "me@studio.local",
+            "build-box.lan",
+        ] {
+            assert!(own_host(target, &own), "{target}");
+        }
+        for target in ["other", "me@other.example.com", "", "me@", "box"] {
+            assert!(!own_host(target, &own), "{target}");
         }
     }
 }
