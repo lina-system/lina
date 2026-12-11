@@ -1112,3 +1112,24 @@ fn a_program_a_repository_names_in_other_settings_never_runs_in_the_keepers_git(
         "a program named in the repository's config ran"
     );
 }
+
+/// A tracked file whose filter makes its bytes other than the ones git holds comes back as it was: the keeper's git
+/// runs no filter, so the store keeps such a file's bytes. The file is older than the index, so git trusts its stat.
+#[test]
+fn a_tracked_file_a_filter_changes_comes_back_with_its_own_bytes() {
+    let room = Room::new();
+    room.repo();
+    room.sh(
+        "git config filter.sq.clean 'sed s/expanded/compact/' && git config filter.sq.smudge 'sed s/compact/expanded/' \
+         && echo '*.txt filter=sq' > .gitattributes && echo expanded > a.txt && git add .gitattributes a.txt \
+         && git commit -qm sq && test \"$(git cat-file -p HEAD:a.txt)\" = compact \
+         && touch -t 202001010000 a.txt && sleep 1 && git status -s >/dev/null",
+    );
+    let [before, ran, after] = room.round("rm a.txt && echo three > f && git add f");
+    assert_ne!(before, ran);
+    assert_eq!(after, before);
+    assert_eq!(
+        fs::read_to_string(room.work.join("a.txt")).unwrap(),
+        "expanded\n"
+    );
+}

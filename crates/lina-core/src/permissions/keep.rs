@@ -686,10 +686,18 @@ impl Leave {
         } else {
             Vec::new()
         };
-        // A file marked assume-unchanged or skip-worktree keeps edits a stash leaves out: the store keeps its bytes.
+        // A file marked assume-unchanged or skip-worktree keeps edits a stash leaves out, and git, running no filter,
+        // would put back the bytes it holds of a filtered file, not the file's own: the store keeps the bytes of both.
+        let filtered = if listed.is_empty() {
+            HashSet::new()
+        } else {
+            filtered(root)
+        };
         let tracked: HashSet<PathBuf> = listed
             .iter()
-            .filter(|(tag, _)| tag.chars().all(|c| c.is_ascii_uppercase() && c != 'S'))
+            .filter(|(tag, n)| {
+                tag.chars().all(|c| c.is_ascii_uppercase() && c != 'S') && !filtered.contains(n)
+            })
             .map(|(_, n)| n.clone())
             .collect();
         let every: HashSet<PathBuf> = listed.into_iter().map(|(_, n)| n).collect();
@@ -1451,6 +1459,28 @@ fn clear_for_stash(root: &Path, stash: &str, head: &str) {
 
 /// Every path git tracks in the commit HEAD was on, at the branch it was on as that branch is now, in the kept changes
 /// (work tree and index), and in the index now.
+/// The tracked files a filter applies to, when the repository's config sets one up. Git only reads the attributes.
+fn filtered(root: &Path) -> HashSet<PathBuf> {
+    if git(
+        root,
+        &["config", "--name-only", "--get-regexp", r"^filter\."],
+    )
+    .is_none_or(|n| n.is_empty())
+    {
+        return HashSet::new();
+    }
+    let excluded = [":(exclude,attr:!filter)", ":(exclude,attr:-filter)"];
+    git(
+        root,
+        &[&["ls-files", "-z", "--", "."], &excluded[..]].concat(),
+    )
+    .unwrap_or_default()
+    .split('\0')
+    .filter(|n| !n.is_empty())
+    .map(PathBuf::from)
+    .collect()
+}
+
 fn tracked_by(root: &Path, repo: &Repo) -> Vec<PathBuf> {
     let mut trees = vec![repo.head.clone()];
     if let Some(branch) = &repo.branch {
