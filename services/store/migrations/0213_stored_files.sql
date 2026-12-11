@@ -2,7 +2,7 @@
 -- `native.input.parts`: an element of type `file` with a `sha256` and a `size` and no `data`. Row-level security hides
 -- every agent's messages from the core's own passes, which name no agent, so the removal pass and `storage check`
 -- could not tell that a message names an object. This function returns those pointers and nothing else of a message:
--- not its content, its name or its agent. It runs with the rights of the role that ran migrate, as `memory.recover_turns`
+-- not its content, its name or its agent. It runs with the rights of the role that ran migrate, as `talk.recover_turns`
 -- does (0036), and `lina_app` may only call it.
 -- Rollback: DROP FUNCTION talk.stored_files();
 
