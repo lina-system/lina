@@ -62,7 +62,7 @@ RULES = [
     Rule("tool field", re.compile(r"\b(invalid_runner|unknown_runner|NoRunner|MachineRunner)\b|machine-runner|of this runner\b|no runner of this name"),
          "a node's coding tool is a tool: the field tool, the list tools, invalid_tool and unknown_tool"),
     Rule("tier", re.compile(r"\btier-[23]\b"),
-         "say proxy judgment for tier 2 and the person's ground (the approval floor and what a thing is) for tier 3",
+         "say proxy judgment for tier 2 and the approval floor for tier 3",
          ("engine/",)),
 ]
 STORE_USE = "the store name is the one in the third column of " + MAP
