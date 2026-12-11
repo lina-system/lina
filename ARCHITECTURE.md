@@ -33,6 +33,36 @@ All code, comments, docs, issues, and the roadmap follow this baseline. When imp
 9. **Core prompt assembly and write boundaries**  
    The core assembles every prompt and context sent to a model. Fixed leading context keeps the same content and order across calls, while per-turn dynamic data goes at the end to preserve prompt-cache hit rates. Prompt inputs are split into three write boundaries. System base rules change only through code releases. Behavioral rules and personas are updated only by the core from direct owner settings or explicit instructions and approval in conversation. Experience-driven state such as memory, relationships, and mood is updated autonomously by the `memory` and `world` domains, cannot override higher rules, and is injected only into slots designated by the core.
 
+## Work, knowledge, and client contract
+
+LINA's primary product loop centers on **goal-driven task management**, cycling deliverables (Desk) into durable knowledge (Brain) that informs future work.
+
+```mermaid
+flowchart LR
+  talk["Talk · talk"] -- "open goal and to-do" --> goals["Goals and to-dos · goals"]
+  goals -- "artifacts · reports · code" --> desk["Desk<br/>active work space"]
+  desk -- "refine and accept knowledge" --> brain["Brain<br/>shared knowledge system (memory)"]
+  talk -- "raw sources · refinement" --> brain
+  brain -- "briefing · search" --> talk
+  brain -- "context · grounds" --> goals
+  desk -. "Git versions · PRs · checks" .-> forge[("Forge<br/>internal Git server")]
+  brain -. "markdown Git versions" .-> forge
+```
+
+- **Goals and to-dos (`goals`).** The execution spine tracking what needs to finish, including tasks, completion conditions, and progress state.
+- **Desk (active workspace layer).** The workspace layer on top of the Forge holding drafts, reports, code, per-area project repositories (`areas`), and unsorted intake (`inbox`). Desk is a workspace file layer connected to `goals` and `talk`, not a separate core domain. Every file supports history, diff, and restore, and files above the size threshold commit as content-hash pointers into the large-file store.
+- **Brain (knowledge management system).** The hybrid shared knowledge system managed by `memory`. Raw event and conversation sources plus agent-private memories live in the database's raw-memory layer, while shared knowledge and compiled truths that the owner reads, edits, and approves live in the Brain layer synced between Forge Git markdown and database indexes. Agent-proposed knowledge edits or incoming materials move through drafts (`draft`) and enter the finalized Brain (`final`) only upon owner acceptance (`accept`), feeding back into future conversations and goals as briefings, search results, and proxy-judgment grounds.
+- **Forge (internal Git server).** A self-hosted internal Git server backing Desk code and deliverables alongside Brain markdown documents. It provides branches, pull requests and reviews, and check hooks, with external GitHub connected optionally when needed. Direct writes, approvals, and restores on Desk and Brain require an authenticated owner client.
+
+### Client-core UX contract
+
+Screen layouts, components, and visual styling live in separate app UI design docs under `docs/`. Four UX contracts that couple directly to backend data models are fixed at the architecture level.
+
+- **Unified to-do and goal board projection.** Backend ownership stays split between `goals` (goals, tasks, to-dos) and `permissions` (approval decisions, audits), while the core projects owner to-dos, pending question and approval cards, and per-agent active goals into a single read view for clients. Every client renders this shared board model.
+- **Direct links across talk, goals, and Desk.** Conversation threads render goals, questions, approvals, and reports inline as live status cards. Opening a card jumps straight to task details, reports, and linked Desk files so the owner never copies context between screens.
+- **Deterministic card completion rules.** Owner to-dos complete by checking them off. Clarification questions (`clarify`) complete via card option selection or an ordinary chat reply. Approval-floor cards complete only via an explicit approve or reject response submitted directly on that card.
+- **Verified progress and live sync.** Goal progress displays only the real ratio of tasks verified by the core, never model estimates. All clients subscribe to the core's live event stream so state stays synchronized across devices.
+
 ## Runtime layout
 
 ```mermaid
@@ -52,7 +82,7 @@ flowchart TB
     subgraph storage["Storage · local default · external optional"]
       direction TB
       db[("Database<br/>tables · vector index")]
-      forge[("Forge · Desk<br/>Git version history")]
+      forge[("Forge<br/>internal Git server (code · docs)")]
       large[("Large-file store<br/>local default · external scale")]
     end
   end
@@ -81,7 +111,7 @@ flowchart TB
 | Helper (`lina-helper`) | Always-on process | Separately signed companion app dedicated to OS screen reading and input control, connected directly to the core |
 | Worker | Execution role *(no separate binary)* | Ephemeral run of `lina-engine` loaded with a worker bundle inside a node's execution space, opening and closing per task |
 | Library | Static assets | Reviewed and verified certified assets (base rules, playbooks, work kits). Immutable at runtime; the core packages only the needed subset into each session bundle |
-| Storage | Persistent stores | Consists of the database, forge (Desk), and large-file store. Only the core decides placement |
+| Storage | Persistent stores | Consists of the database, forge (internal Git server), and large-file store. Only the core decides placement |
 | Model gateway | Required external service | Single egress path for engine agent calls and core embedding or one-shot calls. The only external service LINA requires to run |
 
 ### Storage layout
@@ -89,7 +119,7 @@ flowchart TB
 | Store | What it holds | Persistence model | Placement and backend |
 |---|---|---|---|
 | Database | Conversations, memory, goals, run state, permission and audit records, vector index | Structured tables with row-level security (RLS) | Server local (default) or external DB |
-| Forge (Desk) | Owner decision docs, deliverables, versioned files | Git version history | Server local (default) or external Git store |
+| Forge | Code repositories, Desk workspace files and deliverables, Brain markdown knowledge docs | Internal Git server (branches, PRs and reviews, check hooks, version history) | Self-hosted internal Git server (default), optional external GitHub sync |
 | Large-file store | Binaries, media, and large deliverables above the size threshold | Content-hash addressed object storage | Server local (default) or external object storage (S3, etc.) |
 
 - **Placement belongs to the core alone.** Only the core decides which store holds each piece of data. Local disks used for caches, staging, and scratch work are temporary and never serve as source-of-truth storage.
@@ -100,7 +130,7 @@ flowchart TB
 
 - **Clients are input and display interfaces.** All clients talk only through the single core API. State and rules live in the core while clients render views and accept input. Any conversation started on one client continues unchanged on any other. Devices store only display caches and never let clients control the OS directly.
 - **Instructions and approvals come only from authenticated owner clients.** The core accepts instructions and approval-card responses only from clients registered and authenticated by the owner. Node authentication keys and messages from external people or third-party channels never receive owner authority.
-- **Clients, helpers, and nodes separate cleanly by device role.** Daily owner devices run clients and, when needed, the companion `lina-helper`, never `lina-node`. All worker jobs run on always-on dedicated work machines or a `lina-node` colocated on the `lina-server` host, returning finished outputs via Git, the forge, and clients. Work machines manage their own runtime environment and OS permissions inside `lina-node`.
+- **Clients, helpers, and nodes separate cleanly by device role.** Daily owner devices run clients and, when needed, the companion `lina-helper`, never `lina-node`. All worker jobs run on always-on dedicated work machines or a `lina-node` colocated on the `lina-server` host, returning finished outputs via Desk and clients. Work machines manage their own runtime environment and OS permissions inside `lina-node`.
 - **Owner-device screen control belongs exclusively to the helper.** Screen reading and input control permissions on owner devices live only in `lina-helper`. Any agent screen request routes through the core's `permissions` domain to that device's helper. The moment the owner touches the keyboard or mouse, the helper yields control immediately.
 
 ## Core domains
@@ -126,8 +156,8 @@ flowchart LR
 | Domain | Code and schema | Owned data and responsibilities | Connection to engine and model calls |
 |---|---|---|---|
 | Talk | `talk` | Turns, session lifecycle, steering (stop and redirect), context compression | Opens conversation sessions on `lina-engine` and relays user input, turn records, and streaming replies. Runs long-conversation compression as one-shot core calls |
-| Goals | `goals` | Goals, task breakdown, run tracking, completion verification, to-dos | Wakes goal sessions on `lina-engine` for planning and review, and dispatches tasks to node workers (`lina-engine`). Runs mechanical verification directly in the core |
-| Memory | `memory` | Source collection, memory refinement, briefing assembly, semantic search, preference and rule learning | Injects the fixed briefing (behavioral rules, person and relationship cards) at session start and provides search, open, and remember tools to the engine. Runs embeddings and background refinement as one-shot core calls |
+| Goals | `goals` | Goals, task breakdown, run tracking, completion verification, to-dos | Wakes goal sessions on `lina-engine` for planning and review, and dispatches tasks to node workers (`lina-engine`). Preserves verified deliverables, code, and docs in Desk on the Forge and runs mechanical verification directly in the core |
+| Memory | `memory` | Raw-memory layer (conversation and external channel sources, agent-private memories) and Brain layer (Forge markdown knowledge index, compiled truths, source-linked lines, briefings, semantic search, preference and rule learning) | Injects the fixed briefing (behavioral rules, person and relationship cards) at session start and provides search, open, and remember tools to the engine. Runs Forge Brain indexing, embeddings, and background refinement directly in the core |
 | World | `world` | Agent identity and personas, relationships and closeness, mood, tastes, inner reflection, internal feed (SNS) | Injects the agent's persona and relationship or mood state into the session bundle. Runs inner reflection, state updates, and internal feed activity as background one-shot calls or jobs |
 | Permissions | `permissions` | Approval floor decisions, proxy judgment, policies and rules, secret management, audit logs | Gates every engine tool and risky call beforehand (allow, block, or approval card), masks secrets before model I/O and persistence, and injects secrets only into approved execution environments |
 
@@ -137,7 +167,7 @@ Domains are logical module boundaries inside `lina-core`, not separate processes
 
 - **Shared core platform separate from domains.** Cross-cutting infrastructure shared across domains, such as event streams, the model usage ledger, install settings, push notifications, the scheduler, and the node registry, lives in the shared core platform rather than being folded into a business domain.
 - **Proxy judgment and ownership boundary in `permissions`.** Decisions outside the approval floor proceed immediately via proxy judgment grounded in the owner's recorded decisions and facts rather than model guesswork. The core checks existing records before asking and skips questions when records already answer them. Each decision is logged to the audit trail for traceability and reversal without interrupting the owner per step; owner corrections and refusals after reviewing results become records for future judgments. Approval decisions, proxy policies, and audit records belong to `permissions` rather than being coupled to goal plans and to-dos (`goals`).
-- **Source lineage in `memory` and boundary with `world`.** `memory` stores conversation and external sources with secrets masked and links every refined fact and rule back to its source. When the owner deletes or corrects a source, derived memories and judgment grounds are withdrawn with it. Source-backed facts, events, and rules belong to `memory`, while subjective agent state and expression such as identity, persona, mood, closeness, tastes, and the internal feed belong to `world`.
+- **Source lineage cascade in `memory` and boundary with `world`.** `memory` stores all conversation and external channel sources in the raw-memory layer with secrets masked and links every refined Brain fact and rule back to its source. When the owner deletes or corrects a source, derived Brain facts and judgment grounds are withdrawn with it. Source-backed facts, events, rules, and shared knowledge belong to `memory`, while subjective agent state and expression such as identity, persona, mood, closeness, tastes, and the internal feed belong to `world`.
 - **Minimal clarification questions.** Outside the approval floor, agents ask a clarification question only when an instruction has two readings that lead to substantially different outcomes and records cannot decide between them, or when the owner asks to be asked. Otherwise they proceed with the most reasonable interpretation, record their assumptions, and keep answered questions on record so they are never asked twice.
 - **Secret isolation and name-only references.** Secrets such as API keys and tokens are managed solely by `permissions`. Models and task definitions reference secrets only by name; the core resolves actual values and injects them exclusively into approved execution environments. Secret values are masked in all prompts, tool outputs, and stored records.
 
