@@ -256,6 +256,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "POST /goals/items/{item_id}/talk" => with(format!("/goals/items/{g}/talk"), hi.clone()), with(format!("/goals/items/{z}/talk"), hi);
         "talk" "GET /goals/items/{item_id}/talk" => to(format!("/goals/items/{g}/talk")), to(format!("/goals/items/{z}/talk"));
         "talk" "POST /agents/{agent}/talk/stop" => to("/agents/alpha/talk/stop");
+        "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
         "work" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");
         "work" "GET /goals/items/{id}" => to(format!("/goals/items/{g}")), to(format!("/goals/items/{z}"));
         "work" "POST /goals/items" => with("/goals/items", json!({"agent": "alpha", "text": "Buy milk", "due": "2026-12-24"})), with("/goals/items", json!({"agent": "nobody", "text": "Buy milk"}));
