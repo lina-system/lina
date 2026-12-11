@@ -29,7 +29,7 @@ use super::{App, AppState, JsonRes, Refusal, Res, items};
 use crate::goals::drive;
 use crate::goals::tick;
 use crate::goals::{self, Automation, Job, Move, RoutineId};
-use crate::large_files::{Bucket, For, POINTER_LIMIT};
+use crate::large_files::{Bucket, For, POINTER_LIMIT, UsingGuard};
 use crate::store::AgentId;
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Delivery, Envelope, Frame};
@@ -240,9 +240,7 @@ async fn said(
         .await
         .map_err(refusal)?;
     let (receiver, envelope) =
-        enqueue(app, agent, target, input, request.after_this, stops).await?;
-    // The pin is held across `enqueue`, which commits a message that holds a stored file before it returns.
-    drop(pin);
+        enqueue(app, agent, target, input, pin, request.after_this, stops).await?;
     let events = stream::unfold((receiver, envelope), |(mut rx, mut env)| async move {
         let frame = rx.recv().await?;
         Some((Ok::<_, Infallible>(env.seal(frame)), (rx, env)))
@@ -262,17 +260,21 @@ async fn stop(State(app): AppState, Path(agent): Path<String>) -> StatusCode {
 }
 
 /// Steers or queues a message. The lock is held from before admission to push so queue order matches `seq`, and
-/// admission runs detached so a disconnect after commit still pushes the turn.
+/// admission runs detached so a disconnect after commit still pushes the turn. The pin of a stored file moves into
+/// the detached task: a client that disconnects drops `said` before the row commits, and the pin must outlive that.
 async fn enqueue(
     app: &Arc<App>,
     agent: AgentId,
     target: Target,
     input: Input,
+    pin: Option<UsingGuard>,
     after_this: bool,
     stops: broadcast::Receiver<AgentId>,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
     let app = Arc::clone(app);
     tokio::spawn(async move {
+        // Dropped when the task ends, after the row is committed and the turn is pushed, or on a refusal.
+        let _pin = pin;
         let mut waiting = app.waiting.lock().await;
         let conversation = match target.conversation {
             Some(c) => c,
@@ -290,7 +292,7 @@ async fn enqueue(
         };
         let (frames, receiver) = mpsc::unbounded_channel();
         let alive = waiting.contains_key(&conversation);
-        // A message with a stored file is never steered: its row commits here, under the pin `said` holds.
+        // A message with a stored file is never steered: its row commits here, under the pin.
         if !after_this && alive && !input.holds_stored_file() {
             let id = Uuid::new_v4();
             let steer = Steer {
