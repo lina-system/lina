@@ -64,7 +64,7 @@ RULES: tuple[Rule, ...] = (
         id="snapshot-test",
         severity="error",
         scope="ts_test",
-        pattern=re.compile(r"\btoMatch(?:Inline)?Snapshot\s*\("),
+        pattern=re.compile(r"\bto\w*Snapshot\s*\("),  # every snapshot matcher is named to...Snapshot
         message="snapshot assertions are change-detectors; assert observable behavior instead",
     ),
     Rule(

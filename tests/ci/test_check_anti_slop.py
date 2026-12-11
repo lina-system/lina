@@ -49,11 +49,16 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
         [
             "expect(tree).toMatchSnapshot();\n",
             "expect(html).toMatchInlineSnapshot(`<div/>`);\n",
+            "expect(() => parse(input)).toThrowErrorMatchingSnapshot();\n",
+            'expect(() => parse(input)).toThrowErrorMatchingInlineSnapshot(`"bad input"`);\n',
+            'await expect(html).toMatchFileSnapshot("./page.html");\n',
         ],
         [
             'expect(tree.textContent).toBe("ready");\n',
             "// expect(tree).toMatchSnapshot();\n",
             'const hint = "avoid toMatchInlineSnapshot()";\n',
+            "expect(() => parse(input)).toThrowError(/bad input/);\n",
+            "const state = store.takeSnapshot();\n",
         ],
     ),
     "rust-ignored-test": RuleFixture(
