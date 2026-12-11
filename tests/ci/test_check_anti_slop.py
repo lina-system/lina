@@ -28,12 +28,20 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
             'it.only("runs alone", () => {});\n',
             'describe.only("focused suite", () => {});\n',
             'const url = "https://example.com"; test.only("after url", () => {});\n',
+            'test.only.each([1, 2])("case %i", (n) => {});\n',
+            'describe.only.each([[1], [2]])("suite %i", () => {});\n',
+            'it.concurrent.only("in parallel", async () => {});\n',
+            "const tick = /`/;\ntest.only(\"after a regex with a backtick\", () => {});\n",
+            'const label = `${name}`;\ntest.only("after a template", () => {});\n',
         ],
         [
             'test("only runs once", () => {});\n',
             '// test.only("commented out", () => {});\n',
             'const msg = "do not commit it.only()";\n',
             '/* describe.only("in block comment", () => {}); */\n',
+            'test.each([1, 2])("case %i only", (n) => {});\n',
+            "expect(flags.test.only).toBe(true);\n",
+            "const focused = /test\\.only\\(/;\n",
         ],
     ),
     "snapshot-test": RuleFixture(
@@ -84,12 +92,14 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
             'test.skip("later", () => {});\n',
             'it.skip("x", () => {}); // skipped\n',
             'describe.skip("https://example.com/#123", () => {});\n',
+            'test.skip.each([1, 2])("case %i", (n) => {});\n',
         ],
         [
             '// reason: webkit lacks API\ntest.skip("x", () => {});\n',
             '// TODO: re-enable after migration\nit.skip("x", () => {});\n',
             'describe.skip("x", () => {}); // #680\n',
             'test("skip button works", () => {});\n',
+            'test.skipIf(process.platform === "win32")("posix paths", () => {});\n',
         ],
     ),
     "broad-module-mock": RuleFixture(
@@ -125,12 +135,18 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
         [
             "const x = value as any;\n",
             "return (node as any).id;\n",
+            "const tick = /`/;\nconst x = value as any;\n",
+            "const fence = /^```/;\nconst y = value as any;\n",
+            "const id = `${(node as any).id}`;\n",
+            "const a = 4 / 2;\nconst b = value as any; // after a division, not a regex\n",
         ],
         [
             "const x = value as unknown as Target;\n",
             "// never cast as any\n",
             'const note = "treat as any other string";\n',
             "const hasAny = true;\n",
+            "const re = /as any/;\n",
+            "const text = `cast as any`;\n",
         ],
     ),
 }
@@ -228,6 +244,17 @@ def test_cli_warns_without_failing_unless_strict(tmp_path: Path):
     strict = _run_cli(tmp_path, "--strict")
     assert strict.returncode == 1, strict.stdout + strict.stderr
     assert "::warning file=app/src/prod.ts,line=1::[unsafe-any-cast]" in strict.stdout
+
+
+def test_regex_with_backtick_in_real_product_file_does_not_hide_later_code(tmp_path: Path):
+    source = REPO / "app" / "src" / "markdown.tsx"
+    text = source.read_text(encoding="utf-8")
+    assert "`" in text
+    probe = "export const probe = (1 as any);\n"
+    _write_files(tmp_path, {"app/src/markdown.tsx": text.rstrip("\n") + "\n" + probe})
+    _, findings = cas.check(tmp_path)
+    probe_line = text.rstrip("\n").count("\n") + 2
+    assert ("unsafe-any-cast", probe_line) in {(f.rule_id, f.line) for f in findings}
 
 
 def test_cli_passes_on_real_repo_checkout():

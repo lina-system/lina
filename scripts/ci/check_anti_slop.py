@@ -44,12 +44,20 @@ class Finding:
 
 _SKIP_REASON = re.compile(r"(?:^|\s)//.*(?:#\d+|\breason:|\bTODO\b)", re.IGNORECASE)
 
+
+def _test_modifier(name: str) -> re.Pattern[str]:
+    """Match `test.<name>` anywhere in a modifier chain: `test.only(`, `test.only.each(...)(`, `test.concurrent.only(`."""
+    return re.compile(
+        rf"(?<![\w$.])(?:it|test|describe|suite)(?:\s*\.\s*[A-Za-z_$][\w$]*)*?\s*\.\s*{name}(?![\w$])"
+    )
+
+
 RULES: tuple[Rule, ...] = (
     Rule(
         id="focused-test",
         severity="error",
         scope="ts_test",
-        pattern=re.compile(r"\b(?:it|test|describe)\.only\s*\("),
+        pattern=_test_modifier("only"),
         message="focused test (.only) skips the rest of the suite; remove .only",
     ),
     Rule(
@@ -77,7 +85,7 @@ RULES: tuple[Rule, ...] = (
         id="unannotated-skip",
         severity="warn",
         scope="ts_test",
-        pattern=re.compile(r"\b(?:it|test|describe)\.skip\s*\("),
+        pattern=_test_modifier("skip"),
         message="skipped test without a reason; add a // comment with #<issue>, reason:, or TODO",
         allow_comment=_SKIP_REASON,
     ),
@@ -209,13 +217,161 @@ def _consume_rust_char_literal(text: str, start: int, out: list[str]) -> int | N
     return match.end()
 
 
-def strip_code(text: str, *, rust: bool) -> str:
-    """Blank comment bodies and string literal contents while preserving every newline.
+# A `/` after one of these words starts a regex literal; after any other word it divides.
+_REGEX_AFTER_WORD = frozenset({
+    "await", "case", "delete", "do", "else", "extends", "in", "instanceof",
+    "new", "of", "return", "throw", "typeof", "void", "yield",
+})
+_TS_WORD = re.compile(r"[\w$]+")
+_TS_REGEX_FLAGS = re.compile(r"[A-Za-z]*")
 
-    Line comments become ``//`` and block comments become ``/**/`` so a documented empty catch
-    (``catch { /* ok */ }`` or ``catch {\\n  // ok\\n}``) is not treated as an empty catch block,
-    while patterns mentioned inside comments or string literals do not false-positive.
-    """
+
+def _strip_ts_comment(text: str, i: int, out: list[str]) -> int | None:
+    if text.startswith("//", i):
+        out.append("//")
+        end = text.find("\n", i)
+        return len(text) if end < 0 else end
+    if text.startswith("/*", i):
+        out.append("/**/")
+        end = text.find("*/", i + 2)
+        stop = len(text) if end < 0 else end + 2
+        out.append("\n" * text.count("\n", i, stop))
+        return stop
+    return None
+
+
+def _strip_ts_quoted(text: str, i: int, out: list[str]) -> int:
+    quote = text[i]
+    out.append(quote)
+    i += 1
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            if text.startswith("\n", i + 1):
+                out.append("\n")
+            i += 2
+        elif c == quote:
+            out.append(quote)
+            return i + 1
+        elif c == "\n":
+            out.append("\n")
+            return i + 1
+        else:
+            i += 1
+    return i
+
+
+def _strip_ts_template(text: str, i: int, out: list[str]) -> tuple[int, bool]:
+    """Blank template text from i; stop after the closing backtick (False) or after `${` (True)."""
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            if text.startswith("\n", i + 1):
+                out.append("\n")
+            i += 2
+        elif c == "`":
+            out.append("`")
+            return i + 1, False
+        elif text.startswith("${", i):
+            out.append("${")
+            return i + 2, True
+        else:
+            if c == "\n":
+                out.append("\n")
+            i += 1
+    return i, False
+
+
+def _strip_ts_regex(text: str, i: int, out: list[str]) -> int | None:
+    """Blank the regex literal starting at the `/` at i; None when no literal closes on this line."""
+    j = i + 1
+    in_class = False
+    while j < len(text):
+        c = text[j]
+        if c == "\n" or (c == "\\" and text.startswith("\n", j + 1)):
+            return None
+        if c == "\\":
+            j += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "/":
+            out.append("/_/")
+            flags = _TS_REGEX_FLAGS.match(text, j + 1)
+            return flags.end() if flags else j + 1
+        j += 1
+    return None
+
+
+def _regex_allowed(prev: str, text: str, i: int) -> bool:
+    """Decide whether a `/` at i starts a regex literal from the token before it."""
+    if prev.startswith("word:"):
+        return prev[5:] in _REGEX_AFTER_WORD
+    if prev in ("value", ")", "]"):
+        return False
+    if prev == "}":
+        return not text.startswith("/>", i)  # `{expr} />` closes a JSX element
+    return prev != "<"  # `</tag>` closes a JSX element
+
+
+def _strip_ts(text: str) -> str:
+    """Lex TypeScript: keep code and the code inside `${...}`; blank comments, strings, templates, regexes."""
+    out: list[str] = []
+    braces: list[bool] = []  # True for a `${` that returns to template text at its `}`
+    prev = ""
+    i = 0
+    n = len(text)
+    if text.startswith("#!"):
+        out.append("//")
+        i = text.find("\n") if "\n" in text else n
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            out.append(ch)
+            i += 1
+            continue
+        after_comment = _strip_ts_comment(text, i, out)
+        if after_comment is not None:
+            i = after_comment
+            continue
+        if ch in ("'", '"'):
+            i = _strip_ts_quoted(text, i, out)
+            prev = "value"
+            continue
+        if ch == "`" or (ch == "}" and braces and braces[-1]):
+            if ch == "}":
+                braces.pop()
+            out.append(ch)
+            i, opened = _strip_ts_template(text, i + 1, out)
+            if opened:
+                braces.append(True)
+            prev = "{" if opened else "value"
+            continue
+        if ch == "/" and _regex_allowed(prev, text, i):
+            after_regex = _strip_ts_regex(text, i, out)
+            if after_regex is not None:
+                i = after_regex
+                prev = "value"
+                continue
+        word = _TS_WORD.match(text, i)
+        if word:
+            out.append(word.group())
+            prev = "word:" + word.group()
+            i = word.end()
+            continue
+        if ch == "{":
+            braces.append(False)
+        elif ch == "}" and braces:
+            braces.pop()
+        out.append(ch)
+        prev = ch
+        i += 1
+    return "".join(out)
+
+
+def _strip_rust(text: str) -> str:
     out: list[str] = []
     i = 0
     n = len(text)
@@ -238,7 +394,7 @@ def strip_code(text: str, *, rust: bool) -> str:
                 if text[i] == "\n":
                     out.append("\n")
                     i += 1
-                elif rust and text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                elif text[i] == "/" and i + 1 < n and text[i + 1] == "*":
                     depth += 1
                     i += 2
                 elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
@@ -248,22 +404,20 @@ def strip_code(text: str, *, rust: bool) -> str:
                     i += 1
             continue
 
-        if rust and ch in ("r", "b", "c"):
+        if ch in ("r", "b", "c"):
             next_idx = _consume_rust_raw_string(text, i, out)
             if next_idx is not None:
                 i = next_idx
                 continue
 
-        if rust and ch == "'":
+        if ch == "'":
             next_idx = _consume_rust_char_literal(text, i, out)
             if next_idx is not None:
                 i = next_idx
                 continue
 
-        if ch == '"' or (not rust and ch in ("'", "`")):
-            quote = ch
-            multiline = rust or quote == "`"
-            out.append(quote)
+        if ch == '"':
+            out.append(ch)
             i += 1
             while i < n:
                 c = text[i]
@@ -272,16 +426,12 @@ def strip_code(text: str, *, rust: bool) -> str:
                         out.append("\n")
                     i += 2
                     continue
-                if c == quote:
-                    out.append(quote)
+                if c == '"':
+                    out.append(c)
                     i += 1
                     break
                 if c == "\n":
                     out.append("\n")
-                    i += 1
-                    if not multiline:
-                        break
-                    continue
                 i += 1
             continue
 
@@ -289,6 +439,16 @@ def strip_code(text: str, *, rust: bool) -> str:
         i += 1
 
     return "".join(out)
+
+
+def strip_code(text: str, *, rust: bool) -> str:
+    """Blank comment bodies and string, template and regex literal contents, keeping every newline.
+
+    Line comments become ``//`` and block comments become ``/**/`` so a documented empty catch
+    (``catch { /* ok */ }`` or ``catch {\\n  // ok\\n}``) is not treated as an empty catch block,
+    while patterns mentioned inside comments or literals do not false-positive.
+    """
+    return _strip_rust(text) if rust else _strip_ts(text)
 
 
 def _has_allow_comment(raw_lines: list[str], line_no: int, pattern: re.Pattern[str]) -> bool:
