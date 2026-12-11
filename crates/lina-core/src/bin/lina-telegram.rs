@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,9 +12,13 @@ use std::{env, fs};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream};
+use lina_core::large_files::{LARGEST, POINTER_LIMIT};
+use reqwest::StatusCode;
+use reqwest::header::CONTENT_LENGTH;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const USAGE: &str = "usage: lina-telegram --core <url of /api/lina> --agent <agent> \
 --owner <telegram user id> --receipts <file> [--bot-api <url>]";
@@ -23,11 +29,15 @@ const MAX_MESSAGE_UTF16: usize = 4096;
 const RECEIPT_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 const POLL_SECONDS: u64 = 30;
 const RETRY: Duration = Duration::from_secs(1);
-const DOWNLOAD_SECONDS: u64 = 60;
-/// The largest file the bridge sends to the core. It is the one place that decides a file is too big, and
-/// [`Client::fetch`] is the one place that acts on it, so a path that stores big files can replace both.
-const FILE_LIMIT: u64 = 8 * 1024 * 1024;
-const TOO_LARGE: &str = "I can take files up to 8 MiB for now.";
+/// How long Telegram may stay silent before the bridge gives up on a download. A big file has no fixed time, so only a
+/// stall ends it.
+const STALL: Duration = Duration::from_secs(60);
+/// How long the large-file store has to take a file: the signed address the core gives is good for an hour.
+const UPLOAD_LIFE: Duration = Duration::from_secs(60 * 60);
+/// The largest file the bridge sends to the core inline. A file above it is spooled to disk and goes to the large-file
+/// store.
+const INLINE_LIMIT: u64 = POINTER_LIMIT;
+const SPOOL_CHUNK: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -45,6 +55,16 @@ enum Error {
     },
     #[error("Telegram would not hand over the file ({0})")]
     Download(reqwest::StatusCode),
+    #[error("{0} took too long")]
+    TimedOut(&'static str),
+    #[error("the bridge could not keep the file while it downloaded: {0}")]
+    Spool(std::io::Error),
+    #[error("that file is larger than the 5 GiB the large-file store takes")]
+    TooBig,
+    #[error("This LINA takes files up to 8 MiB because it has no large-file store.")]
+    LargeFilesOff,
+    #[error("the large-file store {0}")]
+    Store(String),
     #[error("the core refused the message: {0}")]
     Core(String),
     #[error("receipts file: {0}")]
@@ -81,7 +101,6 @@ struct PhotoSize {
     width: u32,
     #[serde(default)]
     height: u32,
-    file_size: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -89,7 +108,6 @@ struct Document {
     file_id: String,
     file_name: Option<String>,
     mime_type: Option<String>,
-    file_size: Option<u64>,
 }
 
 /// A message the bridge sends on: the words, then at most one picture or file.
@@ -101,7 +119,6 @@ struct Inbound {
 
 struct Attachment {
     file_id: String,
-    size: Option<u64>,
     shape: Shape,
 }
 
@@ -125,13 +142,11 @@ impl Inbound {
             .max_by_key(|p| u64::from(p.width) * u64::from(p.height))
             .map(|p| Attachment {
                 file_id: p.file_id,
-                size: p.file_size,
                 shape: Shape::Photo,
             });
         let attachment = largest.or_else(|| {
             document.map(|d| Attachment {
                 file_id: d.file_id,
-                size: d.file_size,
                 shape: Shape::Document {
                     name: d.file_name.unwrap_or_else(|| "file".to_owned()),
                     media_type: d
@@ -150,8 +165,9 @@ impl Inbound {
 }
 
 impl Attachment {
-    /// The part for the file, as the talk route takes it: a picture is an image, anything else a file.
-    fn part(&self, path: &str, bytes: &[u8]) -> Value {
+    /// The part for a file of at most [`INLINE_LIMIT`], as the talk route takes it: a picture is an image, anything
+    /// else a file with its bytes.
+    fn inline_part(&self, path: &str, bytes: &[u8]) -> Value {
         let data = STANDARD.encode(bytes);
         let image = |media_type: &str| json!({"type": "image", "url": format!("data:{media_type};base64,{data}")});
         match &self.shape {
@@ -163,6 +179,19 @@ impl Attachment {
                 json!({"type": "file", "name": name, "media_type": media_type, "data": data})
             }
         }
+    }
+
+    /// The part for a file above [`INLINE_LIMIT`]: the store holds its bytes and the model is told its name, so a
+    /// picture this big is a file too and the model does not see it.
+    fn stored_part(&self, path: &str, spool: &Spool) -> Value {
+        let (name, media_type) = match &self.shape {
+            Shape::Photo => (path.rsplit('/').next().unwrap_or(path), picture_type(path)),
+            Shape::Document { name, media_type } => (name.as_str(), media_type.as_str()),
+        };
+        json!({
+            "type": "file", "name": name, "media_type": media_type,
+            "sha256": spool.sha256(), "size": spool.size,
+        })
     }
 }
 
@@ -180,14 +209,94 @@ fn picture_type(path: &str) -> &'static str {
     }
 }
 
-enum Fetched {
-    File { path: String, bytes: Vec<u8> },
-    TooLarge,
+/// A file fetched from Telegram: its path there and where its bytes are.
+struct Fetched {
+    path: String,
+    body: Body,
 }
 
-enum Outcome {
-    Parts(Vec<Value>),
-    TooLarge,
+/// How a fetched file travels. The bytes that arrive decide, never the size Telegram announced.
+enum Body {
+    Inline(Vec<u8>),
+    Spooled(Spool),
+}
+
+impl Body {
+    /// Adds a chunk. The chunk that takes the file past [`INLINE_LIMIT`] moves everything so far to disk.
+    fn push(&mut self, chunk: &[u8]) -> Result<(), Error> {
+        match self {
+            Self::Inline(bytes) if (bytes.len() + chunk.len()) as u64 <= INLINE_LIMIT => {
+                bytes.extend_from_slice(chunk);
+            }
+            Self::Inline(bytes) => {
+                let mut spool = Spool::create().map_err(Error::Spool)?;
+                spool.write(bytes)?;
+                spool.write(chunk)?;
+                *self = Self::Spooled(spool);
+            }
+            Self::Spooled(spool) => spool.write(chunk)?,
+        }
+        Ok(())
+    }
+}
+
+/// A file above [`INLINE_LIMIT`] on its way to the large-file store, kept in the temp folder while its sha256 and size
+/// are computed from the stream. Dropping it removes the file, so no path leaves one behind.
+struct Spool {
+    path: PathBuf,
+    file: File,
+    hasher: Sha256,
+    size: u64,
+}
+
+impl Spool {
+    fn create() -> std::io::Result<Self> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = env::temp_dir().join(format!("lina-telegram-{}-{nanos}", std::process::id()));
+        let mut open = fs::OpenOptions::new();
+        // Another account on this machine must not read the owner's file, and `create_new` refuses a planted link.
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        let file = open.open(&path)?;
+        Ok(Self {
+            path,
+            file,
+            hasher: Sha256::new(),
+            size: 0,
+        })
+    }
+
+    // The bridge works one message at a time, so a blocking write to the local disk stalls nothing else.
+    fn write(&mut self, chunk: &[u8]) -> Result<(), Error> {
+        self.size += chunk.len() as u64;
+        if self.size > LARGEST {
+            return Err(Error::TooBig);
+        }
+        self.file.write_all(chunk).map_err(Error::Spool)?;
+        self.hasher.update(chunk);
+        Ok(())
+    }
+
+    fn sha256(&self) -> String {
+        format!("{:x}", self.hasher.clone().finalize())
+    }
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Where the core says to put a file: the signed address is a credential, so nothing prints it.
+#[derive(Deserialize)]
+struct Upload {
+    url: String,
+    headers: BTreeMap<String, String>,
 }
 
 struct Config {
@@ -311,12 +420,9 @@ impl Client {
         }
     }
 
-    /// Downloads a file the owner sent. A file over [`FILE_LIMIT`] is not downloaded, by the size Telegram
-    /// announced or, failing that, by the bytes that arrive.
-    async fn fetch(&self, file_id: &str, announced: Option<u64>) -> Result<Fetched, Error> {
-        if announced.is_some_and(|size| size > FILE_LIMIT) {
-            return Ok(Fetched::TooLarge);
-        }
+    /// Downloads a file the owner sent. Up to [`INLINE_LIMIT`] it stays in memory; beyond that it goes to a temp
+    /// file as it arrives.
+    async fn fetch(&self, file_id: &str) -> Result<Fetched, Error> {
         let info = self
             .bot_api(
                 "getFile",
@@ -330,67 +436,123 @@ impl Client {
                 description: "it gave no path for the file".to_owned(),
             });
         };
-        let resp = self
-            .http
-            .get(format!("{}/{path}", self.files))
-            .timeout(Duration::from_secs(DOWNLOAD_SECONDS))
-            .send()
-            .await
-            .map_err(Error::http)?;
+        let resp = within(
+            STALL,
+            "Telegram",
+            self.http.get(format!("{}/{path}", self.files)).send(),
+        )
+        .await?
+        .map_err(Error::http)?;
         if !resp.status().is_success() {
             return Err(Error::Download(resp.status()));
         }
-        let (mut stream, mut bytes) = (resp.bytes_stream(), Vec::new());
-        while let Some(chunk) = stream.next().await {
-            bytes.extend_from_slice(&chunk.map_err(Error::http)?);
-            if bytes.len() as u64 > FILE_LIMIT {
-                return Ok(Fetched::TooLarge);
-            }
+        let (mut chunks, mut body) = (resp.bytes_stream(), Body::Inline(Vec::new()));
+        while let Some(chunk) = within(STALL, "Telegram", chunks.next()).await? {
+            body.push(&chunk.map_err(Error::http)?)?;
         }
-        Ok(Fetched::File {
+        Ok(Fetched {
             path: path.to_owned(),
-            bytes,
+            body,
         })
     }
 
-    async fn parts(&self, inbound: &Inbound) -> Result<Outcome, Error> {
+    /// Asks the core whether the large-file store holds the file: `None` when it does, else where to put it.
+    async fn ask(&self, spool: &Spool) -> Result<Option<Upload>, Error> {
+        let ask = json!({"sha256": spool.sha256(), "size": spool.size});
+        let resp = self
+            .core_post("talk/files")
+            .json(&ask)
+            .send()
+            .await
+            .map_err(Error::http)?;
+        match resp.status() {
+            StatusCode::NO_CONTENT => Ok(None),
+            StatusCode::ACCEPTED => resp.json().await.map(Some).map_err(Error::http),
+            _ => Err(refusal(resp).await),
+        }
+    }
+
+    /// Puts the file in the large-file store unless the store holds it, then asks again to be sure it does.
+    async fn store(&self, spool: &Spool) -> Result<(), Error> {
+        let Some(upload) = self.ask(spool).await? else {
+            return Ok(());
+        };
+        let reader = File::open(&spool.path).map_err(Error::Spool)?;
+        let chunks = stream::unfold(reader, |mut reader| async move {
+            let mut chunk = vec![0; SPOOL_CHUNK];
+            match reader.read(&mut chunk) {
+                Ok(0) => None,
+                Ok(n) => {
+                    chunk.truncate(n);
+                    Some((Ok(chunk), reader))
+                }
+                Err(e) => Some((Err(e), reader)),
+            }
+        });
+        let mut put = self
+            .http
+            .put(&upload.url)
+            .header(CONTENT_LENGTH, spool.size)
+            .body(reqwest::Body::wrap_stream(chunks));
+        for (name, value) in &upload.headers {
+            put = put.header(name, value);
+        }
+        let resp = within(UPLOAD_LIFE, "the large-file store", put.send())
+            .await?
+            .map_err(|e| Error::Store(format!("did not take the upload ({})", e.without_url())))?;
+        if !resp.status().is_success() {
+            return Err(Error::Store(format!(
+                "refused the file ({})",
+                resp.status()
+            )));
+        }
+        match self.ask(spool).await? {
+            None => Ok(()),
+            Some(_) => Err(Error::Store(
+                "does not hold the file after it took the upload".to_owned(),
+            )),
+        }
+    }
+
+    async fn parts(&self, inbound: &Inbound) -> Result<Vec<Value>, Error> {
         let mut parts = Vec::new();
         if let Some(words) = &inbound.words {
             parts.push(json!({"type": "text", "text": words}));
         }
         if let Some(file) = &inbound.attachment {
-            match self.fetch(&file.file_id, file.size).await? {
-                Fetched::File { path, bytes } => parts.push(file.part(&path, &bytes)),
-                Fetched::TooLarge => return Ok(Outcome::TooLarge),
-            }
+            let Fetched { path, body } = self.fetch(&file.file_id).await?;
+            parts.push(match body {
+                Body::Inline(bytes) => file.inline_part(&path, &bytes),
+                Body::Spooled(spool) => {
+                    self.store(&spool).await?;
+                    file.stored_part(&path, &spool)
+                }
+            });
         }
-        Ok(Outcome::Parts(parts))
+        Ok(parts)
     }
 
     async fn replies(&self, inbound: &Inbound) -> Result<Vec<String>, Error> {
-        match self.parts(inbound).await? {
-            Outcome::Parts(parts) => self.talk(&parts).await,
-            Outcome::TooLarge => Ok(vec![TOO_LARGE.to_owned()]),
-        }
+        self.talk(&self.parts(inbound).await?).await
+    }
+
+    /// A request to the core, with the owner's token and the client's name.
+    fn core_post(&self, route: &str) -> reqwest::RequestBuilder {
+        self.http
+            .post(format!("{}/{route}", self.config.core))
+            .header("x-lina-token", &self.app_token)
+            .header("x-lina-client", "telegram")
     }
 
     async fn talk(&self, parts: &[Value]) -> Result<Vec<String>, Error> {
-        let url = format!("{}/agents/{}/talk", self.config.core, self.config.agent);
         let resp = self
-            .http
-            .post(url)
-            .header("x-lina-token", &self.app_token)
-            .header("x-lina-client", "telegram")
+            .core_post(&format!("agents/{}/talk", self.config.agent))
             .json(&json!({"parts": parts}))
             .send()
             .await
             .map_err(Error::http)?;
         if !resp.status().is_success() {
-            let body: Value = resp.json().await.unwrap_or_default();
-            let msg = body["error"]["message"]
-                .as_str()
-                .unwrap_or("no reason given");
-            return Err(Error::Core(msg.to_owned()));
+            return Err(refusal(resp).await);
         }
         Ok(answers(&resp.text().await.map_err(Error::http)?))
     }
@@ -422,6 +584,29 @@ impl Client {
         }
         Ok(())
     }
+}
+
+/// What the core's refusal means to the owner.
+async fn refusal(resp: reqwest::Response) -> Error {
+    let body: Value = resp.json().await.unwrap_or_default();
+    if body["error"]["code"] == "large_files_off" {
+        return Error::LargeFilesOff;
+    }
+    let msg = body["error"]["message"]
+        .as_str()
+        .unwrap_or("no reason given");
+    Error::Core(msg.to_owned())
+}
+
+/// Runs a step of a transfer, which fails when `who` takes longer than `limit`.
+async fn within<T>(
+    limit: Duration,
+    who: &'static str,
+    step: impl Future<Output = T>,
+) -> Result<T, Error> {
+    tokio::time::timeout(limit, step)
+        .await
+        .map_err(|_| Error::TimedOut(who))
 }
 
 fn answers(body: &str) -> Vec<String> {
