@@ -1,0 +1,925 @@
+//! Each command runs for real in a scratch room after its scope is kept, then is undone; the room must come back byte
+//! for byte. Most of these the text alone could never name: the scope, not the text, is what makes them undoable.
+
+use std::collections::BTreeMap;
+
+use super::*;
+
+struct Room {
+    root: PathBuf,
+    work: PathBuf,
+    home: PathBuf,
+    scratch: PathBuf,
+    kept: PathBuf,
+}
+
+impl Room {
+    fn new() -> Self {
+        let root = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("lina-keep-{}", Uuid::new_v4().simple()));
+        let [work, home, scratch, kept] =
+            ["work", "home", "scratch", "core/kept"].map(|n| root.join(n));
+        for d in [&work, &home, &scratch, &kept] {
+            fs::create_dir_all(d).unwrap();
+        }
+        Self {
+            root,
+            work,
+            home,
+            scratch,
+            kept,
+        }
+    }
+    fn place(&self) -> Place<'_> {
+        Place {
+            workdir: &self.work,
+            home: Some(&self.home),
+            scratch: Some(&self.scratch),
+            kept: &self.kept,
+        }
+    }
+    fn put(&self, files: &[(&str, &str)]) {
+        for (name, text) in files {
+            let p = self.work.join(name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+    }
+    fn sh(&self, text: &str) {
+        let out = Command::new("bash")
+            .args(["-c", text])
+            .current_dir(&self.work)
+            .env("HOME", &self.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{text}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    fn repo(&self) {
+        self.sh(
+            "git init -q && git config user.name t && git config user.email t@example.com && git config gc.auto 0 \
+             && echo one > f && git add f && git commit -qm one && echo two > f && echo staged > g && git add g",
+        );
+    }
+    fn kept(&self, text: &str) -> Handle {
+        command(text, &self.place())
+            .unwrap()
+            .unwrap_or_else(|| panic!("nothing kept for {text}"))
+    }
+    /// Keeps, runs `text`, then undoes it: the files under `at` before, after the command, and after the undo.
+    fn round_at(&self, text: &str, at: &Path) -> (Handle, [BTreeMap<String, Vec<u8>>; 3]) {
+        let before = files(at);
+        let mut handle = self.kept(text);
+        self.sh(text);
+        let ran = files(at);
+        handle.after = Some(prints(&self.kept, &handle));
+        restore(&self.kept, &handle).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        (handle, [before, ran, files(at)])
+    }
+    fn round(&self, text: &str) -> [BTreeMap<String, Vec<u8>>; 3] {
+        self.round_at(text, &self.work).1
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Every entry under `dir` but a `.git`, with a file's bytes, a link's target and a folder's name.
+fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.file_name() == Some(".git".as_ref()) {
+                continue;
+            }
+            let rel = p.strip_prefix(base).unwrap().display().to_string();
+            let meta = p.symlink_metadata().unwrap();
+            if meta.file_type().is_symlink() {
+                out.insert(
+                    rel,
+                    fs::read_link(&p)
+                        .unwrap()
+                        .into_os_string()
+                        .into_encoded_bytes(),
+                );
+            } else if meta.is_dir() {
+                out.insert(format!("{rel}/"), Vec::new());
+                walk(&p, base, out);
+            } else {
+                out.insert(rel, fs::read(&p).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+const TREE: &[(&str, &str)] = &[
+    ("data/a.txt", "alpha"),
+    ("data/deep/b.txt", "beta"),
+    ("data/keep.md", "kept"),
+    ("notes.txt", "old notes"),
+    ("other.txt", "other"),
+    ("src/other.txt", "new other"),
+];
+
+#[test]
+fn every_delete_or_overwrite_is_undone_byte_for_byte_whatever_its_text_names() {
+    let script = "printf 'rm -r data\\n' > ../clean.sh && bash ../clean.sh";
+    for text in [
+        // The forms a parser was asked to name, one by one.
+        "rm -r data",
+        "rm -rf data notes.txt",
+        "find data -name '*.txt' -delete",
+        "find data -name '*.txt' -exec rm {} notes.txt \\;",
+        "ls data/*.txt | xargs rm",
+        "echo 'data/a.txt notes.txt' | xargs rm",
+        "echo data/a.txt | xargs rm notes.txt",
+        "cd data && rm -r deep",
+        "echo new > notes.txt",
+        "echo more >> notes.txt",
+        "printf x | tee notes.txt",
+        "cp other.txt notes.txt",
+        "mv other.txt notes.txt",
+        "sed -i.bak 's/old/new/' notes.txt",
+        "perl -pi -e 's/old/new/' notes.txt",
+        "cp src/*.txt data/",
+        "cp -R src/. data/",
+        // What no parser can name: the path is built, hidden in a script, or deleted by another program.
+        "D=data; rm -r \"$D\"",
+        "f=notes; rm \"$f.txt\"",
+        "set -- data; rm -r \"$1\"",
+        script,
+        "python3 -c \"import shutil; shutil.rmtree('data')\"",
+        ": > notes.txt",
+        "> notes.txt",
+        "rm -rf -- *",
+        "truncate -s 0 notes.txt",
+        "dd if=/dev/null of=notes.txt",
+        "eval \"$(echo rm -r data)\"",
+    ] {
+        let room = Room::new();
+        room.put(TREE);
+        let [before, ran, undone] = room.round(text);
+        assert_ne!(before, ran, "{text} changed nothing");
+        assert_eq!(before, undone, "{text}");
+    }
+}
+
+#[test]
+fn names_git_quotes_and_odd_bytes_come_back() {
+    let room = Room::new();
+    room.put(&[
+        ("a\"b", "quote"),
+        ("back\\slash", "backslash"),
+        ("new\nline", "newline"),
+        ("caf\u{e9}", "accent"),
+        ("-dash", "dash"),
+    ]);
+    let [before, ran, undone] = room.round("rm -f -- *");
+    assert!(ran.is_empty() && before == undone, "{ran:?}");
+}
+
+#[test]
+fn a_path_named_outside_the_folder_is_kept_with_it() {
+    let room = Room::new();
+    let outside = room.root.join("outside");
+    fs::create_dir_all(outside.join("data")).unwrap();
+    fs::write(outside.join("data/x.bin"), (0..=255u8).collect::<Vec<_>>()).unwrap();
+    for text in [
+        format!("rm -rf {}/data", outside.display()),
+        format!("X={}; rm -rf \"$X/data\"", outside.display()),
+    ] {
+        let (handle, [before, ran, undone]) = room.round_at(&text, &outside);
+        assert!(ran.is_empty() && before == undone, "{text}: {handle:?}");
+    }
+    // A `..` after a link leaves the folder the link points to.
+    fs::create_dir_all(room.root.join("other/sub")).unwrap();
+    fs::write(room.root.join("other/victim"), "far").unwrap();
+    symlink(room.root.join("other/sub"), room.work.join("link")).unwrap();
+    let (_, [before, ran, undone]) = room.round_at("rm link/../victim", &room.root.join("other"));
+    assert!(!ran.contains_key("victim") && before == undone);
+}
+
+#[test]
+fn a_write_through_a_symlink_and_a_file_with_another_name_come_back() {
+    for text in [
+        "printf new > link.txt",
+        "mv other.txt link.txt",
+        "cp other.txt link.txt",
+    ] {
+        let room = Room::new();
+        room.put(&[("real.txt", "old real"), ("other.txt", "other")]);
+        symlink("real.txt", room.work.join("link.txt")).unwrap();
+        let [before, ran, undone] = room.round(text);
+        assert!(before != ran && before == undone, "{text}");
+    }
+    // Nothing is linked into the store, so an edit through a surviving name cannot change the kept bytes.
+    let room = Room::new();
+    room.put(&[("a.txt", "old")]);
+    room.sh("ln a.txt b.txt");
+    let mut handle = room.kept("rm a.txt");
+    room.sh("rm a.txt && echo newer > b.txt");
+    handle.after = Some(prints(&room.kept, &handle));
+    restore(&room.kept, &handle).unwrap();
+    assert_eq!(fs::read_to_string(room.work.join("a.txt")).unwrap(), "old");
+}
+
+#[test]
+fn a_work_tree_comes_back_with_its_changes_and_its_untracked_and_ignored_files() {
+    for text in [
+        "git reset --hard",
+        "git reset --hard HEAD~0",
+        "git checkout -- f",
+        "git checkout .",
+        "git clean -fdx",
+        "git clean -ffdx",
+        "git stash -q && git stash drop -q",
+        "rm -rf .env build-notes/ && git rm -qf f",
+    ] {
+        let room = Room::new();
+        room.repo();
+        room.put(&[
+            (".gitignore", ".env\ntarget/\n"),
+            (".env", "SECRET=1"),
+            ("build-notes/n.md", "mine"),
+            ("loose.txt", "untracked"),
+        ]);
+        room.sh("mkdir nested && git -C nested init -q && echo inner > nested/x");
+        let [before, ran, undone] = room.round(text);
+        assert_ne!(before, ran, "{text} changed nothing");
+        assert_eq!(before, undone, "{text}");
+    }
+    // A file the index does not track but the commit written out does: the reset writes over it.
+    let room = Room::new();
+    room.repo();
+    room.sh("git commit -qam two && git rm -q f && git commit -qm gone && echo mine > f");
+    let head = git(&room.work, &["rev-parse", "HEAD"]);
+    let [before, ran, undone] = room.round("git reset --hard HEAD~1");
+    assert_eq!(
+        (before["f"].as_slice(), ran["f"].as_slice()),
+        (&b"mine\n"[..], &b"two\n"[..])
+    );
+    assert_eq!(before, undone);
+    assert_eq!(git(&room.work, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn a_work_tree_removed_with_its_repository_comes_back_whole() {
+    let status = |room: &Room| {
+        [
+            "rev-parse HEAD",
+            "symbolic-ref HEAD",
+            "diff --cached --name-status",
+            "diff --name-status",
+            "status --porcelain --ignored",
+        ]
+        .map(|args| git(&room.work, &args.split(' ').collect::<Vec<_>>()))
+    };
+    for text in ["rm -rf .git", "rm -rf .git/objects", "rm -rf \"$PWD\""] {
+        let room = Room::new();
+        room.repo();
+        room.put(&[
+            (".gitignore", ".env\n"),
+            (".env", "SECRET=1"),
+            ("loose.txt", "untracked"),
+        ]);
+        let was = status(&room);
+        let [before, ran, undone] = room.round(text);
+        assert_eq!(before, undone, "{text}: {ran:?}");
+        assert_eq!(status(&room), was, "{text}");
+    }
+}
+
+#[test]
+fn a_file_the_command_began_to_track_comes_back_after_git_resets_the_index() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[("new.txt", "mine")]);
+    let [before, ran, undone] = room.round("git add new.txt");
+    assert_eq!(before, ran);
+    assert_eq!(before, undone);
+    assert_eq!(
+        git(&room.work, &["ls-files", "new.txt"]).as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn an_undo_never_writes_over_a_tracked_file_made_again_that_was_missing_before() {
+    let room = Room::new();
+    room.repo();
+    room.sh("git commit -qm staged && rm g");
+    let mut handle = room.kept("echo three > f");
+    room.sh("echo three > f");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("echo newer > g");
+    let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else {
+        panic!("wrote over a newer file git tracks")
+    };
+    assert!(paths.contains(&room.work.join("g")), "{paths:?}");
+    assert_eq!(fs::read_to_string(room.work.join("g")).unwrap(), "newer\n");
+}
+
+#[test]
+fn an_undo_never_removes_a_file_made_where_git_would_make_a_folder() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[("node/file", "tracked")]);
+    room.sh("git add node && git commit -qm node && rm -r node");
+    let mut handle = room.kept("echo three > f");
+    room.sh("echo three > f");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("echo newer > node");
+    let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else {
+        panic!("removed a newer file standing where git makes a folder")
+    };
+    assert!(paths.contains(&room.work.join("node")), "{paths:?}");
+    assert_eq!(
+        fs::read_to_string(room.work.join("node")).unwrap(),
+        "newer\n"
+    );
+}
+
+#[test]
+fn edits_git_is_told_to_ignore_come_back() {
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        let room = Room::new();
+        room.repo();
+        room.sh(&format!(
+            "git commit -qam two && echo mine > f && git update-index {mark} f"
+        ));
+        let [before, ran, undone] = room.round("echo broken > f");
+        assert_eq!(
+            (before["f"].as_slice(), ran["f"].as_slice()),
+            (&b"mine\n"[..], &b"broken\n"[..]),
+            "{mark}"
+        );
+        assert_eq!(before, undone, "{mark}");
+        // Git puts back another file it tracks: the hidden edits it rewrites on the way come back too.
+        let room = Room::new();
+        room.repo();
+        room.sh(&format!(
+            "git commit -qam two && echo mine > f && git update-index {mark} f"
+        ));
+        let [before, ran, undone] = room.round("echo broken > g");
+        assert_eq!(
+            (ran["f"].as_slice(), ran["g"].as_slice()),
+            (&b"mine\n"[..], &b"broken\n"[..]),
+            "{mark}"
+        );
+        assert_eq!(before, undone, "{mark}: another file");
+    }
+}
+
+#[test]
+fn a_quoted_folder_with_a_space_outside_the_folder_is_kept() {
+    let room = Room::new();
+    let far = room.root.join("far/old files");
+    fs::create_dir_all(&far).unwrap();
+    fs::write(far.join("a.txt"), "far").unwrap();
+    let text = format!("rm -rf \"{}\"", far.display());
+    room.round_at(&text, &room.root.join("far"));
+    assert_eq!(fs::read_to_string(far.join("a.txt")).unwrap(), "far");
+}
+
+#[test]
+fn files_under_a_folder_that_stands_where_git_tracks_a_link_come_back() {
+    let room = Room::new();
+    room.repo();
+    room.sh("ln -s f node && git add node && git commit -qm link && rm node && mkdir node && echo mine > node/personal");
+    let [before, ran, undone] = room.round("echo broken > g");
+    assert_eq!(ran["node/personal"], b"mine\n");
+    assert_eq!(before, undone);
+}
+
+#[test]
+fn a_symlink_named_outside_the_folder_is_kept_as_a_link() {
+    let room = Room::new();
+    let far = room.root.join("far");
+    fs::create_dir_all(&far).unwrap();
+    fs::write(room.root.join("target.txt"), "t").unwrap();
+    symlink(room.root.join("target.txt"), far.join("link")).unwrap();
+    let text = format!("rm {}", far.join("link").display());
+    let (_, [before, ran, undone]) = room.round_at(&text, &far);
+    assert!(
+        before.contains_key("link") && !ran.contains_key("link"),
+        "{ran:?}"
+    );
+    assert_eq!(before, undone);
+}
+
+#[test]
+fn an_undo_never_checks_out_a_branch_that_moved_after_the_command() {
+    let room = Room::new();
+    room.repo();
+    let mut handle = room.kept("git checkout -q -b other");
+    room.sh("git checkout -q -b other");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh(
+        "git worktree add -q ../wt master 2>/dev/null || git worktree add -q ../wt main; \
+         cd ../wt && echo e > extra && git add extra && git -c user.name=t -c user.email=t@example.com commit -qm extra && cd - >/dev/null \
+         && git worktree remove --force ../wt && echo newer > extra",
+    );
+    let Err(Unrestored::Changed(_)) = restore(&room.kept, &handle) else {
+        panic!("checked out a branch that moved after the command")
+    };
+    assert_eq!(
+        fs::read_to_string(room.work.join("extra")).unwrap(),
+        "newer\n"
+    );
+}
+
+#[test]
+fn an_undo_never_resets_a_branch_that_moved_after_the_command() {
+    let room = Room::new();
+    room.repo();
+    let mut handle = room.kept("git checkout -q -b other");
+    room.sh("git checkout -q -b other");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh(
+        "git worktree add -q ../wt master 2>/dev/null || git worktree add -q ../wt main; \
+         cd ../wt && echo h > h && git add h && git -c user.name=t -c user.email=t@example.com commit -qm h && cd - >/dev/null \
+         && git worktree remove --force ../wt",
+    );
+    let tips = || {
+        git(
+            &room.work,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads",
+            ],
+        )
+    };
+    let moved = tips();
+    assert!(
+        matches!(restore(&room.kept, &handle), Err(Unrestored::Changed(_))),
+        "reset a branch that moved after the command"
+    );
+    assert_eq!(tips(), moved);
+}
+
+#[test]
+fn a_write_through_a_link_that_leads_out_of_the_folder_is_undone() {
+    let room = Room::new();
+    let far = room.root.join("far");
+    fs::create_dir_all(&far).unwrap();
+    fs::write(far.join("t.txt"), "far").unwrap();
+    symlink(far.join("t.txt"), room.work.join("link.txt")).unwrap();
+    symlink(&far, room.work.join("dir")).unwrap();
+    for text in ["printf new > link.txt", "rm dir/t.txt"] {
+        let (handle, [before, ran, undone]) = room.round_at(text, &far);
+        assert!(
+            handle
+                .roots
+                .iter()
+                .any(|r| r.path.starts_with(fs::canonicalize(&far).unwrap())),
+            "{text}: {:?}",
+            handle.roots
+        );
+        assert_ne!(before, ran, "{text}");
+        assert_eq!(before, undone, "{text}");
+    }
+}
+
+#[test]
+fn an_undo_after_git_metadata_went_still_guards_what_git_tracks() {
+    let room = Room::new();
+    room.repo();
+    room.sh("git commit -qm staged && rm g");
+    let mut handle = room.kept("rm -rf .git");
+    room.sh("rm -rf .git");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("echo newer > g");
+    let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else {
+        panic!("wrote over a newer file git tracks after .git went")
+    };
+    assert!(paths.contains(&room.work.join("g")), "{paths:?}");
+    assert_eq!(fs::read_to_string(room.work.join("g")).unwrap(), "newer\n");
+}
+
+#[test]
+fn an_undo_never_removes_build_output_under_a_folder_where_git_tracks_a_link() {
+    let room = Room::new();
+    room.repo();
+    room.sh("ln -s f node && git add node && git commit -qm link && rm node && mkdir -p node/build && echo mine > node/personal");
+    let mut handle = room.kept("echo broken > g");
+    room.sh("echo broken > g");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("echo newer > node/build/newer.txt");
+    let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else {
+        panic!("removed newer build output under a folder git displaces")
+    };
+    assert!(
+        paths.contains(&room.work.join("node/build/newer.txt")),
+        "{paths:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(room.work.join("node/build/newer.txt")).unwrap(),
+        "newer\n"
+    );
+}
+
+#[test]
+fn hidden_edits_to_a_tracked_file_in_a_build_folder_come_back() {
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        let room = Room::new();
+        room.repo();
+        room.put(&[("build/config.py", "tracked")]);
+        room.sh(&format!("git add -f build/config.py && git commit -qm build && echo mine > build/config.py && git update-index {mark} build/config.py"));
+        let [before, ran, undone] = room.round("printf overwritten > build/config.py");
+        assert_eq!(before["build/config.py"], b"mine\n", "{mark}");
+        assert_eq!(ran["build/config.py"], b"overwritten", "{mark}");
+        assert_eq!(before, undone, "{mark}");
+    }
+}
+
+#[test]
+fn a_staged_new_file_the_command_untracked_comes_back_staged() {
+    let room = Room::new();
+    room.repo();
+    let staged = || git(&room.work, &["diff", "--cached", "--name-only"]);
+    let was = staged();
+    let [before, ran, undone] = room.round("git rm -q --cached g");
+    assert_eq!(before, ran);
+    assert_eq!(before, undone);
+    assert_eq!(staged(), was);
+}
+
+#[test]
+fn a_repository_with_no_commit_yet_comes_back_with_what_it_staged() {
+    for text in ["rm -rf .git", "git rm -qf --cached s"] {
+        let room = Room::new();
+        room.sh("git init -q && echo staged > s && git add s && echo work > s");
+        let [before, _, undone] = room.round(text);
+        assert_eq!(before, undone, "{text}");
+        assert_eq!(
+            git(&room.work, &["show", ":s"]).as_deref(),
+            Some("staged"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_repository_missing_its_head_comes_back() {
+    let room = Room::new();
+    room.repo();
+    let head = git(&room.work, &["rev-parse", "HEAD"]);
+    let [before, _, undone] = room.round("rm .git/HEAD && echo broken > f");
+    assert_eq!(before, undone);
+    assert_eq!(git(&room.work, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn stored_files_of_a_snapshot_being_made_are_not_collected() {
+    let room = Room::new();
+    room.put(TREE);
+    let old = room.kept("rm notes.txt");
+    let held = hold(&room.kept, false).unwrap();
+    let fresh = put(&room.kept, &room.work.join("notes.txt")).unwrap();
+    let kept = room.kept.clone();
+    let collector = std::thread::spawn(move || discard(&kept, &old));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        object(&room.kept, &fresh).exists(),
+        "collected while a snapshot was being made"
+    );
+    assert!(
+        !collector.is_finished(),
+        "collection did not wait for the snapshot"
+    );
+    drop(held);
+    collector.join().unwrap();
+}
+
+#[test]
+fn a_write_that_keeps_the_modification_time_is_seen_and_undone() {
+    let room = Room::new();
+    room.put(&[("notes.txt", "old")]);
+    let text = "cp -p notes.txt .t && printf new > notes.txt && touch -r .t notes.txt && rm .t";
+    let [before, ran, undone] = room.round(text);
+    assert_eq!(ran["notes.txt"], b"new");
+    assert_eq!(before, undone);
+}
+
+#[test]
+fn folders_a_build_makes_again_are_left_out_of_a_work_tree_and_nothing_else() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[
+        ("target/debug/big", "artifact"),
+        ("node_modules/x/index.js", "dep"),
+        (".env", "SECRET=1"),
+    ]);
+    let handle = room.kept("cargo clean");
+    let snapshot = read_snapshot(&room.kept, handle.id).unwrap();
+    let names: Vec<String> = snapshot.scopes[0]
+        .files
+        .iter()
+        .map(|f| f.path.display().to_string())
+        .collect();
+    assert!(names.contains(&".env".to_owned()), "{names:?}");
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.starts_with("target") || n.starts_with("node_modules")),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn a_command_run_inside_a_build_output_folder_of_a_work_tree_is_kept() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[
+        ("target/tmp/run/data/a.txt", "alpha"),
+        ("target/tmp/run/node_modules/m.js", "m"),
+        ("target/out.o", "o"),
+    ]);
+    let run = room.work.join("target/tmp/run");
+    let place = Place {
+        workdir: &run,
+        home: Some(&room.home),
+        scratch: Some(&room.scratch),
+        kept: &room.kept,
+    };
+    let mut handle = command("rm -r data", &place).unwrap().unwrap();
+    let snapshot = read_snapshot(&room.kept, handle.id).unwrap();
+    let paths: Vec<&Path> = snapshot.scopes[0]
+        .files
+        .iter()
+        .map(|f| f.path.as_path())
+        .collect();
+    assert!(
+        paths.contains(&Path::new("target/tmp/run/data/a.txt")),
+        "{paths:?}"
+    );
+    assert!(
+        !paths.iter().any(
+            |p| p.starts_with("target/tmp/run/node_modules") || *p == Path::new("target/out.o")
+        ),
+        "{paths:?}"
+    );
+    room.sh("rm -r target/tmp/run/data");
+    handle.after = Some(prints(&room.kept, &handle));
+    restore(&room.kept, &handle).unwrap();
+    assert_eq!(fs::read_to_string(run.join("data/a.txt")).unwrap(), "alpha");
+}
+
+#[test]
+fn a_tracked_file_in_a_folder_named_like_build_output_comes_back() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[("build/config.py", "tracked"), ("build/out.o", "artifact")]);
+    room.sh("git add -f build/config.py && git commit -qm build");
+    let [before, ran, undone] = room.round("echo broken > build/config.py");
+    assert_ne!(before["build/config.py"], ran["build/config.py"]);
+    assert_eq!(before, undone);
+}
+
+#[test]
+fn an_undo_never_removes_what_was_added_under_a_folder_the_command_made() {
+    let room = Room::new();
+    room.put(TREE);
+    let mut handle = room.kept("mkdir -p made/deep && echo x > made/deep/x");
+    room.sh("mkdir -p made/deep && echo x > made/deep/x");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("echo newer > made/newer.txt && mkdir -p made/node_modules && echo dep > made/node_modules/d");
+    let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else {
+        panic!("removed a folder holding newer files")
+    };
+    assert!(
+        paths.contains(&room.work.join("made/newer.txt")),
+        "{paths:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(room.work.join("made/newer.txt")).unwrap(),
+        "newer\n"
+    );
+}
+
+#[test]
+fn a_file_kept_before_is_not_stored_again() {
+    let room = Room::new();
+    room.put(TREE);
+    room.kept("touch x");
+    let size = store_size(&room.kept);
+    room.kept("touch y");
+    room.put(&[("data/a.txt", "changed")]);
+    room.kept("touch z");
+    assert_eq!(store_size(&room.kept), size + "changed".len() as u64);
+    // It holds the person's files as they were, secrets too: only its owner may read it.
+    let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
+    let any = fs::read_dir(room.kept.join(OBJECTS))
+        .unwrap()
+        .flatten()
+        .find(|d| d.file_name() != "tmp")
+        .unwrap();
+    let object = fs::read_dir(any.path())
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    assert_eq!((mode(&room.kept), mode(&object)), (0o700, 0o600));
+}
+
+#[test]
+fn a_scope_over_the_caps_keeps_nothing() {
+    let room = Room::new();
+    room.put(TREE);
+    let few = Caps {
+        files: 3,
+        bytes: 1 << 20,
+    };
+    assert_eq!(
+        command_within("rm -r data", &room.place(), few),
+        Err(Unkept::TooLarge)
+    );
+    let small = Caps {
+        files: 100,
+        bytes: 4,
+    };
+    assert_eq!(
+        command_within("rm -r data", &room.place(), small),
+        Err(Unkept::TooLarge)
+    );
+    assert!(fs::read_dir(room.kept.join(SNAPSHOTS)).map_or(true, |mut d| d.next().is_none()));
+}
+
+#[test]
+fn a_repository_whose_changes_cannot_be_stashed_keeps_nothing() {
+    let room = Room::new();
+    room.repo();
+    room.sh(
+        "git commit -qam two && git switch -qc side && echo side > f && git commit -qam side && git switch -q - \
+         && echo main > f && git commit -qam main && (git merge -q side || true)",
+    );
+    assert!(matches!(
+        command("git reset --hard", &room.place()),
+        Err(Unkept::Failed(_))
+    ));
+}
+
+#[test]
+fn git_probes_get_none_of_the_cores_environment_and_run_no_fsmonitor() {
+    let room = Room::new();
+    room.repo();
+    let (seen, ran) = (room.root.join("env.txt"), room.root.join("fsmonitor.ran"));
+    room.sh(&format!(
+        "echo '* filter=spy' > .gitattributes && git config filter.spy.clean 'env >> {}; cat' && git config core.fsmonitor 'touch {}'",
+        seen.display(),
+        ran.display()
+    ));
+    room.kept("git reset --hard");
+    let env = fs::read_to_string(&seen)
+        .expect("the clean filter ran, so the probe's environment is seen");
+    assert!(env.contains("PATH=") && !env.contains("CARGO_"), "{env}");
+    assert!(!ran.exists());
+}
+
+#[test]
+fn an_undo_never_lands_on_a_newer_change() {
+    for (text, later) in [
+        ("rm -r data", "mkdir data && echo new > data/a.txt"),
+        ("echo new > notes.txt", "echo newer > notes.txt"),
+    ] {
+        let room = Room::new();
+        room.put(TREE);
+        let mut handle = room.kept(text);
+        assert_eq!(restore(&room.kept, &handle), Err(Unrestored::Unsettled));
+        room.sh(text);
+        handle.after = Some(prints(&room.kept, &handle));
+        room.sh(later);
+        let newer = files(&room.work);
+        let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else {
+            panic!("{text}: restored over {later}")
+        };
+        assert!(
+            paths.iter().all(|p| p.starts_with(&room.work)) && !paths.is_empty(),
+            "{text}: {paths:?}"
+        );
+        assert_eq!(
+            files(&room.work),
+            newer,
+            "{text}: changed by a refused undo"
+        );
+    }
+    let room = Room::new();
+    room.repo();
+    let mut handle = room.kept("git reset --hard");
+    room.sh("git reset --hard");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("echo later > f");
+    assert!(matches!(
+        restore(&room.kept, &handle),
+        Err(Unrestored::Changed(_))
+    ));
+    assert_eq!(fs::read_to_string(room.work.join("f")).unwrap(), "later\n");
+}
+
+#[test]
+fn reads_the_scratch_folder_the_home_and_the_store_are_not_kept() {
+    let room = Room::new();
+    room.put(TREE);
+    assert_eq!(
+        command("ls -la && cat notes.txt | grep old", &room.place()),
+        Ok(None)
+    );
+    fs::write(room.scratch.join("draft"), "x").unwrap();
+    let handle = room.kept(&format!("rm -rf {}/draft", room.scratch.display()));
+    assert_eq!(
+        handle.roots,
+        vec![Root {
+            path: room.work.clone(),
+            git: false,
+            asked: Vec::new(),
+            unborn: false,
+        }]
+    );
+    assert_eq!(
+        command("rm -rf ~/", &room.place()),
+        Err(Unkept::Inside(room.home.clone()))
+    );
+    assert!(matches!(
+        command(&format!("rm -rf {}", room.kept.display()), &room.place()),
+        Err(Unkept::Inside(_))
+    ));
+    assert!(matches!(
+        command("rm -rf /", &room.place()),
+        Err(Unkept::Inside(_))
+    ));
+}
+
+#[test]
+fn a_work_tree_that_holds_the_cores_folder_is_kept_without_it() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[("notes.txt", "old notes")]);
+    let kept = room.work.join("state/kept");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(room.work.join("state/engine.db"), "engine").unwrap();
+    let place = Place {
+        workdir: &room.work,
+        home: Some(&room.home),
+        scratch: Some(&room.scratch),
+        kept: &kept,
+    };
+    let mut handle = command("echo new > notes.txt", &place).unwrap().unwrap();
+    let snapshot = read_snapshot(&kept, handle.id).unwrap();
+    assert!(
+        !snapshot.scopes[0]
+            .files
+            .iter()
+            .any(|f| f.path.starts_with("state")),
+        "{snapshot:?}"
+    );
+    room.sh("echo new > notes.txt");
+    handle.after = Some(prints(&kept, &handle));
+    room.sh("echo moved > state/engine.db");
+    restore(&kept, &handle).unwrap();
+    assert_eq!(
+        fs::read_to_string(room.work.join("notes.txt")).unwrap(),
+        "old notes"
+    );
+    assert_eq!(
+        fs::read_to_string(room.work.join("state/engine.db")).unwrap(),
+        "moved\n"
+    );
+    assert!(matches!(
+        command(
+            &format!("rm -rf {}", room.work.join("state").display()),
+            &place
+        ),
+        Err(Unkept::Inside(_))
+    ));
+}
+
+#[test]
+fn discarding_a_snapshot_frees_what_only_it_held() {
+    let room = Room::new();
+    room.put(&[("a.txt", "first")]);
+    let first = room.kept("touch x");
+    room.put(&[("a.txt", "second!")]);
+    let second = room.kept("touch y");
+    assert_eq!((room_of(&room, &first), room_of(&room, &second)), (5, 7));
+    discard(&room.kept, &first);
+    assert!(!stored(&room.kept, first.id).exists());
+    assert_eq!(store_size(&room.kept), 7);
+}
+
+fn room_of(r: &Room, h: &Handle) -> u64 {
+    super::room(&r.kept, h)
+}

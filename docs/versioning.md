@@ -52,7 +52,9 @@ What reports it, with the rule above for builds that are not releases:
 1. On `dev`, in one pull request: set the version in `Cargo.toml` (and `Cargo.lock`) and in `app/package.json` (and
    `app/package-lock.json`), add the heading `## [<version>] - <date>` under `## [Unreleased]` in `CHANGELOG.md`, then fold the
    fragments of `changelog.d/` into it with `scripts/release/fold_changelog.py <version>`.
-2. After that pull request is merged with the required checks green, fast-forward `main` to that `dev` commit.
+2. After that pull request is merged with the required checks green, run the pre-release upgrade-safety audit
+   ([.agents/skills/release-upgrade-safety/SKILL.md](../.agents/skills/release-upgrade-safety/SKILL.md)) on that `dev` commit
+   and fast-forward `main` to it.
 3. Tag the commit `v<version>` and push the tag. The release workflow builds the archives from the tag and makes the
    release page. Tags are never moved or deleted.
 

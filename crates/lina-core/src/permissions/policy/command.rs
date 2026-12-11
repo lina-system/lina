@@ -6,6 +6,7 @@
 mod normalize;
 mod patterns;
 mod scan;
+pub mod scope;
 mod words;
 mod writes;
 
@@ -99,6 +100,28 @@ pub fn asked_codes(command: &str) -> Vec<&'static str> {
         },
     );
     codes
+}
+
+/// Rules whose whole danger is that files are deleted or their uncommitted changes dropped: once the core keeps a copy
+/// first (crate::permissions::keep), the act can be undone and is off the approval floor (lina#609).
+const KEPT: &[&str] = &[
+    "delete_in_root",
+    "recursive_delete",
+    "find_delete",
+    "find_exec_rm",
+    "xargs_rm",
+    "git_clean",
+    "git_reset_hard",
+];
+
+/// Whether every rule `command` meets is one a kept copy answers, on this machine: nothing in it reaches past the hold.
+pub fn keepable(command: &str) -> bool {
+    let codes = asked_codes(command);
+    !codes.is_empty()
+        && codes.iter().all(|c| KEPT.contains(c))
+        && !variants(command)
+            .iter()
+            .any(|v| REACHES_PAST_HOLD.is_match(&v.to_lowercase()))
 }
 
 pub fn changes_files(code: &str) -> bool {
