@@ -96,7 +96,7 @@ pub enum Report { Event(Event), End(End) }
 #[rustfmt::skip]
 enum Order {
     Say(Words, When, Option<String>), Stop, Retry(Option<bool>), Hold,
-    ToolResult(String, String, bool), Verdict(String, Verdict), End(End),
+    ToolResult(String, String, bool, Option<String>), Verdict(String, Verdict, Option<String>), End(End),
 }
 
 pub struct Handle {
@@ -119,11 +119,11 @@ impl Handle {
         let _ = self.commands.send(Order::Stop);
     }
     pub fn stopped(&self) -> watch::Receiver<bool> { self.stopped.subscribe() }
-    pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool) {
-        let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error));
+    pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool, note: Option<String>) {
+        let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error, note));
     }
-    pub fn verdict(&self, id: impl Into<String>, verdict: Verdict) {
-        let _ = self.commands.send(Order::Verdict(id.into(), verdict));
+    pub fn verdict(&self, id: impl Into<String>, verdict: Verdict, note: Option<String>) {
+        let _ = self.commands.send(Order::Verdict(id.into(), verdict, note));
     }
     pub fn stderr(&self) -> String {
         redacted_tail(&self.tail.lock().unwrap_or_else(PoisonError::into_inner))
@@ -332,8 +332,8 @@ async fn run_pump(
                 Some(Order::Stop) => session.stop(),
                 Some(Order::Retry(images)) => session.retry(images),
                 Some(Order::Hold) => session.hold(),
-                Some(Order::ToolResult(id, text, err)) => session.tool_result(id, text, err),
-                Some(Order::Verdict(id, verdict)) => session.verdict(id, verdict),
+                Some(Order::ToolResult(id, text, err, note)) => session.tool_result(id, text, err, note),
+                Some(Order::Verdict(id, verdict, note)) => session.verdict(id, verdict, note),
                 Some(Order::End(end)) => session.fail(end),
                 None => session.hang_up(),
             },

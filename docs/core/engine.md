@@ -63,8 +63,8 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 | `stop` | none | Abort active turn and queued unstarted `say` frames; settles as `stopped`. |
 | `hold` | none | Pause before next top-level model request once background commands finish; responds `held`. |
 | `retry` | `images?` (`false`) | Retry failed turn without re-adding user row or re-running completed tool calls. |
-| `tool_result` | `id`, `text`, `is_error` | Host tool response. |
-| `verdict` | `id`, `verdict` (`allow\|block`), `reason?` | Approval decision for `ask`. |
+| `tool_result` | `id`, `text`, `is_error`, `note?` | Host tool response. The engine adds `note`, the core's own words, after `text` as a part of its own. |
+| `verdict` | `id`, `verdict` (`allow\|block`), `reason?`, `note?` | Approval decision for `ask`. The engine adds the `note` of an `allow` after the tool's result as a part of its own. |
 | `masked` | `id`, `texts` | Redacted strings from `crate::permissions::redact` for `mask`. |
 
 Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
@@ -76,8 +76,8 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"stop"}
 {"type":"hold"}
 {"type":"retry","images":false}
-{"type":"tool_result","id":"c1","text":"The last build passed.","is_error":false}
-{"type":"verdict","id":"a1","verdict":"block","reason":"The folder holds the release."}
+{"type":"tool_result","id":"c1","text":"The last build passed.","is_error":false,"note":"Note: this is the third identical `search` call in this turn. A fourth will not run, and a fifth ends the turn."}
+{"type":"verdict","id":"a1","verdict":"allow","note":"Note: this is the third identical `read` call in this turn. A fourth will not run, and a fifth ends the turn."}
 {"type":"masked","id":"m1","texts":["1:db postgres://reader:***@db.example/app"]}
 ```
 
@@ -85,8 +85,8 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 
 - **Cleared environment.** `wire::pump` spawns `lina-engine` in its own process group with `env_clear()`, passing only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` (`LINA_HOME/scratch/<conversation>` for app chats), `LINA_ENGINE_HOME` (`LINA_HOME/engine`), and `PI_NATIVES_DIR` (`LINA_ENGINE_HOME/natives`, plus Landlock env when held under Landlock). Core credentials (`LINA_STORE_*`, `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `LINA_LARGE_FILES_*`, `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `OP_*`) never enter the engine environment.
 - **Reaping and errors.** Closing stdin lets a healthy engine exit within stop grace before the core kills its entire process group (`SIGTERM`/`SIGINT` kills all live engines). Protocol/process errors: `malformed`, `unknown_frame`, `version`, `out_of_order`, `no_hello` (60s), `exited`, `unsettled` (5s), `engine`, `size`, `reopened`, `store`.
-- **`lina` entry.** `engine/lina/bin.ts` bypasses the interactive CLI/TUI and requires `LINA_ENGINE_HOME` plus the `lina` subcommand. Every non-read/non-noop tool call emits `ask` before running; shell tools inherit `tool_limit`; relative `file_path` resolves under the working directory or `TMPDIR` without expanding `~`.
-- **Turns, goals, and plain subagents.** Conversation and routine turns replay `talk.session_lines`, support mid-turn `now` steering and queued `after` messages, and retry transient gateway errors (`429`/5xx). Goal wakes open empty sessions with a fresh `[LINA goal]` digest. Plain subagents run on `lina-engine` with the `artifact` tool plus read-only engine tools and renew their run lease until finished.
+- **`lina` entry.** `engine/lina/bin.ts` bypasses the interactive CLI/TUI and requires `LINA_ENGINE_HOME` plus the `lina` subcommand. Every tool call of the engine or an MCP server emits `ask` before running, and the engine's own repeat guard is off; shell tools inherit `tool_limit`; relative `file_path` resolves under the working directory or `TMPDIR` without expanding `~`.
+- **Turns, goals, and plain subagents.** Conversation and routine turns replay `talk.session_lines`, support mid-turn `now` steering and queued `after` messages, and retry transient gateway errors (`429`/5xx). Goal wakes open empty sessions with a fresh `[LINA goal]` digest. The core counts every tool call of a turn, in `crates/lina-core/src/talk/repeats.rs`, by tool and arguments (keys sorted), at `tool_call` and `ask`, and from the result lines for a call it never saw (an unknown tool, bad arguments). The third identical call runs with a `note` that a fourth will not run, the fourth and later are refused without running (the reason is the result), and the second refusal of a call ends the turn as failed with cause `repeated`. A run of a worker on a node (an external CLI) is out of reach: the core never sees its calls. Plain subagents run on `lina-engine` with the `artifact` tool plus read-only engine tools and renew their run lease until finished; a run whose calls repeat ends with run cause `repeated`.
 - **No provider sign-in or silent startup requests.** Models arrive only via `open` pointing at the configured Magpie gateway. `engine/lina/checks/provider-login.ts`, `engine/lina/test/no-provider-login.test.ts`, and `engine/lina/test/startup-requests.test.ts` enforce zero OAuth login paths, zero stored provider tokens, and zero pre-call outbound requests.
 
 ## Cut over a database

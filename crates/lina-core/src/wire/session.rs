@@ -239,13 +239,13 @@ impl Session {
     }
 
     #[rustfmt::skip]
-    pub fn tool_result(&mut self, id: String, text: String, is_error: bool) -> Vec<Act> {
-        self.calls.remove(&id).then(|| Act::Send(ToEngine::ToolResult { id, text, is_error })).into_iter().collect()
+    pub fn tool_result(&mut self, id: String, text: String, is_error: bool, note: Option<String>) -> Vec<Act> {
+        self.calls.remove(&id).then(|| Act::Send(ToEngine::ToolResult { id, text, is_error, note })).into_iter().collect()
     }
 
     #[rustfmt::skip]
-    pub fn verdict(&mut self, id: String, verdict: Verdict) -> Vec<Act> {
-        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict })).into_iter().collect()
+    pub fn verdict(&mut self, id: String, verdict: Verdict, note: Option<String>) -> Vec<Act> {
+        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
     }
 
     pub fn output_closed(&mut self) -> Vec<Act> {
@@ -378,16 +378,16 @@ mod tests {
         assert_eq!(s.frame(FromEngine::Hello { version: VERSION }), vec![Act::End(End::OutOfOrder)]);
 
         let mut s = started(CommandEnv::default());
-        assert!(s.tool_result("c1".into(), "x".into(), false).is_empty());
+        assert!(s.tool_result("c1".into(), "x".into(), false, None).is_empty());
         s.frame(FromEngine::ToolCall(call("c1")));
         s.frame(FromEngine::Ask(Ask {
             id: "a1".into(), call: "call_2".into(), tool: "t".into(), arguments: Default::default(),
             tier: crate::wire::frame::Tier::Read, targets: None, server: None,
         }));
-        assert_eq!(s.tool_result("c1".into(), "x".into(), false).len(), 1);
-        assert!(s.tool_result("c1".into(), "x".into(), false).is_empty());
-        assert!(s.verdict("c1".into(), Verdict::Allow).is_empty());
-        assert_eq!(s.verdict("a1".into(), Verdict::Allow).len(), 1);
+        assert_eq!(s.tool_result("c1".into(), "x".into(), false, None).len(), 1);
+        assert!(s.tool_result("c1".into(), "x".into(), false, None).is_empty());
+        assert!(s.verdict("c1".into(), Verdict::Allow, None).is_empty());
+        assert_eq!(s.verdict("a1".into(), Verdict::Allow, None).len(), 1);
 
         let mut s = started(CommandEnv::default());
         assert!(s.stop().is_empty());

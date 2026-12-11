@@ -73,6 +73,8 @@ export class Engine {
 			"launch.enabled": false, "task.workerThreads": 0, "task.isolation.enabled": false, "read.recoverMissingPath": false,
 			"async.enabled": false, "bash.autoBackground.enabled": false, "bash.remindBackground": false, "compaction.enabled": false,
 			"compaction.supersedeReads": false, "compaction.dropUseless": false, "model.loopGuard.enabled": false,
+			// The core counts every call of a turn by itself (docs/core/engine.md); two guards would end a turn at two counts.
+			"model.toolCallLoopGuard.enabled": false,
 			"images.describeForTextModels": false, "magicKeywords.enabled": false, "todo.reminders": false,
 			// Keep subagents on the main thread for the ask hook and avoid auto-tier extra model requests.
 			"task.agentModelOverrides": { task: `lina-${index}/${open.model}:${THINKING[open.effort]}` },

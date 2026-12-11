@@ -103,12 +103,12 @@ fn core_frame(kind: &str) -> ToEngine {
             id: "c1".into(),
             text: "The last build passed.".into(),
             is_error: false,
+            note: Some("Note: this is the third identical `search` call in this turn. A fourth will not run, and a fifth ends the turn.".into()),
         },
         "verdict" => ToEngine::Verdict {
             id: "a1".into(),
-            verdict: Verdict::Block {
-                reason: "The folder holds the release.".into(),
-            },
+            verdict: Verdict::Allow,
+            note: Some("Note: this is the third identical `read` call in this turn. A fourth will not run, and a fifth ends the turn.".into()),
         },
         "masked" => ToEngine::Masked {
             id: "m1".into(),
@@ -252,7 +252,7 @@ async fn normal_turn(
     };
     assert_eq!((call.id.as_str(), call.tool.as_str()), ("c1", "search"));
     assert_eq!(call.arguments["query"], "build status");
-    handle.tool_result("c1", answer, false);
+    handle.tool_result("c1", answer, false, None);
     let mut events = Vec::new();
     loop {
         let next = event(reports).await;

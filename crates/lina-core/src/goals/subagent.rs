@@ -13,6 +13,7 @@ use crate::goals::{self, Claimed, End};
 use crate::model::{self, Purpose};
 use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError};
+use crate::talk::repeats::{self, Repeats, Step};
 use crate::talk::{self, run::Engine};
 use crate::wire::frame::{
     CommandEnv, Effort, Open, Outcome, Tool, UnknownEffort, Usage, Verdict, When,
@@ -31,6 +32,21 @@ nothing else: header lines of `key: value`, then a blank line, then the notes as
 on the next step) are required. `title` and `artifacts` (a comma list of the files you made) are optional. Save each \
 file you name under `artifacts` with the `artifact` tool before you reply.";
 const NOT_HERE: &str = "This tool is not available in a subagent run.";
+
+/// How a run ended: the text of its last reply, if it left one, and the cause the run records.
+struct Ended {
+    result: Option<String>,
+    cause: &'static str,
+}
+
+impl Ended {
+    fn exited(result: Option<String>) -> Self {
+        Self {
+            result,
+            cause: "exit",
+        }
+    }
+}
 
 struct Worker {
     agent: AgentId,
@@ -60,18 +76,18 @@ pub async fn run(services: &Services, engine: &Engine, claimed: Claimed, lease: 
     let run = claimed.run;
     let replied = match worker(services, &claimed).await {
         Ok(Some(w)) => on_engine(services, engine, &w, &claimed, lease).await,
-        Ok(None) => Ok(Some(None)),
+        Ok(None) => Ok(Some(Ended::exited(None))),
         Err(e) => Err(e),
     };
-    let result = match replied {
-        Ok(Some(res)) => res,
+    let ended = match replied {
+        Ok(Some(ended)) => ended,
         Ok(None) => return,
         Err(e) => return store::report(&e),
     };
     let end = End {
-        cause: "exit",
-        exit_code: Some(i32::from(result.is_none())),
-        result: result.as_deref(),
+        cause: ended.cause,
+        exit_code: Some(i32::from(ended.result.is_none())),
+        result: ended.result.as_deref(),
         head: None,
     };
     if shared_or(&services.store, async |tx| {
@@ -112,10 +128,10 @@ async fn on_engine(
     worker: &Worker,
     claimed: &Claimed,
     lease: Duration,
-) -> Result<Option<Option<String>>, StoreError> {
+) -> Result<Option<Ended>, StoreError> {
     let failed = |msg: String| {
         eprintln!("lina-core: subagent run {}: {msg}", claimed.run.0);
-        Ok(Some(None))
+        Ok(Some(Ended::exited(None)))
     };
     let effort: Effort = match worker.effort.parse() {
         Ok(e) => e,
@@ -160,6 +176,8 @@ async fn on_engine(
     let mut retries = talk::run::Retries::default();
     let (mut again, mut result, mut replies): (Option<Instant>, Option<String>, usize) =
         (None, None, 0);
+    let mut repeats = Repeats::default();
+    let mut repeated = false;
     let third = lease / 3;
     let mut tick = tokio::time::interval_at(Instant::now() + third, third);
     loop {
@@ -187,21 +205,44 @@ async fn on_engine(
             Report::Event(Event::Line(line)) => vec![line],
             Report::Event(Event::Rewrite { lines, .. }) => lines,
             Report::Event(Event::ToolCall(call)) => {
-                let out = save(services, claimed, call.arguments).await?;
-                if replies >= REPLIES {
+                let step = repeats.call(
+                    &call.call,
+                    &call.tool,
+                    &Value::Object(call.arguments.clone()),
+                );
+                match step {
+                    Step::Run | Step::Warn => {
+                        let out = save(services, claimed, call.arguments).await?;
+                        if replies >= REPLIES {
+                            handle.stop();
+                        } else {
+                            let note = (step == Step::Warn).then(|| repeats::note(&call.tool));
+                            handle.tool_result(call.id, out, false, note);
+                        }
+                    }
+                    Step::Refuse | Step::End => {
+                        handle.tool_result(call.id, repeats::refusal(&call.tool), true, None);
+                    }
+                }
+                if step == Step::End {
+                    repeated = true;
                     handle.stop();
-                } else {
-                    handle.tool_result(call.id, out, false);
                 }
                 continue;
             }
             Report::Event(Event::Ask(ask)) => {
-                handle.verdict(
-                    ask.id,
-                    Verdict::Block {
-                        reason: NOT_HERE.into(),
-                    },
-                );
+                let step =
+                    repeats.call(&ask.call, &ask.tool, &Value::Object(ask.arguments.clone()));
+                let reason = match step {
+                    Step::Run => NOT_HERE.to_owned(),
+                    Step::Warn => format!("{NOT_HERE}\n{}", repeats::note(&ask.tool)),
+                    Step::Refuse | Step::End => repeats::refusal(&ask.tool),
+                };
+                handle.verdict(ask.id, Verdict::Block { reason }, None);
+                if step == Step::End {
+                    repeated = true;
+                    handle.stop();
+                }
                 if replies >= REPLIES {
                     handle.stop();
                 }
@@ -222,13 +263,19 @@ async fn on_engine(
             }
             Report::Event(Event::Read(_) | Event::Held) => continue,
             Report::Event(Event::Settled { outcome, .. }) => {
+                if repeated {
+                    return Ok(Some(Ended {
+                        result: None,
+                        cause: "repeated",
+                    }));
+                }
                 if let Some(wait) = retries.wait(&outcome) {
                     again = Some(Instant::now() + wait);
                     continue;
                 }
                 return match outcome {
-                    Outcome::Completed if replies <= REPLIES => Ok(Some(result)),
-                    Outcome::Completed | Outcome::Stopped => Ok(Some(None)),
+                    Outcome::Completed if replies <= REPLIES => Ok(Some(Ended::exited(result))),
+                    Outcome::Completed | Outcome::Stopped => Ok(Some(Ended::exited(None))),
                     Outcome::Failed(error) => failed(error.message),
                     Outcome::RateLimited { message, .. } => failed(message),
                 };

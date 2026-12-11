@@ -45,13 +45,21 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 		async execute(toolCallId, params, _onUpdate, ctx, signal) {
 			await earlierCalls(ctx, signal, OBSERVED_BY.read);
 			const result = await results.request(id => ({ type: "tool_call", id, call: toolCallId, tool: spec.name, arguments: params as unknown as Record<string, unknown> }), signal);
-			return { content: [{ type: "text", text: result.text }], isError: result.is_error };
+			return { content: [{ type: "text", text: result.text }, ...(result.note === undefined ? [] : [{ type: "text" as const, text: result.note }])], isError: result.is_error };
 		},
 	}));
 }
 
 export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts: Replies<VerdictFrame>): ExtensionFactory {
 	return pi => {
+		// The core's note on an allowed call follows that call's result.
+		const notes = new Map<string, string>();
+		pi.on("tool_result", event => {
+			const note = notes.get(event.toolCallId);
+			if (note === undefined) return undefined;
+			notes.delete(event.toolCallId);
+			return { content: [...event.content, { type: "text", text: note }] };
+		});
 		pi.on("tool_call", async (event, ctx) => {
 			if (hostToolNames.has(event.toolName)) return undefined;
 			const session = AgentRegistry.global().get(ctx.agent.id)?.session;
@@ -66,6 +74,7 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 				type: "ask", id, call: event.toolCallId, tool: event.toolName, arguments: input, tier: resolveToolTier(tool, input),
 				...(targets.length > 0 && { targets }), ...(typeof server === "string" && { server }),
 			}));
+			if (answer.verdict === "allow" && answer.note !== undefined) notes.set(event.toolCallId, answer.note);
 			return answer.verdict === "allow" ? undefined : { block: true, reason: answer.reason ?? "The core did not allow this tool call." };
 		});
 	};

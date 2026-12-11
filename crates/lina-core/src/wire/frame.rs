@@ -188,8 +188,10 @@ pub enum ToEngine {
     Retry { #[serde(skip_serializing_if = "Option::is_none")] images: Option<bool> },
     /// Pause before the next model request and emit `held`; dropped if the turn settles first.
     Hold,
-    ToolResult { id: String, text: String, is_error: bool },
-    Verdict { id: String, #[serde(flatten)] verdict: Verdict },
+    /// `note` is the core's own text after the result, as a part of its own.
+    ToolResult { id: String, text: String, is_error: bool, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
+    /// `note` follows the result of an allowed call.
+    Verdict { id: String, #[serde(flatten)] verdict: Verdict, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
     Masked { id: String, texts: Vec<String> },
 }
 

@@ -10,13 +10,14 @@ use chrono::NaiveDate;
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::repeats::{self, Repeats};
 use super::{Kind, Turn, compact, end_frames, send, steer};
 use crate::events;
 use crate::goals::session;
@@ -205,11 +206,32 @@ enum Answer {
         id: String,
         text: String,
         is_error: bool,
+        note: Option<String>,
     },
     Verdict {
         id: String,
         verdict: frame::Verdict,
+        note: Option<String>,
     },
+}
+
+/// What the count of repeats lets a call do.
+enum Gate {
+    Open(Option<String>),
+    Shut { reason: String, ends: bool },
+}
+
+/// A block says why in its reason, so the note joins it there.
+fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Option<String>) {
+    match (verdict, note) {
+        (frame::Verdict::Block { reason }, Some(note)) => (
+            frame::Verdict::Block {
+                reason: format!("{reason}\n{note}"),
+            },
+            None,
+        ),
+        pair => pair,
+    }
 }
 
 struct Setup {
@@ -414,8 +436,13 @@ pub async fn run(
                 steered: Vec::new(),
                 usage: &mut usage,
                 reads: HashMap::new(),
+                repeats: Repeats::default(),
+                repeated: None,
             };
-            let ended = c.converse(&host, stop).await;
+            let ended = match (c.converse(&host, stop).await, c.repeated.take()) {
+                (Ended::Stopped, Some(failure)) => Ended::Failed(failure),
+                (ended, _) => ended,
+            };
             if c.setup.kind == Kind::App {
                 let opening = Words {
                     text: format!("{}\n\n{}", c.setup.notes, c.setup.said.text),
@@ -686,6 +713,9 @@ struct Conversing<'a, 's> {
     usage: &'a mut Option<Value>,
     reads: HashMap<String, Vec<frame::Read>>,
     steered: Vec<Words>,
+    repeats: Repeats,
+    /// Set when the count of repeats stopped the engine, so the stop ends the turn as failed.
+    repeated: Option<Failure>,
 }
 
 impl<'a> Conversing<'a, '_> {
@@ -707,9 +737,7 @@ impl<'a> Conversing<'a, '_> {
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
                     if again.is_some() || matches!(length, Length::Refused { .. }) { return Ended::Stopped; }
-                    if let Length::Covering { kept, .. } = mem::replace(&mut length, Length::Idle) { self.flush_kept(kept); }
-                    self.handle.stop();
-                    course = Course::Stopping;
+                    self.stop_turn(&mut length, &mut course);
                 }
                 Ok(()) = pushes.changed(), if course == Course::Running => match self.steers().await {
                     Ok(said) if said > 0 => {
@@ -754,14 +782,20 @@ impl<'a> Conversing<'a, '_> {
                         Ok(_) => {}
                         Err(e) => return Ended::Failed(Failure::store(e)),
                     }
-                    match &mut length { Length::Covering { kept, .. } => kept.push(answer), _ => self.answer(answer) }
+                    self.deliver(answer, &mut length);
                 }
                 report = self.reports.recv() => match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
-                        self.push_answer(&mut answers, &mut length, async move {
-                            let (text, is_error) = host.tool_call(&call).await;
-                            Answer::Result { id: call.id, text, is_error }
-                        });
+                        match self.gate(&call.call, &call.tool, &call.arguments, course) {
+                            Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
+                                let (text, is_error) = host.tool_call(&call).await;
+                                Answer::Result { id: call.id, text, is_error, note }
+                            }),
+                            Gate::Shut { reason, ends } => {
+                                let answer = Answer::Result { id: call.id, text: reason, is_error: true, note: None };
+                                self.shut(answer, ends, &mut length, &mut course);
+                            }
+                        }
                     }
                     Some(Report::Event(Event::Ask(ask))) => {
                         let refused = match (self.setup.kind, self.services.app_tools) {
@@ -769,13 +803,20 @@ impl<'a> Conversing<'a, '_> {
                             (Kind::App, AppTools::Cards) => Some(NO_OWN_TOOLS),
                             (Kind::Goal, _) => (ask.tier != Tier::Read).then_some(GOAL_WORK),
                         };
-                        self.push_answer(&mut answers, &mut length, async move {
-                            let verdict = match refused {
-                                Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
-                                None => host.ask(&ask).await,
-                            };
-                            Answer::Verdict { id: ask.id, verdict }
-                        });
+                        match self.gate(&ask.call, &ask.tool, &ask.arguments, course) {
+                            Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
+                                let verdict = match refused {
+                                    Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
+                                    None => host.ask(&ask).await,
+                                };
+                                let (verdict, note) = noted(verdict, note);
+                                Answer::Verdict { id: ask.id, verdict, note }
+                            }),
+                            Gate::Shut { reason, ends } => {
+                                let answer = Answer::Verdict { id: ask.id, verdict: frame::Verdict::Block { reason }, note: None };
+                                self.shut(answer, ends, &mut length, &mut course);
+                            }
+                        }
                     }
                     Some(Report::Event(Event::Piece { answer, text })) => {
                         retries.piece(&answer, &text);
@@ -783,6 +824,10 @@ impl<'a> Conversing<'a, '_> {
                     }
                     Some(Report::Event(Event::Line(line))) => {
                         self.stream.line(&line, &host.tools);
+                        if let Some(tool) = self.tally(&line) && course == Course::Running {
+                            self.repeated = Some(repeats::failure(&tool));
+                            self.stop_turn(&mut length, &mut course);
+                        }
                         self.keep_reads(host, &line).await;
                         host.ended(&line).await;
                     }
@@ -846,6 +891,66 @@ impl<'a> Conversing<'a, '_> {
         kept.into_iter().for_each(|a| self.answer(a));
     }
 
+    fn deliver(&self, answer: Answer, length: &mut Length<'_>) {
+        match length {
+            Length::Covering { kept, .. } => kept.push(answer),
+            _ => self.answer(answer),
+        }
+    }
+
+    fn stop_turn(&mut self, length: &mut Length<'_>, course: &mut Course) {
+        if let Length::Covering { kept, .. } = mem::replace(length, Length::Idle) {
+            self.flush_kept(kept);
+        }
+        self.handle.stop();
+        *course = Course::Stopping;
+    }
+
+    /// Counts a call the engine made and says what it may do. The turn ends at the second refusal of a call, but only
+    /// when it still runs: a person's stop already ends it.
+    fn gate(&mut self, call: &str, tool: &str, args: &Map<String, Value>, course: Course) -> Gate {
+        match self.repeats.call(call, tool, &Value::Object(args.clone())) {
+            repeats::Step::Run => Gate::Open(None),
+            repeats::Step::Warn => Gate::Open(Some(repeats::note(tool))),
+            step @ (repeats::Step::Refuse | repeats::Step::End) => {
+                let ends = step == repeats::Step::End && course == Course::Running;
+                if ends {
+                    self.repeated = Some(repeats::failure(tool));
+                }
+                Gate::Shut {
+                    reason: repeats::refusal(tool),
+                    ends,
+                }
+            }
+        }
+    }
+
+    /// The refusal goes first: a stop sent before it would cancel the engine's wait for it.
+    fn shut(&mut self, answer: Answer, ends: bool, length: &mut Length<'_>, course: &mut Course) {
+        if ends {
+            self.answer(answer);
+            self.stop_turn(length, course);
+        } else {
+            self.deliver(answer, length);
+        }
+    }
+
+    /// The tool of a call that no gate saw and that the count now ends the turn for.
+    fn tally(&mut self, line: &str) -> Option<String> {
+        let mut ended = None;
+        for row in lines::derive(line, None) {
+            match row {
+                Derived::Assistant { calls, .. } => calls.iter().for_each(|c| self.repeats.made(c)),
+                Derived::Tool { call_id, name, .. } => {
+                    if self.repeats.finished(&call_id) == Some(repeats::Step::End) {
+                        ended = Some(name);
+                    }
+                }
+            }
+        }
+        ended
+    }
+
     fn push_answer(
         &self,
         answers: &mut FuturesUnordered<BoxFuture<'a, (Answer, Heard)>>,
@@ -886,8 +991,13 @@ impl<'a> Conversing<'a, '_> {
 
     fn answer(&self, answer: Answer) {
         match answer {
-            Answer::Result { id, text, is_error } => self.handle.tool_result(id, text, is_error),
-            Answer::Verdict { id, verdict } => self.handle.verdict(id, verdict),
+            Answer::Result {
+                id,
+                text,
+                is_error,
+                note,
+            } => self.handle.tool_result(id, text, is_error, note),
+            Answer::Verdict { id, verdict, note } => self.handle.verdict(id, verdict, note),
         }
     }
 

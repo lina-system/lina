@@ -31,8 +31,8 @@ export interface OpenFrame {
 
 export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[] }
 export interface RetryFrame { type: "retry"; images?: false }
-export interface ToolResultFrame { type: "tool_result"; id: string; text: string; is_error: boolean }
-export interface VerdictFrame { type: "verdict"; id: string; verdict: "allow" | "block"; reason?: string }
+export interface ToolResultFrame { type: "tool_result"; id: string; text: string; is_error: boolean; note?: string }
+export interface VerdictFrame { type: "verdict"; id: string; verdict: "allow" | "block"; reason?: string; note?: string }
 export interface MaskedFrame { type: "masked"; id: string; texts: string[] }
 
 export type CoreFrame =
@@ -159,11 +159,11 @@ export function parseCoreFrame(line: string): CoreFrame {
 			if (frame.images === undefined) return { type: "retry" };
 			if (frame.images !== false) throw malformed("retry", `"images" is false when present`);
 			return { type: "retry", images: false };
-		case "tool_result": return { type: "tool_result", id: str(frame, "id"), text: str(frame, "text"), is_error: bool(frame, "is_error") };
+		case "tool_result": return { type: "tool_result", id: str(frame, "id"), text: str(frame, "text"), is_error: bool(frame, "is_error"), note: opt(frame, "note", isString, "a string") };
 		case "verdict": {
 			const verdict = str(frame, "verdict");
 			if (verdict !== "allow" && verdict !== "block") throw malformed("verdict", `"verdict" is "allow" or "block"`);
-			return { type: "verdict", id: str(frame, "id"), verdict, reason: opt(frame, "reason", isString, "a string") };
+			return { type: "verdict", id: str(frame, "id"), verdict, reason: opt(frame, "reason", isString, "a string"), note: opt(frame, "note", isString, "a string") };
 		}
 		case "masked": return { type: "masked", id: str(frame, "id"), texts: req(frame, "texts", isStringList, "a list of strings") };
 		default: throw new FrameError("unknown_frame", `no frame is named "${frame.type}"`);
