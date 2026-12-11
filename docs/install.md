@@ -53,8 +53,9 @@ gateway.
    `LINA_EMBEDDING_MODEL` must be an embedding model the gateway answers: `lina-core` tries it once at start, and when
    the gateway refuses it memory search stays off and it says so. The core makes the Forge's repositories itself, in
    the folder `--forge` names: `inbox` as it starts and a Desk area's on the first write into it. Keep that folder
-   outside `$LINA_HOME/forge`, which `lina-core serve` clears on startup as its clone scratch folder. The Brain's `brain` repository is optional and the core does not make
-   it: run `git init --bare` for it in that folder to turn the Brain on.
+   outside `$LINA_HOME/forge`, which `lina-core serve` clears on startup as its clone scratch folder. The Brain's
+   `brain` repository is optional and the core does not make it: run `git init --bare` for it in that folder to turn
+   the Brain on.
 
    ```sh
    export LINA_HOME=~/lina-server LINA_APP_TOKEN=$(openssl rand -hex 24)
