@@ -611,6 +611,8 @@ export interface components {
     };
     parameters: {
         Board: string;
+        /** @description The client that sends the answer. A client names itself once per build. */
+        Client: "web" | "desktop" | "mobile" | "glasses" | "telegram";
         Id: string;
         IfNoneMatch: string;
     };
@@ -871,7 +873,10 @@ export interface operations {
     answerItem: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description The client that sends the answer. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
             path: {
                 id: components["parameters"]["Id"];
             };

@@ -802,7 +802,7 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
     boxNow.turns.push(turn); boxNow.window?.redraw();
     const held = boxNow.hasHeld ? boxNow.heldLine : boxNow.lastLine;
     keepLastLine(store.source, agent, firstLine(message));
-    const rowAt = boxNow.revision, result = await store.source.agentTalk(agent, { message, after_this: queue, images: [] });
+    const rowAt = boxNow.revision, result = await store.source.agentTalk(agent, { parts: [{ type: "text", text: message }], after_this: queue });
     if (!result.ok) {
       boxNow.turns.splice(boxNow.turns.indexOf(turn), 1);
       if (boxNow.revision === rowAt) keepLastLine(store.source, agent, held);
