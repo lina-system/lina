@@ -351,7 +351,7 @@ test.describe("todo-detail-core", () => {
     const [tag, wide, width] = [info.project.name, info.project.name === "wide", page.viewportSize()?.width] as const;
     const fresh = async (url: string) => { await page.goto("about:blank"); await page.goto(url); };
     const titles = { choices: `${tag} 점심 고르기`, open: `${tag} 모임 날짜 알려 주기`, ask: `${tag} 파일 이름을 무엇으로 할까요?`, own: `${tag} 우산 챙기기` };
-    for (const msg of [`${tag}: 점심`, `${tag}: 모임`, `${tag}: 파일`]) { const res = await request.post("/api/lina/agents/mock/talk", { headers, data: { message: msg }, timeout: 60_000 }); expect(res.ok(), `talk ${msg}: ${res.status()}`).toBe(true); await res.text(); }
+    for (const msg of [`${tag}: 점심`, `${tag}: 모임`, `${tag}: 파일`]) { const res = await request.post("/api/lina/agents/mock/talk", { headers: { ...headers, "X-Lina-Client": "web" }, data: { parts: [{ type: "text", text: msg }] }, timeout: 60_000 }); expect(res.ok(), `talk ${msg}: ${res.status()}`).toBe(true); await res.text(); }
     expect((await request.post("/api/lina/goals/items", { headers, data: { text: titles.own, agent: "mock", due: new Date().toLocaleDateString("en-CA") } })).status()).toBe(201);
     const seeded = ((await (await request.get("/api/lina/goals/items", { headers })).json()) as { items: Row[] }).items;
     const idOf = (t: string) => { const found = seeded.find((r) => r.title === t); expect(found, `seeded ${t}`).toBeTruthy(); return found!.id; };
