@@ -433,14 +433,15 @@ setup() {
     fi
     echo "The app:       http://$LINA_LISTEN/app/"
     echo "The app token: $root/env (LINA_APP_TOKEN)"
-    if [[ ${LINA_SERVE_FLAGS:-} != *--owner-* ]]; then
-        echo "App writes:    off until LINA_SERVE_FLAGS in $root/env names your devices (docs/install.md)"
-    fi
     echo "Join a node:   LINA_STORE_DSN=\$(sed -n 's/^LINA_STORE_DSN=//p' $root/env) $root/lina-core node invite <name> --keeper lina --core http://<this machine>:${LINA_LISTEN##*:}"
     echo "               then on the node: lina-node join <url> <code> (docs/core/nodes.md)"
     if ((linger_hint)); then
         echo
         echo "LINA stops when you log out until you run, with administrator rights: loginctl enable-linger $user"
+    fi
+    # The app changes nothing but talk until the owner's device is named, and this command never asks for it.
+    if [[ ${LINA_SERVE_FLAGS:-} != *--owner-* ]]; then
+        echo "Register your device: set LINA_SERVE_FLAGS=--owner-login <Tailscale login> --owner-devices <device> in $root/env, then systemctl --user restart lina-server"
     fi
 }
 

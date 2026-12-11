@@ -29,8 +29,9 @@ in steps. Each step looks at what is already there and acts only when it is not:
 | Service | Installs `~/.config/systemd/user/lina-server.service`, enables and starts it, and turns on lingering so it runs without a login. | The installed unit equals the archive's and is enabled and active. |
 | First message | Sends one message to LINA and prints the answer. | The agent `lina` already has a conversation. |
 
-It ends by saying whether anything changed, then prints the address of the app, where the app token is, and how to join
-a node ([docs/core/nodes.md](core/nodes.md)). A second run on an installed server changes nothing and says so.
+It ends by saying whether anything changed, then prints the address of the app, where the app token is, how to join
+a node ([docs/core/nodes.md](core/nodes.md)), and as its last line how to register your own device (below). It never
+asks for a Tailscale sign-in or a device name. A second run on an installed server changes nothing and says so.
 
 The command stops, with one line and no partial work, when the machine is not Linux x86_64 or arm64, when
 `~/lina-server` holds another version (see Upgrade below), and when it finds an install this command did not make: a

@@ -57,7 +57,7 @@ How LINA is built is in [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITEC
 curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/services/server/install.sh | bash
 ```
 
-You need Linux (x86_64 or arm64) with Docker and its Compose plugin, `git` and `curl`, and a Magpie gateway address and key. [docs/install.md](docs/install.md) says what the command does and how to upgrade.
+To change things from the app, register your own device: set `LINA_SERVE_FLAGS=--owner-login <Tailscale login> --owner-devices <device>` in `~/lina-server/env` and run `systemctl --user restart lina-server` ([docs/install.md](docs/install.md)).
 
 ## Repository
 

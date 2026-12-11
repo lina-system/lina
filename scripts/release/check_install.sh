@@ -4,7 +4,8 @@
 # Proves the one command on a clean machine: starts a throwaway systemd container with its own Docker, makes a plain
 # user, starts the mock gateway, runs install.sh as that user from the archive for this machine's architecture, and
 # asserts that
-#   - the first run ends with the mock's answer, the unit is active and /app/ answers 200 with HTML;
+#   - the first run asks nothing, prints the mock's answer and ends with how to register the owner's device, the
+#     unit is active and /app/ answers 200 with HTML;
 #   - a second run exits 0 and says nothing changed, and the env file, the store container, the unit's start time
 #     and the number of turns are the same;
 #   - a serve flag the person put in the env file reaches the core and is still there after another run.
@@ -138,6 +139,8 @@ install >"$tmp/first.out" 2>&1 || fail "the first run exited with $?"
 cat "$tmp/first.out"
 grep -qF "$answer" "$tmp/first.out" || fail "the first run does not print the mock's answer"
 expect "first run exits 0 and prints the mock's answer"
+[[ $(tail -n 1 "$tmp/first.out") == "Register your device: set LINA_SERVE_FLAGS=--owner-login "* ]] || fail "the first run does not end with how to register the owner's device"
+expect "first run ends with how to register the owner's device"
 [[ $(as_user systemctl --user is-active lina-server) == active ]] || fail "the unit is not active"
 expect "lina-server.service is active"
 page=$(as_user curl -s -o /dev/null -w '%{http_code} %{content_type}' $core/app/)
