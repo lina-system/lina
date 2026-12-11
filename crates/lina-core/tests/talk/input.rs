@@ -9,6 +9,7 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::support::s3::{Fake, KEY_ID, SECRET};
 
 const GOLDEN: &str = include_str!("golden/plain_request.json");
 const PLAIN: &str = "  Plan the week.\n\n한국어도 그대로, let x = 1; PATH=/usr/bin  ";
@@ -353,4 +354,196 @@ async fn plain_text_reaches_the_model_as_it_did_before_the_input_shape() {
     say_ok(&core, PLAIN).await;
     let golden: Value = serde_json::from_str(GOLDEN).unwrap();
     assert_eq!(plain_request(&last_body(&m)), golden);
+}
+
+const BIG: usize = 9 * 1024 * 1024;
+
+/// A core with a stand-in large-file store, and the store.
+async fn with_store(name: &str, replies: Vec<Reply>) -> (Database, Magpie, Core, Fake, String) {
+    let (db, fake) = (alpha_db(name), Fake::start().await);
+    let m = Magpie::start(replies);
+    let address = fake.address();
+    let vars = [
+        ("LINA_LARGE_FILES_KEY_ID", KEY_ID),
+        ("LINA_LARGE_FILES_SECRET", SECRET),
+    ];
+    let core = Core::launch(&db, &m, &vars, &["--large-files", &address]);
+    (db, m, core, fake, address)
+}
+
+/// What the client's two steps hand the core for a file above 8 MiB: its bytes, and the part that names them.
+fn film() -> (Vec<u8>, Value) {
+    let bytes: Vec<u8> = (0..BIG).map(|i| (i * 7 % 251) as u8).collect();
+    let part = json!({"type": "file", "name": "film.mp4", "media_type": "video/mp4",
+        "sha256": format!("{:x}", Sha256::digest(&bytes)), "size": bytes.len()});
+    (bytes, part)
+}
+
+async fn put_signed(answer: &Value, body: &[u8]) -> u16 {
+    let mut put = reqwest::Client::new()
+        .put(answer["url"].as_str().unwrap())
+        .body(body.to_vec());
+    for (name, value) in answer["headers"].as_object().unwrap() {
+        put = put.header(name, value.as_str().unwrap());
+    }
+    put.send().await.unwrap().status().as_u16()
+}
+
+#[tokio::test]
+async fn a_file_above_8_mib_goes_to_the_store_and_the_model_is_told_its_name_only() {
+    let (db, m, core, fake, _) = with_store("input_stored", rs! { says("Seen.") }).await;
+    let (bytes, part) = film();
+    let ask = json!({"sha256": part["sha256"], "size": part["size"]});
+
+    let (status, upload) = post_as(&core, Some("web"), "/talk/files", &ask).await;
+    assert!(
+        status == 202 && upload["url"].is_string() && upload["expires_at"].is_i64(),
+        "{upload}"
+    );
+    assert_eq!(put_signed(&upload, &bytes).await, 200);
+    assert_eq!(fake.keys("files"), [part["sha256"].as_str().unwrap()]);
+    assert_eq!(
+        post_as(&core, Some("web"), "/talk/files", &ask).await.0,
+        204
+    );
+
+    let body = json!({"parts": [text_part("Watch this."), part]});
+    let f = frames(&whole(talk_as(&core, "web", &body).await).await);
+    done(&f);
+    let said = last_said(m.requests().last().unwrap());
+    assert!(
+        said.ends_with("--- Attached files ---\n- film.mp4 (video/mp4, 9437184 bytes)"),
+        "{said}"
+    );
+    let prefix = STANDARD.encode(&bytes[..48]);
+    assert!(
+        m.requests()
+            .iter()
+            .all(|r| !r.body.to_string().contains(&prefix))
+    );
+    let rows: i64 = db_one(&db, &format!("SELECT count(*) FROM talk.messages WHERE content LIKE '%{prefix}%' OR native::text LIKE '%{prefix}%'")).await;
+    assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn a_stored_file_the_store_does_not_hold_is_refused_and_nothing_is_stored() {
+    let (db, m, core, _fake, _) = with_store("input_not_uploaded", vec![]).await;
+    let (_, part) = film();
+    let (st, body) = post_as(
+        &core,
+        Some("web"),
+        "/agents/alpha/talk",
+        &json!({"parts": [part]}),
+    )
+    .await;
+    assert!(
+        st == 422 && body["error"]["code"] == "file_not_uploaded",
+        "{body}"
+    );
+    assert!(vs(&body["error"], "message").contains("POST /talk/files"));
+    assert!(
+        m.requests().is_empty()
+            && db_one::<i64>(&db, "SELECT count(*) FROM talk.messages").await == 0
+    );
+}
+
+#[tokio::test]
+async fn files_are_refused_by_their_own_codes() {
+    let (_db, _m, core, fake, _) = with_store("input_file_codes", vec![]).await;
+    let (bytes, part) = film();
+    let sha = part["sha256"].as_str().unwrap();
+    let talk = async |parts: Value| {
+        let body = json!({"parts": parts});
+        post_as(&core, Some("web"), "/agents/alpha/talk", &body).await
+    };
+    let inline =
+        json!({"type": "file", "name": "f", "media_type": "x/y", "data": STANDARD.encode(&bytes)});
+    let (st, body) = talk(json!([inline])).await;
+    assert!(
+        st == 413 && body["error"]["code"] == "file_too_large",
+        "{body}"
+    );
+    assert!(vs(&body["error"], "message").contains("POST /talk/files"));
+    let both = json!({"type": "file", "name": "f", "media_type": "x/y", "data": "aGk=", "sha256": sha, "size": BIG});
+    let neither = json!({"type": "file", "name": "f", "media_type": "x/y"});
+    for bad in [both, neither] {
+        let (st, body) = talk(json!([bad])).await;
+        assert!(
+            st == 400 && body["error"]["code"] == "invalid_file",
+            "{body}"
+        );
+    }
+    // The route's own refusals are the large-file store's: a small file, a file above 5 GiB, a size that is not the
+    // size of the object the store holds.
+    fake.put("files", sha, &bytes);
+    for (size, status, code) in [
+        (10, 422, "small_file"),
+        (6 << 30, 413, "too_large"),
+        (BIG as u64 + 1, 422, "size_mismatch"),
+    ] {
+        let (st, body) = post_as(
+            &core,
+            Some("web"),
+            "/talk/files",
+            &json!({"sha256": sha, "size": size}),
+        )
+        .await;
+        assert!(
+            st == status && body["error"]["code"] == code,
+            "{size} {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_core_with_no_large_file_store_refuses_a_stored_file_and_the_route() {
+    let (_db, _m, core) = start_alpha("input_no_store", vec![]);
+    let (_, part) = film();
+    let ask = json!({"sha256": part["sha256"], "size": part["size"]});
+    let (st, body) = post_as(&core, Some("web"), "/talk/files", &ask).await;
+    assert!(
+        st == 503 && body["error"]["code"] == "large_files_off",
+        "{body}"
+    );
+    let (st, body) = post_as(
+        &core,
+        Some("web"),
+        "/agents/alpha/talk",
+        &json!({"parts": [part]}),
+    )
+    .await;
+    assert!(
+        st == 503 && body["error"]["code"] == "large_files_off",
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_stored_file_sent_while_a_turn_runs_is_queued_and_not_steered() {
+    let (release, replies) = gated();
+    let (_db, m, core, fake, _) = with_store("input_stored_queued", replies).await;
+    let (bytes, part) = film();
+    fake.put("files", part["sha256"].as_str().unwrap(), &bytes);
+    let (mut first, mut b1) = (send(&core, "alpha", "First.").await, String::new());
+    read(&mut first, &mut b1, Some("event: assistant.delta")).await;
+    let (mut second, mut b2) = (
+        talk_as(
+            &core,
+            "web",
+            &json!({"parts": [text_part("The film."), part]}),
+        )
+        .await,
+        String::new(),
+    );
+    // A queued message's stream ends with its own turn, which starts once the first one ends.
+    read(&mut second, &mut b2, Some("event: talk.started")).await;
+    assert_eq!(frames(&b2)[0].data["delivery"], "queued");
+    release.send(()).unwrap();
+    read(&mut first, &mut b1, None).await;
+    read(&mut second, &mut b2, None).await;
+    let said = last_said(m.requests().last().unwrap());
+    assert!(
+        said.contains("- film.mp4 (video/mp4, 9437184 bytes)"),
+        "{said}"
+    );
 }

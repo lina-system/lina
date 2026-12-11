@@ -24,11 +24,12 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::gate::Device;
+use super::large_files::{self, Ask, check_or_upload, store_for};
 use super::{App, AppState, JsonRes, Refusal, Res, items};
 use crate::goals::drive;
 use crate::goals::tick;
 use crate::goals::{self, Automation, Job, Move, RoutineId};
-use crate::large_files::POINTER_LIMIT;
+use crate::large_files::{Bucket, For, POINTER_LIMIT};
 use crate::store::AgentId;
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Delivery, Envelope, Frame};
@@ -66,6 +67,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents/{agent}/talk", post(talk).layer(limit).get(history))
         .route("/agents/{agent}/talk/stop", post(stop))
+        .route("/talk/files", post(ask_file))
         .route(
             "/goals/items/{id}/talk",
             post(item_talk).layer(limit).get(item_history),
@@ -117,10 +119,39 @@ fn refusal(refused: Refused) -> Refusal {
         Refused::InvalidFile => Refusal::bad_request(
             "invalid_file",
             format!(
-                "each file is its name, its media type and its bytes in base64, at most {} MiB",
+                "each file is its name, its media type and either its bytes in base64, at most {} MiB, or the sha256 \
+                 and size of a file of more than {} MiB and at most 5 GiB that POST /talk/files took",
+                POINTER_LIMIT / 1024 / 1024,
                 POINTER_LIMIT / 1024 / 1024
             ),
         ),
+        Refused::FileTooLarge => Refusal::too_large(
+            "file_too_large",
+            format!(
+                "a file sent in the message is at most {} MiB; send a larger file to the large-file store with POST \
+                 /talk/files, then name it in the message by its sha256 and size",
+                POINTER_LIMIT / 1024 / 1024
+            ),
+        ),
+        Refused::FileNotUploaded => Refusal::unprocessable(
+            "file_not_uploaded",
+            "the large-file store does not hold this file; ask POST /talk/files for an upload address, put the bytes there, \
+             and send the message again",
+        ),
+        Refused::LargeFilesOff => large_files::off(),
+        Refused::SizeMismatch => large_files::size_mismatch(),
+        Refused::StoreFailed => large_files::unreachable(),
+    }
+}
+
+/// Where a client puts a file above 8 MiB before it names the file in a message: `202` with a signed upload when the
+/// store does not hold the file, `204` when it does. The core never takes the bytes.
+async fn ask_file(State(app): AppState, Json(ask): Json<Ask>) -> Res {
+    let large_files = store_for(&app, ask.size)?;
+    let _pin = large_files.using(ask.sha256).await;
+    match check_or_upload(large_files, Bucket::Files, &ask, For::App, "").await? {
+        Some(upload) => Ok(upload),
+        None => Ok(StatusCode::NO_CONTENT.into_response()),
     }
 }
 
@@ -205,11 +236,13 @@ async fn said(
         workdir,
         window,
     };
-    let input = Input::take(client, request.parts, &scope)
+    let (input, pin) = Input::take(client, request.parts, &scope, app.large_files.as_ref())
         .await
         .map_err(refusal)?;
     let (receiver, envelope) =
         enqueue(app, agent, target, input, request.after_this, stops).await?;
+    // The pin is held across `enqueue`, which commits a message that holds a stored file before it returns.
+    drop(pin);
     let events = stream::unfold((receiver, envelope), |(mut rx, mut env)| async move {
         let frame = rx.recv().await?;
         Some((Ok::<_, Infallible>(env.seal(frame)), (rx, env)))
@@ -257,7 +290,8 @@ async fn enqueue(
         };
         let (frames, receiver) = mpsc::unbounded_channel();
         let alive = waiting.contains_key(&conversation);
-        if !after_this && alive {
+        // A message with a stored file is never steered: its row commits here, under the pin `said` holds.
+        if !after_this && alive && !input.holds_stored_file() {
             let id = Uuid::new_v4();
             let steer = Steer {
                 agent: agent.clone(),

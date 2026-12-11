@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::references::{self, Kind, Reference, Scope};
-use crate::large_files::POINTER_LIMIT;
+use crate::large_files::{
+    Bucket, LARGEST, LargeFiles, LargeFilesError, POINTER_LIMIT, Pointer, UsingGuard,
+};
 use crate::permissions::redact;
 
 /// The text parts of a message together.
@@ -54,7 +56,9 @@ impl Client {
     }
 }
 
-/// One part as a client sends it. A file is inline for now: `data` holds its bytes in base64.
+/// One part as a client sends it. A file has one of two bodies: `data`, its bytes in base64 (at most
+/// [`POINTER_LIMIT`]), or `sha256` and `size`, the pointer to a file in the large-file store. [`Body::parse`] turns
+/// these members into one body, so a file with both or neither is refused before anything is stored.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Sent {
@@ -72,7 +76,9 @@ pub enum Sent {
     File {
         name: String,
         media_type: String,
-        data: String,
+        data: Option<String>,
+        sha256: Option<String>,
+        size: Option<u64>,
     },
     Reference {
         kind: Kind,
@@ -87,8 +93,18 @@ pub enum Refused {
     TooLong,
     InvalidImage,
     TooLarge,
-    ReferencesTooLarge { limit: usize },
+    ReferencesTooLarge {
+        limit: usize,
+    },
     InvalidFile,
+    /// An inline file above [`POINTER_LIMIT`].
+    FileTooLarge,
+    /// A stored file the large-file store does not hold.
+    FileNotUploaded,
+    /// A stored file, and the core runs with no large-file store.
+    LargeFilesOff,
+    SizeMismatch,
+    StoreFailed,
 }
 
 /// A validated, expanded and masked input. `words` is what the model reads, `images` are the data URLs of the image
@@ -99,6 +115,7 @@ pub struct Input {
     words: String,
     images: Vec<String>,
     parts: Vec<Value>,
+    stored: bool,
 }
 
 impl Input {
@@ -108,6 +125,12 @@ impl Input {
 
     pub fn images(&self) -> &[String] {
         &self.images
+    }
+
+    /// Whether a part is a file in the large-file store. The message holding it is never steered: its row must commit
+    /// under the pin [`Self::take`] returned.
+    pub fn holds_stored_file(&self) -> bool {
+        self.stored
     }
 
     /// The native member of the row this input is stored in.
@@ -134,11 +157,19 @@ impl Input {
             words: redact::stored(text),
             images: Vec::new(),
             parts: vec![json!({"type": "text"})],
+            stored: false,
         }
     }
 
-    /// Validates `sent`, expands its references and files into the words, and masks the words once at the end.
-    pub async fn take(client: Client, sent: Vec<Sent>, scope: &Scope<'_>) -> Result<Self, Refused> {
+    /// Validates `sent`, expands its references and files into the words, and masks the words once at the end. A
+    /// stored file must be in `large_files`; the pin returned with the input keeps the store's cleanup from removing
+    /// it until the caller drops the pin, which it does once the message's row is committed.
+    pub async fn take(
+        client: Client,
+        sent: Vec<Sent>,
+        scope: &Scope<'_>,
+        large_files: Option<&LargeFiles>,
+    ) -> Result<(Self, Option<UsingGuard>), Refused> {
         let content = |part: &Sent| match part {
             Sent::Text { text } => !text.trim().is_empty(),
             _ => true,
@@ -151,7 +182,15 @@ impl Input {
             match part {
                 Sent::Text { text } => typed += text.chars().count(),
                 Sent::Image { url } | Sent::ScreenCapture { url } => bytes += url.len(),
-                Sent::File { data, .. } => bytes += data.len(),
+                Sent::File {
+                    data: Some(data), ..
+                } => {
+                    if data.len() > INLINE_BASE64 {
+                        return Err(Refused::FileTooLarge);
+                    }
+                    bytes += data.len();
+                }
+                Sent::File { .. } => {}
                 Sent::Reference { .. } => {}
             }
         }
@@ -166,12 +205,50 @@ impl Input {
             taken.add(part)?;
         }
         let words = taken.words(scope).await?;
-        Ok(Self {
+        let pin = taken.pin(large_files).await?;
+        let input = Self {
             client,
             words: redact::stored(&words),
             images: taken.images,
             parts: taken.parts,
-        })
+            stored: pin.is_some(),
+        };
+        Ok((input, pin))
+    }
+}
+
+/// The base64 of the most an inline file may hold.
+const INLINE_BASE64: usize = POINTER_LIMIT.div_ceil(3) as usize * 4;
+
+/// What a file part holds, one of the two and nothing else.
+enum Body {
+    Inline(Vec<u8>),
+    Stored(Pointer),
+}
+
+impl Body {
+    fn parse(
+        data: Option<String>,
+        sha256: Option<String>,
+        size: Option<u64>,
+    ) -> Result<Self, Refused> {
+        match (data, sha256, size) {
+            (Some(data), None, None) => {
+                let bytes = STANDARD.decode(data).map_err(|_| Refused::InvalidFile)?;
+                if u64::try_from(bytes.len()).map_or(true, |n| n > POINTER_LIMIT) {
+                    return Err(Refused::FileTooLarge);
+                }
+                Ok(Self::Inline(bytes))
+            }
+            (None, Some(sha256), Some(size)) => {
+                let sha256 = sha256.parse().map_err(|_| Refused::InvalidFile)?;
+                if size <= POINTER_LIMIT || size > LARGEST {
+                    return Err(Refused::InvalidFile);
+                }
+                Ok(Self::Stored(Pointer { sha256, size }))
+            }
+            _ => Err(Refused::InvalidFile),
+        }
     }
 }
 
@@ -183,7 +260,9 @@ struct Taken {
     /// Text files, as (name, text).
     read: Vec<(String, String)>,
     /// Other files, as (name, media type, bytes).
-    named: Vec<(String, String, usize)>,
+    named: Vec<(String, String, u64)>,
+    /// The files in the large-file store.
+    stored: Vec<Pointer>,
     parts: Vec<Value>,
 }
 
@@ -209,7 +288,12 @@ impl Taken {
                 name,
                 media_type,
                 data,
-            } => self.file(&name, &media_type, &data)?,
+                sha256,
+                size,
+            } => match Body::parse(data, sha256, size)? {
+                Body::Inline(bytes) => self.inline(&name, &media_type, bytes),
+                Body::Stored(pointer) => self.stored(&name, &media_type, pointer),
+            },
             Sent::Reference { kind, target } => {
                 let sent = Reference::sent(kind, &target);
                 self.keep_reference(&sent);
@@ -236,11 +320,7 @@ impl Taken {
         Ok(())
     }
 
-    fn file(&mut self, name: &str, media_type: &str, data: &str) -> Result<(), Refused> {
-        let bytes = STANDARD.decode(data).map_err(|_| Refused::InvalidFile)?;
-        if u64::try_from(bytes.len()).map_or(true, |n| n > POINTER_LIMIT) {
-            return Err(Refused::InvalidFile);
-        }
+    fn inline(&mut self, name: &str, media_type: &str, bytes: Vec<u8>) {
         // A NUL is no text: Postgres text columns reject it.
         let text = String::from_utf8(bytes.clone())
             .ok()
@@ -261,9 +341,46 @@ impl Taken {
             Some(text) => self.read.push((name.to_owned(), text)),
             None => self
                 .named
-                .push((name.to_owned(), media_type.to_owned(), bytes.len())),
+                .push((name.to_owned(), media_type.to_owned(), bytes.len() as u64)),
         }
-        Ok(())
+    }
+
+    /// The row keeps the pointer and never the bytes, which the core never reads: the file is named to the model and
+    /// masked in no way but its name and media type.
+    fn stored(&mut self, name: &str, media_type: &str, pointer: Pointer) {
+        self.parts.push(json!({
+            "type": "file",
+            "name": redact::stored(name),
+            "media_type": redact::stored(media_type),
+            "size": pointer.size,
+            "sha256": pointer.sha256.to_string(),
+        }));
+        self.named
+            .push((name.to_owned(), media_type.to_owned(), pointer.size));
+        self.stored.push(pointer);
+    }
+
+    /// Holds every stored file in use while the store still holds it, or says why not.
+    async fn pin(&self, large_files: Option<&LargeFiles>) -> Result<Option<UsingGuard>, Refused> {
+        if self.stored.is_empty() {
+            return Ok(None);
+        }
+        let large_files = large_files.ok_or(Refused::LargeFilesOff)?;
+        let pin = large_files
+            .using_all(self.stored.iter().map(|p| p.sha256))
+            .await;
+        for Pointer { sha256, size } in &self.stored {
+            match large_files.holds(Bucket::Files, sha256, *size).await {
+                Ok(true) => {}
+                Ok(false) => return Err(Refused::FileNotUploaded),
+                Err(LargeFilesError::SizeMismatch) => return Err(Refused::SizeMismatch),
+                Err(error) => {
+                    eprintln!("lina-core: the large-file store: {error}");
+                    return Err(Refused::StoreFailed);
+                }
+            }
+        }
+        Ok(Some(pin))
     }
 
     /// The text parts, then the references and files, each section as `references` writes it.
@@ -308,7 +425,22 @@ mod tests {
             workdir: None,
             window: 100_000,
         };
-        Input::take(Client::Web, sent, &scope).await
+        Input::take(Client::Web, sent, &scope, None)
+            .await
+            .map(|(input, pin)| {
+                assert!(pin.is_none(), "no stored file, no pin");
+                input
+            })
+    }
+
+    fn inline(name: &str, media_type: &str, bytes: &[u8]) -> Sent {
+        Sent::File {
+            name: name.into(),
+            media_type: media_type.into(),
+            data: Some(STANDARD.encode(bytes)),
+            sha256: None,
+            size: None,
+        }
     }
 
     fn text(text: &str) -> Sent {
@@ -331,11 +463,7 @@ mod tests {
         let sent = vec![
             text("Look at @url:ftp://example.com/x"),
             Sent::ScreenCapture { url: PNG.into() },
-            Sent::File {
-                name: "bin".into(),
-                media_type: "application/octet-stream".into(),
-                data: STANDARD.encode([0xff, 0x00, 0x01]),
-            },
+            inline("bin", "application/octet-stream", &[0xff, 0x00, 0x01]),
             text("Then this."),
         ];
         let input = take(sent).await.unwrap();
@@ -375,19 +503,49 @@ mod tests {
             bad("data:image/png;base64,").await.err(),
             Some(Refused::InvalidImage)
         );
-        let file = |data: String| Sent::File {
+        let file = |data: &str| Sent::File {
             name: "f".into(),
             media_type: "x/y".into(),
-            data,
+            data: Some(data.into()),
+            sha256: None,
+            size: None,
         };
         assert_eq!(
-            take(vec![file("not base64!".into())]).await.err(),
+            take(vec![file("not base64!")]).await.err(),
             Some(Refused::InvalidFile)
         );
-        let over = STANDARD.encode(vec![b'x'; POINTER_LIMIT as usize + 1]);
+        let over = vec![b'x'; POINTER_LIMIT as usize + 1];
         assert_eq!(
-            take(vec![file(over)]).await.err(),
-            Some(Refused::InvalidFile)
+            take(vec![inline("f", "x/y", &over)]).await.err(),
+            Some(Refused::FileTooLarge)
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_has_one_body_and_a_stored_one_is_above_the_inline_limit() {
+        const SHA: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        let part = |data: Option<&str>, sha256: Option<&str>, size: Option<u64>| Sent::File {
+            name: "f".into(),
+            media_type: "x/y".into(),
+            data: data.map(Into::into),
+            sha256: sha256.map(Into::into),
+            size,
+        };
+        let big = Some(POINTER_LIMIT + 1);
+        for bad in [
+            part(Some("aGk="), Some(SHA), big),
+            part(Some("aGk="), None, big),
+            part(None, None, None),
+            part(None, Some(SHA), None),
+            part(None, None, big),
+            part(None, Some("abc"), big),
+            part(None, Some(SHA), Some(POINTER_LIMIT)),
+            part(None, Some(SHA), Some(LARGEST + 1)),
+        ] {
+            assert_eq!(take(vec![bad]).await.err(), Some(Refused::InvalidFile));
+        }
+        // A stored file with no large-file store to hold it.
+        let stored = part(None, Some(SHA), big);
+        assert_eq!(take(vec![stored]).await.err(), Some(Refused::LargeFilesOff));
     }
 }
