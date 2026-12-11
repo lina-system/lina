@@ -104,7 +104,7 @@ pub async fn post(core: &Core, agent: &str, msg: &str) -> Vec<Frame> {
 /// A message sent as a reply to the card `item`.
 pub async fn reply_to(core: &Core, item: &str, msg: &str) -> Vec<Frame> {
     let url = format!("{}/goals/items/{item}/talk", api(core));
-    let r = go(client().post(url).json(&json!({"message": msg}))).await;
+    let r = go(client().post(url).json(&typed(msg))).await;
     assert!(r.status() == 200, "{}", r.status());
     frames(&whole(r).await)
 }
