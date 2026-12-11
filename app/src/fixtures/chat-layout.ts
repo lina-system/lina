@@ -1,10 +1,11 @@
 import type { AgentTalkHistory, TodoItem } from "../api/client";
 
 // One chat with every block an agent turn can produce, for the layout checks (docs/design/chat.md): words, a table, code,
-// a question open and answered, an approval settled and one waiting (the newest, so it docks above the composer).
+// a question open and answered, an approval settled and one waiting, with messages after it (it still docks above the
+// composer).
 type Msg = AgentTalkHistory["messages"][number];
 const MIN = 60;
-export const LAYOUT_IDS = { ask: "l-ask", answered: "l-answered", approved: "l-approved", waiting: "l-waiting" } as const;
+export const LAYOUT_IDS = { ask: "l-ask", answered: "l-answered", approved: "l-approved", waiting: "l-waiting", elsewhere: "l-elsewhere" } as const;
 
 const TABLE = "| 백업 | 크기 | 마지막 | 상태 |\n| --- | ---: | --- | --- |\n| 사진 | 412 GB | 오늘 03:10 | 정상 |\n| 문서 | 38 GB | 오늘 03:40 | 정상 |\n| 메일 | 21 GB | 어제 03:20 | 다시 시도 |";
 const CODE = "```sh\n$ restic snapshots --latest 3\nID        Time                 Host\n4f1a92c3  2026-12-11 03:10:02  desk\n9b07e5d1  2026-12-11 03:40:11  desk\n```";
@@ -14,8 +15,10 @@ const todo = (id: string, agent: string, since: number, title: string, fields: P
   todo: { options: [], recommend: "", reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "agent", judgement: true, endable: false, ...fields },
 });
 
-export function layoutRows(agent: string, now: number): TodoItem[] {
+// `other` is a second agent with a newer waiting approval of its own: this chat still docks its own.
+export function layoutRows(agent: string, other: string | undefined, now: number): TodoItem[] {
   return [
+    ...(other ? [todo(LAYOUT_IDS.elsewhere, other, now - MIN, "secret_delete", { options: ["approve", "reject"], approval: { code: "secret_delete", target: "old-key", data: { title: "old-key", vault: "home" } } })] : []),
     todo(LAYOUT_IDS.answered, agent, now - 50 * MIN, "메일 백업은 몇 시에 다시 돌릴까요?", { options: ["오늘 밤", "지금 바로"], recommend: "오늘 밤", answer: "오늘 밤", answered_by: "person", answer_source: "this_turn" }, "done"),
     todo(LAYOUT_IDS.approved, agent, now - 40 * MIN, "secret_share", { options: ["approve", "reject"], answer: "approve", answered_by: "person", approval: { code: "secret_share", target: "backup-key", data: { title: "backup-key", vault: "home", addresses: ["backup.example.com"], once: true } } }, "done"),
     todo(LAYOUT_IDS.ask, agent, now - 20 * MIN, "오래된 스냅숏은 얼마나 남길까요?", { options: ["30일", "90일", "1년"], recommend: "90일", reason: "90일이면 지난 분기를 되돌릴 수 있어요." }),
@@ -35,5 +38,7 @@ export function layoutMessages(agent: string, now: number, user: (id: string, te
     card(LAYOUT_IDS.ask, now - 20 * MIN),
     bot(`layout-5-${agent}`, "결과는 가족 메일로 보낼게요.", now - 11 * MIN),
     card(LAYOUT_IDS.waiting, now - 10 * MIN),
+    user(`layout-6-${agent}`, "보내기 전에 받는 사람만 다시 알려 줘요.", now - 5 * MIN),
+    bot(`layout-7-${agent}`, "가족 메일 한 곳이에요.", now - 4 * MIN),
   ];
 }

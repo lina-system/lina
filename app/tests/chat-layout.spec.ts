@@ -22,7 +22,7 @@ function measure(scrolled: boolean): Measured {
   const mid = (r: DOMRect) => (r.left + r.right) / 2;
   if (Math.abs(mid(c) - mid(p)) > 1) fails.push(`center: column ${mid(c).toFixed(1)} vs pane ${mid(p).toFixed(1)}`);
   const drawn = (el: Element) => el.getClientRects().length > 0 && rect(el).height > 0;
-  const agent = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .talk-group.is-agent .talk-time, .talk-card > *")].filter(drawn);
+  const agent = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .talk-group.is-agent .talk-time, .talk-card > *, .talk-dock > *")].filter(drawn);
   for (const el of agent) if (Math.abs(rect(el).left - c.left) > 1) fails.push(`left: ${label(el)} at ${rect(el).left.toFixed(1)} vs column ${c.left.toFixed(1)}`);
   for (const el of document.querySelectorAll(".talk-group.is-mine .talk-bubble")) {
     const b = rect(el);

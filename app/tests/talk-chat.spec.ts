@@ -251,11 +251,13 @@ test.describe("turn controls, approvals and secret writes", () => {
       ];
       await serveCore(page, { mutate: (_s, bodies) => { (bodies.get(routePath("items")) as Items).items.push(...TODOS); }, talk: { agent: "ag-1", session_id: "s", messages: TODOS.map((todo, at) => ({ id: `m${at}`, role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: todo.id } })) } as AgentTalkHistory });
       await page.goto("/app/#/talk/ag-1");
+      // The newest waiting approval (on a tie, the last id) docks above the composer, after the thread.
       const cards = page.getByTestId("agent-talk").getByTestId("item-card");
-      await expectTexts([[cards.locator(".item-card-title"), ["비밀 정보 삭제", "비밀 정보 공유", "찾은 파일 삭제"]], [cards.locator(".item-card-command"), ["mail", "mail", COMMAND]]]);
+      await expectTexts([[cards.locator(".item-card-title"), ["비밀 정보 삭제", "찾은 파일 삭제", "비밀 정보 공유"]], [cards.locator(".item-card-command"), ["mail", COMMAND, "mail"]]]);
+      await expect(page.getByTestId("talk-dock").getByTestId("item-card")).toHaveAttribute("data-item", "ap-share");
       await expect(cards.nth(0).locator(".item-card-status")).toContainText("test-vault");
-      await expect(cards.nth(1).locator(".item-card-status")).toContainText("test-vault · mira.ops · 7일 유효 · 한 번만 열림");
-      for (const [at, bad] of [[0, /secret_delete|approve|reject/], [1, /secret_share|approve|reject/], [2, /find -delete|reject/]] as const) {
+      await expect(cards.nth(2).locator(".item-card-status")).toContainText("test-vault · mira.ops · 7일 유효 · 한 번만 열림");
+      for (const [at, bad] of [[0, /secret_delete|approve|reject/], [1, /find -delete|reject/], [2, /secret_share|approve|reject/]] as const) {
         await expect(cards.nth(at).locator(".item-card-tile")).toHaveText(["거절", "승인"]);
         await expect(cards.nth(at)).not.toContainText(bad);
       }

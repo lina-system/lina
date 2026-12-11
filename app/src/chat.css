@@ -67,14 +67,14 @@
 .talk-card { display: flex; flex-direction: column; align-items: stretch; min-width: 0; }
 .talk-card > .item-card { align-self: flex-start; }
 .talk-card > .item-card:is(.is-question, .is-approval, .is-folded) { align-self: stretch; max-width: none; border-radius: var(--r-card); }
-.talk-card > .item-card.is-approval .item-card-tiles { grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 16px 16px; }
-.talk-card > .item-card.is-approval .item-card-tile { min-height: 44px; border-radius: var(--r-pill); text-align: center; }
-.talk-card > .item-card.is-approval .item-card-tile:last-child { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
+:is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tiles { grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 16px 16px; }
+:is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tile { min-height: 44px; border-radius: var(--r-pill); text-align: center; }
+:is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tile:last-child { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
 
-/* The waiting approval card docks 16px above the composer while the thread scrolls under it. */
-.talk-card:has(> .item-card.is-docked) { position: sticky; z-index: 3; bottom: 0; background: var(--chat-page); box-shadow: 0 var(--chat-dock) 0 var(--chat-page); }
-.item-card.is-docked { box-shadow: var(--shadow-float); }
-.stack .talk-card:has(> .item-card.is-docked) { bottom: calc(var(--chat-below) + var(--composer-h, 60px) + var(--chat-dock)); }
+/* The chat's newest waiting approval docks 16px above the composer, after the thread, whatever came after it there. */
+.talk-dock { position: sticky; z-index: 3; bottom: 0; max-width: var(--chat-col); margin: 32px auto 0; background: var(--chat-page); box-shadow: 0 var(--chat-dock) 0 var(--chat-page); }
+.talk-dock > .item-card { max-width: none; border-radius: var(--r-card); box-shadow: var(--shadow-float); }
+.stack .talk-dock { bottom: calc(var(--chat-below) + var(--composer-h, 60px) + var(--chat-dock)); }
 
 /* The composer: one surface, a slim progress row on top, the field and a 44px send button on one row. */
 .agent-talk-form { position: absolute; z-index: 4; left: calc(var(--chat-gutter) + var(--chat-sb, 0px)); right: calc(var(--chat-gutter) + var(--chat-sb, 0px)); bottom: var(--chat-below); display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 8px; max-width: var(--chat-col); margin: 0 auto; padding: 9px; border-radius: var(--r-card); }

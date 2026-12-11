@@ -347,8 +347,9 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       expect(card.querySelector(".is-recommended")).toBeNull();
       for (const raw of ["secret_delete", "secret_share", "approve", "reject", "find -delete"]) expect(card.textContent?.replaceAll(COMMAND, "")).not.toContain(raw);
       (card.querySelectorAll(".item-card-tile")[1] as HTMLButtonElement).click();
-      await waitFor(() => expect(card.classList.contains("is-folded")).toBe(true));
-      expect(card.getAttribute("aria-label")).toBe(`${label} · 승인`);
+      // Answered, it leaves the dock above the composer and is drawn folded where it was asked.
+      const folded = await waitFor(() => { const each = within(v.getByTestId("agent-talk")).getByTestId("item-card"); expect(each.classList.contains("is-folded")).toBe(true); return each; });
+      expect(folded.getAttribute("aria-label")).toBe(`${label} · 승인`);
       await waitFor(() => expect(answer).toHaveBeenCalledWith(row.id, { option: "approve" }), { timeout: 10_000 });
       v.unmount();
     }

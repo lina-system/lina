@@ -55,10 +55,11 @@ All spacing is on an 8 px scale.
 
 ## Approval card
 
-- The newest approval still waiting on the owner docks above the composer: the same width and centre, 16 px above it.
-  The thread scrolls under it.
+- The chat's newest approval still waiting on the owner docks above the composer: the same width and centre, 16 px
+  above it, also when messages came after it. The thread scrolls under it. Another agent's approval never takes this
+  chat's dock.
 - Its two buttons split the card's width.
-- A settled approval stays in the turn where it was asked.
+- Once answered, the approval is drawn settled in the turn where it was asked.
 
 ## Back to the latest
 

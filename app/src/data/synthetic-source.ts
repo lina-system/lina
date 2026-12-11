@@ -234,7 +234,7 @@ export class SyntheticSource implements Source {
     const reported = this.reportsDemo ? reportsScene(scene) : scene;
     this.scene = this.cardsDemo ? cardsScene(reported) : reported;
     const lead = this.scene.agents.agents[0]?.id;
-    if (this.layoutDemo && lead) this.scene.rows.push(...layoutRows(lead, this.scene.now));
+    if (this.layoutDemo && lead) this.scene.rows.push(...layoutRows(lead, this.scene.agents.agents[1]?.id, this.scene.now));
   }
 
   async reportImage(id: string, position: number): Promise<ReportImage> {
