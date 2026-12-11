@@ -109,6 +109,9 @@ const KEPT: &[&str] = &[
     "recursive_delete",
     "find_delete",
     "find_exec_rm",
+    // A brace or glob word that expands to `-delete` or `-exec` at run time: the same deletes, written so the text
+    // cannot show them.
+    "find_dynamic",
     "xargs_rm",
     "git_clean",
     "git_reset_hard",
