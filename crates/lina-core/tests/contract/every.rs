@@ -132,6 +132,7 @@ async fn run_row(core: &Core, row: &Row, answers: &mut Vec<Answer>) {
 #[tokio::test]
 async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_yet() {
     let (database, store) = setup_store("contract").await;
+    database.lina_core(&["person", "set", "--lina-agent", "alpha"]);
     let (packed, _) = goal(&store, "alpha", "Pack the bags").await;
     let (goal, conv) = goal(&store, "alpha", "Plan the trip").await;
     let book = plan(&store, goal, &[task("Book the train", None)]).await[0];
@@ -284,6 +285,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "settings" "POST /pairings/{id}/remove" => to(format!("/pairings/{}/remove", pairing.0));
         "push" "POST /push/subscriptions" => with("/push/subscriptions", sub(ep)), with("/push/subscriptions", sub("https://push.example.com/synthetic"));
         "push" "POST /push/subscriptions/remove" => with("/push/subscriptions/remove", json!({"endpoint": ep})), with("/push/subscriptions/remove", json!({}));
+        "board" "POST /nodes/invites" => with("/nodes/invites", json!({"name": "laptop"})), with("/nodes/invites", json!({"name": " "}));
         "board" "POST /nodes/{name}/restart" => with("/nodes/box/restart", json!({"service": "worker"})), with("/nodes/nowhere/restart", json!({"service": "worker"}));
         "board" "POST /nodes/{name}/sign-in" => with("/nodes/box/sign-in", json!({"runner": "claude"})), with("/nodes/box/sign-in", json!({"runner": "nothing"}));
         "desk" "GET /desk/tree" => to("/desk/tree");
