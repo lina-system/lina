@@ -21,7 +21,7 @@ lina-core secrets check --secrets <vault>
 ## Redaction (`permissions/redact.rs`)
 
 Before model requests, tool outputs, logs, or persisted records leave `lina-core`, `redact` masks sensitive values as `«redacted-secret»` or `«redacted:<prefix>…»`:
-- `file_content`: masks known token prefixes (`sk-`, `ghp_`), URL credentials, `Authorization` and API-key headers (`x-api-key`, `x-goog-api-key`, `api-key`, `apikey`, `x-api-token`, `x-auth-token`, `x-access-token`), Telegram bot tokens, `eyJ` JWTs, private key blocks, shell rc assignments (`API_KEY=…`), and secret-named JSON/quoted/form/colon fields while sparing benign names (`token_count`, `password_policy`, `keyboard`, `tokenizer`), prose, paths, and `$` refs.
+- `file_content`: masks known token prefixes (`sk-`, `ghp_`), URL credentials, `Authorization` and API-key headers (`x-api-key`, `x-goog-api-key`, `api-key`, `apikey`, `x-api-token`, `x-auth-token`, `x-access-token`), Telegram bot tokens, `eyJ` JWTs, private key blocks, shell rc assignments (`API_KEY=…`), and secret-named JSON/quoted/form/colon fields while sparing benign names (`token_count`, `password_policy`, `keyboard`, `tokenizer`), prose, paths, and `$` refs. A name that always means a secret (`password`, `pw`, `pin`, `token`, `api_key`, and Korean `비밀번호`, `비번`, `암호`, `핀 번호`, `API 키`) masks any value. A name that also heads plain text (`key`, `secret`, `pass`, `auth`, Korean `키`, `토큰`) masks the value only when it looks like a secret: eight or more characters mixing letters and digits, or sixteen or more with random case. `url_credentials` applies the same test to the values of `key`, `code`, `session` and `auth`.
 - `exact` / `Exact`: replaces exact bytes of held core secrets.
 
 ## Worker runs and current limits
