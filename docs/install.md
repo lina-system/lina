@@ -25,9 +25,9 @@ in steps. Each step looks at what is already there and acts only when it is not:
 | Settings | Asks for what it lacks and writes `~/lina-server/env` (mode 600) with the listen address, the app token, the store passwords, the gateway address and key, and an empty `LINA_SERVE_FLAGS` line. | `~/lina-server/env` exists. The file is never rewritten. |
 | Store | Starts Postgres with pgvector from `store/compose.yaml` (Compose project `lina-server`, volume `lina-server-pgdata`). The first start creates the app's login role, the schemas, and row-level security. | The store's database container is running and healthy. |
 | Tables | Runs `lina-core migrate`. | No migration is pending. |
-| Agent and person | Creates the agent `lina` with your model and time zone, and you as the person. | The agent `lina` exists. |
+| Agent and person | Creates the agent `lina` with your model and time zone, and you as the person. | The agent `lina` exists, and the person has an agent (`lina-core person show`). Each half is looked at on its own. |
 | Service | Installs `~/.config/systemd/user/lina-server.service`, enables and starts it, and turns on lingering so it runs without a login. | The installed unit equals the archive's and is enabled and active. |
-| First message | Sends one message to LINA and prints the answer. | The agent `lina` already has a conversation. |
+| First message | Sends one message to LINA and prints the answer. | The conversation with `lina` already holds an answer. A first message that failed is sent again. |
 
 It ends by saying whether anything changed, then prints the address of the app, where the app token is, how to join
 a node ([docs/core/nodes.md](core/nodes.md)), and as its last line how to register your own device (below). It never
