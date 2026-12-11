@@ -962,6 +962,39 @@ fn reads_the_scratch_folder_the_home_and_the_store_are_not_kept() {
     ));
 }
 
+/// A path written through a symlink to it (on macOS `/tmp` is `/private/tmp`) is the same place: the store, the core's
+/// folder, the scratch folder and the home folder are told apart by where a path leads, not how it is spelled.
+#[test]
+fn a_path_through_a_symlink_is_judged_where_it_leads() {
+    let room = Room::new();
+    let link = room.root.with_extension("link");
+    std::os::unix::fs::symlink(&room.root, &link).unwrap();
+    let core = room.kept.parent().unwrap();
+    fs::create_dir_all(core.join("engine")).unwrap();
+    fs::write(room.scratch.join("draft"), "x").unwrap();
+    let via = |p: &Path| link.join(p.strip_prefix(&room.root).unwrap());
+    assert!(matches!(
+        command(
+            &format!("rm -rf {}", via(&room.kept).display()),
+            &room.place()
+        ),
+        Err(Unkept::Inside(_))
+    ));
+    assert_eq!(
+        command(
+            &format!("rm -rf {}", via(&room.home).display()),
+            &room.place()
+        ),
+        Err(Unkept::Inside(room.home.clone()))
+    );
+    for named in [core.join("engine"), room.scratch.join("draft")] {
+        let handle = room.kept(&format!("rm -rf {}", via(&named).display()));
+        let roots: Vec<&Path> = handle.roots.iter().map(|r| r.path.as_path()).collect();
+        assert_eq!(roots, [room.work.as_path()], "{}", named.display());
+    }
+    fs::remove_file(link).unwrap();
+}
+
 #[test]
 fn a_delete_in_a_conversations_work_folder_is_kept_and_the_engines_folder_is_not() {
     let room = Room::new();

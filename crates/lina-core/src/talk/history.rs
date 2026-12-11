@@ -13,7 +13,9 @@ use super::{AGENT, CONVERSATION};
 use crate::model::Call;
 use crate::services::Services;
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::talk::frames::Found;
 use crate::talk::point::Pointer;
+use crate::talk::running::Running;
 use crate::tools::Tools;
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
@@ -78,7 +80,8 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
 /// order they were stored: a call row is stored when the engine makes the call and its result row when the result
 /// comes back, so the two times give how long the call took.
 const USED: &str = "SELECT messages.message_id, messages.turn_id, messages.role, messages.tool_calls, messages.tool_call_id,
-        coalesce((messages.native ->> 'failed')::boolean, false) AS failed, extract(epoch FROM messages.ts)::float8 AS ts
+        coalesce((messages.native ->> 'failed')::boolean, false) AS failed, messages.native -> 'found' AS found,
+        extract(epoch FROM messages.ts)::float8 AS ts
     FROM talk.messages JOIN talk.turns ON turns.turn_id = messages.turn_id
     WHERE messages.agent_id = $1 AND messages.session_id = $2 AND turns.state IN ('complete', 'interrupted')
         AND ((messages.role = 'assistant' AND messages.tool_calls IS NOT NULL) OR messages.role = 'tool')
@@ -129,6 +132,9 @@ struct Used {
     /// How long the call took, when its result came back.
     #[serde(skip_serializing_if = "Option::is_none")]
     ms: Option<u64>,
+    /// What a web search or a page read found, untrusted (lina#686).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    found: Option<Found>,
 }
 
 #[derive(Serialize)]
@@ -191,7 +197,8 @@ pub async fn history(services: &Services, agent: &AgentId) -> Result<Option<Hist
                 .map(|row| row.get(0));
             let (session_id, messages, reply) = match conversation {
                 Some(id) => {
-                    let (messages, reply) = shown(transaction, agent, id, &tools).await?;
+                    let (messages, reply) =
+                        shown(transaction, agent, id, &tools, &services.running).await?;
                     (Some(id.to_string()), messages, reply)
                 }
                 None => (None, entries(transaction, agent, None).await?, None),
@@ -215,7 +222,8 @@ pub async fn history_of(
     services
         .store
         .scoped(agent, async |transaction| {
-            let (messages, reply) = shown(transaction, agent, conversation, &tools).await?;
+            let (messages, reply) =
+                shown(transaction, agent, conversation, &tools, &services.running).await?;
             Ok(History {
                 agent: agent.as_str().to_owned(),
                 session_id: Some(conversation.to_string()),
@@ -228,23 +236,28 @@ pub async fn history_of(
 
 /// The messages, with the steps of their turns, and `reply` of one conversation. When the messages say the turn is
 /// running and it has ended before `reply` was read, the read is done once more and that read sees the stored rows.
+/// What the turn streamed and has not stored is read before the store, so a bubble whose rows are stored in between is
+/// in both and [`draft`] shows it once.
 async fn shown(
     transaction: &Transaction<'_>,
     agent: &AgentId,
     conversation: Uuid,
     tools: &Tools,
+    running: &Running,
 ) -> Result<(Vec<Entry>, Option<Vec<Draft>>), StoreError> {
     let session = conversation.to_string();
+    let mut streamed = running.said(conversation);
     let mut messages = entries(transaction, agent, Some(&session)).await?;
-    let mut reply = draft(transaction, &session).await?;
+    let mut reply = draft(transaction, &session, &messages, streamed).await?;
     if says_running(&messages)
         && transaction
             .query_opt(STILL_RUNNING, &[&conversation])
             .await?
             .is_none()
     {
+        streamed = running.said(conversation);
         messages = entries(transaction, agent, Some(&session)).await?;
-        reply = draft(transaction, &session).await?;
+        reply = draft(transaction, &session, &messages, streamed).await?;
     }
     with_tools(transaction, agent, &session, tools, &mut messages).await?;
     Ok((messages, reply))
@@ -256,11 +269,15 @@ fn says_running(messages: &[Entry]) -> bool {
         .any(|entry| entry.state.as_deref() == Some("running"))
 }
 
+/// The stored text of the running turn, then what it has streamed since, which is shown only while `messages` say the
+/// turn runs: a failed turn shows no text, and a turn that has ended has stored what it kept.
 async fn draft(
     transaction: &Transaction<'_>,
     session: &str,
+    messages: &[Entry],
+    streamed: Vec<(String, String)>,
 ) -> Result<Option<Vec<Draft>>, StoreError> {
-    let reply: Vec<Draft> = transaction
+    let mut reply: Vec<Draft> = transaction
         .query(RUNNING_REPLY, &[&session])
         .await?
         .iter()
@@ -269,6 +286,19 @@ async fn draft(
             content: row.get("content"),
         })
         .collect();
+    if says_running(messages) {
+        let shown: HashSet<String> = reply
+            .iter()
+            .map(|draft| draft.id.clone())
+            .chain(messages.iter().map(|entry| entry.id.clone()))
+            .collect();
+        reply.extend(
+            streamed
+                .into_iter()
+                .filter(|(id, _)| !shown.contains(id))
+                .map(|(id, content)| Draft { id, content }),
+        );
+    }
     Ok((!reply.is_empty()).then_some(reply))
 }
 
@@ -337,6 +367,9 @@ async fn with_tools(
             {
                 used.state = if row.get("failed") { "failed" } else { "done" };
                 used.ms = Some(((at - *started).max(0.0) * 1000.0).round() as u64);
+                used.found = row
+                    .get::<_, Option<Json<Found>>>("found")
+                    .map(|Json(found)| found);
             }
             continue;
         }
@@ -359,6 +392,7 @@ async fn with_tools(
                     preview: named.preview,
                     state: "failed",
                     ms: None,
+                    found: None,
                 },
             ));
         }

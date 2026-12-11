@@ -41,7 +41,7 @@ async fn references_file_url_refusals_and_window_limit() {
             r#"{"marker": "auth-store-marker-2087"}"#,
         )
         .unwrap();
-        let outside = Path::new(env!("CARGO_TARGET_TMPDIR")).join("references_refused_outside.txt");
+        let outside = tmp().join("references_refused_outside.txt");
         fs::write(&outside, "outside-marker-9450").unwrap();
         let m = Magpie::start(rs! { says("None of them.") });
         let core = core_at(&db, &m, &h);
