@@ -53,7 +53,7 @@ export type EngineFrame =
 	| AskFrame
 	| { type: "mask"; id: string; texts: string[] }
 	| { type: "piece"; answer: string; text: string }
-	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean }
+	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true }
 	| ReadFrame
 	| { type: "held" }
 	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }
