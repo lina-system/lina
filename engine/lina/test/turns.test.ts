@@ -10,6 +10,7 @@ const say = (text: string): SayFrame => ({ type: "say", text, when: "now" });
 
 class ScriptedSession {
 	readonly prompted: string[] = [];
+	readonly accepted: Array<boolean | undefined> = [];
 	readonly prompts: Array<PromiseWithResolvers<boolean>> = [];
 	readonly aborts: Array<PromiseWithResolvers<void>> = [];
 	isRunActive = false;
@@ -21,7 +22,7 @@ class ScriptedSession {
 	retries = false;
 
 	subscribe(l: Listener): () => void { this.#listeners.push(l); return () => {}; }
-	prompt(text: string): Promise<boolean> { this.prompted.push(text); const c = Promise.withResolvers<boolean>(); this.prompts.push(c); return c.promise; }
+	prompt(text: string, options?: { acceptTerminalEmptyStop?: boolean }): Promise<boolean> { this.prompted.push(text); this.accepted.push(options?.acceptTerminalEmptyStop); const c = Promise.withResolvers<boolean>(); this.prompts.push(c); return c.promise; }
 	async retry(): Promise<boolean> { return this.retries; }
 	async waitForIdle(): Promise<void> {}
 	abort(): Promise<void> { const c = Promise.withResolvers<void>(); this.aborts.push(c); return c.promise; }
@@ -48,6 +49,16 @@ function setup() {
 }
 
 describe("one settled for each turn, whatever order the frames and the awaits come in", () => {
+	test("only a say that may end empty lets its turn end on an empty stop", async () => {
+		const { session, engine, settled, until } = setup();
+		engine.handle({ ...say("first"), may_end_empty: true });
+		session.startRun();
+		session.endRun("stop");
+		await until(() => settled().length === 1);
+		engine.handle(say("second"));
+		expect(session.accepted).toEqual([true, undefined]);
+	});
+
 	test("stop, say, stop in one write settles once, drops the say, and a later say runs", async () => {
 		const { session, engine, settled, until } = setup();
 		engine.handle(say("first"));
