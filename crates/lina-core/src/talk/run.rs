@@ -60,6 +60,9 @@ const SETUP: &str =
     WHERE turns.turn_id = $1";
 const OPENING: &str = "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
 const SEQ: &str = "SELECT seq FROM talk.turns WHERE turn_id = $1";
+/// The first call of a turn that read outside text marks it (lina#575).
+const OUTSIDE: &str = "UPDATE talk.turns SET outside_tool = $2, outside_call = $3
+     WHERE turn_id = $1 AND outside_call IS NULL";
 const NOTES: &str = "SELECT content FROM talk.messages
     WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note'] ORDER BY message_id";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
@@ -1150,12 +1153,16 @@ impl<'a> Conversing<'a, '_> {
             };
             let turn = self.turn;
             for read in reads {
+                let outside = (read.kind != sources::Kind::File).then(|| read.tool.clone());
                 let secrets = secrets.clone();
                 let orig = tokio::task::spawn_blocking(move || original(read, &secrets))
                     .await
                     .expect("masking a text does not panic");
                 let res = turn
                     .scoped(&self.services.store, async |tx| {
+                        if let Some(tool) = &outside {
+                            tx.execute(OUTSIDE, &[&turn.id, tool, &call_id]).await?;
+                        }
                         let row = tx.query_one(READ_ROW, &[&turn.id, &call_id]).await?;
                         sources::keep(tx, turn, row.get(0), &orig).await
                     })
