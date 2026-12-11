@@ -126,9 +126,10 @@ static PATHS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the path pattern compiles")
 });
 
-/// A word that starts as a path under the folder the command runs in would: no `/`, `~`, `$` or `-` first.
+/// A word that starts as a path under the folder the command runs in would: no `/`, `~`, `$` or `-` first. It may
+/// follow a redirection or a separator with no space (`>build/notes.txt`).
 static RELATIVE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:^|[\s'"=:(])([^\s'"`;|&<>()=/$~-][^\s'"`;|&<>()=]*)"#)
+    Regex::new(r#"(?:^|[\s'"=:(<>|;&])([^\s'"`;|&<>()=/$~-][^\s'"`;|&<>()=]*)"#)
         .expect("the relative pattern compiles")
 });
 

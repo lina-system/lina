@@ -683,6 +683,9 @@ fn a_path_named_inside_a_build_folder_is_kept_in_every_spelling() {
         "rm 'build/notes.txt'".to_owned(),
         "rm \"build\"/notes.txt".to_owned(),
         "mkdir -p src && rm src/../build/notes.txt".to_owned(),
+        "printf changed >build/notes.txt".to_owned(),
+        "printf more>>build/notes.txt".to_owned(),
+        "true&&rm build/notes.txt".to_owned(),
         format!("rm {}", notes.display()),
         format!("rm '{}'", notes.display()),
     ] {
