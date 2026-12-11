@@ -1,12 +1,17 @@
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::net::TcpListener as StdListener;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxumPath, State};
-use axum::routing::post as axum_post;
+use axum::response::Response;
+use axum::routing::{get as axum_get, post as axum_post};
 use axum::{Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
 
@@ -109,11 +114,23 @@ const BOT_TOKEN: &str = "123456:synthetic-bot-token";
 const OWNER: i64 = 1001;
 const CHAT: i64 = 3003;
 
+/// A file the fake Bot API hands out, found by the `file_id` the update names.
+struct Hosted {
+    path: &'static str,
+    bytes: Vec<u8>,
+    /// The download breaks off after a few bytes, as a dropped connection does.
+    torn: bool,
+}
+
 #[derive(Default)]
 struct Bot {
     pending: Vec<Value>,
     offsets: Vec<Option<i64>>,
     sent: Vec<(i64, String)>,
+    files: BTreeMap<&'static str, Hosted>,
+    /// The `file_id` of each `getFile` and the path of each download the bridge asked for.
+    file_calls: Vec<String>,
+    downloads: Vec<String>,
 }
 
 async fn bot_method(
@@ -136,9 +153,32 @@ async fn bot_method(
                 .push((body["chat_id"].as_i64().unwrap(), vs(&body, "text").into()));
             json!({"message_id": b.sent.len()})
         }
+        "getFile" => {
+            let id = vs(&body, "file_id");
+            b.file_calls.push(id.to_owned());
+            json!({"file_id": id, "file_path": b.files[id].path})
+        }
         _ => panic!("no Bot API method {method}"),
     };
     Json(json!({"ok": true, "result": res}))
+}
+
+async fn bot_file(
+    State(bot): State<Arc<Mutex<Bot>>>,
+    AxumPath((path, file)): AxumPath<(String, String)>,
+) -> Response {
+    assert!(path == format!("bot{BOT_TOKEN}"));
+    let mut b = bot.lock().unwrap();
+    b.downloads.push(file.clone());
+    let hosted = b.files.values().find(|h| h.path == file).unwrap();
+    if hosted.torn {
+        let cut = futures_util::stream::iter([
+            Ok(Bytes::from_static(b"par")),
+            Err(std::io::Error::other("cut")),
+        ]);
+        return Response::new(Body::from_stream(cut));
+    }
+    Response::new(Body::from(hosted.bytes.clone()))
 }
 
 struct TgClient {
@@ -151,50 +191,66 @@ impl Drop for TgClient {
     }
 }
 
+async fn start_bot() -> (String, Arc<Mutex<Bot>>) {
+    let bot = Arc::new(Mutex::new(Bot::default()));
+    let addr = serve(
+        Router::new()
+            .route("/{bot}/{method}", axum_post(bot_method))
+            .route("/file/{bot}/{*path}", axum_get(bot_file))
+            .with_state(Arc::clone(&bot)),
+    )
+    .await;
+    (format!("http://{addr}"), bot)
+}
+
+fn start_tg(bot_api: &str, core: &Core, dir: &Path) -> TgClient {
+    let log = dir.join("stderr");
+    let stderr = File::options()
+        .append(true)
+        .create(true)
+        .open(&log)
+        .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_lina-telegram"))
+        .args([
+            "--core",
+            &api(core),
+            "--agent",
+            "alpha",
+            "--owner",
+            &OWNER.to_string(),
+            "--bot-api",
+            bot_api,
+        ])
+        .arg("--receipts")
+        .arg(dir.join("receipts.json"))
+        .env("TELEGRAM_BOT_TOKEN", BOT_TOKEN)
+        .env("LINA_APP_TOKEN", TOKEN)
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    TgClient { child, log }
+}
+
+/// An update from `from` whose message holds `fields`, such as its text or its photo.
+fn deliver_fields(bot: &Arc<Mutex<Bot>>, id: i64, from: i64, fields: Value) {
+    let mut message = json!({"message_id": id, "date": 0, "chat": {"id": CHAT, "type": "private"}, "from": {"id": from, "is_bot": false, "first_name": "Someone"}});
+    message
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    bot.lock()
+        .unwrap()
+        .pending
+        .push(json!({"update_id": id, "message": message}));
+}
+
+fn deliver(bot: &Arc<Mutex<Bot>>, id: i64, from: i64, text: &str) {
+    deliver_fields(bot, id, from, json!({"text": text}));
+}
+
 #[tokio::test]
 async fn telegram_turns_chunking_stranger_and_error_redaction() {
-    let start_bot = async || -> (String, Arc<Mutex<Bot>>) {
-        let bot = Arc::new(Mutex::new(Bot::default()));
-        let addr = serve(
-            Router::new()
-                .route("/{bot}/{method}", axum_post(bot_method))
-                .with_state(Arc::clone(&bot)),
-        )
-        .await;
-        (format!("http://{addr}"), bot)
-    };
-    let start_tg = |bot_api: &str, core: &Core, dir: &Path| -> TgClient {
-        let log = dir.join("stderr");
-        let stderr = File::options()
-            .append(true)
-            .create(true)
-            .open(&log)
-            .unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_lina-telegram"))
-            .args([
-                "--core",
-                &api(core),
-                "--agent",
-                "alpha",
-                "--owner",
-                &OWNER.to_string(),
-                "--bot-api",
-                bot_api,
-            ])
-            .arg("--receipts")
-            .arg(dir.join("receipts.json"))
-            .env("TELEGRAM_BOT_TOKEN", BOT_TOKEN)
-            .env("LINA_APP_TOKEN", TOKEN)
-            .stdout(Stdio::null())
-            .stderr(stderr)
-            .spawn()
-            .unwrap();
-        TgClient { child, log }
-    };
-    let deliver = |bot: &Arc<Mutex<Bot>>, id: i64, from: i64, text: &str| {
-        let u = json!({"update_id": id, "message": {"message_id": id, "date": 0, "chat": {"id": CHAT, "type": "private"}, "from": {"id": from, "is_bot": false, "first_name": "Someone"}, "text": text}});
-        bot.lock().unwrap().pending.push(u);
-    };
     // 1. Owner message answered once across restarts + redelivery.
     {
         let (db, m, core) = start_alpha("telegram_one_turn", rs! { says("Hello, owner.") });
@@ -344,4 +400,183 @@ async fn desk_inbox_file_is_read_at_named_folder() {
     assert!(sent.len() == 2);
     has! { &sent[0].body.to_string(); &format!("is the folder {}.", inbox.display()) };
     has! { &result(&m, "call_inbox"); "Bring the umbrella on Friday." };
+}
+
+fn host(bot: &Arc<Mutex<Bot>>, id: &'static str, path: &'static str, bytes: &[u8], torn: bool) {
+    let bytes = bytes.to_vec();
+    bot.lock()
+        .unwrap()
+        .files
+        .insert(id, Hosted { path, bytes, torn });
+}
+
+/// An 8 by 8 JPEG: the model's engine decodes every image it is given.
+const JPEG: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDHooorhPqD/9k=";
+
+fn picture_bytes() -> Vec<u8> {
+    STANDARD.decode(url().split_once(',').unwrap().1).unwrap()
+}
+
+/// The image blocks the model gets for a picture a client sends as an image part itself. The engine may re-encode a
+/// picture, so the bridge's picture is compared with that, not with the bytes it was given.
+async fn seen_when_sent_directly(
+    core: &Core,
+    m: &Magpie,
+    media: &str,
+    bytes: &[u8],
+) -> Vec<String> {
+    let url = format!("data:{media};base64,{}", STANDARD.encode(bytes));
+    whole(
+        talk(
+            core,
+            "alpha",
+            json!({"parts": [{"type": "image", "url": url}]}),
+        )
+        .await,
+    )
+    .await;
+    let pictures = last_read(m).1;
+    assert!(pictures.len() == 1);
+    pictures
+}
+
+async fn heard_answers(bot: &Arc<Mutex<Bot>>, count: usize) -> Vec<String> {
+    until("tg answers", || async {
+        let sent = bot.lock().unwrap().sent.clone();
+        (sent.len() >= count).then(|| sent.into_iter().map(|(_, t)| t).collect())
+    })
+    .await
+}
+
+/// What the owner's last message made the model read: its words, and its pictures as data URLs.
+fn last_read(m: &Magpie) -> (String, Vec<String>) {
+    let last = requests(m).pop().unwrap().pop().unwrap();
+    let pictures = images(std::slice::from_ref(&last));
+    (
+        text_of(&last),
+        pictures.into_iter().map(str::to_owned).collect(),
+    )
+}
+
+#[tokio::test]
+async fn telegram_sends_text_pictures_and_files_to_the_model() {
+    let (_db, m, core) = start_alpha(
+        "telegram_parts",
+        rs! { says("Got it."), says("Got it."), says("Got it."), says("Got it."), says("Got it."), says("Got it."), says("Got it.") },
+    );
+    let (url, bot) = start_bot().await;
+    let _cl = start_tg(&url, &core, &scratch("telegram_parts"));
+    let (photo, same) = (STANDARD.decode(JPEG).unwrap(), picture_bytes());
+    host(&bot, "photo-big", "photos/file_7.jpg", &photo, false);
+    host(
+        &bot,
+        "doc-text",
+        "documents/file_8.txt",
+        b"Read me.\n",
+        false,
+    );
+    host(
+        &bot,
+        "doc-bytes",
+        "documents/file_9.bin",
+        &[0xff, 0x00, 0x01],
+        false,
+    );
+    host(&bot, "doc-png", "documents/file_10.png", &same, false);
+    let sizes = json!([
+        {"file_id": "photo-small", "width": 90, "height": 67, "file_size": 900},
+        {"file_id": "photo-big", "width": 1280, "height": 960, "file_size": 90000},
+    ]);
+    let document = |id: &str, name: &str, media: &str| json!({"document": {"file_id": id, "file_name": name, "mime_type": media, "file_size": 10}});
+
+    deliver(&bot, 1, OWNER, "Plan the week.");
+    assert!(heard_answers(&bot, 1).await == ["Got it."]);
+    assert!(last_read(&m).0.ends_with("Plan the week."));
+
+    deliver_fields(
+        &bot,
+        2,
+        OWNER,
+        json!({"photo": sizes, "caption": "What is this?"}),
+    );
+    heard_answers(&bot, 2).await;
+    let (words, pictures) = last_read(&m);
+    assert!(words.ends_with("What is this?"), "{words}");
+    assert!(pictures == seen_when_sent_directly(&core, &m, "image/jpeg", &photo).await);
+    assert!(bot.lock().unwrap().file_calls == ["photo-big"]);
+
+    deliver_fields(
+        &bot,
+        3,
+        OWNER,
+        document("doc-text", "notes.txt", "text/plain"),
+    );
+    heard_answers(&bot, 3).await;
+    let (words, pictures) = last_read(&m);
+    has! { &words; "--- Attached Context ---", "notes.txt", "Read me." };
+    assert!(pictures.is_empty());
+
+    deliver_fields(
+        &bot,
+        4,
+        OWNER,
+        document("doc-bytes", "data.bin", "application/octet-stream"),
+    );
+    heard_answers(&bot, 4).await;
+    has! { &last_read(&m).0; "--- Attached files ---\n- data.bin (application/octet-stream, 3 bytes)" };
+
+    deliver_fields(
+        &bot,
+        5,
+        OWNER,
+        document("doc-png", "chart.png", "image/png"),
+    );
+    heard_answers(&bot, 5).await;
+    assert!(last_read(&m).1 == seen_when_sent_directly(&core, &m, "image/png", &same).await);
+}
+
+#[tokio::test]
+async fn telegram_tells_the_owner_about_a_big_or_failed_file_and_never_the_token() {
+    const BIG: u64 = 8 * 1024 * 1024;
+    let (_db, m, core) = start_alpha("telegram_files_fail", rs! { says("Got it.") });
+    let dir = scratch("telegram_files_fail");
+    let (url, bot) = start_bot().await;
+    let cl = start_tg(&url, &core, &dir);
+    let document = |id: &str, size: u64| json!({"document": {"file_id": id, "file_name": "big.bin", "mime_type": "application/octet-stream", "file_size": size}});
+
+    // Announced above the limit: nothing is downloaded and no turn runs.
+    deliver_fields(&bot, 1, OWNER, document("announced", BIG + 1));
+    let told = "I can take files up to 8 MiB for now.";
+    assert!(heard_answers(&bot, 1).await == [told]);
+    assert!(bot.lock().unwrap().file_calls.is_empty() && bot.lock().unwrap().downloads.is_empty());
+
+    // Announced small but growing past the limit: the download stops and the owner is told the same.
+    host(
+        &bot,
+        "grows",
+        "documents/file_2.bin",
+        &vec![7; BIG as usize + 1],
+        false,
+    );
+    deliver_fields(&bot, 2, OWNER, document("grows", 10));
+    assert!(heard_answers(&bot, 2).await[1] == told);
+    assert!(bot.lock().unwrap().downloads == ["documents/file_2.bin"]);
+
+    // A download that breaks off is told in the chat, without the bot token that is in the file's address.
+    host(&bot, "torn", "photos/file_3.jpg", b"never whole", true);
+    deliver_fields(
+        &bot,
+        3,
+        OWNER,
+        json!({"photo": [{"file_id": "torn", "width": 9, "height": 9}]}),
+    );
+    let heard = heard_answers(&bot, 3).await;
+    assert!(heard[2].contains("error") && heard.len() == 3);
+    for text in heard
+        .iter()
+        .chain([&fs::read_to_string(&cl.log).unwrap_or_default()])
+    {
+        lacks! { text; BOT_TOKEN, "synthetic-bot-token", "/file/" };
+    }
+    assert!(m.requests().is_empty());
 }
