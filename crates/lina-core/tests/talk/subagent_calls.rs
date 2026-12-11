@@ -6,10 +6,28 @@ use super::*;
 const LEAD_FIRST: (u64, u64) = (1_000, 10);
 const LEAD_LAST: (u64, u64) = (2_000, 20);
 const WINDOW: i32 = 4_000;
+const SUMMARISING: &str = "You summarise one part of a conversation";
 
-/// The lead asks for `names` as subagents, then answers. A subagent answers at once, or runs one `bash` command first.
-fn gateway(names: &'static [&'static str], steps: bool, subagent_prompt: u64) -> Magpie {
+/// Enough older text that a compaction has something to summarise.
+fn earlier_answer() -> String {
+    let words: Vec<String> = (1..700_u64)
+        .map(|n| format!("w{:06x}", n * 2_654_435_761 % 0xff_ffff))
+        .collect();
+    format!("I will remember the plum dumpling. {}", words.join(" "))
+}
+
+/// The lead answers `earlier` plain requests, then asks for `names` as subagents and answers. A subagent answers at
+/// once, or runs one `bash` command first.
+fn gateway(
+    names: &'static [&'static str],
+    steps: bool,
+    subagent_prompt: u64,
+    mut earlier: usize,
+) -> Magpie {
     Magpie::answering(move |req| {
+        if sys(req).starts_with(SUMMARISING) {
+            return says("The person asked the agent to remember a snack.");
+        }
         let first = results(&req.body).is_empty();
         if !sys(req).contains("How LINA works") {
             return if steps && first {
@@ -20,6 +38,10 @@ fn gateway(names: &'static [&'static str], steps: bool, subagent_prompt: u64) ->
             } else {
                 Reply::Stream(vec!["Looked.".into()], Some(usage(subagent_prompt, 1)))
             };
+        }
+        if earlier > 0 {
+            earlier -= 1;
+            return Reply::Stream(vec![earlier_answer()], Some(usage(500, 3)));
         }
         if first {
             let tasks: Vec<Value> = names
@@ -40,20 +62,25 @@ fn gateway(names: &'static [&'static str], steps: bool, subagent_prompt: u64) ->
     })
 }
 
-/// Checks the rows against the requests the gateway got, and returns the sum of their `total_tokens`.
-async fn recorded(db: &Database, m: &Magpie, model: &str) -> i64 {
-    let turn = db_row(db, "SELECT turn_id, usage FROM talk.turns").await;
+/// Checks the rows of the last turn against the requests the gateway got after the `before` of earlier turns, and
+/// returns the sum of their `total_tokens`.
+async fn recorded(db: &Database, m: &Magpie, before: usize, model: &str) -> i64 {
+    let turn = db_row(
+        db,
+        "SELECT turn_id, usage FROM talk.turns ORDER BY seq DESC LIMIT 1",
+    )
+    .await;
     let (turn_id, turn_usage): (uuid::Uuid, Value) = (turn.get(0), turn.get(1));
     let rows = db_rows(
         db,
-        "SELECT purpose, turn_id, model, usage, failed FROM public.model_calls",
+        &format!("SELECT purpose, turn_id, model, usage, failed FROM public.model_calls WHERE turn_id = '{turn_id}'"),
     )
     .await;
+    let requests = m.requests().len() - before;
     assert!(
-        rows.len() == m.requests().len(),
-        "{} rows for {} requests",
-        rows.len(),
-        m.requests().len()
+        rows.len() == requests,
+        "{} rows for {requests} requests",
+        rows.len()
     );
     for r in &rows {
         assert!(
@@ -77,31 +104,31 @@ fn lead_total() -> i64 {
 #[tokio::test]
 async fn a_subagent_that_answers_at_once_leaves_a_row() {
     let db = alpha_db("subagent_calls_at_once");
-    let m = gateway(&["Looker"], false, 7);
+    let m = gateway(&["Looker"], false, 7, 0);
     let core = Core::start(&db, &m);
     done(&say(&core, "Have a helper look.").await);
     assert!(m.requests().len() == 3);
-    assert!(recorded(&db, &m, "test-model").await == lead_total() + 8);
+    assert!(recorded(&db, &m, 0, "test-model").await == lead_total() + 8);
 }
 
 #[tokio::test]
 async fn a_subagent_that_runs_a_command_leaves_a_row_for_each_request() {
     let db = alpha_db("subagent_calls_with_step");
-    let m = gateway(&["Looker"], true, 7);
+    let m = gateway(&["Looker"], true, 7, 0);
     let core = Core::start(&db, &m);
     done(&say(&core, "Have a helper look.").await);
     assert!(m.requests().len() == 4);
-    assert!(recorded(&db, &m, "test-model").await == lead_total() + 16);
+    assert!(recorded(&db, &m, 0, "test-model").await == lead_total() + 16);
 }
 
 #[tokio::test]
 async fn two_subagents_in_one_call_leave_a_row_for_each_request() {
     let db = alpha_db("subagent_calls_two");
-    let m = gateway(&["First", "Second"], false, 7);
+    let m = gateway(&["First", "Second"], false, 7, 0);
     let core = Core::start(&db, &m);
     done(&say(&core, "Have two helpers look.").await);
     assert!(m.requests().len() == 4);
-    assert!(recorded(&db, &m, "test-model").await == lead_total() + 16);
+    assert!(recorded(&db, &m, 0, "test-model").await == lead_total() + 16);
 }
 
 #[tokio::test]
@@ -116,7 +143,7 @@ async fn a_subagent_runs_at_the_turns_model_and_effort() {
         "--reasoning-effort",
         "high",
     ]);
-    let m = gateway(&["Looker"], false, 7);
+    let m = gateway(&["Looker"], false, 7, 0);
     let core = Core::start(&db, &m);
     done(&say(&core, "Have a helper look.").await);
     assert!(
@@ -125,11 +152,11 @@ async fn a_subagent_runs_at_the_turns_model_and_effort() {
             .all(|r| r.body["model"] == "hub/route/test:model"
                 && r.body["reasoning_effort"] == "high")
     );
-    recorded(&db, &m, "hub/route/test:model").await;
+    recorded(&db, &m, 0, "hub/route/test:model").await;
 }
 
 #[tokio::test]
-async fn a_subagent_with_a_long_prompt_does_not_start_the_conversations_hold() {
+async fn a_subagent_with_a_long_prompt_does_not_compact_the_conversation() {
     let db = alpha_db("subagent_calls_long");
     db_exec(
         &db,
@@ -137,10 +164,14 @@ async fn a_subagent_with_a_long_prompt_does_not_start_the_conversations_hold() {
         &[&WINDOW],
     )
     .await;
-    // Over three quarters of the window: the length of the subagent's own conversation, not the turn's.
-    let m = gateway(&["Looker"], true, 3_500);
+    // Over three quarters of the window: the length of the subagent's own conversation, not of this one.
+    let m = gateway(&["Looker"], true, 3_500, 2);
     let core = Core::start(&db, &m);
+    for msg in ["Please remember the plum dumpling.", "A second request."] {
+        done(&say(&core, msg).await);
+    }
     done(&say(&core, "Have a helper look.").await);
-    assert!(m.requests().len() == 4);
-    assert!(recorded(&db, &m, "test-model").await == lead_total() + 2 * 3_501);
+    let sent = m.requests();
+    assert!(sent.len() == 6 && sent.iter().all(|r| !sys(r).starts_with(SUMMARISING)));
+    assert!(recorded(&db, &m, 2, "test-model").await == lead_total() + 2 * 3_501);
 }
