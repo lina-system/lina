@@ -6,7 +6,8 @@
 # asserts that
 #   - the first run ends with the mock's answer, the unit is active and /app/ answers 200 with HTML;
 #   - a second run exits 0 and says nothing changed, and the env file, the store container, the unit's start time
-#     and the number of turns are the same.
+#     and the number of turns are the same;
+#   - a serve flag the person put in the env file reaches the core and is still there after another run.
 # LINA_CHECK_NAME names the container, volume and image (default lina-install-check).
 set -euo pipefail
 
@@ -46,6 +47,8 @@ diagnose() {
     cat "$tmp/first.out" >&2 2>/dev/null || true
     echo "--- installer output, second run" >&2
     cat "$tmp/second.out" >&2 2>/dev/null || true
+    echo "--- installer output, third run" >&2
+    cat "$tmp/third.out" >&2 2>/dev/null || true
     ((ready)) || { docker logs --tail 50 "$name" >&2 || true; return 0; }
     echo "--- systemctl --user status lina-server" >&2
     as_user systemctl --user status lina-server --no-pager >&2 || true
@@ -120,7 +123,7 @@ install() {
 core=http://127.0.0.1:8642
 turns() {
     # shellcheck disable=SC2016 # the user's shell expands the token
-    as_user bash -c '. ~/lina-server/env && curl -s -H "X-Lina-Token: $LINA_APP_TOKEN" '"$core"'/api/lina/agents/lina/talk | grep -o "\"role\":\"user\"" | wc -l'
+    as_user bash -c 'token=$(sed -n "s/^LINA_APP_TOKEN=//p" ~/lina-server/env) && curl -s -H "X-Lina-Token: $token" '"$core"'/api/lina/agents/lina/talk | grep -o "\"role\":\"user\"" | wc -l'
 }
 state() {
     {
@@ -151,4 +154,17 @@ expect "second run exits 0 and says nothing changed"
 after=$(state)
 [[ $before == "$after" ]] || fail "the second run changed state: $(diff <(echo "$before") <(echo "$after") || true)"
 expect "env hash, store container, unit start time and turns are the same"
+
+# The person's own serve flags live in the env file, which a run never rewrites.
+serving() {
+    # shellcheck disable=SC2016 # the user's shell expands the process id
+    as_user bash -c 'tr "\0" " " </proc/$(systemctl --user show -p MainPID --value lina-server)/cmdline'
+}
+as_user sed -i 's/^LINA_SERVE_FLAGS=.*/LINA_SERVE_FLAGS=--goal-driver off/' /home/lina/lina-server/env
+as_user systemctl --user restart lina-server
+install >"$tmp/third.out" 2>&1 || fail "the run after a serve flag was set exited with $?"
+cat "$tmp/third.out"
+grep -q '^Nothing changed' "$tmp/third.out" || fail "the run after a serve flag was set does not say nothing changed"
+[[ $(serving) == *"--goal-driver off"* ]] || fail "the core does not run with the flag from the env file: $(serving)"
+expect "a serve flag in the env file reaches the core and survives another run"
 echo "check_install: passed for lina-server-*-linux-$arch"

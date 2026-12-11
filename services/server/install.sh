@@ -139,8 +139,8 @@ inputs() {
     done
 }
 
-# env lines are read raw by systemd, docker compose and a shell, so a value may not hold anything one of them reads
-# differently
+# env lines are read raw by systemd, docker compose and this script, so a value may not hold anything one of them
+# reads differently
 plain() {
     [[ $2 =~ ^[A-Za-z0-9._~:/@%+=,-]+$ ]] || die "$1 may hold only letters, digits and . _ ~ : / @ % + = , - (it is stored as a raw line in $root/env)"
 }
@@ -262,10 +262,21 @@ LINA_STORE_DSN=postgres://lina_app:$app_password@127.0.0.1:54320/lina
 LINA_STORE_OWNER_DSN=postgres://lina:$store_password@127.0.0.1:54320/lina
 MAGPIE_BASE_URL=$gateway
 MAGPIE_API_KEY=$MAGPIE_API_KEY
+LINA_SERVE_FLAGS=
 EOF
     )
     mv "$root/env.new" "$root/env"
     acted settings "wrote $root/env"
+}
+
+# Raw lines, as systemd reads them: LINA_SERVE_FLAGS holds spaces, which a shell would run as a command.
+load_env() {
+    local key value
+    while IFS='=' read -r key value; do
+        if [[ $key =~ ^[A-Z_]+$ ]]; then
+            export "$key=$value"
+        fi
+    done <"$root/env"
 }
 
 store_healthy() {
@@ -405,10 +416,7 @@ linger_hint=0
 setup() {
     work=$(mktemp -d)
     step_settings
-    set -a
-    # shellcheck source=/dev/null
-    . "$root/env"
-    set +a
+    load_env
     step_store
     step_tables
     step_agent
@@ -425,6 +433,9 @@ setup() {
     fi
     echo "The app:       http://$LINA_LISTEN/app/"
     echo "The app token: $root/env (LINA_APP_TOKEN)"
+    if [[ ${LINA_SERVE_FLAGS:-} != *--owner-* ]]; then
+        echo "App writes:    off until LINA_SERVE_FLAGS in $root/env names your devices (docs/install.md)"
+    fi
     echo "Join a node:   (set -a; . $root/env; $root/lina-core node invite <name> --keeper lina --core http://<this machine>:${LINA_LISTEN##*:})"
     echo "               then on the node: lina-node join <url> <code> (docs/core/nodes.md)"
     if ((linger_hint)); then

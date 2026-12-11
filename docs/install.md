@@ -22,7 +22,7 @@ in steps. Each step looks at what is already there and acts only when it is not:
 
 | Step | What it does | Skipped when |
 | --- | --- | --- |
-| Settings | Asks for what it lacks and writes `~/lina-server/env` (mode 600) with the listen address, the app token, the store passwords, and the gateway address and key. | `~/lina-server/env` exists. The file is never rewritten. |
+| Settings | Asks for what it lacks and writes `~/lina-server/env` (mode 600) with the listen address, the app token, the store passwords, the gateway address and key, and an empty `LINA_SERVE_FLAGS` line. | `~/lina-server/env` exists. The file is never rewritten. |
 | Store | Starts Postgres with pgvector from `store/compose.yaml` (Compose project `lina-server`, volume `lina-server-pgdata`). The first start creates the app's login role, the schemas, and row-level security. | The store's database container is running and healthy. |
 | Tables | Runs `lina-core migrate`. | No migration is pending. |
 | Agent and person | Creates the agent `lina` with your model and time zone, and you as the person. | The agent `lina` exists. |
@@ -70,9 +70,18 @@ The store's data is in the Docker volume `lina-server-pgdata`.
 
 `lina-core` serves the web app under `/app/` on its own listener, so no web server is needed. The service listens on
 `127.0.0.1:8642`. To change the address, edit `LINA_LISTEN` in `~/lina-server/env`, then run
-`systemctl --user restart lina-server`. Open `<address>/app/`; the app asks for `LINA_APP_TOKEN` once. Changes from the
-app (settings, answers, to-dos) are taken only from your own devices: start `lina-core` with `--owner-login` and
-`--owner-devices` on a Tailscale network ([docs/core/README.md](core/README.md#owner-client-gate)).
+`systemctl --user restart lina-server`. Open `<address>/app/`; the app asks for `LINA_APP_TOKEN` once.
+
+Changes from the app (settings, answers, to-dos) are taken only from your own devices on a Tailscale network
+([docs/core/README.md](core/README.md#owner-client-gate)), so a new install reads and talks and takes no other change
+from the app. To name your devices, or to give `lina-core serve` any other flag, put the flags on the
+`LINA_SERVE_FLAGS` line of `~/lina-server/env` and restart the service:
+
+```sh
+LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,device>
+```
+
+The install command never rewrites `env`, so the line stays through later runs.
 
 ## Upgrade
 
