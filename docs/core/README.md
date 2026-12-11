@@ -1,57 +1,42 @@
-# The Rust core (`lina-core`)
+# Core server (`lina-core`)
 
-`crates/lina-core` is **LINA server**'s (`lina-server`) core binary. Agent-scoped data uses `Store::scoped` (`SET LOCAL lina.agent_id`); cross-agent work/dispatch uses `Store::shared` where Postgres RLS hides agent-private tables.
+`crates/lina-core` is the core process of `lina-server` ([ARCHITECTURE.md](../../ARCHITECTURE.md)). Agent-scoped queries run inside `Store::scoped` (`SET LOCAL lina.agent_id`); cross-agent goal and dispatch queries run inside `Store::shared`, where PostgreSQL RLS hides agent-private rows ([docs/store.md](../store.md)). Only one `lina-core` instance attaches to a database at a time under an exclusive session advisory lock.
 
 ## Storage
 
-- **DB**: Postgres (`LINA_STORE_DSN` for `lina_app` in `serve` / `storage check`; `LINA_STORE_OWNER_DSN` for `migrate` / `storage backup` / `keep` / `PATCH /agents/{agent}`).
-- **Forge**: `--forge <git url with {repo}>` stores Desk repos (areas, `inbox`, `brain`) as git blobs up to 8 MiB (64 MiB without S3).
-- **Large-file store**: `--large-files <S3 url>/<bucket>` (`--large-files-app`, `--large-files-region`, `LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`) stores files > 8 MiB in `<bucket>` (work) and `<bucket>-brain` (brain) behind 1-hour presigned URLs.
-- **Local `LINA_HOME`** (default `~/.lina`): staging (`artifacts/`, <= 4 GiB), caches (`desk/inbox/`, `status/`), scratch (`forge/` cleared on startup; `tool-results/` and `scratch/` TTL 30d), and setup (`mcp.json`, `mcp-tokens/`, `skills/`, `person/`, `profiles/`). Run backups with `lina-core storage backup` and check consistency with `storage check` ([storage.md](storage.md)).
+- **Database.** PostgreSQL with `pgvector` (`LINA_STORE_DSN` as `lina_app` for `serve` and `storage check`; `LINA_STORE_OWNER_DSN` as `lina` for `migrate`, `storage backup`, `keep`, `roster`, and `PATCH /api/lina/agents/{agent}`).
+- **Forge.** `--forge <git url with {repo}>` backs Desk repos (areas, `inbox`) and Brain (`brain`) with bare Git repositories today. Files up to 8 MiB store as Git blobs (up to 64 MiB when no large-file store is configured).
+- **Large-file store.** Optional S3 backend via `--large-files <S3 url>/<bucket>` (`--large-files-app`, `--large-files-region`, `LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`) stores files above 8 MiB under `<bucket>` (Desk) and `<bucket>-brain` (Brain) behind 1-hour presigned URLs. The built-in local large-file backend described in [ARCHITECTURE.md](../../ARCHITECTURE.md#storage-layout) is not built yet.
+- **Local `LINA_HOME`** (default `~/.lina`). Temporary staging (`artifacts/`, 4 GiB cap), caches (`desk/inbox/`, `status/`), scratch (`forge/` cleared on startup; `tool-results/` and `scratch/` pruned after 30 days), and install files (`mcp.json`, `mcp-tokens/`, `skills/`, `person/`, `profiles/`).
 
-## Updating a store
-
-`lina-core migrate` applies pending SQL files from `services/store/migrations` via `LINA_STORE_OWNER_DSN` cleanly and refuses out-of-order lower numbers.
+Run `lina-core migrate` to apply pending SQL files from `services/store/migrations/` via `LINA_STORE_OWNER_DSN`. Run backups and consistency checks with `storage backup` and `storage check` ([storage.md](storage.md)).
 
 ## `lina-core serve`
 
-`lina-core serve --listen <addr> --engine <lina-engine>` serves `/api/lina/*` (`docs/api/{talk,work,board,push,settings,desk}-client.yaml`, `nodes.yaml`):
-- **Required env**: `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `LINA_APP_TOKEN` (`X-Lina-Token` or paired device token), `MAGPIE_API_KEY`.
-- **Model and embedding env**: `MAGPIE_BASE_URL` (default `http://127.0.0.1:3425/v1`), `LINA_EMBEDDING_MODEL` (default `qwen3-embedding-8b`, probed on start and disabled cleanly on 404 or short vector), `LINA_HOME`, and optional `LINA_PUSH_VAPID_PRIVATE_KEY`.
-- **Flags**: `--owner-agents`, `--owner-devices`, `--owner-login`, `--tailscale`, `--cors-origin`, `--forge`, `--large-files*`, `--hold` (`1800s`), `--spool` (`keep` every 5m via owner DSN), `--secrets` + `LINA_SECRETS_TOKEN` (`op` vault, `StandIn` when `LINA_CORE_STAND_IN` is set under `test-tools`), `--goal-driver off`.
+`lina-core serve --listen <addr> --engine <lina-engine>` serves `/api/lina/*` (`docs/api/{talk,goals,board,desk,push,settings}-client.yaml`, `nodes.yaml`).
 
-## Parts
+- **Required external service.** A Magpie model gateway is required (`MAGPIE_BASE_URL`, default `http://127.0.0.1:3425/v1`; `MAGPIE_API_KEY`, required even when the gateway takes none).
+- **Required env.** `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `LINA_APP_TOKEN` (`X-Lina-Token` or paired device token), `MAGPIE_API_KEY`.
+- **Optional env.** `LINA_HOME`, `LINA_EMBEDDING_MODEL` (default `qwen3-embedding-8b`, probed on start and disabled if rejected), `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`.
+- **Flags.** `--cors-origin`, `--forge`, `--goal-driver on|off`, `--hold` (default `1800`s), `--large-files`, `--large-files-app`, `--large-files-region`, `--lease` (default `90`s), `--owner-agents`, `--owner-devices`, `--owner-login`, `--secrets`, `--spool` (runs `keep` every 5m via owner DSN), `--tailscale`, `--ticket-life`, `--tool-limit` (default `60`s).
 
-- [agents.md](agents.md): agent configuration and `lina-core agent set`
-- [pages.md](pages.md): memory pages: the wiki index, pages, lines, and person refiner
-- [channels.md](channels.md): `keep channels`, passes, and roster linking
-- [compress.md](compress.md): turn compaction triggers and summaries
-- [desk.md](desk.md): Desk forge APIs and draft/final workflows
-- [devices.md](devices.md): work machine restart and sign-in actions
-- [engine.md](engine.md): JSON-line protocol between core and `lina-engine`
-- [events.md](events.md): WebSocket event ticket and live stream
-- [goal.md](goal.md): goal sessions, driver loop, and goal tools
-- [keep.md](keep.md): external message collector (`lina-core keep`)
-- [lock.md](lock.md): single-core advisory lock and crash recovery
-- [mcp.md](mcp.md): `LINA_HOME/mcp.json`, per-agent filters, and OAuth trust
+## Owner-client gate
+
+Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/{agent}`, device pairing mutations, Desk and Brain direct edits, and approval-card answers) require a registered owner Tailscale device when `--owner-login` and `--owner-devices` (and optionally `--owner-agents`) are set. Unadmitted callers see `writable: false` on reads and receive `403` on writes. Settings writes also require `If-Match` against the current `ETag`.
+
+## Telegram bridge (`lina-telegram`)
+
+`crates/lina-core/src/bin/lina-telegram.rs` is a thin client bridge that forwards authorized owner Telegram chats to `lina-core` over `/api/lina/*` using `X-Lina-Token`. It keeps no memory or business rules of its own.
+
+## Reference docs
+
+- [engine.md](engine.md): `lina-engine` build, wire v1 protocol, process isolation, and DB cut-over runbook
+- [nodes.md](nodes.md): `lina-node` join/poll protocol, worker runs, leases, and current external coding tools
+- [storage.md](storage.md): Forge, large-file store, `storage backup`, and `storage check`
+- [goals.md](goals.md): goal driver loop, limits, `RESULT.md` verification, and plain subagents
+- [pages.md](pages.md): Brain and raw-memory layers, RLS, frozen briefing layout, and background refiners
+- [secrets.md](secrets.md): `op` vault backend, redaction rules, `secrets check`, and current containment limits
+- [channels.md](channels.md): `keep` spool and external channel import, `leave-out`, and `roster` linking
+- [mcp.md](mcp.md): `LINA_HOME/mcp.json`, per-agent allowlists, OAuth tokens, and timeouts
 - [mock.md](mock.md): `lina-mock-magpie` scripted gateway and `scripts/mock-core.sh`
-- [notices.md](notices.md): one-line non-card agent notices (`talk.notices`)
-- [pairing.md](pairing.md): device pairing codes and token management
-- [point.md](point.md): card/report pointing messages in talk history
-- [push.md](push.md): Web Push subscriptions and VAPID delivery
-- [questions.md](questions.md): clarify, approval, and secret cards
-- [redact.md](redact.md): exact and pattern secret redaction rules
-- [refine.md](refine.md): summary, extract, promote, consolidate, and embed loops
-- [reports.md](reports.md): `goals.report_items` reads
-- [routines.md](routines.md): `lina-core routine set`, ticks, and nightly jobs
-- [nodes.md](nodes.md): `lina-node` polling, GPU matching, leases, and secrets
-- [secrets.md](secrets.md): `op` vault backend and `lina-core secrets check`
-- [settings.md](settings.md): versioned `public.settings` and device checks
-- [sources.md](sources.md): immutable external originals and line citations
-- [storage.md](storage.md): `storage backup` and `storage check`
-- [talk.md](talk.md): talk routes, turns, briefing, references, and stop path
-- [telegram.md](telegram.md): `lina-telegram` bridge client
-- [tools.md](tools.md): host tool table and contracts
-- [verify.md](verify.md): run verification, artifact storage, and plain subagent
-- [voice.md](voice.md): `lina-core voice check` persona evaluation
-- [goals.md](goals.md): the goals record: `goals.*` tables, functions, and `goals.items`
+- [voice.md](voice.md): `lina-core voice check` persona evaluation harness

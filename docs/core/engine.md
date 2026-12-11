@@ -1,6 +1,8 @@
-# LINA's engine
+# Agent engine (`lina-engine`)
 
-`engine/` is LINA's agent engine: an independent fork of [oh-my-pi](https://github.com/can1357/oh-my-pi) (forked at commit `e8c09171198f8efaff4aefd54c8ce892a529b742`, version `19.4.6`), MIT-licensed (`engine/LICENSE`), maintained directly for LINA with its own bun workspace (`engine/package.json`) and Cargo workspace (`engine/Cargo.toml`).
+`engine/` is LINA's agent execution engine: an independent fork of [oh-my-pi](https://github.com/can1357/oh-my-pi) (forked at commit `e8c09171198f8efaff4aefd54c8ce892a529b742`, version `19.4.6`), MIT-licensed (`engine/LICENSE`), maintained directly for LINA with its own bun workspace (`engine/package.json`) and Cargo workspace (`engine/Cargo.toml`).
+
+Today, `lina-core` spawns one `lina-engine` process per conversation turn, goal wake, or plain subagent run on the shared `LINA_ENGINE_HOME` (so the ~130 MB native add-on extracts once), while [ARCHITECTURE.md](../../ARCHITECTURE.md#runtime-layout) targets one process per session and worker runs on nodes (#163, #111).
 
 ## Build
 
@@ -11,13 +13,13 @@ From `engine/` after `bun install`:
 | Development | `bun lina/build.ts` | host native add-on (`local` cargo profile) + `packages/coding-agent/dist/lina-engine` |
 | Release | `bun lina/build.ts --release` | `release` cargo profile + binary |
 
-Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Cross-build targets are not used; each supported target (`darwin-arm64`, `linux-x64`, `linux-arm64`) builds on its own OS.
+Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Each supported target (`darwin-arm64`, `linux-x64`, `linux-arm64`) builds on its own OS.
 
-## The boundary
+## Wire protocol (v1)
 
-Core and engine are two processes communicating solely over engine stdin/stdout as UTF-8 JSON-line frames (`<= 64 MiB` per line, `type` string). Engine `stderr` is drained separately (last 4 KiB redacted into core failure logs). Protocol version is `1` (`hello` -> `open`); version mismatches abort with error `version`. Core implementation lives in `crates/lina-core/src/wire/` (`frame`, `session`, `pump`, `lines`, `kept`).
+`lina-core` and `lina-engine` communicate solely over engine stdin/stdout as UTF-8 JSON-line frames (`<= 64 MiB` per line, `type` string). Engine `stderr` drains separately (last 4 KiB redacted into core failure logs). Protocol version is `1` (`hello` -> `open`); version mismatch aborts immediately with error `version`. Core implementation lives in `crates/lina-core/src/wire/` (`frame`, `session`, `pump`, `lines`, `kept`).
 
-## Frames the engine sends
+### Frames the engine sends
 
 | Type | Fields | Meaning |
 | --- | --- | --- |
@@ -34,7 +36,7 @@ Core and engine are two processes communicating solely over engine stdin/stdout 
 | `held` | none | Paused cleanly before next top-level model request after `hold`. |
 | `error` | `name` (`version\|malformed\|unknown_frame\|failed`), `message` | Fatal engine error; process exits. |
 
-One invented example of each:
+Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 
 ```json
 {"type":"hello","version":1}
@@ -51,21 +53,21 @@ One invented example of each:
 {"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
 ```
 
-## Frames the core sends
+### Frames the core sends
 
 | Type | Fields | Meaning |
 | --- | --- | --- |
 | `line` | `line` | Replay stored session line after `hello` and before `open`. |
 | `open` | `version`, `system_prompt`, `tools`, `models`, `model`, `effort` (`none..max`), `session`, `mcp_servers`, `tool_limit?`, `env?`, `ended_lines?` | Open session with fixed system prompt, host tool schemas, gateway models, MCP servers ([mcp.md](mcp.md)), and turn env. |
-| `say` | `text`, `images?`, `when` (`now\|after`), `notes?` | User input (with `notes` on turn opening only). Images are normalized to `200..1568` px / `<= 500 KiB` when supported. |
+| `say` | `text`, `images?`, `when` (`now\|after`), `notes?` | User input (with `notes` on turn opening only). Images normalize to `200..1568` px / `<= 500 KiB` when supported. |
 | `stop` | none | Abort active turn and queued unstarted `say` frames; settles as `stopped`. |
 | `hold` | none | Pause before next top-level model request once background commands finish; responds `held`. |
 | `retry` | `images?` (`false`) | Retry failed turn without re-adding user row or re-running completed tool calls. |
 | `tool_result` | `id`, `text`, `is_error` | Host tool response. |
 | `verdict` | `id`, `verdict` (`allow\|block`), `reason?` | Approval decision for `ask`. |
-| `masked` | `id`, `texts` | Redacted strings from `crate::redact` for `mask`. |
+| `masked` | `id`, `texts` | Redacted strings from `crate::permissions::redact` for `mask`. |
 
-One invented example of each:
+Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 
 ```json
 {"type":"line","line":"{\"type\":\"message\"}"}
@@ -79,57 +81,37 @@ One invented example of each:
 {"type":"masked","id":"m1","texts":["1:db postgres://reader:***@db.example/app"]}
 ```
 
-## Session termination & errors
+## Process isolation and `lina` entry
 
-Closing stdin lets a healthy engine exit cleanly within stop grace before the core kills its process group and child sessions (`SIGTERM`/`SIGINT` kills all live engines). Protocol/process errors: `malformed`, `unknown_frame`, `version`, `out_of_order`, `no_hello` (60s), `exited`, `unsettled` (5s), `engine`, `size`, `reopened` (internal compact reopen), `store`. HTTP 429 failures emit rate-limit metadata.
-
-## The engine's environment
-
-Core spawns engines in an isolated process group inheriting only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, and `TMPDIR` (set to `LINA_HOME/scratch/<conversation>` for app conversations). Protected credential env vars (`LINA_STORE_*`, `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `LINA_LARGE_FILES_*`, `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `OP_*`) stay stripped even from `env`. `LINA_ENGINE_HOME` points to `LINA_HOME/engine`.
-
-## The `lina` entry
-
-`lina-engine` (`engine/lina/bin.ts`) bypasses the interactive CLI, TUI, and mode machinery and requires `LINA_ENGINE_HOME` plus the `lina` subcommand. Tool calls emit `ask` unconditionally (never bypassing policy) except read and noop calls handled locally; the shell tool inherits `tool_limit`; `file_path` arguments resolve relative to the working folder or `TMPDIR` without expanding home shortcuts. `lina-core data lines` backfills historical messages to `talk.session_lines`, and `lina-core data read-back --engine <lina-engine>` validates round-trip decoding.
+- **Cleared environment.** `wire::pump` spawns `lina-engine` in its own process group with `env_clear()`, passing only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` (`LINA_HOME/scratch/<conversation>` for app chats), `LINA_ENGINE_HOME` (`LINA_HOME/engine`), and `PI_NATIVES_DIR` (`LINA_ENGINE_HOME/natives`, plus Landlock env when held under Landlock). Core credentials (`LINA_STORE_*`, `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `LINA_LARGE_FILES_*`, `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `OP_*`) never enter the engine environment.
+- **Reaping and errors.** Closing stdin lets a healthy engine exit within stop grace before the core kills its entire process group (`SIGTERM`/`SIGINT` kills all live engines). Protocol/process errors: `malformed`, `unknown_frame`, `version`, `out_of_order`, `no_hello` (60s), `exited`, `unsettled` (5s), `engine`, `size`, `reopened`, `store`.
+- **`lina` entry.** `engine/lina/bin.ts` bypasses the interactive CLI/TUI and requires `LINA_ENGINE_HOME` plus the `lina` subcommand. Every non-read/non-noop tool call emits `ask` before running; shell tools inherit `tool_limit`; relative `file_path` resolves under the working directory or `TMPDIR` without expanding `~`.
+- **Turns, goals, and plain subagents.** Conversation and routine turns replay `talk.session_lines`, support mid-turn `now` steering and queued `after` messages, and retry transient gateway errors (`429`/5xx). Goal wakes open empty sessions with a fresh `[LINA goal]` digest. Plain subagents run on `lina-engine` with the `artifact` tool plus read-only engine tools and renew their run lease until finished.
+- **No provider sign-in or silent startup requests.** Models arrive only via `open` pointing at the configured Magpie gateway. `engine/lina/checks/provider-login.ts`, `engine/lina/test/no-provider-login.test.ts`, and `engine/lina/test/startup-requests.test.ts` enforce zero OAuth login paths, zero stored provider tokens, and zero pre-call outbound requests.
 
 ## Cut over a database
 
-Run these steps once on a database that holds conversations with message rows and no session lines. On a live instance, wait for the owner's yes before you start. The core has no turn loop of its own, so the only way back is the backup of step 2 and the release that ran before ([The way back](#the-way-back)). Steps 2 to 7 use the store owner connection (`LINA_STORE_OWNER_DSN`), because `lina_app` does not see every row.
+Run these steps once on a database that holds conversation message rows without `talk.session_lines`. Steps 2 to 7 require `LINA_STORE_OWNER_DSN` because `lina_app` cannot see every row.
 
-1. Stop `lina-core` and everything else that writes to the database. Any row written during the cut-over makes the comparison in step 6 fail.
-2. Back up the database with `pg_dump --format=custom --file <backup> <database>`. `lina-core storage backup <folder> --forge <git url with {repo}>` writes the same custom-format dump at `<folder>/<UTC date>/db.dump`, along with bundles of the Desk repositories ([storage.md](storage.md)). Keep the binaries and `skills/` of the previous release.
-3. Migrate the store with the new release by running `lina-core migrate`. `lina-core serve` does not run migrations, and `lina-core data lines` needs the `talk.session_lines` table.
-4. Record the data before backfilling: `lina-core data report before.json`.
+1. Stop `lina-core` and anything else writing to the database.
+2. Back up the database and Forge repositories with `lina-core storage backup <folder> --forge <git url with {repo}>` ([storage.md](storage.md)). Keep the previous binaries and `skills/` aside.
+3. Run `lina-core migrate` with the new release.
+4. Record pre-backfill counts: `lina-core data report before.json`.
 5. Backfill session lines: `lina-core data lines`.
-6. Compare before and after: `lina-core data report after.json --before before.json`. The command exits `0` only when the verdict is `only additions`.
-7. Check every agent's conversation through the real engine: `lina-core data read-back --engine <lina-engine>`. It exits `1` if any check fails.
-8. Start `lina-core serve --listen <addr> --engine <lina-engine>` (with the instance's flags) and anything else stopped in step 1.
+6. Compare before and after: `lina-core data report after.json --before before.json` (must exit `0` with `only additions`).
+7. Verify every agent's conversation through the real engine: `lina-core data read-back --engine <lina-engine>`.
+8. Start `lina-core serve --listen <addr> --engine <lina-engine>` with the instance's flags.
 
 ### The way back
 
-Use this procedure if step 6 or step 7 fails, or if the new release does not serve as expected.
+If step 6 or step 7 fails, or the new release misbehaves:
 
-1. Stop `lina-core` and everything else connected to the database. PostgreSQL cannot drop a database with open connections.
-2. Drop the database, then restore the backup from step 2 using the owner role (`LINA_STORE_OWNER_DSN`):
+1. Stop `lina-core` and close all connections to the database.
+2. Drop the database and restore `<backup>` with `LINA_STORE_OWNER_DSN` (never pass `--no-owner`):
 
    ```sh
    pg_restore --create --dbname postgres <backup>
    ```
 
-   `--create` recreates the database with its grants. Never pass `--no-owner`, so each schema keeps its owner role. Nothing remains of the migrations the new release applied.
-3. If the instance uses a Desk forge, run `lina-core storage check --forge <git url with {repo}>` ([storage.md](storage.md)). Commits and large files written after the backup stay in the forge and the object store; the check lists them and they harm nothing.
-4. Start the previous release with its previous flags and anything else stopped in step 1.
-
-Every database row written after the backup is lost, including messages, turns, and work created on the new release. Roll back early, or not at all.
-
-## Turns, goals, and subagents
-
-- **App & routine turns**: re-open `talk.session_lines`, prepend calendar/setup/skill/goal notes to the opening `say`, support mid-turn `now` steers and queued `after` turns, persist outputs, and retry transient gateway errors (`429`/5xx/network, dropping images cleanly when refused). Long finished tool results are truncated cleanly using `ended_lines`.
-- **Goal turns (`A goal's turn`)**: open empty sessions with library skills only in `notes`; host tools ask via `verdict` (`allow`/`block`) and write decisions/cards/results atomically (`questions.md`).
-- **What the core answers**: enforces read/write/exec policy ([redact.md](redact.md)), rejects non-JSON args and file reads above size caps, enforces round/turn output limits, opens approval cards (`ask -> block` ends the waiting tool path cleanly while persisting card state), and records `usage`, `read`, `piece`, `assistant`, and `tool_result` rows.
-- **Subagent runs**: start on a claimed task folder, restrict tools to `artifact` + engine tools, reject network/policy violations, stream outputs into the run record, and renew the runner lease until ended.
-- **One process per turn**: each turn spawns a dedicated engine process on the shared `LINA_ENGINE_HOME` (so the ~130 MB native add-on is extracted once).
-
-## CI, sign-in bans, and silent startup
-
-- `.github/workflows/engine.yml` builds native add-ons on Linux x64/arm64 + macOS arm64 and runs `bun run check:ts`, `bun test lina/test`, and `ci:test:ts:*` buckets; `ci.yml` runs Rust `engine_contract` and `engine_goal` against the compiled binary.
-- **No provider sign-in or outbound startup requests**: models arrive solely via `open` pointing at the configured gateway; `engine/lina/checks/provider-login.ts`, `engine/lina/test/no-provider-login.test.ts`, and `engine/lina/test/startup-requests.test.ts` fail if any OAuth login path, stored provider token, Claude Code header imitation, or pre-call network request appears.
+3. Run `lina-core storage check --forge <git url with {repo}>` ([storage.md](storage.md)).
+4. Restore the previous release binaries and `skills/` and start the previous build.
