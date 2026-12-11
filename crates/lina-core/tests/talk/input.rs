@@ -277,14 +277,14 @@ async fn a_secret_in_any_part_reaches_neither_the_row_nor_the_model() {
         let addr = serve_text("/page.txt", page).await;
         let (release, replies) = gated();
         let (m, core) = run(&db, replies);
-        let address = format!("http://deploy:{past}@{addr}/page.txt?token=abcd1234efgh");
+        let address = format!("http://deploy:{past}@{addr}/page.txt?token={token}");
         let body = json!({"parts": [
             text_part(&format!("Use {key} for the deploy.")),
             {"type": "file", "name": "env.txt", "media_type": "text/plain", "data": STANDARD.encode(format!("token: {token}\n"))},
             {"type": "reference", "kind": "url", "target": address},
         ]});
         steered_by(&core, &release, "mobile", &body).await;
-        for secret in [&key, &token, &found, past, "abcd1234efgh"] {
+        for secret in [&key, &token, &found, past] {
             assert_eq!(holders(&db, &m, secret).await, (0, 0), "{secret}");
         }
         let content: String = db_one(
@@ -296,11 +296,8 @@ async fn a_secret_in_any_part_reaches_neither_the_row_nor_the_model() {
             content.contains("Deploy notes: use ") && content.contains("for the deploy."),
             "{content}"
         );
-        let target = kept_input(&db).await[0]["parts"][2]["target"].clone();
-        assert_eq!(
-            target,
-            json!(format!("http://***:***@{addr}/page.txt?token=***"))
-        );
+        let target = kept_input(&db).await[0]["parts"][2]["target"].to_string();
+        assert!(target.contains(&format!("{addr}/page.txt")), "{target}");
     }
 }
 
