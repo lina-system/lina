@@ -160,7 +160,7 @@ secret() {
 # --- bootstrap: fetch, check, unpack, hand over -----------------------------------------------------------------
 
 bootstrap() {
-    local file version tag installed found part checksum_line
+    local file version releases tag installed found part checksum_line
 
     if [[ -n $from ]]; then
         shopt -s nullglob
@@ -171,7 +171,9 @@ bootstrap() {
         version=${file#lina-server-}
         version=${version%-linux-"$arch".tar.gz}
     else
-        tag=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=1" | sed -n 's/^ *"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+        # No pipe from curl: a reader that stops at the first tag would fail the pipe under pipefail.
+        releases=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=1")
+        tag=$(awk -F'"' '/^ *"tag_name":/ { print $4; exit }' <<<"$releases")
         [[ -n $tag ]] || die "could not read the newest release of $repo"
         version=${tag#v}
         file=lina-server-$version-linux-$arch.tar.gz
@@ -308,7 +310,7 @@ machine_zone() {
 step_agent() {
     local agents
     agents=$(core agent list)
-    if cut -f1 <<<"$agents" | grep -qx lina; then
+    if awk -F'\t' '$1 == "lina" { found = 1 } END { exit !found }' <<<"$agents"; then
         there agent
         return 0
     fi
