@@ -215,7 +215,7 @@ pub async fn go_ahead(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
             continue;
         };
         let went = scoped_or(store, &keeper, async |tx| {
-            match goals::todo_default(tx, todo).await? {
+            match goals::todo_default(tx, todo, goals::Ending::Due(now)).await? {
                 Some(goal) => went_on(tx, todo, goal).await,
                 None => Ok(None),
             }

@@ -76,7 +76,7 @@ pub use run::{
     runs_lapsed, runs_with_skills, task_needs_set,
 };
 pub use todo::{
-    Answer, Answered, EndedBy, Held, NewTodo, OpenedBy, Reopened, Revision, Same, Source,
+    Answer, Answered, EndedBy, Ending, Held, NewTodo, OpenedBy, Reopened, Revision, Same, Source,
     goal_busy, question_wait, todo_answer, todo_approval, todo_ask_again, todo_close, todo_default,
     todo_held, todo_line, todo_open, todo_release, todo_reopen, todo_revise, todo_same, todo_show,
     todo_wait, todos_default_due, todos_due, todos_idle, went_ahead,

@@ -158,7 +158,8 @@ async fn read_and_grep_refusals_and_redaction() {
 
 #[tokio::test]
 async fn write_and_edit_files_and_approvals() {
-    // 1. Write instruction file requires approval; approve writes, reject leaves old file and asks again; plain file writes unasked.
+    // 1. A write to an instruction file the core cannot keep a copy of asks (a kept one runs, lina#613, talk/kept.rs);
+    // approve writes, reject leaves old file and asks again; plain file writes unasked.
     for (db_name, decision) in [
         ("talk_write_approve", "approve"),
         ("talk_write_reject", "reject"),
@@ -169,7 +170,12 @@ async fn write_and_edit_files_and_approvals() {
         fs::write(&file, "old\n").unwrap();
         let wr = || rcall!("call_write", write {"path": "AGENTS.md", "content": "new\n"});
         let m = Magpie::start(rs! { wr(), says("I asked."), wr(), says("Answered.") });
-        let core = core_at(&db, &m, &h);
+        let home = h.to_str().unwrap();
+        let core = Core::start_with(
+            &db,
+            &m,
+            &[("LINA_HOME", home), ("LINA_KEEP_MOST_FILES", "0")],
+        );
         let f = say(&core, "Rewrite the rules.").await;
         assert!(data(&f, "approval.request").is_empty());
         assert!(

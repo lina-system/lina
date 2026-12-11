@@ -3,6 +3,7 @@
 //! scratch folder, the command reaches nothing outside it and nothing is kept.
 
 use std::collections::BTreeMap;
+use std::process::Command;
 
 use lina_core::permissions::{decision, keep};
 
@@ -164,4 +165,144 @@ async fn a_terminal_starts_in_its_own_work_folder_where_a_delete_is_kept_and_nev
         fs::read_to_string(work.join("notes.txt")).unwrap(),
         "old notes"
     );
+}
+
+/// A file tool's write to an instruction file, into `.git` or into `.ssh` runs with no card on a kept copy, its row
+/// names the copy and why, and an undo from each row puts the file back (lina#613). The tracked instruction file is
+/// kept with its work tree, whose snapshot is a commit of the tree as it was.
+#[tokio::test]
+async fn a_write_to_an_instruction_file_or_into_git_or_ssh_runs_on_a_kept_copy_and_is_undone_from_its_row()
+ {
+    let db = alpha_db("kept_instruction_files");
+    let folder = workdir(&db, "kept_instruction_files");
+    let _ = fs::remove_dir_all(folder.join(".git"));
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(&folder)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&["init", "-q"]);
+    fs::write(folder.join("AGENTS.md"), "tracked rules\n").unwrap();
+    git(&["add", "AGENTS.md"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-qm",
+        "rules",
+    ]);
+    fs::write(folder.join("CLAUDE.md"), "untracked rules\n").unwrap();
+    let _ = fs::remove_file(folder.join(".git/hooks/pre-commit"));
+    // A home's `.ssh` lies in no work tree.
+    let canon = fs::canonicalize(&folder).unwrap();
+    let ssh = canon
+        .with_file_name("kept_instruction_files_home")
+        .join(".ssh");
+    fs::create_dir_all(&ssh).unwrap();
+    fs::write(ssh.join("config"), "Host old\n").unwrap();
+    let written = [
+        canon.join("AGENTS.md"),
+        canon.join("CLAUDE.md"),
+        canon.join(".git/hooks/pre-commit"),
+        ssh.join("config"),
+    ];
+    let read = || {
+        written
+            .iter()
+            .map(|p| fs::read_to_string(p).ok())
+            .collect::<Vec<_>>()
+    };
+    let before = read();
+    let wr = |n: usize| {
+        call1(
+            &format!("call_w{n}"),
+            "write",
+            json!({"path": written[n], "content": "changed\n"}),
+        )
+    };
+    let (m, core) = run(&db, rs! { wr(0), wr(1), wr(2), wr(3), says("Done.") });
+    say(&core, "Update the rules and the hook.").await;
+    assert_eq!(ended_turns(&db, 1).await, ["complete"]);
+    assert!(on_person(&core).await.is_empty());
+    assert_eq!(read(), vec![Some("changed\n".to_owned()); 4]);
+    let sent = until_requests(&m, 5).await;
+    for (n, path) in written.iter().enumerate() {
+        let (_, result) = results(&sent[n + 1].body).pop().unwrap();
+        assert!(!result.contains(CARD), "{}: {result}", path.display());
+    }
+
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let rows: Vec<(i64, String, Value, Value)> = s
+        .shared(async |tx| {
+            let r = tx
+                .query(
+                    "SELECT decision_id, what, evidence, undo FROM permissions.decisions WHERE kind = 'kept' ORDER BY decision_id",
+                    &[],
+                )
+                .await?;
+            Ok(r.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect())
+        })
+        .await
+        .unwrap();
+    let why: Vec<&str> = rows
+        .iter()
+        .map(|(_, _, e, _)| e["rules"][0].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        why,
+        [
+            "instruction_file",
+            "instruction_file",
+            "git_hook",
+            "ssh_folder"
+        ],
+        "{rows:?}"
+    );
+    for ((_, what, _, undo), path) in rows.iter().zip(&written) {
+        assert_eq!(what, &format!("write {}", path.display()));
+        assert!(undo["after"].is_array(), "{}: {undo}", path.display());
+    }
+    assert_eq!(
+        rows[0].3["roots"][0]["git"],
+        json!(true),
+        "the tracked file is kept with its work tree"
+    );
+    // The `.ssh` folder is kept as itself, or with the work tree that holds it when the build folder lies in one.
+    let root = PathBuf::from(rows[3].3["roots"][0]["path"].as_str().unwrap());
+    assert!(ssh.join("config").starts_with(&root), "{}", root.display());
+    for (id, ..) in rows.iter().rev() {
+        let undone = decision::undo(&s, &core.home.join(keep::FOLDER), *id)
+            .await
+            .unwrap();
+        assert!(undone.is_ok(), "{id}: {undone:?}");
+    }
+    assert_eq!(read(), before);
+}
+
+/// A write that answers Keep but of which nothing can be kept, such as an instruction file in the core's own folder,
+/// asks with its card: it never runs with no copy and no row (lina#613).
+#[tokio::test]
+async fn a_kept_write_of_which_no_copy_can_be_kept_asks() {
+    let db = alpha_db("kept_nothing_asks");
+    let home = home("kept_nothing_asks");
+    let file = fs::canonicalize(&home).unwrap().join("AGENTS.md");
+    fs::write(&file, "old\n").unwrap();
+    let m = Magpie::start(rs! {
+        call1("call_w", "write", json!({"path": file, "content": "new\n"})),
+        says("Done.")
+    });
+    let core = core_at(&db, &m, &home);
+    say(&core, "Rewrite the rules.").await;
+    let sent = until_requests(&m, 2).await;
+    has! { &results(&sent[1].body).pop().unwrap().1; CARD };
+    assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
+    let cards = on_person(&core).await;
+    assert!(cards.len() == 1, "{cards:?}");
 }
