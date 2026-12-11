@@ -472,6 +472,27 @@ async fn an_attached_text_sits_in_a_fence_that_fits_its_content() {
 }
 
 #[tokio::test]
+async fn a_file_reference_reads_the_file_it_names_whatever_its_name_holds() {
+    let db = alpha_db("input_named_file");
+    let work = workdir(&db, "input_named_file");
+    fs::write(work.join("notes`draft.txt"), "The draft.\n").unwrap();
+    fs::write(work.join("notes'draft.txt"), "Another file.\n").unwrap();
+    let (m, core) = run(&db, rs! { says("Noted.") });
+    let body = json!({"parts": [
+        text_part("Read it."),
+        {"type": "reference", "kind": "file", "target": "notes`draft.txt"},
+    ]});
+    done(&frames(&whole(talk_as(&core, "web", &body).await).await));
+    let said = last_said(m.requests().last().unwrap());
+    assert!(said.contains("The draft."), "{said}");
+    assert!(!said.contains("Another file."), "{said}");
+    assert!(
+        said.contains("\n\n@file:`notes'draft.txt`\n```\n"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
 async fn text_without_a_secret_is_stored_as_it_was_typed() {
     let typed = "한국어 문장도 그대로.\nlet x = 1;\nPATH=/usr/bin\nSee https://example.com/a?lang=en at 12:30.";
     let (db, _m, core) = start_alpha("input_plain_text", rs! { says("Noted.") });

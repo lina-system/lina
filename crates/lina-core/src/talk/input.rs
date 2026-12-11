@@ -287,7 +287,7 @@ impl Taken {
                 }
             }
             Sent::Reference { kind, target } => {
-                let sent = Reference::sent(kind, &references::plain(&target));
+                let sent = Reference::sent(kind, &target);
                 self.keep_reference(&sent);
                 self.refs.push(sent);
             }
@@ -299,7 +299,7 @@ impl Taken {
         self.parts.push(json!({
             "type": "reference",
             "kind": reference.kind,
-            "target": redact::stored(&reference.target),
+            "target": redact::stored(&references::plain(&reference.target)),
         }));
     }
 

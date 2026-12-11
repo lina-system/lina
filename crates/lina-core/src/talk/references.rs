@@ -119,17 +119,19 @@ pub fn plain(value: &str) -> String {
 }
 
 impl Reference {
+    /// The label the words show is made plain; the target that is read stays as the client sent it.
     pub fn sent(kind: Kind, target: &str) -> Self {
         let name = match kind {
             Kind::File => "file",
             Kind::Url => "url",
         };
-        let plain = !target.is_empty()
-            && !target.contains(|c: char| c.is_whitespace() || "`\"'".contains(c));
-        let raw = if plain {
-            format!("@{name}:{target}")
+        let shown = plain(target);
+        let bare =
+            !shown.is_empty() && !shown.contains(|c: char| c.is_whitespace() || "`\"'".contains(c));
+        let raw = if bare {
+            format!("@{name}:{shown}")
         } else {
-            format!("@{name}:`{target}`")
+            format!("@{name}:`{shown}`")
         };
         Self {
             raw,
@@ -172,7 +174,7 @@ pub async fn expand(
                 }
                 attached.push((&r.raw, text));
             }
-            Err(Missed::Refused(reason)) => missed.push((&r.raw, reason)),
+            Err(Missed::Refused(reason)) => missed.push((&r.raw, plain(&reason))),
             Err(Missed::TooLarge) => return Err(TooLarge { limit }),
         }
     }
