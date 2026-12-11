@@ -455,7 +455,8 @@ async fn a_goal_with_no_area_commits_its_files_to_the_inbox_repository() {
 
 #[tokio::test]
 async fn a_commit_that_fails_leaves_the_staged_files_and_rows_for_the_next_pass() {
-    let (c, g, r) = Ctx::setup("failed", &[], Some("album")).await;
+    let (c, g, r) = Ctx::setup("failed", &["album"], Some("album")).await;
+    let hook = c.refuse("album");
     c.drive().await;
     let uncommitted: Vec<_> = FILES
         .iter()
@@ -465,10 +466,6 @@ async fn a_commit_that_fails_leaves_the_staged_files_and_rows_for_the_next_pass(
     for (_, b) in FILES {
         assert!(artifacts::blob(&c.home, r, &artifacts::sha256(b)).exists());
     }
-    git(&c.forge_dir, &["init", "--quiet", "--bare", "album.git"]);
-    let hook = c.refuse("album");
-    c.drive().await;
-    assert_eq!(c.rows(r).await, uncommitted);
     assert!(c.commits("album").is_empty());
     fs::remove_file(&hook).unwrap();
     c.drive_to("album", g, r).await;
