@@ -1,39 +1,36 @@
 # LINA development guide
 
-What every change in this repository needs and no check can hold. The rest is in the checks, in
-a folder's own `AGENTS.md` (read it before editing there), and in the skills under
-`.agents/skills/`:
+What every change in this repository needs and no check can hold. Read `engine/AGENTS.md` before
+editing under `engine/`, and open the matching skill when your task touches its area:
 
-- From an issue to a merged pull request: `.agents/skills/delivery/SKILL.md`.
+- Issue to merged pull request: `.agents/skills/delivery/SKILL.md`
+- PostgreSQL migrations and upgrades: `.agents/skills/store-migration/SKILL.md`
+- OpenAPI schemas and generated app client types: `.agents/skills/api-contract/SKILL.md`
+- Web app browser verification: `app/.agents/skills/verify-lina-app/SKILL.md`
 
 **Never give up on the right solution.**
 
 ## Rules that apply everywhere
 
-- **Before you call it a bug,** verify the claim AND the intent (`git log -p -S "<symbol>"`): the
-  isolation is often the design (agent scopes and domain boundaries are isolated on purpose), an
-  absence can be load-bearing, and a fix that cannot point to the line where the bug manifests has
-  an unverified premise.
-- **No defensive clutter:** no wrappers or `try/except: pass` around code that cannot fail, no flags
-  nobody sets, no dead code wired in without E2E proof. Comments keep the WHY, cut the WHAT.
-- **Tests:** one or two invariant tests per fix, proven red on the base. Behaviour contracts, never
-  change-detectors or source-reading tests.
-- **Rejected even when well-built:** outbound telemetry without an opt-in gate; third-party
-  products in the core tree (ship it outside LINA, e.g. an MCP server); "fixes" that destroy the
-  feature they secure.
-- **Forked code:** check the license and keep attribution and notices (`docs/licenses.md`,
-  `LICENSES/`, `library/NOTICES.md`) when bringing external code in. Maintain it independently for
-  LINA; do not preserve upstream abstractions or chase upstream syncs.
-- **Security:** `SECURITY.md` is the scope authority. An in-scope vulnerability goes private (this
-  repo's Security Advisories, Report a vulnerability), never into a public issue, PR, commit, or
-  comment. Hardening outside a live vulnerability is ordinary public work. Name the boundary or
-  control that fails, with a repro on `dev`.
-- **Manifesto and architecture:** `MANIFESTO.md` says what LINA promises and `ARCHITECTURE.md`
-  how it is built; every change follows both, and detailed specs live in `docs/`. Keep
-  `ARCHITECTURE.md` and `ARCHITECTURE.ko.md` in sync, track implementation gaps as issues, and
-  never write "not yet" in architecture docs. `Manifesto freeze` guards them (`docs/ci.md`). A
-  pull request's author never adds `manifesto-approved` or `architecture-approved`; each is added
-  only after the owner's own yes names the change.
+- **Before you call it a bug,** verify the claim and its intent (`git log -p -S "<symbol>"`).
+  Isolation between agent scopes and domains is often the design, an absence can be load-bearing,
+  and a fix must name the line where the bug manifests.
+- **No defensive clutter:** no wrappers or `try/except: pass` around code that cannot fail, no
+  unused flags, and no dead code without E2E proof. Comments keep the WHY and cut the WHAT.
+- **Tests:** add one or two invariant tests per fix, proven red on the base. Assert observable
+  behavior contracts, never change-detectors or source-reading assertions.
+- **Rejected even when well-built:** outbound telemetry without an opt-in gate, third-party
+  products in the core tree (ship them outside LINA, such as an MCP server), and fixes that
+  destroy the feature they secure.
+- **Forked code:** maintain external code independently for LINA without preserving upstream
+  abstractions or chasing syncs; keep license rows and notices in sync (`docs/licenses.md`).
+- **Security:** `SECURITY.md` defines scope. Report in-scope vulnerabilities privately via GitHub
+  Security Advisories, never in public issues, PRs, commits, or comments. Public hardening must
+  name the boundary that fails with a repro on `dev`.
+- **Manifesto and architecture:** every change follows `MANIFESTO.md` and `ARCHITECTURE.md`
+  (detailed specs in `docs/`). Keep `ARCHITECTURE.md` and `ARCHITECTURE.ko.md` in sync, track
+  gaps as issues, and never write "not yet" in architecture docs. PR authors never add
+  `manifesto-approved` or `architecture-approved`; each requires the owner's explicit approval.
 - **Commits and PRs:** merge `dev` into the branch before merging; PRs join `dev` as merge
   commits (`docs/delivery.md`).
 
@@ -41,5 +38,5 @@ a folder's own `AGENTS.md` (read it before editing there), and in the skills und
 
 `docs/delivery.md`. P1 unless noted:
 - The diff misses an item of the PR's `## Done when`.
-- Behaviour changed outside the issue's scope (formatting, renames there: P2).
-- A test disabled, skipped, weakened.
+- Behaviour changed outside the issue's scope (formatting and renames there: P2).
+- A test disabled, skipped, or weakened.
