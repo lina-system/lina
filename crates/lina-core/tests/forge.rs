@@ -45,7 +45,7 @@ fn git_try(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
         .args(NO_GC)
         .args(args)
         .output()
-        .unwrap();
+        .ok()?;
     o.status.success().then_some(o.stdout)
 }
 
@@ -855,4 +855,10 @@ async fn files_whose_names_start_like_the_logs_framing_are_listed_with_their_cha
     let mut names: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, NAMES);
+}
+
+#[tokio::test]
+async fn a_proven_runs_files_for_an_area_with_no_repository_make_it_and_land_there() {
+    let (c, g, r) = Ctx::setup("absent_area", &[], Some("album")).await;
+    c.drive_to("album", g, r).await;
 }
