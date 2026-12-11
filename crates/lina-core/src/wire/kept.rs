@@ -94,7 +94,7 @@ fn relay(
     (handle, reports)
 }
 
-const STOPPED_KEEP: Duration = Duration::from_secs(1);
+pub(crate) const STOPPED_KEEP: Duration = Duration::from_secs(1);
 
 /// Resolves [`STOPPED_KEEP`] after stop, or after this line's write starts if later (lina#477).
 async fn cut(stopped: &mut watch::Receiver<bool>) {
