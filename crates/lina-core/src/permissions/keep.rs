@@ -10,8 +10,10 @@
 //! puts the copy back only while every path still looks that way, so it never lands on a newer change.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -587,10 +589,41 @@ fn clean_dry_run(dir: &Path, args: &[String]) -> Vec<PathBuf> {
         .map(|out| {
             out.lines()
                 .filter_map(|l| l.strip_prefix("Would remove "))
-                .map(|p| lexical(&dir.join(p)))
+                .map(|p| lexical(&dir.join(unquoted(p))))
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// A path as git prints it: as it is, or in double quotes with C escapes when it holds a quote, a backslash or a
+/// control character, which `core.quotePath=false` still quotes.
+fn unquoted(text: &str) -> PathBuf {
+    let Some(inner) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
+        return PathBuf::from(text);
+    };
+    let (mut out, mut bytes) = (Vec::new(), inner.bytes());
+    while let Some(b) = bytes.next() {
+        if b != b'\\' {
+            out.push(b);
+            continue;
+        }
+        let escaped = match bytes.next() {
+            Some(d @ b'0'..=b'7') => bytes.by_ref().take(2).fold(d - b'0', |v, n| {
+                v.wrapping_mul(8).wrapping_add(n.wrapping_sub(b'0'))
+            }),
+            Some(b'a') => 0x07,
+            Some(b'b') => 0x08,
+            Some(b't') => b'\t',
+            Some(b'n') => b'\n',
+            Some(b'v') => 0x0b,
+            Some(b'f') => 0x0c,
+            Some(b'r') => b'\r',
+            Some(c) => c,
+            None => break,
+        };
+        out.push(escaped);
+    }
+    PathBuf::from(OsString::from_vec(out))
 }
 
 /// Runs git in `dir` and gives its trimmed output when it succeeds, in the C locale whose words a dry run is read in.
@@ -1044,6 +1077,12 @@ mod tests {
         room.sh("mkdir nested && git -C nested init -q && echo inner > nested/x");
         let (handle, [before, ran, undone]) = room.round("git clean -ffd");
         assert!(!ran.contains_key("nested/x") && before == undone, "{handle:?}");
+        // Git quotes a name that holds a quote, a backslash or a newline in its dry run, whatever core.quotePath says.
+        let room = Room::new();
+        room.repo();
+        room.put(&[("a\"b", "quote"), ("back\\slash", "backslash"), ("new\nline", "newline"), ("caf\u{e9}", "accent")]);
+        let (handle, [before, ran, undone]) = room.round("git clean -f");
+        assert!(!ran.contains_key("a\"b") && before == undone, "{handle:?}");
     }
 
     #[test]

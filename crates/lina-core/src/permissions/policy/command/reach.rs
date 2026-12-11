@@ -110,7 +110,7 @@ fn one(words: &[String], producer: Option<&[String]>, reach: &mut Reach) {
             }
         }
         "find" if deletes(args) => {
-            for w in find_roots(args) {
+            for w in find_roots(args).into_iter().chain(exec_rm_operands(args)) {
                 name(w, &mut reach.removes, &mut reach.unnamed);
             }
         }
@@ -250,6 +250,28 @@ fn deletes(args: &[String]) -> bool {
             ["-exec", "-execdir", "-ok", "-okdir"].contains(&w[0].as_str())
                 && w[1].rsplit('/').next() == Some("rm")
         })
+}
+
+/// The operands an `-exec rm` of `find` names itself, besides the `{}` it is handed: deleted wherever they are.
+fn exec_rm_operands(args: &[String]) -> Vec<&str> {
+    let mut found = Vec::new();
+    for (at, w) in args.windows(2).enumerate() {
+        if ["-exec", "-execdir", "-ok", "-okdir"].contains(&w[0].as_str())
+            && w[1].rsplit('/').next() == Some("rm")
+        {
+            let action = args[at + 2..]
+                .iter()
+                .take_while(|a| !matches!(a.as_str(), ";" | "\\;" | "+"));
+            found.extend(operands_of(action));
+        }
+    }
+    found
+}
+
+fn operands_of<'a>(words: impl Iterator<Item = &'a String>) -> impl Iterator<Item = &'a str> {
+    words
+        .filter(|a| !a.starts_with('-') && !a.contains("{}"))
+        .map(String::as_str)
 }
 
 /// The paths before `find`'s expression; none means the folder it runs in.
@@ -441,7 +463,7 @@ mod tests {
             ("find build -name '*.o' -print0 | xargs -0 rm", &["build"]),
             ("cd /srv && bash -c 'rm -rf old'", &["old"]),
             ("echo 'a b' | xargs rm", &["a", "b"]),
-            ("echo a | xargs rm b", &["b", "a"]), ("find build -name '*.o' | xargs rm -f keep.lock", &["keep.lock", "build"]),
+            ("echo a | xargs rm b", &["b", "a"]), ("find build -name '*.o' -exec rm {} keep.lock \\;", &["build", "keep.lock"]), ("find build -name '*.o' | xargs rm -f keep.lock", &["keep.lock", "build"]),
             ("printf '%s\\n' a 'b c' | xargs -r rm -f", &["a", "b", "c"]),
             ("ls -d /srv/app/*.tmp | xargs rm", &["/srv/app/*.tmp"]),
         ] {
