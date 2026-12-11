@@ -40,13 +40,16 @@ How LINA is built is in [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITEC
 
 | Path | What lives here |
 | --- | --- |
-| `crates/` | Rust core (`lina-core`), node program (`lina-node`), Telegram bridge (`lina-telegram`), and mock gateway (`lina-mock-magpie`) |
+| `crates/` | Two crates: `lina-core` builds three binaries (the core, `lina-node`, `lina-telegram`); `lina-mock-magpie` is the mock gateway |
 | `engine/` | Agent execution engine (`lina-engine`), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
 | `app/` | Web app and glasses client |
 | `helper/macos/` | macOS helper (`lina-helper`) and screen/accessibility driver |
 | `services/store/` | PostgreSQL + `pgvector` schema migrations and row-level security |
-| `library/` | Built-in library (base rules, playbooks, and work kits) |
+| `library/` | Built-in library ([library/README.md](library/README.md)): `base/` (base rules) and `skills/` (playbooks and work kits, not yet split into separate folders) |
 | `docs/` | [Core docs](docs/core/README.md), OpenAPI schemas (`docs/api/`), and [delivery rules](docs/delivery.md) |
+| `scripts/` | CI and tooling scripts |
+| `tests/` | CI script tests |
+| `.agents/` | Skills for agents developing this repository |
 
 ## Install
 
@@ -253,6 +256,6 @@ and glasses client (`app/`), macOS helper (`helper/macos/`), the built-in librar
 
 ## License and contributions
 
-LINA is licensed under AGPL-3.0 ([LICENSE](LICENSE)). Inherited sources (`Hermes Agent`, `paperthin`, `pstack`, `oh-my-pi`, `oh-my-hermes`), their pinned commits, licences, notice files, and the release archives that carry them are listed in [docs/licenses.md](docs/licenses.md) and [library/NOTICES.md](library/NOTICES.md).
+LINA is licensed under AGPL-3.0 ([LICENSE](LICENSE)). Inherited sources (`Hermes Agent`, `paperthin`, `pstack`, `oh-my-pi`), their pinned commits, licences, notice files, and the release archives that carry them are listed in [docs/licenses.md](docs/licenses.md) and [library/NOTICES.md](library/NOTICES.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report a problem or an idea in this repository's Issues.
