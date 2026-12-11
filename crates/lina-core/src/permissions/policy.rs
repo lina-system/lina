@@ -147,6 +147,17 @@ pub(crate) enum Lasting { EveryRule, FileChanges }
 
 pub(crate) const LASTING: Lasting = Lasting::EveryRule;
 
+/// The card of a command the core could keep no snapshot for (lina#609): a backup cannot undo it, so it is on the
+/// approval floor.
+pub(crate) fn unkept_card(command: &str, why: &str) -> Question {
+    Question::Approval {
+        target: command.to_owned(),
+        summary: format!("{why}, so it could not be undone"),
+        code: Some("unkept"),
+        data: None,
+    }
+}
+
 /// Card for a command the danger rules ask about; single-host `ssh` calls grant `codes` for the conversation.
 pub(crate) fn command_card(command: &str, hit: command::Hit, lasting: Lasting) -> Question {
     let codes = command::asked_codes(command);

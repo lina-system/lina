@@ -1,94 +1,193 @@
-//! Copies the core keeps before a command deletes or writes over files, so the act can be undone (lina#609).
+//! Snapshots the core keeps before a command runs, so the command can be undone (lina#609).
 //!
-//! A kept copy lives in `LINA_HOME/kept/<handle>/<n>`. What a delete removes is hard-linked there when it is on the
-//! same file system, which takes no room and leaves the command's own work as it was, and copied otherwise; a file
-//! written over is always copied, since a write in place would change a link too. Uncommitted changes that a `git
-//! reset --hard` or `git checkout` drops are kept as a stash commit under a ref of the core. A command whose targets
-//! no word names keeps a copy-on-write clone of the folder it runs in where the file system makes one.
+//! What a shell command changes cannot be known before it runs: a variable, a script, a pipe, or a program that
+//! deletes without `rm`. So the core keeps the scope a command may write, not its targets: the git work tree or the
+//! folder it runs in, and each existing path its text names. A command that only reads keeps nothing
+//! ([`scope::read_only`]); the text is never what makes a command safe.
 //!
-//! The handle also holds what each kept path looked like right after the command ran (its `after` prints): an undo
-//! puts the copy back only while every path still looks that way, so it never lands on a newer change.
+//! In a git work tree, the changes to tracked files are a stash commit held by a ref of the core, with where HEAD
+//! was, and every other file, untracked or ignored, goes to the store. Folders a build makes again ([`REBUILT`]) are
+//! left out there. Elsewhere every file of the scope goes to the store.
+//!
+//! The store is by content: a file is kept once whatever its name, and a file whose size, change time and mode match
+//! the last manifest of its root is not read again. Nothing is linked or cloned: a link would change with a write in
+//! place, and a clone needs a file system that makes one. A scope larger than [`Caps`] cannot be kept, and the
+//! command then asks on the approval floor.
+//!
+//! Everything lives under `LINA_HOME/kept` ([`FOLDER`]), in one layout other keepers can write too:
+//! - `objects/<first two hex digits>/<sha256>`: the contents of kept files.
+//! - `snapshots/<handle>.json`: a [`Snapshot`], the manifest of each scope of one command.
+//! - `latest/<sha256 of the root>.json`: the last manifest of a root, so unchanged files are not read again.
+//!
+//! An undo puts every scope back as its manifest says: deleted files return, changed files go back, and files the
+//! command made go. It runs only while every scope still looks as the command left it (the handle's `after`
+//! prints), so it never lands on a newer change.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io;
-use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::permissions::policy::command::reach::{Reach, reach};
+use crate::permissions::policy::command::scope;
 
-/// The folder under the LINA home that holds the kept copies.
+/// The folder under the LINA home that holds the store, the snapshots and the latest manifests.
 pub const FOLDER: &str = "kept";
-/// The most files and folders one keep holds, and the most bytes it copies (links take none).
-const MOST_ENTRIES: usize = 100_000;
-const MOST_COPIED: u64 = 1 << 30;
-/// Kept copies older than this are removed, and the oldest go first while all of them take more than [`MOST_ROOM`].
+const OBJECTS: &str = "objects";
+const SNAPSHOTS: &str = "snapshots";
+const LATEST: &str = "latest";
+/// Snapshots older than this are removed, and the oldest go first while the store takes more than [`MOST_ROOM`].
 pub const KEPT_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
 pub const MOST_ROOM: u64 = 20 << 30;
 
-/// Where a command runs, for resolving the words of its [`Reach`].
+/// Folders a build or a package manager makes again, left out of a scope inside a git work tree.
+pub const REBUILT: &[&str] = &[
+    "target",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    "dist",
+    "build",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".parcel-cache",
+    ".gradle",
+    ".dart_tool",
+    "DerivedData",
+];
+
+/// The most one command's snapshot holds: files and folders, and bytes of the files the store keeps. Read from
+/// `LINA_KEEP_MOST_FILES` and `LINA_KEEP_MOST_BYTES` when set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+impl Caps {
+    pub const DEFAULT: Self = Self {
+        files: 200_000,
+        bytes: 2 << 30,
+    };
+
+    pub fn from_env() -> Self {
+        let read = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse().ok());
+        Self {
+            files: read("LINA_KEEP_MOST_FILES")
+                .and_then(|n: u64| usize::try_from(n).ok())
+                .unwrap_or(Self::DEFAULT.files),
+            bytes: read("LINA_KEEP_MOST_BYTES").unwrap_or(Self::DEFAULT.bytes),
+        }
+    }
+}
+
+/// Where a command runs.
 pub struct Place<'a> {
     pub workdir: &'a Path,
     /// The home folder `~` and `$HOME` name, when there is one.
     pub home: Option<&'a Path>,
     /// The conversation's scratch folder: disposable, so nothing in it is kept.
     pub scratch: Option<&'a Path>,
-    /// The folder that holds the kept copies ([`FOLDER`] under the LINA home).
+    /// The folder that holds the store ([`FOLDER`] under the LINA home).
     pub kept: &'a Path,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Entry {
-    /// A file or folder, kept as `<n>` in the handle's folder.
-    Path {
-        path: PathBuf,
-        stored: String,
-        how: How,
-    },
-    /// A repository's uncommitted changes as the stash commit `stash`, held by `reference`, with where HEAD was.
-    Git {
-        repo: PathBuf,
-        stash: String,
-        head: String,
-        branch: Option<String>,
-        reference: String,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum How {
-    Linked,
-    Copied,
-    Cloned,
-}
-
-/// The undo handle of a decision row.
+/// The undo handle of a decision row: which snapshot, its roots, and how each looked once the command ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handle {
     pub id: Uuid,
-    pub entries: Vec<Entry>,
-    /// One print per entry of how it looked once the command ended; `None` inside when it could not be read.
+    pub roots: Vec<Root>,
+    /// One print per root of how it looked once the command ended; `None` inside when it could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Vec<Option<String>>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Root {
+    pub path: PathBuf,
+    /// The top of a git work tree, whose tracked files git restores.
+    pub git: bool,
+}
+
+/// The manifests of one command's scopes, `snapshots/<id>.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub id: Uuid,
+    pub scopes: Vec<Scope>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Scope {
+    pub root: PathBuf,
+    /// The top of a git work tree: its tracked files are git's, and [`REBUILT`] folders are left out.
+    #[serde(default)]
+    pub git: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<Repo>,
+    /// Every entry the store holds, by its path under the root (empty for the root itself).
+    pub files: Vec<File>,
+}
+
+/// Where a work tree's HEAD was, and its uncommitted changes to tracked files as a stash commit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Repo {
+    pub head: String,
+    pub branch: Option<String>,
+    pub stash: Option<String>,
+    /// The ref that keeps `stash`, or `head` when there is none, from git's cleanup.
+    pub reference: String,
+    /// A digest of the index, to tell whether the command changed it.
+    #[serde(default)]
+    pub index: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub mode: u32,
+    pub size: u64,
+    /// Change time in nanoseconds since the epoch.
+    pub changed: i128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<PathBuf>,
+    /// The inode it was read from, to tell a file replaced with the same size and time.
+    #[serde(default)]
+    pub inode: u64,
+    /// A file git tracks: git, not the store, holds its bytes.
+    #[serde(default)]
+    pub tracked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Dir,
+    File,
+    Link,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unkept {
-    /// The command reaches what no word names, and the folder it runs in cannot be cloned here.
-    Unnamed,
+    /// The scope holds more than [`Caps`].
     TooLarge,
-    /// The command reaches the home folder, the root, or the kept copies themselves.
+    /// The scope would be the root, the home folder, or a folder that holds the store.
     Inside(PathBuf),
     Failed(String),
 }
@@ -96,8 +195,9 @@ pub enum Unkept {
 impl Unkept {
     pub fn why(&self) -> String {
         match self {
-            Self::Unnamed => "no copy could be kept: the command does not name what it changes, and its folder cannot be cloned here".into(),
-            Self::TooLarge => format!("no copy could be kept: it would hold more than {MOST_ENTRIES} files or copy more than 1 GiB"),
+            Self::TooLarge => {
+                "no copy could be kept: what it may change is too large to keep".into()
+            }
             Self::Inside(p) => format!("no copy could be kept of {}", p.display()),
             Self::Failed(e) => format!("no copy could be kept: {e}"),
         }
@@ -108,525 +208,472 @@ impl Unkept {
 pub enum Unrestored {
     /// The command's end has not been seen yet, so there is nothing to compare with.
     Unsettled,
-    /// These paths changed after the command, and an undo would land on the newer change.
+    /// These roots changed after the command, and an undo would land on the newer change.
     Changed(Vec<PathBuf>),
     Failed(String),
 }
 
-/// What the command does to a target, and so how it is kept; a later one wins when two meet on one path.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Act {
-    Remove,
-    Replace,
-    Clone,
+/// Keeps the scope `command` may write, with the caps of the environment. `None` for a command that only reads.
+pub fn command(command: &str, place: &Place) -> Result<Option<Handle>, Unkept> {
+    command_within(command, place, Caps::from_env())
 }
 
-/// Keeps what `command` deletes or writes over, as [`keep`] does.
-pub fn command(command: &str, place: &Place, strict: bool) -> Result<Option<Handle>, Unkept> {
-    keep(&reach(command), place, strict)
-}
-
-/// Keeps what `reach` deletes or writes over. `strict` is for a command that asked before #609: what no word names
-/// is kept by a clone of its folder or not at all. Otherwise what no word names is left as it was, as it always was.
-fn keep(reach: &Reach, place: &Place, strict: bool) -> Result<Option<Handle>, Unkept> {
-    if reach.is_empty() {
+pub fn command_within(command: &str, place: &Place, caps: Caps) -> Result<Option<Handle>, Unkept> {
+    if scope::read_only(command) {
         return Ok(None);
     }
-    let bases = bases(reach, place);
-    let mut targets: Vec<(PathBuf, Act)> = Vec::new();
-    let mut add = |path: PathBuf, act| {
-        if place.scratch.is_some_and(|s| path.starts_with(s)) {
-            return;
-        }
-        match targets.iter_mut().find(|(p, _)| *p == path) {
-            Some((_, a)) => *a = (*a).max(act),
-            None => targets.push((path, act)),
-        }
-    };
-    for word in &reach.removes {
-        for p in resolve(word, &bases, place) {
-            add(p, Act::Remove);
-        }
-    }
-    for word in &reach.lists {
-        for p in resolve(word, &bases, place) {
-            let Ok(entries) = fs::read_dir(&p) else {
-                add(p, Act::Remove);
-                continue;
-            };
-            for name in entries.flatten().map(|e| e.file_name()) {
-                for base in &bases {
-                    add(base.join(&name), Act::Remove);
-                }
-            }
-        }
-    }
-    for word in &reach.replaces {
-        for p in resolve(word, &bases, place)
-            .into_iter()
-            .filter(|p| p.is_file())
-        {
-            for w in written(p) {
-                add(w, Act::Replace);
-            }
-        }
-    }
-    for (sources, dest) in &reach.copies {
-        for d in resolve(dest, &bases, place) {
-            let names: Vec<PathBuf> = if d.is_dir() && !sources.is_empty() {
-                sources
-                    .iter()
-                    .flat_map(|s| resolve(s, &bases, place))
-                    .filter_map(|s| s.file_name().map(|n| d.join(n)))
-                    .collect()
-            } else {
-                vec![d]
-            };
-            for w in names.into_iter().flat_map(written) {
-                add(w, Act::Replace);
-            }
-        }
-    }
-    for (dir, args) in &reach.cleans {
-        for d in folders(dir.as_deref(), &bases, place) {
-            for p in clean_dry_run(&d, args) {
-                add(p, Act::Remove);
-            }
-        }
-    }
-    let resets = repositories(reach, &bases, place);
-    for (repo, args) in &resets {
-        for p in written_untracked(repo, args) {
-            add(p, Act::Replace);
-        }
-    }
-    targets.retain(|(p, _)| p.symlink_metadata().is_ok());
-    if reach.unnamed && strict {
-        targets.push((place.workdir.to_owned(), Act::Clone));
-    }
-    // A target inside another is kept with it; the outer one is kept the way the most careful of them needs.
-    targets.sort();
-    let mut kept: Vec<(PathBuf, Act)> = Vec::new();
-    for (path, act) in targets {
-        match kept.last_mut() {
-            Some((outer, a)) if path.starts_with(&*outer) => *a = (*a).max(act.min(Act::Replace)),
-            _ => kept.push((path, act)),
-        }
-    }
-    let home = place
-        .home
-        .map(|h| fs::canonicalize(h).unwrap_or_else(|_| h.to_owned()));
-    for (path, _) in &kept {
-        if path.parent().is_none()
-            || Some(path) == home.as_ref()
-            || path.starts_with(place.kept)
-            || place.kept.starts_with(path)
-        {
-            return Err(Unkept::Inside(path.clone()));
-        }
-    }
-    let mut repos: Vec<PathBuf> = Vec::new();
-    for (repo, _) in resets {
-        if !repos.contains(&repo) {
-            repos.push(repo);
-        }
-    }
-    if kept.is_empty() && repos.is_empty() {
+    let roots = roots(command, place)?;
+    if roots.is_empty() {
         return Ok(None);
     }
     let id = Uuid::new_v4();
-    let folder = place.kept.join(id.to_string());
-    let made = store(id, &folder, &kept, &repos);
-    match made {
-        Ok(entries) if entries.is_empty() => {
-            let _ = fs::remove_dir_all(&folder);
-            Ok(None)
-        }
-        Ok(entries) => Ok(Some(Handle {
-            id,
-            entries,
-            after: None,
-        })),
-        Err(e) => {
-            let _ = fs::remove_dir_all(&folder);
-            Err(e)
-        }
-    }
-}
-
-fn drop_refs(entries: &[Entry]) {
-    for e in entries {
-        if let Entry::Git {
-            repo, reference, ..
-        } = e
-        {
-            let _ = git(repo, &["update-ref", "-d", reference]);
-        }
-    }
-}
-
-fn store(
-    id: Uuid,
-    folder: &Path,
-    kept: &[(PathBuf, Act)],
-    repos: &[PathBuf],
-) -> Result<Vec<Entry>, Unkept> {
-    fs::create_dir_all(folder).map_err(|e| Unkept::Failed(e.to_string()))?;
-    let device = folder
-        .metadata()
-        .map_err(|e| Unkept::Failed(e.to_string()))?
-        .dev();
-    let mut budget = Budget::default();
-    let mut entries = Vec::new();
-    for (n, (path, act)) in kept.iter().enumerate() {
-        let stored = n.to_string();
-        let to = folder.join(&stored);
-        let how = if *act == Act::Clone {
-            logged(&format!("clone {}", path.display()), || {
-                count(path, &mut budget)?;
-                clone(path, &to)
-            })?;
-            How::Cloned
-        } else {
-            let link =
-                *act == Act::Remove && path.symlink_metadata().is_ok_and(|m| m.dev() == device);
-            let verb = if link { "link" } else { "copy" };
-            if logged(&format!("{verb} {}", path.display()), || {
-                put(path, &to, link, &mut budget)
-            })? {
-                How::Copied
-            } else {
-                How::Linked
-            }
-        };
-        entries.push(Entry::Path {
-            path: path.clone(),
-            stored,
-            how,
+    let mut budget = Budget {
+        caps,
+        files: 0,
+        bytes: 0,
+    };
+    let mut scopes = Vec::new();
+    for (n, root) in roots.iter().enumerate() {
+        let made = logged(&format!("snapshot {}", root.path.display()), || {
+            snapshot(place.kept, id, n, root, &mut budget)
         });
+        match made {
+            Ok(scope) => scopes.push(scope),
+            Err(e) => {
+                drop_refs(&scopes);
+                return Err(e);
+            }
+        }
     }
-    for (n, repo) in repos.iter().enumerate() {
-        // A failed stash (a conflicted index) is not a clean repository: nothing is kept, so the command asks.
-        let Some(stash) = git(repo, &["stash", "create"]) else {
-            drop_refs(&entries);
-            return Err(Unkept::Failed(format!(
-                "could not stash the changes of {}",
-                repo.display()
-            )));
-        };
-        if stash.is_empty() {
+    let snapshot = Snapshot { id, scopes };
+    if let Err(e) = write_json(&stored(place.kept, id), &snapshot) {
+        drop_refs(&snapshot.scopes);
+        return Err(Unkept::Failed(e.to_string()));
+    }
+    for scope in &snapshot.scopes {
+        let _ = write_json(&latest(place.kept, &scope.root), &scope.files);
+    }
+    Ok(Some(Handle {
+        id,
+        roots,
+        after: None,
+    }))
+}
+
+/// Where a handle's snapshot is written.
+pub fn stored(kept: &Path, id: Uuid) -> PathBuf {
+    kept.join(SNAPSHOTS).join(format!("{id}.json"))
+}
+
+fn latest(kept: &Path, root: &Path) -> PathBuf {
+    kept.join(LATEST).join(format!(
+        "{}.json",
+        hex(Sha256::digest(root.as_os_str().as_encoded_bytes()))
+    ))
+}
+
+fn object(kept: &Path, hash: &str) -> PathBuf {
+    kept.join(OBJECTS).join(&hash[..2]).join(hash)
+}
+
+/// The folder the command runs in and each existing path its text names, each widened to the top of its git work
+/// tree, with any root inside another left out. Nothing in the scratch folder or the core's own folder (the one that
+/// holds the store) is kept.
+fn roots(command: &str, place: &Place) -> Result<Vec<Root>, Unkept> {
+    let workdir = fs::canonicalize(place.workdir).unwrap_or_else(|_| place.workdir.to_owned());
+    let scratch = place
+        .scratch
+        .map(|s| fs::canonicalize(s).unwrap_or_else(|_| s.to_owned()));
+    let home = place
+        .home
+        .map(|h| fs::canonicalize(h).unwrap_or_else(|_| h.to_owned()));
+    let kept = fs::canonicalize(place.kept).unwrap_or_else(|_| place.kept.to_owned());
+    let own = kept.parent().map(Path::to_owned);
+    let mut found: Vec<Root> = Vec::new();
+    let named = scope::named(command)
+        .into_iter()
+        .filter_map(|w| resolve(&w, &workdir, place))
+        .filter(|p| p.symlink_metadata().is_ok());
+    for path in std::iter::once(workdir.clone()).chain(named) {
+        if scratch.as_ref().is_some_and(|s| path.starts_with(s)) {
             continue;
         }
-        let head = git(repo, &["rev-parse", "HEAD"])
-            .ok_or_else(|| Unkept::Failed(format!("no HEAD in {}", repo.display())))?;
-        let branch = git(repo, &["symbolic-ref", "-q", "--short", "HEAD"]);
-        let reference = format!("refs/lina/kept/{id}-{n}");
-        if git(repo, &["update-ref", &reference, &stash]).is_none() {
-            drop_refs(&entries);
-            return Err(Unkept::Failed(format!(
-                "could not keep the changes of {}",
-                repo.display()
-            )));
-        }
-        entries.push(Entry::Git {
-            repo: repo.clone(),
-            stash,
-            head,
-            branch,
-            reference,
-        });
-    }
-    Ok(entries)
-}
-
-/// What a write over `path` may change: the path itself, and, for a symlink, the file it points to, which a redirect
-/// or `cp` writes through while `sed -i` or `mv` replaces the link.
-fn written(path: PathBuf) -> Vec<PathBuf> {
-    let through = path
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-        .then(|| fs::canonicalize(&path).ok())
-        .flatten();
-    std::iter::once(path).chain(through).collect()
-}
-
-/// The folder the command runs in and each folder `cd` names, for relative words.
-fn bases(reach: &Reach, place: &Place) -> Vec<PathBuf> {
-    let mut bases = vec![place.workdir.to_owned()];
-    for d in &reach.dirs {
-        if let Some(p) = absolute(d, place.workdir, place)
-            && !bases.contains(&p)
+        let dir = if path.is_dir() {
+            path.as_path()
+        } else {
+            path.parent().unwrap_or(&path)
+        };
+        let root = match git(dir, &["rev-parse", "--show-toplevel"]) {
+            Some(top) if !top.is_empty() => Root {
+                path: PathBuf::from(top),
+                git: true,
+            },
+            _ => Root { path, git: false },
+        };
+        let p = &root.path;
+        if p.parent().is_none()
+            || Some(p) == home.as_ref()
+            || p.starts_with(&kept)
+            || kept.starts_with(p)
         {
-            bases.push(p);
+            return Err(Unkept::Inside(p.clone()));
+        }
+        // The core's own folder holds its state and the engine's, which a command's undo must never roll back.
+        if own.as_ref().is_some_and(|o| p.starts_with(o)) {
+            continue;
+        }
+        if !found.iter().any(|r| r.path == root.path) {
+            found.push(root);
         }
     }
-    bases
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut roots: Vec<Root> = Vec::new();
+    for root in found {
+        if !roots.iter().any(|r| root.path.starts_with(&r.path)) {
+            roots.push(root);
+        }
+    }
+    Ok(roots)
 }
 
-fn absolute(word: &str, base: &Path, place: &Place) -> Option<PathBuf> {
-    let (root, rest) = if word == "~" || word.starts_with("~/") {
-        (place.home?, &word[1..])
+/// A word of the command as a path: `~` and `$HOME` under the home folder, `$TMPDIR` under the scratch folder, a
+/// relative word under the folder it runs in. A `..` after a symlink leaves the folder the link points to.
+fn resolve(word: &str, workdir: &Path, place: &Place) -> Option<PathBuf> {
+    let (base, rest) = if word == "~" || word.starts_with("~/") {
+        (place.home?.to_owned(), &word[1..])
     } else if let Some(rest) = ["$HOME", "${HOME}"]
         .iter()
         .find_map(|k| word.strip_prefix(k))
     {
-        (place.home?, rest)
+        (place.home?.to_owned(), rest)
     } else if let Some(rest) = ["$TMPDIR", "${TMPDIR}"]
         .iter()
         .find_map(|k| word.strip_prefix(k))
     {
-        (place.scratch?, rest)
+        (place.scratch?.to_owned(), rest)
     } else if word.starts_with('/') {
-        (Path::new("/"), word)
+        (PathBuf::from("/"), word)
     } else {
-        (base, word)
+        (workdir.to_owned(), word)
     };
-    Some(lexical(&root.join(rest.trim_start_matches('/'))))
-}
-
-/// A path with `.` and `..` folded away; a `..` after a symlink leaves the folder the link points to.
-fn lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in path.components() {
+    let mut out = base;
+    for c in Path::new(rest.trim_start_matches('/')).components() {
         match c {
-            Component::CurDir => {}
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
             Component::ParentDir => {
-                // `link/..` is the parent of where the link points, so a symlink is resolved before it is left.
                 if let Ok(real) = fs::canonicalize(&out) {
                     out = real;
                 }
                 out.pop();
             }
-            other => out.push(other),
+            Component::Normal(n) => out.push(n),
         }
     }
-    out
+    Some(fs::canonicalize(&out).unwrap_or(out))
 }
 
-fn resolve(word: &str, bases: &[PathBuf], place: &Place) -> Vec<PathBuf> {
-    let relative = !(word.starts_with(['/', '~', '$']));
-    let bases = if relative { bases } else { &bases[..1] };
-    let mut found = Vec::new();
-    for base in bases {
-        let Some(path) = absolute(word, base, place) else {
-            continue;
-        };
-        for p in expand(&path) {
-            if !found.contains(&p) {
-                found.push(p);
-            }
+struct Budget {
+    caps: Caps,
+    files: usize,
+    bytes: u64,
+}
+
+impl Budget {
+    fn entry(&mut self) -> Result<(), Unkept> {
+        self.files += 1;
+        if self.files > self.caps.files {
+            Err(Unkept::TooLarge)
+        } else {
+            Ok(())
         }
     }
-    found
-}
 
-fn folders(dir: Option<&str>, bases: &[PathBuf], place: &Place) -> Vec<PathBuf> {
-    match dir {
-        Some(d) => resolve(d, bases, place),
-        None => bases.to_vec(),
-    }
-}
-
-/// Each repository a reset or checkout runs in, with the arguments after its subcommand.
-fn repositories<'a>(
-    reach: &'a Reach,
-    bases: &[PathBuf],
-    place: &Place,
-) -> Vec<(PathBuf, &'a [String])> {
-    let mut repos = Vec::new();
-    for (dir, args) in &reach.resets {
-        for d in folders(dir.as_deref(), bases, place) {
-            if let Some(top) = git(&d, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
-                && !repos
-                    .iter()
-                    .any(|(r, a)| *r == top && *a == args.as_slice())
-            {
-                repos.push((top, args.as_slice()));
-            }
+    fn file(&mut self, bytes: u64) -> Result<(), Unkept> {
+        self.bytes += bytes;
+        if self.bytes > self.caps.bytes {
+            Err(Unkept::TooLarge)
+        } else {
+            Ok(())
         }
     }
-    repos
 }
 
-/// Files the index does not track that a reset or checkout writes over: the paths of the commit it writes out (its
-/// first operand when that is a commit, else HEAD) that are on disk but not in the index. A stash does not hold them.
-fn written_untracked(repo: &Path, args: &[String]) -> Vec<PathBuf> {
-    let commit = args
-        .iter()
-        .take_while(|a| *a != "--")
-        .find(|a| !a.starts_with('-'))
-        .filter(|a| {
-            git(
-                repo,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "-q",
-                    "--end-of-options",
-                    &format!("{a}^{{commit}}"),
-                ],
+fn failed(path: &Path) -> impl Fn(io::Error) -> Unkept + '_ {
+    move |e| Unkept::Failed(format!("{}: {e}", path.display()))
+}
+
+fn snapshot(
+    kept: &Path,
+    id: Uuid,
+    n: usize,
+    root: &Root,
+    budget: &mut Budget,
+) -> Result<Scope, Unkept> {
+    let head = root
+        .git
+        .then(|| git(&root.path, &["rev-parse", "-q", "--verify", "HEAD"]))
+        .flatten();
+    let (repo, tracked) = match head {
+        Some(head) => {
+            // A failed stash (a merge in conflict) is not a clean tree: nothing is kept, so the command asks.
+            let stash = git(&root.path, &["stash", "create"]).ok_or_else(|| {
+                Unkept::Failed(format!(
+                    "could not stash the changes of {}",
+                    root.path.display()
+                ))
+            })?;
+            let stash = (!stash.is_empty()).then_some(stash);
+            let reference = format!("refs/lina/kept/{id}-{n}");
+            let held = stash.as_deref().unwrap_or(&head);
+            git(&root.path, &["update-ref", &reference, held]).ok_or_else(|| {
+                Unkept::Failed(format!(
+                    "could not hold the changes of {}",
+                    root.path.display()
+                ))
+            })?;
+            let branch = git(&root.path, &["symbolic-ref", "-q", "--short", "HEAD"]);
+            let tracked: HashSet<PathBuf> = git(&root.path, &["ls-files", "-z"])
+                .unwrap_or_default()
+                .split('\0')
+                .filter(|n| !n.is_empty())
+                .map(PathBuf::from)
+                .collect();
+            (
+                Some(Repo {
+                    head,
+                    branch,
+                    stash,
+                    reference,
+                    index: index_digest(&root.path),
+                }),
+                tracked,
             )
-            .is_some()
-        })
-        .map_or("HEAD", String::as_str);
-    let names = |args: &[&str]| -> Vec<String> {
-        git(repo, args)
-            .map(|out| {
-                out.split('\0')
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
+        }
+        None => (None, HashSet::new()),
     };
-    let tracked: HashSet<String> = names(&["ls-files", "-z"]).into_iter().collect();
-    names(&[
-        "ls-tree",
-        "-r",
-        "-z",
-        "--name-only",
-        "--end-of-options",
-        commit,
-    ])
-    .into_iter()
-    .filter(|n| !tracked.contains(n))
-    .map(|n| repo.join(n))
-    .filter(|p| p.symlink_metadata().is_ok())
-    .collect()
-}
-
-/// A path with glob words expanded against the file system, each component in turn; the path itself when it has none.
-fn expand(path: &Path) -> Vec<PathBuf> {
-    let mut found = vec![PathBuf::new()];
-    for c in path.components() {
-        let part = c.as_os_str().to_string_lossy();
-        if !part.contains(['*', '?', '[']) {
-            found.iter_mut().for_each(|p| p.push(c));
-            continue;
-        }
-        let Some(pattern) = glob(&part) else {
-            return Vec::new();
-        };
-        found = found
-            .into_iter()
-            .flat_map(|dir| {
-                let mut names: Vec<PathBuf> = fs::read_dir(&dir)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter(|e| {
-                        let name = e.file_name().to_string_lossy().into_owned();
-                        (part.starts_with('.') || !name.starts_with('.')) && pattern.is_match(&name)
-                    })
-                    .map(|e| dir.join(e.file_name()))
-                    .collect();
-                names.sort();
-                names
-            })
-            .collect();
-    }
-    found
-}
-
-fn glob(part: &str) -> Option<Regex> {
-    let mut re = String::from("^");
-    let mut chars = part.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '*' => re.push_str(".*"),
-            '?' => re.push('.'),
-            '[' => {
-                re.push('[');
-                if chars.next_if(|&c| c == '!' || c == '^').is_some() {
-                    re.push('^');
-                }
-                for c in chars.by_ref() {
-                    if c == ']' {
-                        break;
-                    }
-                    if c == '\\' || c == '[' {
-                        re.push('\\');
-                    }
-                    re.push(c);
-                }
-                re.push(']');
-            }
-            c => re.push_str(&regex::escape(&c.to_string())),
-        }
-    }
-    re.push('$');
-    Regex::new(&re).ok()
-}
-
-/// What `git clean` with these arguments deletes, by its own dry run.
-fn clean_dry_run(dir: &Path, args: &[String]) -> Vec<PathBuf> {
-    let mut dry = vec![
-        "-c".to_owned(),
-        "core.quotePath=false".to_owned(),
-        "clean".to_owned(),
-        "-n".to_owned(),
-    ];
-    for a in args {
-        if ["-i", "--interactive", "-q", "--quiet", "-n", "--dry-run"].contains(&a.as_str()) {
-            continue;
-        }
-        let letters = a.strip_prefix('-').filter(|l| {
-            !l.starts_with('-') && !l.is_empty() && l.chars().all(|c| "dfinqxX".contains(c))
-        });
-        match letters {
-            Some(l) => {
-                // The force count stays: `-ff` also removes nested repositories, and the dry run must see that.
-                let kept: String = l.chars().filter(|c| !"inq".contains(*c)).collect();
-                if !kept.is_empty() {
-                    dry.push(format!("-{kept}"));
-                }
-            }
-            None => dry.push(a.clone()),
-        }
-    }
-    let args: Vec<&str> = dry.iter().map(String::as_str).collect();
-    git(dir, &args)
-        .map(|out| {
-            out.lines()
-                .filter_map(|l| l.strip_prefix("Would remove "))
-                .map(|p| lexical(&dir.join(unquoted(p))))
-                .collect()
-        })
+    let last: HashMap<PathBuf, File> = fs::read(latest(kept, &root.path))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<File>>(&b).ok())
         .unwrap_or_default()
-}
-
-/// A path as git prints it: as it is, or in double quotes with C escapes when it holds a quote, a backslash or a
-/// control character, which `core.quotePath=false` still quotes.
-fn unquoted(text: &str) -> PathBuf {
-    let Some(inner) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
-        return PathBuf::from(text);
-    };
-    let (mut out, mut bytes) = (Vec::new(), inner.bytes());
-    while let Some(b) = bytes.next() {
-        if b != b'\\' {
-            out.push(b);
-            continue;
+        .into_iter()
+        .map(|f| (f.path.clone(), f))
+        .collect();
+    let mut files = Vec::new();
+    let walked = walk(&root.path, root.git, &mut |rel, meta| {
+        budget.entry()?;
+        let mut file = describe(&root.path, rel, meta)?;
+        if file.kind == Kind::File && !tracked.contains(rel) {
+            budget.file(file.size)?;
+            file.hash = Some(match last.get(rel) {
+                Some(l)
+                    if same(l, &file)
+                        && l.hash.as_deref().is_some_and(|h| object(kept, h).exists()) =>
+                {
+                    l.hash.clone().unwrap_or_default()
+                }
+                _ => put(kept, &at(&root.path, rel))?,
+            });
         }
-        let escaped = match bytes.next() {
-            Some(d @ b'0'..=b'7') => bytes.by_ref().take(2).fold(d - b'0', |v, n| {
-                v.wrapping_mul(8).wrapping_add(n.wrapping_sub(b'0'))
-            }),
-            Some(b'a') => 0x07,
-            Some(b'b') => 0x08,
-            Some(b't') => b'\t',
-            Some(b'n') => b'\n',
-            Some(b'v') => 0x0b,
-            Some(b'f') => 0x0c,
-            Some(b'r') => b'\r',
-            Some(c) => c,
-            None => break,
-        };
-        out.push(escaped);
+        file.tracked = file.kind == Kind::File && tracked.contains(rel);
+        files.push(file);
+        Ok(())
+    });
+    if let Err(e) = walked {
+        if let Some(r) = &repo {
+            let _ = git(&root.path, &["update-ref", "-d", &r.reference]);
+        }
+        return Err(e);
     }
-    PathBuf::from(OsString::from_vec(out))
+    Ok(Scope {
+        root: root.path.clone(),
+        git: root.git,
+        repo,
+        files,
+    })
 }
 
-/// Runs git in `dir` and gives its trimmed output when it succeeds, in the C locale whose words a dry run is read in.
+/// The path of an entry: the root itself for the empty path, which `join` would end with a slash.
+fn at(root: &Path, rel: &Path) -> PathBuf {
+    if rel.as_os_str().is_empty() {
+        root.to_owned()
+    } else {
+        root.join(rel)
+    }
+}
+
+fn same(a: &File, b: &File) -> bool {
+    a.kind == b.kind
+        && a.size == b.size
+        && a.changed == b.changed
+        && a.mode == b.mode
+        && a.inode == b.inode
+}
+
+/// Visits `root` and, for a folder, everything under it, parents first, by path under the root. The root's own
+/// `.git` is left out, and in a work tree the folders of [`REBUILT`] too; a symlink is not followed.
+fn walk(
+    root: &Path,
+    git: bool,
+    visit: &mut dyn FnMut(&Path, &fs::Metadata) -> Result<(), Unkept>,
+) -> Result<(), Unkept> {
+    let meta = match root.symlink_metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failed(root)(e)),
+    };
+    if !kept_kind(&meta) {
+        return Ok(());
+    }
+    visit(Path::new(""), &meta)?;
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let mut pending = vec![PathBuf::new()];
+    while let Some(rel) = pending.pop() {
+        let dir = root.join(&rel);
+        let mut names: Vec<OsString> = fs::read_dir(&dir)
+            .map_err(failed(&dir))?
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        names.sort();
+        for name in names {
+            let child = rel.join(&name);
+            if (rel.as_os_str().is_empty() && name == ".git")
+                || (git && REBUILT.iter().any(|r| name == *r))
+            {
+                continue;
+            }
+            let path = root.join(&child);
+            let Ok(meta) = path.symlink_metadata() else {
+                continue;
+            };
+            if !kept_kind(&meta) {
+                continue;
+            }
+            visit(&child, &meta)?;
+            if meta.is_dir() {
+                pending.push(child);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A folder, a file or a symlink: a device, a pipe or a socket holds nothing to keep.
+fn kept_kind(meta: &fs::Metadata) -> bool {
+    let t = meta.file_type();
+    t.is_dir() || t.is_file() || t.is_symlink()
+}
+
+fn describe(root: &Path, rel: &Path, meta: &fs::Metadata) -> Result<File, Unkept> {
+    let t = meta.file_type();
+    let kind = if t.is_dir() {
+        Kind::Dir
+    } else if t.is_symlink() {
+        Kind::Link
+    } else {
+        Kind::File
+    };
+    let target = match kind {
+        Kind::Link => Some(fs::read_link(at(root, rel)).map_err(failed(&at(root, rel)))?),
+        _ => None,
+    };
+    Ok(File {
+        path: rel.to_owned(),
+        kind,
+        mode: meta.permissions().mode() & 0o7777,
+        size: if kind == Kind::File { meta.len() } else { 0 },
+        changed: changed(meta),
+        hash: None,
+        target,
+        inode: meta.ino(),
+        tracked: false,
+    })
+}
+
+fn changed(meta: &fs::Metadata) -> i128 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX))
+}
+
+/// Copies `path` into the store under the hash of its bytes, once; gives the hash.
+fn put(kept: &Path, path: &Path) -> Result<String, Unkept> {
+    let tmp_dir = kept.join(OBJECTS).join("tmp");
+    private_dir(kept).map_err(failed(kept))?;
+    fs::create_dir_all(&tmp_dir).map_err(failed(&tmp_dir))?;
+    let tmp = tmp_dir.join(Uuid::new_v4().simple().to_string());
+    let copied = (|| -> io::Result<String> {
+        let mut from = fs::File::open(path)?;
+        let mut to = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            let n = from.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+            to.write_all(&buf[..n])?;
+        }
+        to.sync_all()?;
+        Ok(hex(hash.finalize()))
+    })();
+    let hash = match copied {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(failed(path)(e));
+        }
+    };
+    let at = object(kept, &hash);
+    if at.exists() {
+        let _ = fs::remove_file(&tmp);
+    } else {
+        if let Some(parent) = at.parent() {
+            fs::create_dir_all(parent).map_err(failed(parent))?;
+        }
+        fs::rename(&tmp, &at).map_err(failed(&at))?;
+    }
+    Ok(hash)
+}
+
+/// The store holds the person's files as they were, secrets too, so only its owner may read it.
+fn private_dir(kept: &Path) -> io::Result<()> {
+    fs::create_dir_all(kept)?;
+    fs::set_permissions(kept, fs::Permissions::from_mode(0o700))
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if let Some(kept) = path.parent().and_then(Path::parent) {
+        private_dir(kept)?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", Uuid::new_v4().simple()));
+    fs::write(&tmp, serde_json::to_vec(value).map_err(io::Error::other)?)?;
+    fs::rename(&tmp, path)
+}
+
+fn read_snapshot(kept: &Path, id: Uuid) -> Option<Snapshot> {
+    serde_json::from_slice(&fs::read(stored(kept, id)).ok()?).ok()
+}
+
+fn drop_refs(scopes: &[Scope]) {
+    for scope in scopes {
+        if let Some(repo) = &scope.repo {
+            let _ = git(&scope.root, &["update-ref", "-d", &repo.reference]);
+        }
+    }
+}
+
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
     logged(
         &format!("git {} in {}", args.join(" "), dir.display()),
@@ -677,600 +724,362 @@ fn git_run(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
 }
 
-#[derive(Default)]
-struct Budget {
-    entries: usize,
-    copied: u64,
+/// How a root looks at one moment, without reading any file's bytes: for a work tree its HEAD, branch and index,
+/// and every entry's kind, mode, size, change time and inode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<RepoState>,
+    pub files: Vec<File>,
 }
 
-impl Budget {
-    fn entry(&mut self) -> Result<(), Unkept> {
-        self.entries += 1;
-        if self.entries > MOST_ENTRIES {
-            Err(Unkept::TooLarge)
-        } else {
-            Ok(())
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoState {
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub index: String,
+}
+
+fn index_digest(repo: &Path) -> String {
+    hex(Sha256::digest(
+        git(repo, &["ls-files", "-s", "-z"])
+            .unwrap_or_default()
+            .as_bytes(),
+    ))
+}
+
+fn state(root: &Root) -> Option<State> {
+    let repo = root.git.then(|| RepoState {
+        head: git(&root.path, &["rev-parse", "-q", "--verify", "HEAD"]),
+        branch: git(&root.path, &["symbolic-ref", "-q", "--short", "HEAD"]),
+        index: index_digest(&root.path),
+    });
+    let most = Caps::from_env().files.saturating_mul(2);
+    let mut files = Vec::new();
+    walk(&root.path, root.git, &mut |rel, meta| {
+        if files.len() >= most {
+            return Err(Unkept::TooLarge);
         }
-    }
-
-    fn copy(&mut self, bytes: u64) -> Result<(), Unkept> {
-        self.copied += bytes;
-        if self.copied > MOST_COPIED {
-            Err(Unkept::TooLarge)
-        } else {
-            Ok(())
-        }
-    }
-}
-
-fn failed(path: &Path) -> impl Fn(io::Error) -> Unkept + '_ {
-    move |e| Unkept::Failed(format!("{}: {e}", path.display()))
-}
-
-/// Puts `from` at `to`, linking files when `link` and copying them otherwise; true when anything was copied.
-fn put(from: &Path, to: &Path, link: bool, budget: &mut Budget) -> Result<bool, Unkept> {
-    budget.entry()?;
-    let meta = from.symlink_metadata().map_err(failed(from))?;
-    let kind = meta.file_type();
-    if kind.is_symlink() {
-        symlink(fs::read_link(from).map_err(failed(from))?, to).map_err(failed(to))?;
-        return Ok(false);
-    }
-    if kind.is_dir() {
-        fs::create_dir(to).map_err(failed(to))?;
-        let mut copied = false;
-        let mut names: Vec<_> = fs::read_dir(from)
-            .map_err(failed(from))?
-            .flatten()
-            .map(|e| e.file_name())
-            .collect();
-        names.sort();
-        for name in names {
-            copied |= put(&from.join(&name), &to.join(&name), link, budget)?;
-        }
-        fs::set_permissions(to, meta.permissions()).map_err(failed(to))?;
-        return Ok(copied);
-    }
-    if !kind.is_file() {
-        return Ok(false);
-    }
-    // A file with another name already shares its bytes with it: an edit there would change a linked copy too.
-    if link && meta.nlink() == 1 && fs::hard_link(from, to).is_ok() {
-        return Ok(false);
-    }
-    budget.copy(meta.len())?;
-    fs::copy(from, to).map_err(failed(from))?;
-    Ok(true)
-}
-
-fn count(path: &Path, budget: &mut Budget) -> Result<(), Unkept> {
-    budget.entry()?;
-    if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        for e in fs::read_dir(path).map_err(failed(path))?.flatten() {
-            count(&e.path(), budget)?;
-        }
-    }
-    Ok(())
-}
-
-/// A copy-on-write clone of `from`, or [`Unkept::Unnamed`] where the file system makes none.
-fn clone(from: &Path, to: &Path) -> Result<(), Unkept> {
-    let flags: &[&str] = if cfg!(target_os = "macos") {
-        &["-c", "-R", "-P", "-p"]
-    } else {
-        &["-a", "--reflink=always"]
-    };
-    let ok = Command::new("cp")
-        .args(flags)
-        .arg(from)
-        .arg(to)
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if ok {
+        files.push(describe(&root.path, rel, meta)?);
         Ok(())
-    } else {
-        let _ = fs::remove_dir_all(to);
-        Err(Unkept::Unnamed)
-    }
+    })
+    .ok()?;
+    Some(State { repo, files })
 }
 
-/// How each entry looks now: for a path its tree of names, kinds, sizes, modes and change times; for a repository
-/// [`repo_print`]. `None` when it cannot be read whole.
-pub fn prints(entries: &[Entry]) -> Vec<Option<String>> {
-    entries
+fn after_path(kept: &Path, id: Uuid) -> PathBuf {
+    kept.join(SNAPSHOTS).join(format!("{id}.after.json"))
+}
+
+/// Records how each root looks once the command ended, which an undo compares with, and gives a digest per root
+/// for the decision row; `None` for a root that could not be read whole.
+pub fn prints(kept: &Path, handle: &Handle) -> Vec<Option<String>> {
+    let states: Vec<Option<State>> = handle.roots.iter().map(state).collect();
+    if let Err(e) = write_json(&after_path(kept, handle.id), &states) {
+        eprintln!(
+            "lina-core: keep: could not record how {} ended: {e}",
+            handle.id
+        );
+        return vec![None; handle.roots.len()];
+    }
+    states
         .iter()
-        .map(|e| match e {
-            Entry::Path { path, .. } => {
-                let mut hash = Sha256::new();
-                let mut seen = 0;
-                tree_print(path, Path::new(""), &mut hash, &mut seen).then(|| hex(hash))
-            }
-            Entry::Git { repo, .. } => repo_print(repo),
+        .map(|s| {
+            s.as_ref()
+                .and_then(|s| serde_json::to_vec(s).ok())
+                .map(|b| hex(Sha256::digest(b)))
         })
         .collect()
 }
 
-/// A repository's HEAD, branch, the trees of its uncommitted work and index, and the size and change time of each
-/// untracked file: everything an undo's reset and stash apply would write over.
-fn repo_print(repo: &Path) -> Option<String> {
-    let head = git(repo, &["rev-parse", "HEAD"])?;
-    let branch = git(repo, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
-    let trees = match git(repo, &["stash", "create"]).filter(|s| !s.is_empty()) {
-        Some(stash) => git(
-            repo,
-            &[
-                "rev-parse",
-                &format!("{stash}^{{tree}}"),
-                &format!("{stash}^2^{{tree}}"),
-            ],
-        )?,
-        None => "clean".to_owned(),
-    };
-    let untracked = git(repo, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let mut hash = Sha256::new();
-    for part in [&head, &branch, &trees] {
-        hash.update(part.as_bytes());
-        hash.update([0]);
-    }
-    for name in untracked.split('\0').filter(|n| !n.is_empty()) {
-        let meta = repo.join(name).symlink_metadata().ok()?;
-        let changed = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        hash.update(format!("{name}\0{}\0{changed}\n", meta.len()).as_bytes());
-    }
-    Some(hex(hash))
+fn hex(bytes: impl AsRef<[u8]>) -> String {
+    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn tree_print(path: &Path, rel: &Path, hash: &mut Sha256, seen: &mut usize) -> bool {
-    *seen += 1;
-    if *seen > MOST_ENTRIES {
-        return false;
-    }
-    let meta = match path.symlink_metadata() {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && rel.as_os_str().is_empty() => {
-            hash.update(b"absent");
-            return true;
+/// Whether two looks at one entry are the same. A folder's time moves with anything written into it, so a folder is
+/// the same while its kind and mode are.
+fn alike(a: Option<&File>, b: Option<&File>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) if a.kind == Kind::Dir => b.kind == Kind::Dir && a.mode == b.mode,
+        (Some(a), Some(b)) => {
+            a.kind == b.kind
+                && a.mode == b.mode
+                && a.size == b.size
+                && a.changed == b.changed
+                && a.inode == b.inode
+                && a.target == b.target
         }
-        Err(_) => return false,
-    };
-    let changed = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos());
-    let line = format!(
-        "{}\0{}\0{}\0{:o}\0{changed}\n",
-        rel.display(),
-        kind_of(&meta),
-        meta.len(),
-        meta.permissions().mode()
-    );
-    hash.update(line.as_bytes());
-    if meta.is_dir() {
-        let Ok(read) = fs::read_dir(path) else {
-            return false;
-        };
-        let mut names: Vec<_> = read.flatten().map(|e| e.file_name()).collect();
-        names.sort();
-        return names
-            .iter()
-            .all(|n| tree_print(&path.join(n), &rel.join(n), hash, seen));
-    }
-    true
-}
-
-fn kind_of(meta: &fs::Metadata) -> char {
-    match meta.file_type() {
-        t if t.is_dir() => 'd',
-        t if t.is_symlink() => 'l',
-        t if t.is_file() => 'f',
-        _ => 'o',
+        _ => false,
     }
 }
 
-fn hex(hash: Sha256) -> String {
-    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+fn by_path(files: &[File]) -> HashMap<&Path, &File> {
+    files.iter().map(|f| (f.path.as_path(), f)).collect()
 }
 
-/// Puts the kept copies back, once every path still looks as the command left it.
+/// Undoes what the command changed: each entry that differs between the snapshot and how the command left it goes
+/// back as the snapshot holds it, or goes when the command made it; in a work tree whose HEAD, index or tracked files
+/// the command changed, git puts the tree back first. It runs only while each of those still looks as the command
+/// left it, so it never lands on a newer change; what changed elsewhere in the scope is left as it is.
 pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
-    let after = handle.after.as_ref().ok_or(Unrestored::Unsettled)?;
-    let now = prints(&handle.entries);
-    let changed: Vec<PathBuf> = handle
-        .entries
-        .iter()
-        .zip(after.iter().zip(&now))
-        .filter(|(_, (a, n))| a.is_none() || a != n)
-        .map(|(e, _)| match e {
-            Entry::Path { path, .. } => path.clone(),
-            Entry::Git { repo, .. } => repo.clone(),
-        })
-        .collect();
+    handle.after.as_ref().ok_or(Unrestored::Unsettled)?;
+    let after: Vec<Option<State>> = fs::read(after_path(kept, handle.id))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or(Unrestored::Unsettled)?;
+    let snapshot = read_snapshot(kept, handle.id)
+        .ok_or_else(|| Unrestored::Failed("the snapshot is gone".into()))?;
+    let mut plans = Vec::new();
+    let mut changed = Vec::new();
+    for (i, (scope, root)) in snapshot.scopes.iter().zip(&handle.roots).enumerate() {
+        let (Some(after), Some(now)) = (after.get(i).cloned().flatten(), state(root)) else {
+            changed.push(scope.root.clone());
+            continue;
+        };
+        let (was, left, is) = (
+            by_path(&scope.files),
+            by_path(&after.files),
+            by_path(&now.files),
+        );
+        let paths: HashSet<&Path> = was.keys().chain(left.keys()).copied().collect();
+        let mut undone: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| !alike(was.get(p).copied(), left.get(p).copied()))
+            .map(Path::to_owned)
+            .collect();
+        undone.sort();
+        let repo_moved = scope.repo.as_ref().is_some_and(|r| {
+            after.repo.as_ref().is_none_or(|a| {
+                a.head.as_deref() != Some(r.head.as_str())
+                    || a.branch != r.branch
+                    || a.index != r.index
+            })
+        });
+        let is_tracked = |p: &Path| {
+            was.get(p).is_some_and(|f| f.tracked) || left.get(p).is_some_and(|f| f.tracked)
+        };
+        let by_git = scope.repo.is_some() && (repo_moved || undone.iter().any(|p| is_tracked(p)));
+        // Git writes every tracked file and the index, so all of them must still be as the command left them.
+        let watched: Vec<&Path> = if by_git {
+            left.keys()
+                .chain(is.keys())
+                .copied()
+                .filter(|p| is_tracked(p) || undone.iter().any(|u| u == p))
+                .collect()
+        } else {
+            undone.iter().map(PathBuf::as_path).collect()
+        };
+        for p in watched {
+            if !alike(left.get(p).copied(), is.get(p).copied()) {
+                changed.push(at(&scope.root, p));
+            }
+        }
+        if by_git && now.repo != after.repo {
+            changed.push(scope.root.clone());
+        }
+        let files: Vec<(PathBuf, Option<File>)> = undone
+            .into_iter()
+            .filter(|p| !(by_git && is_tracked(p)))
+            .map(|p| {
+                let was = was.get(p.as_path()).map(|f| (*f).clone());
+                (p, was)
+            })
+            .collect();
+        plans.push((scope, by_git, files));
+    }
     if !changed.is_empty() {
+        changed.sort();
+        changed.dedup();
         return Err(Unrestored::Changed(changed));
     }
-    let folder = kept.join(handle.id.to_string());
-    // Repositories first: their reset would write over a file put back before it.
-    let (repos, paths): (Vec<&Entry>, Vec<&Entry>) = handle
-        .entries
-        .iter()
-        .partition(|e| matches!(e, Entry::Git { .. }));
-    for entry in repos.into_iter().chain(paths) {
-        match entry {
-            Entry::Path { path, stored, .. } => {
-                logged(&format!("put back {}", path.display()), || {
-                    put_back(&folder.join(stored), path)
+    for (scope, by_git, files) in plans {
+        if let (true, Some(repo)) = (by_git, &scope.repo) {
+            let switch = match &repo.branch {
+                Some(b) => vec!["checkout", "-q", "-f", b.as_str()],
+                None => vec!["checkout", "-q", "-f", "--detach", repo.head.as_str()],
+            };
+            let mut steps = vec![switch, vec!["reset", "-q", "--hard", repo.head.as_str()]];
+            if let Some(stash) = &repo.stash {
+                steps.push(vec!["stash", "apply", "-q", "--index", stash.as_str()]);
+            }
+            for args in steps {
+                git(&scope.root, &args).ok_or_else(|| {
+                    Unrestored::Failed(format!(
+                        "git {} in {}",
+                        args.join(" "),
+                        scope.root.display()
+                    ))
                 })?;
             }
-            Entry::Git {
-                repo,
-                stash,
-                head,
-                branch,
-                reference,
-            } => {
-                let switch = match branch {
-                    Some(b) => vec!["checkout", "-f", b.as_str()],
-                    None => vec!["checkout", "-f", "--detach", head.as_str()],
-                };
-                for args in [
-                    switch,
-                    vec!["reset", "-q", "--hard", head.as_str()],
-                    vec!["stash", "apply", "-q", "--index", stash.as_str()],
-                ] {
-                    git(repo, &args).ok_or_else(|| {
-                        Unrestored::Failed(format!("git {} in {}", args.join(" "), repo.display()))
-                    })?;
+        }
+        let mut gone: Vec<&Path> = Vec::new();
+        for (rel, was) in &files {
+            if gone.iter().any(|g| rel.starts_with(g)) {
+                continue;
+            }
+            let path = at(&scope.root, rel);
+            match was {
+                Some(file) => logged(&format!("put back {}", path.display()), || {
+                    put_back(kept, file, &path)
+                })?,
+                None => {
+                    logged(&format!("remove {}", path.display()), || {
+                        match path.symlink_metadata() {
+                            Ok(m) if m.is_dir() => fs::remove_dir_all(&path),
+                            Ok(_) => fs::remove_file(&path),
+                            Err(_) => Ok(()),
+                        }
+                    })
+                    .map_err(|e| Unrestored::Failed(format!("{}: {e}", path.display())))?;
+                    gone.push(rel);
                 }
-                let _ = git(repo, &["update-ref", "-d", reference]);
+            }
+        }
+        // Folders last, so writing into them does not move their modes again.
+        for (rel, was) in &files {
+            if let Some(file) = was.as_ref().filter(|f| f.kind == Kind::Dir) {
+                let _ = fs::set_permissions(
+                    at(&scope.root, rel),
+                    fs::Permissions::from_mode(file.mode),
+                );
             }
         }
     }
-    let _ = fs::remove_dir_all(&folder);
+    discard(kept, handle);
     Ok(())
 }
 
-/// Replaces what is at `path` with the kept copy `from`.
-fn put_back(from: &Path, path: &Path) -> Result<(), Unrestored> {
+fn put_back(kept: &Path, file: &File, path: &Path) -> Result<(), Unrestored> {
+    let fail = |e: io::Error| Unrestored::Failed(format!("{}: {e}", path.display()));
     match path.symlink_metadata() {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(path).map_err(unrestored(path))?,
-        Ok(_) => fs::remove_file(path).map_err(unrestored(path))?,
+        Ok(m) if m.is_dir() && file.kind == Kind::Dir => return Ok(()),
+        Ok(m) if m.is_dir() => fs::remove_dir_all(path).map_err(fail)?,
+        Ok(_) => fs::remove_file(path).map_err(fail)?,
         Err(_) => {}
     }
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(unrestored(parent))?;
+        fs::create_dir_all(parent).map_err(fail)?;
     }
-    if fs::rename(from, path).is_err() {
-        put(from, path, false, &mut Budget::default()).map_err(|e| Unrestored::Failed(e.why()))?;
+    match file.kind {
+        Kind::Dir => fs::create_dir_all(path).map_err(fail)?,
+        Kind::Link => {
+            symlink(file.target.as_deref().unwrap_or(Path::new("")), path).map_err(fail)?
+        }
+        Kind::File => {
+            let from = object(kept, file.hash.as_deref().unwrap_or_default());
+            let tmp = path.with_file_name(format!(".lina-undo-{}", Uuid::new_v4().simple()));
+            fs::copy(&from, &tmp).map_err(fail)?;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(file.mode)).map_err(fail)?;
+            let at =
+                UNIX_EPOCH + Duration::from_nanos(u64::try_from(file.changed).unwrap_or_default());
+            let _ = fs::File::options()
+                .write(true)
+                .open(&tmp)
+                .and_then(|f| f.set_modified(at));
+            fs::rename(&tmp, path).map_err(fail)?;
+        }
     }
     Ok(())
 }
 
-fn unrestored(what: &Path) -> impl Fn(io::Error) -> Unrestored + '_ {
-    move |e| Unrestored::Failed(format!("{}: {e}", what.display()))
-}
-
-/// Removes a handle's kept copies for good.
+/// Removes a snapshot for good: its manifest, the refs that held its git changes, and the stored files no other
+/// snapshot needs.
 pub fn discard(kept: &Path, handle: &Handle) {
-    let _ = fs::remove_dir_all(kept.join(handle.id.to_string()));
-    for entry in &handle.entries {
-        if let Entry::Git {
-            repo, reference, ..
-        } = entry
-        {
-            let _ = git(repo, &["update-ref", "-d", reference]);
+    if let Some(snapshot) = read_snapshot(kept, handle.id) {
+        drop_refs(&snapshot.scopes);
+    }
+    let _ = fs::remove_file(stored(kept, handle.id));
+    let _ = fs::remove_file(after_path(kept, handle.id));
+    collect(kept);
+}
+
+/// Every snapshot in the store with its id, or `None` when one cannot be read.
+fn snapshots(kept: &Path) -> Option<Vec<(Uuid, Snapshot)>> {
+    let mut all = Vec::new();
+    for e in fs::read_dir(kept.join(SNAPSHOTS))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(id) = name
+            .strip_suffix(".json")
+            .and_then(|n| Uuid::parse_str(n).ok())
+        else {
+            continue;
+        };
+        let snapshot = serde_json::from_slice(&fs::read(e.path()).ok()?).ok()?;
+        all.push((id, snapshot));
+    }
+    Some(all)
+}
+
+fn hashes(snapshot: &Snapshot) -> Vec<String> {
+    snapshot
+        .scopes
+        .iter()
+        .flat_map(|c| c.files.iter().filter_map(|f| f.hash.clone()))
+        .collect()
+}
+
+/// Removes every stored file no snapshot names.
+fn collect(kept: &Path) {
+    // A snapshot this cannot read (one being written) might name any file: keep everything rather than guess.
+    let Some(all) = snapshots(kept) else {
+        return;
+    };
+    let named: HashSet<String> = all.iter().flat_map(|(_, s)| hashes(s)).collect();
+    for dir in fs::read_dir(kept.join(OBJECTS))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if dir.file_name() == "tmp" {
+            continue;
+        }
+        for e in fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+            if !named.contains(&e.file_name().to_string_lossy().into_owned()) {
+                let _ = fs::remove_file(e.path());
+            }
         }
     }
 }
 
-/// The room a handle's kept copies take. A file still linked elsewhere takes none of its own.
+/// The bytes of stored files only this snapshot names: what removing it frees.
 pub fn room(kept: &Path, handle: &Handle) -> u64 {
-    fn walk(path: &Path) -> u64 {
-        let Ok(meta) = path.symlink_metadata() else {
-            return 0;
-        };
-        if meta.is_dir() {
-            return fs::read_dir(path)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| walk(&e.path()))
-                .sum();
-        }
-        if meta.nlink() > 1 { 0 } else { meta.len() }
-    }
-    walk(&kept.join(handle.id.to_string()))
+    let Some(own) = read_snapshot(kept, handle.id) else {
+        return 0;
+    };
+    let others: HashSet<String> = snapshots(kept)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(id, _)| *id != handle.id)
+        .flat_map(|(_, s)| hashes(&s))
+        .collect();
+    let mut seen = HashSet::new();
+    own.scopes
+        .iter()
+        .flat_map(|c| &c.files)
+        .filter_map(|f| f.hash.as_ref().map(|h| (h, f.size)))
+        .filter(|(h, _)| !others.contains(*h) && seen.insert((*h).clone()))
+        .map(|(_, size)| size)
+        .sum()
+}
+
+/// The bytes all stored files take.
+pub fn store_size(kept: &Path) -> u64 {
+    fs::read_dir(kept.join(OBJECTS))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|d| d.file_name() != "tmp")
+        .flat_map(|d| fs::read_dir(d.path()).into_iter().flatten().flatten())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::*;
-
-    struct Room { root: PathBuf, work: PathBuf, home: PathBuf, scratch: PathBuf, kept: PathBuf }
-
-    impl Room {
-        fn new() -> Self {
-            let root = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("lina-keep-{}", Uuid::new_v4().simple()));
-            let [work, home, scratch, kept] = ["work", "home", "scratch", "kept"].map(|n| root.join(n));
-            for d in [&work, &home, &scratch, &kept] { fs::create_dir_all(d).unwrap(); }
-            Self { root, work, home, scratch, kept }
-        }
-        fn place(&self) -> Place<'_> { Place { workdir: &self.work, home: Some(&self.home), scratch: Some(&self.scratch), kept: &self.kept } }
-        fn put(&self, files: &[(&str, &str)]) {
-            for (name, text) in files {
-                let p = self.work.join(name);
-                fs::create_dir_all(p.parent().unwrap()).unwrap();
-                fs::write(p, text).unwrap();
-            }
-        }
-        fn sh(&self, text: &str) {
-            let out = Command::new("bash").args(["-c", text]).current_dir(&self.work).env("HOME", &self.home)
-                .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
-            assert!(out.status.success(), "{text}: {}", String::from_utf8_lossy(&out.stderr));
-        }
-        fn repo(&self) {
-            self.sh("git init -q && git config user.name t && git config user.email t@example.com && git config gc.auto 0 \
-                     && echo one > f && git add f && git commit -qm one && echo two > f && echo staged > g && git add g");
-        }
-        /// Every file under the work folder but `.git`, with its bytes.
-        fn files(&self) -> BTreeMap<String, Vec<u8>> {
-            fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
-                for e in fs::read_dir(dir).unwrap().flatten() {
-                    let p = e.path();
-                    if p.file_name() == Some(".git".as_ref()) { continue; }
-                    let rel = p.strip_prefix(base).unwrap().display().to_string();
-                    if p.is_dir() { out.insert(format!("{rel}/"), Vec::new()); walk(&p, base, out); } else { out.insert(rel, fs::read(&p).unwrap()); }
-                }
-            }
-            let mut out = BTreeMap::new();
-            walk(&self.work, &self.work, &mut out);
-            out
-        }
-        fn kept(&self, text: &str) -> Handle {
-            command(text, &self.place(), true).unwrap().unwrap_or_else(|| panic!("nothing kept for {text}"))
-        }
-        /// Runs `text` after keeping, then undoes it, and gives the files before, after the command, and after the undo.
-        fn round(&self, text: &str) -> (Handle, [BTreeMap<String, Vec<u8>>; 3]) {
-            let before = self.files();
-            let mut handle = self.kept(text);
-            self.sh(text);
-            let ran = self.files();
-            handle.after = Some(prints(&handle.entries));
-            restore(&self.kept, &handle).unwrap_or_else(|e| panic!("{text}: {e:?}"));
-            (handle, [before, ran, self.files()])
-        }
-    }
-
-    impl Drop for Room { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); } }
-
-    const TREE: &[(&str, &str)] = &[("data/a.txt", "alpha"), ("data/deep/b.txt", "beta"), ("data/keep.md", "kept"), ("notes.txt", "old notes")];
-
-    #[test]
-    fn each_delete_form_is_kept_by_a_link_and_undone_byte_for_byte() {
-        for text in [
-            "rm -r data", "rm -rf data notes.txt", "rm notes.txt", "find data -name '*.txt' -delete",
-            "find data -name '*.txt' -exec rm {} +", "ls data/*.txt | xargs rm", "cd data && rm -r deep", "cd data && cd deep && rm b.txt",
-            "echo 'data/a.txt notes.txt' | xargs rm", "printf '%s\\n' notes.txt data/keep.md | xargs rm", "cd data/deep && ls | xargs rm",
-        ] {
-            let room = Room::new();
-            room.put(TREE);
-            let (handle, [before, ran, undone]) = room.round(text);
-            assert_ne!(before, ran, "{text} deleted nothing");
-            assert_eq!(before, undone, "{text}");
-            assert!(handle.entries.iter().all(|e| matches!(e, Entry::Path { how: How::Linked, .. })), "{text}: {handle:?}");
-        }
-        let room = Room::new();
-        room.repo();
-        room.put(&[("build/out.o", "object"), ("loose.txt", "untracked")]);
-        let (handle, [before, ran, undone]) = room.round("git clean -f -d");
-        assert!(!ran.contains_key("loose.txt") && before == undone, "{handle:?}");
-        // A second -f also deletes a nested repository, so the dry run that names the targets must carry it too.
-        let room = Room::new();
-        room.repo();
-        room.sh("mkdir nested && git -C nested init -q && echo inner > nested/x");
-        let (handle, [before, ran, undone]) = room.round("git clean -ffd");
-        assert!(!ran.contains_key("nested/x") && before == undone, "{handle:?}");
-        // Git quotes a name that holds a quote, a backslash or a newline in its dry run, whatever core.quotePath says.
-        let room = Room::new();
-        room.repo();
-        room.put(&[("a\"b", "quote"), ("back\\slash", "backslash"), ("new\nline", "newline"), ("caf\u{e9}", "accent")]);
-        let (handle, [before, ran, undone]) = room.round("git clean -f");
-        assert!(!ran.contains_key("a\"b") && before == undone, "{handle:?}");
-    }
-
-    #[test]
-    fn each_overwrite_form_keeps_the_old_file() {
-        for text in [
-            "echo new > notes.txt", "echo more >> notes.txt", "printf x | tee notes.txt", "cp other.txt notes.txt",
-            "mv other.txt notes.txt", "install -m 0644 other.txt notes.txt", "sed -i.bak 's/old/new/' notes.txt",
-            "perl -pi -e 's/old/new/' notes.txt", "cp other.txt data/", "cp src/*.txt data/",
-        ] {
-            let room = Room::new();
-            room.put(&[("notes.txt", "old notes"), ("other.txt", "other"), ("data/other.txt", "old other"), ("src/other.txt", "new other")]);
-            let (handle, [before, ran, undone]) = room.round(text);
-            let changed = if text.contains(" data") { "data/other.txt" } else { "notes.txt" };
-            assert_ne!(before[changed], ran[changed], "{text}");
-            assert_eq!(before[changed], undone[changed], "{text}");
-            assert!(handle.entries.iter().all(|e| matches!(e, Entry::Path { how: How::Copied, .. })), "{text}: {handle:?}");
-        }
-    }
-
-    #[test]
-    fn a_copy_with_no_target_folder_keeps_the_folder_it_writes_over() {
-        let files = [("data/other.txt", "old other"), ("src/other.txt", "new other")];
-        let room = Room::new();
-        room.put(&files);
-        let handle = room.kept("cp -rT src data");
-        assert!(matches!(&handle.entries[..], [Entry::Path { path, .. }] if *path == room.work.join("data")), "{handle:?}");
-        // Only GNU cp has -T.
-        if cfg!(target_os = "linux") {
-            let room = Room::new();
-            room.put(&files);
-            let (_, [before, ran, undone]) = room.round("cp -rT src data");
-            assert_ne!(before["data/other.txt"], ran["data/other.txt"]);
-            assert_eq!(before, undone);
-        }
-    }
-
-    #[test]
-    fn a_deleted_file_with_another_name_is_copied_so_an_edit_there_cannot_change_the_copy() {
-        let room = Room::new();
-        room.put(&[("a.txt", "old")]);
-        room.sh("ln a.txt b.txt");
-        let mut handle = room.kept("rm a.txt");
-        assert!(matches!(&handle.entries[..], [Entry::Path { how: How::Copied, .. }]), "{handle:?}");
-        room.sh("rm a.txt");
-        handle.after = Some(prints(&handle.entries));
-        room.sh("echo newer > b.txt");
-        restore(&room.kept, &handle).unwrap();
-        assert_eq!(fs::read_to_string(room.work.join("a.txt")).unwrap(), "old");
-    }
-
-    #[test]
-    fn a_parent_step_after_a_symlink_names_the_folder_the_link_points_into() {
-        let room = Room::new();
-        fs::create_dir_all(room.root.join("other/sub")).unwrap();
-        fs::write(room.root.join("other/victim"), "far").unwrap();
-        symlink(room.root.join("other/sub"), room.work.join("link")).unwrap();
-        let handle = room.kept("rm link/../victim");
-        assert!(matches!(&handle.entries[..], [Entry::Path { path, .. }] if *path == room.root.join("other/victim")), "{handle:?}");
-    }
-
-    #[test]
-    fn a_write_through_a_symlink_keeps_the_file_it_points_to() {
-        for text in ["printf new > link.txt", "mv other.txt link.txt", "cp other.txt link.txt"] {
-            let room = Room::new();
-            room.put(&[("real.txt", "old real"), ("other.txt", "other")]);
-            symlink("real.txt", room.work.join("link.txt")).unwrap();
-            let (_, [before, ran, undone]) = room.round(text);
-            assert_ne!(before, ran, "{text}");
-            assert_eq!((&before["link.txt"], &before["real.txt"]), (&undone["link.txt"], &undone["real.txt"]), "{text}");
-            assert!(room.work.join("link.txt").symlink_metadata().unwrap().file_type().is_symlink(), "{text}");
-        }
-    }
-
-    #[test]
-    fn dropped_uncommitted_changes_are_kept_as_a_stash() {
-        for text in ["git reset --hard", "git reset --hard HEAD~0", "git checkout -- f", "git checkout ."] {
-            let room = Room::new();
-            room.repo();
-            let (handle, [before, ran, undone]) = room.round(text);
-            assert_eq!((before["f"].as_slice(), ran["f"].as_slice()), (&b"two\n"[..], &b"one\n"[..]), "{text}");
-            assert_eq!(before, undone, "{text}");
-            assert!(matches!(&handle.entries[..], [Entry::Git { .. }]), "{text}: {handle:?}");
-        }
-        let room = Room::new();
-        room.repo();
-        room.sh("git stash -q && echo three > h && git add h && git commit -qm three && git stash pop -q");
-        let (_, [before, ran, undone]) = room.round("git reset --hard HEAD~1");
-        assert!(ran["f"] == b"one\n" && !ran.contains_key("h"));
-        assert_eq!(before, undone);
-        assert_eq!(fs::read_to_string(room.work.join("f")).unwrap(), "two\n");
-        let clean = Room::new();
-        clean.repo();
-        clean.sh("git commit -qam all");
-        assert_eq!(command("git reset --hard", &clean.place(), true), Ok(None));
-        // A file the index does not track but the commit written out does: the reset writes over it, and no stash holds it.
-        let room = Room::new();
-        room.repo();
-        room.sh("git commit -qam two && git rm -q f && git commit -qm gone && echo mine > f");
-        let (_, [before, ran, undone]) = room.round("git reset --hard HEAD~1");
-        assert_eq!((before["f"].as_slice(), ran["f"].as_slice()), (&b"mine\n"[..], &b"two\n"[..]));
-        assert_eq!(before, undone);
-    }
-
-    #[test]
-    fn a_repository_whose_changes_cannot_be_stashed_keeps_nothing_and_asks() {
-        let room = Room::new();
-        room.repo();
-        room.sh("git commit -qam two && git switch -qc side && echo side > f && git commit -qam side && git switch -q - \
-                 && echo main > f && git commit -qam main && (git merge -q side || true)");
-        assert!(matches!(command("git reset --hard", &room.place(), true), Err(Unkept::Failed(_))));
-    }
-
-    #[test]
-    fn git_probes_get_none_of_the_cores_environment_and_run_no_fsmonitor() {
-        let room = Room::new();
-        room.repo();
-        let (seen, ran) = (room.root.join("env.txt"), room.root.join("fsmonitor.ran"));
-        room.sh(&format!(
-            "echo '* filter=spy' > .gitattributes && git config filter.spy.clean 'env >> {}; cat' && git config core.fsmonitor 'touch {}'",
-            seen.display(), ran.display()
-        ));
-        room.kept("git reset --hard");
-        let env = fs::read_to_string(&seen).expect("the clean filter ran, so the probe's environment is seen");
-        assert!(env.contains("PATH=") && !env.contains("CARGO_"), "{env}");
-        assert!(!ran.exists());
-    }
-
-    #[test]
-    fn an_undo_never_lands_on_a_newer_change() {
-        for (text, later) in [("rm -r data", "mkdir data && echo new > data/a.txt"), ("echo new > notes.txt", "echo newer > notes.txt")] {
-            let room = Room::new();
-            room.put(TREE);
-            let mut handle = room.kept(text);
-            assert_eq!(restore(&room.kept, &handle), Err(Unrestored::Unsettled));
-            room.sh(text);
-            handle.after = Some(prints(&handle.entries));
-            room.sh(later);
-            let newer = room.files();
-            let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else { panic!("{text}: restored over {later}") };
-            assert_eq!(paths.len(), 1, "{text}");
-            assert_eq!(room.files(), newer, "{text}: changed by a refused undo");
-        }
-        let room = Room::new();
-        room.repo();
-        let mut handle = room.kept("git reset --hard");
-        room.sh("git reset --hard");
-        handle.after = Some(prints(&handle.entries));
-        room.sh("echo later > f");
-        assert!(matches!(restore(&room.kept, &handle), Err(Unrestored::Changed(_))));
-        assert_eq!(fs::read_to_string(room.work.join("f")).unwrap(), "later\n");
-        // A file left dirty by the command and edited again keeps its status, and still counts as changed.
-        let room = Room::new();
-        room.repo();
-        room.sh("git commit -qm g && echo dirty > g");
-        let mut handle = room.kept("git checkout -- f");
-        room.sh("git checkout -- f");
-        handle.after = Some(prints(&handle.entries));
-        room.sh("echo newer > g");
-        assert!(matches!(restore(&room.kept, &handle), Err(Unrestored::Changed(_))));
-        assert_eq!(fs::read_to_string(room.work.join("g")).unwrap(), "newer\n");
-    }
-
-    #[test]
-    fn what_no_word_names_is_cloned_or_still_asks() {
-        let room = Room::new();
-        room.put(TREE);
-        let text = "rm -rf \"$TARGET\"";
-        assert_eq!(command(text, &room.place(), false), Ok(None));
-        let probe = room.root.join("probe");
-        let clones = clone(&room.work, &probe).is_ok();
-        match command(text, &room.place(), true) {
-            Ok(Some(h)) => {
-                assert!(clones);
-                assert!(matches!(&h.entries[..], [Entry::Path { how: How::Cloned, path, .. }] if *path == room.work));
-            }
-            other => assert!(!clones && other == Err(Unkept::Unnamed), "{other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_scratch_folder_the_home_and_the_kept_copies_are_not_kept() {
-        let room = Room::new();
-        fs::write(room.scratch.join("draft"), "x").unwrap();
-        let scratch = format!("rm -rf {}/draft", room.scratch.display());
-        assert_eq!(command(&scratch, &room.place(), true), Ok(None));
-        assert_eq!(command("rm -rf ~/", &room.place(), true), Err(Unkept::Inside(room.home.clone())));
-        let kept = format!("rm -rf {}", room.kept.display());
-        assert!(matches!(command(&kept, &room.place(), true), Err(Unkept::Inside(_))));
-        assert_eq!(command("ls -la", &room.place(), true), Ok(None));
-    }
-}
+#[path = "keep/tests.rs"]
+mod tests;

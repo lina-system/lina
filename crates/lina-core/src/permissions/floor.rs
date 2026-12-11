@@ -22,7 +22,7 @@ pub const FLOOR: &[(Ground, &[&str])] = &[
     (Ground::Delivery, &["mail_send", "secret_upload", "secret_share"]),
     (Ground::Irreversible, &[
         "git_force_push", "git_remote_delete", "repo_delete", "secret_delete", "sql_drop", "sql_truncate", "sql_delete",
-        "format_filesystem", "block_device",
+        "format_filesystem", "block_device", "unkept",
     ]),
 ];
 
@@ -55,11 +55,12 @@ mod tests {
             ("mail_send", Ground::Delivery), ("secret_upload", Ground::Delivery), ("secret_share", Ground::Delivery),
             ("git_force_push", Ground::Irreversible), ("git_remote_delete", Ground::Irreversible), ("repo_delete", Ground::Irreversible),
             ("secret_delete", Ground::Irreversible), ("sql_drop", Ground::Irreversible), ("format_filesystem", Ground::Irreversible),
+            ("unkept", Ground::Irreversible),
         ] { assert_eq!(ground(code), Some(g), "{code}"); }
         for code in ["git_branch_force", "recursive_delete", "git_reset_hard", "world_writable", "system_service", "pipe_to_shell"] {
             assert_eq!(ground(code), None, "{code}");
         }
-        let known = |c: &str| command::why(c).is_some() || ["secret_share", "secret_delete"].contains(&c);
+        let known = |c: &str| command::why(c).is_some() || ["secret_share", "secret_delete", "unkept"].contains(&c);
         for (_, codes) in FLOOR { for c in *codes { assert!(known(c), "{c} names no card"); } }
     }
 

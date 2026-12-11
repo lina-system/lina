@@ -81,3 +81,31 @@ async fn an_approved_delete_keeps_its_files_and_is_undone_from_its_row() {
     assert!(undone.is_ok(), "{undone:?}");
     assert_eq!(files(&outside), before);
 }
+
+#[tokio::test]
+async fn a_command_whose_scope_is_too_large_to_keep_asks_on_its_own_card() {
+    let outside = scratch("kept_too_large");
+    fs::write(outside.join("a.txt"), "a").unwrap();
+    fs::write(outside.join("b.txt"), "b").unwrap();
+    // It writes only in its scratch folder, so no rule asks; it names a folder the core then cannot keep in one file.
+    let cmd = format!(r#"ls {} > "$TMPDIR/list""#, outside.display());
+    let db = alpha_db("kept_too_large");
+    let m = Magpie::start(
+        rs! { bash("call_ls", &cmd), says("Asked."), bash("call_ls", &cmd), says("Done.") },
+    );
+    let core = Core::start_with(&db, &m, &[("LINA_KEEP_MOST_FILES", "1")]);
+    say(&core, "List it.").await;
+    if lina_core::wire::landlock::available() {
+        // The terminal is held to its scratch folder, so nothing needs keeping and nothing asks.
+        assert_eq!(ended_turns(&db, 1).await, ["complete"]);
+        return;
+    }
+    let cs = on_person(&core).await;
+    assert!(
+        cs.len() == 1 && vs(&cs[0], "title").contains("too large to keep"),
+        "{cs:?}"
+    );
+    assert!(cs[0].to_string().contains("ls "), "{cs:?}");
+    ans_ok(&core, vs(&cs[0], "id"), json!({"option": "approve"})).await;
+    assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+}

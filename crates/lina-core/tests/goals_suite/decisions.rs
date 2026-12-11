@@ -43,7 +43,7 @@ async fn kept(s: &Store, core: &Core, work: &Path, command: &str) -> (i64, Handl
         scratch: None,
         kept: &kept,
     };
-    let handle = keep::command(command, &place, true).unwrap().unwrap();
+    let handle = keep::command(command, &place).unwrap().unwrap();
     let id = s
         .scoped(&AgentId::new("alpha"), async |tx| {
             decision::kept(
@@ -61,8 +61,8 @@ async fn kept(s: &Store, core: &Core, work: &Path, command: &str) -> (i64, Handl
     (id, handle)
 }
 
-async fn settle(s: &Store, id: i64, handle: &Handle) {
-    let after = keep::prints(&handle.entries);
+async fn settle(s: &Store, core: &Core, id: i64, handle: &Handle) {
+    let after = keep::prints(&core.home.join(keep::FOLDER), handle);
     s.scoped(&AgentId::new("alpha"), async |tx| {
         decision::settle(tx, id, &after).await
     })
@@ -109,7 +109,7 @@ async fn a_kept_delete_is_undone_from_its_row_byte_for_byte_and_never_over_a_new
         "{st} {body}"
     );
 
-    settle(&s, id, &handle).await;
+    settle(&s, &core, id, &handle).await;
     fs::create_dir_all(work.join("data")).unwrap();
     fs::write(work.join("data/new.txt"), "newer").unwrap();
     let (st, body) = undo(&core, id).await;
@@ -211,13 +211,12 @@ async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_r
     };
     assert_eq!(removed(&s).await, vec![rows[0].0, rows[1].0]);
     assert!(
-        !kept.join(rows[0].1.id.to_string()).exists()
-            && kept.join(rows[2].1.id.to_string()).exists()
+        !keep::stored(&kept, rows[0].1.id).exists() && keep::stored(&kept, rows[2].1.id).exists()
     );
     // A day later than its time, the last one goes too.
     decision::sweep_within(&s, &kept, now + 7200, Duration::from_secs(3600), 1 << 30).await;
     assert_eq!(removed(&s).await, vec![rows[0].0, rows[1].0, rows[2].0]);
-    assert!(!kept.join(rows[2].1.id.to_string()).exists());
+    assert!(!keep::stored(&kept, rows[2].1.id).exists());
     let (st, body) = undo(&core, rows[2].0).await;
     assert!(
         st == 409

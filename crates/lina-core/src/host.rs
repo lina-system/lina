@@ -25,7 +25,7 @@ use crate::permissions::ask::todo::{Todo, content_version};
 use crate::permissions::ask::{Question, act_key, grant};
 use crate::permissions::decision;
 use crate::permissions::floor;
-use crate::permissions::keep::{self, Entry, Place};
+use crate::permissions::keep::{self, Place, Unkept};
 use crate::permissions::policy::{self, Roots, Rule, command};
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::tools::Tools;
@@ -88,7 +88,7 @@ pub struct Host<'a> {
 pub struct Settling {
     call: String,
     decision: i64,
-    entries: Vec<Entry>,
+    handle: keep::Handle,
 }
 
 impl Host<'_> {
@@ -160,7 +160,9 @@ impl Host<'_> {
 
     async fn settle(&self, due: Vec<Settling>) {
         for s in due {
-            let after = tokio::task::spawn_blocking(move || keep::prints(&s.entries))
+            let kept = self.home.join(keep::FOLDER);
+            let handle = s.handle.clone();
+            let after = tokio::task::spawn_blocking(move || keep::prints(&kept, &handle))
                 .await
                 .unwrap_or_default();
             if let Err(error) = self
@@ -172,12 +174,12 @@ impl Host<'_> {
         }
     }
 
-    /// Keeps a copy of what `text` deletes or writes over and writes its decision row. False only when `strict` and no
-    /// copy could be kept, as for a command that asked before the copy (lina#609). A held terminal changes nothing
-    /// outside its scratch folder, which is disposable, so there is nothing to keep.
-    async fn keep(&self, call: &str, text: &str, strict: bool) -> bool {
-        if landlock::available() && self.scratch.is_some() {
-            return true;
+    /// Keeps a snapshot of what `text` may change and writes its decision row (lina#609). Nothing is kept for a
+    /// command that only reads, or where the terminal is held to its scratch folder, which is disposable. An error is
+    /// a command whose snapshot could not be kept, which then asks.
+    async fn keep(&self, call: &str, text: &str) -> Result<(), Unkept> {
+        if (landlock::available() && self.scratch.is_some()) || command::scope::read_only(text) {
+            return Ok(());
         }
         let kept_in = self.home.join(keep::FOLDER);
         let (owned, workdir, scratch, store) = (
@@ -194,19 +196,12 @@ impl Host<'_> {
                 scratch: scratch.as_deref(),
                 kept: &store,
             };
-            keep::command(&owned, &place, strict)
+            keep::command(&owned, &place)
         })
-        .await;
-        let handle = match made {
-            Ok(Ok(Some(handle))) => handle,
-            Ok(Ok(None)) => return true,
-            Ok(Err(unkept)) => {
-                if !strict {
-                    eprintln!("lina-core: {}", unkept.why());
-                }
-                return !strict;
-            }
-            Err(_) => return !strict,
+        .await
+        .unwrap_or_else(|e| Err(Unkept::Failed(e.to_string())));
+        let Some(handle) = made? else {
+            return Ok(());
         };
         let rules = command::asked_codes(text);
         match self
@@ -222,14 +217,16 @@ impl Host<'_> {
                     .push(Settling {
                         call: call.to_owned(),
                         decision: id,
-                        entries: handle.entries,
+                        handle,
                     });
-                true
+                Ok(())
             }
             Err(error) => {
                 report(&error);
                 keep::discard(&kept_in, &handle);
-                !strict
+                Err(Unkept::Failed(
+                    "its decision row could not be written".into(),
+                ))
             }
         }
     }
@@ -255,35 +252,52 @@ impl Host<'_> {
             Rule::Block(reason) => return Verdict::Block { reason },
             Rule::Card(question) => Some(question),
             Rule::Keep(question) => match text {
-                Some(text) if self.keep(&ask.call, text, true).await => return Verdict::Allow,
+                Some(text) if self.keep(&ask.call, text).await.is_ok() => return Verdict::Allow,
                 _ => Some(question),
             },
         };
+        let Some(text) = text else {
+            return match question {
+                Some(question) => self.asked(ask, &question).await,
+                None => Verdict::Allow,
+            };
+        };
         if let Some(question) = question {
-            let args = Value::Object(ask.arguments.clone());
-            let targets = ask.targets.as_deref().unwrap_or_default();
-            match self
-                .granted(&ask.call, &ask.tool, &args, targets, &question)
-                .await
-            {
-                Ok(true) => {}
-                Ok(false) => {
-                    return Verdict::Block {
-                        reason: CARD.to_owned(),
-                    };
-                }
-                Err(error) => {
-                    report(&error);
-                    return Verdict::Block {
-                        reason: UNKEPT.to_owned(),
-                    };
+            let verdict = self.asked(ask, &question).await;
+            if matches!(verdict, Verdict::Allow) {
+                // The person said yes to the act itself, so it runs even where no copy can be kept.
+                let _ = self.keep(&ask.call, text).await;
+            }
+            return verdict;
+        }
+        match self.keep(&ask.call, text).await {
+            Ok(()) => Verdict::Allow,
+            Err(unkept) => {
+                self.asked(ask, &policy::unkept_card(text, &unkept.why()))
+                    .await
+            }
+        }
+    }
+
+    /// The person's answer to `question` for this call: a grant lets it run, and none yet opens its card.
+    async fn asked(&self, ask: &Ask, question: &Question) -> Verdict {
+        let args = Value::Object(ask.arguments.clone());
+        let targets = ask.targets.as_deref().unwrap_or_default();
+        match self
+            .granted(&ask.call, &ask.tool, &args, targets, question)
+            .await
+        {
+            Ok(true) => Verdict::Allow,
+            Ok(false) => Verdict::Block {
+                reason: CARD.to_owned(),
+            },
+            Err(error) => {
+                report(&error);
+                Verdict::Block {
+                    reason: UNKEPT.to_owned(),
                 }
             }
         }
-        if let Some(text) = text {
-            self.keep(&ask.call, text, false).await;
-        }
-        Verdict::Allow
     }
 
     async fn answer(&self, call: &Call) -> Value {

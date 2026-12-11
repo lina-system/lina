@@ -5,8 +5,8 @@
 
 mod normalize;
 mod patterns;
-pub mod reach;
 mod scan;
+pub mod scope;
 mod words;
 mod writes;
 

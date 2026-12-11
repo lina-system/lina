@@ -191,11 +191,11 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             scratch: None,
             kept: &kept,
         };
-        let handle = permissions::keep::command("rm notes.txt", &place, true)
+        let handle = permissions::keep::command("rm notes.txt", &place)
             .unwrap()
             .unwrap();
         fs::remove_file(work.join("notes.txt")).unwrap();
-        let after = permissions::keep::prints(&handle.entries);
+        let after = permissions::keep::prints(&kept, &handle);
         store
             .scoped(&AgentId::new("alpha"), async |tx| {
                 let id = permissions::decision::kept(

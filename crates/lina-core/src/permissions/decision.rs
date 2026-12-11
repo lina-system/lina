@@ -1,9 +1,9 @@
 //! The decision rows of Permissions (`permissions.decisions`, lina#607): what was decided without asking the person,
 //! what it rested on, and the handle that undoes it. Nothing here tells the person: the rows are there to read.
 //!
-//! The first kind is a copy kept before a command deletes or writes over files (crate::permissions::keep). An undo
-//! puts that copy back once every path still looks as the command left it, and is a row of its own; so is the
-//! removal of a copy after [`keep::KEPT_FOR`] or above [`keep::MOST_ROOM`].
+//! The first kind is a snapshot kept before a command that may write runs (crate::permissions::keep). An undo puts
+//! its scopes back once each still looks as the command left it, and is a row of its own; so is the removal of a
+//! snapshot after [`keep::KEPT_FOR`] or while the store takes more than [`keep::MOST_ROOM`].
 
 use std::path::Path;
 use std::time::Duration;
@@ -12,11 +12,11 @@ use serde_json::{Value, json};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::permissions::keep::{self, Entry, Handle, Unrestored};
+use crate::permissions::keep::{self, Handle, Unrestored};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
 const KEPT: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence, undo)
-    VALUES ($1, $2, 'kept', $3, 'ran it after keeping a copy of what it changes', $4, $5) RETURNING decision_id";
+    VALUES ($1, $2, 'kept', $3, 'ran it after keeping a snapshot of what it may change', $4, $5) RETURNING decision_id";
 const SETTLE: &str = "UPDATE permissions.decisions SET undo = jsonb_set(undo, '{after}', $2)
     WHERE decision_id = $1 AND NOT undo ? 'after'";
 const ROW: &str = "SELECT agent_id, what, undo, spent_by FROM permissions.decisions WHERE decision_id = $1 FOR UPDATE";
@@ -38,12 +38,9 @@ pub async fn kept(
     handle: &Handle,
 ) -> Result<i64, StoreError> {
     let paths: Vec<String> = handle
-        .entries
+        .roots
         .iter()
-        .map(|e| match e {
-            Entry::Path { path, .. } => path.display().to_string(),
-            Entry::Git { repo, .. } => format!("uncommitted changes of {}", repo.display()),
-        })
+        .map(|r| r.path.display().to_string())
         .collect();
     let evidence = json!({"rules": rules, "kept": paths});
     let undo = serde_json::to_value(handle).expect("a handle serializes");
@@ -160,7 +157,7 @@ async fn spend(
     Ok(by)
 }
 
-/// Removes kept copies older than [`keep::KEPT_FOR`], then the oldest while all of them take more than
+/// Removes kept snapshots older than [`keep::KEPT_FOR`], then the oldest while the store takes more than
 /// [`keep::MOST_ROOM`]. Each removal is a row; the files go once that row is written.
 pub async fn sweep(store: &Store, kept: &Path, now: i64) {
     sweep_within(store, kept, now, keep::KEPT_FOR, keep::MOST_ROOM).await;
@@ -180,28 +177,29 @@ pub async fn sweep_within(
         Ok(rows) => rows,
         Err(error) => return crate::store::report(&error),
     };
-    let found: Vec<(i64, Handle, i64, u64)> = rows
+    let found: Vec<(i64, Handle, i64)> = rows
         .iter()
         .filter_map(|r| {
             let handle: Handle = serde_json::from_value(r.get::<_, Value>(1)).ok()?;
-            let room = keep::room(kept, &handle);
-            Some((r.get(0), handle, r.get(2), room))
+            Some((r.get(0), handle, r.get(2)))
         })
         .collect();
-    let mut total: u64 = found.iter().map(|f| f.3).sum();
+    // Snapshots share stored files, so the room is the store's, read again after each removal.
+    let mut total = keep::store_size(kept);
     let oldest = now - i64::try_from(most_age.as_secs()).unwrap_or(i64::MAX);
-    for (decision, handle, at, room) in found {
+    for (decision, handle, at) in found {
         let choice = if at < oldest {
             format!("removed it after {} days", most_age.as_secs() / 86_400)
         } else if total > most_room {
             format!(
-                "removed it, the oldest, so the kept copies take at most {} GiB",
+                "removed it, the oldest, so the kept snapshots take at most {} GiB",
                 most_room >> 30
             )
         } else {
             continue;
         };
-        let what = format!("the kept copy of decision {decision}");
+        let room = keep::room(kept, &handle);
+        let what = format!("the kept snapshot of decision {decision}");
         let written = store
             .shared(async |tx| {
                 spend(
@@ -218,7 +216,7 @@ pub async fn sweep_within(
         match written {
             Ok(_) => {
                 keep::discard(kept, &handle);
-                total = total.saturating_sub(room);
+                total = keep::store_size(kept);
             }
             Err(error) => crate::store::report(&error),
         }
