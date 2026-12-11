@@ -14,7 +14,10 @@ from tests.ci import _gha_expr as gha
 
 _REPO = Path(__file__).resolve().parents[2]
 _JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
-_ALL_LANES = {"core": "true", "macos": "true", "helper": "true", "ci_scripts": "true", "app": "true"}
+_ALL_LANES = {
+    "core": "true", "macos": "true", "helper": "true", "ci_scripts": "true",
+    "app": "true", "contract": "true", "library": "true", "dev_red_fix": "false",
+}
 
 
 def _api(*, parents=("dev", "head"), entry_tree="t-head", behind_by=0, runs=None, total=None):
@@ -65,17 +68,21 @@ def test_a_failure_on_a_later_page_of_check_runs_still_counts():
     assert _tested(runs=runs) == ["Lint", "Rust tests (macOS)"]
 
 
-def _started(tested: str, detect: str = "success") -> set[str]:
-    ctx = {"github": {"event_name": "merge_group"},
-           "needs": {"detect": {"result": detect, "outputs": {**_ALL_LANES, "tested": tested}}},
+def _started(tested: str, detect: str = "success", *, event: str = "merge_group",
+             lanes: dict[str, str] | None = None) -> set[str]:
+    outputs = {**(_ALL_LANES if lanes is None else lanes), "tested": tested}
+    ctx = {"github": {"event_name": event},
+           "needs": {"detect": {"result": detect, "outputs": outputs}},
            "__status__": {"cancelled": False}}
     return {key for key, job in _JOBS.items() if gha.condition(job.get("if", "true"), ctx)}
 
 
 def test_the_queue_skips_exactly_the_jobs_named_as_passed():
     everything = _started("[]")
-    assert {"rust", "rust-macos", "app", "helper-macos", "ci-scripts"} <= everything
-    assert everything - _started('["Rust tests (macOS)", "App (build, test and capture)"]') == {"rust-macos", "app"}
+    assert {"rust", "rust-macos", "app", "helper-macos", "ci-scripts", "engine_contract", "engine_contract_goal"} <= everything
+    assert everything - _started(
+        '["Rust tests (macOS)", "App (build, test and capture)", "Engine contract", "Engine contract (goal)"]'
+    ) == {"rust-macos", "app", "engine_contract", "engine_contract_goal"}
 
 
 def test_lint_runs_on_every_entry():
@@ -86,5 +93,24 @@ def test_lint_runs_on_every_entry():
 def test_a_failed_detect_skips_nothing():
     ctx = {"github": {"event_name": "merge_group"}, "needs": {"detect": {"result": "failure", "outputs": {}}},
            "__status__": {"cancelled": False}}
-    assert {"rust", "rust-macos", "app", "ci-scripts"} <= {
+    assert {"rust", "rust-macos", "app", "ci-scripts", "engine_contract", "engine_contract_goal"} <= {
         key for key, job in _JOBS.items() if gha.condition(job.get("if", "true"), ctx)}
+
+
+def test_push_to_dev_runs_only_post_merge_jobs_and_no_merge_queue_duplicates():
+    assert _started("[]", event="push") == {"detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64"}
+
+
+def test_workflow_dispatch_runs_every_job():
+    assert _started("[]", event="workflow_dispatch") == set(_JOBS)
+
+
+def test_dev_red_fix_pr_runs_post_merge_jobs():
+    started = _started("[]", event="pull_request", lanes={**_ALL_LANES, "dev_red_fix": "true"})
+    assert {"rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64"} <= started
+    assert "app-arm64" not in started
+
+
+def test_app_arm64_skips_on_automated_events():
+    for event in ("pull_request", "merge_group", "push"):
+        assert "app-arm64" not in _started("[]", event=event)

@@ -143,7 +143,8 @@ def test_every_lane_reaches_the_composite_action():
     yaml = YAML(typ="safe")
     action = yaml.load(
         (_REPO / ".github/actions/detect-changes/action.yml").read_text(encoding="utf-8-sig"))
-    assert set(action["outputs"]) == set(LANES) == set(classify(["README.md"]))
+    assert set(action["outputs"]) == set(LANES) | {"dev_red_fix"}
+    assert set(LANES) == set(classify(["README.md"]))
 
 
 def _write_event(tmp_path, number: int | None = 88442) -> Path:

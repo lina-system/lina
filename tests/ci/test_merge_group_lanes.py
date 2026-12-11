@@ -39,4 +39,6 @@ def test_queue_entry_keeps_path_bound_lanes_from_the_diff():
 
 
 def test_empty_queue_diff_fails_open():
-    assert all(_lanes(_output([])).values())
+    lanes = _lanes(_output([]))
+    assert not lanes.pop("dev_red_fix")
+    assert all(lanes.values())

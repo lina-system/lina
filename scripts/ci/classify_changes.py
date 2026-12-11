@@ -95,8 +95,10 @@ def main() -> int:
     elif not files and (recovered := pull_request_changed_files()):
         print(f"compare API returned no files; recovered {len(recovered)} path(s) from the pull request files endpoint", file=sys.stderr)
         files = recovered
+    red_fix = DEV_RED_FIX_LABEL in pull_request_labels()
     lanes = classify(files)
-    lanes["macos"] = macos_lane(files, red_fix=DEV_RED_FIX_LABEL in pull_request_labels())
+    lanes["macos"] = macos_lane(files, red_fix=red_fix)
+    lanes["dev_red_fix"] = red_fix
     out = "\n".join(f"{key}={str(value).lower()}" for key, value in lanes.items())
     if dest := os.environ.get("GITHUB_OUTPUT"):
         with open(dest, "a", encoding="utf-8") as fh:

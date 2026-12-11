@@ -1,15 +1,14 @@
 name: CI
 
-# LINA CI (docs/ci.md). One workflow, one run per pull request or push: `detect` classifies the
-# diff once (scripts/ci/classify_changes.py) and the lanes a change cannot affect do not start a
-# runner. A manual run has no diff, so every lane runs (the classifier fails open). The lanes:
-# Lint on every change (including blob-size, Rust toolchain pin and supply-chain diff checks); the
-# Rust tests on Linux (any change outside app/), on Linux arm64 and on macOS; the app's jobs (app/
-# and the schema files under docs/api/ its types come from), with a build and test on Linux arm64;
-# LINA Helper (helper/); CI's own script tests (tests/ci); the tests of the skills' scripts
-# (library/); and Engine contract and Engine contract (goal) (any change outside app/). A push to
-# dev and a manual run also build the Linux binaries for x86_64 and arm64. A skipped job passes
-# its check.
+# LINA CI (docs/ci.md). One workflow, one run per pull request, merge-queue entry or push: `detect`
+# classifies the diff once (scripts/ci/classify_changes.py) and unaffected lanes skip. Pull
+# requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
+# supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
+# tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
+# (simulator), and macOS Rust tests when macOS paths change. A push to dev skips those merge-queue
+# checks on that already-verified commit and runs the post-merge checks and release builds instead:
+# Rust tests (macOS), Rust tests (Linux arm64), and Linux binaries (x64 and arm64). A manual run
+# (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
 #
 # Runners: GitHub-hosted (ubuntu-24.04, ubuntu-24.04-arm, macos-latest).
 
@@ -50,6 +49,8 @@ jobs:
       helper: ${{ steps.classify.outputs.helper }}
       # Rust tests (macOS) on a pull request or queue entry.
       macos: ${{ steps.classify.outputs.macos }}
+      # Pull request or queue entry carries the dev-red-fix label.
+      dev_red_fix: ${{ steps.classify.outputs.dev_red_fix }}
       ci_scripts: ${{ steps.classify.outputs.ci_scripts }}
       # Rust tests (Linux): any change outside app/.
       core: ${{ steps.classify.outputs.core }}
@@ -83,8 +84,10 @@ jobs:
         run: python3 scripts/ci/queue_tested.py
 
   lint:
-    # Required check. Runs on every change: it takes under a minute and never waits on detect.
+    # Required check. Runs on every pull request, merge-queue entry and manual run (never waits on
+    # detect). Skipped on push to dev because merge_group just ran it on the exact same commit.
     name: Lint
+    if: ${{ github.event_name != 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -163,7 +166,7 @@ jobs:
     # passes) for a change to app/ or engine/ alone.
     name: Rust tests (Linux)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -198,7 +201,7 @@ jobs:
     # key is engine.yml's, so one build serves both workflows.
     name: Engine contract
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -248,7 +251,7 @@ jobs:
     # new on the engine. A required check. Same lane, setup and add-on cache as Engine contract.
     name: Engine contract (goal)
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -293,12 +296,13 @@ jobs:
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test goal_suite --test todo_suite --test voice
 
   rust-arm64:
-    # The `rust` job's Clippy and tests on arm64 Linux. No `cargo fmt`: it does not depend on the
-    # architecture, and `rust` runs it. The core's tests start Postgres in Docker (the pgvector
-    # image is multi-arch).
+    # Post-merge Clippy and tests on arm64 Linux (push to dev, workflow_dispatch, or a dev-red-fix
+    # PR). Skipped on ordinary PRs and merge-queue entries where Rust tests (Linux) is the required
+    # Linux gate. No `cargo fmt`: it does not depend on the architecture, and `rust` runs it. The
+    # core's tests start Postgres in Docker (the pgvector image is multi-arch).
     name: Rust tests (Linux arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -323,7 +327,7 @@ jobs:
     # Runs when those paths or .github/ change, and when detect failed (fail open); skipped otherwise.
     name: CI script tests
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'CI script tests') && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'CI script tests') && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -347,7 +351,7 @@ jobs:
     # detect failed (fail open); skipped otherwise.
     name: Library script tests
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Library script tests') && (needs.detect.result != 'success' || needs.detect.outputs.library == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Library script tests') && (needs.detect.result != 'success' || needs.detect.outputs.library == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -454,7 +458,7 @@ jobs:
     # otherwise.
     name: LINA Helper (macOS)
     needs: detect
-    if: ${{ !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'LINA Helper (macOS)') && needs.detect.outputs.helper == 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'LINA Helper (macOS)') && (needs.detect.result != 'success' || needs.detect.outputs.helper == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -476,7 +480,7 @@ jobs:
     # otherwise.
     name: App (build, test and capture)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App (build, test and capture)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App (build, test and capture)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -545,10 +549,10 @@ jobs:
           if-no-files-found: ignore
 
   app-arm64:
-    # The app's install, tests and build on arm64 Linux.
+    # Manual-only until App build (Linux arm64) is removed from the dev ruleset (#637): App
+    # (build, test and capture) already tests and builds the architecture-independent web bundle.
     name: App build (Linux arm64)
-    needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App build (Linux arm64)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     defaults:
@@ -578,7 +582,7 @@ jobs:
     # The glasses client on the maker's simulator, on the `app` lane. Not a required check.
     name: App glasses lens (simulator)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App glasses lens (simulator)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App glasses lens (simulator)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -616,11 +620,12 @@ jobs:
           if-no-files-found: error
 
   binaries-x64:
-    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev` and manual
-    # run, and kept for 7 days. Not a required check. Not built: `mcp-fixture` (a test fixture) and
-    # `lina-mock-magpie` (a mock model).
+    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev`, manual
+    # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
+    # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (x64)
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    needs: detect
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (x64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -644,11 +649,12 @@ jobs:
           if-no-files-found: error
 
   binaries-arm64:
-    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev` and manual
-    # run, and kept for 7 days. Not a required check. Not built: `mcp-fixture` (a test fixture) and
-    # `lina-mock-magpie` (a mock model).
+    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev`, manual
+    # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
+    # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (arm64)
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    needs: detect
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
