@@ -92,7 +92,11 @@ fn reads(words: &[String]) -> bool {
         return false;
     };
     match program.rsplit('/').next().unwrap_or_default() {
-        "find" => !args.iter().any(|a| FIND_ACTS.contains(&a.as_str())),
+        // An option the shell still expands (`-{delete,print}`, `-del*`) may become one of them when it runs.
+        "find" => !args.iter().any(|a| {
+            FIND_ACTS.contains(&a.as_str())
+                || (a.starts_with('-') && a.contains(['{', '*', '?', '[']))
+        }),
         "rg" => !args.iter().any(|a| a.starts_with("--pre")),
         "git" => {
             let mut rest = args.iter();
@@ -255,7 +259,7 @@ mod tests {
         }
         for text in ["rm x", "echo hi > f", "cat a >> b", "find . -delete", "find . -exec rm {} +", "git push", "git diff --output=x",
                      "ls $(rm x)", "ls `rm x`", "bash -c 'ls'", "python3 -c 'import os'", "sort -o f f", "rg --pre sh x",
-                     "ls; rm x", "X=1", "cat <(rm x)"] {
+                     "ls; rm x", "X=1", "cat <(rm x)", "find . -{delete,print}", "find . -del*", "find . -exec[d]ir rm {} +"] {
             assert!(!read_only(text), "{text}");
         }
     }
