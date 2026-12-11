@@ -182,6 +182,8 @@ pub enum ToEngine {
         when: When,
         /// Prepended before `text` in the user message on the turn-opening say.
         #[serde(skip_serializing_if = "Option::is_none")] notes: Option<String>,
+        /// The turn this say opens may end with no words: the engine does not ask the model again for a reply.
+        #[serde(skip_serializing_if = "std::ops::Not::not")] may_end_empty: bool,
     },
     Stop,
     /// `false` drops image parts from this and all later requests of the session.

@@ -53,7 +53,8 @@ const SETUP: &str =
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
         conversations.system_prompt, agents.timezone,
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
-        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting')
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -224,6 +225,8 @@ struct Setup {
     prompt: String,
     timezone: String,
     talk: bool,
+    /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
+    awaiting: bool,
     notes: String,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
@@ -383,6 +386,9 @@ pub async fn run(
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
         Some(Ok((setup, tools, servers, handle, mut reports, base))) => {
+            if setup.awaiting {
+                handle.may_end_empty();
+            }
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
             stream.talk = setup.talk;
             stream.scope = (setup.kind == Kind::Goal).then_some(turn.id);
@@ -642,6 +648,7 @@ async fn setup(
     );
     if kind == Kind::App {
         notes.extend(crate::permissions::ask::todo::withdrawn(tx, turn.id).await?);
+        notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     Ok(Setup {
         kind,
@@ -657,6 +664,7 @@ async fn setup(
         prompt: row.get(5),
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
+        awaiting: row.get(11),
         notes: notes.join("\n\n"),
         mcp: row.get(10),
         servers: Vec::new(),
@@ -1273,6 +1281,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
+            super::awaiting::stopped(tx, turn).await?;
             if super::interrupted(tx, turn).await? {
                 events::append(tx, &turn.agent).await?;
             }

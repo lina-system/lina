@@ -24,7 +24,8 @@ use crate::tools::Tools;
 /// one at a time and their replies are stored while they run, so replies are in `seq` order by `message_id`, while the
 /// owner's message of a waiting turn is stored early and does not count. A turn's notes, its skills note
 /// (crate::skills::note) and what the core's former hooks told the model (a `hook` row), are for the model only and
-/// stay out, as does the material that opens the turn of a goal's end (crate::goals::end).
+/// stay out, as does the material that opens the turn of a goal's end (crate::goals::end) and the opener of the turn that
+/// follows messages no reply has followed (crate::talk::awaiting).
 /// The messages the history shows, and each question a call put to the person (`talk.tool_calls`), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
@@ -49,7 +50,7 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
             FROM talk.messages LEFT JOIN talk.turns ON turns.turn_id = messages.turn_id
                 LEFT JOIN talk.turns AS asked ON asked.turn_id = (messages.native ->> 'asked_in')::uuid
             WHERE messages.agent_id = $1 AND messages.session_id = $2
-                AND (messages.native ?| array['skills', 'machines', 'hook', 'ended']) IS NOT TRUE) AS said
+                AND (messages.native ?| array['skills', 'machines', 'hook', 'ended', 'awaiting']) IS NOT TRUE) AS said
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
             OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
         UNION ALL

@@ -120,6 +120,8 @@ pub struct Session {
     asks: BTreeSet<String>,
     /// Values from `open.env`, longest first so longer secrets are masked before substrings.
     given: Vec<String>,
+    /// The next say may end its turn with no words ([`Self::may_end_empty`]).
+    empty_ok: bool,
 }
 
 impl Session {
@@ -128,7 +130,7 @@ impl Session {
         let mut given: Vec<String> = open.env.0.values().cloned().collect();
         given.sort_by_key(|v| Reverse(v.len()));
         let phase = Phase::Starting { open: Box::new(open), lines, said: Vec::new() };
-        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), given };
+        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), given, empty_ok: false };
         (s, vec![Act::Arm(Timer::Start)])
     }
 
@@ -201,7 +203,14 @@ impl Session {
     #[rustfmt::skip]
     pub fn say(&mut self, words: impl Into<Words>, when: When, notes: Option<String>) -> Vec<Act> {
         let Words { text, images } = words.into();
-        self.turn(ToEngine::Say { text, images, when, notes })
+        let may_end_empty = mem::take(&mut self.empty_ok);
+        self.turn(ToEngine::Say { text, images, when, notes, may_end_empty })
+    }
+
+    /// The turn the next say opens may end with no words; any later say does not.
+    pub fn may_end_empty(&mut self) -> Vec<Act> {
+        self.empty_ok = true;
+        Vec::new()
     }
 
     pub fn retry(&mut self, images: Option<bool>) -> Vec<Act> {

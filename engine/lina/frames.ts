@@ -29,7 +29,7 @@ export interface OpenFrame {
 	env: Record<string, string>; ended_lines: number;
 }
 
-export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[] }
+export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[]; may_end_empty?: boolean }
 export interface RetryFrame { type: "retry"; images?: false }
 export interface ToolResultFrame { type: "tool_result"; id: string; text: string; is_error: boolean }
 export interface VerdictFrame { type: "verdict"; id: string; verdict: "allow" | "block"; reason?: string }
@@ -152,7 +152,7 @@ export function parseCoreFrame(line: string): CoreFrame {
 		case "say": {
 			const when = str(frame, "when");
 			if (when !== "now" && when !== "after") throw malformed("say", `"when" is "now" or "after"`);
-			return { type: "say", text: str(frame, "text"), when, notes: opt(frame, "notes", isString, "a string"), images: imagesField(frame) };
+			return { type: "say", text: str(frame, "text"), when, notes: opt(frame, "notes", isString, "a string"), images: imagesField(frame), may_end_empty: opt(frame, "may_end_empty", isBool, "a boolean") };
 		}
 		case "stop": case "hold": return { type: frame.type };
 		case "retry":

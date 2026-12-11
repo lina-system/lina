@@ -28,10 +28,15 @@ pub fn external(kind: &str, grade: &str) -> bool {
 }
 
 pub fn block(items: &[Quoted<'_>]) -> String {
+    block_noted(NOTE, items)
+}
+
+/// The block with its own note for items that are not outside text; the fence stays escaped here.
+pub fn block_noted(note: &str, items: &[Quoted<'_>]) -> String {
     if items.is_empty() {
         return String::new();
     }
-    let mut lines = vec![OPEN.to_owned(), NOTE.to_owned()];
+    let mut lines = vec![OPEN.to_owned(), note.to_owned()];
     for (n, item) in items.iter().enumerate() {
         lines.push(format!(
             "[{}] source: {} | date: {} | from: {}",

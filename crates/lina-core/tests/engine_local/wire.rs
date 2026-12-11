@@ -90,6 +90,7 @@ fn core_frame(kind: &str) -> ToEngine {
             images: vec!["data:image/png;base64,aGVsbG8=".into()],
             when: When::Now,
             notes: Some("Today: Thu 2026-01-01.".into()),
+            may_end_empty: false,
         },
         "line" => ToEngine::Line {
             line: "{\"type\":\"message\"}".into(),

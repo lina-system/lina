@@ -416,6 +416,7 @@ pub(super) async fn goals(app: Arc<App>) {
 }
 
 async fn work(app: Arc<App>, conversation: Uuid) {
+    let mut last = None;
     loop {
         let mut waiting = app.waiting.lock().await;
         let next = match waiting.get_mut(&conversation).and_then(VecDeque::pop_front) {
@@ -425,19 +426,32 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                     Some(next) => next,
                     None => continue,
                 },
-                None => {
-                    waiting.remove(&conversation);
-                    return;
-                }
+                None => match more(&app, conversation, last.take()).await {
+                    Some(next) => next,
+                    None => {
+                        waiting.remove(&conversation);
+                        return;
+                    }
+                },
             },
         };
         drop(waiting);
         let (turn, frames, stops) = next;
+        last = Some((turn.agent.clone(), turn.id));
         let stop = stopped(stops, turn.agent.clone());
         talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
         // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
         app.services.refine.notify_one();
     }
+}
+
+/// The turn for the person's messages the turn that just ended left without a reply (lina#599), run with no client
+/// reading its frames. It is held under the queue's lock, so a message that arrives meanwhile steers it.
+async fn more(app: &App, conversation: Uuid, last: Option<(AgentId, Uuid)>) -> Option<Waiting> {
+    let (agent, ended) = last?;
+    let turn = talk::awaiting::extra(&app.services.store, &agent, conversation, ended).await?;
+    let (frames, _) = mpsc::unbounded_channel();
+    Some((turn, frames, app.stops.subscribe()))
 }
 
 async fn open(app: &App, steer: Steer) -> Option<Waiting> {

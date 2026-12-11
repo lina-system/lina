@@ -1,5 +1,6 @@
 //! Conversation rows, turn queue, lifecycle state transitions, and history.
 
+pub(crate) mod awaiting;
 mod compact;
 pub mod failure;
 pub(crate) mod frames;

@@ -164,7 +164,7 @@ export class Engine {
 			return;
 		}
 		const id = this.#start();
-		this.#session.prompt(text, { images: frame.images }).catch(error => this.#failed(id, error));
+		this.#session.prompt(text, { images: frame.images, acceptTerminalEmptyStop: frame.may_end_empty }).catch(error => this.#failed(id, error));
 	}
 
 	#retry(frame: RetryFrame): void {
