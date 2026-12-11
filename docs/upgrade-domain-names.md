@@ -1,7 +1,7 @@
 # Upgrading from `v0.0.1-alpha.1`: the domain names
 
 The release after `v0.0.1-alpha.1` gives the store, the node program, the token header and some routes the
-names of [ARCHITECTURE.md](../ARCHITECTURE.md) (store migrations `0204` to `0208`;
+names of [ARCHITECTURE.md](../ARCHITECTURE.md) (store migrations `0204` to `0208`, and `0212`;
 [services/store/renames.tsv](../services/store/renames.tsv) maps every store name). The server and its nodes change
 together: nothing answers an old name. Follow the upgrade steps in [docs/install.md](install.md#upgrade), and do these
 once with them:
@@ -15,14 +15,23 @@ once with them:
    `changed:` line: every `missing table:` line is a table that migrations `0204` and `0205` drop on purpose
    (`ctx.*` and the tables no code read; the two migration files list them), `missing columns: memory.pages
    (root_id)` is the one column `0205` drops, `public.settings` is listed as
-   `rewritten by a migration` with its row count as before (the key `devices.workers` is now `devices.nodes`), and
+   `rewritten by a migration` with its row count as before (the key `devices.workers` is now `devices.nodes`), so is
+   `public.events` (`0212` gives the goals domain's events the source `goals` where they said `work`), and
    `public.schema_migrations` gains one row per new migration. A `changed:` line, or a missing table that those two
    migrations do not name, means stop and restore.
 4. **Check a live chat.** Start `lina-server`, open the web app, see that earlier conversations are there, send a
    message and get the answer, and do the same through each connected channel. A client of your own must send the
    token as `X-Lina-Token` (`X-Hermes-Session-Token` now gets `401`) and call `/api/lina/goals/items`,
    `/api/lina/settings` and `/api/lina/nodes` where it called `/api/lina/work/items`, `/api/lina/work/settings`
-   and `/api/lina/devices`.
-5. **Upgrade each node.** Install `lina-node` and change the service to run `lina-node run`: with the folder it
+   and `/api/lina/devices`. It reads `source: "goals"` where an event said `work`, reads a node's coding tools as
+   `tools` where it read `runners`, and sends `{"tool": ...}` to `POST /api/lina/nodes/<name>/sign-in`, where `runner`
+   now gets `400 renamed_field` (this release only). The errors
+   `invalid_runner` and `unknown_runner` are `invalid_tool` and `unknown_tool`.
+5. **See each agent's folder moved.** On its first start `lina-server` moves each `LINA_HOME/profiles/<agent>` to
+   `LINA_HOME/agents/<agent>` and logs one line per agent. An `agents/<agent>` that already exists is never written
+   over, and its `profiles/<agent>` stays where it was: compare the two and move what you need by hand. A skill
+   written for this install that names `${HERMES_SKILL_DIR}` or `${HERMES_SESSION_ID}` names `${LINA_SKILL_DIR}` and
+   `${LINA_SESSION_ID}` now.
+6. **Upgrade each node.** Install `lina-node` and change the service to run `lina-node run`: with the folder it
    named before, or with none, and then `lina-node` moves `~/.lina-runner` to `~/.lina-node` on its first start.
    The node is back when `GET /api/lina/nodes` shows it seen again.

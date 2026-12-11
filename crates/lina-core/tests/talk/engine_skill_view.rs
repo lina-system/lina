@@ -145,7 +145,7 @@ async fn a_skipped_variable_is_asked_again_when_the_view_names_it() {
 
 #[tokio::test]
 async fn skill_view_listing_reading_and_guardrails() {
-    // 1. Lists skills then views one with HERMES_SKILL_DIR substitution and linked_files.
+    // 1. Lists skills then views one with LINA_SKILL_DIR substitution and linked_files.
     {
         let r = rs! { rcall!("call_list", skills_list {}), view("call_view", "meeting-notes"), says("Notes are ready.") };
         let (_db, m, core) = start_alpha("engine_skills_view", r);
@@ -153,7 +153,7 @@ async fn skill_view_listing_reading_and_guardrails() {
         write_skill(
             &folder,
             "name: meeting-notes\ndescription: Writes meeting notes.",
-            "# Meeting notes\n\nCopy ${HERMES_SKILL_DIR}/templates/notes.md and fill it in.\n",
+            "# Meeting notes\n\nCopy ${LINA_SKILL_DIR}/templates/notes.md and fill it in.\n",
         );
         fs::create_dir_all(folder.join("templates")).unwrap();
         fs::write(folder.join("templates/notes.md"), "## Attendees\n").unwrap();
@@ -171,7 +171,7 @@ async fn skill_view_listing_reading_and_guardrails() {
         let viewed = parsed(&m, "call_view");
         let content = vs(&viewed, "content");
         assert!(viewed["name"] == "meeting-notes");
-        lacks! { content; "${HERMES_SKILL_DIR}" };
+        lacks! { content; "${LINA_SKILL_DIR}" };
         let placed = |f: &Path| {
             content.contains(&format!(
                 "Copy {}/templates/notes.md and fill it in.",

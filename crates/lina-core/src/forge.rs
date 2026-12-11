@@ -14,6 +14,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
+use url::Url;
 use uuid::Uuid;
 
 use crate::artifacts;
@@ -40,6 +41,8 @@ pub enum ForgeError {
     Io(#[from] io::Error),
     #[error("the repository has no such file or version")]
     Missing,
+    #[error("the forge has no repository named {0}, and the core cannot make one there")]
+    NoRepository(String),
 }
 
 /// True when git reports that the target repository does not exist (as opposed to transport/auth failures).
@@ -210,6 +213,30 @@ impl Git {
         self.url.replace("{repo}", repo)
     }
 
+    /// Where `repo` lives on this machine, or `None` on a forge the core has no way to make a repository on.
+    fn local_folder(&self, repo: &str) -> Option<String> {
+        let url = self.url(repo);
+        // git reads a file URL percent-decoded, so the folder made must be the decoded one.
+        if url.starts_with("file://") {
+            let folder = Url::parse(&url).ok()?.to_file_path().ok()?;
+            return folder.into_os_string().into_string().ok();
+        }
+        Path::new(&url).is_absolute().then_some(url)
+    }
+
+    async fn make_repository(&self, repo: &str) -> Result<(), ForgeError> {
+        let Some(folder) = self.local_folder(repo) else {
+            return Err(ForgeError::NoRepository(repo.to_owned()));
+        };
+        tokio::fs::create_dir_all(&self.scratch).await?;
+        let init = ["init", "--quiet", "--bare", "--", &folder];
+        git(&self.scratch, &init).await.map_err(|error| {
+            eprintln!("lina-core: making the repository {repo}: {error}");
+            ForgeError::NoRepository(repo.to_owned())
+        })?;
+        Ok(())
+    }
+
     pub async fn check_out_inbox(&self) -> Result<(), ForgeError> {
         let _writes = self.writes.lock().await;
         self.check_out().await
@@ -221,11 +248,15 @@ impl Git {
         if !tokio::fs::try_exists(inbox.join(".git")).await? {
             git(inbox, &["init", "--quiet"]).await?;
         }
+        let ls = ["ls-remote", "--", &url, "HEAD"];
+        let head = match git(inbox, &ls).await {
+            Ok(head) => head,
+            // A repository made now is empty, so there is nothing to check out.
+            Err(error) if repository_absent(&error) => return self.make_repository(INBOX).await,
+            Err(error) => return Err(error),
+        };
         // git fails to fetch the head of an empty repository, which has nothing to check out.
-        if git(inbox, &["ls-remote", "--", &url, "HEAD"])
-            .await?
-            .is_empty()
-        {
+        if head.is_empty() {
             return Ok(());
         }
         git(inbox, &["fetch", "--quiet", "--depth", "1", "--", &url]).await?;
@@ -619,7 +650,13 @@ impl Forge for Git {
     ) -> Result<String, ForgeError> {
         let url = self.url(repo);
         let commit = {
-            let (scratch, dir, head) = self.open_clone(repo, "--depth=1").await?;
+            let (scratch, dir, head) = match self.open_clone(repo, "--depth=1").await {
+                Err(error) if repository_absent(&error) => {
+                    self.make_repository(repo).await?;
+                    self.open_clone(repo, "--depth=1").await?
+                }
+                opened => opened?,
+            };
             let idx = scratch.0.join("index");
             let branch = line(&dir, &["symbolic-ref", "HEAD"]).await?;
             let tree_arg = head.as_deref().unwrap_or("--empty");
