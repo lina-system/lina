@@ -475,7 +475,11 @@ fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, U
     found.sort_by(|a, b| a.path.cmp(&b.path));
     let mut roots: Vec<Root> = Vec::new();
     for root in found {
-        match roots.iter_mut().find(|r| root.path.starts_with(&r.path)) {
+        // A work tree's snapshot leaves its `.git` out, so a root inside it keeps a scope of its own.
+        let holds = |r: &Root| {
+            root.path.starts_with(&r.path) && !(r.git && root.path.starts_with(r.path.join(".git")))
+        };
+        match roots.iter_mut().find(|r| holds(r)) {
             Some(r) => {
                 let under = root
                     .path

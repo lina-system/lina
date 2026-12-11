@@ -1065,3 +1065,31 @@ fn a_file_made_in_new_folders_is_kept_as_the_nearest_folder_there() {
         assert!(!made.exists(), "{}", made.display());
     }
 }
+
+/// One edit of an instruction file and of a hook keeps both: the hook lies in `.git`, which the work tree's snapshot
+/// leaves out, so it keeps a scope of its own and an undo puts it back too (lina#613).
+#[test]
+fn an_edit_of_an_instruction_file_and_a_hook_undoes_both() {
+    let room = Room::new();
+    room.repo();
+    room.sh("echo rules > AGENTS.md && git add AGENTS.md && git commit -qm rules");
+    let hooks = room.work.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(hooks.join("pre-commit"), "#!/bin/sh\nold\n").unwrap();
+    let (agents, hook, made) = (
+        room.work.join("AGENTS.md"),
+        hooks.join("pre-commit"),
+        hooks.join("pre-push"),
+    );
+    let mut handle = super::files(&[agents.clone(), hook.clone(), made.clone()], &room.place())
+        .unwrap()
+        .expect("nothing was kept");
+    for p in [&agents, &hook, &made] {
+        fs::write(p, "changed\n").unwrap();
+    }
+    handle.after = Some(prints(&room.kept, &handle));
+    restore(&room.kept, &handle).unwrap();
+    assert_eq!(fs::read_to_string(&agents).unwrap(), "rules\n");
+    assert_eq!(fs::read_to_string(&hook).unwrap(), "#!/bin/sh\nold\n");
+    assert!(!made.exists());
+}
