@@ -1104,8 +1104,7 @@ async fn a_secret_in_an_approval_is_masked_on_the_stream_and_in_the_list() {
     let path = format!(".git/Push with {token}, sending Authorization: Bearer {bearer}");
     let args = json!({"path": path, "content": "x"});
     let magpie = Magpie::start(vec![calls("call_write", "write", args), says("I asked.")]);
-    // A write into `.git` runs on a kept copy (lina#613); a core that can keep nothing asks with its card instead.
-    let core = Core::start_with(&db, &magpie, &[("LINA_KEEP_MOST_FILES", "0")]);
+    let core = Core::start(&db, &magpie);
     let api = core.agents.strip_suffix("/agents").unwrap();
     let mut stream = api_talk_stream(api, "Push it.").await;
     let mut body = String::new();

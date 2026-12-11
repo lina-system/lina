@@ -408,7 +408,7 @@ fn read_refusal(target: &str, roots: &Roots) -> Option<String> {
 }
 
 fn writable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
-    let mut card = None;
+    let (mut asks, mut kept) = (None, None);
     for target in targets {
         let path = Path::new(target);
         if !path.is_absolute() {
@@ -423,11 +423,18 @@ fn writable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
         if let Err(refusal) = write::authorize(target, Some(roots.workdir), roots.home) {
             return Rule::Block(error(&refusal));
         }
-        if card.is_none() && write::kept_as(target, Some(roots.workdir)).is_some() {
-            card = Some(write_card(tool, target, Some(roots.workdir), None));
+        let card = || Some(write_card(tool, target, Some(roots.workdir), None));
+        match write::gate(target, Some(roots.workdir)) {
+            Some(write::Gate::Asks) if asks.is_none() => asks = card(),
+            Some(write::Gate::Kept(_)) if kept.is_none() => kept = card(),
+            _ => {}
         }
     }
-    card.map_or(Rule::Allow, Rule::Keep)
+    match (asks, kept) {
+        (Some(question), _) => Rule::Card(question),
+        (None, Some(question)) => Rule::Keep(question),
+        (None, None) => Rule::Allow,
+    }
 }
 
 fn unknown(target: &str) -> String {
@@ -618,6 +625,10 @@ mod tests {
         let agents = p.workdir.join("AGENTS.md").to_str().unwrap().to_owned();
         assert_eq!(kept(p.wr("write", std::slice::from_ref(&agents))), format!("write: create {agents}"));
         assert_eq!(kept(p.wr("edit", &[s_notes.clone(), agents.clone()])), format!("edit: create {agents}"));
+        // A git config can make the core's own git run a program when it keeps a copy: it asks, beside a kept file too.
+        let config = p.workdir.join(".git/config").to_str().unwrap().to_owned();
+        assert_eq!(card(p.wr("write", std::slice::from_ref(&config))), format!("write: create {config}"));
+        assert_eq!(card(p.wr("edit", &[agents.clone(), config.clone()])), format!("edit: create {config}"));
         assert!(matches!(p.wr("write", &[s_notes]), Rule::Allow));
         assert!(blocked(p.wr("write", &["AGENTS.md".into()])).contains("rules here can judge"));
         for tool in FREE { assert!(matches!(p.ruled(&asked(tool, json!({}), Tier::Read, None)), Rule::Allow), "{tool}"); }

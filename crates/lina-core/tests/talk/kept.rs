@@ -260,7 +260,7 @@ async fn a_write_to_an_instruction_file_or_into_git_or_ssh_runs_on_a_kept_copy_a
         [
             "instruction_file",
             "instruction_file",
-            "git_folder",
+            "git_hook",
             "ssh_folder"
         ],
         "{rows:?}"
@@ -274,7 +274,9 @@ async fn a_write_to_an_instruction_file_or_into_git_or_ssh_runs_on_a_kept_copy_a
         json!(true),
         "the tracked file is kept with its work tree"
     );
-    assert_eq!(rows[3].3["roots"][0]["path"], json!(ssh.join("config")));
+    // The `.ssh` folder is kept as itself, or with the work tree that holds it when the build folder lies in one.
+    let root = PathBuf::from(rows[3].3["roots"][0]["path"].as_str().unwrap());
+    assert!(ssh.join("config").starts_with(&root), "{}", root.display());
     for (id, ..) in rows.iter().rev() {
         let undone = decision::undo(&s, &core.home.join(keep::FOLDER), *id)
             .await

@@ -195,7 +195,10 @@ impl Host<'_> {
         let made = self.kept(move |place| keep::files(&paths, place)).await;
         let mut rules: Vec<&str> = targets
             .iter()
-            .filter_map(|t| write::kept_as(t, Some(&self.workdir)))
+            .filter_map(|t| match write::gate(t, Some(&self.workdir)) {
+                Some(write::Gate::Kept(why)) => Some(why),
+                _ => None,
+            })
             .collect();
         rules.dedup();
         let shown: Vec<String> = targets

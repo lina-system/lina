@@ -499,17 +499,17 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
 }
 
 #[tokio::test]
-async fn a_write_to_an_instruction_file_is_a_card_named_by_the_file_the_engine_resolved() {
+async fn a_write_to_a_git_config_is_a_card_named_by_the_file_the_engine_resolved() {
     let c = TurnCtx::new("write_card").await;
     let dir = c.stand_in.record.parent().unwrap();
-    let (agents, notes) = (dir.join("AGENTS.md"), dir.join("notes.md"));
+    let (config, notes) = (dir.join(".git/config"), dir.join("notes.md"));
     let asks = json!([
         ask(
-            "w-agents",
+            "w-config",
             "write",
-            json!({"path": "[AGENTS.md]", "content": "be kind"}),
+            json!({"path": "[.git/config]", "content": "[core]"}),
             "write",
-            Some(&[&agents])
+            Some(&[&config])
         ),
         ask(
             "w-notes",
@@ -521,7 +521,7 @@ async fn a_write_to_an_instruction_file_is_a_card_named_by_the_file_the_engine_r
     ]);
     c.post(&awaiting(&asks)).await;
     assert_eq!(c.answer("w-notes")["verdict"], "allow");
-    c.assert_one_card("w-agents").await;
+    c.assert_one_card("w-config").await;
 }
 
 #[tokio::test]
