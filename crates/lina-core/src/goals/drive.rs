@@ -19,7 +19,6 @@ use crate::model;
 use crate::permissions::ask::todo::Key;
 use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
-use crate::talk::input::{Client, Input};
 use crate::talk::point;
 use crate::talk::{self, Opener, Said, Turn};
 
@@ -261,11 +260,7 @@ async fn went_on(
     if let Some(goal) = goal {
         return match session::of_goal(tx, goal).await? {
             Some(g) if g.state == "open" => {
-                // A goal's session keeps this as the person's own line so its digest lists it.
-                let input = Input::from_words(Client::Terminal, &words);
-                Ok(Some(
-                    session::admit_words(tx, &g, &row, Uuid::new_v4(), &input, native).await?,
-                ))
+                Ok(Some(session::admit_wake(tx, &g, &row, &words).await?))
             }
             _ => Ok(None),
         };

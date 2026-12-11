@@ -2280,6 +2280,28 @@ async fn a_question_on_a_goal_asked_from_a_conversation_goes_ahead_in_the_goals_
     shared(&s, async |tx| goals::todo_wait(tx, todo, at).await).await;
     let turns = goals::go_ahead(&s, DateTime::from(at)).await;
     assert_eq!(turns.len(), 1, "no turn went on with the recommendation");
+    // The core wrote these words, so no row of the turn is the person's, and the turn is told why it woke.
+    let turn = turns[0].id;
+    let speakers: Vec<(String, String)> = scoped(&s, async |tx| {
+        let q = "SELECT speaker, content FROM talk.messages WHERE turn_id = $1 ORDER BY message_id";
+        Ok(tx
+            .query(q, &[&turn])
+            .await?
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect())
+    })
+    .await;
+    assert!(
+        speakers.iter().all(|(speaker, _)| speaker != "owner"),
+        "{speakers:?}"
+    );
+    assert!(
+        speakers.iter().any(|(_, said)| said
+            .contains("Why you are woken: Nobody answered \"Which wood?\" in time")
+            && said.contains("your recommendation: Oak")),
+        "{speakers:?}"
+    );
 }
 
 #[tokio::test]
