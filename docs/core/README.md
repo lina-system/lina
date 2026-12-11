@@ -26,7 +26,7 @@ Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/
 
 ## Telegram bridge (`lina-telegram`)
 
-`crates/lina-core/src/bin/lina-telegram.rs` is a thin client bridge that forwards authorized owner Telegram chats to `lina-core` over `/api/lina/*` using `X-Lina-Token`. It keeps no memory or business rules of its own.
+`crates/lina-core/src/bin/lina-telegram.rs` is a thin client bridge that forwards authorized owner Telegram chats to `lina-core` over `/api/lina/*` using `X-Lina-Token`. It keeps no memory or business rules of its own. Everything the owner sends reaches the core as parts with `X-Lina-Client: telegram`: the text or caption as a text part, the largest size of a photo as an image part, and a document as a file part, or as an image part when its media type is `image/*`. The bridge fetches photos and documents from the Bot API. It takes files up to 8 MiB for now and tells the owner in the chat when a file is larger. Stickers, voice messages and locations are dropped.
 
 ## Reference docs
 
