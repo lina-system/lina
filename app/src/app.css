@@ -62,6 +62,8 @@ button:disabled { cursor: default; }
 .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .sidebar-foot { flex: none; padding-top: 8px; border-top: var(--line) solid var(--separator); }
 .sidebar-foot > .nav-group { margin-bottom: 0; }
+/* A short window keeps its height for the rows: the footer's links share one line. */
+@media (max-height: 420px) { .sidebar-foot > .nav-group { grid-auto-flow: column; justify-content: space-between; } .sidebar-foot > .nav-group a { gap: 4px; padding: 0 4px; } .sidebar-foot > .nav-group .nav-row + .nav-row .nav-label::before { content: none; } }
 .person-face { display: flex; align-items: center; gap: 8px; min-height: var(--row-dense); padding: 0 10px; }
 .stack .person-face { padding: 0 calc(var(--inset) + 12px); }
 .mark { width: 20px; height: 20px; border-radius: var(--r-round); background: var(--dot); color: #ffffff; font-size: 11px; font-weight: 600; line-height: 1; }

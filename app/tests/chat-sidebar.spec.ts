@@ -116,14 +116,14 @@ test.describe("the chat list", () => {
   });
 
   test("the footer stays inside the window while the rows scroll", async ({ page }) => {
-    await page.setViewportSize({ width: page.viewportSize()!.width, height: 380 });
+    await page.setViewportSize({ width: page.viewportSize()!.width, height: 330 });
     await openList(page);
     const [foot, rows] = [byId(page, "sidebar-foot"), page.locator(".sidebar-scroll")];
     await expectVisible(foot.getByTestId("person"), foot.getByTestId("nav-desk"), foot.getByTestId("nav-nodes"), foot.getByTestId("nav-settings"));
     const reach = await rows.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
     expect(reach.scroll, "the rows are longer than their room").toBeGreaterThan(reach.client);
     const before = (await foot.boundingBox())!;
-    expect(before.y + before.height).toBeLessThanOrEqual(380);
+    expect(before.y + before.height).toBeLessThanOrEqual(330);
     await rows.evaluate((el) => (el.scrollTop = el.scrollHeight));
     expect(await rows.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
     expect(await foot.boundingBox()).toEqual(before);
