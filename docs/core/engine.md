@@ -28,7 +28,7 @@ Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Each 
 | `rewrite` | `from`, `lines`, `size` | Replace lines `[from..]` cleanly with byte-size check. |
 | `tool_call` | `id`, `call`, `tool`, `arguments` | Run host tool; core responds with `tool_result`. |
 | `ask` | `id`, `call`, `tool`, `arguments`, `tier` (`read\|write\|exec`), `targets?`, `server?` | Gate an engine or MCP tool call; core responds with `verdict`. |
-| `mask` | `id`, `texts`, `files?` | Redact engine tool output texts before model sees them (`masked`). `files` are the absolute paths the texts came from (a read's file, the files a search shows); the core reads each itself and masks what the whole file holds. |
+| `mask` | `id`, `texts`, `files?` | Redact engine tool output texts before model sees them (`masked`). `files` are the absolute paths the texts came from (a read's file, the files a search shows); the core reads each itself and masks the lines of its private key blocks. |
 | `piece` | `answer` (assistant timestamp ms), `text` | Streaming text delta (`"\n"` between text blocks). |
 | `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed` | Model call usage/timing for every completed, stopped, or failed assistant call. |
 | `read` | `tool`, `call`, `kind` (`file\|web_page\|tool_result`), `source`, (`text` or `sha256`+`bytes`) | File/page/MCP/web_search ground record (`<= 8 MiB` inline text, larger digested). |

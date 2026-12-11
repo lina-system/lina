@@ -25,7 +25,6 @@ use tokio::time::{self, Instant};
 use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
 use super::landlock;
 use super::session::{Act, End, Event, Session, Timer};
-use crate::permissions::policy::read;
 use crate::permissions::redact;
 use crate::process::kill_trees;
 
@@ -419,19 +418,18 @@ async fn drain<R: AsyncBufRead + Unpin>(
     .await;
 }
 
-/// A file larger than this holds no key block or rc file of the person's; past it, a file is not read for masking.
+/// A file larger than this is not read for masking: a key file is a few KiB.
 const HELD_LIMIT: u64 = 1 << 20;
 
 /// `frame` with what the files a mask frame names hold, read by the core: the engine only names them (lina#297).
 fn with_held(mut frame: FromEngine) -> FromEngine {
     if let FromEngine::Mask { files, held, .. } = &mut frame {
-        for file in files.iter().filter(|f| f.is_absolute()) {
-            let secret = read::is_secret_file(file);
-            match whole_file(file) {
-                Some(text) => held.join(redact::Held::of(&text, secret)),
-                None if secret => held.join(redact::Held::unread()),
-                None => {}
-            }
+        for text in files
+            .iter()
+            .filter(|f| f.is_absolute())
+            .filter_map(|f| whole_file(f))
+        {
+            held.join(redact::Held::of(&text));
         }
     }
     frame

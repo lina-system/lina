@@ -125,8 +125,8 @@ async fn engine_masks_and_redacted_long_logs() {
     }
 }
 
-/// A result is masked by what the file it came from holds (lina#297): an rc file's assignment values in a read or a
-/// search of it, and the lines of a private key block in a range or a search that shows none of its marker lines.
+/// A result is masked by what the file it came from holds (lina#297): the lines of a private key block in a range or a
+/// search that shows none of its marker lines. An rc file's values reach no request: its read and search are refused.
 #[tokio::test]
 async fn engine_masks_by_the_file_a_text_came_from() {
     let (pass, token) = ("rc-pass-value-3318", "rc-token-value-8842");
@@ -164,8 +164,9 @@ async fn engine_masks_by_the_file_a_text_came_from() {
     assert!(sent.len() == 5);
     let res = results(&sent[4].body);
     assert!(res_ids(&sent[4].body) == ["call_rc", "call_rc_grep", "call_range", "call_key_grep"]);
-    has! { &res[0].1; "alias ll='ls -l'", "export GITHUB_PASSWORD=", "API_TOKEN=" };
-    has! { &res[1].1; "export GITHUB_PASSWORD=", "API_TOKEN=" };
+    for (_, refused) in &res[..2] {
+        has! { refused; "holds secrets in its assignments" };
+    }
     has! { &res[2].1; "[REDACTED PRIVATE KEY]" };
     has! { &res[3].1; "[REDACTED PRIVATE KEY]" };
     for r in &sent {

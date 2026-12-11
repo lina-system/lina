@@ -387,6 +387,13 @@ fn read_refusal(target: &str, roots: &Roots) -> Option<String> {
         if let Some(block) = read::blocked(p, roots.home) {
             return Some(error(&block.refusal(&display)));
         }
+        // An rc file sets a secret in more shell forms than masking can tell (`readonly`, `declare -x`), so the engine
+        // reads none; the masking of an engine result by file (lina#297) covers key blocks only.
+        if read::is_secret_file(p) {
+            return Some(format!(
+                "Access denied: {display} holds secrets in its assignments, and their values are not shown here."
+            ));
+        }
         if let Some(skill) = [Some(roots.home), led_home.as_deref()]
             .into_iter()
             .flatten()
@@ -599,8 +606,7 @@ mod tests {
         fs::write(&env, "TOKEN=x\n").unwrap(); fs::write(&rc, "export TOKEN=x\n").unwrap(); fs::write(&notes, "hello\n").unwrap();
         let (s_env, s_rc, s_notes): (String, String, String) = (env.to_str().unwrap().into(), rc.to_str().unwrap().into(), notes.to_str().unwrap().into());
         assert!(blocked(p.rd(std::slice::from_ref(&s_env))).contains("environment file"));
-        // The engine masks an rc file's values by what the file holds (lina#297), so the read itself is allowed.
-        assert!(matches!(p.rd(&[s_rc]), Rule::Allow));
+        assert!(blocked(p.rd(&[s_rc])).contains("values are not shown here"));
         assert!(matches!(p.rd(std::slice::from_ref(&s_notes)), Rule::Allow));
         assert!(matches!(p.rd(&["https://example.com/a".into()]), Rule::Allow));
         for t in ["skill://notes", "notes.md", "ssh://host/etc/passwd", "www.example.com/a", "mcp://notes/today"] {
