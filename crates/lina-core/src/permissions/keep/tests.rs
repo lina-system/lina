@@ -394,6 +394,32 @@ fn a_quoted_folder_with_a_space_outside_the_folder_is_kept() {
 }
 
 #[test]
+fn files_under_a_folder_that_stands_where_git_tracks_a_link_come_back() {
+    let room = Room::new();
+    room.repo();
+    room.sh("ln -s f node && git add node && git commit -qm link && rm node && mkdir node && echo mine > node/personal");
+    let [before, ran, undone] = room.round("echo broken > g");
+    assert_eq!(ran["node/personal"], b"mine\n");
+    assert_eq!(before, undone);
+}
+
+#[test]
+fn a_symlink_named_outside_the_folder_is_kept_as_a_link() {
+    let room = Room::new();
+    let far = room.root.join("far");
+    fs::create_dir_all(&far).unwrap();
+    fs::write(room.root.join("target.txt"), "t").unwrap();
+    symlink(room.root.join("target.txt"), far.join("link")).unwrap();
+    let text = format!("rm {}", far.join("link").display());
+    let (_, [before, ran, undone]) = room.round_at(&text, &far);
+    assert!(
+        before.contains_key("link") && !ran.contains_key("link"),
+        "{ran:?}"
+    );
+    assert_eq!(before, undone);
+}
+
+#[test]
 fn a_repository_missing_its_head_comes_back() {
     let room = Room::new();
     room.repo();

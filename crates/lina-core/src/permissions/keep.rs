@@ -307,6 +307,11 @@ fn roots(command: &str, place: &Place) -> Result<Vec<Root>, Unkept> {
     let named = scope::named(command)
         .into_iter()
         .filter_map(|w| resolve(&w, &workdir, place))
+        // A named symlink is kept as itself, which `rm` removes, and its target, which a write through it changes.
+        .flat_map(|p| {
+            let target = p.is_symlink().then(|| fs::canonicalize(&p).ok()).flatten();
+            std::iter::once(p).chain(target)
+        })
         .filter(|p| p.symlink_metadata().is_ok());
     for (n, path) in std::iter::once(workdir.clone()).chain(named).enumerate() {
         if scratch.as_ref().is_some_and(|s| path.starts_with(s)) {
@@ -321,7 +326,7 @@ fn roots(command: &str, place: &Place) -> Result<Vec<Root>, Unkept> {
         if own.as_ref().is_some_and(|o| path.starts_with(o)) {
             continue;
         }
-        let dir = if path.is_dir() {
+        let dir = if path.is_dir() && !path.is_symlink() {
             path.as_path()
         } else {
             path.parent().unwrap_or(&path)
@@ -411,7 +416,12 @@ fn resolve(word: &str, workdir: &Path, place: &Place) -> Option<PathBuf> {
             Component::Normal(n) => out.push(n),
         }
     }
-    Some(fs::canonicalize(&out).unwrap_or(out))
+    // The last name stays as written: a symlink there is what the command names.
+    let led = match (out.parent(), out.file_name()) {
+        (Some(parent), Some(name)) => fs::canonicalize(parent).map(|p| p.join(name)).ok(),
+        _ => None,
+    };
+    Some(led.unwrap_or_else(|| fs::canonicalize(&out).unwrap_or(out)))
 }
 
 struct Budget {
@@ -1051,11 +1061,13 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
         } else {
             HashSet::new()
         };
+        // Git writes a tracked path whole: what stands at it or under it may be moved out of its way.
+        let displaced = |p: &Path| p.ancestors().any(|a| written.contains(a));
         let watched: Vec<&Path> = if by_git {
             left.keys()
                 .chain(is.keys())
                 .copied()
-                .filter(|p| is_tracked(p) || written.contains(*p) || undone.iter().any(|u| u == p))
+                .filter(|p| is_tracked(p) || displaced(p) || undone.iter().any(|u| u == p))
                 .collect()
         } else {
             undone.iter().map(PathBuf::as_path).collect()
@@ -1083,18 +1095,18 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
         if by_git && now.repo != after.repo {
             changed.push(scope.root.clone());
         }
-        // Git rewrites every file it tracks; one whose bytes the store holds (edits git is told to leave alone) is put
-        // back after it, though the command left it as it was.
+        // What the store holds at or under a path git writes, the command left as it was, but git may move it: it is
+        // put back after git wherever git did.
         let rewritten: Vec<PathBuf> = if by_git {
             was.values()
-                .filter(|f| f.kind == Kind::File && !f.tracked && written.contains(&f.path))
+                .filter(|f| !f.tracked && !f.path.as_os_str().is_empty() && displaced(&f.path))
                 .filter(|f| !undone.contains(&f.path))
                 .map(|f| f.path.clone())
                 .collect()
         } else {
             Vec::new()
         };
-        let files: Vec<(PathBuf, Option<File>)> = undone
+        let mut files: Vec<(PathBuf, Option<File>)> = undone
             .into_iter()
             .chain(rewritten)
             // What git tracked before the command is git's to put back; anything else the store puts back or removes.
@@ -1104,6 +1116,7 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
                 (p, was)
             })
             .collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
         plans.push((scope, by_git, files));
     }
     if !changed.is_empty() {
@@ -1138,7 +1151,13 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
                 continue;
             }
             let path = at(&scope.root, rel);
+            let there = path
+                .symlink_metadata()
+                .ok()
+                .and_then(|m| describe(&scope.root, rel, &m).ok());
             match was {
+                // Already as it was: git left it alone, or put it back itself.
+                Some(file) if alike(Some(file), there.as_ref()) => {}
                 Some(file) => logged(&format!("put back {}", path.display()), || {
                     put_back(kept, file, &path)
                 })?,
