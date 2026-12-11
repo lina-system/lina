@@ -18,6 +18,11 @@ const NAME: &str = "UPDATE talk.messages SET native = coalesce(native, '{}')
                         WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
                         ORDER BY message_id DESC LIMIT 1)";
 
+/// What `name` stored, read by the core where a commitment needs the kind (lina#522).
+const NAMED: &str = "SELECT native #>> '{kind,key}' FROM talk.messages
+    WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
+    ORDER BY message_id DESC LIMIT 1";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Table {
@@ -62,6 +67,18 @@ pub async fn name(
 ) -> Result<(), StoreError> {
     tx.execute(NAME, &[&turn_id, &key, &reading]).await?;
     Ok(())
+}
+
+/// The kind the turn named, if it named one in the table. A key the table no longer holds reads as none.
+pub async fn named(
+    tx: &Transaction<'_>,
+    turn_id: Uuid,
+) -> Result<Option<&'static Kind>, StoreError> {
+    let key: Option<String> = tx
+        .query_opt(NAMED, &[&turn_id])
+        .await?
+        .and_then(|row| row.get(0));
+    Ok(key.and_then(|key| get(&key)))
 }
 
 #[cfg(test)]

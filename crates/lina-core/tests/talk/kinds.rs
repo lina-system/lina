@@ -154,6 +154,15 @@ async fn a_conversation_turn_offers_the_kind_tool_with_the_tables_keys() {
     assert_eq!(offered_keys(body), table_keys());
 }
 
+fn table_phrases() -> Vec<(String, String)> {
+    let table: Value =
+        serde_norway::from_str(include_str!("../../../../library/kinds.yaml")).unwrap();
+    arr(&table["kinds"])
+        .iter()
+        .map(|k| (vs(k, "key").to_owned(), vs(k, "phrase").to_owned()))
+        .collect()
+}
+
 fn labels(frames: &[Frame]) -> Vec<String> {
     data(frames, "message.started")
         .iter()
@@ -177,6 +186,19 @@ async fn card_labels(db: &Database) -> Vec<Option<String>> {
     )
     .await
 }
+
+/// A command on the approval floor that also leaves a line in the scratch folder if it ever runs.
+fn forced(branch: &str) -> String {
+    format!(r#"git push --force origin {branch}; echo run >> "$TMPDIR/log""#)
+}
+
+fn ran(core: &Core) -> usize {
+    in_scratch(&core.home, "log")
+        .filter(|p| p.exists())
+        .map_or(0, |p| runs(&p))
+}
+
+const NEEDS_KIND: &str = "This call did not run and no card was opened: an act on the approval floor needs the kind of the request first. Name it with kind, then make the same call again.";
 
 #[tokio::test]
 async fn a_goal_opens_only_with_a_kind_and_its_card_carries_the_label() {
@@ -228,4 +250,60 @@ async fn a_goal_opens_only_with_a_kind_and_its_card_carries_the_label() {
         .await;
         assert_eq!(labelled, 1);
     }
+}
+
+#[tokio::test]
+async fn an_act_on_the_approval_floor_waits_for_a_kind_and_its_card_carries_the_label() {
+    let push = forced("main");
+    let r = rs! {
+        bash("call_first", &push),
+        rcall!("call_kind", kind {"kind": "write-a-draft"}),
+        bash("call_second", &push),
+        says("I will wait.")
+    };
+    let (db, m, core) = start_alpha("talk_kind_floor", r);
+    say_ok(&core, "Push it.").await;
+    let sent = m.requests();
+    assert_eq!(sent.len(), 4);
+    assert_eq!(str_in(&sent[1..2], "call_first"), NEEDS_KIND);
+    let todos: i64 = db_cnt(&db, "goals.todos").await;
+    assert_eq!(todos, 1);
+    assert_eq!(ran(&core), 0);
+    assert_eq!(card_labels(&db).await, [Some("Write a draft".to_owned())]);
+}
+
+#[tokio::test]
+async fn the_approval_floor_asks_first_under_every_kind_and_the_label_is_the_kinds() {
+    let phrases = table_phrases();
+    let mut r = Vec::new();
+    for (key, _) in &phrases {
+        r.push(call1(
+            &format!("call_kind_{key}"),
+            "kind",
+            json!({"kind": key}),
+        ));
+        r.push(bash(
+            &format!("call_push_{key}"),
+            &forced(&format!("branch-{key}")),
+        ));
+        r.push(says("I will wait."));
+    }
+    let off_floor = r#"chmod 777 no-such-file; echo run >> "$TMPDIR/log""#;
+    r.push(bash("call_chmod", off_floor));
+    r.push(says("I will wait."));
+    let ask =
+        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"});
+    r.push(call1("call_clarify", "clarify", ask));
+    r.push(says("I asked."));
+    let (db, _m, core) = start_alpha("talk_kind_every", r);
+    for (key, _) in &phrases {
+        say_ok(&core, &format!("Push the branch for {key}.")).await;
+    }
+    say_ok(&core, "Open the permissions.").await;
+    say_ok(&core, "Book the meeting.").await;
+
+    assert_eq!(ran(&core), 0);
+    let mut want: Vec<Option<String>> = phrases.iter().map(|(_, p)| Some(p.clone())).collect();
+    want.extend([None, None]);
+    assert_eq!(card_labels(&db).await, want);
 }

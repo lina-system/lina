@@ -28,6 +28,7 @@ use crate::permissions::floor;
 use crate::permissions::keep::{self, Place, Unkept};
 use crate::permissions::policy::{self, Roots, Rule, command};
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
+use crate::talk::kinds;
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
 use crate::wire::landlock;
@@ -40,6 +41,10 @@ pub const CARD: &str = "This call did not run: it needs the person's yes. A card
 
 pub const ASKED: &str = "The question is now a card for the person, and their answer comes as a new message. Do not \
                          ask again. End the turn now.";
+
+/// An act on the approval floor asks first under every kind (lina#522), and the card shows which kind, so the card
+/// waits until the turn has named one.
+const NEEDS_KIND: &str = "This call did not run and no card was opened: an act on the approval floor needs the kind of the request first. Name it with kind, then make the same call again.";
 
 const UNKEPT: &str = "This call did not run: the core could not store its record of it.";
 
@@ -64,6 +69,14 @@ const DONE: &str = "UPDATE talk.tool_calls SET state = 'done'
 /// A call a stopped or failed turn left with no result.
 const UNKNOWN: &str =
     "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
+
+/// What the stored grants and the turn's kind decide for a call that asks the person.
+enum Granted {
+    Yes,
+    Carded,
+    /// On the approval floor with no kind named: no card is opened.
+    NeedsKind,
+}
 
 pub struct Host<'a> {
     pub store: &'a Store,
@@ -305,9 +318,12 @@ impl Host<'_> {
             .granted(&ask.call, &ask.tool, &args, targets, question)
             .await
         {
-            Ok(true) => Verdict::Allow,
-            Ok(false) => Verdict::Block {
+            Ok(Granted::Yes) => Verdict::Allow,
+            Ok(Granted::Carded) => Verdict::Block {
                 reason: CARD.to_owned(),
+            },
+            Ok(Granted::NeedsKind) => Verdict::Block {
+                reason: NEEDS_KIND.to_owned(),
             },
             Err(error) => {
                 report(&error);
@@ -324,7 +340,10 @@ impl Host<'_> {
             None => self.tools.run(&call.tool, &arguments, &call.call).await,
             Some(q @ Question::Clarify { .. }) => {
                 match self
-                    .scoped(async |tx| self.card(tx, &call.call, &call.tool, &arguments, &q).await)
+                    .scoped(async |tx| {
+                        self.card(tx, &call.call, &call.tool, &arguments, &q, None)
+                            .await
+                    })
                     .await
                 {
                     Ok(()) => json!({"asked": ASKED}),
@@ -336,8 +355,9 @@ impl Host<'_> {
                     .granted(&call.call, &call.tool, &arguments, &[], &q)
                     .await
                 {
-                    Ok(true) => self.tools.run(&call.tool, &arguments, &call.call).await,
-                    Ok(false) => json!({"error": CARD}),
+                    Ok(Granted::Yes) => self.tools.run(&call.tool, &arguments, &call.call).await,
+                    Ok(Granted::Carded) => json!({"error": CARD}),
+                    Ok(Granted::NeedsKind) => json!({"error": NEEDS_KIND}),
                     Err(error) => unkept(&error),
                 }
             }
@@ -364,10 +384,11 @@ impl Host<'_> {
         }
     }
 
-    /// True when stored grants let the call through: one that lasts the conversation for each rule that asks about it
+    /// Yes when stored grants let the call through: one that lasts the conversation for each rule that asks about it
     /// on its `ssh` machine, one for this call, or, off the approval floor, one a yes to a question about this act
     /// gave (crate::permissions::ask::Act); either of the last two is used up. Else the call's card is opened, in the
-    /// same transaction.
+    /// same transaction, with the label of the kind the turn named when the card is on the approval floor. A turn that
+    /// can name a kind and has not gets no card.
     async fn granted(
         &self,
         call: &str,
@@ -375,15 +396,16 @@ impl Host<'_> {
         arguments: &Value,
         targets: &[String],
         question: &Question,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Granted, StoreError> {
         let version = content_version(name, arguments);
         let summary = question.asked().what;
         let lasting = policy::lasting_keys(question);
         let command = (name == "bash")
             .then(|| arguments["command"].as_str())
             .flatten();
+        let on_floor = floor::on_floor(question, command);
         let acts: Vec<(String, String)> = match command {
-            _ if floor::on_floor(question, command) => Vec::new(),
+            _ if on_floor => Vec::new(),
             Some(text) => vec![act_key("bash", text)],
             None => std::iter::once(act_key(name, ""))
                 .chain(targets.iter().map(|t| act_key(name, t)))
@@ -391,18 +413,26 @@ impl Host<'_> {
         };
         self.scoped(async |tx| {
             if !lasting.is_empty() && grant::lasts(tx, self.conversation, &lasting).await? {
-                return Ok(true);
+                return Ok(Granted::Yes);
             }
             if grant::take(tx, self.conversation, &version, &summary).await? {
-                return Ok(true);
+                return Ok(Granted::Yes);
             }
             for (key, what) in &acts {
                 if grant::take(tx, self.conversation, key, what).await? {
-                    return Ok(true);
+                    return Ok(Granted::Yes);
                 }
             }
-            self.card(tx, call, name, arguments, question).await?;
-            Ok(false)
+            let label = match on_floor && self.tools.hosts("kind") {
+                true => match kinds::named(tx, self.turn).await? {
+                    Some(kind) => Some(kind.phrase.as_str()),
+                    None => return Ok(Granted::NeedsKind),
+                },
+                false => None,
+            };
+            self.card(tx, call, name, arguments, question, label)
+                .await?;
+            Ok(Granted::Carded)
         })
         .await
     }
@@ -415,9 +445,10 @@ impl Host<'_> {
         name: &str,
         arguments: &Value,
         question: &Question,
+        label: Option<&str>,
     ) -> Result<(), StoreError> {
         Todo::new(self.conversation, name, arguments, question)
-            .open(tx, self.agent, self.turn)
+            .open(tx, self.agent, self.turn, label)
             .await?;
         let mut asked = json!(question.asked());
         asked["version"] = json!(content_version(name, arguments));
