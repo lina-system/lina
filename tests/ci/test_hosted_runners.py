@@ -46,6 +46,7 @@ def test_no_workflow_references_self_hosted_routing():
         for token in FORBIDDEN_TOKENS:
             assert token not in text, f"{path.name} still mentions {token}"
     assert not (REPO / ".github" / "actionlint.yaml").exists()
+    assert not (REPO / ".github" / "workflows" / "engine.yml").exists()
 
 
 def test_check_names_do_not_expose_external_tool_names():

@@ -29,7 +29,7 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("helper", "macos", "ci_scripts", "core", "app", "contract", "library")
+LANES = ("helper", "macos", "ci_scripts", "core", "app", "contract", "engine", "library")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
@@ -46,7 +46,7 @@ def _only(*on: str) -> dict[str, bool]:
 
 EVERY = _lanes(*LANES)
 # ci.yml and composite actions fan out to every lane. macos is main()'s to decide.
-GITHUB = ("helper", "macos", "ci_scripts", "app", "library")
+GITHUB = ("helper", "macos", "ci_scripts", "app", "engine", "library")
 
 CASES = {
     "plain docs → no lane": (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], _only()),
@@ -55,7 +55,7 @@ CASES = {
     "embedded core doc → core + contract": (["crates/lina-core/src/goals/session.md"], _lanes()),
     "rust core → nothing": (["crates/lina-core/src/lib.rs", "crates/lina-core/tests/engine_wire.rs"], _lanes()),
     "workspace files → nothing": (["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"], _lanes()),
-    "mock model → nothing": (["crates/lina-mock-magpie/src/lib.rs"], _lanes()),
+    "mock model → engine": (["crates/lina-mock-magpie/src/lib.rs"], _lanes("engine")),
     "store migration → nothing": (["services/store/migrations/0001_memory_messages.sql"], _lanes()),
     "LINA Helper source → helper": (["helper/macos/app/Sources/HelperApp/main.swift"], _lanes("helper")),
     "CI script → ci_scripts": (["scripts/ci/classify_changes.py"], _lanes("ci_scripts")),
@@ -72,9 +72,9 @@ CASES = {
     "app → app alone": (["app/src/app.tsx", "app/native/app/src/macos.rs"],
                         _lanes("app") | {"core": False, "contract": False}),
     "API schema → app too": (["docs/api/goals-client.yaml"], _lanes("app")),
-    # The engine is its own (engine.yml): only the contract job here, whatever a path under it is called.
-    "engine → contract alone": (["engine/crates/natives/src/desktop/macos/mod.rs", "engine/python/x.py",
-                                 "engine/Cargo.lock"], _lanes() | {"core": False}),
+    # The engine lane runs engine builds/checks/tests alongside the contract jobs, without core.
+    "engine → engine + contract": (["engine/crates/natives/src/desktop/macos/mod.rs", "engine/python/x.py",
+                                    "engine/Cargo.lock"], _lanes("engine") | {"core": False}),
     # Fail open: empty / blank diffs run everything.
     "empty diff → all": ([], EVERY),
     "blank lines → all": (["", "  "], EVERY),

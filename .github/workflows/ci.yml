@@ -56,8 +56,10 @@ jobs:
       core: ${{ steps.classify.outputs.core }}
       # The app's jobs: app/ and the schema files its types are generated from.
       app: ${{ steps.classify.outputs.app }}
-      # The Engine contract job: any change outside app/.
+      # The Engine contract jobs: any change outside app/ and plain docs.
       contract: ${{ steps.classify.outputs.contract }}
+      # The Engine build, check and test jobs: engine/ and crates/lina-mock-magpie/.
+      engine: ${{ steps.classify.outputs.engine }}
       # Library script tests: library/ and the check of its tests.
       library: ${{ steps.classify.outputs.library }}
     steps:
@@ -196,9 +198,9 @@ jobs:
     # The real core pump drives the real lina-engine, built from engine/, through a turn against a
     # scripted model (crates/lina-core/tests/engine_contract.rs, docs/core/engine.md). A required
     # check, so it lives here, in the workflow that also runs on merge_group; on the `contract`
-    # lane (any change outside app/: a turn of the core runs on the engine), or when detect failed
-    # (fail open), and a skip passes. The 75 minutes cover an add-on built from scratch; the cache
-    # key is engine.yml's, so one build serves both workflows.
+    # lane (any change outside app/ and plain docs), or when detect failed (fail open), and a skip
+    # passes. The 75 minutes cover an add-on built from scratch; the cache key matches the engine
+    # native jobs, so one build serves both.
     name: Engine contract
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
@@ -207,7 +209,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      # upstream's CI pin, as in engine.yml
+      # upstream's CI pin
       BUN_VERSION: 1.4.5
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -257,7 +259,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      # upstream's CI pin, as in engine.yml
+      # upstream's CI pin
       BUN_VERSION: 1.4.5
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -646,3 +648,155 @@ jobs:
             target/release/lina-telegram
           retention-days: 7
           if-no-files-found: error
+
+  engine-check:
+    # Engine type-check and provider-login boundary check (docs/core/engine.md). Runs on the
+    # `engine` lane (engine/ or crates/lina-mock-magpie/ changes); skipped (passes) otherwise.
+    name: Engine checks
+    needs: detect
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine checks') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - name: No model-provider sign-in path or token store
+        run: bun lina/checks/provider-login.ts
+      - name: Install packages
+        run: bun install --frozen-lockfile
+      - name: Type-check
+        run: bun run check:ts
+
+  engine-native-linux-x64:
+    # Static job name (not a matrix) so a skipped run still reports this exact name for required
+    # checks. Also runs on push to dev when the engine lane is on, warming the dev add-on cache.
+    name: Engine add-on and binary (linux-x64)
+    needs: detect
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (linux-x64)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: ./.github/actions/engine-native
+        with:
+          target: linux-x64
+          upload-addon: "true"
+
+  engine-native-linux-arm64:
+    name: Engine add-on and binary (linux-arm64)
+    needs: detect
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (linux-arm64)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: ./.github/actions/engine-native
+        with:
+          target: linux-arm64
+
+  engine-native-darwin-arm64:
+    name: Engine add-on and binary (darwin-arm64)
+    needs: detect
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: ./.github/actions/engine-native
+        with:
+          target: darwin-arm64
+
+  engine-test-lina:
+    # Static bucket jobs (not a matrix) so skipped runs report exact check names, and Linux test
+    # buckets wait only on linux-x64 native rather than on darwin-arm64.
+    name: Engine tests (lina)
+    needs: [detect, engine-native-linux-x64]
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (lina)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: ./.github/actions/engine-test
+        with:
+          bucket: lina
+          run: bun test lina/test
+          native-result: ${{ needs.engine-native-linux-x64.result }}
+
+  engine-test-workspace:
+    name: Engine tests (workspace)
+    needs: [detect, engine-native-linux-x64]
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (workspace)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: ./.github/actions/engine-test
+        with:
+          bucket: workspace
+          run: bun run ci:test:ts:workspace
+          concurrency: "4"
+          native-result: ${{ needs.engine-native-linux-x64.result }}
+
+  engine-test-native-packages:
+    name: Engine tests (native packages)
+    needs: [detect, engine-native-linux-x64]
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (native packages)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: ./.github/actions/engine-test
+        with:
+          bucket: native packages
+          run: bun run ci:test:ts:native
+          concurrency: "4"
+          native-result: ${{ needs.engine-native-linux-x64.result }}
+
+  engine-test-coding-agent-singleton:
+    name: Engine tests (coding-agent singleton)
+    needs: [detect, engine-native-linux-x64]
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (coding-agent singleton)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: ./.github/actions/engine-test
+        with:
+          bucket: coding-agent singleton
+          run: bun run ci:test:coding-agent:singleton
+          native-result: ${{ needs.engine-native-linux-x64.result }}
+
+  engine-test-coding-agent-runtime:
+    name: Engine tests (coding-agent runtime)
+    needs: [detect, engine-native-linux-x64]
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (coding-agent runtime)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: ./.github/actions/engine-test
+        with:
+          bucket: coding-agent runtime
+          run: bun run ci:test:coding-agent:runtime
+          concurrency: "4"
+          native-result: ${{ needs.engine-native-linux-x64.result }}
+
+  engine-test-coding-agent-native:
+    name: Engine tests (coding-agent native)
+    needs: [detect, engine-native-linux-x64]
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (coding-agent native)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: ./.github/actions/engine-test
+        with:
+          bucket: coding-agent native
+          run: bun run ci:test:coding-agent:native
+          concurrency: "2"
+          native-result: ${{ needs.engine-native-linux-x64.result }}

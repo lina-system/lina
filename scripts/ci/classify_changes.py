@@ -11,6 +11,7 @@ _APP, _ENGINE = "app/", "engine/"
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
 _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
+_ENGINE_PATHS = (_ENGINE, "crates/lina-mock-magpie/", *_WIDE_PATHS)
 _LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
 DEV_RED_FIX_LABEL = "dev-red-fix"
@@ -50,6 +51,7 @@ def classify(files: list[str]) -> dict[str, bool]:
             not f.startswith(_APP) and not _is_plain_doc(f) and not _is_non_wide_github(f)
             for f in files
         ),
+        "engine": every or any(f.startswith(_ENGINE_PATHS) for f in files),
         "library": every or any(f.startswith(_LIBRARY_PATHS) for f in files),
     }
 
