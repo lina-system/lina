@@ -17,10 +17,10 @@ fn earlier_answer() -> String {
 }
 
 /// The lead answers `earlier` plain requests, then asks for `names` as subagents and answers. A subagent answers at
-/// once, or runs one `bash` command first.
+/// once, or runs `steps` `bash` commands first.
 fn gateway(
     names: &'static [&'static str],
-    steps: bool,
+    steps: usize,
     subagent_prompt: u64,
     mut earlier: usize,
 ) -> Magpie {
@@ -30,7 +30,7 @@ fn gateway(
         }
         let first = results(&req.body).is_empty();
         if !sys(req).contains("How LINA works") {
-            return if steps && first {
+            return if results(&req.body).len() < steps {
                 Reply::Asked(
                     vec![call("call_step", "bash", json!({"command": "true"}))],
                     usage(subagent_prompt, 1),
@@ -104,7 +104,7 @@ fn lead_total() -> i64 {
 #[tokio::test]
 async fn a_subagent_that_answers_at_once_leaves_a_row() {
     let db = alpha_db("subagent_calls_at_once");
-    let m = gateway(&["Looker"], false, 7, 0);
+    let m = gateway(&["Looker"], 0, 7, 0);
     let core = Core::start(&db, &m);
     done(&say(&core, "Have a helper look.").await);
     assert!(m.requests().len() == 3);
@@ -114,7 +114,7 @@ async fn a_subagent_that_answers_at_once_leaves_a_row() {
 #[tokio::test]
 async fn a_subagent_that_runs_a_command_leaves_a_row_for_each_request() {
     let db = alpha_db("subagent_calls_with_step");
-    let m = gateway(&["Looker"], true, 7, 0);
+    let m = gateway(&["Looker"], 1, 7, 0);
     let core = Core::start(&db, &m);
     done(&say(&core, "Have a helper look.").await);
     assert!(m.requests().len() == 4);
@@ -124,7 +124,7 @@ async fn a_subagent_that_runs_a_command_leaves_a_row_for_each_request() {
 #[tokio::test]
 async fn two_subagents_in_one_call_leave_a_row_for_each_request() {
     let db = alpha_db("subagent_calls_two");
-    let m = gateway(&["First", "Second"], false, 7, 0);
+    let m = gateway(&["First", "Second"], 0, 7, 0);
     let core = Core::start(&db, &m);
     done(&say(&core, "Have two helpers look.").await);
     assert!(m.requests().len() == 4);
@@ -143,7 +143,7 @@ async fn a_subagent_runs_at_the_turns_model_and_effort() {
         "--reasoning-effort",
         "high",
     ]);
-    let m = gateway(&["Looker"], false, 7, 0);
+    let m = gateway(&["Looker"], 0, 7, 0);
     let core = Core::start(&db, &m);
     done(&say(&core, "Have a helper look.").await);
     assert!(
@@ -165,13 +165,13 @@ async fn a_subagent_with_a_long_prompt_does_not_compact_the_conversation() {
     )
     .await;
     // Over three quarters of the window: the length of the subagent's own conversation, not of this one.
-    let m = gateway(&["Looker"], true, 3_500, 2);
+    let m = gateway(&["Looker"], 2, 3_500, 2);
     let core = Core::start(&db, &m);
     for msg in ["Please remember the plum dumpling.", "A second request."] {
         done(&say(&core, msg).await);
     }
     done(&say(&core, "Have a helper look.").await);
     let sent = m.requests();
-    assert!(sent.len() == 6 && sent.iter().all(|r| !sys(r).starts_with(SUMMARISING)));
-    assert!(recorded(&db, &m, 2, "test-model").await == lead_total() + 2 * 3_501);
+    assert!(sent.len() == 7 && sent.iter().all(|r| !sys(r).starts_with(SUMMARISING)));
+    assert!(recorded(&db, &m, 2, "test-model").await == lead_total() + 3 * 3_501);
 }
