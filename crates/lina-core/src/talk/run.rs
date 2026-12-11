@@ -400,6 +400,7 @@ pub async fn run(
                 servers,
                 scratch,
                 role: setup.role.clone(),
+                settling: std::sync::Mutex::default(),
             };
             let mut c = Conversing {
                 services,
@@ -783,6 +784,7 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Line(line))) => {
                         self.stream.line(&line, &host.tools);
                         self.keep_reads(host, &line).await;
+                        host.ended(&line).await;
                     }
                     Some(Report::Event(Event::Usage(usage))) => {
                         retries.usage(&usage);

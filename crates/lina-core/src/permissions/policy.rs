@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::Path;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::Value;
 use url::{Host, Url};
 
@@ -29,6 +31,9 @@ pub enum Rule {
     /// Never runs; the text says why, and the model reads it.
     Block(String),
     Card(Question),
+    /// A command that runs once the core has kept a copy of what it deletes (crate::permissions::keep), and asks with
+    /// this card when no copy can be kept.
+    Keep(Question),
 }
 
 pub struct Roots<'a> {
@@ -59,6 +64,7 @@ fn card_of(target: String, summary: String) -> Rule {
 pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
     if ask.tool == "bash" {
         return match ask.arguments.get("command").and_then(Value::as_str) {
+            Some(text) if reaches_kept(text, roots) => Rule::Block(KEPT.to_owned()),
             Some(text) => command_rule(text, roots.scratch, landlock::available()),
             None => Rule::Block("bash needs the command as the string `command`.".to_owned()),
         };
@@ -117,7 +123,14 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
     };
     match verdict {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
-        command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit, LASTING)),
+        command::Verdict::Asks(hit) => {
+            let card = command_card(text, hit, LASTING);
+            match scratch {
+                Some(s) if !held && command::leaves_scratch(text, s) => Rule::Card(card),
+                _ if command::keepable(text) => Rule::Keep(card),
+                _ => Rule::Card(card),
+            }
+        }
         command::Verdict::Runs => match scratch {
             Some(s) if !held && command::leaves_scratch(text, s) => {
                 card_of(text.to_owned(), SCRATCH_ONLY.to_owned())
@@ -125,6 +138,69 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
             _ => Rule::Allow,
         },
     }
+}
+
+const KEPT: &str = "Refused: this command reaches the copies LINA keeps to undo commands (LINA_HOME/kept), which hold files as they were, secrets among them. Name a folder that does not hold them.";
+
+/// A command that reads through a folder and everything under it.
+static RECURSIVE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?:^|[\s;&|(`])(?:(?:rg|ag|ack|find|fd|tar|zip|rsync|scp)(?:\s|$)",
+        r"|(?:grep|egrep|fgrep)\b[^;&|\n]*\s-(?:[a-zA-Z]*[rR]|-recursive\b|-dereference-recursive\b)",
+        r"|cp\b[^;&|\n]*\s-[a-zA-Z]*[rRa])",
+    ))
+    .expect("the recursive pattern compiles")
+});
+
+/// `kept` as a folder in a path the command writes.
+static KEPT_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:^|[\s'"=:(/])kept(?:/|$|[\s'"`;|&<>)*?\[{])"#)
+        .expect("the kept pattern compiles")
+});
+
+/// Whether a command could read the store of kept copies (crate::permissions::keep): a path it names lies in the store,
+/// or a search through a folder that holds the store, or `kept` named where it could lead there. A path is read as
+/// written, with `~`, `$HOME`, `$LINA_HOME` and `$TMPDIR` put in, and a relative path under the folder it runs in.
+fn reaches_kept(text: &str, roots: &Roots) -> bool {
+    let core = roots.home.to_string_lossy();
+    let text = text
+        .replace("${LINA_HOME}", &core)
+        .replace("$LINA_HOME", &core);
+    let user = std::env::home_dir();
+    let paths: Vec<_> = command::scope::named(&text)
+        .iter()
+        .filter_map(|word| {
+            let (base, rest) = if let Some(rest) = word.strip_prefix('~') {
+                (user.clone()?, rest)
+            } else if let Some(rest) = ["$HOME", "${HOME}"]
+                .iter()
+                .find_map(|k| word.strip_prefix(k))
+            {
+                (user.clone()?, rest)
+            } else if let Some(rest) = ["$TMPDIR", "${TMPDIR}"]
+                .iter()
+                .find_map(|k| word.strip_prefix(k))
+            {
+                (roots.scratch?.to_owned(), rest)
+            } else if word.starts_with('/') {
+                (Path::new("/").to_owned(), word.as_str())
+            } else {
+                (roots.workdir.to_owned(), word.as_str())
+            };
+            Some(base.join(rest.trim_start_matches('/')))
+        })
+        .flat_map(|p| [read::normalize(&p), read::led(&p)])
+        .collect();
+    let recursive = RECURSIVE.is_match(&text);
+    let workdir = read::led(roots.workdir);
+    let near = read::in_kept(&workdir, roots.home)
+        || workdir.starts_with(roots.home)
+        || fs::canonicalize(roots.home).is_ok_and(|h| workdir.starts_with(h));
+    paths.iter().any(|p| read::in_kept(p, roots.home))
+        || (recursive && paths.iter().any(|p| read::holds_kept(p, roots.home)))
+        || (recursive && read::holds_kept(&workdir, roots.home))
+        || (KEPT_WORD.is_match(&text)
+            && (near || paths.iter().any(|p| read::holds_kept(p, roots.home))))
 }
 
 #[derive(Clone, Copy)]
@@ -136,6 +212,17 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
 pub(crate) enum Lasting { EveryRule, FileChanges }
 
 pub(crate) const LASTING: Lasting = Lasting::EveryRule;
+
+/// The card of a command the core could keep no snapshot for (lina#609): a backup cannot undo it, so it is on the
+/// approval floor.
+pub(crate) fn unkept_card(command: &str, why: &str) -> Question {
+    Question::Approval {
+        target: command.to_owned(),
+        summary: format!("{why}, so it could not be undone"),
+        code: Some("unkept"),
+        data: None,
+    }
+}
 
 /// Card for a command the danger rules ask about; single-host `ssh` calls grant `codes` for the conversation.
 pub(crate) fn command_card(command: &str, hit: command::Hit, lasting: Lasting) -> Question {
@@ -261,6 +348,10 @@ fn read_refusal(target: &str, roots: &Roots) -> Option<String> {
     let led = fs::canonicalize(path).unwrap_or_else(|_| written.clone());
     let led_home = fs::canonicalize(roots.home).ok();
     for p in [&written, &led] {
+        // A search through a folder reads everything under it.
+        if target.starts_with(TREE) && read::holds_kept(p, roots.home) {
+            return Some(error(&read::Block::Kept.refusal(&display)));
+        }
         if let Some(block) = read::blocked(p, roots.home) {
             return Some(error(&block.refusal(&display)));
         }
@@ -346,7 +437,7 @@ mod tests {
         }
     }
     fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }
-    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow => panic!("allowed"), Rule::Block(w) => panic!("blocked: {w}") } }
+    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow => panic!("allowed"), Rule::Keep(_) => panic!("kept"), Rule::Block(w) => panic!("blocked: {w}") } }
 
     #[test]
     fn mcp_trust_redaction_and_truncation() {
@@ -362,6 +453,41 @@ mod tests {
         assert!((1_180..1_199).contains(&arguments.to_string().find("plum").unwrap()));
         let masked = card(served(&asked("mcp__shut_send", arguments, Tier::Write, None), "shut", &servers));
         assert!(!masked.contains("plum") && !masked.contains("hunter2"), "{masked}");
+    }
+
+    #[test]
+    fn the_kept_copies_are_never_read_by_a_command_or_a_file_tool() {
+        let p = Place::new("kept");
+        let shelf = p.home.join("kept/objects/ab");
+        fs::create_dir_all(&shelf).unwrap();
+        fs::write(shelf.join("cd"), "API_KEY=sk-kept").unwrap();
+        let engine = p.home.join("engine");
+        fs::create_dir_all(&engine).unwrap();
+        let (file, home) = (shelf.join("cd").display().to_string(), p.home.display().to_string());
+        let bash = |t: &str, workdir: &Path| {
+            rule(&asked("bash", json!({"command": t}), Tier::Exec, None), &Roots { workdir, home: &p.home, scratch: None, role: "planner" })
+        };
+        let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Block(w) if w.contains("LINA_HOME/kept")), "{t}");
+        for t in [
+            format!("cat {file}"), format!("rg sk- {home}"), format!("grep -rn sk- {home}/"), format!("head -c 99 {home}/kept/objects/*/*"),
+            "cat $LINA_HOME/kept/objects/ab/cd".into(), "cat ${LINA_HOME}/kept/objects/ab/cd".into(), format!("find {home} -type f -exec cat {{}} +"),
+        ] {
+            refused(bash(&t, &p.workdir), &t);
+        }
+        for t in ["cat ../kept/objects/ab/cd", "cd .. && cat kept/objects/ab/cd", "rg sk- ..", "grep -r sk- ../"] {
+            refused(bash(t, &engine), t);
+        }
+        refused(bash("rg sk-", &p.home), "rg from the folder that holds it");
+        for t in [format!("ls {home}"), format!("cat {home}/engine/notes.txt"), "rg sk- .".into(), "cat kept/notes.txt".into()] {
+            assert!(matches!(bash(&t, &p.workdir), Rule::Allow), "{t}");
+        }
+        let denied = |w: String| assert!(w.contains("copies LINA keeps to undo commands"), "{w}");
+        denied(blocked(p.rd(std::slice::from_ref(&file))));
+        denied(blocked(p.rd(&[format!("{TREE}{home}")])));
+        denied(blocked(p.rd(&[format!("{TREE}{home}/kept")])));
+        let Err(refusal) = read::authorize(&file, None, &p.home) else { panic!("the read tool opened a kept copy") };
+        denied(refusal["error"].as_str().unwrap().to_owned());
+        assert!(matches!(p.rd(&[format!("{TREE}{home}/engine")]), Rule::Allow));
     }
 
     #[test]

@@ -1,0 +1,224 @@
+//! The decision rows of Permissions (`permissions.decisions`, lina#607): what was decided without asking the person,
+//! what it rested on, and the handle that undoes it. Nothing here tells the person: the rows are there to read.
+//!
+//! The first kind is a snapshot kept before a command that may write runs (crate::permissions::keep). An undo puts
+//! its scopes back once each still looks as the command left it, and is a row of its own; so is the removal of a
+//! snapshot after [`keep::KEPT_FOR`] or while the store takes more than [`keep::MOST_ROOM`].
+
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio_postgres::types::Json;
+use uuid::Uuid;
+
+use crate::permissions::keep::{self, Handle, Unrestored};
+use crate::store::{AgentId, Store, StoreError, Transaction};
+
+const KEPT: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence, undo)
+    VALUES ($1, $2, 'kept', $3, 'ran it after keeping a snapshot of what it may change', $4, $5) RETURNING decision_id";
+const SETTLE: &str = "UPDATE permissions.decisions SET undo = jsonb_set(undo, '{after}', $2)
+    WHERE decision_id = $1 AND NOT undo ? 'after'";
+const ROW: &str = "SELECT agent_id, what, undo, spent_by FROM permissions.decisions WHERE decision_id = $1 FOR UPDATE";
+const SPENT: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+    SELECT agent_id, NULL, $2, $3, $4, $5 FROM permissions.decisions WHERE decision_id = $1 RETURNING decision_id";
+const SPEND: &str = "UPDATE permissions.decisions SET spent_by = $2 WHERE decision_id = $1";
+const UNSPENT: &str =
+    "SELECT decision_id, undo, extract(epoch FROM at)::bigint FROM permissions.decisions
+    WHERE kind = 'kept' AND undo IS NOT NULL AND spent_by IS NULL ORDER BY at, decision_id";
+
+/// Writes the row of a command that ran after the core kept a copy of what it changes; its handle has no `after`
+/// prints until [`settle`] records them.
+pub async fn kept(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    command: &str,
+    rules: &[&str],
+    handle: &Handle,
+) -> Result<i64, StoreError> {
+    let paths: Vec<String> = handle
+        .roots
+        .iter()
+        .map(|r| r.path.display().to_string())
+        .collect();
+    let evidence = json!({"rules": rules, "kept": paths});
+    let undo = serde_json::to_value(handle).expect("a handle serializes");
+    let row = tx
+        .query_one(
+            KEPT,
+            &[
+                &agent.as_str(),
+                &conversation,
+                &command,
+                &Json(evidence),
+                &Json(undo),
+            ],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
+/// Records how each kept path looked once the command ended, which an undo compares with.
+pub async fn settle(
+    tx: &Transaction<'_>,
+    decision: i64,
+    after: &[Option<String>],
+) -> Result<(), StoreError> {
+    tx.execute(SETTLE, &[&decision, &Json(json!(after))])
+        .await?;
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unundone {
+    Unknown,
+    NoHandle,
+    Spent(i64),
+    Unrestored(Unrestored),
+}
+
+impl Unundone {
+    pub fn why(&self) -> String {
+        match self {
+            Self::Unknown => "there is no such decision".into(),
+            Self::NoHandle => "this decision has nothing to undo it with".into(),
+            Self::Spent(by) => format!("its copy is already used up, by decision {by}"),
+            Self::Unrestored(Unrestored::Unsettled) => {
+                "the command it kept a copy for has not ended yet".into()
+            }
+            Self::Unrestored(Unrestored::Changed(paths)) => format!(
+                "nothing was put back: {} changed after the command, and an undo would land on that newer change",
+                paths
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::Unrestored(Unrestored::Failed(e)) => format!("putting the copy back failed: {e}"),
+        }
+    }
+}
+
+/// Undoes a decision from its row: puts the kept copy back and writes the undo as a row, whose id it gives.
+pub async fn undo(
+    store: &Store,
+    kept: &Path,
+    decision: i64,
+) -> Result<Result<i64, Unundone>, StoreError> {
+    let kept = kept.to_owned();
+    store
+        .shared(async |tx| {
+            let Some(row) = tx.query_opt(ROW, &[&decision]).await? else {
+                return Ok(Err(Unundone::Unknown));
+            };
+            let (what, undo, spent): (String, Option<Value>, Option<i64>) =
+                (row.get(1), row.get(2), row.get(3));
+            if let Some(by) = spent {
+                return Ok(Err(Unundone::Spent(by)));
+            }
+            let Some(handle) = undo.and_then(|u| serde_json::from_value::<Handle>(u).ok()) else {
+                return Ok(Err(Unundone::NoHandle));
+            };
+            let restored = tokio::task::spawn_blocking(move || keep::restore(&kept, &handle))
+                .await
+                .unwrap_or_else(|e| Err(Unrestored::Failed(e.to_string())));
+            if let Err(why) = restored {
+                return Ok(Err(Unundone::Unrestored(why)));
+            }
+            let what = format!("undo of decision {decision}: {what}");
+            let by = spend(
+                tx,
+                decision,
+                "undone",
+                &what,
+                "put the kept copy back",
+                json!({"decision": decision}),
+            )
+            .await?;
+            Ok(Ok(by))
+        })
+        .await
+}
+
+async fn spend(
+    tx: &Transaction<'_>,
+    decision: i64,
+    kind: &str,
+    what: &str,
+    choice: &str,
+    evidence: Value,
+) -> Result<i64, StoreError> {
+    let by: i64 = tx
+        .query_one(SPENT, &[&decision, &kind, &what, &choice, &Json(evidence)])
+        .await?
+        .get(0);
+    tx.execute(SPEND, &[&decision, &by]).await?;
+    Ok(by)
+}
+
+/// Removes kept snapshots older than [`keep::KEPT_FOR`], then the oldest while the store takes more than
+/// [`keep::MOST_ROOM`]. Each removal is a row; the files go once that row is written.
+pub async fn sweep(store: &Store, kept: &Path, now: i64) {
+    sweep_within(store, kept, now, keep::KEPT_FOR, keep::MOST_ROOM).await;
+}
+
+pub async fn sweep_within(
+    store: &Store,
+    kept: &Path,
+    now: i64,
+    most_age: Duration,
+    most_room: u64,
+) {
+    let rows = match store
+        .shared(async |tx| Ok(tx.query(UNSPENT, &[]).await?))
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) => return crate::store::report(&error),
+    };
+    let found: Vec<(i64, Handle, i64)> = rows
+        .iter()
+        .filter_map(|r| {
+            let handle: Handle = serde_json::from_value(r.get::<_, Value>(1)).ok()?;
+            Some((r.get(0), handle, r.get(2)))
+        })
+        .collect();
+    // Snapshots share stored files, so the room is the store's, read again after each removal.
+    let mut total = keep::store_size(kept);
+    let oldest = now - i64::try_from(most_age.as_secs()).unwrap_or(i64::MAX);
+    for (decision, handle, at) in found {
+        let choice = if at < oldest {
+            format!("removed it after {} days", most_age.as_secs() / 86_400)
+        } else if total > most_room {
+            format!(
+                "removed it, the oldest, so the kept snapshots take at most {} GiB",
+                most_room >> 30
+            )
+        } else {
+            continue;
+        };
+        let room = keep::room(kept, &handle);
+        let what = format!("the kept snapshot of decision {decision}");
+        let written = store
+            .shared(async |tx| {
+                spend(
+                    tx,
+                    decision,
+                    "removed",
+                    &what,
+                    &choice,
+                    json!({"decision": decision, "bytes": room}),
+                )
+                .await
+            })
+            .await;
+        match written {
+            Ok(_) => {
+                keep::discard(kept, &handle);
+                total = keep::store_size(kept);
+            }
+            Err(error) => crate::store::report(&error),
+        }
+    }
+}

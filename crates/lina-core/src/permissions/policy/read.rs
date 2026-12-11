@@ -77,7 +77,7 @@ pub struct Grant {
 }
 
 #[rustfmt::skip]
-pub enum Block { Device, EnvironmentFile, CredentialStore }
+pub enum Block { Device, EnvironmentFile, CredentialStore, Kept }
 
 impl Block {
     pub fn refusal(self, display: &str) -> Value {
@@ -90,6 +90,9 @@ impl Block {
             ),
             Block::CredentialStore => format!(
                 "Access denied: {display} is a LINA credential store and cannot be read directly."
+            ),
+            Block::Kept => format!(
+                "Access denied: {display} is in the copies LINA keeps to undo commands, which hold files as they were, secrets among them, and cannot be read."
             ),
         };
         json!({ "error": msg })
@@ -108,6 +111,8 @@ pub fn blocked(path: &Path, home: &Path) -> Option<Block> {
         Some(Block::EnvironmentFile)
     } else if is_store(path, home) {
         Some(Block::CredentialStore)
+    } else if in_kept(path, home) {
+        Some(Block::Kept)
     } else {
         None
     }
@@ -202,6 +207,43 @@ fn is_store(path: &Path, home: &Path) -> bool {
     profile_roots(home).any(|root| {
         STORES.iter().filter_map(|s| fs::canonicalize(root.join(s)).ok()).any(|s| path.starts_with(s))
     })
+}
+
+/// The core's store of the copies it keeps before a command (crate::permissions::keep), as written and as it leads.
+fn kept(home: &Path) -> impl Iterator<Item = PathBuf> {
+    let store = home.join(crate::permissions::keep::FOLDER);
+    let led = fs::canonicalize(&store).ok();
+    iter::once(store).chain(led)
+}
+
+/// Whether `path` lies in the store of kept copies, which holds the user's files as they were, secrets among them.
+pub(crate) fn in_kept(path: &Path, home: &Path) -> bool {
+    kept(home).any(|s| path.starts_with(s))
+}
+
+/// Whether `path` is a folder that holds the store of kept copies, so a search through it reaches them. With no
+/// store yet, a search reaches nothing kept.
+pub(crate) fn holds_kept(path: &Path, home: &Path) -> bool {
+    home.join(crate::permissions::keep::FOLDER).exists() && kept(home).any(|s| s.starts_with(path))
+}
+
+/// Where `path` leads: the longest part of it that exists with its links followed, and the rest as written.
+pub(crate) fn led(path: &Path) -> PathBuf {
+    let path = normalize(path);
+    let mut rest = Vec::new();
+    let mut at = path.as_path();
+    loop {
+        if let Ok(real) = fs::canonicalize(at) {
+            return rest.iter().rev().fold(real, |p, c| p.join(c));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                at = parent;
+            }
+            _ => return path,
+        }
+    }
 }
 
 fn missing(error: io::Error, display: &str) -> Value {

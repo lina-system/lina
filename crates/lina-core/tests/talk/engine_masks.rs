@@ -112,7 +112,13 @@ async fn engine_masks_and_redacted_long_logs() {
             .filter(|(p, _)| p.contains("/local/") && p.ends_with(".log"))
             .collect();
         assert!(!logs.is_empty());
-        for (_, bytes) in &saved {
+        // The snapshot store keeps the person's own files as they were (notes.txt among them), readable by its owner
+        // alone; what must hold no secret is everything the core writes of its own.
+        let kept = core.home.join(lina_core::permissions::keep::FOLDER);
+        for (_, bytes) in saved
+            .iter()
+            .filter(|(p, _)| !Path::new(p).starts_with(&kept))
+        {
             lacks! { &String::from_utf8_lossy(bytes); &github, key, pw };
         }
         has! { &String::from_utf8_lossy(&logs[0].1); "\n399999\n", "[REDACTED PRIVATE KEY]" };

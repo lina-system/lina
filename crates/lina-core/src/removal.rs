@@ -62,6 +62,8 @@ pub async fn pass(
     now: i64,
 ) {
     sweep_scratch(home, now).await;
+    crate::permissions::decision::sweep(store, &home.join(crate::permissions::keep::FOLDER), now)
+        .await;
     let Some(forge) = forge else { return };
     // Reset pins and snapshot uncommitted artifact rows BEFORE reading the forge so concurrent commits/reuses cannot slip between.
     let rows_res = match large_files {
