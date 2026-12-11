@@ -7,6 +7,11 @@ paths:
       operationId: getDevices
       parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/NodesView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/invites:
+    post:
+      operationId: inviteNode
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 64}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /nodes/{name}/restart:
     post:
       operationId: restartDeviceService
@@ -84,6 +89,7 @@ components:
         unconfined: {type: array, items: {type: string}}
         userSetup: {type: array, items: {type: string}}
         gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, busy: {type: boolean}}}}
+    NodeInvite: {type: object, additionalProperties: false, required: [name, code, expires_in], properties: {name: {type: string}, code: {type: string}, expires_in: {type: integer, minimum: 1}}}
     DeviceAsk: {type: object, additionalProperties: false, required: [ok, device, action, state], properties: {ok: {type: boolean}, device: {type: string}, action: {type: string, enum: [restart, sign-in]}, state: {type: string, enum: [started]}}}
     QuotaWindow: {type: object, required: [key, percent, left, resetAt, ratePerHour, warn], properties: {key: {type: string}, percent: {type: number}, left: {type: number}, resetAt: {type: number, nullable: true}, ratePerHour: {type: number, nullable: true}, warn: {type: boolean}}}
     QuotaAccount:
