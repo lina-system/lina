@@ -239,7 +239,7 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(calls.at(-1)?.init.body).toBeUndefined();
   });
 
-  test("a source names its client once: the header and the parts body go out on talk, agentTalk and answer", async () => {
+  test("a source names its client once: the header goes out on talk, agentTalk, answer, addItem and rename, and the parts body on talk and agentTalk", async () => {
     const events = () => new Response(new ReadableStream<Uint8Array>({ start(c) { c.close(); } }), { status: 200, headers: { "Content-Type": "text/event-stream" } });
     const body = { parts: [{ type: "text" as const, text: "하나" }, { type: "text" as const, text: "둘" }], after_this: true };
     const web = recordingFetch(() => events());
@@ -256,9 +256,13 @@ describe("HttpSource, SyntheticSource and Store", () => {
     await new HttpSource("glasses", { fetch: answered.fetchImpl }).answer("T2", { option: "화요일" });
     expect(answered.calls.map((c) => c.headers["X-Lina-Client"])).toEqual(["web", "glasses"]);
 
-    const other = recordingFetch(() => new Response(JSON.stringify({ items: [] }), { status: 200 }));
-    await new HttpSource("glasses", { fetch: other.fetchImpl }).addItem({ agent: "ag-1", text: "전화하기", due: null });
-    expect(other.calls[0].headers["X-Lina-Client"]).toBeUndefined();
+    const typed = recordingFetch(() => new Response(JSON.stringify({}), { status: 200 }));
+    await new HttpSource("glasses", { fetch: typed.fetchImpl }).addItem({ agent: "ag-1", text: "전화하기", due: null });
+    await new HttpSource("mobile", { fetch: typed.fetchImpl }).rename("G1", { title: "새 제목" });
+    expect(typed.calls.map((c) => [c.url, c.headers["X-Lina-Client"]])).toEqual([
+      ["/api/lina/goals/items", "glasses"],
+      ["/api/lina/goals/items/G1/title", "mobile"],
+    ]);
   });
 
   test("the synthetic core reads a message's text parts joined by a blank line", async () => {
