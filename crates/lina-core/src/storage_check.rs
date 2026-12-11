@@ -24,6 +24,10 @@ const NEWEST: &str =
 const ROWS: &str = "SELECT a.run_id, a.name, a.repo, a.commit, a.sha256, a.bytes, a.large, \
     r.state IN ('rejected', 'cancelled') FROM goals.artifacts a JOIN goals.runs r USING (run_id) ORDER BY a.run_id, a.name";
 
+/// The pointers in talk messages, as the store's function gives them: row-level security hides the messages from this
+/// role, and the function lets nothing else of a message out. A store without the function fails the check.
+const STORED: &str = "SELECT uid, sha256, size FROM talk.stored_files() ORDER BY uid, sha256";
+
 struct Row {
     run: Uuid,
     name: String,
@@ -258,6 +262,13 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
         })
         .collect();
 
+    let messages: Vec<(String, String, u64)> = client
+        .query(STORED, &[])
+        .await?
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1), r.get::<_, i64>(2).cast_unsigned()))
+        .collect();
+
     let repos = clone_forge(forge, &areas, &current, &home).await?;
     let held: [Vec<Object>; 2] = match &store {
         Some(s) => [
@@ -300,6 +311,13 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
         }
     }
 
+    let files = keys(&held[0]);
+    for (uid, sha256, size) in &messages {
+        if !files.contains(&(sha256.as_str(), *size)) {
+            lost_pointers.push(format!("talk\t{uid}\t{sha256}"));
+        }
+    }
+
     let mut runs: HashMap<String, Vec<String>> = HashMap::new();
     for r in db_rows.iter().filter(|r| r.large) {
         let named = runs.entry(hex(&r.sha256)).or_default();
@@ -310,12 +328,15 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
     }
     let mut unnamed = Vec::new();
     for (bucket, label) in [(Bucket::Files, "files"), (Bucket::Brain, "brain")] {
-        let named: HashSet<String> = repos
+        let mut named: HashSet<String> = repos
             .iter()
             .filter(|r| bucket_of(&r.name) == bucket)
             .flat_map(|r| &r.pointers)
             .map(|(ptr, ..)| ptr.sha256.to_string())
             .collect();
+        if bucket == Bucket::Files {
+            named.extend(messages.iter().map(|(_, sha256, _)| sha256.clone()));
+        }
         for o in &held[usize::from(bucket == Bucket::Brain)] {
             if named.contains(&o.key) {
                 continue;
