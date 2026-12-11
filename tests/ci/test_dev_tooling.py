@@ -250,6 +250,31 @@ def test_stale_dead_pid_lease_does_not_block_port_reallocation(tmp_path: Path):
     assert json.loads(alloc_b.stdout)["ports"]["api"] == port
 
 
+def test_renewing_stale_lease_keeps_its_ports_reserved(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(worktree_registry, "_port_is_bindable", lambda port: True)
+    reg_dir = tmp_path / "registry"
+    wt_a = tmp_path / "wt-a"
+    wt_b = tmp_path / "wt-b"
+    wt_a.mkdir()
+    wt_b.mkdir()
+    port_range = (45000, 45001)
+
+    first_a = worktree_registry.allocate(wt_a, ["api"], registry_dir=reg_dir, port_range=port_range)
+    exited = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.4)"])
+    try:
+        worktree_registry.register_pid(wt_a, "api", exited.pid, registry_dir=reg_dir)
+    finally:
+        exited.wait(timeout=5)
+    assert worktree_registry.get_status(registry_dir=reg_dir, worktree=wt_a)["stale"] is True
+
+    renewed_a = worktree_registry.allocate(wt_a, ["api"], registry_dir=reg_dir, port_range=port_range)
+    assert renewed_a.ports == first_a.ports
+
+    lease_b = worktree_registry.allocate(wt_b, ["api"], registry_dir=reg_dir, port_range=port_range)
+    assert set(lease_b.ports.values()).isdisjoint(renewed_a.ports.values())
+    assert worktree_registry.get_status(registry_dir=reg_dir, worktree=wt_a)["stale"] is False
+
+
 def test_stop_terminates_live_process_and_refuses_recycled_pid(tmp_path: Path):
     reg_dir = tmp_path / "registry"
     wt = tmp_path / "wt-safe-stop"

@@ -292,13 +292,22 @@ def allocate(
             ports[svc] = chosen
             reserved_ports.add(chosen)
 
+        # Renewing a lease starts a new service generation: drop records whose
+        # process is gone or recycled, or the renewed lease is stale on arrival
+        # and its ports get handed to the next worktree.
+        live_processes = (
+            tuple(rec for rec in existing.processes if inspect_process(rec) == "live")
+            if existing is not None
+            else ()
+        )
+
         state_dir.mkdir(parents=True, exist_ok=True)
         lease = WorktreeLease(
             worktree=real_wt,
             worktree_id=wt_id,
             ports=ports,
             state_dir=str(state_dir),
-            processes=existing.processes if existing is not None else (),
+            processes=live_processes,
             created_at=existing.created_at if existing is not None else datetime.now(timezone.utc).isoformat(),
         )
         _atomic_write_json(_lease_path(registry_dir, wt_id), lease.to_dict())
