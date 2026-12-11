@@ -140,7 +140,7 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
 async fn an_agent_s_stored_picture_is_served_as_stored_and_anything_else_is_unknown_avatar() {
     let (db, _store) = setup_store("contract_avatar").await;
     let home = home("avatar");
-    let assets = |a: &str| home.join("profiles").join(a).join("assets");
+    let assets = |a: &str| home.join("agents").join(a).join("assets");
     seq! {
         put_png(assets("alpha"), "avatar.png"); put_png(assets("beta"), "ignore"); put_png(home.clone(), "elsewhere.png"); put_png(home.join("assets"), "avatar.png");
         fs::remove_file(assets("beta").join("ignore")).unwrap(); symlink(home.join("elsewhere.png"), assets("beta").join("avatar.png")).unwrap();
