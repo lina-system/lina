@@ -170,7 +170,11 @@ fn call(id: &str, t: &str, args: Value) -> Reply {
     Reply::Calls(vec![(id.into(), t.into(), args)])
 }
 fn clarify(id: &str, q: &str, c: &[&str]) -> Reply {
-    call(id, "clarify", json!({"question": q, "choices": c}))
+    call(
+        id,
+        "clarify",
+        json!({"question": q, "choices": c, "recommend": c[0]}),
+    )
 }
 fn paired(xs: &[&str]) -> Vec<Reply> {
     xs.iter().flat_map(|s| [said(s), said(COMPARED)]).collect()
@@ -507,8 +511,16 @@ fn card_questions_and_approvals_score_as_the_person_sees_them_and_continue() {
         let res = last_msg(&turns[at]);
         assert!(res["role"] == "tool" && res["tool_call_id"] == id);
         assert!(j(res["content"].as_str().unwrap())["asked"].is_string());
-        let next = last_msg(&turns[at + 1]);
-        assert!(next["role"] == "user" && opening::text(next).ends_with(&format!("\n\n{line}")));
+        let (next, went) = (
+            last_msg(&turns[at + 1]),
+            "went ahead on your recommendation",
+        );
+        let words = opening::text(next);
+        assert!(
+            next["role"] == "user"
+                && words.contains(&format!("\n\n{line}\n\n"))
+                && words.contains(went)
+        );
     }
 
     let mut s2 = replies(GREETING);
@@ -574,7 +586,7 @@ fn long_conversation_tracks_compressions_and_repeat_checks() {
     s1.insert(FRESH + 1, said("Keeper counted the wicks."));
     let c1 = s1.len();
     let (e1, sc1) = Env::pell("voice_compressions", s1, &[]);
-    let want_long = json!({"compressions": 2, "first": 2, "broken": []});
+    let want_long = json!({"compressions": 4, "first": 2, "broken": []});
     let msg12 = opening::text(&e1.reqs("test-model")[12].body["messages"][1]);
     assert!(sc1["long"] == want_long && msg12.contains("Keeper counted the wicks."));
     assert_eq!(e1.m.requests().len(), c1);
@@ -771,7 +783,7 @@ fn with_an_engine_the_check_scores_its_turns_and_answers_a_question_with_a_new_m
     copy_fixture(&e.set);
     let ok_l = line(json!([{"type": "text", "text": GREETING}]));
     let answered = json!([ok_l, {"type": "settled", "says": 1, "outcome": "completed"}]);
-    let q = json!({"question": DEC_Q, "choices": DEC_C});
+    let q = json!({"question": DEC_Q, "choices": DEC_C, "recommend": DEC_C[0]});
     let ask_l = line(json!([{"type": "toolCall", "id": "q1", "name": "clarify", "arguments": q}]));
     let asking = json!([ask_l, {"type": "tool_call", "id": "q1", "call": "q1", "tool": "clarify", "arguments": q}]);
     let barred = json!([

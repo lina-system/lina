@@ -23,6 +23,8 @@ const STORED: &str = "SELECT system_prompt FROM talk.conversations WHERE convers
 const RENDERED: &str =
     "UPDATE talk.conversations SET system_prompt = $2 WHERE conversation_id = $1";
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
+const OF_GOAL: &str =
+    "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
 const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $2";
 
 /// Goal reading, decisions (data fallback for own writes), open to-dos, run/wake counts, and opening message id.
@@ -219,6 +221,14 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
 pub async fn of_conversation(tx: &Transaction<'_>, conv: Uuid) -> Result<Option<Goal>, StoreError> {
     Ok(tx
         .query_opt(OF_CONVERSATION, &[&conv])
+        .await?
+        .as_ref()
+        .map(from_row))
+}
+
+pub async fn of_goal(tx: &Transaction<'_>, goal: GoalId) -> Result<Option<Goal>, StoreError> {
+    Ok(tx
+        .query_opt(OF_GOAL, &[&goal.0])
         .await?
         .as_ref()
         .map(from_row))

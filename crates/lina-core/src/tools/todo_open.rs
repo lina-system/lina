@@ -1,5 +1,7 @@
 //! todo_open: opens or updates a to-do on the person, with optional card streaming or deferred hold.
 
+use std::time::SystemTime;
+
 use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,6 +23,8 @@ const MAY_HOLD: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > (now(
     AND NOT EXISTS (SELECT FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner')
     AND NOT EXISTS (SELECT FROM talk.messages
         WHERE agent_id = $4 AND native ->> 'told' = $1::text AND role = 'user' AND speaker = 'owner')";
+const KEPT_ASK: &str =
+    "SELECT coalesce(recommend, ''), judgement, what FROM goals.todos WHERE todo_id = $1";
 const KEPT: &str = "SELECT state FROM goals.goals WHERE goal_id = $1 AND agent = $2";
 
 #[derive(Deserialize)]
@@ -49,7 +53,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     let mut parameters = obj!({
         "what": {"type": "string", "description": "What the person must do or decide, as one short line"},
         "why": {"type": "string", "description": "Why it is needed: what waits on it"},
-        "recommend": {"type": "string", "description": "One of the options when options are given, when there is real ground for it. Leave it out otherwise."},
+        "recommend": {"type": "string", "description": "The option the work goes on with when nobody answers; needed whenever options are given"},
         "options": {"type": "array", "items": {"type": "string"}, "description": "The answers you offer, for a decision; leave out for a plain to-do"},
         "due": {"type": "string", "description": "The date it is due, YYYY-MM-DD"},
         "material": {"type": "string", "description": "What the person needs at hand to answer: the facts, links, drafts"},
@@ -69,7 +73,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     let ctx = Ctx::new(needs);
     tools.add(
         "todo_open",
-        "Put a to-do on the person: a decision, an answer or an action only they can give. It is the only way to ask the person something that outlives this turn. Always give the reason. Give your recommendation when you have real ground for one, and leave `recommend` out when you do not. A decision you already keep open with the same choices is not opened again until you say which it is. The same what as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell the person the recommendation as your own, with its reason, or not at all, never as something this tool asked for. A decision a goal of yours needs is asked here, on that goal, as one card the goal session sees, never with clarify; from your conversation, name the goal with `goal`. When the person asked for this on their list, set own true and leave out the reason, the choices, the recommendation and judgement; a due day they said as tomorrow is taken from the day line of the prompt.",
+        "Put a to-do on the person: a decision, an answer or an action only they can give. It is the only way to ask the person something that outlives this turn. Always give the reason. A decision with options always carries `recommend`, the option the work goes on with when nobody answers: in a goal's session at once, from your conversation after a short wait; the to-do stays open for a later answer. A decision you already keep open with the same choices is not opened again until you say which it is. The same what as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell the person the recommendation as your own, with its reason, or not at all, never as something this tool asked for. A decision a goal of yours needs is asked here, on that goal, as one card the goal session sees, never with clarify; from your conversation, name the goal with `goal`. When the person asked for this on their list, set own true and leave out the reason, the choices, the recommendation and judgement; a due day they said as tomorrow is taken from the day line of the prompt.",
         parameters,
         Step::TodoList,
         Some(BUDGET),
@@ -117,7 +121,12 @@ fn checked(a: &Arguments, with_person: bool) -> Result<Option<NaiveDate>, Value>
     } else if let Some(rec) = &a.recommend {
         ensure!(
             !rec.trim().is_empty() && (a.options.is_empty() || a.options.contains(rec)),
-            "recommend must be one of the options, or be left out"
+            "recommend must be one of the options"
+        );
+    } else {
+        ensure!(
+            a.options.is_empty(),
+            "a decision with options needs recommend, the option the work goes on with when nobody answers"
         );
     }
     let bad = |d: &str| err(format!("due '{d}' is not a date of the form YYYY-MM-DD"));
@@ -194,10 +203,11 @@ async fn open(
         (goal, task, args.recommend.as_deref().unwrap_or_default());
     (new.options, new.judgement, new.held, new.opened_by) =
         (&args.options, args.judgement, held, OpenedBy::Agent);
-    let todo = match same_as.map(TodoId) {
+    // A to-do asked again keeps its card; it goes ahead like a new one.
+    let (todo, again) = match same_as.map(TodoId) {
         Some(same) => match goals::todo_same(tx, agent, same, new).await? {
-            Same::Merged(todo) => return card_res(tx, chat, conversation, todo, Some(held)).await,
-            Same::Opened(todo) => todo,
+            Same::Merged(todo) => (todo, true),
+            Same::Opened(todo) => (todo, false),
             Same::NotHeld => {
                 return refuse("same_as is not an open to-do you keep with these choices");
             }
@@ -221,21 +231,48 @@ async fn open(
                         .collect();
                     return Err(json!({"held": list, "error": "No to-do opened: you already keep an open to-do with these choices. Call again with same_as set to its id if it is the same decision, or with different: true if it is not."}).into());
                 }
-                if let Some(todo) = goals::todo_ask_again(tx, agent, new).await? {
-                    return card_res(tx, chat, conversation, todo, Some(held)).await;
+            }
+            let asked = match args.different {
+                true => None,
+                false => goals::todo_ask_again(tx, agent, new).await?,
+            };
+            match asked {
+                Some(todo) => (todo, true),
+                None => {
+                    let todo = goals::todo_open(tx, agent, new).await?;
+                    (todo.expect("a to-do with no once key always opens"), false)
                 }
             }
-            goals::todo_open(tx, agent, new)
-                .await?
-                .expect("a to-do with no once key always opens")
         }
     };
-    if held {
-        return Ok(
-            json!({"todo": todo.0, "shown": "at the next set time, or sooner when the goal has no other work"}),
-        );
+    // Outside the gate a question goes ahead on its recommendation (lina#112): at once in a goal's session, which
+    // stays open for the person, and from a conversation when nobody answers before the wait is over.
+    // A card asked again keeps its recommendation, judgement and title (crate::goals::todo_same), and goes on with those.
+    let (kept, judgement, what): (String, bool, String) = match again {
+        true => {
+            let row = tx.query_one(KEPT_ASK, &[&todo.0]).await?;
+            (row.get(0), row.get(1), row.get(2))
+        }
+        false => (new.recommend.to_owned(), args.judgement, args.what.clone()),
+    };
+    let go_on_with = (!kept.is_empty()).then_some(kept.as_str());
+    if let Some(recommend) = go_on_with {
+        match &conv_goal {
+            Some(g) => goals::went_ahead(tx, g.id, todo, &what, recommend, judgement).await?,
+            None => goals::todo_wait(tx, todo, SystemTime::now() + goals::question_wait()).await?,
+        }
     }
-    card_res(tx, chat, conversation, todo, None).await
+    let mut out = if again {
+        card_res(tx, chat, conversation, todo, Some(held)).await?
+    } else if held {
+        json!({"todo": todo.0, "shown": "at the next set time, or sooner when the goal has no other work"})
+    } else {
+        card_res(tx, chat, conversation, todo, None).await?
+    };
+    if let (Some(_), Some(recommend)) = (&conv_goal, go_on_with) {
+        out["go_on_with"] = json!(recommend);
+    }
+    Ok(out)
 }
 
 async fn card_res(

@@ -319,7 +319,9 @@ pub async fn line_set(tx: &Transaction<'_>, item: Uuid, line: &str) -> Result<bo
     Ok(true)
 }
 
-str_enum!(pub enum Origin [Clone, Copy, Debug, PartialEq, Eq] { Person => "person", Agent => "agent" });
+str_enum!(pub enum Origin [Clone, Copy, Debug, PartialEq, Eq] {
+    Person => "person", Agent => "agent", Default => "default"
+});
 
 #[derive(Clone, Copy, Debug)]
 pub enum Content<'a> {

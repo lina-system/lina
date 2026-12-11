@@ -172,6 +172,7 @@ const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reason
 const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM world.person";
 const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos
     WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND opened_by = 'agent'))";
+const WENT: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos WHERE todo_id = $1";
 const KEEPER: &str = "SELECT keeper FROM goals.todos WHERE todo_id = $1";
 const OPEN_RAISED: &str = "SELECT todo_id FROM goals.todos WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
@@ -404,7 +405,16 @@ pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> 
 }
 
 pub async fn todo_told(tx: &Transaction<'_>, todo: TodoId) -> Result<Option<Told>, StoreError> {
-    Ok(tx.query_opt(TOLD, &[&todo.0]).await?.map(|r| Told {
+    told(tx, TOLD, todo).await
+}
+
+/// Any to-do a question went ahead on, a goal's included (crate::goals::go_ahead).
+pub async fn todo_went(tx: &Transaction<'_>, todo: TodoId) -> Result<Option<Told>, StoreError> {
+    told(tx, WENT, todo).await
+}
+
+async fn told(tx: &Transaction<'_>, sql: &str, todo: TodoId) -> Result<Option<Told>, StoreError> {
+    Ok(tx.query_opt(sql, &[&todo.0]).await?.map(|r| Told {
         keeper: AgentId::new(r.get::<_, String>(0)),
         what: r.get(1),
         once_key: r.get(2),

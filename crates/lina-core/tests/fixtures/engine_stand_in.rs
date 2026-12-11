@@ -247,7 +247,13 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 }
             }
             awaited if awaited.starts_with("await:") => {
-                let frames: Vec<Value> = serde_json::from_str(&awaited["await:".len()..]).unwrap();
+                // A note the core adds after the person's words (a question that went ahead) follows the frames.
+                let body = &awaited["await:".len()..];
+                let frames: Vec<Value> = serde_json::Deserializer::from_str(body)
+                    .into_iter()
+                    .next()
+                    .unwrap()
+                    .unwrap();
                 let mut waiting: Vec<(Value, Value)> = frames
                     .iter()
                     .filter(|frame| frame["type"] == "tool_call" || frame["type"] == "ask")

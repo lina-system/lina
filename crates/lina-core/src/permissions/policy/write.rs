@@ -83,17 +83,22 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(), V
     Ok(())
 }
 
-/// Checks both given and settled paths so symlinks to or from protected names ask.
+/// Checks both given and settled paths so symlinks to or from protected names ask. A git config of the user
+/// (`.gitconfig`, `.config/git/`) asks too: it can name a program for git to run.
 pub fn asks(raw: &str, workdir: Option<&Path>) -> bool {
     let Some(path) = resolve(raw, workdir) else {
         return false;
     };
     [normalize(&path), settle(&path)].iter().any(|p| {
-        p.components().any(|c| {
-            ASKING_FOLDERS.contains(&c.as_os_str().to_string_lossy().to_lowercase().as_str())
-        }) || p.file_name().is_some_and(|n| {
-            INSTRUCTION_FILES.contains(&n.to_string_lossy().to_lowercase().as_str())
-        })
+        let names: Vec<String> = p
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        names.iter().any(|n| ASKING_FOLDERS.contains(&n.as_str()))
+            || names.windows(2).any(|w| w == [".config", "git"])
+            || names
+                .last()
+                .is_some_and(|n| n == ".gitconfig" || INSTRUCTION_FILES.contains(&n.as_str()))
     })
 }
 
@@ -208,7 +213,10 @@ mod tests {
         fs::write(root.join("AGENTS.md"), "x").unwrap();
         fs::write(root.join("notes.txt"), "x").unwrap();
         symlink(root.join("AGENTS.md"), root.join("link.txt")).unwrap();
-        for raw in ["AGENTS.md", "sub/Claude.MD", ".cursorrules", "link.txt", "repo/.git/hooks/pre-commit", ".ssh/config"] {
+        for raw in [
+            "AGENTS.md", "sub/Claude.MD", ".cursorrules", "link.txt", "repo/.git/hooks/pre-commit", ".ssh/config",
+            "home/.gitconfig", "home/.config/git/config", "home/.config/git/attributes",
+        ] {
             assert!(asks(raw, Some(root)), "{raw}");
         }
         assert!(!asks("notes.txt", Some(root)) && !asks("notes.txt", None));

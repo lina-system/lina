@@ -183,7 +183,8 @@ async fn stop_and_kill_preserve_stored_results_and_cut_running_commands() {
         let r = rs! { call1("call_list", "work_list", json!({})), ran("call_run", "log"), Reply::Hold(vec!["Half of ".into(), "an answer".into()]), says("A whole answer.") };
         let (db, m, core) = start_alpha(db_name, r);
         let (mut first, mut body) = (send(&core, "alpha", "First.").await, String::new());
-        read(&mut first, &mut body, Some("event: assistant.delta")).await;
+        // The stop keeps only what the stream sent (lina#286), so it comes once the whole held answer was sent.
+        read(&mut first, &mut body, Some("an answer")).await;
         let log = written(&core.home, "log").await;
         let core = if kill {
             drop(core);
@@ -564,7 +565,11 @@ async fn stop_closes_open_cards_and_withdraws_them() {
     {
         let (db, m, core, card) = stopped(
             "talk_stop_question_card",
-            ("call_ask", "clarify", json!({"question": "Which day?"})),
+            (
+                "call_ask",
+                "clarify",
+                json!({"question": "Which day?", "recommend": "Monday"}),
+            ),
             vec![],
         )
         .await;
@@ -576,7 +581,11 @@ async fn stop_closes_open_cards_and_withdraws_them() {
     {
         let (_db, m, core, _card) = stopped(
             "talk_stop_card_withdrawn",
-            ("call_ask", "clarify", json!({"question": "Which day?"})),
+            (
+                "call_ask",
+                "clarify",
+                json!({"question": "Which day?", "recommend": "Monday"}),
+            ),
             rs! { says("Noted."), says("Yes.") },
         )
         .await;
