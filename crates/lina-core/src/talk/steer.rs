@@ -12,6 +12,7 @@ use crate::services::Services;
 use crate::store::AgentId;
 use crate::talk::failure::Failure;
 use crate::talk::frames::Frame;
+use crate::talk::input::Input;
 use crate::talk::{Opener, Target, Turn, end_frames, insert_message, opening, pointing};
 use crate::wire::frame::Words;
 
@@ -19,8 +20,7 @@ pub struct Steer {
     pub agent: AgentId,
     pub target: Target,
     pub id: Uuid,
-    pub words: String,
-    pub images: Vec<String>,
+    pub input: Input,
     pub frames: UnboundedSender<Frame>,
     pub stops: broadcast::Receiver<AgentId>,
 }
@@ -83,7 +83,7 @@ fn stopped(stops: &mut broadcast::Receiver<AgentId>, agent: &AgentId) -> bool {
 /// Discards stopped steers (`RunCancelled` + `Done`), commits remaining steers to the turn, then pops and closes them.
 pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Vec<Words>, Failure> {
     let mut discarded = Vec::new();
-    let taken: Vec<(String, String, Vec<String>, Option<Uuid>)> = {
+    let taken: Vec<(String, Input, Option<Uuid>)> = {
         let mut waiting = services.steers.waiting();
         let Some(queue) = waiting.get_mut(&turn.conversation) else {
             return Ok(Vec::new());
@@ -98,14 +98,7 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
         }
         let taken = kept
             .iter()
-            .map(|s| {
-                (
-                    opening(&s.agent, s.id),
-                    s.words.clone(),
-                    s.images.clone(),
-                    s.target.item,
-                )
-            })
+            .map(|s| (opening(&s.agent, s.id), s.input.clone(), s.target.item))
             .collect();
         if kept.is_empty() {
             waiting.remove(&turn.conversation);
@@ -128,21 +121,21 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
     let stored = turn
         .scoped(&services.store, async |tx| {
             let mut stored = Vec::new();
-            for (message, words, images, item) in &taken {
+            for (message, input, item) in &taken {
                 let content = insert_message(
                     tx,
                     turn,
                     message,
                     timezone,
                     Opener::Owner,
-                    words,
-                    images,
-                    pointing(*item),
+                    input.words(),
+                    input.images(),
+                    input.with_native(pointing(*item)),
                 )
                 .await?;
                 stored.push(Words {
-                    text: model::text(&content, images.len()).to_owned(),
-                    images: images.clone(),
+                    text: model::text(&content, input.images().len()).to_owned(),
+                    images: input.images().to_vec(),
                 });
             }
             Ok(stored)
@@ -173,6 +166,7 @@ mod tests {
     use crate::store::{AgentId, Store};
     use crate::talk::failure::Cause;
     use crate::talk::frames::Frame;
+    use crate::talk::input::{Client, Input};
     use crate::talk::shells::Shells;
     use crate::talk::{Target, Turn, opening};
 
@@ -220,8 +214,7 @@ mod tests {
                 item: None,
             },
             id,
-            words: words.to_owned(),
-            images: Vec::new(),
+            input: Input::from_words(Client::Web, words),
             frames,
             stops,
         };
@@ -307,7 +300,7 @@ mod tests {
             .steers
             .pop(conv)
             .expect("uncommitted active steer stays in queue");
-        assert_eq!(remaining.words, "still active");
+        assert_eq!(remaining.input.words(), "still active");
         assert!(services.steers.pop(conv).is_none());
     }
 }

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use regex::Regex;
 use reqwest::Client;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::permissions::policy::read;
@@ -22,7 +23,8 @@ const MOST: usize = 16;
 const TOKEN_BYTES: usize = 4;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     File,
     Url,
@@ -102,14 +104,46 @@ fn trimmed(mut value: &str) -> &str {
     value
 }
 
-pub async fn expand(words: &str, scope: &Scope<'_>) -> Result<String, TooLarge> {
-    let refs = parse(words);
-    if refs.is_empty() {
-        return Ok(words.to_owned());
+impl Reference {
+    /// A reference a client sent as a part, labelled as it would be typed.
+    pub fn sent(kind: Kind, target: &str) -> Self {
+        let name = match kind {
+            Kind::File => "file",
+            Kind::Url => "url",
+        };
+        let plain = !target.is_empty()
+            && !target.contains(|c: char| c.is_whitespace() || "`\"'".contains(c));
+        let raw = if plain {
+            format!("@{name}:{target}")
+        } else {
+            format!("@{name}:`{target}`")
+        };
+        Self {
+            raw,
+            kind,
+            target: target.to_owned(),
+        }
     }
+}
+
+/// `words`, then the references that were not expanded, then what is attached: each reference's content and each text
+/// file's `(name, text)`, in that order.
+pub async fn expand(
+    words: &str,
+    refs: &[Reference],
+    files: &[(&str, &str)],
+    scope: &Scope<'_>,
+) -> Result<String, TooLarge> {
     let limit = scope.window / 2;
     let most = limit * TOKEN_BYTES;
     let (mut missed, mut attached, mut held) = (Vec::new(), Vec::new(), 0);
+    for (name, text) in files {
+        held += text.len();
+        if held > most {
+            return Err(TooLarge { limit });
+        }
+        attached.push((*name, (*text).to_owned()));
+    }
     for (i, r) in refs.iter().enumerate() {
         let read = if i >= MOST {
             refused(format!("a message expands at most {MOST} references"))

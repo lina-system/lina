@@ -72,7 +72,8 @@ gateway.
 
    ```sh
    curl -N -H "X-Lina-Token: $LINA_APP_TOKEN" -H 'content-type: application/json' \
-     -d '{"message":"Hello"}' http://127.0.0.1:8642/api/lina/agents/lina/talk
+     -H 'x-lina-client: web' \
+     -d '{"parts":[{"type":"text","text":"Hello"}]}' http://127.0.0.1:8642/api/lina/agents/lina/talk
    ```
 
 8. Serve the **LINA web app**. `lina-core` serves only `/api/lina`, so a web server serves the web app under `/app/` and passes `/api/lina` to `lina-core`, on one origin. With [Caddy](https://caddyserver.com), for example:

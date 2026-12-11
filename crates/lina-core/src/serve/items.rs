@@ -29,7 +29,10 @@ use crate::{
         todo::{APPROVE, KEEP, Key, Kind, Setting},
     },
     store::{AgentId, StoreError, Transaction},
-    talk::{self as chat, NoticeId, NoticeRead, Opener},
+    talk::{
+        self as chat, NoticeId, NoticeRead, Opener,
+        input::{Client, Input},
+    },
 };
 
 const FINISHED: i64 = 50;
@@ -284,7 +287,12 @@ async fn add(State(app): AppState, body: Bytes) -> Res {
     Ok((StatusCode::CREATED, Json(item)).into_response())
 }
 
-async fn answer(State(app): AppState, Path(id): Path<String>, body: Bytes) -> JsonRes {
+async fn answer(
+    State(app): AppState,
+    client: Client,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> JsonRes {
     let id = parse_uuid(&id, unknown_item)?;
     let Json(body) = Json::<AnswerBody>::from_bytes(&body).map_err(|_| {
         Refusal::bad_request(
@@ -305,7 +313,7 @@ async fn answer(State(app): AppState, Path(id): Path<String>, body: Bytes) -> Js
         .shared(async |tx| goals::todo_keeper(tx, todo).await)
         .await?
     {
-        return answer_todo(&app, todo, answer, &keeper).await;
+        return answer_todo(&app, todo, answer, &keeper, client).await;
     }
     let items = app
         .shared(async |tx| {
@@ -431,6 +439,7 @@ async fn answer_todo(
     todo: TodoId,
     answer: Answer<'_>,
     keeper: &AgentId,
+    client: Client,
 ) -> JsonRes {
     let mut waiting = app.waiting.lock().await;
     let (items, turns, settings) = app
@@ -512,11 +521,12 @@ async fn answer_todo(
                     "My answer to \"{}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",
                     told.what
                 );
-                let native = Some(json!({"answers": ended.0}));
+                let input = Input::from_words(client, &words);
+                let native = input.with_native(Some(json!({"answers": ended.0})));
                 // Goal sessions start with no stored lines, so goal turns carry the goal digest.
                 let turn = match crate::goals::session::of_conversation(tx, conversation).await? {
-                    Some(goal) => crate::goals::session::admit_words(tx, &goal, row, Uuid::new_v4(), &words, &[], native).await?,
-                    None => crate::talk::queue(tx, keeper, row, conversation, Uuid::new_v4(), Opener::Owner, &words, &[], native).await?,
+                    Some(goal) => crate::goals::session::admit_words(tx, &goal, row, Uuid::new_v4(), input.words(), &[], native).await?,
+                    None => crate::talk::queue(tx, keeper, row, conversation, Uuid::new_v4(), Opener::Owner, input.words(), &[], native).await?,
                 };
                 turns.push(turn);
             }

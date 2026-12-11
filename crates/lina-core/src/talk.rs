@@ -4,6 +4,7 @@ mod compact;
 pub mod failure;
 pub(crate) mod frames;
 pub(crate) mod history;
+pub(crate) mod input;
 mod notice;
 pub mod point;
 pub(crate) mod references;

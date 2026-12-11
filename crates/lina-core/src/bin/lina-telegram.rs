@@ -171,7 +171,8 @@ impl Client {
             .http
             .post(url)
             .header("x-lina-token", &self.app_token)
-            .json(&json!({"message": text}))
+            .header("x-lina-client", "telegram")
+            .json(&json!({"parts": [{"type": "text", "text": text}]}))
             .send()
             .await
             .map_err(Error::http)?;

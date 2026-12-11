@@ -19,7 +19,7 @@ paths:
   /goals/items/{id}/answer:
     post:
       operationId: answerItem
-      parameters: [{$ref: '#/components/parameters/Id'}]
+      parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/done:
@@ -121,6 +121,7 @@ paths:
 components:
   parameters:
     Id: {name: id, in: path, required: true, schema: {type: string}}
+    Client: {name: X-Lina-Client, in: header, required: true, description: 'The client that sends the answer. A client names itself once per build.', schema: {type: string, enum: [web, desktop, mobile, glasses, telegram]}}
     Board: {name: board, in: query, required: false, schema: {type: string}}
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
   headers:
