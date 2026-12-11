@@ -259,7 +259,7 @@ flowchart LR
 
 ## Library and extensions
 
-LINA separates its repository-reviewed **built-in library (how LINA works)** from **optional extensions (what LINA connects to and adds)** chosen by the owner.
+LINA separates its repository-reviewed **built-in library** (how LINA works) from **optional extensions** (what LINA connects to and adds) chosen by the owner.
 
 ### Built-in library
 
