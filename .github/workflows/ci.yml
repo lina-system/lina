@@ -184,6 +184,9 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain
         run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-linux
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
@@ -240,12 +243,16 @@ jobs:
         run: bun --cwd=packages/coding-agent run build
       - name: Install the Rust toolchain
         run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: engine-contract
       - name: Run the contract test
         env:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
-        # The `engine` feature builds the tests that start the engine. Through the script, so a
-        # test reported as ignored fails the job here as in the Rust lane.
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test engine_talk --test contract --test engine_api
+        # Runs engine_talk alone (~4.3 min) while Engine contract (goal) runs the remaining six
+        # contract targets in parallel so both jobs finish in ~6 min. Through the script, so a test
+        # reported as ignored fails the job here as in the Rust lane.
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_talk
 
   engine_contract_goal:
     # The goal, voice and to-do tests on the real engine (lina#117). A job of its own beside Engine
@@ -290,12 +297,15 @@ jobs:
         run: bun --cwd=packages/coding-agent run build
       - name: Install the Rust toolchain
         run: rustup toolchain install
-      - name: Run the goal, voice and to-do tests
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: engine-contract
+      - name: Run the goal, voice, to-do and API contract tests
         env:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test goal_suite --test todo_suite --test voice
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
 
   rust-arm64:
     # Post-merge Clippy and tests on arm64 Linux (push to dev, workflow_dispatch, or a dev-red-fix
@@ -315,6 +325,9 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain
         run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-arm64
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Put the pinned ripgrep on PATH
@@ -381,30 +394,44 @@ jobs:
         working-directory: library/skills/follow-playbook/scripts
         run: bun test watch-pr
 
+      - name: Restore pinned TLC and Lean for statechart
+        id: statechart-tools
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/statechart-tools
+          key: statechart-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('library/skills/statechart/scripts/run.ts', 'library/skills/statechart/scripts/lean/toolchain.ts') }}
+
       - name: Fetch the TLC that statechart pins
+        if: steps.statechart-tools.outputs.cache-hit != 'true'
         # run.ts holds the pin: the release URL and its checksum.
         uses: ./.github/actions/retry
         with:
           command: >-
+            mkdir -p "$RUNNER_TEMP/statechart-tools" &&
             pin="$(grep -o 'url=[^,]*,checksum=sha256:[0-9a-f]*' library/skills/statechart/scripts/run.ts)" &&
-            url="${pin#url=}" && curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" "${url%%,*}" &&
-            echo "${pin##*sha256:}  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c - &&
-            echo "TLA2TOOLS=$RUNNER_TEMP/tla2tools.jar" >> "$GITHUB_ENV"
+            url="${pin#url=}" && curl -fsSL -o "$RUNNER_TEMP/statechart-tools/tla2tools.jar" "${url%%,*}" &&
+            echo "${pin##*sha256:}  $RUNNER_TEMP/statechart-tools/tla2tools.jar" | sha256sum -c -
 
       - name: Fetch the Lean that statechart pins
+        if: steps.statechart-tools.outputs.cache-hit != 'true'
         # lean/toolchain.ts holds the pin per platform: the release URL and its checksum.
         uses: ./.github/actions/retry
         with:
           command: >-
+            mkdir -p "$RUNNER_TEMP/statechart-tools" &&
             pin="$(node --input-type=module -e 'const t = await import("./library/skills/statechart/scripts/lean/toolchain.ts");
             console.log(t.miseLeanTool({ version: Object.keys(t.SUPPORTED_RELEASES)[0], platform: t.platformKeyOf(process) }))')" &&
             url="${pin#*url=}" && curl -fsSL -o "$RUNNER_TEMP/lean.zip" "${url%%,*}" &&
             sum="${pin##*sha256:}" && echo "${sum%%]*}  $RUNNER_TEMP/lean.zip" | sha256sum -c -
 
       - name: Unpack Lean
+        if: steps.statechart-tools.outputs.cache-hit != 'true'
+        run: unzip -q "$RUNNER_TEMP/lean.zip" -d "$RUNNER_TEMP/statechart-tools/lean"
+
+      - name: Export TLC and Lean paths
         run: |
-          unzip -q "$RUNNER_TEMP/lean.zip" -d "$RUNNER_TEMP/lean"
-          echo "LEAN_SYSROOT=$(echo "$RUNNER_TEMP"/lean/*)" >> "$GITHUB_ENV"
+          echo "TLA2TOOLS=$RUNNER_TEMP/statechart-tools/tla2tools.jar" >> "$GITHUB_ENV"
+          echo "LEAN_SYSROOT=$(echo "$RUNNER_TEMP"/statechart-tools/lean/*)" >> "$GITHUB_ENV"
 
       - name: statechart
         working-directory: library/skills/statechart/scripts
@@ -426,6 +453,10 @@ jobs:
 
       - name: Install the Rust toolchain
         run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-macos
 
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
@@ -606,6 +637,9 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain
         run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: binaries-x64
       - name: Build the release binaries
         run: |
           cargo build --release --locked \
@@ -635,6 +669,9 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain
         run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: binaries-arm64
       - name: Build the release binaries
         run: |
           cargo build --release --locked \
