@@ -720,7 +720,7 @@ fn the_check_offers_its_own_tools_and_blocks_every_call_of_the_engines_tools() {
     fs::write(home.join("mcp.json"), cfg).unwrap();
     e.check(&[], &[("LINA_HOME", home.to_str().unwrap())], "tern");
     let turns = e.reqs("test-model");
-    let want = "read,bash,edit,glob,grep,task,wait,todo,web_search,write,clarify,goal_open,open,remember,search,todo_open";
+    let want = "read,bash,edit,glob,grep,task,wait,todo,web_search,write,clarify,goal_open,kind,open,remember,search,todo_open";
     assert_eq!(tool_names(&turns[0].body["tools"]), want);
     let blocked = last_msg(&turns[1]);
     assert!(blocked["role"] == "tool" && blocked["content"] == "This tool is not available here.");
@@ -813,7 +813,10 @@ fn with_an_engine_the_check_scores_its_turns_and_answers_a_question_with_a_new_m
     let sent: Vec<Value> = raw.lines().map(j).collect();
     let open = sent.iter().find(|f| f["type"] == "open").unwrap();
     let tools = tool_names(&open["tools"]);
-    assert_eq!(tools, "clarify,goal_open,open,remember,search,todo_open");
+    assert_eq!(
+        tools,
+        "clarify,goal_open,kind,open,remember,search,todo_open"
+    );
     let a1 = sent.iter().find(|f| f["id"] == "a1").unwrap();
     assert_eq!(a1["verdict"], "block");
 }

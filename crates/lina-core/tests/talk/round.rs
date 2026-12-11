@@ -14,6 +14,7 @@ const OFFERED: &[&str] = &[
     "clarify",
     "goal_open",
     "goal_tell",
+    "kind",
     "open",
     "remember",
     "report",

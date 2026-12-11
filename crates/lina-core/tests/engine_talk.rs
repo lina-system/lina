@@ -42,6 +42,8 @@ mod failure;
 mod images;
 #[path = "talk/kept.rs"]
 mod kept;
+#[path = "talk/kinds.rs"]
+mod kinds;
 #[path = "talk/mcp_servers.rs"]
 mod mcp_servers;
 #[path = "talk/memory.rs"]

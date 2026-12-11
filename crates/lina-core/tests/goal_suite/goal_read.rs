@@ -115,7 +115,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
     for offered in ["search", "open"] {
         assert!(names.contains(&offered), "{names:?}");
     }
-    for absent in ["skills_list", "skill_view", "read_file", "terminal"] {
+    for absent in ["skills_list", "skill_view", "read_file", "terminal", "kind"] {
         assert!(!names.contains(&absent), "{names:?}");
     }
     let prompt = goal[0].body["messages"][0]["content"].as_str().unwrap();
