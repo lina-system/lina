@@ -5,6 +5,7 @@
 | Path | Contents |
 | --- | --- |
 | [`base/`](base/) | Base rules prepended to conversation and goal sessions. Overrides any conflicting playbook or work kit. |
+| [`kinds.yaml`](kinds.yaml) | The kinds of request (#522): each kind's key, phrase, route and skills, and the rules for telling kinds apart. `lina-core` reads it at build time; the `kind` tool of a conversation turn names one. |
 | [`skills/`](skills/) | Flat skill folders (`SKILL.md`, `scripts/`, `references/`) currently packaging both playbooks and work kits; sibling links use `../<name>/SKILL.md`. |
 | [`NOTICES.md`](NOTICES.md) | Pinned upstream commits and full MIT notices (mirrored in `LICENSES/`). |
 

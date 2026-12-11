@@ -1,0 +1,115 @@
+# The kinds of request (lina#522). A request is one message the person sends to an agent, and it has one kind: what the
+# person wants done, not the topic. This table is the only place a kind, its phrase, its route or its skill set is
+# defined; the core reads it at build time, so a change here is a pull request like any other.
+#   key     the name the agent gives the kind, and the file name of its playbook (lina#537)
+#   phrase  the short action phrase a client shows as the kind label
+#   route   answer: the base rules are enough. chat: the kind has steps the agent follows in the conversation.
+#           goal: the work runs in a goal.
+#   when    what the person asks for
+#   skills  the skill folders under library/skills the kind's steps come from; none for a kind the base covers
+kinds:
+  - key: report-status
+    phrase: Report status
+    route: answer
+    when: "The person asks where something stands right now: what is running, whether it finished, what is waiting."
+    skills: []
+  - key: sum-up-progress
+    phrase: Sum up progress
+    route: answer
+    when: "The person asks for a catch-up over a stretch of time or work: what happened since they last looked, what got done today."
+    skills: []
+  - key: explain-simply
+    phrase: Explain simply
+    route: answer
+    when: "The person asks what something means, or asks for the same thing again in plain words. Also a plain question of fact the agent can answer from what it knows or one short lookup."
+    skills: []
+  - key: weigh-the-reasons
+    phrase: Weigh the reasons
+    route: chat
+    when: "The person asks why something is the way it is, whether something is needed or worth it, or which of two or more paths to take, and wants a view with reasons."
+    skills: [why, whychk, hate, crossthink]
+  - key: find-out-how
+    phrase: Find out how
+    route: chat
+    when: "The person asks how something works inside, or how to do something, and wants it traced or taught, not just named."
+    skills: [how, teach]
+  - key: sharpen-a-request
+    phrase: Sharpen a request
+    route: chat
+    when: "The person gives a loose wish or asks the agent to say back or tighten what they mean before any work starts."
+    skills: [sharpen, aim, readback, scopechk]
+  - key: research
+    phrase: Research
+    route: chat
+    when: "The person asks to find out from outside sources: what others do, what exists, what the facts are, with sources compared."
+    skills: [factchk, multithink, mandela, principle-explain-the-number]
+  - key: discuss-together
+    phrase: Discuss together
+    route: answer
+    when: "The person thinks aloud, shares a feeling or an idea, chats, or wants a partner in the conversation. No task is asked for."
+    skills: []
+  - key: apply-a-decision
+    phrase: Apply a decision
+    route: answer
+    when: "The person gives a decision, a go-ahead, a choice among options the agent offered, an answer to the agent's question, or a standing preference to follow from now on."
+    skills: []
+  - key: work-on-code
+    phrase: Work on code
+    route: goal
+    when: "The person asks for a change to a program, a repository, an app or a site's code: build it, fix it, refactor it, merge it."
+    skills: [sharpen, principle-prove-it-works, scopechk]
+  - key: run-operations
+    phrase: Run operations
+    route: chat
+    when: "The person asks to run, install, move, deploy, restart, set up or switch something on machines, services or accounts."
+    skills: [blast-radius, principle-make-operations-idempotent, re0-watch]
+  - key: write-a-draft
+    phrase: Write a draft
+    route: chat
+    when: "The person asks for a text to be written or rewritten: a message, a post, a document, a mail, a summary to hand to someone."
+    skills: [unslop, technical-writing, bro, sip, shower, dedash, factchk]
+  - key: make-images-or-music
+    phrase: Make images or music
+    route: chat
+    when: "The person asks for a picture, a design, a video, a sound or a piece of music to be made or changed."
+    skills: [aim, sip]
+  - key: tidy-up
+    phrase: Tidy up
+    route: chat
+    when: "The person asks to clean up, sort, merge duplicates of, or remove what is no longer needed from files, notes, lists, issues or settings."
+    skills: [re0, debloat, re0-order, ssotize, principle-subtract-before-you-add]
+  - key: keep-a-record
+    phrase: Keep a record
+    route: chat
+    when: "The person asks to write something down, remember it, log it or file it so it can be found later."
+    skills: [re0-import, ssotize]
+  - key: check-it-worked
+    phrase: Check it worked
+    route: chat
+    when: "The person asks whether something really was done, is on, is applied or works, and wants it checked against the real thing."
+    skills: [principle-prove-it-works, principle-explain-the-number, demock, mandela]
+  - key: find-why-it-broke
+    phrase: Find why it broke
+    route: chat
+    when: "The person reports that something is wrong, broken, stuck or behaving oddly, and wants the cause found (and usually fixed)."
+    skills: [principle-fix-root-causes, principle-attack-the-premise, why]
+  - key: watch-and-alert
+    phrase: Watch and alert
+    route: chat
+    when: "The person asks to keep an eye on something and be told when it changes, stalls or finishes, or to be reminded at a time."
+    skills: [re0-watch]
+# How to tell two kinds apart, in order.
+rules:
+  - "Choose by what the person wants done. \"Why is the build red?\" is `find-why-it-broke`, not `weigh-the-reasons`: something is broken and the cause is wanted. \"Why did we pick Postgres?\" is `weigh-the-reasons`."
+  - "A request to change code is `work-on-code` even when it is phrased as a complaint (\"the login bounces, fix it\"). A report of something odd with no named change is `find-why-it-broke`."
+  - "\"Is it done?\" about one thing is `report-status`. \"Did it really apply? Check.\" is `check-it-worked`. \"What happened while I was away?\" is `sum-up-progress`."
+  - "A bare yes, a number picking an option, \"go ahead\", \"do 1 and 3\" are `apply-a-decision`. So is \"from now on always X\"."
+  - "A message that only reacts or chats (\"lol\", \"nice\", \"I'm tired\") is `discuss-together`."
+  - "A correction of how the agent just read or did the previous request (\"no, not that, I meant X\") takes the kind of the thing the person actually wants, and is marked as a correction."
+  - "A message with two asks takes the kind of the main ask (the one that takes the most work) as its first kind and the other as its second."
+  - "A reaction or a view that settles nothing (\"that seems early\", \"I like the outline\") is `discuss-together`. A statement that settles a choice or sets a preference the agent has to follow is `apply-a-decision`."
+  - "Fetching one stored item or one fact from one place, inside or on the web, is `explain-simply`. Comparing several outside sources is `research`."
+  - "A change to agent instructions, skills or routing that live in a repository is `work-on-code`. Switching a setting on a machine, a service or an account is `run-operations`."
+  - "An explicit \"remember this\" or \"write this down\" is `keep-a-record`, even when what is to be remembered is a preference."
+  - "A review of a change (what it could break, what is wrong with it) is `check-it-worked`."
+  - "\"Check X\" about how far a piece of work got is `report-status`. \"Check X\" about whether something claimed done is really so is `check-it-worked`."
