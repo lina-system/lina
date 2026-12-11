@@ -946,9 +946,56 @@ fn logged<R>(what: &str, step: impl FnOnce() -> R) -> R {
 /// What a git probe keeps of the core's environment: what an agent's terminal gets, and none of the core's keys.
 const GIT_ENV: [&str; 5] = ["PATH", "HOME", "USER", "LANG", "TMPDIR"];
 
-/// Runs git in a repository the agent may have configured, so with none of the core's keys in its environment, and
-/// with no fsmonitor or hook, the config that runs a program on every call.
+/// The settings the keeper's git runs with whatever the repository's or the user's config says: no config of the user
+/// or the system, and no hook, fsmonitor, external diff or submodule, each of which runs a program.
+const GIT_SETTINGS: [&str; 8] = [
+    "core.fsmonitor=false",
+    "core.hooksPath=/dev/null",
+    "diff.external=",
+    "submodule.recurse=false",
+    "core.sshCommand=",
+    "core.askPass=",
+    "credential.helper=",
+    "gpg.program=",
+];
+
+/// Runs git in a repository the agent may have configured, so with none of the core's keys in its environment and
+/// none of the user's or the system's git config, and with no program the repository's config names: every filter it
+/// sets up runs nothing, and every merge driver is git's own text merge.
 fn git_run(dir: &Path, args: &[&str]) -> Option<String> {
+    let mut settings: Vec<String> = GIT_SETTINGS.iter().map(|s| (*s).to_owned()).collect();
+    if let Some(named) = git_once(
+        dir,
+        &settings,
+        &[
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^(filter|merge)\.",
+        ],
+    ) {
+        let mut drivers: Vec<(&str, &str)> = named
+            .lines()
+            .filter_map(|key| {
+                let (section, rest) = key.split_once('.')?;
+                Some((section, rest.rsplit_once('.')?.0))
+            })
+            .collect();
+        drivers.sort_unstable();
+        drivers.dedup();
+        for (section, name) in drivers {
+            settings.extend(match section {
+                "filter" => ["clean=", "smudge=", "process=", "required=false"]
+                    .map(|s| format!("filter.{name}.{s}"))
+                    .to_vec(),
+                _ => vec![format!("merge.{name}.driver=git merge-file -q %A %O %B")],
+            });
+        }
+    }
+    git_once(dir, &settings, args)
+}
+
+fn git_once(dir: &Path, settings: &[String], args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .env_clear()
         .envs(
@@ -958,13 +1005,11 @@ fn git_run(dir: &Path, args: &[&str]) -> Option<String> {
         )
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-C",
-        ])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .args(settings.iter().flat_map(|s| ["-c", s.as_str()]))
+        .arg("-C")
         .arg(dir)
         .args(args)
         .output()
