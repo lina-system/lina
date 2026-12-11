@@ -29,6 +29,12 @@ fn send(frame: &str) {
     out.flush().unwrap();
 }
 
+/// A turn that completes answers the person: the core runs a turn once more for a message no reply followed (lina#599).
+fn reply() {
+    let line = json!({"type": "message", "id": "r1", "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}});
+    send(&json!({"type": "line", "line": line.to_string()}).to_string());
+}
+
 fn next_frame(lines: &mut impl Iterator<Item = String>) -> Option<Value> {
     serde_json::from_str(&lines.next()?).ok()
 }
@@ -152,6 +158,7 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 );
                 while let Some(frame) = next_frame(lines) {
                     if frame["type"] == "retry" {
+                        reply();
                         send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
                         break;
                     }
@@ -203,6 +210,7 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 // An engine that outlives its turn: its last frames reach the pipe once the next turn's engine runs.
                 let record = record.expect("linger counts the starts on a record");
                 fs::write(format!("{record}.linger"), std::process::id().to_string()).unwrap();
+                reply();
                 send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
                 while lines.next().is_some() {}
                 while fs::read_to_string(format!("{record}.starts"))
