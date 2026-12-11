@@ -275,6 +275,43 @@ fn a_work_tree_comes_back_with_its_changes_and_its_untracked_and_ignored_files()
 }
 
 #[test]
+fn a_work_tree_removed_with_its_repository_comes_back_whole() {
+    let status = |room: &Room| {
+        [
+            "rev-parse HEAD",
+            "symbolic-ref HEAD",
+            "diff --cached --name-status",
+            "diff --name-status",
+            "status --porcelain --ignored",
+        ]
+        .map(|args| git(&room.work, &args.split(' ').collect::<Vec<_>>()))
+    };
+    for text in ["rm -rf .git", "rm -rf .git/objects", "rm -rf \"$PWD\""] {
+        let room = Room::new();
+        room.repo();
+        room.put(&[
+            (".gitignore", ".env\n"),
+            (".env", "SECRET=1"),
+            ("loose.txt", "untracked"),
+        ]);
+        let was = status(&room);
+        let [before, ran, undone] = room.round(text);
+        assert_eq!(before, undone, "{text}: {ran:?}");
+        assert_eq!(status(&room), was, "{text}");
+    }
+}
+
+#[test]
+fn a_write_that_keeps_the_modification_time_is_seen_and_undone() {
+    let room = Room::new();
+    room.put(&[("notes.txt", "old")]);
+    let text = "cp -p notes.txt .t && printf new > notes.txt && touch -r .t notes.txt && rm .t";
+    let [before, ran, undone] = room.round(text);
+    assert_eq!(ran["notes.txt"], b"new");
+    assert_eq!(before, undone);
+}
+
+#[test]
 fn folders_a_build_makes_again_are_left_out_of_a_work_tree_and_nothing_else() {
     let room = Room::new();
     room.repo();
@@ -297,6 +334,45 @@ fn folders_a_build_makes_again_are_left_out_of_a_work_tree_and_nothing_else() {
             .any(|n| n.starts_with("target") || n.starts_with("node_modules")),
         "{names:?}"
     );
+}
+
+#[test]
+fn a_command_run_inside_a_build_output_folder_of_a_work_tree_is_kept() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[
+        ("target/tmp/run/data/a.txt", "alpha"),
+        ("target/tmp/run/node_modules/m.js", "m"),
+        ("target/out.o", "o"),
+    ]);
+    let run = room.work.join("target/tmp/run");
+    let place = Place {
+        workdir: &run,
+        home: Some(&room.home),
+        scratch: Some(&room.scratch),
+        kept: &room.kept,
+    };
+    let mut handle = command("rm -r data", &place).unwrap().unwrap();
+    let snapshot = read_snapshot(&room.kept, handle.id).unwrap();
+    let paths: Vec<&Path> = snapshot.scopes[0]
+        .files
+        .iter()
+        .map(|f| f.path.as_path())
+        .collect();
+    assert!(
+        paths.contains(&Path::new("target/tmp/run/data/a.txt")),
+        "{paths:?}"
+    );
+    assert!(
+        !paths.iter().any(
+            |p| p.starts_with("target/tmp/run/node_modules") || *p == Path::new("target/out.o")
+        ),
+        "{paths:?}"
+    );
+    room.sh("rm -r target/tmp/run/data");
+    handle.after = Some(prints(&room.kept, &handle));
+    restore(&room.kept, &handle).unwrap();
+    assert_eq!(fs::read_to_string(run.join("data/a.txt")).unwrap(), "alpha");
 }
 
 #[test]
@@ -465,7 +541,8 @@ fn reads_the_scratch_folder_the_home_and_the_store_are_not_kept() {
         handle.roots,
         vec![Root {
             path: room.work.clone(),
-            git: false
+            git: false,
+            asked: Vec::new(),
         }]
     );
     assert_eq!(

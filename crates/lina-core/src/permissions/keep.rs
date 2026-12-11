@@ -121,6 +121,9 @@ pub struct Root {
     pub path: PathBuf,
     /// The top of a git work tree, whose tracked files git restores.
     pub git: bool,
+    /// The folder the command runs in and the paths it names, under the root: never left out as build output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<PathBuf>,
 }
 
 /// The manifests of one command's scopes, `snapshots/<id>.json`.
@@ -140,6 +143,10 @@ pub struct Scope {
     pub repo: Option<Repo>,
     /// Every entry the store holds, by its path under the root (empty for the root itself).
     pub files: Vec<File>,
+    /// A work tree's own `.git`, by its path under the root: the copy an undo rebuilds the repository from when the
+    /// command removed it, since the ref that holds the changes lives there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub git_dir: Vec<File>,
 }
 
 /// Where a work tree's HEAD was, and its uncommitted changes to tracked files as a stash commit.
@@ -161,8 +168,12 @@ pub struct File {
     pub kind: Kind,
     pub mode: u32,
     pub size: u64,
-    /// Change time in nanoseconds since the epoch.
+    /// Change time (ctime) in nanoseconds since the epoch: any write moves it, also one that keeps the modification
+    /// time.
     pub changed: i128,
+    /// Modification time in nanoseconds since the epoch, which an undo puts back.
+    #[serde(default)]
+    pub modified: i128,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,7 +262,8 @@ pub fn command_within(command: &str, place: &Place, caps: Caps) -> Result<Option
         return Err(Unkept::Failed(e.to_string()));
     }
     for scope in &snapshot.scopes {
-        let _ = write_json(&latest(place.kept, &scope.root), &scope.files);
+        let last: Vec<&File> = scope.files.iter().chain(&scope.git_dir).collect();
+        let _ = write_json(&latest(place.kept, &scope.root), &last);
     }
     Ok(Some(Handle {
         id,
@@ -313,26 +325,53 @@ fn roots(command: &str, place: &Place) -> Result<Vec<Root>, Unkept> {
             path.parent().unwrap_or(&path)
         };
         let root = match git(dir, &["rev-parse", "--show-toplevel"]) {
-            Some(top) if !top.is_empty() => Root {
-                path: PathBuf::from(top),
-                git: true,
+            Some(top) if !top.is_empty() => {
+                let top = PathBuf::from(top);
+                let asked = path
+                    .strip_prefix(&top)
+                    .ok()
+                    .filter(|a| !a.as_os_str().is_empty())
+                    .map(Path::to_owned);
+                Root {
+                    path: top,
+                    git: true,
+                    asked: asked.into_iter().collect(),
+                }
+            }
+            _ => Root {
+                path,
+                git: false,
+                asked: Vec::new(),
             },
-            _ => Root { path, git: false },
         };
         let p = &root.path;
         if p.parent().is_none() || Some(p) == home.as_ref() {
             return Err(Unkept::Inside(p.clone()));
         }
-        if !found.iter().any(|r| r.path == root.path) {
-            found.push(root);
+        match found.iter_mut().find(|r| r.path == root.path) {
+            Some(r) => r.asked.extend(root.asked),
+            None => found.push(root),
         }
     }
     found.sort_by(|a, b| a.path.cmp(&b.path));
     let mut roots: Vec<Root> = Vec::new();
     for root in found {
-        if !roots.iter().any(|r| root.path.starts_with(&r.path)) {
-            roots.push(root);
+        match roots.iter_mut().find(|r| root.path.starts_with(&r.path)) {
+            Some(r) => {
+                let under = root
+                    .path
+                    .strip_prefix(&r.path)
+                    .unwrap_or(&root.path)
+                    .to_owned();
+                r.asked.extend(root.asked.iter().map(|a| under.join(a)));
+                r.asked.push(under);
+            }
+            None => roots.push(root),
         }
+    }
+    for r in &mut roots {
+        r.asked.sort();
+        r.asked.dedup();
     }
     Ok(roots)
 }
@@ -451,7 +490,7 @@ fn snapshot(
         .map(|f| (f.path.clone(), f))
         .collect();
     let mut files = Vec::new();
-    let leave = Leave::of(&root.path, root.git, kept.parent());
+    let leave = Leave::of(&root.path, root.git, kept.parent(), &root.asked);
     // Git holds the bytes of a tracked file only where there is a commit to put the tree back on.
     let none = HashSet::new();
     let tracked = if repo.is_some() {
@@ -478,6 +517,37 @@ fn snapshot(
         files.push(file);
         Ok(())
     });
+    // The ref holding the changes lives in `.git`, which the command may remove with the work tree: keep it too.
+    let mut git_dir = Vec::new();
+    let walked = walked.and_then(|()| {
+        if repo.is_none() {
+            return Ok(());
+        }
+        let dir = root.path.join(".git");
+        walk(
+            &dir,
+            &Leave::of(&dir, false, None, &[]),
+            &mut |rel, meta| {
+                budget.entry()?;
+                let mut file = describe(&dir, rel, meta)?;
+                file.path = at(Path::new(".git"), rel);
+                if file.kind == Kind::File {
+                    budget.file(file.size)?;
+                    file.hash = Some(match last.get(&file.path) {
+                        Some(l)
+                            if same(l, &file)
+                                && l.hash.as_deref().is_some_and(|h| object(kept, h).exists()) =>
+                        {
+                            l.hash.clone().unwrap_or_default()
+                        }
+                        _ => put(kept, &at(&dir, rel))?,
+                    });
+                }
+                git_dir.push(file);
+                Ok(())
+            },
+        )
+    });
     if let Err(e) = walked {
         if let Some(r) = &repo {
             let _ = git(&root.path, &["update-ref", "-d", &r.reference]);
@@ -489,6 +559,7 @@ fn snapshot(
         git: root.git,
         repo,
         files,
+        git_dir,
     })
 }
 
@@ -510,9 +581,10 @@ fn same(a: &File, b: &File) -> bool {
 }
 
 /// What a walk leaves out besides the root's own `.git`: the core's own folder, and in a work tree what sits in a
-/// [`REBUILT`] folder, unless git tracks it.
+/// [`REBUILT`] folder under the paths the command was asked about, unless git tracks it.
 struct Leave {
     git: bool,
+    asked: Vec<PathBuf>,
     /// The core's own folder under the root, when the root holds it.
     own: Option<PathBuf>,
     tracked: HashSet<PathBuf>,
@@ -520,7 +592,7 @@ struct Leave {
 }
 
 impl Leave {
-    fn of(root: &Path, git: bool, own: Option<&Path>) -> Self {
+    fn of(root: &Path, git: bool, own: Option<&Path>, asked: &[PathBuf]) -> Self {
         let tracked: HashSet<PathBuf> = if git {
             self::git(root, &["ls-files", "-z"])
                 .unwrap_or_default()
@@ -542,6 +614,7 @@ impl Leave {
             .filter(|o| !o.as_os_str().is_empty());
         Self {
             git,
+            asked: asked.to_vec(),
             own,
             tracked,
             tracked_dirs,
@@ -552,8 +625,19 @@ impl Leave {
         if self.own.as_deref() == Some(rel) {
             return true;
         }
+        // A folder on the way to a path the command was asked about is never build output to it, and only the
+        // folders below that path are judged.
+        if self.asked.iter().any(|a| a.starts_with(rel)) {
+            return false;
+        }
+        let below = self
+            .asked
+            .iter()
+            .filter_map(|a| rel.strip_prefix(a).ok())
+            .min_by_key(|b| b.components().count())
+            .unwrap_or(rel);
         self.git
-            && rel
+            && below
                 .components()
                 .any(|c| REBUILT.iter().any(|r| c.as_os_str() == *r))
             && !if dir {
@@ -657,6 +741,7 @@ fn describe(root: &Path, rel: &Path, meta: &fs::Metadata) -> Result<File, Unkept
         mode: meta.permissions().mode() & 0o7777,
         size: if kind == Kind::File { meta.len() } else { 0 },
         changed: changed(meta),
+        modified: modified(meta),
         hash: None,
         target,
         inode: meta.ino(),
@@ -665,10 +750,11 @@ fn describe(root: &Path, rel: &Path, meta: &fs::Metadata) -> Result<File, Unkept
 }
 
 fn changed(meta: &fs::Metadata) -> i128 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX))
+    i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec())
+}
+
+fn modified(meta: &fs::Metadata) -> i128 {
+    i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec())
 }
 
 /// Copies `path` into the store under the hash of its bytes, once; gives the hash.
@@ -828,7 +914,7 @@ fn state(root: &Root, own: Option<&Path>) -> Option<State> {
     });
     let most = Caps::from_env().files.saturating_mul(2);
     let mut files = Vec::new();
-    let leave = Leave::of(&root.path, root.git, own);
+    let leave = Leave::of(&root.path, root.git, own, &root.asked);
     walk(&root.path, &leave, &mut |rel, meta| {
         if files.len() >= most {
             return Err(Unkept::TooLarge);
@@ -992,6 +1078,7 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
     }
     for (scope, by_git, files) in plans {
         if let (true, Some(repo)) = (by_git, &scope.repo) {
+            regit(kept, scope, repo)?;
             let switch = match &repo.branch {
                 Some(b) => vec!["checkout", "-q", "-f", b.as_str()],
                 None => vec!["checkout", "-q", "-f", "--detach", repo.head.as_str()],
@@ -1047,6 +1134,32 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
     Ok(())
 }
 
+/// Puts back from the store what an undo needs of a work tree's `.git` and the command removed: all of it when the
+/// folder is gone, else the objects the kept commit is made of when git no longer finds it. Nothing there is written
+/// over.
+fn regit(kept: &Path, scope: &Scope, repo: &Repo) -> Result<(), Unrestored> {
+    let whole = scope.root.join(".git").symlink_metadata().is_err();
+    let held = repo.stash.as_deref().unwrap_or(&repo.head);
+    if !whole
+        && git(
+            &scope.root,
+            &["cat-file", "-e", &format!("{held}^{{commit}}")],
+        )
+        .is_some()
+    {
+        return Ok(());
+    }
+    for file in &scope.git_dir {
+        let path = at(&scope.root, &file.path);
+        if (whole || file.path.starts_with(".git/objects")) && path.symlink_metadata().is_err() {
+            logged(&format!("put back {}", path.display()), || {
+                put_back(kept, file, &path)
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn put_back(kept: &Path, file: &File, path: &Path) -> Result<(), Unrestored> {
     let fail = |e: io::Error| Unrestored::Failed(format!("{}: {e}", path.display()));
     match path.symlink_metadata() {
@@ -1069,7 +1182,7 @@ fn put_back(kept: &Path, file: &File, path: &Path) -> Result<(), Unrestored> {
             fs::copy(&from, &tmp).map_err(fail)?;
             fs::set_permissions(&tmp, fs::Permissions::from_mode(file.mode)).map_err(fail)?;
             let at =
-                UNIX_EPOCH + Duration::from_nanos(u64::try_from(file.changed).unwrap_or_default());
+                UNIX_EPOCH + Duration::from_nanos(u64::try_from(file.modified).unwrap_or_default());
             let _ = fs::File::options()
                 .write(true)
                 .open(&tmp)
@@ -1116,7 +1229,12 @@ fn hashes(snapshot: &Snapshot) -> Vec<String> {
     snapshot
         .scopes
         .iter()
-        .flat_map(|c| c.files.iter().filter_map(|f| f.hash.clone()))
+        .flat_map(|c| {
+            c.files
+                .iter()
+                .chain(&c.git_dir)
+                .filter_map(|f| f.hash.clone())
+        })
         .collect()
 }
 
@@ -1157,7 +1275,7 @@ pub fn room(kept: &Path, handle: &Handle) -> u64 {
     let mut seen = HashSet::new();
     own.scopes
         .iter()
-        .flat_map(|c| &c.files)
+        .flat_map(|c| c.files.iter().chain(&c.git_dir))
         .filter_map(|f| f.hash.as_ref().map(|h| (h, f.size)))
         .filter(|(h, _)| !others.contains(*h) && seen.insert((*h).clone()))
         .map(|(_, size)| size)

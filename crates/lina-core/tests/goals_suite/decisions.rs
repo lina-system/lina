@@ -231,7 +231,7 @@ async fn a_kept_copy_s_rows_and_undo_answers_name_paths_never_what_the_files_hol
     assert!(!shown(&body.to_string()), "{body}");
     assert_eq!(fs::read_to_string(work.join(".env")).unwrap(), secrets[0]);
     let all = rows(&s).await;
-    let root = fs::canonicalize(&work).unwrap().display().to_string();
+    let root = handle.roots[0].path.display().to_string();
     assert!(all.contains(&root) && !shown(&all), "{all}");
 }
 
