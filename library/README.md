@@ -4,13 +4,13 @@
 
 | Path | Contents |
 | --- | --- |
-| [`base/`](base/) | Base rules loaded at the start of every session. Overrides any conflicting playbook or work kit. |
+| [`base/`](base/) | Base rules prepended to conversation and goal sessions. Overrides any conflicting playbook or work kit. |
 | [`skills/`](skills/) | Flat skill folders (`SKILL.md`, `scripts/`, `references/`) currently packaging both playbooks and work kits; sibling links use `../<name>/SKILL.md`. |
 | [`NOTICES.md`](NOTICES.md) | Pinned upstream commits and full MIT notices (mirrored in `LICENSES/`). |
 
 ## How assets load today
 
-- **Base rules.** Prepended by `lina-core` to the fixed leading prompt of every session.
+- **Base rules.** Prepended by `lina-core` to the fixed leading prompt of conversation and goal sessions. Worker runs do not receive them today: the node builds the worker brief from the task, its guidance and the work kit (#163 moves workers onto a `lina-engine` bundle).
 - **Playbooks (conversation and goal sessions).** Conversation playbooks are scoped by agent role; routed playbooks load when the router picks their label (#537).
 - **Work kits (worker runs).** A work kit is assigned to a worker run from `library/skills/` by task kind (#538). No agent role rule applies to it, and `disable-model-invocation` is ignored on work-kit skills.
 - **Tools.** Ask the owner with `clarify` in conversation; in a worker run, blocking questions or unapproved approval-floor actions stop with `result: blocked`. Open sibling skills with `skill_view` (or a local path inside a run), track steps with `checklist`, and search transcripts with `search`/`open`.
