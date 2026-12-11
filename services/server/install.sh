@@ -436,7 +436,7 @@ setup() {
     if [[ ${LINA_SERVE_FLAGS:-} != *--owner-* ]]; then
         echo "App writes:    off until LINA_SERVE_FLAGS in $root/env names your devices (docs/install.md)"
     fi
-    echo "Join a node:   (set -a; . $root/env; $root/lina-core node invite <name> --keeper lina --core http://<this machine>:${LINA_LISTEN##*:})"
+    echo "Join a node:   LINA_STORE_DSN=\$(sed -n 's/^LINA_STORE_DSN=//p' $root/env) $root/lina-core node invite <name> --keeper lina --core http://<this machine>:${LINA_LISTEN##*:}"
     echo "               then on the node: lina-node join <url> <code> (docs/core/nodes.md)"
     if ((linger_hint)); then
         echo
