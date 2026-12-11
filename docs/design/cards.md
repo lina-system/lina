@@ -29,15 +29,15 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 
 ## Kind label
 
-The core attaches a kind label only where the agent commits ([ARCHITECTURE.md](../../ARCHITECTURE.md#client-core-ux-contract)); the client shows it as it comes.
+The core attaches the classified request kind's label only where the agent commits ([ARCHITECTURE.md](../../ARCHITECTURE.md#client-core-ux-contract)). The client shows it as received.
 
-- **Place.** At the agent's left edge, directly above the item it belongs to: the reply, the goal card, or the ask-first card.
+- **Place.** At the agent's left edge, directly above the item it belongs to: the reply, the goal card, or the approval-floor card.
 - **Shape.** A small pill on one line: the action phrase in short secondary text, on a sunken background with a thin border. It looks the same for every kind, with no icon or color of its own.
 - **No picker.** The label is display only. Nothing on it opens a menu or changes the kind.
 - **Turns with a label:**
   - "Fix the login bounce": the agent starts work, and `Work on code` sits above its reply.
   - "Move the old backups to the NAS": the agent opens a goal, and `Run operations` sits above the goal card.
-  - "Send the draft to the landlord": the agent shows an ask-first card, and `Write a draft` sits above the card.
+  - "Send the draft to the landlord": the agent shows an approval-floor card, and `Write a draft` sits above the card.
   - "Tidy up the downloads": the agent reads it one way and states that reading in one line, and `Tidy up` sits above its reply.
 - **Turns without a label:** a plain answer ("What time is the build?"), an explanation, a catch-up, or a discussion.
 - **Phrases.** The list of kinds and their phrases is in [lina#522](https://github.com/lina-system/lina/issues/522).
