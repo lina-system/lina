@@ -104,6 +104,20 @@ fn trimmed(mut value: &str) -> &str {
     value
 }
 
+/// A name or target a client sent, as the one line of the model's words it is written into. A control character,
+/// a line break included, becomes a space and a backtick becomes `'`, so a value cannot open or close a code fence
+/// or start a section of its own.
+pub fn plain(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| match c {
+            '`' => '\'',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
+}
+
 impl Reference {
     /// A reference a client sent as a part, labelled as it would be typed.
     pub fn sent(kind: Kind, target: &str) -> Self {

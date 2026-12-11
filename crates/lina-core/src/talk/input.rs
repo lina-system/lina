@@ -296,12 +296,15 @@ impl Taken {
                 data,
                 sha256,
                 size,
-            } => match Body::parse(data, sha256, size)? {
-                Body::Inline(bytes) => self.inline(&name, &media_type, bytes),
-                Body::Stored(pointer) => self.stored(&name, &media_type, pointer),
-            },
+            } => {
+                let (name, media_type) = (references::plain(&name), references::plain(&media_type));
+                match Body::parse(data, sha256, size)? {
+                    Body::Inline(bytes) => self.inline(&name, &media_type, bytes),
+                    Body::Stored(pointer) => self.stored(&name, &media_type, pointer),
+                }
+            }
             Sent::Reference { kind, target } => {
-                let sent = Reference::sent(kind, &target);
+                let sent = Reference::sent(kind, &references::plain(&target));
                 self.keep_reference(&sent);
                 self.refs.push(sent);
             }
