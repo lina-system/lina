@@ -61,6 +61,7 @@ export function ItemCard({ id, docked = false }: { id: string; docked?: boolean 
         <div class={`item-card-tiles${card.pictures ? " is-pictures" : ""}`} role="group" aria-label={card.title}>
           {card.options.map((option) => (
             <button key={option.value} type="button" class={`item-card-tile${option.recommended ? " is-recommended" : ""}`} disabled={busy} onClick={() => void actions.choose(id, { option: option.value })}>
+              {option.recommended ? <svg class="item-card-star" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" /></svg> : null}
               {option.picture ? <img src={option.picture} alt="" /> : null}
               <span>{option.label}</span>
             </button>

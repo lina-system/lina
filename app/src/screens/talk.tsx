@@ -18,8 +18,10 @@ import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useResize } from "../
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { SEP, STATE_WORD, STEP_WORD, W } from "../words";
 import { DoingLine } from "./doing-line";
+import { useStickToBottom } from "../kit/stick-to-bottom";
+import { keptStep, type StepView, ToolSteps, withStep } from "../kit/steps";
 
-export interface TalkBubble { readonly id: string | null; readonly text: string; readonly open: boolean; readonly ref?: MessageRef; readonly draft?: DraftReport; readonly call?: string; }
+export interface TalkBubble { readonly id: string | null; readonly text: string; readonly open: boolean; readonly ref?: MessageRef; readonly draft?: DraftReport; readonly call?: string; readonly steps?: readonly StepView[]; readonly label?: string; }
 export interface DraftReport { readonly call: string; readonly title: string; readonly line: string; }
 const OPEN_BUBBLE: TalkBubble = { id: null, text: "", open: true };
 const GROUP_GAP_S = 5 * 60, END_PX = 48, PREVIEW_READS = 2, RUNNING_KEY = "r-running", RUNNING_READ_MS = 300;
@@ -43,7 +45,10 @@ const bubbleAt = (bubbles: readonly TalkBubble[], messageId: string) => {
 };
 const openedAfter = (bubbles: readonly TalkBubble[], next: TalkBubble) => {
   const last = bubbles.at(-1);
-  return last && last.id === null && last.text === "" && !last.draft ? [...bubbles.slice(0, -1), next] : [...bubbles, next];
+  if (!last || last.id !== null || last.text !== "" || last.draft) return [...bubbles, next];
+  if (!last.steps?.length) return [...bubbles.slice(0, -1), next];
+  // The steps go with the next words; a card that comes first is drawn before them, where the history puts it.
+  return next.ref || next.draft ? [...bubbles.slice(0, -1), next, last] : [...bubbles.slice(0, -1), { ...next, steps: last.steps }];
 };
 
 export function applyAssistantFrame(bubbles: readonly TalkBubble[], event: AgentTalkEvent): readonly TalkBubble[] {
@@ -52,8 +57,8 @@ export function applyAssistantFrame(bubbles: readonly TalkBubble[], event: Agent
     return bubbles.some((b) => b.draft?.call === call) ? bubbles.map((b) => (b.draft?.call === call ? next : b)) : openedAfter(bubbles, next);
   }
   if (event.event === "message.started") {
-    const { id, ref } = event.data.message, call = ref?.kind === "report" && "call_id" in event.data ? event.data.call_id : undefined;
-    const opened: TalkBubble = { id, text: "", open: true, ...(ref ? { ref } : {}) };
+    const { id, ref, kind_label: label } = event.data.message, call = ref?.kind === "report" && "call_id" in event.data ? event.data.call_id : undefined;
+    const opened: TalkBubble = { id, text: "", open: true, ...(ref ? { ref } : {}), ...(label ? { label } : {}) };
     return call !== undefined && bubbles.some((b) => b.draft?.call === call) ? bubbles.map((b) => (b.draft?.call === call ? { ...opened, call } : b)) : openedAfter(bubbles, opened);
   }
   if (event.event === "tool.failed") {
@@ -87,6 +92,7 @@ export interface ThreadLine {
   readonly state: "kept" | "sending" | "streaming" | "done" | "failed" | "stopped";
   readonly agent?: string; readonly id?: string; readonly ref?: MessageRef; readonly draft?: DraftReport;
   readonly asked?: Asked; readonly pace?: { readonly key: string; readonly ready: boolean }; readonly arrived?: boolean;
+  readonly steps?: readonly StepView[]; readonly label?: string;
 }
 type MessageRef = NonNullable<AgentTalkHistory["messages"][number]["ref"]>;
 export type ThreadPart =
@@ -192,12 +198,16 @@ function TalkField({ className, text, onText, onEnter, posting, streaming, open,
   );
 }
 
-function AgentLine({ text, streaming }: { text: string; streaming: boolean }) {
-  const open = useOpen(), parts = messageParts(text);
+// The kind of request the agent took on, above what it committed to; display only (docs/design/cards.md, Kind label).
+const KindLabel = ({ text }: { text: string }) => <span class="kind-label" data-testid="kind-label">{text}</span>;
+
+function AgentLine({ text, streaming, steps }: { text: string; streaming: boolean; steps?: readonly StepView[] }) {
+  const open = useOpen(), parts = messageParts(text).filter((part) => streaming || part.kind !== "text" || part.text);
   const typing = streaming ? <span class="talk-typing" role="img" aria-label={W.replying} data-testid="talk-live"><span /><span /><span /></span> : null;
   const last = parts.at(-1);
   return (
     <>
+      {steps?.length ? <ToolSteps steps={steps} /> : null}
       {parts.map((part, index) => part.kind === "report" ? <ReportCard key={index} id={part.reference.id} reference={part.reference} /> : (
         <div key={index} class="talk-bubble" onClick={(event) => reportLinkClick(event, open)}><Markdown text={part.text} />{part === last ? typing : null}</div>
       ))}
@@ -212,7 +222,16 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "", listed = store.listed(), itemOf = (id: string) => listed.find((row) => row.id === id) ?? store.get("item", id);
   const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; };
-  const toEnd = () => { const scroller = list.current && scrollerOf(list.current); if (scroller) pin(scroller); atEnd.current = true; setAway(false); setUnseen(0); };
+  // When new words show at the end while the owner is there, the ported use-stick-to-bottom's spring carries the window
+  // down to them; reading up stops it. The window decides when to follow, as before: the kit only moves it. Opening the
+  // chat, the owner's own message, a card and the button back to the latest move at once.
+  const follow = useStickToBottom({ initial: "instant", resize: "smooth", followResize: false }), springing = useRef(false);
+  useLayoutEffect(() => {
+    if (!list.current) return;
+    follow.scrollRef(scrollerOf(list.current)); follow.contentRef(list.current);
+    return () => { follow.stopScroll(); follow.scrollRef(null); follow.contentRef(null); };
+  }, []);
+  const toEnd = () => { const scroller = list.current && scrollerOf(list.current); springing.current = false; if (scroller) pin(scroller); atEnd.current = true; setAway(false); setUnseen(0); };
   const noteTop = () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !list.current) return;
@@ -226,6 +245,7 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
       noteTop();
       const up = scroller.scrollTop < lastTop.current, end = atBottom(scroller);
       lastTop.current = scroller.scrollTop;
+      if (up) { follow.stopScroll(); springing.current = false; }
       if (!end && !up) return;
       atEnd.current = end; setAway(!end); if (end) setUnseen(0);
     };
@@ -238,7 +258,7 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
   }, () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !seen.current.lines.length) return;
-    if (atEnd.current) pin(scroller);
+    if (atEnd.current && !springing.current) pin(scroller);
     else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
   });
   // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
@@ -253,7 +273,11 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
     seen.current = { lines, lastMine };
     if (!lines.length) return;
     if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
-    else if (atEnd.current || before.lines.length === 0 || (lastMine !== null && lastMine !== before.lastMine)) toEnd();
+    else if (atEnd.current && smoothly() && last && fresh(last) && wordsCame(before.lines, lines)) {
+      springing.current = true; setUnseen(0);
+      void Promise.resolve(follow.scrollToBottom("smooth")).finally(() => { springing.current = false; });
+    }
+    else if (before.lines.length === 0 || (lastMine !== null && lastMine !== before.lastMine) || atEnd.current) toEnd();
     else { const arrived = arrivedAfter(before.lines, lines); if (arrived) setUnseen((c) => c + arrived); }
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
   }, [lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine]);
@@ -261,11 +285,12 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
   // The newest approval of this chat still waiting on the owner leaves its place in the thread and docks above the
   // composer, whatever came after it; answered, it is drawn where it was asked again (docs/design/chat.md).
   const parts = threadOf(lapsedInPlace(lines, itemOf), now);
-  const docked = parts.flatMap((part) => {
+  const waiting = parts.flatMap((part) => {
     if (part.kind !== "card" || part.line.ref.kind !== "item") return [];
     const item = itemOf(part.line.ref.id);
-    return item?.kind === "todo" && item.todo.approval && openTodos([item]).length ? [item] : [];
-  }).sort((a, b) => b.since - a.since || (a.id < b.id ? 1 : -1))[0]?.id;
+    return item?.kind === "todo" && item.todo.approval && openTodos([item]).length ? [{ item, label: part.line.label }] : [];
+  }).sort((a, b) => b.item.since - a.item.since || (a.item.id < b.item.id ? 1 : -1))[0];
+  const docked = waiting?.item.id;
   const dock = useRef<HTMLDivElement>(null);
   // On a phone the button back to the latest sits above the docked card, so the window knows its height.
   useLayoutEffect(() => {
@@ -292,7 +317,7 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
           if (part.kind !== "group") {
             const arrived = part.kind !== "asked" && fresh(part.line) ? " is-arrived" : "";
             const body = part.kind === "asked" ? <AskedCard asked={part.asked} /> : part.kind === "draft" ? <DraftReportCard title={part.draft.title} line={part.draft.line} agent={part.line.agent ?? agent ?? undefined} /> : part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />;
-            return <li key={part.key} class={`talk-card${arrived}`}>{body}</li>;
+            return <li key={part.key} class={`talk-card${arrived}`}>{part.line.label ? <KindLabel text={part.line.label} /> : null}{body}</li>;
           }
           return (
             <li key={part.key} class={`talk-group ${part.mine ? "is-mine" : "is-agent"}`} data-testid="talk-group">
@@ -306,7 +331,8 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
                   </div>
                 ) : (
                   <div key={line.key} class={`talk-turn is-agent${fresh(line) ? " is-arrived" : ""}`} data-testid="talk-reply" aria-busy={line.state === "streaming" ? "true" : undefined}>
-                    <AgentLine text={line.text} streaming={line.state === "streaming"} />
+                    {line.label ? <KindLabel text={line.label} /> : null}
+                    <AgentLine text={line.text} streaming={line.state === "streaming"} steps={line.steps} />
                   </div>
                 ))}
                 {part.at !== null && <time class="talk-time" data-testid="talk-time" dateTime={new Date(part.at * 1000).toISOString()}>{clock(part.at)}</time>}
@@ -316,11 +342,19 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
           );
         })}
       </ol>
-      {docked ? <div class="talk-dock" ref={dock} data-testid="talk-dock"><ItemCard id={docked} docked /></div> : null}
+      {docked ? <div class="talk-dock" ref={dock} data-testid="talk-dock">{waiting?.label ? <KindLabel text={waiting.label} /> : null}<ItemCard id={docked} docked /></div> : null}
       {away ? <div class="talk-jump-bar"><button type="button" class="talk-jump" data-testid="talk-jump" aria-label={W.toLatest(unseen)} onClick={toEnd}><TalkSvg d="M12 5v14M5 12l7 7 7-7" />{unseen ? <span class="talk-jump-count">{unseen}</span> : null}</button></div> : null}
     </>
   );
 }
+
+// The same lines as before, only the last one has more words that arrived while the window was open: a reply's words
+// showing at the end. What the window draws as it opens is not one of them.
+const wordsCame = (before: readonly ThreadLine[], lines: readonly ThreadLine[]) =>
+  before.length === lines.length && before.at(-1)?.key === lines.at(-1)?.key && !lines.at(-1)?.mine &&
+  (lines.at(-1)?.text.length ?? 0) > (before.at(-1)?.text.length ?? 0);
+// The spring needs animation frames and a real layout; jsdom has neither, and there the window pins at once.
+const smoothly = () => typeof ResizeObserver === "function" && typeof matchMedia === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function arrivedAfter(before: readonly ThreadLine[], lines: readonly ThreadLine[]): number {
   const same: ((line: ThreadLine, old: ThreadLine) => boolean)[] = [(a, b) => a.key === b.key, (a, b) => b.id !== undefined && a.id === b.id, (a, b) => a.mine === b.mine && a.text === b.text];
@@ -429,7 +463,9 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
     if (m.answers) return { key: `h${index}`, mine: true, text: "", at: m.timestamp, state: "kept", ...id, ref: { kind: "item", id: m.answers } };
     const words = m.role === "approval" ? approvalLabel(m) ?? (m.target || W.approvalAsked) : m.content;
     const asked: Asked | null = m.question && (m.role === "clarify" || m.role === "approval") ? { approval: m.role === "approval", question: words, content: m.content, state: m.question.state, answer: m.question.answer } : null;
-    return { key: `h${index}`, mine: m.role === "user", text: m.role === "user" ? ownText(m.content) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(asked ? { asked } : {}) };
+    const steps = m.role === "assistant" && m.tools?.length ? { steps: m.tools.map(keptStep) } : {};
+    const label = m.role !== "user" && m.kind_label ? { label: m.kind_label } : {};
+    return { key: `h${index}`, mine: m.role === "user", text: m.role === "user" ? ownText(m.content) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(asked ? { asked } : {}), ...steps, ...label };
   });
   const carded = new Set(lines.flatMap((line, i) => (!history.messages[i].answers && drawnAsCard(line) && line.ref.kind === "item" ? [line.ref.id] : [])));
   const kept = lines.map((line, i) => {
@@ -509,7 +545,7 @@ function outbox(source: Source, agent: string): Outbox {
 
 function bubbleLine(turn: Sent, bubble: TalkBubble, index: number): ThreadLine {
   const pace = turn.state === "stopped" || turn.state === "failed" ? {} : { pace: { key: `${turn.key}:${bubble.draft?.call ?? bubble.call ?? bubble.id ?? index}`, ready: !bubble.open || bubble.draft !== undefined || index < turn.bubbles.length - 1 } };
-  return { key: turn.bubbles.length === 1 ? turn.key : `${turn.key}-${bubble.id ?? index}`, mine: false, text: bubble.text, at: turn.replyAt, state: shownState(bubble.open, turn.state), ...(bubble.ref ? { ref: bubble.ref } : {}), ...(bubble.draft ? { draft: bubble.draft } : {}), ...pace };
+  return { key: turn.bubbles.length === 1 ? turn.key : `${turn.key}-${bubble.id ?? index}`, mine: false, text: bubble.text, at: turn.replyAt, state: shownState(bubble.open, turn.state), ...(bubble.ref ? { ref: bubble.ref } : {}), ...(bubble.draft ? { draft: bubble.draft } : {}), ...(bubble.steps?.length ? { steps: bubble.steps } : {}), ...(bubble.label ? { label: bubble.label } : {}), ...pace };
 }
 function sentLines(turn: Sent): ThreadLine[] {
   const mine: ThreadLine = { key: `${turn.key}-mine`, mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" ? "sending" : turn.state === "stopped" ? "stopped" : "done" };
@@ -583,7 +619,8 @@ function pacedLines(lines: readonly ThreadLine[], queue: readonly Arrival[], sho
     if (shown.has(line.pace.key)) return [{ ...line, state: line.state === "streaming" ? "done" : line.state, ...(atOpen.has(line.pace.key) ? {} : { arrived: true }) }];
     if (typing) return [];
     typing = true;
-    return [{ key: line.key, mine: false, text: "", at: line.at, state: "streaming" }];
+    // Words wait for their turn to show; the steps before them are what the agent is doing now and show at once.
+    return [{ key: line.key, mine: false, text: "", at: line.at, state: "streaming", ...(line.steps ? { steps: line.steps } : {}) }];
   });
   return typing || queue.every((a) => shown.has(a.key)) ? drawn : [...drawn, { key: "pace-typing", mine: false, text: "", at: lines.at(-1)?.at ?? null, state: "streaming" }];
 }
@@ -638,6 +675,7 @@ function applyStreamEvent(
         const closed = fed.bubbles.map((b) => (b.text && b.id !== null ? { ...b, open: false } : b));
         fed.bubbles = closed.some((b) => b.open) ? closed : [...closed, OPEN_BUBBLE];
       }
+      if ("step" in event.data) fed.bubbles = withStep(fed.bubbles, event);
       if ("step" in event.data) {
         const call = event.data.call_id, others = (turn.tools ?? []).filter((t) => t.call !== call);
         turn.tools = event.event === "tool.started" ? [...others, { call, step: event.data.step }] : others;
@@ -783,7 +821,7 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   const stop = () => { showComplete(); redraw((c) => c + 1); void store.source.stopAgentTalk(agent); };
 
   const ownDraft = drawsOwnDraft(box.turns), kept = (lines ?? []).filter((l) => !(ownDraft && l.draft));
-  const all = withTurns(kept, box.applied, box.turns, stillPacing).lines.filter((l) => l.asked || l.mine || l.text || l.state === "streaming" || l.ref || l.draft || l.pace?.ready === false);
+  const all = withTurns(kept, box.applied, box.turns, stillPacing).lines.filter((l) => l.asked || l.mine || l.text || l.state === "streaming" || l.ref || l.draft || l.steps?.length || l.pace?.ready === false);
   const now = Date.now(), queue = arrivalsOf(all);
   if (pacing.current?.agent !== agent) { const openedPace = flush(queue, { shown: new Set(), at: now }, now); pacing.current = { agent, atOpen: openedPace.shown, paced: openedPace, queue }; }
   const step = pace(queue, pacing.current.paced, now);

@@ -268,6 +268,31 @@ impl Tools {
         t
     }
 
+    /// Every tool the core offers in either kind of turn, to name the step and preview of calls already made
+    /// (crate::talk::history). Nothing runs them.
+    pub fn described(services: &Services, agent: &AgentId) -> Self {
+        let (frames, _) = tokio::sync::mpsc::unbounded_channel();
+        let turn = Turn {
+            agent: agent.clone(),
+            conversation: Uuid::nil(),
+            id: Uuid::nil(),
+            message: String::new(),
+            content: String::new(),
+        };
+        let needs = |kind| Needs {
+            agent,
+            conversation: Uuid::nil(),
+            frames: &frames,
+            kind,
+            role: "",
+            services,
+            turn: &turn,
+        };
+        let mut tools = Self::host(&needs(Kind::Goal));
+        tools.entries.extend(Self::host(&needs(Kind::App)).entries);
+        tools
+    }
+
     pub fn register(&mut self, name: impl Into<String>, entry: Entry) {
         self.entries.insert(name.into(), entry);
     }

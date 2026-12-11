@@ -164,6 +164,14 @@ export const SOURCE_WORD: Readonly<Record<string, string>> = {
 
 export const BANNED_WORDS = ["세션", "일꾼", "회차", "판정", "장부", "준 기다림", "멈춤", "막힘", "끝남", "끝난", "샌 것", "심박", "분째", "시간째", "일째", "작업 마침", "소식이 끊김", "오래됨", "OCX"];
 export const STOP_WAIT: Readonly<Record<string, string>> = { decision: "결정 필요", feedback: "승인 필요" };
+export const CODE_WORD = { copy: "복사", copied: "복사됨" } as const;
+// How long a tool step took (src/kit/steps.tsx): `0.9초`.
+export const stepTook = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
+// A step once it is over, named by what it was (src/kit/steps.tsx); STEP_WORD says the same while it runs.
+export const STEP_DONE_WORD: Readonly<Record<ToolStep, string>> = {
+  searching_the_web: "웹 검색", reading_a_page: "페이지 읽기", running_a_command: "명령 실행", reading_a_file: "파일 보기",
+  writing_a_file: "파일 쓰기", todo_list: "할 일 정리", goal: "목표", memory: "기억 찾기", report: "보고서", asking_the_person: "질문", other: "작업",
+};
 export const STEP_WORD: Readonly<Record<ToolStep, string>> = {
   searching_the_web: "웹에서 찾는 중", reading_a_page: "페이지 읽는 중", running_a_command: "명령 실행 중",
   reading_a_file: "파일 보는 중", writing_a_file: "파일 쓰는 중", todo_list: "할 일 정리하는 중",

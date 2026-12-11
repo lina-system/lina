@@ -563,7 +563,9 @@ describe("report body, images, lightbox, blocks and chat markdown", () => {
     const fenced = draw("앞\n```ts\nconst a = 1;\n  **b**\n```\n뒤");
     expect(fenced.querySelector("pre")?.className).toBe("md-code");
     expect(fenced.querySelector("pre code")?.textContent).toBe("const a = 1;\n  **b**");
-    expect([...draw("앞\n```ts\nconst a = 1;\n``` 같은 줄\n\n뒤").children].map((e) => e.tagName.toLowerCase())).toEqual(["p", "pre", "p", "p"]);
+    expect(fenced.querySelector("[data-testid=code-block] .code-lang")?.textContent).toBe("ts");
+    // A chat reply's code is a code block (src/kit/code-block.tsx) holding the same pre.
+    expect([...draw("앞\n```ts\nconst a = 1;\n``` 같은 줄\n\n뒤").children].map((e) => e.className || e.tagName.toLowerCase())).toEqual(["p", "code-block", "p", "p"]);
 
     const list = draw("- 하나\n* 둘\n+ **셋**\n\n3. 셋째\n4) 넷째");
     expect([...list.querySelectorAll("ul > li")].map((li) => li.textContent)).toEqual(["하나", "둘", "셋"]);
