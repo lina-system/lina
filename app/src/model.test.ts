@@ -12,7 +12,6 @@ import { buildRecordLists, readingOf, runningAgents, todoList, type AgentGoals }
 import { plainText } from "./model/plain";
 import { story } from "./model/story";
 import { answerOf } from "./model/timeline";
-import { approvalLabel } from "./model/todos";
 import { keptLines, lapsedInPlace, threadOf } from "./screens/talk";
 import { makeGoal, makeRun, makeTask, makeTodo } from "./test/helpers";
 import { stateLabel, W } from "./words";
@@ -221,7 +220,7 @@ describe("fold", () => {
   });
 });
 
-describe("plainText, nowMayShow, approvalLabel, deskNodes", () => {
+describe("plainText, nowMayShow, deskNodes", () => {
   test("plainText strips markers and keeps lines intact", () => {
     expect(plainText("검토 통과 · **설정 파일 옮기기 (메모 이전 건너뜀)**")).toBe("검토 통과 · 설정 파일 옮기기 (메모 이전 건너뜀)");
     expect(plainText("**배포 순서**를 정해 주세요. *짧게* 부탁해요.")).toBe("배포 순서를 정해 주세요. 짧게 부탁해요.");
@@ -245,11 +244,6 @@ describe("plainText, nowMayShow, approvalLabel, deskNodes", () => {
     expect(restatesReason("hold", "정한 시각을 기다리는 중")).toBe(false);
     expect(restatesReason("gate", "검사를 기다리는 중")).toBe(false);
     expect(restatesReason(null, "검증 중")).toBe(false);
-  });
-
-  test("every core danger code has an approval label", () => {
-    const codes = ["delete_in_root", "recursive_delete", "world_writable", "chown_root", "format_filesystem", "disk_copy", "block_device", "sql_drop", "sql_delete", "sql_truncate", "system_config", "system_service", "kill_all", "force_kill", "kill_by_regex", "fork_bomb", "pipe_to_shell", "process_substitution", "command_substitution", "cloud_metadata", "obfuscated_shell", "secret_upload", "hidden_unicode", "overwrite_system_file", "overwrite_project_config", "xargs_rm", "find_exec_rm", "find_dynamic", "find_delete", "dynamic_exec", "kill_expansion", "copy_system_config", "sensitive_path", "edit_sensitive", "edit_system_config", "shell_heredoc", "git_reset_hard", "git_force_push", "git_clean", "git_branch_force", "chmod_execute", "sudo_privilege", "package_uninstall", "mail_send"];
-    expect(codes.filter((code) => !approvalLabel({ target: "x", code }))).toEqual([]);
   });
 
   test("deskNodes names goal folders by title", () => {

@@ -151,7 +151,7 @@ function GoalBody({ item }: { item: GoalItem }) {
 
 function TodoBody({ item }: { item: Item }) {
   const { model } = useApp(), parent = !WORK_ONLY && item.goal_id ? model.items.get(item.goal_id) : null, parentTitle = parent?.kind === "goal" ? storedTitle(parent.title) : null;
-  const ownName = item.kind === "todo" && goalAsk(item) ? todoTitle(item, undefined) : (storedTitle(item.title) ?? item.title);
+  const ownName = item.kind === "todo" && (goalAsk(item) || item.todo.approval) ? todoTitle(item, undefined) : (storedTitle(item.title) ?? item.title);
   const title = parent && parentTitle ? <><Link href={href({ name: "goal", id: parent.id })}>{parentTitle}</Link>{ownName && `${CRUMB}${ownName}`}</> : itemHead(model, item);
   return (
     <article class="detail" data-testid="screen-item">

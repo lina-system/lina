@@ -7,7 +7,7 @@ import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
 import { storedTitle } from "../model";
 import { type Arrival, flush, type Paced, pace } from "../model/pace";
-import { approvalLabel, openTodos } from "../model/todos";
+import { openTodos } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { href, linkClick } from "../router";
@@ -462,7 +462,7 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
   const lines = history.messages.map((m, index): ThreadLine => {
     const id = typeof m.id === "string" ? { id: m.id } : {};
     if (m.answers) return { key: `h${index}`, mine: true, text: "", at: m.timestamp, state: "kept", ...id, ref: { kind: "item", id: m.answers } };
-    const words = m.role === "approval" ? approvalLabel(m) ?? (m.target || W.approvalAsked) : m.content;
+    const words = m.role === "approval" ? m.words?.text ?? (m.target || W.approvalAsked) : m.content;
     const asked: Asked | null = m.question && (m.role === "clarify" || m.role === "approval") ? { approval: m.role === "approval", question: words, content: m.content, state: m.question.state, answer: m.question.answer } : null;
     const steps = m.role === "assistant" && m.tools?.length ? { steps: m.tools.map(keptStep) } : {};
     const label = m.role !== "user" && m.kind_label ? { label: m.kind_label } : {};

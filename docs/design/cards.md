@@ -20,6 +20,14 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 - **Single active question.** A chat shows at most one open question card at a time; the next question appears only after the current one is answered. An open question stays the newest item in the chat.
 - **Status line.** Shows the goal title with the agent's avatar, or the agent's name when the question has no goal. `"k of n"` appears beside it when two or more questions wait for the same goal.
 - **Options.** Rendered as tap tiles (with images when options carry images). The recommended option appears first in the filled style.
+- **An approval in words.** The core turns an approval into words in one place (`crates/lina-core/src/permissions/words.rs`,
+  lina#323): what is done (`비밀 정보 공유`), what it is done to (the item's own title, else the command), and what the owner
+  judges by (the vault, the addresses, how long a link lasts, the host). It sends them with the to-do (`approval.words`) and
+  with an approval in the chat's history. The list of what waits on the owner, the item detail, the glasses and the push
+  all show the same line (`words.text`); the chat's card lays the same parts out as title, line and status. No client
+  keeps a table of rule codes.
+- **Push.** A push for an approval has that line as its title, shown as written. A push for a question has the question
+  as its title and its recommended option under it (`추천 · 90일`), so it can be judged from the lock screen.
 - **Deterministic completion rules:**
   - Owner to-dos complete by tapping the checkbox, or by a numbered chat reply from an authenticated owner client whose number points into a list sent to the owner.
   - Clarification questions (`clarify`) complete by tapping an option tile or sending an ordinary chat message (the card has no inline text field; `lina-core` takes the next chat message as the free-text answer).
