@@ -1,4 +1,4 @@
-//! secrets: lists, adds, changes, archives, deletes, and shares vault items (docs/design/secrets.md).
+//! secrets: lists, adds, changes, archives, deletes, and shares vault items (docs/core/secrets.md).
 
 use std::fmt::Display;
 use std::fs;

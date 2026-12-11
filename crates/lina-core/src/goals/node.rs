@@ -1,4 +1,4 @@
-//! Work machines: hashed invite codes/tokens, polls, failing tools, and asks.
+//! Nodes: hashed invite codes/tokens, polls, failing tools, and asks.
 
 use std::time::Duration;
 

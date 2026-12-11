@@ -17,7 +17,6 @@ const KEYS: [&str; 4] = ["who", "when", "what", "source_id"];
 const TOO_LONG: &str = "too long for the model";
 const UNREADABLE: &str = "the answer could not be read";
 
-/// Excludes versions already written by Python extract (`memory.extracted.last_at >= m.observed_at`).
 const NEXT: &str = "SELECT m.message_id, 'msg:' || m.uid, coalesce(m.content, ''),
         to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $1::text, 'YYYY-MM-DD'),
         concat_ws(' in ', m.author, m.conversation_id)

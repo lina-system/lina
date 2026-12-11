@@ -6,16 +6,11 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-/// The inbox's file that has two versions.
 pub(super) const PLAN: &str = "notes/plan.md";
 
-/// The Desk's forge, seeded.
 pub(super) struct Forge {
-    /// The `--forge` URL.
     pub(super) url: String,
-    /// The commit of the first version of [`PLAN`].
     pub(super) first: String,
-    /// The commit of the second, the head.
     pub(super) second: String,
 }
 

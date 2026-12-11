@@ -1,5 +1,5 @@
-//! The node protocol (docs/api/nodes.yaml): a work machine joins with its join code, polls for a run (renewing
-//! its leases), and reports each run's end under its claim. A silent machine's run is held for it; the lost-run rule
+//! The node protocol (docs/api/nodes.yaml): a node joins with its join code, polls for a run (renewing
+//! its leases), and reports each run's end under its claim. A silent node's run is held for it; the lost-run rule
 //! handles running subagent runs whose lease ran out.
 
 use std::path::Path as FsPath;
@@ -391,7 +391,7 @@ fn after_note(rows: &[AfterRow]) -> String {
     note
 }
 
-/// Reads after-files outside the claim transaction so forge network reads do not hold the work lock.
+/// Reads after-files outside the claim transaction so forge network reads do not hold the goals lock.
 async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, Refusal> {
     let rows = std::mem::take(&mut given.after_rows);
     if rows.is_empty() {

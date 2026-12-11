@@ -1,4 +1,4 @@
-//! Stored system prompt briefing (docs/design/memory-briefing.md): fixed rules, person card, and agent relationship card.
+//! Stored system prompt briefing (docs/core/pages.md): fixed rules, owner card, and agent relationship card.
 //! Rendered inside the caller's agent-scoped transaction so RLS controls visibility.
 
 use crate::goals::session::one_line;

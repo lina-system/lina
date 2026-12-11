@@ -16,7 +16,7 @@ enum Shape {
     Last,
     Clock,
     List(&'static Shape, Option<usize>),
-    /// Arbitrary user keys; unlike `Fields`, keys here are names (e.g. a runner named `monkey`), not credential fields.
+    /// Arbitrary user keys; unlike `Fields`, keys here are names (e.g. a node or tool named `monkey`), not credential fields.
     Names(&'static Shape, Option<usize>),
     Fields(&'static Object),
     /// Open-schema value: any JSON shape, still rejecting `kept_out` keys in nested objects.

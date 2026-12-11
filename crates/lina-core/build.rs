@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::{env, fs};
 
-/// The version of a migration file name, by the rule of hermes_cli/store_migrations.py: `^\d{4}_[a-z0-9_]+\.sql$`.
+/// Migration filename rule: `^\d{4}_[a-z0-9_]+\.sql$`.
 fn version(name: &str) -> Option<&str> {
     let version = name.get(..4)?;
     let rest = name.get(4..)?.strip_prefix('_')?.strip_suffix(".sql")?;

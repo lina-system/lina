@@ -35,7 +35,7 @@ const MAIN_WINDOW: [(&str, &str); 2] = [
 ];
 const FIVE_HOURS: &str = "5 hours";
 const THINKING: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-/// A runner the settings may still name after it was removed (lina#973); it is no runner.
+/// A removed coding tool that older settings may still name (lina#973).
 const REMOVED_RUNNER: &str = "omo";
 
 /// A call's tokens by purpose from `public.model_calls`, falling back to ended turns without call rows.

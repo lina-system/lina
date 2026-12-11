@@ -190,8 +190,7 @@ fn reap_dead_containers() {
     }
 }
 
-/// The bin directory of the Postgres on PATH, when that Postgres has the vector extension; the rule of the Python
-/// suite's fixture, with the tools taken from pg_config so a bin directory off PATH still works.
+/// Uses `pg_config --bindir` so a Postgres bin directory off PATH still works when `pgvector` is installed.
 fn local_postgres() -> Option<PathBuf> {
     let output = Command::new("pg_config")
         .args(["--bindir", "--sharedir"])

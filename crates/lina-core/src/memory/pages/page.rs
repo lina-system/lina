@@ -1,5 +1,4 @@
-//! Memory page parser matching `hermes_cli/brain/page.py` and `scan.py`.
-//! Undated or untagged lines default to `owner` (person-authored), unlike Python which graded them `external`.
+//! Brain markdown page parser: undated or untagged lines default to `owner` (owner-authored).
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -30,14 +29,14 @@ const DIVIDER: &str = "---";
 static HEADING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^#{1,6}[ \t]*(?:timeline|타임라인)[ \t]*$").unwrap());
 static BULLET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[-*][ \t]+").unwrap());
-/// ASCII digits only (Python's `\d` matches other scripts, which pages do not use).
+/// ASCII digits only (pages do not use non-ASCII numeral scripts).
 static DATED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[-*][ \t]+(?:\*\*)?([0-9]{4})[-./]([0-9]{1,2})[-./]([0-9]{1,2})(?:\*\*)?[ \t]*[:|\x{2014}\x{2013}-]?[ \t]*(.*)$").unwrap()
 });
 static TAGGED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(owner|agent|external)[ \t]*\|[ \t]*([^|]*?)[ \t]*\|[ \t]?(.*)$").unwrap()
 });
-/// Matches Python's `[^\w.\-]` without Unicode marks that Rust's `\w` accepts.
+/// Non-slug characters excluding Unicode combining marks that Rust's `\w` accepts.
 static NOT_SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}_.\-]+").unwrap());
 static DASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-{2,}").unwrap());
 
@@ -197,7 +196,7 @@ fn entry(raw: &str) -> Line {
         dated[2].parse::<u32>().unwrap_or_default(),
         dated[3].parse::<u32>().unwrap_or_default(),
     );
-    // Python and Postgres both disallow year 0.
+    // Postgres rejects year 0 dates.
     let Some(at) = NaiveDate::from_ymd_opt(y, m, d).filter(|_| y >= 1) else {
         return undated();
     };

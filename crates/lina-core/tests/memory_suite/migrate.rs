@@ -85,7 +85,6 @@ async fn left(c: &Client) -> Vec<String> {
         ORDER BY 1", dropped }
 }
 
-/// The row count of every table of the store.
 async fn counts(c: &Client) -> BTreeMap<String, i64> {
     let tables: Vec<(String, String)> = rows! { c, "SELECT n.nspname || '.' || c.relname, format('SELECT count(*) FROM %I.%I', n.nspname, c.relname)
         FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
@@ -98,7 +97,6 @@ async fn counts(c: &Client) -> BTreeMap<String, i64> {
     counts
 }
 
-/// The migration files by name, in order.
 fn migrations() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/store/migrations");
     let mut files: Vec<String> = fs::read_dir(&dir)
@@ -116,7 +114,6 @@ fn migrations() -> Vec<(String, String)> {
         .collect()
 }
 
-/// How many migrations a store of v0.0.1-alpha.1 still has to run.
 pub(crate) fn after_alpha_1() -> usize {
     migrations()
         .iter()
@@ -139,7 +136,6 @@ async fn migrate_as_alpha_1(c: &Client) {
     migrate_below(c, "0204").await;
 }
 
-/// A store as v0.0.1-alpha.1 left it, holding rows.
 pub(crate) async fn alpha_1_store() -> (support::Unmigrated, Client) {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;

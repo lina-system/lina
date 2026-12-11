@@ -1,4 +1,4 @@
-//! A stand-in engine for tests/engine_wire.rs: the frames of docs/core/engine.md as literal JSON text, so the core's
+//! A stand-in engine for tests/engine_local/wire.rs: the frames of docs/core/engine.md as literal JSON text, so the core's
 //! side is checked against the doc and not against its own types. Arguments: a file that gets the whole environment, a
 //! file that gets the pids of the ignore-stop turn, and how it starts: `hello`, `version2` (a hello of version 2) or
 //! `silent` (no hello). What a `say` does follows its text: `stoppable` waits for a stop and settles stopped, `hold` waits for the next say, settles, then runs that say,

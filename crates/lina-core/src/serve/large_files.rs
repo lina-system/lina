@@ -1,4 +1,4 @@
-//! Large-file routes and helpers shared by Desk and node artifact paths (docs/design/storage-by-address.md).
+//! Large-file routes and helpers shared by Desk and node artifact paths (docs/core/storage.md).
 
 use std::sync::Arc;
 
@@ -203,7 +203,7 @@ async fn ask(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-/// Signed GET for a machine reading a pointer; restricted to `Bucket::Files` so brain objects stay unreachable.
+/// Signed GET for a node reading a pointer; restricted to `Bucket::Files` so brain objects stay unreachable.
 async fn download(
     State(app): AppState,
     Machine(_machine): Machine,

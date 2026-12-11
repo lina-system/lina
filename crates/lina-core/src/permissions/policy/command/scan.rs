@@ -1,8 +1,7 @@
 //! The quote and escape state machine every detection pass shares, and the passes that need only it:
 //! masking quoted text, finding where commands start, reading one shell word.
 //!
-//! A port of `_scan_shell` and its users in `tools/approval_detection.py`. Nothing is expanded or run.
-//! Offsets are byte offsets into UTF-8 text; every character the scanner decides on is ASCII.
+//! Nothing is expanded or run. Offsets are byte offsets into UTF-8 text; every character the scanner decides on is ASCII.
 
 use std::collections::HashSet;
 

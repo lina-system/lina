@@ -1,4 +1,4 @@
-//! The reads of the reports and the work settings, which rows of the store hold: what each shows, what each refuses.
+//! The reads of the reports and the settings, which rows of the store hold: what each shows, what each refuses.
 
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};

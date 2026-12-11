@@ -1,6 +1,6 @@
 //! The forge, where a run's files are kept (lina#1472) and the Desk's repositories live (lina#1422). A proven run's
 //! files are staged in `crate::artifacts` until [`drive`] commits them under the goal's folder of the area's
-//! repository. Every write goes through [`Forge::commit`]. Also keeps the wiki's pages in [`BRAIN`] (lina#1032).
+//! repository. Every write goes through [`Forge::commit`]. Also keeps the Brain's markdown pages in [`BRAIN`] (lina#1032).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;

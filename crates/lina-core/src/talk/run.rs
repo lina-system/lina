@@ -1258,7 +1258,7 @@ fn mended(message: &Value) -> Option<Value> {
 async fn interrupt(services: &Services, turn: &Turn) -> String {
     let res = turn
         .scoped(&services.store, async |tx| {
-            // Withdraw opened cards before updating turn state (work mutations take events lock first).
+            // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
             if super::interrupted(tx, turn).await? {
                 events::append(tx, &turn.agent).await?;

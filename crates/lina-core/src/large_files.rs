@@ -1,4 +1,4 @@
-//! S3-compatible large-file store (docs/design/storage-by-address.md): holds blobs over [`POINTER_LIMIT`] by sha256,
+//! S3-compatible large-file store (docs/core/storage.md): holds blobs over [`POINTER_LIMIT`] by sha256,
 //! while the forge stores a [`Pointer`]. Presigned URLs let workers and the app transfer bytes directly.
 
 use std::collections::HashSet;

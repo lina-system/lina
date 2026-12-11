@@ -398,7 +398,7 @@ async fn extract_page_matching_ties_and_python_marks() {
                 && db_cnt(&db, "memory.pages").await == 2
         );
     }
-    // 3. Python-extracted message skipped; edit kept after python mark is asked.
+    // 3. Previously extracted message skipped; edited message after existing mark is extracted.
     let q_py = "INSERT INTO memory.extracted (source_ref, outcome, page_slug) VALUES ($1, 'written', 'inbox')";
     {
         let (first, second) = (uid("1"), uid("2"));

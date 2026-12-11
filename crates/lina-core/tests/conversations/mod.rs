@@ -1,6 +1,5 @@
-//! Conversations as the core wrote them before the engine, for the tests of `lina-core data lines` and `data read-back`.
-//! The rows have the shape the core gives its own: a turn row per turn, and message rows named `agent:<agent>:<uuid>`
-//! with `session_id` and `conversation_id` the conversation's text, as `talk.rs` and `round.rs` insert them.
+//! Pre-engine conversation fixtures for `lina-core data lines` and `data read-back` tests: one turn row per turn
+//! and `agent:<agent>:<uuid>` message rows.
 
 use serde_json::{Value, json};
 use tokio_postgres::Client;
@@ -8,7 +7,6 @@ use uuid::Uuid;
 
 use super::support::Database;
 
-/// The summary block of the long conversation, as `compress.rs` renders one.
 pub const BLOCK: &str = "## Earlier in this conversation\n\nThe older turns of this conversation are summarised below, \
 oldest first.\n\n[sum:1] depth 0, 2026-01-01 to 2026-01-01\nThe person planned the spring release and asked for the \
 deploy checklist.";

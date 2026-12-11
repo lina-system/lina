@@ -1,4 +1,4 @@
-//! Daily removal pass (docs/design/storage-by-address.md): prunes unreferenced S3 objects and staging folders after
+//! Daily removal pass (docs/core/storage.md): prunes unreferenced S3 objects and staging folders after
 //! [`UNNAMED_FOR`], and scratch folders after [`SCRATCH_FOR`]. Never deletes from buckets or staging on partial read errors.
 
 use std::collections::{HashMap, HashSet};

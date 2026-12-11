@@ -1,5 +1,5 @@
 //! `lina-core keep <spool file>`: stores each external message of the collectors' append-only spool once in
-//! talk.messages. Checks, digest, and row shape match hermes_cli/external_messages.py so Python-fed stores duplicate nothing.
+//! `talk.messages` with idempotent cursors and message digests.
 
 pub mod channels;
 pub mod passes;
@@ -35,7 +35,7 @@ pub enum KeepError {
     Io(#[from] io::Error),
 }
 
-/// Python's lock, so the two readers never interleave on global collector uids and heads.
+/// Advisory lock serializing concurrent spool readers on collector UIDs and cursors.
 const LOCK: &str = "SELECT pg_advisory_xact_lock(4210018)";
 const CURSOR: &str =
     "SELECT byte_offset, prefix_sha256 FROM memory.external_message_cursors WHERE spool = $1";
@@ -111,7 +111,7 @@ struct Spool {
 }
 
 pub async fn keep(client: &mut Client, path: &str) -> Result<(), KeepError> {
-    // Python keys the cursor by canonical path, so both readers share one row.
+    // Key the cursor by canonical path so callers opening the same spool share one row.
     let path = fs::canonicalize(path)?;
     let spool = path.to_string_lossy().into_owned();
     // Shared lock avoids reading a half-written line while the collector appends.
@@ -251,7 +251,7 @@ fn kept(message: Message, event_id: &str) -> Result<Kept, &'static str> {
     })
 }
 
-/// Masks key blocks, file secrets, and URL credentials in Python-intake order; strips NUL for Postgres text.
+/// Strips NUL bytes because Postgres text columns reject them.
 pub(super) fn mask(text: &str) -> String {
     redact::url_credentials(&redact::file_content(&redact::key_blocks(text), true))
         .replace('\0', "")
@@ -272,7 +272,7 @@ fn masked(value: Value) -> Value {
     }
 }
 
-/// Python `datetime.isoformat()` format: microseconds only when nonzero, offset as `+HH:MM`.
+/// ISO-8601 format matching stored spool digests: microseconds only when nonzero, offset as `+HH:MM`.
 fn isoformat(ts: &DateTime<FixedOffset>) -> String {
     let micros = ts.nanosecond() / 1_000;
     let fraction = if micros != 0 {
@@ -291,7 +291,6 @@ fn isoformat(ts: &DateTime<FixedOffset>) -> String {
     )
 }
 
-/// Python-identical sha256 of compact JSON `[content, author, conversation_id, ts, native]` with sorted keys.
 fn digest(content: &str, author: &str, conversation_id: &str, ts: &str, native: &Value) -> String {
     let mut payload = Value::from(vec![
         Value::from(content),
@@ -338,7 +337,6 @@ async fn put(transaction: &Transaction<'_>, m: &Kept) -> Result<u64, KeepError> 
 mod tests {
     use super::parse;
 
-    /// Matches Python's `_message` digest in hermes_cli/external_messages.py.
     #[test]
     fn the_digest_is_pythons_byte_for_byte() {
         let line = r#"{"version":1,"event_id":"0000000000000000000000000000002a","ingested_at":"2026-03-04T05:06:08Z","messages":[{"source":"kakao","room_id":"room-7","native_id":"42","uid":"07551170f1cb57b1f3086cae7ec84d3fe6140cf5a924187b370aed7300a6d24f","account":"synthetic-account","room_name":"봄 소풍","author_id":"sora","author_name":"Sora Vale","ts":"2026-03-04T05:06:07.25+09:00","edited_ts":null,"deleted":0,"reply_to_uid":null,"thread_root_uid":null,"text":"내일 세 시에 \"회의실 B\"에서 봬요\n늦으면 연락할게요","attachments":[{"name":"plan.png","size":2048}],"raw":{"private":"never kept"},"ingest_path":"live","privacy_class":"private"}]}"#;

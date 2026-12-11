@@ -1,4 +1,4 @@
-//! Work view, reports and notices: `/agents`, `/goals/items*`, `/runs/{run}/cancel`, `/reports*`, and `/notices*`.
+//! Goals board view, reports and notices: `/agents`, `/goals/items*`, `/runs/{run}/cancel`, `/reports*`, and `/notices*`.
 
 use std::{num::NonZeroU32, sync::Arc, time::Duration};
 

@@ -1,4 +1,4 @@
-//! The one goals record: goals, tasks, runs, to-dos, machines, and routines. Every writer takes the caller's
+//! The one goals record: goals, tasks, runs, to-dos, nodes, and routines. Every writer takes the caller's
 //! transaction so changes and messages commit atomically, and appends an event with source `work`.
 
 macro_rules! str_enum {

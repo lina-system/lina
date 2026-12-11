@@ -1,5 +1,4 @@
-//! Command words and the `sh -c` payloads they carry, ported from `_iter_shell_command_word_spans`,
-//! `_execution_flag_findings` and `_bash_exec_payload` in `tools/approval_detection.py`.
+//! Shell command-word spans and `sh -c` payload extraction for command detection.
 
 use super::scan::{self, Kind};
 

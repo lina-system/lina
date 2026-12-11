@@ -418,7 +418,7 @@ impl Harness {
     }
 }
 
-// --- runner_join ---
+// --- node_join ---
 
 fn names_in(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(folder)

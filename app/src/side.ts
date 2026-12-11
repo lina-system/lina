@@ -1,7 +1,7 @@
 export type SideItem =
   | { readonly kind: "agent" }
   | { readonly kind: "activity" }
-  /** A goal, a to-do or a work card: the one item screen. */
+  /** A goal, a to-do, or a card: the one item screen. */
   | { readonly kind: "item"; readonly id: string }
   | { readonly kind: "report"; readonly id: string; readonly version?: number }
   /** A file a run uploaded. */

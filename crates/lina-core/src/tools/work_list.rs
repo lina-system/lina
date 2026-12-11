@@ -1,4 +1,4 @@
-//! work_list: lists open to-dos and open/stopped goals from the work view.
+//! work_list: lists open to-dos and open/stopped goals from the goals view.
 
 use serde::Deserialize;
 use serde_json::{Value, json};

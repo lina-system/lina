@@ -4,8 +4,6 @@ use lina_core::goals::{self, GoalId};
 use lina_core::store::{AgentId, Store};
 use uuid::Uuid;
 
-/// An open goal of `agent` in a new conversation of kind goal, which no core function makes yet, and that
-/// conversation.
 pub(crate) async fn goal(store: &Store, agent: &str, title: &str) -> (GoalId, Uuid) {
     let agent = AgentId::new(agent);
     let conversation: Uuid = store

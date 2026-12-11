@@ -471,7 +471,7 @@ static URL_PARAM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s"'<>]*)"#).unwrap());
 static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"//[^/\s?#@]+@").unwrap());
 
-/// Masks sensitive URL parameters as `***` and URL userinfo as `***:***@`, matching Python `agent/redact.py`.
+/// Masks sensitive URL parameters as `***` and URL userinfo as `***:***@`.
 pub fn url_credentials(text: &str) -> String {
     let text = URL_PARAM.replace_all(text, |caps: &Captures| {
         if has_part(SENSITIVE_URL_PARAMS, &canonical_url_param_name(&caps[2])) {
@@ -496,7 +496,7 @@ fn canonical_url_param_name(name: &str) -> String {
         }
         decoded = next;
     }
-    // Python folds with `casefold`, which writes `ß` as `ss` and `ſ` as `s`.
+    // Rust to_lowercase does not full-casefold ß/ſ.
     let folded = decoded.to_lowercase().replace('ß', "ss").replace('ſ', "s");
     if has_part(SENSITIVE_URL_PARAMS, &folded) {
         folded
