@@ -253,7 +253,11 @@ async fn api_talk_stream(api: &str, msg: &str) -> reqwest::Response {
 async fn api_item_talk(api: &str, item: &str, msg: &str) -> reqwest::Response {
     let u = format!("{api}/goals/items/{item}/talk");
     let b = client().post(u).header("x-lina-token", TOKEN);
-    let r = b.json(&json!({"message": msg})).send().await.unwrap();
+    let r = b
+        .json(&json!({"parts": [{"type": "text", "text": msg}]}))
+        .send()
+        .await
+        .unwrap();
     assert!(r.status() == 200, "{}", r.status());
     r
 }
