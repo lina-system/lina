@@ -45,7 +45,7 @@ use url::form_urlencoded;
 use uuid::Uuid;
 
 use crate::{
-    agent_folders, events,
+    events,
     forge::Git,
     large_files::LargeFiles,
     memory::refine,
@@ -200,7 +200,7 @@ impl IntoResponse for Refusal {
 }
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
-    for agent in agent_folders::adopt(&core.home)? {
+    for agent in crate::world::folders::adopt(&core.home)? {
         eprintln!(
             "lina-core: moved {0}/profiles/{1} to {0}/agents/{1}",
             core.home.display(),
