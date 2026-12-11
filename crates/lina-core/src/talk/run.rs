@@ -938,7 +938,8 @@ impl<'a> Conversing<'a, '_> {
                         let refused = match (self.setup.kind, self.services.app_tools) {
                             (Kind::App, AppTools::All) => None,
                             (Kind::App, AppTools::Cards) => Some(NO_OWN_TOOLS),
-                            (Kind::Goal, _) => (ask.tier != Tier::Read).then_some(GOAL_WORK),
+                            // `task` starts a subagent, whose own calls are asked here as the session's are and held to reads.
+                            (Kind::Goal, _) => (ask.tier != Tier::Read && ask.tool != "task").then_some(GOAL_WORK),
                         };
                         self.push_answer(&mut answers, &mut length, async move {
                             let verdict = match refused {
