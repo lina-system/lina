@@ -8,7 +8,7 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-use super::scan::{command_starts, read_word, skip_space, strip_word_syntax};
+use super::scan::{command_starts, next_char, read_word, skip_space, strip_word_syntax};
 use super::words::{command_words, redirection_len, shell_payloads};
 
 /// Programs that change nothing, with the options [`reads`] rules out.
@@ -126,13 +126,6 @@ static PATHS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the path pattern compiles")
 });
 
-/// A word that starts as a path under the folder the command runs in would: no `/`, `~`, `$` or `-` first. It may
-/// follow a redirection or a separator with no space (`>build/notes.txt`).
-static RELATIVE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:^|[\s'"=:(<>|;&])([^\s'"`;|&<>()=/$~-][^\s'"`;|&<>()=]*)"#)
-        .expect("the relative pattern compiles")
-});
-
 /// A quoted word, whose spaces are part of it.
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#""((?:[^"\\]|\\.)*)"|'([^']*)'"#).expect("the quoted pattern compiles")
@@ -194,38 +187,53 @@ pub fn named(text: &str) -> Vec<String> {
     found
 }
 
-/// The words of `text` that may be paths under the folder it runs in, as written, such as `build/notes.txt` or
-/// `notes.txt`, and a quoted one whole with its spaces; most are not paths at all, so the caller keeps those that
-/// exist. A glob or a variable ends the word as in [`named`], and a URL is no path.
+/// The words of `text` that may be paths under the folder it runs in, such as `build/notes.txt`, read as the shell
+/// reads them: quotes and escapes removed and the parts of one word joined, so `'build/my 'notes.txt` is
+/// `build/my notes.txt`. A word that holds more words, such as the script of `bash -c`, is read again, and the value
+/// after the `=` of a word is one too. Most are not paths at all, so the caller keeps those that exist. A glob or a
+/// variable ends the word as in [`named`]; a word starting with `/`, `~`, `$` or `-` and a URL are no such path.
 pub fn relative(text: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    let quoted: Vec<String> = QUOTED
-        .captures_iter(text)
-        .filter_map(|c| c.get(1).or_else(|| c.get(2)))
-        .map(|m| m.as_str().to_owned())
-        .filter(|w| w.contains(char::is_whitespace) && !w.starts_with(['/', '~', '$', '-']))
-        .collect();
-    let words = RELATIVE
-        .captures_iter(text)
-        .filter_map(|c| c.get(1))
-        .map(|m| m.as_str());
-    for word in quoted
-        .iter()
-        .map(String::as_str)
-        .chain(words)
-        .filter(|w| !w.contains("://"))
-    {
-        let cut = word.find(['*', '?', '[', '{', '$']).unwrap_or(word.len());
-        let path = match word[..cut].rfind('/') {
-            Some(at) if cut < word.len() => &word[..at],
-            None if cut < word.len() => "",
-            _ => &word[..cut],
-        };
-        if !path.is_empty() && !found.iter().any(|f| f == path) {
-            found.push(path.to_owned());
+    let mut found = Vec::new();
+    relative_words(text, &mut found);
+    found
+}
+
+fn relative_words(text: &str, found: &mut Vec<String>) {
+    let mut pos = 0;
+    while pos < text.len() {
+        let (ws, we) = read_word(text, pos);
+        if ws == we {
+            // An operator such as `;`, `&&`, `>` or `(`, which ends a word as a space does.
+            pos = if ws < text.len() {
+                next_char(text, ws)
+            } else {
+                ws
+            };
+            continue;
+        }
+        pos = we;
+        let word = strip_word_syntax(&text[ws..we]);
+        if word != text[ws..we]
+            && word.contains(|c: char| c.is_whitespace() || "'\";&|<>()".contains(c))
+        {
+            relative_words(&word, found);
+        }
+        let value = word.split_once('=').map(|(_, v)| v);
+        for word in std::iter::once(word.as_str()).chain(value) {
+            if word.starts_with(['/', '~', '$', '-']) || word.contains("://") {
+                continue;
+            }
+            let cut = word.find(['*', '?', '[', '{', '$']).unwrap_or(word.len());
+            let path = match word[..cut].rfind('/') {
+                Some(at) if cut < word.len() => &word[..at],
+                None if cut < word.len() => "",
+                _ => &word[..cut],
+            };
+            if !path.is_empty() && !found.iter().any(|f| f == path) {
+                found.push(path.to_owned());
+            }
         }
     }
-    found
 }
 
 #[cfg(test)]
@@ -259,6 +267,22 @@ mod tests {
             assert!(found.iter().any(|f| f == p), "{p}: {found:?}");
         }
         assert!(!found.iter().any(|f| f.contains("not a")), "{found:?}");
+    }
+
+    #[test]
+    fn a_relative_word_is_read_whole_and_inside_a_script() {
+        for (text, path) in [
+            ("rm 'build/my 'notes.txt", "build/my notes.txt"),
+            ("rm build/my\\ notes.txt", "build/my notes.txt"),
+            ("printf x>build/a&&rm build/b", "build/b"),
+            ("bash -c 'rm \"build/my notes.txt\"'", "build/my notes.txt"),
+            ("python3 -c \"import shutil; shutil.rmtree('build/out')\"", "build/out"),
+            ("tool --out=build/c", "build/c"),
+            ("rm build/*.o", "build"),
+        ] {
+            assert!(relative(text).iter().any(|w| w == path), "{text}: {:?}", relative(text));
+        }
+        assert_eq!(relative("curl https://example.com/a -o /srv/a ~/x $HOME/y"), ["curl"]);
     }
 
     #[test]
