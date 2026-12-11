@@ -269,7 +269,7 @@ async fn change(
             );
             goals::decision_add(tx, linked, dec).await?;
             store::scope(tx, &goal.agent).await?;
-            point::card(tx, *chat, linked.0).await?;
+            point::card(tx, *chat, linked.0, None).await?;
         }
     }
     for (d, msg) in args.decided.iter().zip(cited) {

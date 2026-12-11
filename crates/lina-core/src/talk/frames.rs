@@ -81,6 +81,8 @@ pub enum Frame {
         id: String,
         pointer: Option<Pointer>,
         call_id: Option<String>,
+        /// The kind's phrase, shown above this message (lina#522).
+        label: Option<&'static str>,
     },
     AssistantDelta {
         message_id: String,
@@ -140,9 +142,11 @@ impl Frame {
                 id,
                 pointer,
                 call_id,
+                label,
             } => {
                 let mut msg = json!({"id": id, "role": "assistant"});
                 opt(&mut msg, "ref", pointer);
+                opt(&mut msg, "kind_label", label);
                 let mut d = json!({"message": msg});
                 opt(&mut d, "call_id", call_id);
                 ("message.started", d)

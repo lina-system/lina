@@ -313,7 +313,7 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
         };
         if shown && let Some(row) = row {
             let chat = talk::app_conversation(tx, keeper, &row).await?;
-            point::card(tx, chat, todo.0).await?;
+            point::card(tx, chat, todo.0, None).await?;
         }
         Ok(())
     })
@@ -529,7 +529,7 @@ async fn ask(
         return Ok(None);
     };
     let chat = talk::app_conversation(tx, &goal.agent, row).await?;
-    point::card(tx, chat, todo.0).await?;
+    point::card(tx, chat, todo.0, None).await?;
     Ok(Some(Say {
         todo,
         agent: goal.agent.clone(),

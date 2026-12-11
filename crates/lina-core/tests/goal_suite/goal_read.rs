@@ -78,7 +78,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         &[SKILL],
         Some("subagent"),
     );
-    let open = json!({"title": "Find the line", "purpose": "What was said", "direction": "Read what was said."});
+    let open = json!({"title": "Find the line", "purpose": "What was said", "direction": "Read what was said.", "kind": "run-operations"});
     let calls = vec![
         ("call_find".into(), "search".into(), json!({"query": ALPHA})),
         ("call_hide".into(), "search".into(), json!({"query": BETA})),
@@ -193,7 +193,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
 async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
     let (_db, s, m, _core) = {
         let task = |tool: &str, needs: Value| json!({"add": [{"title": "Render the clip", "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "kind": "other", "brief": "Render one.", "tool": tool, "needs": needs}]});
-        let open = json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it."});
+        let open = json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it.", "kind": "run-operations"});
         let r = vec![
             ("app", call_id("call_open_goal", "goal_open", open)),
             ("app", text("The goal is open.")),

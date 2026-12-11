@@ -153,3 +153,79 @@ async fn a_conversation_turn_offers_the_kind_tool_with_the_tables_keys() {
     );
     assert_eq!(offered_keys(body), table_keys());
 }
+
+fn labels(frames: &[Frame]) -> Vec<String> {
+    data(frames, "message.started")
+        .iter()
+        .filter_map(|d| d["message"]["kind_label"].as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn goal_or_app(r: &Request) -> &'static str {
+    let planning = arr(&r.body["tools"])
+        .iter()
+        .any(|t| t["function"]["name"] == "plan");
+    if planning { "goal" } else { "app" }
+}
+
+/// The labels stored on the conversation's card rows, oldest first.
+async fn card_labels(db: &Database) -> Vec<Option<String>> {
+    db_col(
+        db,
+        "SELECT native ->> 'kind_label' FROM talk.messages WHERE native -> 'ref' ->> 'kind' = 'item' ORDER BY message_id",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_goal_opens_only_with_a_kind_and_its_card_carries_the_label() {
+    let open = |kind: Option<&str>| {
+        let mut args = json!({"title": "Move the old photos", "purpose": "The disk is full", "direction": "Copy them to the NAS."});
+        if let Some(kind) = kind {
+            args["kind"] = json!(kind);
+        }
+        call1("call_open", "goal_open", args)
+    };
+    // 1. Without a kind: no goal, no card, and the model reads the refusal.
+    {
+        let r = vec![("app", open(None)), ("app", says("Not opened."))];
+        let m = Magpie::keyed(goal_or_app, r);
+        let db = alpha_db("talk_kind_goal_none");
+        let core = Core::start(&db, &m);
+        let f = say_ok(&core, "Move my old photos.").await;
+        assert_eq!(db_cnt(&db, "goals.goals").await, 0);
+        let cards = card_labels(&db).await;
+        assert!(cards.is_empty(), "{cards:?}");
+        assert!(labels(&f).is_empty());
+        has! { &str_in(&m.requests(), "call_open"); "Validation failed", "kind" };
+    }
+    // 2. With a kind: the card, live and stored, carries the phrase, and nothing else of the turn does.
+    {
+        let r = vec![
+            ("app", rcall!("call_kind", kind {"kind": "run-operations"})),
+            ("app", open(Some("run-operations"))),
+            ("app", says("Opened.")),
+            ("goal", says("Planning.")),
+            ("goal", says("Planning.")),
+        ];
+        let m = Magpie::keyed(goal_or_app, r);
+        let db = alpha_db("talk_kind_goal_label");
+        let core = Core::start(&db, &m);
+        let f = say_ok(&core, "Move my old photos.").await;
+        assert_eq!(labels(&f), ["Run operations"]);
+        let card = data(&f, "message.started")
+            .into_iter()
+            .find(|d| d["message"]["kind_label"].is_string())
+            .unwrap();
+        assert_eq!(card["message"]["ref"]["kind"], "item");
+        assert_eq!(card_labels(&db).await, [Some("Run operations".to_owned())]);
+        let labelled: i64 = q1(
+            &db,
+            "SELECT count(*) FROM talk.messages WHERE native ? 'kind_label'",
+            &[],
+        )
+        .await;
+        assert_eq!(labelled, 1);
+    }
+}

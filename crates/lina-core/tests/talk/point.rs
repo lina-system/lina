@@ -206,7 +206,7 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
         goals::goal_open(tx, &own, place, "Move the calendar", "do it", None, None).await
     }).await.unwrap();
     let card = async || {
-        st.scoped(&own, async |tx| point::card(tx, conv, goal.0).await)
+        st.scoped(&own, async |tx| point::card(tx, conv, goal.0, None).await)
             .await
             .unwrap()
     };

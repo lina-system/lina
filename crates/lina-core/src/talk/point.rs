@@ -48,8 +48,9 @@ pub async fn card(
     tx: &Transaction<'_>,
     conversation: Uuid,
     item: Uuid,
+    label: Option<&str>,
 ) -> Result<Option<String>, StoreError> {
-    card_of(tx, conversation, item, None).await
+    card_of(tx, conversation, item, None, label).await
 }
 
 /// [`card`] for a call of turn `asked_in`, preserving sort order before the person's message (crate::talk::history).
@@ -58,8 +59,9 @@ pub async fn card_asked_in(
     conversation: Uuid,
     item: Uuid,
     asked_in: Uuid,
+    label: Option<&str>,
 ) -> Result<Option<String>, StoreError> {
-    card_of(tx, conversation, item, Some(asked_in)).await
+    card_of(tx, conversation, item, Some(asked_in), label).await
 }
 
 async fn card_of(
@@ -67,13 +69,14 @@ async fn card_of(
     conv: Uuid,
     item: Uuid,
     asked_in: Option<Uuid>,
+    label: Option<&str>,
 ) -> Result<Option<String>, StoreError> {
     let agent = lock_and_agent(tx, conv).await?;
     let ptr = Pointer {
         kind: PointerKind::Item,
         id: item.to_string(),
     };
-    insert(tx, &agent, conv, "", &ptr, asked_in).await
+    insert(tx, &agent, conv, "", &ptr, asked_in, label).await
 }
 
 pub async fn report_save(
@@ -100,7 +103,7 @@ pub async fn report_save(
         kind: PointerKind::Report,
         id: id.clone(),
     };
-    let message = insert(tx, &agent, conversation, report.line, &ptr, None)
+    let message = insert(tx, &agent, conversation, report.line, &ptr, None, None)
         .await?
         .expect("only a card meets messages_one_card");
     Ok(Saved {
@@ -123,11 +126,15 @@ async fn insert(
     content: &str,
     pointer: &Pointer,
     asked_in: Option<Uuid>,
+    label: Option<&str>,
 ) -> Result<Option<String>, StoreError> {
     let uid = format!("core:{}:{}", agent.as_str(), Uuid::new_v4().simple());
     let mut native = json!({"ref": pointer});
     if let Some(turn) = asked_in {
         native["asked_in"] = json!(turn);
+    }
+    if let Some(label) = label {
+        native["kind_label"] = json!(label);
     }
     let inserted = tx
         .execute(

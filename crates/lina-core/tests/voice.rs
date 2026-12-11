@@ -340,7 +340,7 @@ fn fixed_check_failures_lower_score_and_record_positions() {
 #[test]
 fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
     let ta = json!({"what": "Pick the lamp oil", "why": "The tank runs low", "recommend": "Colza"});
-    let ga = json!({"title": "Restock the lighthouse", "purpose": "The light stays lit", "direction": "Oil and wicks for the winter"});
+    let ga = json!({"title": "Restock the lighthouse", "purpose": "The light stays lit", "direction": "Oil and wicks for the winter", "kind": "run-operations"});
     let c0 = ("todo_open", "todo", "Pick the lamp oil", ta, (0, 4));
     let c1 = ("goal_open", "goal", "Restock the lighthouse", ga, (2, 2));
     for (tool, kind, title, args, want_wt) in [c0, c1] {

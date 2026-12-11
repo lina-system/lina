@@ -1286,6 +1286,7 @@ fn msg_started(id: String) -> Frame {
         id,
         pointer: None,
         call_id: None,
+        label: None,
     }
 }
 

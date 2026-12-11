@@ -89,7 +89,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let mut res = ctx.tx(async |tx| open(tx, &ctx, &arguments, due, hold.as_ref()).await).await;
             if let Some(Value::String(card)) = res.as_object_mut().and_then(|m| m.remove("card")) {
                 let id = res["todo"].as_str().unwrap_or_default().to_owned();
-                talk::pointed(&ctx.frames, card, Pointer { kind: PointerKind::Item, id }, "", None);
+                talk::pointed(&ctx.frames, card, Pointer { kind: PointerKind::Item, id }, "", None, None);
             }
             Ok(res)
         },
@@ -289,7 +289,7 @@ async fn card_res(
     }
     // Only a card in the turn's own conversation is the turn's to stream.
     let mut out = json!({"todo": todo.0});
-    if let Some(card) = point::card(tx, chat, todo.0)
+    if let Some(card) = point::card(tx, chat, todo.0, None)
         .await?
         .filter(|_| chat == conv)
     {

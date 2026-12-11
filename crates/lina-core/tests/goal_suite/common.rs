@@ -129,7 +129,7 @@ pub fn failed() -> Reply {
 pub fn gopen(title: &str, purpose: &str, dir: &str) -> Reply {
     call(
         "goal_open",
-        json!({"title": title, "purpose": purpose, "direction": dir}),
+        json!({"title": title, "purpose": purpose, "direction": dir, "kind": "run-operations"}),
     )
 }
 pub fn gset(state: &str, why: &str) -> Reply {

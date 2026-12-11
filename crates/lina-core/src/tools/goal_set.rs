@@ -176,7 +176,7 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
                 if let Some(todo) = goals::todo_open(tx, &goal.agent, new).await?
                     && let Some(c) = chat
                 {
-                    point::card(tx, c, todo.0).await?;
+                    point::card(tx, c, todo.0, None).await?;
                 }
             }
             answer["goal"] = json!("done");
