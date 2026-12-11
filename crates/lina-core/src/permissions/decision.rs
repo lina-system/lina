@@ -3,7 +3,8 @@
 //!
 //! The first kind is a snapshot kept before a command that may write runs (crate::permissions::keep). An undo puts
 //! its scopes back once each still looks as the command left it, and is a row of its own; so is the removal of a
-//! snapshot after [`keep::KEPT_FOR`] or while the store takes more than [`keep::MOST_ROOM`].
+//! snapshot after [`keep::KEPT_FOR`] or while the store takes more than [`keep::MOST_ROOM`]. A call the rules refuse
+//! because it would change the engine's state is a `refused` row (lina#692).
 
 use std::path::Path;
 use std::time::Duration;
@@ -17,6 +18,9 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 
 const KEPT: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence, undo)
     VALUES ($1, $2, 'kept', $3, 'ran it after keeping a snapshot of what it may change', $4, $5) RETURNING decision_id";
+const REFUSED: &str =
+    "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice)
+    VALUES ($1, $2, 'refused', $3, $4)";
 const SETTLE: &str = "UPDATE permissions.decisions SET undo = jsonb_set(undo, '{after}', $2)
     WHERE decision_id = $1 AND NOT undo ? 'after'";
 const ROW: &str = "SELECT agent_id, what, undo, spent_by FROM permissions.decisions WHERE decision_id = $1 FOR UPDATE";
@@ -57,6 +61,19 @@ pub async fn kept(
         )
         .await?;
     Ok(row.get(0))
+}
+
+/// Writes the row of a call the rules refused without asking, with the reason the model read as `choice`.
+pub async fn refused(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    what: &str,
+    reason: &str,
+) -> Result<(), StoreError> {
+    tx.execute(REFUSED, &[&agent.as_str(), &conversation, &what, &reason])
+        .await?;
+    Ok(())
 }
 
 /// Records how each kept path looked once the command ended, which an undo compares with.
