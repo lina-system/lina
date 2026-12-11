@@ -18,6 +18,8 @@ use harness::*;
 
 #[path = "talk/act_grant.rs"]
 mod act_grant;
+#[path = "talk/agent_first.rs"]
+mod agent_first;
 #[path = "talk/briefing.rs"]
 mod briefing;
 #[path = "talk/call_records.rs"]
