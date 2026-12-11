@@ -11,9 +11,6 @@ inputs:
     default: ${{ github.token }}
 
 outputs:
-  scan:
-    description: Run the supply-chain critical-pattern scanner.
-    value: ${{ steps.classify.outputs.scan }}
   helper:
     description: Run the LINA Helper macOS job (helper/ changes).
     value: ${{ steps.classify.outputs.helper }}

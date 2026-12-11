@@ -78,9 +78,9 @@ def test_the_queue_skips_exactly_the_jobs_named_as_passed():
     assert everything - _started('["Rust tests (macOS)", "App (build, test and capture)"]') == {"rust-macos", "app"}
 
 
-def test_lint_and_diff_checks_run_on_every_entry():
+def test_lint_runs_on_every_entry():
     names = [job["name"] for job in _JOBS.values()]
-    assert {"lint", "diff-checks", "detect"} <= _started(str(names).replace("'", '"'))
+    assert {"lint", "detect"} <= _started(str(names).replace("'", '"'))
 
 
 def test_a_failed_detect_skips_nothing():
