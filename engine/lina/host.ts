@@ -16,7 +16,7 @@ import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from 
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/session/session-settle";
 import { cfgImagesBlockImages } from "../packages/coding-agent/src/session/settings";
-import { TASK_SUBAGENT_EVENT_CHANNEL, type SubagentEventPayload } from "../packages/coding-agent/src/task/types";
+import { TASK_SUBAGENT_EVENT_CHANNEL, TASK_SUBAGENT_LIFECYCLE_CHANNEL, type SubagentEventPayload, type SubagentLifecyclePayload } from "../packages/coding-agent/src/task/types";
 import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
@@ -54,6 +54,8 @@ export class Engine {
 	#agentStarted = false;
 	#says = 0;
 	#queuing = new Set<Promise<void>>();
+	// Subagent id to the id of the `task` call that started it: the call whose tool row a subagent's reads are kept under.
+	#subagentCalls = new Map<string, string>();
 	#failure: SettledError | undefined;
 	#lastAnswer: AssistantMessage | undefined;
 	#streaming: { answer: number; textParts: number; firstTokenMs?: number } | undefined;
@@ -136,7 +138,8 @@ export class Engine {
 		} catch (error) { if (mcp) await endMcp(mcp); throw error; }
 		session.agent.setSteerSkipsWaitingCalls(true);
 		const engine = new Engine(session, results, verdicts, masks);
-		subagentEvents.on(TASK_SUBAGENT_EVENT_CHANNEL, payload => engine.#subagentEvent((payload as SubagentEventPayload).event));
+		subagentEvents.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, payload => engine.#subagentStarted(payload as SubagentLifecyclePayload));
+		subagentEvents.on(TASK_SUBAGENT_EVENT_CHANNEL, payload => engine.#subagentEvent(payload as SubagentEventPayload));
 		if (mcp) { mcp.setOnToolsChanged(tools => session.refreshMCPTools(tools)); engine.#mcp = mcp; }
 		return engine;
 	}
@@ -269,9 +272,19 @@ export class Engine {
 		this.#sendUsage(message, firstTokenMs);
 	}
 
+	// The `started` frame of a subagent comes before its first event, and names the call of this session that started it.
+	#subagentStarted({ id, status, parentToolCallId }: SubagentLifecyclePayload): void {
+		if (status === "started" && parentToolCallId !== undefined) this.#subagentCalls.set(id, parentToolCallId);
+	}
+
 	// A subagent's request is spent on the turn that started it, but it is not this session's last answer and not its stream.
-	#subagentEvent(event: AgentSessionEvent): void {
+	// What it reads is kept under the `task` call that started it, which is the call with a row in the conversation.
+	#subagentEvent({ id, event }: SubagentEventPayload): void {
 		if (event.type === "message_end" && event.message.role === "assistant") this.#sendUsage(event.message, undefined, true);
+		else if (event.type === "tool_execution_end" && !event.isError) {
+			const call = this.#subagentCalls.get(id);
+			if (call !== undefined) this.#emitRead(event.toolName, call, event.result);
+		}
 	}
 
 	#sendUsage(message: AssistantMessage, firstTokenMs?: number, subagent?: true): void {
