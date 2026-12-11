@@ -49,9 +49,13 @@ All spacing is on an 8 px scale.
 
 - The composer is one surface the column's width, floating 16 px above the bottom of the window (8 px above the bottom
   strip on a phone).
-- A slim progress row runs across its top when an agent works on a goal. Below it, the text field and a 44 px send button
-  share one row.
+- A slim progress row runs across its top when an agent works on a goal: the goal's name and, once it has a plan, its
+  verified tasks out of its planned ones (`13/42`). Never the goal's sentence. Below it, the text field and a 44 px send
+  button share one row.
 - The thread scrolls under the composer. Nothing of the thread shows at its rounded corners or in the strip below it.
+- The docked approval card with its kind label, the composer, and the button back to the latest are one floating layer.
+  The layer is opaque. What scrolls under it fades out over its top edge (16 px), and the layer keeps 8 px of its own
+  page above the docked label. No part of the layer overlaps another.
 
 ## Approval card
 
@@ -64,8 +68,8 @@ All spacing is on an 8 px scale.
 ## Back to the latest
 
 - When the owner has scrolled up, a round button returns to the newest message and counts what arrived meanwhile.
-- On a wide window, it sits in the gutter right of the composer. On a phone, it sits above the composer and above a
-  docked approval card.
+- It sits at the column's right edge, 8 px above the floating layer: above a docked approval card, else above the
+  composer. It never overlaps the composer.
 
 ## Rendering
 

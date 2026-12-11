@@ -3,7 +3,7 @@
    a phone it sits on the name row above. The composer is one surface the column's width; the waiting approval card docks
    16px above it. Spacing is on an 8px scale: 32 between turns, 16 inside a turn, 8 from a label to its item. */
 .agent-talk {
-  --chat-col: 760px; --chat-face: 28px; --chat-dock: 16px; --chat-below: 16px;
+  --chat-col: 760px; --chat-face: 28px; --chat-dock: 16px; --chat-below: 16px; --chat-fade: 16px;
   --chat-gutter: calc(var(--inset) + var(--chat-face) + 8px);
   --chat-page: var(--bg); --chat-card: color-mix(in srgb, var(--label) 4%, var(--bg)); --chat-line: color-mix(in srgb, var(--label) 12%, transparent);
   position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%;
@@ -73,6 +73,9 @@
 
 /* The chat's newest waiting approval docks 16px above the composer, after the thread, whatever came after it there. */
 .talk-dock { position: sticky; z-index: 3; bottom: 0; max-width: var(--chat-col); margin: 32px auto 0; background: var(--chat-page); box-shadow: 0 var(--chat-dock) 0 var(--chat-page); }
+/* The floating layer (the docked card with its label, and the composer) is opaque, and what scrolls under it fades out
+   over its top edge instead of being cut; above the docked label the layer holds 8 px of its own page. */
+.talk-dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: calc(var(--chat-fade) + 8px); background: linear-gradient(to bottom, transparent, var(--chat-page) var(--chat-fade)); pointer-events: none; }
 .talk-dock > .item-card { max-width: none; border-radius: var(--r-card); box-shadow: var(--shadow-float); }
 .stack .talk-dock { bottom: calc(var(--chat-below) + var(--composer-h, 60px) + var(--chat-dock)); }
 
@@ -81,7 +84,7 @@
 /* The surface is drawn under the field; behind it the page colour covers the thread from the composer's top edge down, so
    nothing shows at its rounded corners or in the strip below it. */
 .agent-talk-form::before { content: ""; position: absolute; inset: 0; z-index: -1; border: 1px solid var(--chat-line); border-radius: inherit; background: var(--chat-card); box-shadow: var(--shadow-float); pointer-events: none; }
-.agent-talk-form::after { content: ""; position: absolute; top: 0; left: 0; right: 0; bottom: calc(-1 * var(--chat-below)); z-index: -2; background: var(--chat-page); pointer-events: none; }
+.agent-talk-form::after { content: ""; position: absolute; top: calc(-1 * var(--chat-fade)); left: 0; right: 0; bottom: calc(-1 * var(--chat-below)); z-index: -2; background: linear-gradient(to bottom, transparent, var(--chat-page) var(--chat-fade)); pointer-events: none; }
 .agent-talk-form > .note.is-inline { flex: 1 1 0; min-width: 0; }
 .talk-form .note.is-inline textarea { display: block; width: 100%; min-height: 44px; max-height: calc(5 * 24px + 20px); padding: 10px 8px; border: 0; border-radius: 0; background: transparent; color: var(--label); font: inherit; font-size: 16px; line-height: 24px; resize: none; overflow-y: auto; }
 .talk-form .note.is-inline textarea:focus { outline: none; }
@@ -96,9 +99,9 @@
 .agent-talk-form > .write-error { order: -1; flex-basis: 100%; margin: 0; padding: 4px 8px; }
 .agent-talk-form > .doing-line { order: -1; display: flex; flex-basis: 100%; gap: 8px; align-items: center; min-width: 0; min-height: 32px; margin: 0; padding: 0 8px; color: var(--label-2); font-size: var(--text-small); line-height: 20px; text-align: left; white-space: nowrap; }
 
-/* Back to the latest: in the gutter right of the composer on a wide window; on a phone above the composer and the docked card. */
-.talk-jump-bar { position: sticky; bottom: 0; z-index: 5; display: flex; justify-content: flex-end; max-width: calc(var(--chat-col) + 2 * (var(--chat-face) + 8px)); height: 0; margin: 0 auto; pointer-events: none; }
-.talk-jump { display: grid; position: relative; width: 40px; height: 40px; margin-top: -40px; border-radius: var(--r-round); background: var(--chat-card); color: var(--label); box-shadow: var(--shadow-float); pointer-events: auto; transform: translateY(calc(var(--composer-h, 76px) + var(--chat-dock))); }
+/* Back to the latest: at the column's right edge, 8 px above the floating layer (the docked card, else the composer). */
+.talk-jump-bar { position: sticky; bottom: calc(var(--chat-docked, 0px) - 8px); z-index: 5; display: flex; justify-content: flex-end; max-width: var(--chat-col); height: 0; margin: 0 auto; pointer-events: none; }
+.talk-jump { display: grid; position: relative; width: 40px; height: 40px; margin-top: -40px; border-radius: var(--r-round); background: var(--chat-card); color: var(--label); box-shadow: var(--shadow-float); pointer-events: auto; }
 .talk-jump-count { position: absolute; top: -8px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 600; line-height: 16px; }
 
 /* Phone: the screen scrolls; the composer sticks 8px above the bottom strip and the thread uses the screen's width. */

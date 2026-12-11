@@ -342,6 +342,8 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       const card = await waitFor(() => within(v.getByTestId("agent-talk")).getByTestId("item-card"));
       expect(card.querySelector(".item-card-title")?.textContent).toBe(label);
       expect(card.querySelector(".item-card-command")?.textContent).toBe(line);
+      // A title of its own (a secret's name, a mail's subject) reads as words; only a command is drawn as code.
+      expect(card.querySelector(".item-card-command")?.classList.contains("is-code")).toBe(!approval.data?.title);
       expect(card.querySelector(".item-card-status")?.textContent).toMatch(status);
       expect([...card.querySelectorAll(".item-card-tile")].map((t) => t.textContent)).toEqual(["거절", "승인"]);
       expect(card.querySelector(".is-recommended")).toBeNull();

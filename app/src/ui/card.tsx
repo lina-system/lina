@@ -49,7 +49,7 @@ export function ItemCard({ id, docked = false }: { id: string; docked?: boolean 
         <CardMark card={card} />
         <span class="item-card-text">
           <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>{card.title}</button>
-          {card.approval?.line ? <span class="item-card-command">{card.approval.line}</span> : null}
+          {card.approval?.line ? <span class={`item-card-command${card.approval.code ? " is-code" : ""}`}>{card.approval.line}</span> : null}
           {card.folded ? (
             card.status ? <span class="item-card-answer"><span class="item-card-sep">{SEP}</span>{card.status}</span> : null
           ) : (

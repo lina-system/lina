@@ -1315,8 +1315,9 @@ const drivers = {
         await openApp(page, "#/talk/" + agent);
         await line.waitFor();
         check((await page.locator("[data-testid=pinned-bar], .talk-strip").count()) === 0, agent + " draws a to-do strip");
-        const read = { title: await text(line.locator(".doing-title")), status: await text(line.locator(".doing-status")), more: (await line.locator(".doing-more").allInnerTexts()).join("").trim() };
-        check(read.title === title && read.status !== "" && read.more === more, agent + "'s line reads " + JSON.stringify(read));
+        const read = { title: await text(line.locator(".doing-title")), status: (await line.locator(".doing-status").allInnerTexts()).join("").trim(), more: (await line.locator(".doing-more").allInnerTexts()).join("").trim() };
+        // The goal's name, its progress once it has a plan (neither fixture goal has one), never the goal's sentence.
+        check(read.title === title && read.status === "" && read.more === more, agent + "'s line reads " + JSON.stringify(read));
         // Inside the composer above the field, and under the turns: the thread at its end stops above the composer
         // (docs/design/chat.md), so the line covers no message.
         const edges = await box().evaluate((talk) => {
