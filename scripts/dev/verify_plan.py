@@ -158,13 +158,19 @@ def _parse_porcelain_z(raw: str) -> list[str]:
         if path:
             paths.append(path)
         if ("R" in status or "C" in status) and idx < len(entries):
+            # The entry after a rename or copy is its source path. A rename leaves
+            # that path, so the surface it leaves needs its checks too; a copy
+            # leaves its source untouched.
+            source = entries[idx]
             idx += 1
+            if "R" in status and source:
+                paths.append(source)
     return paths
 
 
 def collect_git_changed_files(base: str, repo_root: Path = _REPO_ROOT) -> tuple[str, ...]:
     diff_proc = subprocess.run(
-        ["git", "diff", "--name-only", "-z", f"{base}...HEAD"],
+        ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
         cwd=repo_root,
         check=False,
         capture_output=True,

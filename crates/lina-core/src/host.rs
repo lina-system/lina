@@ -250,6 +250,24 @@ impl Host<'_> {
         let question = match rule {
             Rule::Allow => None,
             Rule::Block(reason) => return Verdict::Block { reason },
+            Rule::Refused(reason) => {
+                let what = text.map_or_else(
+                    || {
+                        let targets = ask.targets.as_deref().unwrap_or_default();
+                        format!("{} {}", ask.tool, targets.join(" "))
+                    },
+                    str::to_owned,
+                );
+                if let Err(error) = self
+                    .scoped(async |tx| {
+                        decision::refused(tx, self.agent, self.conversation, &what, &reason).await
+                    })
+                    .await
+                {
+                    report(&error);
+                }
+                return Verdict::Block { reason };
+            }
             Rule::Card(question) => Some(question),
             Rule::Keep(question) => match text {
                 Some(text) if self.keep(&ask.call, text).await.is_ok() => return Verdict::Allow,
