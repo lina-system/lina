@@ -131,4 +131,17 @@ describe("a subagent's session is the core's too", () => {
 		expect(seen).toContain("The last line.");
 		expect(seen).not.toContain("agent://");
 	});
+
+	for (const [limit, body] of [
+		["5000 lines", "a short line\n".repeat(6000)],
+		["500000 bytes", `${"x".repeat(599)}\n`.repeat(1000)],
+	] as const) {
+		test(`an answer over ${limit} reaches the lead as its end, with a notice and no pointer to a file`, async () => {
+			const { seen } = await subagentTurn(`FIRST-LINE\n${body}The last line.`);
+			expect(seen).toContain("The last line.");
+			expect(seen).not.toContain("FIRST-LINE");
+			expect(seen).toContain("only its end is shown");
+			expect(seen).not.toContain("agent://");
+		});
+	}
 });
