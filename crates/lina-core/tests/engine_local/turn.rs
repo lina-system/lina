@@ -336,7 +336,9 @@ async fn the_engine_opens_at_the_turns_effort() {
 
 fn arguments(tool: &str) -> Value {
     match tool {
-        "clarify" => json!({"question": "Which day?", "choices": ["Monday", "Friday"]}),
+        "clarify" => {
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"})
+        }
         "goal_open" => {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries"})
         }
@@ -647,7 +649,8 @@ async fn an_engine_that_dies_leaves_its_last_standard_error_in_the_cores_log_onl
 #[tokio::test]
 async fn a_clarify_call_answers_at_once_and_is_the_persons_todo() {
     let c = TurnCtx::new("clarify").await;
-    let q = json!({"question": "Which day?", "choices": ["Monday", "Friday"]});
+    let q =
+        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
     let stream = c
         .post(&awaiting(&json!([tool_call("q-1", "clarify", q)])))
         .await;
