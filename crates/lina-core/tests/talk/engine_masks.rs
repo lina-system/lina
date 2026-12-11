@@ -224,6 +224,22 @@ async fn engine_search_web_search_variants_mentions_and_broken_args() {
                 read[0].1.clone()
             )] && refused.load(Ordering::SeqCst) > 0
         );
+        // The step keeps the page the search found, marked untrusted (lina#686); the model was sent only the result.
+        let found: Vec<Value> = db_rows(
+            &db,
+            "SELECT native -> 'found' FROM talk.messages WHERE role = 'tool'",
+        )
+        .await
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+        assert_eq!(
+            found,
+            [
+                json!({"trust": "untrusted", "pages": [{"title": "When plums ripen", "url": "https://example.test/plums"}]})
+            ]
+        );
+        assert!(!m.requests()[1].body.to_string().contains("untrusted"));
     }
     // 3. Escaped paths refused; @mentions not expanded; broken JSON args error; gone workdir.
     {

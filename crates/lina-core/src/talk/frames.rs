@@ -3,6 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::response::sse::Event;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::talk::failure::Failure;
@@ -25,9 +26,7 @@ macro_rules! steps {
 }
 
 steps! {
-    #[allow(dead_code, reason = "the talk contract names this step; no core tool is it")]
     SearchingTheWeb => "searching_the_web",
-    #[allow(dead_code, reason = "the talk contract names this step; no core tool is it")]
     ReadingAPage => "reading_a_page",
     RunningACommand => "running_a_command",
     ReadingAFile => "reading_a_file",
@@ -38,6 +37,21 @@ steps! {
     Report => "report",
     AskingThePerson => "asking_the_person",
     Other => "other",
+}
+
+/// What a web search or a page read found (lina#686): at most three pages, written by the web, not the owner, so
+/// marked untrusted (ARCHITECTURE.md, principle 8) and masked like other tool output. The model never reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "trust", rename = "untrusted")]
+pub struct Found {
+    pub pages: Vec<Page>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub url: String,
 }
 
 #[derive(Clone)]
@@ -87,6 +101,7 @@ pub enum Frame {
     ToolEnded {
         call: ToolCall,
         failed: bool,
+        found: Option<Found>,
     },
     /// Client sees only the cause, never failure text.
     Error(Failure),
@@ -152,13 +167,19 @@ impl Frame {
                 ("run.cancelled", json!({"message_id": message_id}))
             }
             Self::ToolStarted(call) => ("tool.started", tool_json(call)),
-            Self::ToolEnded { call, failed } => {
+            Self::ToolEnded {
+                call,
+                failed,
+                found,
+            } => {
                 let ev = if failed {
                     "tool.failed"
                 } else {
                     "tool.completed"
                 };
-                (ev, tool_json(call))
+                let mut d = tool_json(call);
+                opt(&mut d, "found", found);
+                (ev, d)
             }
             Self::Error(failure) => {
                 let mut d = json!({"cause": failure.cause.name()});
@@ -220,7 +241,7 @@ impl Envelope {
 mod tests {
     use serde_json::json;
 
-    use super::{Frame, Step, ToolCall};
+    use super::{Found, Frame, Page, Step, ToolCall};
 
     #[test]
     fn a_tool_frame_carries_the_tools_step() {
@@ -247,7 +268,11 @@ mod tests {
             };
             let frame = match failed {
                 None => Frame::ToolStarted(call),
-                Some(failed) => Frame::ToolEnded { call, failed },
+                Some(failed) => Frame::ToolEnded {
+                    call,
+                    failed,
+                    found: None,
+                },
             };
             let (ev, data) = frame.into_parts();
             assert_eq!(ev, want_ev);
@@ -256,5 +281,44 @@ mod tests {
                 json!({"call_id": "c", "tool_name": "terminal", "preview": "pwd", "step": want_step})
             );
         }
+    }
+
+    #[test]
+    fn a_finished_search_carries_its_pages_marked_untrusted() {
+        let call = ToolCall {
+            call_id: "c".into(),
+            tool_name: "web_search".into(),
+            preview: "quiet keyboards".into(),
+            step: Step::SearchingTheWeb,
+        };
+        let found = Found {
+            pages: vec![
+                Page {
+                    title: Some("Quiet keyboards".into()),
+                    url: "https://example.com/k".into(),
+                },
+                Page {
+                    title: None,
+                    url: "https://example.org/".into(),
+                },
+            ],
+        };
+        let (ev, data) = Frame::ToolEnded {
+            call,
+            failed: false,
+            found: Some(found),
+        }
+        .into_parts();
+        assert_eq!(ev, "tool.completed");
+        assert_eq!(
+            data["found"],
+            json!({"trust": "untrusted", "pages": [{"title": "Quiet keyboards", "url": "https://example.com/k"}, {"url": "https://example.org/"}]})
+        );
+        assert_eq!(
+            serde_json::from_value::<Found>(data["found"].clone())
+                .ok()
+                .map(|f| f.pages.len()),
+            Some(2)
+        );
     }
 }

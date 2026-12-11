@@ -150,6 +150,14 @@ export interface components {
             /** @enum {string} */
             event: "error";
         };
+        Found: {
+            pages: {
+                title?: string;
+                url: string;
+            }[];
+            /** @enum {string} */
+            trust: "untrusted";
+        };
         GatewayFrame: {
             run_id: string;
             seq: number;
@@ -220,6 +228,7 @@ export interface components {
         ToolEvent: {
             data: components["schemas"]["GatewayFrame"] & {
                 call_id: string;
+                found?: components["schemas"]["Found"];
                 preview: string;
                 step: components["schemas"]["ToolStep"];
                 tool_name: string;
@@ -231,6 +240,7 @@ export interface components {
         ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "other";
         UsedTool: {
             call_id: string;
+            found?: components["schemas"]["Found"];
             ms?: number;
             preview: string;
             /** @enum {string} */

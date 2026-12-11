@@ -82,7 +82,8 @@ const SETTLE: Duration = Duration::from_secs(1);
 /// core writes for a stopped engine keeps no more, so the write stays inside the stop's bound.
 const KEPT_CHARS: usize = 500_000;
 const PREVIEW: usize = 120;
-const ENGINE_TOOLS: [(&str, Step, &str); 8] = [
+const ENGINE_TOOLS: [(&str, Step, &str); 9] = [
+    ("web_search", Step::SearchingTheWeb, "query"),
     ("bash", Step::RunningACommand, "command"),
     ("read", Step::ReadingAFile, "path"),
     ("ls", Step::ReadingAFile, "path"),
@@ -278,6 +279,17 @@ struct Answering {
 pub(crate) fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let (preview, step) = match ENGINE_TOOLS.iter().find(|(n, ..)| *n == call.name) {
+        // `read` takes a web address as well as a file (lina#686).
+        Some(("read", ..))
+            if args["path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("https://") || p.starts_with("http://")) =>
+        {
+            (
+                args["path"].as_str().map(preview).unwrap_or_default(),
+                Step::ReadingAPage,
+            )
+        }
         Some((_, step, key)) => (args[*key].as_str().map(preview).unwrap_or_default(), *step),
         None => (tools.preview(&call.name, &args), tools.step(&call.name)),
     };
@@ -370,7 +382,10 @@ impl<'a> Stream<'a> {
                     calls.extend(made);
                 }
                 Derived::Tool {
-                    call_id, failed, ..
+                    call_id,
+                    failed,
+                    found,
+                    ..
                 } => match self.calls.remove(call_id) {
                     Some(Shown::Open(call)) => {
                         send(
@@ -378,6 +393,7 @@ impl<'a> Stream<'a> {
                             Frame::ToolEnded {
                                 call,
                                 failed: *failed,
+                                found: found.clone(),
                             },
                         );
                     }
@@ -389,6 +405,7 @@ impl<'a> Stream<'a> {
                             Frame::ToolEnded {
                                 call,
                                 failed: *failed,
+                                found: found.clone(),
                             },
                         );
                     }
@@ -546,7 +563,14 @@ pub async fn run(
     if !matches!(ended, Ended::Completed) {
         for call in stream.calls.into_values() {
             if let Shown::Open(call) = call {
-                send(&frames, Frame::ToolEnded { call, failed: true });
+                send(
+                    &frames,
+                    Frame::ToolEnded {
+                        call,
+                        failed: true,
+                        found: None,
+                    },
+                );
             }
         }
     }
