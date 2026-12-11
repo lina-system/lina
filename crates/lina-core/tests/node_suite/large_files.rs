@@ -999,6 +999,71 @@ async fn the_removal_pass_removes_what_nothing_has_named_for_7_days() {
     assert!(!old_conv.exists() && new_conv.exists());
 }
 
+/// A message row of the agent alpha in the shape of a talk input that names `bytes` as a stored file.
+async fn message_naming(db: &Database, uid: &str, bytes: &[u8]) {
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let native = json!({"input": {"client": "web", "parts": [
+        {"type": "text"},
+        {"type": "file", "name": "film.mp4", "media_type": "video/mp4", "size": bytes.len(),
+         "sha256": hex(&Sha256::digest(bytes))},
+    ]}});
+    let q = "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, native) VALUES ($1, 'agent', 'alpha', 'user', 'agent', 'see the film', 'x', now(), $2::text::jsonb)";
+    owner.execute(q, &[&uid, &native.to_string()]).await.unwrap();
+}
+
+fn forge_of(scratch: &Scratch) -> (PathBuf, lina_core::forge::Git) {
+    let (home, forge_dir) = (scratch.0.join("home"), scratch.0.join("forge"));
+    fs::create_dir_all(&forge_dir).unwrap();
+    init_repo(&forge_dir, "inbox", None);
+    init_repo(&forge_dir, "brain", None);
+    let forge = lina_core::forge::Git::new(
+        &format!("file://{}/{{repo}}.git", forge_dir.display()),
+        &home,
+    );
+    (home, forge)
+}
+
+#[tokio::test]
+async fn the_removal_pass_keeps_an_object_a_message_names_and_removes_one_nothing_names() {
+    let (db, store, _magpie) = env("removal_message").await;
+    let scratch = Scratch::new("removal-message");
+    let (home, forge) = forge_of(&scratch);
+    let fake = Fake::start().await;
+    let named = fake.put_ago("files", b"named by a message", 30);
+    let unnamed = fake.put_ago("files", b"named by nothing", 30);
+    message_naming(&db, "alpha:film", b"named by a message").await;
+
+    lina_core::removal::pass(&store, &home, Some(&forge), Some(&s3_client(&fake)), unix_now()).await;
+
+    assert_eq!(fake.keys("files"), vec![named]);
+    assert!(!fake.keys("files").contains(&unnamed));
+}
+
+#[tokio::test]
+async fn the_removal_pass_removes_nothing_from_the_files_bucket_when_it_cannot_read_the_messages() {
+    let (db, store, _magpie) = env("removal_message_closed").await;
+    let scratch = Scratch::new("removal-message-closed");
+    let (home, forge) = forge_of(&scratch);
+    let fake = Fake::start().await;
+    let old = fake.put_ago("files", b"named by a message", 30);
+    let brain = fake.put_ago("files-brain", b"a page nothing names", 30);
+    message_naming(&db, "alpha:film", b"named by a message").await;
+    // A store from before the function: the pass cannot read the messages.
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner.batch_execute("DROP FUNCTION talk.stored_files()").await.unwrap();
+
+    lina_core::removal::pass(&store, &home, Some(&forge), Some(&s3_client(&fake)), unix_now()).await;
+
+    assert_eq!(fake.keys("files"), vec![old]);
+    assert!(!fake.keys("files-brain").contains(&brain), "the brain bucket does not depend on the messages");
+}
+
 #[tokio::test]
 async fn the_removal_pass_removes_nothing_on_a_day_a_repository_cannot_be_read() {
     let (_db, store, _magpie) = env("removal_closed").await;
