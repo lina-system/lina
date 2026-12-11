@@ -77,3 +77,36 @@ async fn the_core_reads_the_pointers_of_every_agents_messages_and_nothing_else_o
     let agent_a = agent(&db, "a").await;
     check! { count_of(&agent_a, "SELECT count(*) FROM talk.stored_files()", &[]).await => 2; }
 }
+
+#[tokio::test]
+async fn a_part_that_is_no_pointer_does_not_break_the_call_for_the_pointers_beside_it() {
+    let (db, o) = open_owner("stored_files_odd").await;
+    let file = |sha: &str, size: &str| {
+        format!(
+            r#"{{"type": "file", "name": "n", "media_type": "video/mp4", "size": {size}, "sha256": "{sha}"}}"#
+        )
+    };
+    let upper = A.to_uppercase();
+    for (uid, size, sha) in [
+        ("a:fraction", "1.5", A),
+        ("a:huge", "1e30", A),
+        ("a:negative", "-1", A),
+        ("a:short", "9000000", "9f86d081"),
+        ("a:upper", "9000000", upper.as_str()),
+    ] {
+        message(&o, uid, "a", Some(&parts(&file(sha, size)))).await;
+    }
+    message(
+        &o,
+        "a:text",
+        "a",
+        Some(r#"{"input": {"parts": {"type": "file"}}}"#),
+    )
+    .await;
+    message(&o, "a:good", "a", Some(&parts(&file(B, "10000000")))).await;
+
+    let core = connect(&db.app_dsn()).await;
+    let found: Vec<(String, i64)> =
+        q2(&core, "SELECT sha256, size FROM talk.stored_files()", &[]).await;
+    check! { found => [(B.to_owned(), 10_000_000)]; }
+}
