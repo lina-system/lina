@@ -400,7 +400,13 @@ fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, U
         .chain(also.iter().cloned())
         .filter(|p| p.symlink_metadata().is_ok());
     for (n, path) in first.iter().cloned().chain(named).enumerate() {
+        // A file tool's write is let through only on a copy of every file it writes: one left out asks.
+        let leave_out = |path: PathBuf| match target {
+            Target::Command(_) => Ok(()),
+            Target::Files(_) => Err(Unkept::Inside(path)),
+        };
         if scratch.as_ref().is_some_and(|s| path.starts_with(s)) {
+            leave_out(path)?;
             continue;
         }
         // A path the command names that holds the store, or lies in it, could delete the copy an undo needs. The
@@ -412,6 +418,7 @@ fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, U
         if own.as_ref().is_some_and(|o| path.starts_with(o))
             && !work.as_ref().is_some_and(|w| path.starts_with(w))
         {
+            leave_out(path)?;
             continue;
         }
         let dir = if path.is_dir() && !path.is_symlink() {

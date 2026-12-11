@@ -285,3 +285,24 @@ async fn a_write_to_an_instruction_file_or_into_git_or_ssh_runs_on_a_kept_copy_a
     }
     assert_eq!(read(), before);
 }
+
+/// A write that answers Keep but of which nothing can be kept, such as an instruction file in the core's own folder,
+/// asks with its card: it never runs with no copy and no row (lina#613).
+#[tokio::test]
+async fn a_kept_write_of_which_no_copy_can_be_kept_asks() {
+    let db = alpha_db("kept_nothing_asks");
+    let home = home("kept_nothing_asks");
+    let file = fs::canonicalize(&home).unwrap().join("AGENTS.md");
+    fs::write(&file, "old\n").unwrap();
+    let m = Magpie::start(rs! {
+        call1("call_w", "write", json!({"path": file, "content": "new\n"})),
+        says("Done.")
+    });
+    let core = core_at(&db, &m, &home);
+    say(&core, "Rewrite the rules.").await;
+    let sent = until_requests(&m, 2).await;
+    has! { &results(&sent[1].body).pop().unwrap().1; CARD };
+    assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
+    let cards = on_person(&core).await;
+    assert!(cards.len() == 1, "{cards:?}");
+}

@@ -1215,3 +1215,23 @@ fn a_tracked_file_a_filter_changes_comes_back_with_its_own_bytes() {
         "expanded\n"
     );
 }
+
+/// A file tool's write is kept whole or not at all: a file of the core's own folder or of the scratch folder, which no
+/// snapshot holds, fails the keep even next to a file it can keep, so the call asks (lina#613).
+#[test]
+fn a_file_write_with_one_file_no_snapshot_holds_keeps_nothing() {
+    let room = Room::new();
+    room.repo();
+    let own = room.kept.parent().unwrap().join("AGENTS.md");
+    let scratch = room.scratch.join("AGENTS.md");
+    for left in [own, scratch] {
+        fs::write(&left, "old\n").unwrap();
+        let both = [room.work.join("f"), left.clone()];
+        assert_eq!(
+            super::files(&both, &room.place()).map(|h| h.is_some()),
+            Err(Unkept::Inside(left.clone())),
+            "{}",
+            left.display()
+        );
+    }
+}

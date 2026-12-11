@@ -192,7 +192,14 @@ impl Host<'_> {
     /// does not reach a file tool, so it keeps them on every machine.
     async fn keep_files(&self, call: &str, tool: &str, targets: &[String]) -> Result<(), Unkept> {
         let paths: Vec<PathBuf> = targets.iter().map(PathBuf::from).collect();
-        let made = self.kept(move |place| keep::files(&paths, place)).await;
+        // Unlike a command's, a kept file write runs with no card only on a copy, so one with nothing to keep asks.
+        let made = self
+            .kept(move |place| keep::files(&paths, place))
+            .await
+            .and_then(|h| {
+                h.map(Some)
+                    .ok_or_else(|| Unkept::Failed("nothing it writes could be kept".into()))
+            });
         let mut rules: Vec<&str> = targets
             .iter()
             .filter_map(|t| match write::gate(t, Some(&self.workdir)) {
