@@ -39,6 +39,7 @@ async fn vault_core(name: &str, db: &Database, magpie: &Magpie) -> String {
     let address = format!("http://{}", listener.local_addr().unwrap());
     let dsn = db.owner_dsn().parse().unwrap();
     let core = lina_core::serve::Core {
+        app: None,
         cors: None,
         engine: env!("CARGO_BIN_EXE_engine-stand-in").into(),
         forge: None,

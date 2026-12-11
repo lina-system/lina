@@ -305,7 +305,7 @@ async fn mcp_sources_and_spans() {
     // 2. Non-fetch tool output stored as tool_result with secrets redacted; empty skipped.
     {
         let db = alpha_db("engine_mcp_sources_result");
-        let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join("engine_mcp_sources_result.log");
+        let log = tmp().join("engine_mcp_sources_result.log");
         let h = mcp_home(
             "engine_mcp_sources_result",
             json!({"fixture": {"command": env!("CARGO_BIN_EXE_mcp-fixture"), "args": [log], "env": {"FIXTURE_KEY": "plum-orchard-42"}}}),

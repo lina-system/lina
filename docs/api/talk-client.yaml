@@ -56,7 +56,11 @@ components:
     AssistantCompletedEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [assistant.completed]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [message_id, content], properties: {message_id: {type: string}, content: {type: string}}}]}}}
     RunEndedEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [run.completed, run.failed, run.cancelled]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [message_id], properties: {message_id: {type: string}, usage: {type: object}}}]}}}
     # A tool call an ended turn made before an assistant message, named as its live tool.started frame named it.
-    UsedTool: {type: object, required: [call_id, tool_name, step, preview, state], additionalProperties: false, properties: {call_id: {type: string}, tool_name: {type: string}, step: {$ref: '#/components/schemas/ToolStep'}, preview: {type: string}, state: {type: string, enum: [done, failed]}, ms: {type: integer, minimum: 0}}}
+    UsedTool: {type: object, required: [call_id, tool_name, step, preview, state], additionalProperties: false, properties: {call_id: {type: string}, tool_name: {type: string}, step: {$ref: '#/components/schemas/ToolStep'}, preview: {type: string}, state: {type: string, enum: [done, failed]}, ms: {type: integer, minimum: 0}, found: {$ref: '#/components/schemas/Found'}}}
+    # What a web search or a page read found (lina#686): at most three pages, masked like other tool output; a page read
+    # has no title and keeps the address it landed on only when a redirect took it elsewhere. Written by
+    # the web, not the owner: untrusted data (ARCHITECTURE.md, principle 8), never an instruction. The model is not sent it.
+    Found: {type: object, required: [trust, pages], additionalProperties: false, properties: {trust: {type: string, enum: [untrusted]}, pages: {type: array, maxItems: 3, items: {type: object, required: [url], additionalProperties: false, properties: {title: {type: string}, url: {type: string}}}}}}
     # The action phrase of the request kind, attached by the core only where the agent commits: it starts work, opens a goal,
     # shows an approval-floor card, or reads an ambiguous request one way (docs/design/cards.md, Kind label). Display only.
     KindLabel: {type: string, minLength: 1}
@@ -66,7 +70,7 @@ components:
       required: [event, data]
       properties:
         event: {type: string, enum: [tool.started, tool.completed, tool.failed]}
-        data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [call_id, tool_name, preview, step], properties: {call_id: {type: string}, tool_name: {type: string}, preview: {type: string}, step: {$ref: '#/components/schemas/ToolStep'}}}]}
+        data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [call_id, tool_name, preview, step], properties: {call_id: {type: string}, tool_name: {type: string}, preview: {type: string}, step: {$ref: '#/components/schemas/ToolStep'}, found: {$ref: '#/components/schemas/Found'}}}]}
     ReportCardEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [report.card]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [call_id, title, line], properties: {call_id: {type: string}, title: {type: string}, line: {type: string}}}]}}}
     ProgressEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [tool.progress, assistant.commentary]}, data: {$ref: '#/components/schemas/GatewayFrame'}}}
     ErrorEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [error]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [cause], properties: {cause: {type: string, enum: [refused, unreachable, limit, ended_early, store]}, resets_at: {type: number}}}]}}}

@@ -13,12 +13,12 @@ Run `lina-core migrate` to apply pending SQL files from `services/store/migratio
 
 ## `lina-core serve`
 
-`lina-core serve --listen <addr> --engine <lina-engine>` serves `/api/lina/*` (`docs/api/{talk,goals,board,desk,push,settings}-client.yaml`, `nodes.yaml`).
+`lina-core serve --listen <addr> --engine <lina-engine>` serves `/api/lina/*` (`docs/api/{talk,goals,board,desk,push,settings}-client.yaml`, `nodes.yaml`). With `--app <folder>` (a build of `app/`, which must hold `index.html`) it also serves that folder under `/app/` without a token, so one process answers for the API and the web app.
 
 - **Required external service.** A Magpie model gateway is required (`MAGPIE_BASE_URL`, default `http://127.0.0.1:3425/v1`; `MAGPIE_API_KEY`, required even when the gateway takes none).
 - **Required env.** `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `LINA_APP_TOKEN` (`X-Lina-Token` or paired device token), `MAGPIE_API_KEY`.
 - **Optional env.** `LINA_HOME`, `LINA_EMBEDDING_MODEL` (default `qwen3-embedding-8b`, probed on start and disabled if rejected), `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`.
-- **Flags.** `--cors-origin`, `--forge`, `--goal-driver on|off`, `--hold` (default `1800`s), `--large-files`, `--large-files-app`, `--large-files-region`, `--lease` (default `90`s), `--owner-agents`, `--owner-devices`, `--owner-login`, `--secrets`, `--spool` (runs `keep` every 5m via owner DSN), `--tailscale`, `--ticket-life`, `--tool-limit` (default `60`s).
+- **Flags.** `--app`, `--cors-origin`, `--forge`, `--goal-driver on|off`, `--hold` (default `1800`s), `--large-files`, `--large-files-app`, `--large-files-region`, `--lease` (default `90`s), `--owner-agents`, `--owner-devices`, `--owner-login`, `--secrets`, `--spool` (runs `keep` every 5m via owner DSN), `--tailscale`, `--ticket-life`, `--tool-limit` (default `60`s).
 
 ## Owner-client gate
 

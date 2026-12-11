@@ -240,6 +240,7 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let core = lina_core::serve::Core {
+        app: None,
         cors: None,
         engine: stand_in.script,
         forge: None,

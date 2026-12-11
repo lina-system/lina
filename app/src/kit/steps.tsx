@@ -7,12 +7,18 @@ import type { AgentTalkEvent, ToolStep, UsedTool } from "../api/client";
 import type { TalkBubble } from "../screens/talk";
 import { STEP_DONE_WORD, STEP_WORD, stepTook, W } from "../words";
 
+type FoundPage = NonNullable<UsedTool["found"]>["pages"][number];
+
 export interface StepView {
   readonly call: string; readonly step: ToolStep; readonly name: string; readonly preview: string;
   readonly state: "running" | "done" | "failed"; readonly ms?: number; readonly started?: number;
+  /** What a web search or a page read found (lina#686): untrusted, written by the web, drawn only as plain text. */
+  readonly found?: readonly FoundPage[];
 }
 
-export const keptStep = (used: UsedTool): StepView => ({ call: used.call_id, step: used.step, name: used.tool_name, preview: used.preview, state: used.state, ...(used.ms === undefined ? {} : { ms: used.ms }) });
+const foundOf = (found: UsedTool["found"]) => (found?.trust === "untrusted" && found.pages.length > 0 ? { found: found.pages.slice(0, 3) } : {});
+
+export const keptStep = (used: UsedTool): StepView => ({ call: used.call_id, step: used.step, name: used.tool_name, preview: used.preview, state: used.state, ...(used.ms === undefined ? {} : { ms: used.ms }), ...foundOf(used.found) });
 
 /** A live tool frame: a started call joins the bubble that is open for what comes next; an ended one closes in place. */
 export function withStep(bubbles: readonly TalkBubble[], event: AgentTalkEvent): readonly TalkBubble[] {
@@ -25,9 +31,14 @@ export function withStep(bubbles: readonly TalkBubble[], event: AgentTalkEvent):
     // Before the turn's first words nothing is open yet: the steps open the place those words will take.
     return at < 0 ? [...bubbles, { id: null, text: "", open: true, steps: [started] }] : bubbles.map((b, i) => (i === at ? { ...b, steps: [...(b.steps ?? []), started] } : b));
   }
-  const state = event.event === "tool.completed" ? "done" : "failed";
-  return bubbles.map((b) => (b.steps?.some((s) => s.call === call) ? { ...b, steps: b.steps.map((s) => (s.call === call ? { ...s, state, ms: Date.now() - (s.started ?? Date.now()) } : s)) } : b));
+  const state = event.event === "tool.completed" ? "done" : "failed", found = state === "done" ? foundOf(event.data.found) : {};
+  return bubbles.map((b) => (b.steps?.some((s) => s.call === call) ? { ...b, steps: b.steps.map((s) => (s.call === call ? { ...s, state, ms: Date.now() - (s.started ?? Date.now()), ...found } : s)) } : b));
 }
+
+/** A found page's site (`restic.net`), or its address as written when it is not one. */
+const site = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; } };
+/** A found page's address without its scheme, for a page with no title. */
+const address = (url: string) => url.replace(/^https?:\/\//, "");
 
 // A step a newer core names that this app does not know reads as "other".
 const known = (step: string): ToolStep => (Object.hasOwn(STEP_DONE_WORD, step) ? (step as ToolStep) : "other");
@@ -50,7 +61,8 @@ export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
   const open = opened ?? running !== undefined, failed = steps.some((s) => s.state === "failed");
   const took = steps.reduce((sum, s) => sum + (s.ms ?? 0), 0), done = steps.filter((s) => s.state !== "running").length;
   const name = (s: StepView) => STEP_DONE_WORD[known(s.step)];
-  if (steps.length === 1 && !running) {
+  // A step that found pages opens to them, so even one step alone is a row that opens.
+  if (steps.length === 1 && !running && !steps[0].found) {
     const [one] = steps;
     return (
       <div class="steps is-one" data-testid="tool-steps">
@@ -74,6 +86,11 @@ export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
               <div class="step-body">
                 <div class="step-head"><span class="step-name">{name(s)}</span>{s.ms !== undefined ? <span class="steps-time">{stepTook(s.ms)}</span> : null}</div>
                 {s.preview ? <code class="step-input one-line">{s.preview}</code> : null}
+                {s.found ? (
+                  <ul class="step-found" data-testid="step-found">
+                    {s.found.map((p) => <li key={p.url} class="one-line" title={p.url}>{p.title ? `${site(p.url)} · ${p.title}` : address(p.url)}</li>)}
+                  </ul>
+                ) : null}
               </div>
             </li>
           ))}

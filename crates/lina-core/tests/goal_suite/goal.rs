@@ -1080,6 +1080,7 @@ async fn start_driver(
         .await
         .unwrap();
     let core = lina_core::serve::Core {
+        app: None,
         cors: None,
         engine,
         forge: None,
