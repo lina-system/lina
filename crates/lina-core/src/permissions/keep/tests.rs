@@ -673,6 +673,10 @@ fn a_path_named_inside_a_build_folder_is_kept_in_every_spelling() {
     let room = Room::new();
     room.repo();
     let notes = room.work.join("build/notes.txt");
+    room.put(&[("build/my notes.txt", "spaced notes")]);
+    let [before, ran, after] = room.round("rm 'build/my notes.txt'");
+    assert_ne!(before, ran);
+    assert_eq!(before, after);
     for text in [
         "rm build/notes.txt".to_owned(),
         "rm ./build/notes.txt".to_owned(),

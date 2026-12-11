@@ -194,14 +194,24 @@ pub fn named(text: &str) -> Vec<String> {
 }
 
 /// The words of `text` that may be paths under the folder it runs in, as written, such as `build/notes.txt` or
-/// `notes.txt`; most are not paths at all, so the caller keeps those that exist. A glob or a variable ends the word as
-/// in [`named`], and a URL is no path.
+/// `notes.txt`, and a quoted one whole with its spaces; most are not paths at all, so the caller keeps those that
+/// exist. A glob or a variable ends the word as in [`named`], and a URL is no path.
 pub fn relative(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    for word in RELATIVE
+    let quoted: Vec<String> = QUOTED
+        .captures_iter(text)
+        .filter_map(|c| c.get(1).or_else(|| c.get(2)))
+        .map(|m| m.as_str().to_owned())
+        .filter(|w| w.contains(char::is_whitespace) && !w.starts_with(['/', '~', '$', '-']))
+        .collect();
+    let words = RELATIVE
         .captures_iter(text)
         .filter_map(|c| c.get(1))
-        .map(|m| m.as_str())
+        .map(|m| m.as_str());
+    for word in quoted
+        .iter()
+        .map(String::as_str)
+        .chain(words)
         .filter(|w| !w.contains("://"))
     {
         let cut = word.find(['*', '?', '[', '{', '$']).unwrap_or(word.len());
