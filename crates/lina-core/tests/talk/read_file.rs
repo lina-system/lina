@@ -40,15 +40,7 @@ async fn read_and_grep_refusals_and_redaction() {
             .map(|f| (vs(&f.data, "call_id"), f.event.as_str()))
             .collect();
         ended.sort_unstable();
-        assert!(
-            ended
-                == [
-                    ("call_device", "tool.failed"),
-                    ("call_env", "tool.failed"),
-                    ("call_notes", "tool.completed"),
-                    ("call_store", "tool.failed")
-                ]
-        );
+        assert!(ended == [("call_notes", "tool.completed")]);
         ev_end(
             &frames,
             "message.started assistant.delta assistant.completed run.completed done",
@@ -132,7 +124,9 @@ async fn read_and_grep_refusals_and_redaction() {
         let core = core_at(&db, &m, &h);
         let frames = say(&core, "Search these.").await;
         assert!(
-            data(&frames, "tool.failed").len() == 3 && data(&frames, "tool.completed").is_empty()
+            data(&frames, "tool.started").is_empty()
+                && data(&frames, "tool.failed").is_empty()
+                && data(&frames, "tool.completed").is_empty()
         );
         let res = results(&m.requests()[1].body);
         assert!(
