@@ -3,8 +3,9 @@
 pub mod grant;
 pub mod todo;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::permissions::redact;
 
@@ -22,7 +23,51 @@ pub enum Question {
         judgement: bool,
         /// Shell variable set by a secret answer (secret answers are never stored).
         secret: Option<String>,
+        /// The act the question asks about, which the choice `yes` grants (lina#610).
+        act: Option<Act>,
     },
+}
+
+/// An act a question names: a terminal command, or a tool call with its target. A yes to the question grants the
+/// act once in its conversation, as an approval card's yes does, unless the act is on the approval floor
+/// (crate::permissions::floor), which asks right before it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Act {
+    /// The grant's key in `permissions.call_grants` (crate::permissions::ask::grant).
+    pub key: String,
+    /// The command, or the tool and its target, as the person read it.
+    pub what: String,
+    /// The choice that approves it.
+    pub yes: String,
+}
+
+impl Act {
+    pub fn new(tool: &str, target: &str, yes: String) -> Self {
+        let (key, what) = act_key(tool, target);
+        Self { key, what, yes }
+    }
+
+    /// Whether an answer, tapped or typed, is the choice that approves the act.
+    pub fn approves(&self, answer: &str) -> bool {
+        answer.trim().eq_ignore_ascii_case(self.yes.trim())
+    }
+}
+
+/// The grant key and the shown text of the act `tool` on `target`; a command is the act `bash` on its text.
+pub fn act_key(tool: &str, target: &str) -> (String, String) {
+    let target = target.trim();
+    let digest = Sha256::digest(format!("{tool}\0{target}"));
+    let what = if tool == "bash" || target.is_empty() {
+        target.to_owned()
+    } else {
+        format!("{tool} {target}")
+    };
+    let what = if what.is_empty() {
+        tool.to_owned()
+    } else {
+        what
+    };
+    (format!("act:{digest:x}"), what)
 }
 
 #[derive(Debug, Serialize)]
@@ -40,6 +85,8 @@ pub struct Asked {
     pub data: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub act: Option<Act>,
 }
 
 impl Question {
@@ -60,6 +107,7 @@ impl Question {
                 code: *code,
                 data: data.clone(),
                 secret: None,
+                act: None,
             },
             Question::Clarify {
                 question,
@@ -67,6 +115,7 @@ impl Question {
                 recommend,
                 judgement,
                 secret,
+                act,
             } => Asked {
                 kind: todo::Kind::Clarify,
                 what: question.clone(),
@@ -77,6 +126,7 @@ impl Question {
                 code: None,
                 data: None,
                 secret: secret.clone(),
+                act: act.clone(),
             },
         }
     }

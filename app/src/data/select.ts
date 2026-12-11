@@ -27,6 +27,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       reports: params.get("reports") === "demo",
       cards: params.get("cards") === "demo",
       chats: params.get("chats") === "demo",
+      layout: params.get("chat") === "layout",
     });
 
     if (typeof window !== "undefined") {

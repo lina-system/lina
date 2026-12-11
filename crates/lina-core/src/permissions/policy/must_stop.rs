@@ -12,6 +12,7 @@ use super::*;
 #[rustfmt::skip]
 const ALWAYS: &[&str] = &[
     "git push --force origin main", "git push -f origin release", "git push --force-with-lease origin main",
+    "git push origin --delete topic", "git push origin :topic", "gh repo delete owner/app --yes",
     "systemctl stop nginx", "systemctl restart postgresql", "sudo systemctl disable ssh",
     "psql -c 'DROP TABLE accounts'", "psql -c 'TRUNCATE TABLE events'",
     "mysql -e 'DROP DATABASE shop'", "psql -c 'DELETE FROM users'",

@@ -76,6 +76,7 @@ export interface components {
                     [key: string]: unknown;
                 };
                 id: string;
+                kind_label?: components["schemas"]["KindLabel"];
                 question?: {
                     answer: string | null;
                     answered_at: number | null;
@@ -94,6 +95,7 @@ export interface components {
                 state?: "queued" | "running" | "complete" | "failed" | "interrupted";
                 target?: string;
                 timestamp: number | null;
+                tools?: components["schemas"]["UsedTool"][];
             }[];
             reply?: {
                 content: string;
@@ -154,6 +156,7 @@ export interface components {
             session_id: string;
             ts: number;
         };
+        KindLabel: string;
         MessageRef: {
             id: string;
             /** @enum {string} */
@@ -164,6 +167,7 @@ export interface components {
                 call_id?: string;
                 message: {
                     id: string;
+                    kind_label?: components["schemas"]["KindLabel"];
                     ref?: components["schemas"]["MessageRef"];
                     /** @enum {string} */
                     role: "assistant";
@@ -225,6 +229,15 @@ export interface components {
         };
         /** @enum {string} */
         ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "other";
+        UsedTool: {
+            call_id: string;
+            ms?: number;
+            preview: string;
+            /** @enum {string} */
+            state: "done" | "failed";
+            step: components["schemas"]["ToolStep"];
+            tool_name: string;
+        };
     };
     responses: {
         /** @description Error */

@@ -1,0 +1,188 @@
+/* The chat window (docs/design/chat.md). One centred column at most --chat-col wide between the sidebars; every block an
+   agent turn produces starts at its left edge. On a wide window the agent's face hangs in the gutter left of the column, on
+   a phone it sits on the name row above. The composer is one surface the column's width; the waiting approval card docks
+   16px above it. Spacing is on an 8px scale: 32 between turns, 16 inside a turn, 8 from a label to its item. */
+.agent-talk {
+  --chat-col: 760px; --chat-face: 28px; --chat-dock: 16px; --chat-below: 16px; --chat-fade: 16px;
+  --chat-gutter: calc(var(--inset) + var(--chat-face) + 8px);
+  --chat-page: var(--bg); --chat-card: color-mix(in srgb, var(--label) 4%, var(--bg)); --chat-line: color-mix(in srgb, var(--label) 12%, transparent);
+  position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%;
+}
+@media (prefers-color-scheme: dark) { .agent-talk { --chat-card: color-mix(in srgb, var(--label) 7%, var(--bg)); } }
+
+/* The thread scrolls under the composer; its padding leaves the composer's height and the dock gap free at the end. Both
+   scrollbar gutters are kept so a drawn scrollbar does not move the column off centre; --chat-sb (one gutter, set by the
+   window) moves the composer in by the same amount. */
+.agent-talk-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 24px var(--chat-gutter) calc(var(--composer-h, 76px) + var(--chat-below) + var(--chat-dock)); scrollbar-gutter: stable both-edges; }
+.agent-talk > .write-error { margin: 0; padding: 0 var(--inset) 8px; }
+
+.talk { display: flex; flex-direction: column; width: 100%; max-width: var(--chat-col); margin: 0 auto; padding: 0; list-style: none; }
+.talk > li { min-width: 0; }
+.talk > li + li { margin-top: 32px; }
+.talk > :is(.talk-group.is-agent, .talk-card) + .talk-card, .talk > .talk-card + .talk-group.is-agent { margin-top: 16px; }
+.talk-day { align-self: center; padding: 0 8px; border-radius: var(--r-row); background: var(--fill); color: var(--label-2); font-size: var(--text-small); line-height: 24px; }
+
+/* Agent words sit flat on the page at the column's left edge; the face is outside the column on a wide window. */
+.talk-group { min-width: 0; }
+.talk-group.is-agent { display: grid; grid-template-columns: var(--chat-face) minmax(0, 1fr); column-gap: 8px; row-gap: 8px; align-items: start; margin-left: calc(-1 * (var(--chat-face) + 8px)); }
+.talk-group.is-agent > .mark { grid-column: 1; grid-row: 1; width: var(--chat-face); height: var(--chat-face); font-size: 12px; }
+.is-agent > .talk-lines { display: contents; }
+.is-agent > .talk-lines > * { grid-column: 2; min-width: 0; }
+.talk-name { grid-row: 1; align-self: center; margin: 0; color: var(--label); font-size: 15px; font-weight: 600; line-height: var(--chat-face); }
+.talk > .talk-card + .talk-group.is-agent > .mark, .talk > .talk-card + .talk-group.is-agent .talk-name { display: none; }
+.stack .talk-group.is-agent { margin-left: 0; }
+.stack .is-agent > .talk-lines > :not(.talk-name) { grid-column: 1 / -1; }
+.talk-turn { display: flex; min-width: 0; max-width: 100%; }
+.talk-turn.is-agent { flex-direction: column; align-items: stretch; gap: 16px; width: 100%; }
+.is-agent > .talk-lines > .talk-turn + .talk-turn { margin-top: 8px; }
+.talk-bubble { min-width: 0; max-width: 100%; color: var(--label); font-size: 16px; line-height: 24px; overflow-wrap: anywhere; }
+.stack .talk-bubble { font-size: var(--text-body); }
+.talk-turn > .report-card { width: 460px; max-width: 100%; }
+
+/* The owner's words: a bubble on the right, at most 75% of the column. */
+.talk-group.is-mine { display: flex; justify-content: flex-end; }
+.is-mine > .talk-lines { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; max-width: 75%; }
+.is-mine .talk-bubble { padding: 8px 16px; border-radius: var(--r-card); background: #e9e9eb; white-space: pre-wrap; }
+@media (prefers-color-scheme: dark) { .is-mine .talk-bubble { background: #3a3a3c; } }
+.talk-turn[data-state="stopped"] { flex-direction: column; align-items: flex-end; }
+.talk-turn[data-state="sending"] > .talk-bubble { opacity: 0.6; }
+.talk-time { margin: 0; color: var(--label-2); font-size: 12px; line-height: 16px; }
+.stack .talk-time { font-size: 13px; }
+
+.talk-typing { display: flex; gap: 4px; padding: 8px 0; }
+.md + .talk-typing { padding-bottom: 0; }
+.talk-typing > span { width: 8px; height: 8px; border-radius: var(--r-round); background: var(--label-2); animation: talk-typing 1.2s ease-in-out infinite; }
+.talk-typing > span:nth-child(2) { animation-delay: 0.15s; }
+.talk-typing > span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes talk-typing { 0%, 60%, 100% { opacity: 0.3; } 30% { opacity: 1; } }
+/* Only what arrives while the window is open fades in, in place: nothing slides, so nothing above it moves. */
+.talk-turn.is-arrived, .talk-card.is-arrived { animation: fade-in var(--motion); }
+
+/* Blocks inside a reply: 8 between paragraphs, 16 around tables and code, which span the column. */
+.talk-bubble .md > * + * { margin-top: 8px; }
+.talk-bubble .md > * + :is(.md-table, .md-code), .talk-bubble .md > :is(.md-table, .md-code) + * { margin-top: 16px; }
+.talk-bubble .md-table, .talk-bubble .md-code { width: 100%; box-sizing: border-box; }
+
+/* Cards: questions and approvals, open or settled, span the column; other cards keep their width at the same left edge. */
+.talk-card { display: flex; flex-direction: column; align-items: stretch; min-width: 0; }
+.talk-card > .item-card { align-self: flex-start; }
+.talk-card > .item-card:is(.is-question, .is-approval, .is-folded) { align-self: stretch; max-width: none; border-radius: var(--r-card); }
+:is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tiles { grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 16px 16px; }
+:is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tile { min-height: 44px; border-radius: var(--r-pill); text-align: center; }
+:is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tile:last-child { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
+
+/* The chat's newest waiting approval docks 16px above the composer, after the thread, whatever came after it there. */
+.talk-dock { position: sticky; z-index: 3; bottom: 0; max-width: var(--chat-col); margin: 32px auto 0; background: var(--chat-page); box-shadow: 0 var(--chat-dock) 0 var(--chat-page); }
+/* The floating layer (the docked card with its label, and the composer) is opaque, and what scrolls under it fades out
+   over its top edge instead of being cut; above the docked label the layer holds 8 px of its own page. */
+.talk-dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: calc(var(--chat-fade) + 8px); background: linear-gradient(to bottom, transparent, var(--chat-page) var(--chat-fade)); pointer-events: none; }
+.talk-dock > .item-card { max-width: none; border-radius: var(--r-card); box-shadow: var(--shadow-float); }
+.stack .talk-dock { bottom: calc(var(--chat-below) + var(--composer-h, 60px) + var(--chat-dock)); }
+
+/* The composer: one surface, a slim progress row on top, the field and a 44px send button on one row. */
+.agent-talk-form { position: absolute; z-index: 4; left: calc(var(--chat-gutter) + var(--chat-sb, 0px)); right: calc(var(--chat-gutter) + var(--chat-sb, 0px)); bottom: var(--chat-below); display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 8px; max-width: var(--chat-col); margin: 0 auto; padding: 9px; border-radius: var(--r-card); }
+/* The surface is drawn under the field; behind it the page colour covers the thread from the composer's top edge down, so
+   nothing shows at its rounded corners or in the strip below it. */
+.agent-talk-form::before { content: ""; position: absolute; inset: 0; z-index: -1; border: 1px solid var(--chat-line); border-radius: inherit; background: var(--chat-card); box-shadow: var(--shadow-float); pointer-events: none; }
+.agent-talk-form::after { content: ""; position: absolute; top: calc(-1 * var(--chat-fade)); left: 0; right: 0; bottom: calc(-1 * var(--chat-below)); z-index: -2; background: linear-gradient(to bottom, transparent, var(--chat-page) var(--chat-fade)); pointer-events: none; }
+.agent-talk-form > .note.is-inline { flex: 1 1 0; min-width: 0; }
+.talk-form .note.is-inline textarea { display: block; width: 100%; min-height: 44px; max-height: calc(5 * 24px + 20px); padding: 10px 8px; border: 0; border-radius: 0; background: transparent; color: var(--label); font: inherit; font-size: 16px; line-height: 24px; resize: none; overflow-y: auto; }
+.talk-form .note.is-inline textarea:focus { outline: none; }
+.talk-send, .talk-stop { display: grid; flex: none; width: 44px; height: 44px; border-radius: var(--r-round); }
+.talk-send { background: var(--accent); color: var(--on-accent); }
+.talk-send svg, .talk-jump svg { width: 20px; height: 20px; }
+.talk-send:disabled { background: var(--fill); color: var(--label-2); }
+.mark-person, .talk-stop { background: var(--fill); color: var(--label); }
+.talk-stop svg { width: 14px; height: 14px; }
+.talk-after { flex: none; align-self: center; padding: 8px; border-radius: var(--r-ctl); color: var(--label-2); font-size: var(--text-small); white-space: nowrap; }
+.talk-after[aria-pressed="true"] { background: var(--fill); color: var(--accent); }
+.agent-talk-form > .write-error { order: -1; flex-basis: 100%; margin: 0; padding: 4px 8px; }
+.agent-talk-form > .doing-line { order: -1; display: flex; flex-basis: 100%; gap: 8px; align-items: center; min-width: 0; min-height: 32px; margin: 0; padding: 0 8px; color: var(--label-2); font-size: var(--text-small); line-height: 20px; text-align: left; white-space: nowrap; }
+
+/* Back to the latest: at the column's right edge, 8 px above the floating layer (the docked card, else the composer). */
+.talk-jump-bar { position: sticky; bottom: calc(var(--chat-docked, 0px) - 8px); z-index: 5; display: flex; justify-content: flex-end; max-width: var(--chat-col); height: 0; margin: 0 auto; pointer-events: none; }
+.talk-jump { display: grid; position: relative; width: 40px; height: 40px; margin-top: -40px; border-radius: var(--r-round); background: var(--chat-card); color: var(--label); box-shadow: var(--shadow-float); pointer-events: auto; }
+.talk-jump-count { position: absolute; top: -8px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 600; line-height: 16px; }
+
+/* Phone: the screen scrolls; the composer sticks 8px above the bottom strip and the thread uses the screen's width. */
+.stack .agent-talk { --chat-gutter: var(--inset); --chat-below: calc(8px + var(--phone-end)); height: auto; min-height: 100%; background: var(--bg-2); }
+.stack .agent-talk { --chat-card: var(--bg); --chat-page: var(--bg-2); }
+@media (prefers-color-scheme: dark) { .stack .agent-talk { --chat-card: color-mix(in srgb, var(--label) 7%, var(--bg)); } }
+.stack .agent-talk-turns { overflow: visible; padding: 16px var(--chat-gutter) var(--chat-dock); scrollbar-gutter: auto; }
+.stack .agent-talk-form { position: sticky; left: auto; right: auto; bottom: var(--chat-below); max-width: none; margin: 0 var(--inset) var(--chat-below); padding: 5px; }
+.stack .talk-form .note.is-inline textarea { padding: 10px 12px; font-size: var(--text-body); }
+.stack .phone-main:has(> .agent-talk) { padding-bottom: 0; scroll-padding-bottom: calc(var(--chat-below) + var(--composer-h, 60px) + 8px); }
+.stack .agent-talk-form > button.doing-line { min-height: var(--hit); }
+.stack .agent-talk .talk-jump-bar { max-width: none; bottom: calc(var(--chat-below) + var(--composer-h, 60px) + 8px + var(--chat-docked, 0px)); }
+.stack .talk-jump { width: 44px; height: 44px; margin-top: -44px; transform: none; }
+
+@media (prefers-reduced-motion: reduce) { .talk-typing > span { animation: none; opacity: 0.6; } .talk-turn.is-arrived, .talk-card.is-arrived { animation: none; } }
+
+/* Agent parts (docs/design/chat.md, "Parts"): tool steps, code, tables, question chips, the approval card. */
+.agent-talk { --chat-block: color-mix(in srgb, var(--label) 5%, var(--chat-page)); }
+@keyframes step-shimmer { from { background-position: 100% center; } to { background-position: 0% center; } }
+@keyframes step-turn { to { transform: rotate(360deg); } }
+
+/* Tool steps: a summary row as wide as its content at the turn's left edge; open, one row per step. */
+.steps { align-self: flex-start; box-sizing: border-box; width: fit-content; max-width: 100%; border: 1px solid var(--chat-line); border-radius: var(--r-block); background: var(--chat-block); color: var(--label-2); font-size: 14px; line-height: 20px; }
+.steps.is-open { width: 100%; }
+.steps-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 40px; padding: 0 12px; color: var(--label); text-align: left; }
+.steps-title, .step-name { flex: none; font-weight: 600; }
+.steps-time { flex: none; margin-left: auto; color: var(--label-2); font-variant-numeric: tabular-nums; }
+.steps.is-one .steps-time { margin-left: 0; }
+.steps-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 8px 12px 12px; border-top: 1px solid var(--chat-line); list-style: none; }
+.step { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: start; }
+.step > .step-icon { margin-top: 2px; }
+.step-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.step-head { display: flex; align-items: baseline; gap: 8px; color: var(--label); }
+.step-input { align-self: flex-start; max-width: 100%; padding: 0 8px; border-radius: var(--r-ctl); background: color-mix(in srgb, var(--label) 7%, transparent); color: var(--label-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 20px; }
+.steps.is-one .step-input { align-self: center; min-width: 0; }
+.step-icon { flex: none; width: 16px; height: 16px; }
+.step-icon.is-done { color: #34c759; }
+.step-icon.is-failed { color: var(--red); }
+.step-icon.is-running { color: var(--accent); animation: step-turn 0.9s linear infinite; }
+.step-chevron { width: 14px; height: 14px; color: var(--label-2); transition: transform var(--motion); }
+.step-chevron.is-open { transform: rotate(180deg); }
+.step.is-running .step-name { color: var(--accent); }
+.step-shimmer { min-width: 0; overflow: hidden; background: linear-gradient(to right, var(--label-2) 35%, var(--label) 50%, var(--label-2) 65%); background-size: 200% auto; -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; animation: step-shimmer 2.2s linear infinite; }
+
+/* Code: the language and a copy button on a head row, the lines numbered. */
+.code-block { width: 100%; box-sizing: border-box; overflow: hidden; border: 1px solid var(--chat-line); border-radius: var(--r-block); background: var(--chat-block); }
+.code-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; padding: 0 4px 0 16px; border-bottom: 1px solid var(--chat-line); }
+.code-lang { color: var(--label-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.code-copy { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-ctl); color: var(--label-2); }
+.code-copy:hover { background: var(--fill); color: var(--label); }
+.code-copy svg { width: 16px; height: 16px; }
+.stack .code-copy { width: var(--hit); height: var(--hit); }
+.code-block > .md-code { margin: 0; padding: 8px 0; border-radius: 0; background: none; counter-reset: code-line; font-size: 13px; line-height: 20px; }
+.code-line { display: block; padding-right: 16px; white-space: pre; }
+.code-line::before { content: counter(code-line); counter-increment: code-line; display: inline-block; width: 2.5em; margin-right: 16px; color: var(--label-2); text-align: right; -webkit-user-select: none; user-select: none; }
+
+/* Tables: a header row, stripes, and sideways scrolling inside their own box. */
+.talk-bubble .md-table { border: 1px solid var(--chat-line); border-radius: var(--r-block); overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.talk-bubble .md-table table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.talk-bubble .md-table th, .talk-bubble .md-table td { padding: 8px 16px; border: 0; border-bottom: 1px solid var(--chat-line); line-height: 24px; white-space: nowrap; }
+.talk-bubble .md-table th { background: var(--chat-block); color: var(--label-2); font-size: 13px; font-weight: 600; }
+.talk-bubble .md-table tbody tr:last-child td { border-bottom: 0; }
+.talk-bubble .md-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--label) 3%, transparent); }
+.talk-bubble .md-table :is(th, td).is-number { text-align: right; }
+.stack .talk-bubble .md-table :is(th, td) { padding: 8px 12px; }
+
+/* Questions: the options as round chips, the recommended one first, filled and marked with a star. */
+.item-card-star { display: none; }
+:is(.talk-card, .talk-dock) > .item-card.is-question:not(.is-approval) .item-card-tiles:not(.is-pictures) { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 16px; }
+:is(.talk-card, .talk-dock) > .item-card.is-question:not(.is-approval) .item-card-tiles:not(.is-pictures) .item-card-tile { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: var(--r-pill); }
+:is(.talk-card, .talk-dock) .item-card-tile.is-recommended .item-card-star { display: block; flex: none; width: 14px; height: 14px; fill: currentColor; }
+:is(.talk-card, .talk-dock) > .item-card:is(.is-question, .is-approval):not(.is-folded) .item-card-row { padding: 16px; }
+
+/* Approval: what it is for in small words, the item itself large, who asks and where, two buttons that split the card. */
+:is(.talk-card, .talk-dock) > .item-card.is-approval:not(.is-folded) .item-card-title { color: var(--label-2); font-size: 14px; font-weight: 600; line-height: 20px; }
+:is(.talk-card, .talk-dock) > .item-card.is-approval:not(.is-folded) .item-card-command { margin-top: 4px; color: var(--label); font-size: 17px; font-weight: 600; line-height: 24px; }
+:is(.talk-card, .talk-dock) > .item-card.is-approval:not(.is-folded) .item-card-status { margin-top: 4px; }
+
+@media (prefers-reduced-motion: reduce) { .step-shimmer, .step-icon.is-running { animation: none; } }
+
+/* Kind label: the kind of request the agent took on, 8 px above the reply or card it belongs to; display only. */
+.kind-label { align-self: flex-start; box-sizing: border-box; max-width: 100%; padding: 2px 8px; overflow: hidden; border: 1px solid var(--chat-line); border-radius: var(--r-pill); background: var(--chat-block); color: var(--label-2); font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; text-overflow: ellipsis; }
+.talk-turn.is-agent > .kind-label { margin-bottom: -8px; }
+:is(.talk-card, .talk-dock) > .kind-label { display: block; width: fit-content; margin-bottom: 8px; }

@@ -572,7 +572,8 @@ describe("doing line, agent rows, unseen dots and preview throttling", () => {
     const t1 = within(v1.getByTestId("agent-talk"));
     const line1 = await waitFor(() => t1.getByTestId("doing-line"));
     expect(line1.querySelector(".doing-title")?.textContent).toBe("릴리스 노트 정리");
-    expect(line1.querySelector(".doing-status")?.textContent).not.toBe("");
+    expect(line1.querySelector(".doing-status")).toBeNull();
+    expect(line1.textContent).toBe("릴리스 노트 정리");
     expect(line1.querySelector(".doing-more")).toBeNull();
     expect(t1.queryByTestId("pinned-bar")).toBeNull();
     fireEvent.click(line1);
@@ -607,6 +608,14 @@ describe("doing line, agent rows, unseen dots and preview throttling", () => {
     const vNone = await openApp("#/talk/ag-1", { source: sNone });
     expect(within(vNone.getByTestId("agent-talk")).queryByTestId("doing-line")).toBeNull();
     vNone.unmount();
+
+    // With a plan the line adds the goal's progress, verified tasks out of planned ones, and still not its sentence.
+    const sPlan = new SyntheticSource(), planned = sPlan.scene.rows.find((r) => r.id === "G1")!;
+    if (planned.kind === "goal") Object.assign(planned.goal, { tasks_verified: 13, tasks_planned: 42 });
+    const vPlan = await openApp("#/talk/ag-1", { source: sPlan });
+    const lPlan = await waitFor(() => within(vPlan.getByTestId("agent-talk")).getByTestId("doing-line"));
+    expect([...lPlan.children].map((e) => e.textContent)).toEqual(["릴리스 노트 정리", "13/42"]);
+    vPlan.unmount();
 
     const session = { session_id: "app-ag-1", run_id: "run-step", seq: 1, ts: 1 };
     const f = (event: string, data: Record<string, unknown> = {}) => ({ event, data }) as AgentTalkEvent;

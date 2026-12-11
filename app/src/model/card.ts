@@ -42,7 +42,7 @@ export interface CardOption { readonly value: string; readonly label: string; re
 export interface Card {
   readonly id: string; readonly mark: Mark; readonly title: string; readonly struck: boolean; readonly agent: string;
   readonly status: string; readonly folded: boolean; readonly options: readonly CardOption[]; readonly pictures: boolean;
-  readonly rest: boolean; readonly approval: { readonly line: string | null; readonly wraps: boolean } | null; readonly file: ResultFile | null;
+  readonly rest: boolean; readonly approval: { readonly line: string | null; readonly code: boolean; readonly wraps: boolean } | null; readonly file: ResultFile | null;
 }
 
 export interface CardContext { readonly rows: readonly Item[]; readonly names: ReadonlyMap<string, string>; readonly today: string; readonly ticked: boolean }
@@ -82,7 +82,8 @@ export function cardOf(item: Item, context: CardContext): Card {
     return {
       ...card, mark, struck, title: todoTitle(item, undefined), status: [name || item.agent, ...data.beside].join(SEP),
       options: choices(item).map((value): CardOption => ({ value, label: answerLabel(item, value), picture: null, recommended: false })),
-      approval: { line: approvalLabel(approval) ? (data.title ?? approval.target) : null, wraps: data.beside.length > 0 },
+      // The line is the item's own title when it has one (a mail's subject, a secret's name), else the command as code.
+      approval: { line: approvalLabel(approval) ? (data.title ?? approval.target) : null, code: data.title === null, wraps: data.beside.length > 0 },
     };
   }
   const asked = goalAsk(item), recommend = item.todo.recommend;

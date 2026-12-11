@@ -5,6 +5,7 @@ import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
 import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
+import { layoutMessages, layoutRows } from "../fixtures/chat-layout";
 import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
 
 export const SYNTHETIC_CORE_VERSION = "0.0.1-alpha.1+dev.0.synthetic", SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
@@ -204,6 +205,7 @@ export class SyntheticSource implements Source {
   private readonly todoCards: boolean;
   private readonly cardsDemo: boolean;
   private readonly chatsDemo: boolean;
+  private readonly layoutDemo: boolean;
   private readonly script: StreamScript;
   private streamDown: boolean;
   private tokenRefused = false;
@@ -218,8 +220,9 @@ export class SyntheticSource implements Source {
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean } = {}) {
+  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; layout?: boolean } = {}) {
     this.reportsDemo = options.reports ?? false; this.todoCards = options.todoList ?? false; this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false;
+    this.layoutDemo = options.layout ?? false;
     this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; this.talkRefusal = options.talk ?? null;
     this.push = { enabled: !options.pushOff, subscriptions: new Map(), saves: 0, removes: 0 };
     this.script = options.live ?? "ok"; this.streamDown = this.script === "down";
@@ -230,6 +233,8 @@ export class SyntheticSource implements Source {
     });
     const reported = this.reportsDemo ? reportsScene(scene) : scene;
     this.scene = this.cardsDemo ? cardsScene(reported) : reported;
+    const lead = this.scene.agents.agents[0]?.id;
+    if (this.layoutDemo && lead) this.scene.rows.push(...layoutRows(lead, this.scene.agents.agents[1]?.id, this.scene.now));
   }
 
   async reportImage(id: string, position: number): Promise<ReportImage> {
@@ -475,7 +480,9 @@ export class SyntheticSource implements Source {
     let kept = this.agentTalks.get(agent);
     if (!kept) {
       const noon = noonYesterdaySeconds(), [first, , third] = this.scene.agents.agents;
-      if (agent === first?.id) {
+      if (this.layoutDemo && agent === first?.id) {
+        kept = layoutMessages(agent, this.scene.now, userMsg, botMsg);
+      } else if (agent === first?.id) {
         kept = [userMsg(`seed-${agent}-user`, "어디까지 왔어요?", noon), botMsg(`seed-${agent}-assistant`, "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", noon + 60), ...(this.reportsDemo ? reportMessages(noon + 120) : []), ...(this.cardsDemo ? cardMessages(agent, noon + 180) : [])];
       } else if (this.chatsDemo && agent === third?.id) {
         kept = [userMsg(`seed-${agent}-user`, "분기 숫자는 언제 나와요?", noon - 86_400), botMsg(`seed-${agent}-assistant`, "금요일까지 정리해서 올릴게요.", noon - 86_400 + 60)];

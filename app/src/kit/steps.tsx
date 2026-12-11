@@ -1,0 +1,84 @@
+// Tool steps of an agent turn. Adapted from prompt-kit's Steps and TextShimmer (ibelick/prompt-kit, MIT,
+// LICENSES/prompt-kit-MIT.txt) and AI Elements' Tool (vercel/ai-elements, Apache-2.0, LICENSES/ai-elements-NOTICE.txt):
+// Tailwind, Radix and lucide replaced by chat.css, local state and inline SVG; the words are the app's (docs/licenses.md).
+import type { ComponentChildren } from "preact";
+import { useState } from "preact/hooks";
+import type { AgentTalkEvent, ToolStep, UsedTool } from "../api/client";
+import type { TalkBubble } from "../screens/talk";
+import { STEP_DONE_WORD, STEP_WORD, stepTook, W } from "../words";
+
+export interface StepView {
+  readonly call: string; readonly step: ToolStep; readonly name: string; readonly preview: string;
+  readonly state: "running" | "done" | "failed"; readonly ms?: number; readonly started?: number;
+}
+
+export const keptStep = (used: UsedTool): StepView => ({ call: used.call_id, step: used.step, name: used.tool_name, preview: used.preview, state: used.state, ...(used.ms === undefined ? {} : { ms: used.ms }) });
+
+/** A live tool frame: a started call joins the bubble that is open for what comes next; an ended one closes in place. */
+export function withStep(bubbles: readonly TalkBubble[], event: AgentTalkEvent): readonly TalkBubble[] {
+  if (event.event !== "tool.started" && event.event !== "tool.completed" && event.event !== "tool.failed") return bubbles;
+  const { call_id: call, step, tool_name: name, preview } = event.data;
+  if (event.event === "tool.started") {
+    let at = bubbles.length - 1;
+    while (at >= 0 && !(bubbles[at].open && !bubbles[at].text && !bubbles[at].ref && !bubbles[at].draft)) at -= 1;
+    const started: StepView = { call, step, name, preview, state: "running", started: Date.now() };
+    // Before the turn's first words nothing is open yet: the steps open the place those words will take.
+    return at < 0 ? [...bubbles, { id: null, text: "", open: true, steps: [started] }] : bubbles.map((b, i) => (i === at ? { ...b, steps: [...(b.steps ?? []), started] } : b));
+  }
+  const state = event.event === "tool.completed" ? "done" : "failed";
+  return bubbles.map((b) => (b.steps?.some((s) => s.call === call) ? { ...b, steps: b.steps.map((s) => (s.call === call ? { ...s, state, ms: Date.now() - (s.started ?? Date.now()) } : s)) } : b));
+}
+
+// A step a newer core names that this app does not know reads as "other".
+const known = (step: string): ToolStep => (Object.hasOwn(STEP_DONE_WORD, step) ? (step as ToolStep) : "other");
+const svg = (cls: string, body: ComponentChildren) => <svg class={`step-icon ${cls}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{body}</svg>;
+const Done = () => svg("is-done", <><circle cx="12" cy="12" r="9" /><path d="m8.5 12 2.5 2.5 4.5-5" /></>);
+const Failed = () => svg("is-failed", <><circle cx="12" cy="12" r="9" /><path d="m9 9 6 6M15 9l-6 6" /></>);
+const Running = () => svg("is-running", <path d="M21 12a9 9 0 1 1-6.2-8.56" />);
+const Mark = ({ state }: { state: StepView["state"] }) => (state === "running" ? <Running /> : state === "failed" ? <Failed /> : <Done />);
+const Chevron = ({ open }: { open: boolean }) => svg(`step-chevron${open ? " is-open" : ""}`, <path d="m6 9 6 6 6-6" />);
+
+/** prompt-kit's TextShimmer: the live status word with a light passing over it. */
+export const Shimmer = ({ children }: { children: ComponentChildren }) => <span class="step-shimmer">{children}</span>;
+
+/**
+ * The steps before a reply: a summary row (what, total time) at the turn's left edge that opens to one row per step,
+ * each with its mark, name, time and input. While a step runs, the row says what is going on and how far along it is.
+ */
+export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
+  const running = [...steps].reverse().find((s) => s.state === "running"), [opened, setOpened] = useState<boolean | null>(null);
+  const open = opened ?? running !== undefined, failed = steps.some((s) => s.state === "failed");
+  const took = steps.reduce((sum, s) => sum + (s.ms ?? 0), 0), done = steps.filter((s) => s.state !== "running").length;
+  const name = (s: StepView) => STEP_DONE_WORD[known(s.step)];
+  if (steps.length === 1 && !running) {
+    const [one] = steps;
+    return (
+      <div class="steps is-one" data-testid="tool-steps">
+        <div class="steps-row"><Mark state={one.state} /><span class="steps-title">{name(one)}</span>{one.preview ? <code class="step-input one-line">{one.preview}</code> : null}{one.ms !== undefined ? <span class="steps-time">{stepTook(one.ms)}</span> : null}</div>
+      </div>
+    );
+  }
+  return (
+    <div class={`steps${open ? " is-open" : ""}`} data-testid="tool-steps">
+      <button type="button" class="steps-row" aria-expanded={open} onClick={() => setOpened(!open)}>
+        {running ? <Running /> : failed ? <Failed /> : <Done />}
+        {running ? <Shimmer>{STEP_WORD[known(running.step)]}</Shimmer> : <span class="steps-title">{name(steps[0])}{steps.length > 1 ? ` ${W.more(steps.length - 1)}` : ""}</span>}
+        <span class="steps-time">{running ? `${done}/${steps.length}` : stepTook(took)}</span>
+        <Chevron open={open} />
+      </button>
+      {open ? (
+        <ol class="steps-list">
+          {steps.map((s) => (
+            <li key={s.call} class={`step is-${s.state}`}>
+              <Mark state={s.state} />
+              <div class="step-body">
+                <div class="step-head"><span class="step-name">{name(s)}</span>{s.ms !== undefined ? <span class="steps-time">{stepTook(s.ms)}</span> : null}</div>
+                {s.preview ? <code class="step-input one-line">{s.preview}</code> : null}
+              </div>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </div>
+  );
+}

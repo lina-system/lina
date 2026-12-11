@@ -128,9 +128,11 @@ const ASSISTANT: &str = "INSERT INTO talk.messages (uid, source, agent_id, sessi
         role, scope, content, content_sha256, ts, tool_calls)
     VALUES ($1, 'agent', $2, $3, $3, $6, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5)
     ON CONFLICT (uid) DO NOTHING";
+/// A tool's result; `native.failed` when the engine said the call failed, so the history shows it failed.
 const TOOL: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
-        role, scope, content, content_sha256, ts, tool_call_id, tool_name)
-    VALUES ($1, 'agent', $2, $3, $3, $7, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5, $6)
+        role, scope, content, content_sha256, ts, tool_call_id, tool_name, native)
+    VALUES ($1, 'agent', $2, $3, $3, $7, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5, $6,
+        CASE WHEN $8 THEN '{\"failed\": true}'::jsonb END)
     ON CONFLICT (uid) DO NOTHING";
 
 pub fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> String {
@@ -153,9 +155,9 @@ pub(crate) async fn derived(tx: &Transaction<'_>, session: &Conversation, rows: 
                 let (u, calls) = (row_uid(&id, bubble), (!calls.is_empty()).then_some(Json(calls)));
                 tx.execute(ASSISTANT, &[&u, &agent, &conv, &content, &calls, &turn]).await?;
             }
-            Derived::Tool { id, call_id, name, content, failed: _ } => {
+            Derived::Tool { id, call_id, name, content, failed } => {
                 let u = row_uid(&id, 0);
-                tx.execute(TOOL, &[&u, &agent, &conv, &content, &call_id, &name, &turn]).await?;
+                tx.execute(TOOL, &[&u, &agent, &conv, &content, &call_id, &name, &turn, &failed]).await?;
             }
         }
     }

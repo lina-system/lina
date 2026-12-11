@@ -1,4 +1,5 @@
 import type { ComponentChildren, VNode } from "preact";
+import { CodeBlock } from "./kit/code-block";
 import { W } from "./words";
 
 export const Markdown = ({ text }: { text: string }) => <div class="md">{blocks(lines(text))}</div>;
@@ -42,7 +43,8 @@ function blocks(input: readonly string[], doc?: DocRules): VNode[] {
       let end = src.length, after = "";
       for (let i = at + 1; i < src.length; i++) { const m = close.exec(src[i]); if (m) { end = i; after = m[1].trim(); break; } }
       const body = src.slice(at + 1, end);
-      out.push(doc?.fence(fence[2].trim(), body, key) ?? <pre key={key} class="md-code"><code>{body.join("\n")}</code></pre>);
+      // A chat reply draws its code as a code block; a document's rules draw their own or the plain block.
+      out.push(doc ? (doc.fence(fence[2].trim(), body, key) ?? <pre key={key} class="md-code"><code>{body.join("\n")}</code></pre>) : <CodeBlock key={key} lang={fence[2].trim().split(/\s/)[0]} lines={body} />);
       if (after) src[end] = after;
       at = after ? end : end + 1; continue;
     }

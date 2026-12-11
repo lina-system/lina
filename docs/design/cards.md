@@ -24,6 +24,13 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
   - Owner to-dos complete by tapping the checkbox, or by a numbered chat reply from an authenticated owner client whose number points into a list sent to the owner.
   - Clarification questions (`clarify`) complete by tapping an option tile or sending an ordinary chat message (the card has no inline text field; `lina-core` takes the next chat message as the free-text answer).
   - Approval-floor cards complete **only** via an explicit approve or reject tap on the card itself; ordinary chat messages never count as approval.
+- **A yes to a question about an act.** A clarification question may name the act it asks about (`act`: a terminal command, or a tool and its target) and the choice that says yes (`yes`). That choice, tapped or typed as a chat reply, grants the act once in that conversation, as an approval card's approve does, so the act runs without a second card. A different command or target follows the rules as before. An act on the approval floor (`crates/lina-core/src/permissions/floor.rs`) never takes this grant: it asks on its own card right before it runs.
+
+  | Ground | Card codes |
+  | --- | --- |
+  | Direct billed spending | none today |
+  | Delivery to other people or public channels | `mail_send`, `secret_upload`, `secret_share` |
+  | Acts a backup cannot undo | `git_force_push`, `git_remote_delete`, `repo_delete`, `secret_delete`, `sql_drop`, `sql_truncate`, `sql_delete`, `format_filesystem`, `block_device` |
 - **Bulk recommendation.** While two or more non-approval questions with recommendations remain, an `"all the rest as recommended"` control appears under the options and settles each remaining recommended question into its own answered line. Cards without a recommendation and approval-floor cards stay open.
 - **Current behavior note.** Auto-proceeding unanswered non-floor questions on recommendation ([ARCHITECTURE.md](../../ARCHITECTURE.md#client-core-ux-contract)) is not wired in `lina-core` yet; open questions currently remain waiting until answered.
 

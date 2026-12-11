@@ -718,6 +718,88 @@ async fn the_stream_shows_each_tool_call_from_its_start_to_its_end() {
 }
 
 #[tokio::test]
+async fn the_history_keeps_the_tool_calls_before_a_reply_as_the_stream_named_them() {
+    let c = TurnCtx::new("tool_history").await;
+    let calls = json!({"type": "message", "id": "t1", "message": {"role": "assistant", "timestamp": 1, "content": [
+        {"type": "toolCall", "id": "h-1", "name": "search", "arguments": {"query": "notes"}},
+        {"type": "toolCall", "id": "f-1", "name": "read", "arguments": {"path": "plan.md"}},
+    ]}});
+    let stream = c
+        .post(&sending(&[
+            line_frame(calls),
+            tool_call("h-1", "search", json!({"query": "notes"})),
+            json!({"type": "line", "line": result_line("r1", "h-1", "search", false)}),
+            json!({"type": "line", "line": result_line("r2", "f-1", "read", true)}),
+            json!({"type": "line", "line": assistant_line("t2", Some(2), "Read.")}),
+        ]))
+        .await;
+    let live: Vec<(&str, &str, &str)> = stream
+        .iter()
+        .filter(|(e, _)| e == "tool.started")
+        .map(|(_, d)| {
+            (
+                d["call_id"].as_str().unwrap(),
+                d["step"].as_str().unwrap(),
+                d["preview"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        live,
+        [
+            ("h-1", "memory", "notes"),
+            ("f-1", "reading_a_file", "plan.md")
+        ],
+        "{stream:?}"
+    );
+    c.settled(1).await;
+    let hist = c.history().await;
+    let reply = hist["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["content"] == "Read.")
+        .unwrap_or_else(|| panic!("{hist}"));
+    let kept: Vec<(&str, &str, &str, &str, &str)> = reply["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .iter()
+        .map(|t| {
+            (
+                t["call_id"].as_str().unwrap(),
+                t["tool_name"].as_str().unwrap(),
+                t["step"].as_str().unwrap(),
+                t["preview"].as_str().unwrap(),
+                t["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("h-1", "search", "memory", "notes", "done"),
+            ("f-1", "read", "reading_a_file", "plan.md", "failed")
+        ],
+        "{reply}"
+    );
+    assert!(
+        reply["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["ms"].is_u64()),
+        "{reply}"
+    );
+    let user = hist["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap();
+    assert!(user.get("tools").is_none(), "{user}");
+}
+
+#[tokio::test]
 async fn a_read_whose_result_line_comes_in_a_rewrite_is_a_source() {
     let c = TurnCtx::new("read_rewrite").await;
     let call = json!({"type": "message", "id": "t1", "message": {"role": "assistant", "timestamp": 1, "content": [{"type": "toolCall", "id": "f-1", "name": "read", "arguments": {"path": "plan.md"}}]}}).to_string();
@@ -1083,4 +1165,39 @@ async fn a_failed_call_that_already_wrote_text_is_not_asked_again() {
     ]);
     let (_, retries) = scripted("heard", json!([frames])).await;
     assert_eq!(retries, 0);
+}
+
+#[tokio::test]
+async fn a_call_made_by_the_turns_last_words_stays_with_them() {
+    let c = TurnCtx::new("tool_last_words").await;
+    let said_and_called = json!({"type": "message", "id": "t1", "message": {"role": "assistant", "timestamp": 2, "content": [
+        {"type": "text", "text": "Looking."},
+        {"type": "toolCall", "id": "f-1", "name": "read", "arguments": {"path": "plan.md"}},
+    ]}});
+    c.post(&sending(&[
+        json!({"type": "line", "line": assistant_line("t0", Some(1), "First.")}),
+        line_frame(said_and_called),
+        json!({"type": "line", "line": result_line("r1", "f-1", "read", false)}),
+    ]))
+    .await;
+    c.settled(1).await;
+    let hist = c.history().await;
+    let steps = |text: &str| {
+        hist["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["content"] == text)
+            .unwrap_or_else(|| panic!("{hist}"))
+            .get("tools")
+            .map(|t| {
+                t.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t["call_id"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            })
+    };
+    assert_eq!(steps("Looking."), Some(vec!["f-1".to_owned()]), "{hist}");
+    assert_eq!(steps("First."), None, "{hist}");
 }

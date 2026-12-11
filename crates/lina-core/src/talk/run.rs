@@ -244,7 +244,7 @@ struct Answering {
     bubbles: usize,
 }
 
-fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
+pub(crate) fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let (preview, step) = match ENGINE_TOOLS.iter().find(|(n, ..)| *n == call.name) {
         Some((_, step, key)) => (args[*key].as_str().map(preview).unwrap_or_default(), *step),

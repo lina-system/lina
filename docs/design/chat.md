@@ -1,0 +1,107 @@
+# The chat window
+
+Layout and rendering rules for an agent's chat in `lina-app`, at every window size. Card contents and controls are in
+[cards.md](cards.md). The styles are in `app/src/chat.css`; `app/tests/chat-layout.spec.ts` checks the rules on the
+drawn page.
+
+## Column
+
+- One message column, centred in the space between the sidebars, at most 760 px wide. When the right panel opens, the
+  column centres again in the space that is left.
+- The thread keeps a scrollbar gutter on both sides, so a drawn scrollbar does not move the column off centre.
+
+## One left edge
+
+- Everything an agent turn produces starts at the column's left edge: text, tables, code, tool steps, question cards
+  (open and answered), task chips, approval cards (open and settled).
+- On a wide window, the agent's face hangs in the gutter left of the column, and the name sits beside it on the first row.
+- On a phone, the face and the name sit on a row above the turn, and the content below starts at the same x as the face.
+- A turn that continues after a card does not repeat the face and the name.
+
+## Widths
+
+- Text, tables, code, question and approval cards, and the composer span the column.
+- The tool-steps summary is as wide as its content, at the same left edge.
+- Other cards keep their own width, at the same left edge.
+- The owner's messages are bubbles on the right, at most 75% of the column.
+
+## Spacing
+
+All spacing is on an 8 px scale.
+
+| Between | Space |
+| --- | --- |
+| Two turns, a day label and a turn | 32 px |
+| Blocks inside one turn (text, cards, tool steps) | 16 px |
+| A label and its item (name and first block, block and time) | 8 px |
+| Paragraphs inside a reply | 8 px |
+| A table or code block and the text around it | 16 px |
+
+## Corners
+
+| Radius | Used by |
+| --- | --- |
+| `--r-card` (20 px) | Cards in the chat, the composer, the owner's bubble |
+| `--r-block` (12 px) | Blocks inside a turn: tables, code, tool steps |
+| `--r-pill` | Chips and the buttons of a card |
+
+## Composer
+
+- The composer is one surface the column's width, floating 16 px above the bottom of the window (8 px above the bottom
+  strip on a phone).
+- A slim progress row runs across its top when an agent works on a goal: the goal's name and, once it has a plan, its
+  verified tasks out of its planned ones (`13/42`). Never the goal's sentence. Below it, the text field and a 44 px send
+  button share one row.
+- The thread scrolls under the composer. Nothing of the thread shows at its rounded corners or in the strip below it.
+- The docked approval card with its kind label, the composer, and the button back to the latest are one floating layer.
+  The layer is opaque. What scrolls under it fades out over its top edge (16 px), and the layer keeps 8 px of its own
+  page above the docked label. No part of the layer overlaps another.
+
+## Approval card
+
+- The chat's newest approval still waiting on the owner docks above the composer: the same width and centre, 16 px
+  above it, also when messages came after it. The thread scrolls under it. Another agent's approval never takes this
+  chat's dock.
+- Its two buttons split the card's width.
+- Once answered, the approval is drawn settled in the turn where it was asked.
+
+## Back to the latest
+
+- When the owner has scrolled up, a round button returns to the newest message and counts what arrived meanwhile.
+- It sits at the column's right edge, 8 px above the floating layer: above a docked approval card, else above the
+  composer. It never overlaps the composer.
+
+## Rendering
+
+- Streamed text appends at the end. Earlier blocks do not move or reflow.
+- Cards appear at their final size.
+- Messages already in the history do not play an arrival animation when a window opens. Only a message that arrives
+  while the window is open fades in, in place.
+- The view follows new messages only while the owner is at the bottom. While a reply grows, it follows smoothly and lets
+  go as soon as the owner scrolls up. Opening a chat, sending, and the button back to the latest move at once.
+- On a phone, a push into a chat or a pop back moves the whole screen sideways only. Reduced motion skips the
+  transition.
+
+## Parts
+
+The code of these parts is in `app/src/kit/`; where it comes from is recorded in [../licenses.md](../licenses.md).
+
+- **Tool steps.** The tools an agent used before a reply sit above that reply. The core keeps them in the conversation
+  history (`tools` on a history message: step, input, done or failed, time), so a reopened chat draws them as the live
+  turn did. One finished step is one row: mark, name, input, time. Several make a summary row (the first step's name,
+  how many more, total time) that opens to one row per step. While a step runs, the row says what is going on, how many
+  steps are done, and opens by itself.
+- **Code.** A head row with the language and a copy button, then numbered lines. The numbers are not part of the text that
+  is copied or selected.
+- **Tables.** A header row, stripes, numbers aligned right, and sideways scrolling inside the table's own box.
+- **Question chips.** The options of a question are round chips. The recommended option is filled and marked with a
+  star.
+- **Approval card.** What it is for in small words, the item in large words, who asks and where, then two buttons.
+- **Kind label.** Where the core attaches one (`kind_label`, see [cards.md](cards.md#kind-label)), a small pill sits
+  8 px above the reply or card it belongs to, at the same left edge, also above a docked approval card. A turn without
+  one draws nothing in its place.
+
+## Words
+
+The UI text rule applies: data, short labels, real errors and the live status of what an agent is doing. No
+explanatory lines, helper text or decorative badges.
