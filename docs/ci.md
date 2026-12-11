@@ -44,3 +44,5 @@ The `dev` merge queue verifies every merge commit before it lands on `dev`, so `
 - Rust toolchains are pinned per workspace: `rust-toolchain.toml` (`1.100.1`) for the core workspace, `engine/rust-toolchain.toml` (`nightly-2026-11-08`) for the engine, and `app/native/rust-toolchain.toml` (`1.99.1`) for the native app skeleton. `check_rust_toolchain_pin.sh` fails if a workflow or script overrides the toolchain with `cargo +...`, `rustup toolchain install <version>`, or `RUSTUP_TOOLCHAIN=...`.
 - Release notes and public text check: `node app/scripts/check-personal-data.ts --files README.md CHANGELOG.md`.
 - Release archives in `release.yml`: `lina-core-<version>-linux-x86_64.tar.gz` and `lina-core-<version>-linux-arm64.tar.gz` (`lina-core`, `lina-node`, `lina-telegram`, `lina-engine`, `skills/`, `store/initdb`, `licenses/`), `lina-engine-<version>-macos-arm64.tar.gz` (`lina-engine`, `licenses/`), and `lina-app-<version>.tar.gz` (`app/`, `licenses/`), plus `SHA256SUMS` and build provenance attestations.
+
+<!-- deliberate old-name negative test: lina-runner -->
