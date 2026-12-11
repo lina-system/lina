@@ -131,10 +131,10 @@ async fn item_talk(
 
 async fn item_history(State(app): AppState, Path(id): Path<String>) -> JsonRes<History> {
     let (_, agent, conversation) = item_place(&app, &id).await?;
-    let store = &app.services.store;
+    let services = &app.services;
     let history = match conversation {
-        Some(conversation) => Some(talk::history::history_of(store, &agent, conversation).await),
-        None => talk::history::history(store, &agent).await.transpose(),
+        Some(conversation) => Some(talk::history::history_of(services, &agent, conversation).await),
+        None => talk::history::history(services, &agent).await.transpose(),
     };
     match history {
         Some(history) => Ok(Json(history.map_err(Refusal::store)?)),
@@ -472,7 +472,7 @@ async fn stopped(mut stops: broadcast::Receiver<AgentId>, agent: AgentId) {
 
 async fn history(State(app): AppState, Path(agent): Path<String>) -> JsonRes<History> {
     let agent = AgentId::new(agent);
-    talk::history::history(&app.services.store, &agent)
+    talk::history::history(&app.services, &agent)
         .await
         .map_err(Refusal::store)?
         .map(Json)

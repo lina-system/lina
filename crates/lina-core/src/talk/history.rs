@@ -1,14 +1,20 @@
 //! What the history of a conversation shows: its stored messages in the order they were said, the questions its calls
 //! put to the person, and the messages of its running turn that those do not show yet.
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::run::tool_call;
 use super::{AGENT, CONVERSATION};
-use crate::store::{AgentId, Store, StoreError, Transaction};
+use crate::model::Call;
+use crate::services::Services;
+use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::point::Pointer;
+use crate::tools::Tools;
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
 /// user rows but the core's notes and digests, what complete and interrupted turns said with text, and every row of no
@@ -24,9 +30,10 @@ use crate::talk::point::Pointer;
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
 /// carries the state of its turn, of a failed one its cause and when its usage limit resets, and the one of a to-do's
 /// answer turn the item it answers.
-const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, target, code, data, answers, cause, resets_at
+const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, pointer, question, state, target, code, data, answers,
+        cause, resets_at
     FROM (
-        SELECT place, message_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
+        SELECT place, message_id, turn_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
             CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
             NULL::jsonb AS data, answers,
             CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at
@@ -46,7 +53,7 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
             OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
         UNION ALL
-        SELECT turns.seq, carrier.message_id, calls.asked_at, calls.call_id, calls.question ->> 'kind',
+        SELECT turns.seq, carrier.message_id, calls.turn_id, calls.asked_at, calls.call_id, calls.question ->> 'kind',
             calls.question ->> 'what', extract(epoch FROM calls.asked_at)::float8, NULL,
             jsonb_build_object(
                 'options', calls.question -> 'options',
@@ -66,6 +73,16 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
                 ORDER BY message_id LIMIT 1) AS carrier
         WHERE calls.agent_id = $1 AND calls.conversation_id = $2::uuid AND calls.question IS NOT NULL) AS history
     ORDER BY place, message_id, asked_at NULLS FIRST";
+
+/// The calls the conversation's ended turns made, each in the assistant row that made it, and their results, in the
+/// order they were stored: a call row is stored when the engine makes the call and its result row when the result
+/// comes back, so the two times give how long the call took.
+const USED: &str = "SELECT messages.message_id, messages.turn_id, messages.role, messages.tool_calls, messages.tool_call_id,
+        coalesce((messages.native ->> 'failed')::boolean, false) AS failed, extract(epoch FROM messages.ts)::float8 AS ts
+    FROM talk.messages JOIN talk.turns ON turns.turn_id = messages.turn_id
+    WHERE messages.agent_id = $1 AND messages.session_id = $2 AND turns.state IN ('complete', 'interrupted')
+        AND ((messages.role = 'assistant' AND messages.tool_calls IS NOT NULL) OR messages.role = 'tool')
+    ORDER BY messages.message_id";
 
 /// Assistant text of the conversation's running turn. [`HISTORY`] hides it until the turn ends.
 const RUNNING_REPLY: &str = "SELECT messages.uid, messages.content
@@ -100,8 +117,26 @@ pub struct History {
     reply: Option<Vec<Draft>>,
 }
 
+/// A tool call an ended turn made before a message, as the live `tool.started` frame named it, and how it ended.
+#[derive(Serialize)]
+struct Used {
+    call_id: String,
+    tool_name: String,
+    step: &'static str,
+    preview: String,
+    /// `done`, or `failed` when the call failed or its turn ended before its result came back.
+    state: &'static str,
+    /// How long the call took, when its result came back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ms: Option<u64>,
+}
+
 #[derive(Serialize)]
 pub(crate) struct Entry {
+    #[serde(skip)]
+    message_id: i64,
+    #[serde(skip)]
+    turn_id: Option<Uuid>,
     id: String,
     pub(crate) role: String,
     pub(crate) content: String,
@@ -129,14 +164,19 @@ pub(crate) struct Entry {
     /// With a usage limit whose end is known: that time, in Unix seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     resets_at: Option<i64>,
+    /// On an assistant message only: the tool calls its turn made before it, which the history shows as steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<Used>>,
 }
 
 /// The app conversation's messages in the order they were said, or None when the core serves no such agent: the
 /// owner's, what complete and interrupted turns said, the messages that point, and each question a call put to the
 /// person in its place; a call row with no text and the tool rows stay out. `reply` is what the running turn has said
 /// that this list does not show yet.
-pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, StoreError> {
-    store
+pub async fn history(services: &Services, agent: &AgentId) -> Result<Option<History>, StoreError> {
+    let tools = Tools::described(services, agent);
+    services
+        .store
         .scoped(agent, async |transaction| {
             if transaction
                 .query_opt(AGENT, &[&agent.as_str()])
@@ -151,7 +191,7 @@ pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, 
                 .map(|row| row.get(0));
             let (session_id, messages, reply) = match conversation {
                 Some(id) => {
-                    let (messages, reply) = shown(transaction, agent, id).await?;
+                    let (messages, reply) = shown(transaction, agent, id, &tools).await?;
                     (Some(id.to_string()), messages, reply)
                 }
                 None => (None, entries(transaction, agent, None).await?, None),
@@ -167,13 +207,15 @@ pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, 
 }
 
 pub async fn history_of(
-    store: &Store,
+    services: &Services,
     agent: &AgentId,
     conversation: Uuid,
 ) -> Result<History, StoreError> {
-    store
+    let tools = Tools::described(services, agent);
+    services
+        .store
         .scoped(agent, async |transaction| {
-            let (messages, reply) = shown(transaction, agent, conversation).await?;
+            let (messages, reply) = shown(transaction, agent, conversation, &tools).await?;
             Ok(History {
                 agent: agent.as_str().to_owned(),
                 session_id: Some(conversation.to_string()),
@@ -184,12 +226,13 @@ pub async fn history_of(
         .await
 }
 
-/// The messages and `reply` of one conversation. When the messages say the turn is running and it has ended before
-/// `reply` was read, the read is done once more and that read sees the stored rows.
+/// The messages, with the steps of their turns, and `reply` of one conversation. When the messages say the turn is
+/// running and it has ended before `reply` was read, the read is done once more and that read sees the stored rows.
 async fn shown(
     transaction: &Transaction<'_>,
     agent: &AgentId,
     conversation: Uuid,
+    tools: &Tools,
 ) -> Result<(Vec<Entry>, Option<Vec<Draft>>), StoreError> {
     let session = conversation.to_string();
     let mut messages = entries(transaction, agent, Some(&session)).await?;
@@ -203,6 +246,7 @@ async fn shown(
         messages = entries(transaction, agent, Some(&session)).await?;
         reply = draft(transaction, &session).await?;
     }
+    with_tools(transaction, agent, &session, tools, &mut messages).await?;
     Ok((messages, reply))
 }
 
@@ -238,6 +282,8 @@ pub(crate) async fn entries(
         .await?
         .iter()
         .map(|row| Entry {
+            message_id: row.get("message_id"),
+            turn_id: row.get("turn_id"),
             id: row.get("uid"),
             role: row.get("role"),
             content: row.get("content"),
@@ -257,6 +303,79 @@ pub(crate) async fn entries(
             answers: row.get("answers"),
             cause: row.get("cause"),
             resets_at: row.get("resets_at"),
+            tools: None,
         })
         .collect())
+}
+
+/// Puts each call an ended turn made on the first message of that turn after it, else on the turn's last message
+/// before it. A call that asked the person is left out: its question is shown in its place.
+async fn with_tools(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    session: &str,
+    tools: &Tools,
+    messages: &mut [Entry],
+) -> Result<(), StoreError> {
+    let asked: HashSet<&str> = messages
+        .iter()
+        .filter(|m| m.role != "user" && m.role != "assistant")
+        .map(|m| m.id.as_str())
+        .collect();
+    let mut made: Vec<(i64, Uuid, f64, Used)> = Vec::new();
+    for row in transaction
+        .query(USED, &[&agent.as_str(), &session])
+        .await?
+    {
+        let (message_id, turn_id, at): (i64, Uuid, f64) =
+            (row.get("message_id"), row.get("turn_id"), row.get("ts"));
+        if row.get::<_, String>("role") == "tool" {
+            let call: Option<String> = row.get("tool_call_id");
+            if let Some((.., started, used)) = made
+                .iter_mut()
+                .find(|(.., used)| Some(&used.call_id) == call.as_ref() && used.ms.is_none())
+            {
+                used.state = if row.get("failed") { "failed" } else { "done" };
+                used.ms = Some(((at - *started).max(0.0) * 1000.0).round() as u64);
+            }
+            continue;
+        }
+        let Some(Json(calls)) = row.get::<_, Option<Json<Vec<Call>>>>("tool_calls") else {
+            continue;
+        };
+        for call in calls
+            .iter()
+            .filter(|call| !asked.contains(call.id.as_str()))
+        {
+            let named = tool_call(tools, call);
+            made.push((
+                message_id,
+                turn_id,
+                at,
+                Used {
+                    call_id: named.call_id,
+                    tool_name: named.tool_name,
+                    step: named.step.as_str(),
+                    preview: named.preview,
+                    state: "failed",
+                    ms: None,
+                },
+            ));
+        }
+    }
+    for (message_id, turn_id, _, used) in made {
+        let said = |m: &Entry| m.role == "assistant" && m.turn_id == Some(turn_id);
+        let at = messages
+            .iter()
+            .position(|m| said(m) && m.message_id > message_id)
+            .or_else(|| {
+                messages
+                    .iter()
+                    .rposition(|m| said(m) && m.message_id < message_id)
+            });
+        if let Some(at) = at {
+            messages[at].tools.get_or_insert_with(Vec::new).push(used);
+        }
+    }
+    Ok(())
 }
