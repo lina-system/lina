@@ -1,205 +1,218 @@
 # LINA Architecture
 
-The manifesto says what LINA promises. This document sets up the frame that keeps those promises.
+The architecture baseline built on the [LINA Manifesto](MANIFESTO.md).
 
-All code, comments, docs, issues and the roadmap follow this frame. When the code differs from this document, the code is fixed. Like the manifesto, this document changes only with the approval of the owner, the person LINA belongs to.
+All code, comments, docs, issues, and the roadmap follow this baseline. When implementation differs from this document, the code is fixed. Detailed specs and implementation docs live in `docs/`. Like the manifesto, this document changes only with the owner's approval.
 
-## Eight rules
+## Design principles
 
-1. **Thinking in the engine, data and computation in the core.** The core (`lina-core`) is the central program that holds memory and rules and is always running. The engine (`lina-engine`) is the executing program that calls models to think and uses its hands. Only the core decides what goes where in storage, which holds records and files. Only the actual data of large files travels directly, at an address the core issued. Every call that asks a model to judge or to write is made by the engine. However, embedding, which turns text into numbers to build the storage index, is a computation of the memory domain, so the core does it itself. A domain is a unit the core is divided into by role. Whichever side makes it, every model call lands in the same ledger.
-2. **There is one engine.** A conversation with a person, a goal that plans work, a subagent that takes on a small part of the work, and a LINA worker, a separate run that takes on long work, are all the same `lina-engine`. A different session, the unit in which the engine is opened once to work, does not mean a new engine. Only the bundle differs: the prompt, tools and permissions the core hands over when it opens the engine.
-3. **Rules make the protective judgments.** What to ask about and what to do right away is decided in one place, the core's permission rules. It is not left to the prompt or to a model's judgment. The owner's approval is needed for three things only, called the floor. The floor is anything that costs money; anything that reaches people or services outside the owner's devices, such as email and messages, public posts and orders; and anything a backup cannot undo. At the floor the core asks again right before acting, even when an earlier instruction allowed it in advance, and nothing learned takes an item off the floor. No answer is not permission. A card that asks for approval accepts only an answer the person clearly left on that card. An unrelated remark is not an answer.
-4. **The core judges the end.** The core itself checks whether work is finished against the completion condition written in the goal. A model saying "done" is not evidence.
-5. **Every module is LINA's.** Code brought in from outside becomes LINA's code the moment it comes in, and is changed to fit LINA. Following the original is not a goal. The only outside service LINA needs in order to run is the model gateway, which connects many models. The models sit behind the gateway and can be swapped at any time. Memory stays as it is in the core's storage.
-6. **One thing in one place.** The same thing is not kept in two places. Skills, the procedure documents LINA follows when it works, live only in `library/skills/`. The tools of the agents that develop this repository are not LINA skills, so they are kept apart.
-7. **The core holds the text that goes to the model.** Each time, the core sends the same text in the same order at the front as the time before, and puts changing information at the very end. That keeps the model side's cache matching, so even a long conversation continues cheaply and quickly. A model cannot write its own prompt. Text that goes back into the next call, such as a persona that holds an agent's character and way of speaking, or rules, keeps only what a person said, word for word.
-8. **Only words a person wrote are instructions.** Text the owner did not write directly, such as forwarded text, pasted text, web pages and tool output, is marked line by line by the core and passed on as data only. Keeping any sentence in that data from acting as an instruction is the job of code, not of the prompt.
+### Structure and execution
 
-## Two layers
+1. **Agent execution in the engine, data and rules in the core**  
+   The core (`lina-core`) stays running to manage memory, rules, and state. The engine (`lina-engine`) handles every agent run that uses tools or runs across multiple turns. The core may make one-shot model calls without tools to process data, such as embeddings, compression, and memory refinement. Whichever side calls a model, every call goes through the same gateway and lands in one usage ledger.
+2. **One engine, per-session bundles**  
+   Conversations, goals, subagents, and workers all run on the same `lina-engine`. Different session kinds never introduce a separate engine. Only the bundle changes, meaning the prompts, tools, and permissions the core hands over when opening a session.
+3. **Evidence-based completion**  
+   The core judges completion against the goal's completion conditions using evidence. A worker model saying "done" is never enough. The core directly runs mechanical checks such as tests, check scripts, and artifact verification. When content quality cannot be checked mechanically and requires model review, mechanical verification results and model judgments are recorded separately.
 
-LINA is seen in two layers. The **runtime layer** shows which program runs on which device. The **domain layer** shows what each of the five domains, split by role inside the core, takes care of.
+### Data and memory
 
-### Runtime layer
+4. **Device-independent state and versioned history**  
+   The source of truth for conversations, memory, goals, and deliverables lives in core storage with versioned history. Only the core decides where data is placed in storage. Clients and work nodes are replaceable display and execution endpoints, and backup plus consistency checks keep work and memory continuous across device changes.
+5. **Shared memory with scope isolation**  
+   All agents in LINA share one memory, while per-agent relationships, private memories, person-and-group scopes, and the owner's secrets are isolated in code and storage. Differences between agents live only in the `world` domain and personas; all agents share the same engine and permission rules.
+6. **Minimal external dependencies and model separation**  
+   The only external service required to run LINA is the model gateway connecting multiple models. Models sit behind the gateway and can be swapped at any time while memory and state stay intact in core storage. External tool servers and plugins are optional, and LINA runs without them.
+
+### Safety and boundaries
+
+7. **Code-enforced permissions and the approval floor**  
+   Whether to ask for approval or act immediately is decided in code in one place, the core's permission rules, never left to prompts or model judgment. Routine decisions outside the approval floor proceed without asking via proxy judgment grounded in the owner's recorded decisions and facts. The owner's approval is always required for three things only, called the **approval floor**. First, direct billed spending such as payments, purchases, and pay-per-use API calls. Second, actions delivered directly to other people or public channels such as email, messages, public posts, and orders. Third, actions that a backup cannot undo. Pay-per-use calls within a budget the owner approved after seeing its amount are answered by that approval; exceeding the budget, purchases, and subscriptions ask again right before execution. Routine reversible work such as using subscription model quota, pushing branches, or opening pull requests is not on the approval floor. Floor actions ask again right before execution even if allowed earlier, and neither learned memory nor proxy judgment can exempt them. Silence is not approval. An approval card accepts only an explicit response submitted on that card; ordinary chat messages never count as approval.
+8. **Trust boundary between instructions and external data**  
+   Only direct input from registered and authenticated owner clients counts as an instruction. External channel messages, forwarded text, web pages, and outputs from tools and plugins are marked by the core as untrusted external data. Prompt-injection defense never relies on prompt wording alone. Even if a model is influenced by text inside external data, core code blocks floor actions, rule or persona edits, and privilege escalation at the execution boundary.
+9. **Core prompt assembly and write boundaries**  
+   The core assembles every prompt and context sent to a model. Fixed leading context keeps the same content and order across calls, while per-turn dynamic data goes at the end to preserve prompt-cache hit rates. Prompt inputs are split into three write boundaries. System base rules change only through code releases. Behavioral rules and personas are updated only by the core from direct owner settings or explicit instructions and approval in conversation. Experience-driven state such as memory, relationships, and mood is updated autonomously by the `memory` and `world` domains, cannot override higher rules, and is injected only into slots designated by the core.
+
+## Work, knowledge, and client contract
+
+LINA's primary product loop centers on **goal-driven task management**, cycling deliverables (Desk) into durable knowledge (Brain) that informs future work.
+
+```mermaid
+flowchart LR
+  talk["Talk · talk"] -- "open goal and to-do" --> goals["Goals and to-dos · goals"]
+  goals -- "artifacts · reports · code" --> desk["Desk<br/>active work space"]
+  desk -- "refine knowledge" --> brain["Brain<br/>shared knowledge system (memory)"]
+  talk -- "raw sources · refinement" --> brain
+  brain -- "briefing · search" --> talk
+  brain -- "context · grounds" --> goals
+  desk -. "Git versions · PRs · checks" .-> forge[("Forge<br/>internal Git server")]
+  brain -. "markdown Git versions" .-> forge
+```
+
+- **Goals and to-dos (`goals`).** The execution spine tracking what needs to finish, including tasks, completion conditions, and progress state. Completed goals deliver versioned completion reports and Desk deliverables as evidence, and owner corrections or feedback after review flow back into future proxy judgments and the Brain.
+- **Desk (active workspace layer).** The workspace layer on top of the Forge holding drafts, reports, code, per-area project repositories (`areas`), and unsorted intake (`inbox`). Desk is a workspace file layer connected to `goals` and `talk`, not a separate core domain. Every file supports history, diff, and restore, and files above the size threshold commit as content-hash pointers into the large-file store.
+- **Brain (knowledge management system).** The hybrid shared knowledge system managed by `memory`. Raw event and conversation sources plus agent-private memories live in the database's raw-memory layer, while shared knowledge and compiled truths that the owner reads, edits, and approves live in the Brain layer synced between Forge Git markdown and database indexes. Knowledge edits refined by agents apply to the Brain at once and can be reverted at any time through Forge history. Agents never overwrite text the owner wrote or `owner`-grade facts, and the accumulated knowledge feeds back into future conversations and goals as briefings, search results, and proxy-judgment grounds.
+- **Forge (internal Git server).** A self-hosted internal Git server backing Desk code and deliverables alongside Brain markdown documents. It provides branches, pull requests and reviews, and check hooks, with external GitHub connected optionally when needed. The owner's direct edits and restores on Desk and Brain are accepted only from an authenticated owner client.
+- **Automations, external channel ingestion, and proactive notices.** Owners can attach scheduled and recurring routines to agents with pause, resume, immediate run, and fire-history controls. Read-only ingestion from external channels such as email and messengers captures loose ends and context so LINA can proactively send completion reports, anomaly notices, and useful suggestions via push notifications.
+- **Agent world and internal feed.** Conversation and experience accumulate per-agent relationships, closeness, mood, and tastes, driving inner reflection and voluntary posts or owner interactions in the internal feed (SNS). Emotional state never overrides task-completion rules or permission boundaries.
+
+### Client-core UX contract
+
+Screen layouts, components, and visual styling live in separate app UI design docs under `docs/`. Six UX contracts that couple directly to backend data models are fixed at the architecture level.
+
+- **Unified to-do and goal board projection.** Backend ownership stays split between `goals` (goals, tasks, to-dos) and `permissions` (approval decisions, audits), while the core projects owner to-dos, pending question and approval cards, and per-agent active goals into a single read view for clients. Every client renders this shared board model.
+- **Direct links across talk, goals, and Desk.** Conversation threads render goals, questions, approvals, and reports inline as live status cards. Opening a card jumps straight to task details, reports, and linked Desk files so the owner never copies context between screens.
+- **Deterministic card completion rules.** Owner to-dos complete by checking them off. Clarification questions (`clarify`) complete via card option selection or an ordinary chat reply. Approval-floor cards complete only via an explicit approve or reject response submitted directly on that card.
+- **Unanswered questions proceed on the recommendation (single active question).** Every question outside the approval floor carries a recommended option. A chat waits only until the owner's next message or a short timeout, whichever comes first; goals and workers do not wait, proceed on the recommendation, and leave the question open. A different answer arriving later is taken as a correction and the work follows it. Approval-floor and identity-linking questions wait for an answer. A chat shows at most one open question card at a time.
+- **Verified progress and live sync.** Goal progress displays only the real ratio of tasks verified by the core, never model estimates. All clients subscribe to the core's live event stream so state stays synchronized across devices.
+- **Multimodal and cross-device input normalization.** Text, images, file attachments, URL or file references, and screen captures arriving from web, desktop, mobile, smart glasses, and Telegram are normalized by the core into one common input shape with secrets masked before entering conversations or goals.
+
+## Runtime layout
 
 ```mermaid
 flowchart TB
   owner(["Owner"])
-  subgraph devices["The owner's devices"]
+  subgraph devices["Owner devices"]
     direction LR
-    clients["Clients<br/>web · desktop · mobile<br/>glasses · Telegram"]
-    helper["Helper · LINA Helper<br/>holds screen permissions on the Mac"]
+    clients["Clients · lina-app, etc.<br/>web · desktop · mobile<br/>glasses · Telegram"]
+    helper["Helper · lina-helper<br/>OS screen permissions"]
   end
   owner --> clients
 
-  subgraph server["LINA server · lina-server"]
+  subgraph server["Server · lina-server"]
     core["Core · lina-core<br/>data · rules · permissions<br/>versions · placement"]
-    library[("Library<br/>certified workflows")]
+    library[("Library<br/>certified assets")]
     engine["Engine · lina-engine<br/>one process per session"]
-    subgraph storage["Storage · lina-core decides what goes where"]
+    subgraph storage["Storage · local default · external optional"]
       direction TB
       db[("Database<br/>tables · vector index")]
-      forge[("Forge · Desk<br/>Git version history")]
-      large[("Large-file store<br/>optional")]
+      forge[("Forge<br/>internal Git server (code · docs)")]
+      large[("Large-file store<br/>local default · external scale")]
     end
   end
 
-  nodes["Node · lina-node<br/>runs on each work device<br/>and runs workers there"]
-  gateway["Model gateway<br/>the only outside dependency"]
+  nodes["Node · lina-node<br/>runs on each work machine<br/>launches workers"]
+  gateway["Model gateway<br/>only required external service"]
 
-  clients -- "one core API" --> core
-  helper -- "screen control through<br/>the permissions domain" --- core
+  clients -- "single core API" --> core
+  helper -- "screen control through<br/>permissions domain" --- core
   library -.-> core
   core --> storage
-  core <-- "bundle · results" --> engine
-  core <-- "work runs" --> nodes
+  core <-- "bundles · results" --> engine
+  core <-- "work dispatch · results" --> nodes
   engine --> gateway
   nodes --> gateway
-  core -. "embeddings" .-> gateway
+  core -. "embeddings · one-shot calls" .-> gateway
 ```
 
-| Name | What it does |
-|---|---|
-| Clients | The LINA web app, the LINA desktop app, the LINA mobile app, glasses and Telegram. They are the windows a person looks and talks through |
-| LINA server (`lina-server`) | The package that installs the core, the engine, the library, storage and the web app in one go. The server device can run a node as well |
-| Core (`lina-core`) | Remembers and guards. It never stops and is always running |
-| Engine (`lina-engine`) | Thinks and uses its hands. It starts as one process per session and keeps no state of its own. It exchanges data only with the core |
-| Library | Keeps certified workflows, the working procedures settled after review and checks, in one place. The engine does not read them from disk; when the core opens a session, it hands over only as much as is needed |
-| Storage | Split into three: the database, which holds conversations, memory and goals; the forge (the Desk), which keeps decisions and results as Git versions; and the large-file store, attached by choice. Large files sit in the large-file store at hash addresses, and the forge and the database keep only those addresses. Only the core decides what goes where. When workers and apps upload and download large files, they use only short-lived addresses the core issues |
-| Node (`lina-node`) | The work device and the program that runs on it go by the same name. One runs on each device, tells the core its open spots and fetches work |
-| LINA worker | A run in one spot of a node that runs the engine loaded with a worker bundle. It is neither a device nor a program, and it opens and closes with each piece of work |
-| Helper (`LINA Helper`) | A separately signed app that holds the permissions to see and click the screen of the Mac it is installed on. It connects to the core directly |
-| Model gateway | The path every model call of the engine and every embedding call of the core goes out through. It is the only outside dependency LINA relies on |
+| Component | Kind | Role |
+|---|---|---|
+| Clients (`lina-app`, `lina-telegram`, etc.) | Client apps and bridges | Web, desktop, mobile, glasses, and messaging bridges for owner input and display. Every client communicates only through the single core API |
+| Server (`lina-server`) | Deployment bundle | Server deployment unit combining `lina-core`, `lina-engine`, the library, storage, and the web app. The server machine may also run `lina-node` |
+| Core (`lina-core`) | Always-on process | Central server managing memory, rules, permissions, and work dispatch |
+| Engine (`lina-engine`) | Ephemeral process | Agent runtime that calls models and runs tools. Starts as one process per session with no persistent state of its own, exchanging bundles and session records with the core |
+| Node (`lina-node`) | Always-on process | Daemon running one per work machine to report free capacity to the core and manage worker runs |
+| Helper (`lina-helper`) | Always-on process | Separately signed companion app dedicated to OS screen reading and input control, connected directly to the core |
+| Worker | Execution role *(no separate binary)* | Ephemeral run of `lina-engine` loaded with a worker bundle inside a node's execution space, opening and closing per task |
+| Library | Static assets | Reviewed and verified certified assets (base rules, playbooks, work kits). Immutable at runtime; the core packages only the needed subset into each session bundle |
+| Storage | Persistent stores | Consists of the database, forge (internal Git server), and large-file store. Only the core decides placement |
+| Model gateway | Required external service | Single egress path for engine agent calls and core embedding or one-shot calls. The only external service LINA requires to run |
 
-"Engine" means `lina-engine` and nothing else.
+### Storage layout
 
-**Clients are windows.** Every client talks only through the one core API. Data and rules live only in the core, and a client only shows them and takes input. A conversation started on any client continues as it is on any other. The only thing kept on a device is a copy for showing the screen quickly. Clients do not operate the device directly.
-
-**Instructions and approvals are accepted only from devices the owner registered.** The core accepts as instructions and card answers only requests that come from devices the owner registered personally. A device key a node uses to authenticate, or a message that came in from an outside channel, does not get the owner's authority.
-
-**Clients, the helper and nodes are separate.** For each device you choose which of the three to put on it. A device a person uses gets a client and the helper, a work device gets a node, and a work Mac that has to use the screen also gets the helper.
-
-**LINA's work runs on nodes.** It does not run directly on the devices people use; only the results finished on a node are handed to those devices.
-
-**Only the helper touches the screen.** The permissions to see and click the screen belong to the helper alone. When the engine wants to use the screen, the request goes through the core's permissions domain to the helper on that device. When a person takes the keyboard or the mouse, the helper lets go at once.
-
-**Memory and results can be restored.** The core backs up the database and the forge together. After a restore, the core itself checks that the addresses and the files across the database, the forge and the large-file store match. When to back up and where to keep the backups is set per install in configuration.
-
-#### Nodes and workers
-
-```mermaid
-flowchart LR
-  subgraph own["The owner's Mac · not a node"]
-    direction TB
-    app["LINA app"]
-    h3["LINA Helper"]
-  end
-
-  core["Core · lina-core<br/>picks the smallest free slot that fits<br/>and sets the version for each run"]
-
-  subgraph lin["Linux node · container slots of fixed sizes"]
-    direction LR
-    r1["lina-node"] --> s1["small slot"] & l1["large slot"] & g1["GPU slot"]
-  end
-  subgraph mac["Mac node · uses the whole device"]
-    direction LR
-    r2["lina-node"] --> q2["queued by load<br/>work that only a Mac can do"]
-  end
-
-  app -- "core API" --> core
-  h3 -- "screen and clicks<br/>only through the permissions domain" --- core
-  core <-- "free slots · work assignment" --> r1
-  core <-- "spare capacity · work assignment" --> r2
-```
-
-**A node is a work device.** On each device one `lina-node` runs, offers its open spots to the core and fetches work. The node always opens the connection to the core; the core never reaches into a node. When a new device joins, the node measures the device's resources and proposes a way to allocate them, and once a person confirms it, that becomes the node's way.
-
-**There are two ways to allocate resources.**
-
-- **Split into slots.** A Linux node is split into slots, independent container workspaces of fixed sizes. The kinds of slot size are the same on every node, and the device's own share is set aside first. Each slot has resource caps, and when work goes over them, only that work ends.
-- **Use the whole device.** A Mac node is not split into slots, because builds and apps that only work on a Mac need the device's environment as it is. Large work uses the whole device, and small work is queued in turn, watching the load.
-
-**The core decides placement.** For each piece of work it sets the size needed and places the work in the smallest free slot of at least that size. Work that needs a Mac goes to a Mac node's queue.
-
-**A worker has one way out.** All of a worker's traffic goes through the node's gate. The ways to read and receive from outside, such as search, web pages, code repositories, packages, models and work materials, are open. The ways to send out open only to the core, the model gateway, and the places written in advance in the work kit of that work, which groups skills, scripts, checks and small tools. Before data goes to a place never seen before, the permissions domain asks first.
-
-**The core keeps versions in line.** Nodes fetch the engine and the tools in advance. The work kit travels as data the core hands over when it opens a session. For each piece of work the core records the versions of the engine, the work kit and the node, and work that has started finishes on those versions. When the server is updated, nodes fetch the new release in advance, and only nodes that have the new version take new work. A node that is working finishes the work it holds without cutting it off, and then switches. However many devices there are, the same work always runs on the same engine and the same work kit.
-
-### Domain layer
-
-```mermaid
-block-beta
-  columns 5
-  db[("Storage · database, forge, large-file store · lina-core decides")]:5
-  core["Core · lina-core · holds every table and rule"]:5
-  talk["Talk\nturns, sessions,\ninterruptions, compression"]
-  goals["Goals\ngoals, tasks, runs,\nverification, to-dos"]
-  memory["Memory\ngathering and refining,\nbriefings, search, learning"]
-  world["World\naffection, mood, tastes,\ninner thoughts, feed"]
-  perms["Permissions\napprovals, proxy judgment,\npolicy, secrets"]
-  space:5
-  jturn["Conversation turns"]
-  jgoal["Goal turns,\nsubagent and worker runs"]
-  jrefine["Memory refining\njobs"]
-  jinner["Inner-thought\njobs"]
-  jask["Every risky call asks\nthe permissions domain first"]
-  engine["Engine · lina-engine · every model call"]:5
-  talk --> jturn
-  goals --> jgoal
-  memory --> jrefine
-  world --> jinner
-  jask --> perms
-```
-
-| Domain | What it owns |
-|---|---|
-| **Talk** | Turns, sessions, interruptions, compression |
-| **Goals** | Goals, tasks, runs, verification, to-dos |
-| **Memory** | Gathering and refining, briefings, search, learning |
-| **World** | Affection, mood, tastes, inner thoughts, feed |
-| **Permissions** | Approvals, proxy judgment, policy, secrets |
-
-A domain is not a separately running program. Inside the core each domain has its own data tables and rules, and sends down to the engine, as engine jobs, only the work that needs a model's thinking. Every risky call of the engine, whichever domain's work it is, must first ask the permissions domain.
-
-**The permissions domain judges on the owner's behalf.** Decisions outside the floor, the acts that need the owner's approval, are made by proxy judgment, following the decisions and the records of fact the owner has left, and go ahead at once. The ground of a judgment is those records, not a model's hunch. Before asking, it looks in the records first, and when the records already hold the answer, it does not ask. Each decision it makes is kept as one line so it can be traced and undone, but it is not sent to the owner. The owner looks at results, not at each decision, and the corrections and refusals the owner leaves after seeing the results become the records for the next judgment.
-
-**Refined memories and facts always point to their source.** The core keeps the sources gathered from conversations and from outside, with secrets masked, and links each fact the memory domain refines to its source. When the owner deletes or corrects a source, the memories and grounds of judgment drawn from it are withdrawn with it.
-
-**Agents ask only when they must.** They ask only when an instruction can be read two ways that lead to very different results and no grounds can choose between them, or when the owner asked to be asked. Otherwise they go ahead with the most plausible reading and record what they assumed. Something answered once is kept on record and not asked again.
-
-**Secrets stay in the core and out of the model's sight.** Keys and tokens are managed by the permissions domain. They are handed only to approved run environments, and are masked in every text that goes to a model and in every stored record.
-
-**Many agents, one mind.** Each agent has its own name, voice and relationship with a person, and that difference lives only in the world domain and in the persona in the bundle. The engine they use and the rules they follow are all the same. Memory is one and shared, but what only one agent should know is kept apart in that agent's scope.
-
-Code folders, database schemas, database accounts and docs all use the five domain names as they are: `talk`, `goals`, `memory`, `world`, `permissions`.
-
-## Sessions
-
-When the core opens the engine, it hands over a bundle. Which bundle the engine receives decides the kind of session.
-
-| Kind | Conversation | Goal | Worker |
+| Store | What it holds | Persistence model | Placement and backend |
 |---|---|---|---|
-| What it does | Talks with a person and hands long work to a goal | Plans work, sends out runs and checks them | Carries out long work such as coding, research and making things |
-| Hands | Uses only short tools | Uses only read tools | Uses its hands inside its own spot on the node (a slot or the Mac) |
-| Record | The core stores it line by line | The core stores it line by line | Uploads result files and a completion report |
+| Database | Conversations, memory, goals, run state, permission and audit records, vector index | Structured tables with row-level security (RLS) | Server local (default) or external DB |
+| Forge | Code repositories, Desk workspace files and deliverables, Brain markdown knowledge docs | Internal Git server (branches, PRs and reviews, check hooks, version history) | Self-hosted internal Git server (default), optional external GitHub sync |
+| Large-file store | Binaries, media, and large deliverables above the size threshold | Content-hash addressed object storage | Server local (default) or external object storage (S3, etc.) |
 
-- A **conversation session** does not do long work itself.
-- A **goal session** is woken by the core under set rules. Each time it wakes, it does not read on from the earlier conversation; it makes the next move on top of a fresh summary of the goal's state.
-- **A worker always hangs from a goal.** Work that needs a node or a work kit, however small, is opened as a goal with one task. So stopping, checking and cost records always gather in one place.
-- **Goals and workers have caps on attempts and budget too.** When they go around in circles without progress or reach a cap, the core stops the run. Work that another agent should take on is handed to that agent's linked goal, and when the goal above stops, the goal it handed work to stops with it.
-- A **subagent** is the same engine as the parent that called it. Its bundle can only be the parent's bundle narrowed in scope, never widened. The core sets the depth, the number and the budget, and a subagent too asks the permissions domain first before a risky call.
-- **Work no person called for** is also opened by the core as engine jobs under its rules. Memory refining, inner-thought jobs and scheduled work belong here, and these runs follow the permission rules and budgets in the same way.
+- **Placement belongs to the core alone.** Only the core decides which store holds each piece of data. Local disks used for caches, staging, and scratch work are temporary and never serve as source-of-truth storage.
+- **Large files always use pointers and temporary signed URLs regardless of backend.** File payloads above the size threshold live in the large-file store by content hash, while the database and forge store only pointers. Workers and clients transfer large files only through temporary signed URLs issued by the core, either directly with external object storage or streamed through core-issued signed endpoints when using the built-in local store.
+- **The core handles backups, consistency checks, and cleanup.** The core backs up the database, forge, and built-in local large-file store, and after restore verifies that references and payloads match across all three stores. Unreferenced objects and unverified staging files are garbage-collected periodically, failing closed whenever reference enumeration is incomplete. Backup schedule and retention live in install configuration.
 
-This is how one request becomes a verified result.
+### Device and execution boundaries
+
+- **Clients are input and display interfaces.** All clients talk only through the single core API. State and rules live in the core while clients render views and accept input. Any conversation started on one client continues unchanged on any other. Devices store only display caches and never let clients control the OS directly.
+- **Instructions and approvals come only from authenticated owner clients.** The core accepts instructions and approval-card responses only from clients registered and authenticated by the owner. Node authentication keys and messages from external people or third-party channels never receive owner authority.
+- **Clients, helpers, and nodes separate cleanly by device role.** Daily owner devices run clients and, when needed, the companion `lina-helper`, never `lina-node`. All worker jobs run on always-on dedicated work machines or a `lina-node` colocated on the `lina-server` host, returning finished outputs via Desk and clients. Work machines manage their own runtime environment and OS permissions inside `lina-node`.
+- **Owner-device screen control belongs exclusively to the helper.** Screen reading and input control permissions on owner devices live only in `lina-helper`. Any agent screen request routes through the core's `permissions` domain to that device's helper. The moment the owner touches the keyboard or mouse, the helper yields control immediately.
+
+### Concurrency and failure recovery
+
+- **Single-core exclusive lock.** Only one `lina-core` instance attaches to a store at a time under an exclusive session lock. If the lock drops, the core exits immediately to prevent split-brain writes.
+- **Crash recovery without mutating replays.** On restart after an unexpected exit, the core marks interrupted turns cleanly and records unfinished mutating tool calls as `outcome_unknown` so they are never re-executed automatically.
+- **Turn serialization and steering.** Only one turn runs at a time per conversation session. New owner input arriving mid-turn either steers the active run immediately or queues for the next turn.
+- **Event sequence resync and optimistic locking.** The core assigns a monotonically increasing sequence (`seq`) to every committed state change, resyncing long-disconnected clients from a full snapshot rather than partial patches. Concurrent edits across devices enforce version checks (`ETag` and `If-Match`) to block silent overwrites, and key settings retain revision history with rollback.
+
+## Core domains
 
 ```mermaid
 flowchart LR
-  ask(["Owner<br/>'Fix the typo in the README'"])
-  talk["1 · Conversation<br/>answers at once<br/>and opens a goal"]
-  goal["2 · Goal<br/>task · fix the typo<br/>completion condition · tests pass"]
-  work["3 · Worker<br/>works in a spot on a node<br/>and sends result files"]
-  check{"4 · lina-core<br/>completion condition met?"}
-  done(["Owner<br/>a result with evidence"])
-  perm[["Permissions domain<br/>every risky call stops here first<br/>allow · block · ask the owner"]]
+  talk["Talk · talk"]
+  goals["Goals · goals"]
+  memory["Memory · memory"]
+  world["World · world"]
+  perms["Permissions · permissions"]
+
+  talk -- "delegate long work" --> goals
+  talk -- "briefing · records" --> memory
+  goals -- "briefing · records" --> memory
+  talk -- "persona · relationship" --> world
+  goals -- "agent metadata" --> world
+  talk -. "permissions · secrets" .-> perms
+  goals -. "permissions · secrets" .-> perms
+  memory -. "masking" .-> perms
+```
+
+| Domain | Code and schema | Owned data and responsibilities | Connection to engine and model calls |
+|---|---|---|---|
+| Talk | `talk` | Turns, session lifecycle, steering (stop and redirect), context compression | Opens conversation sessions on `lina-engine` and relays user input, turn records, and streaming replies. Runs long-conversation compression as one-shot core calls |
+| Goals | `goals` | Goals, task breakdown, run tracking, completion verification, to-dos | Wakes goal sessions on `lina-engine` for planning and review, and dispatches tasks to node workers (`lina-engine`). Preserves verified deliverables, code, and docs in Desk on the Forge and runs mechanical verification directly in the core |
+| Memory | `memory` | Raw-memory layer (conversation and external channel sources, agent-private memories) and Brain layer (Forge markdown knowledge index, compiled truths, source-linked lines, briefings, semantic search, preference and rule learning) | Injects the fixed briefing (behavioral rules, person and relationship cards) at session start and provides search, open, and remember tools to the engine. Runs Forge Brain indexing, embeddings, and background refinement directly in the core |
+| World | `world` | Agent identity and personas, relationships and closeness, mood, tastes, inner reflection, internal feed (SNS) | Injects the agent's persona and relationship or mood state into the session bundle. Runs inner reflection, state updates, and internal feed activity as background one-shot calls or jobs |
+| Permissions | `permissions` | Approval floor decisions, proxy judgment, policies and rules, secret management, audit logs | Gates every engine tool and risky call beforehand (allow, block, or approval card), masks secrets before model I/O and persistence, and injects secrets only into approved execution environments |
+
+Domains are logical module boundaries inside `lina-core`, not separate processes. Each domain owns its database schema and rules, delegating only tool-using or multi-turn work to `lina-engine` sessions while allowing tool-free one-shot data processing directly in the core. Every risky call from any domain must pass through the `permissions` domain first. Code directories, database schemas, APIs, and docs all use the five names `talk`, `goals`, `memory`, `world`, and `permissions` verbatim.
+
+### Core domain rules
+
+- **Shared core platform separate from domains.** Cross-cutting infrastructure shared across domains, such as event streams, the model usage ledger, install settings, push notifications, the scheduler, and the node registry, lives in the shared core platform rather than being folded into a business domain.
+- **Proxy judgment and ownership boundary in `permissions`.** Decisions outside the approval floor proceed immediately via proxy judgment grounded in the owner's recorded decisions and facts rather than model guesswork. The core checks existing records before asking and skips questions when records already answer them. Each decision is logged to the audit trail for traceability and reversal without interrupting the owner per step; owner corrections and refusals after reviewing results become records for future judgments. Approval decisions, proxy policies, and audit records belong to `permissions` rather than being coupled to goal plans and to-dos (`goals`).
+- **Memory layers, trust grades, and source lineage cascade.** `memory` stores all conversation and external channel sources in the raw-memory layer with secrets masked and links every refined Brain fact and rule back to its source. Memory facts carry trust grades (`owner` > `agent` > `external`). External facts cannot enter briefings until corroborated across independent sources or confirmed by the owner; `owner`-grade facts and `brain` source documents cannot be overwritten by unilateral agent inference, and contradicting facts stay preserved as `contested` rather than silently deleted. Deleting a source or excluding an external channel room (`leave-out`) cascades to withdraw derived Brain facts and judgment grounds.
+- **Person-and-group isolation and boundary with `world`.** Memories stay isolated per person or group (`holder`) by default without cross-holder access unless explicitly promoted, and linking external accounts into one identity (`roster`) requires owner confirmation. Source-backed facts, events, rules, and shared knowledge belong to `memory`, while subjective agent state and expression such as identity, persona, mood, closeness, tastes, and the internal feed belong to `world`.
+- **Minimal clarification questions.** Outside the approval floor, agents ask a clarification question only when an instruction has two readings that lead to substantially different outcomes and records cannot decide between them, or when the owner asks to be asked. Otherwise they proceed with the most reasonable interpretation, record their assumptions, and keep answered questions on record so they are never asked twice.
+- **Secret isolation and defense in depth.** Secrets such as API keys and tokens are managed solely by `permissions`. Models and task definitions reference secrets only by name; the core resolves actual values and injects only the minimal required subset into approved execution environments. Prompts, tool outputs, and stored records mask secret values, while recognizing that transformed or encoded values can evade string masking; the node outbound gate and pre-egress secret scanning provide the hard boundary.
+
+## Sessions and execution flow
+
+When the core opens a `lina-engine` session, it passes a bundle. The bundle determines the session kind and its permission scope.
+
+| Aspect | Conversation | Goal | Worker |
+|---|---|---|---|
+| Role | Talks with the owner and delegates long work to goals | Plans tasks, dispatches workers, tracks progress, reviews outcomes | Executes long-running work such as coding, research, and creation |
+| Runs on | Server (core) | Server (core) | Node (container slot or whole-device environment) |
+| Tools and permissions | Short lookup and response tools (including `lina-helper` owner-device screen control via `permissions`) | Read tools and goal-management tools (plan, dispatch, verify, report). Direct task execution is disallowed | Work-kit tools (skills, scripts, checks) inside the node's execution space (including native screen control on whole-device nodes) |
+| Records | Core stores session history sequentially | Core stores session history sequentially | Submits execution logs, deliverables, and completion report to core |
+
+- **Conversation sessions never perform long work directly.** Long tasks are handed to a goal so the owner can keep talking immediately.
+- **Goal sessions wake statelessly on a fresh status digest.** The core wakes a goal session on events or schedules without replaying prior conversation history; each wake decides the next move from a fresh summary of goal state.
+- **Workers always belong to a goal.** Any task needing a node or a work kit opens a goal, even for a single task, so cancellation, verification, and execution records stay in one place.
+- **Goals and workers enforce execution limits and delegation rules.** When a run hits attempt caps, wall-time limits, concurrency caps, stuck-loop limits, or optional pay-per-use spend limits, the core stops execution. Runs hitting subscription quota or rate limits return to the queue until reset time and resume automatically rather than failing permanently. Tasks belonging to another agent route by role and specialty into a linked goal owned by that agent with only a minimal handoff summary, and stopping the parent goal stops linked goals with it. When needed, an overseeing agent tracks progress across multiple agents.
+- **Subagents run only on a strict subset of the parent bundle.** A subagent uses the same `lina-engine` as its parent with permissions and tools that can only narrow, never widen. Recursion depth, count, and execution limits are enforced by the core, and subagents also route risky calls through `permissions` first.
+- **Engine process isolation and wire protocol contract.** When spawning `lina-engine`, the core clears core credentials (database DSNs, app tokens, vault tokens) from the child environment (`env_clear`) and reaps the entire child process group on stop or exit so no orphan processes survive. Core-to-engine communication begins with an explicit protocol version handshake and fails fast on mismatch.
+- **Background and scheduled jobs follow the same rules.** Jobs triggered by the scheduler run as one-shot core calls when they only transform data without tools (such as memory refinement or brief reflection), and open engine sessions when they need tools or multiple turns (such as scheduled routines). Both paths enforce the same permission rules and execution limits.
+
+One request flows to a verified result as follows.
+
+```mermaid
+flowchart LR
+  ask(["Owner<br/>'Fix the typo in README'"])
+  talk["1 · Conversation<br/>answers immediately<br/>and opens a goal"]
+  goal["2 · Goal<br/>task · fix the typo<br/>done when · tests pass"]
+  work["3 · Worker<br/>runs in node space and<br/>submits artifacts and report"]
+  check{"4 · lina-core<br/>conditions met?"}
+  done(["Owner<br/>result with evidence"])
+  perm[["Permissions domain<br/>gates every risky call first<br/>allow · block · ask owner"]]
 
   ask --> talk --> goal --> work --> check
   check -- "yes" --> done
@@ -209,21 +222,62 @@ flowchart LR
   work -.-> perm
 ```
 
-## Library
+## Nodes and workers
 
-The library holds only **certified workflows**. It holds only files that came in through an issue, a pull request, checks and review, and nothing in it is created or changed while LINA runs. What a conversation can choose and what a worker can load are certified ones only. The owner's personal settings, such as accounts, characters and thresholds, are kept outside the library as data.
+```mermaid
+flowchart LR
+  subgraph own["Owner device · not a node"]
+    direction TB
+    app["Clients · lina-app, etc."]
+    h3["Helper · lina-helper"]
+  end
 
-| Layer | What it holds | When it is loaded |
-|---|---|---|
-| Base rules | The ground of speaking and working that every agent keeps | Every session |
-| Conversation workflows | The order of thinking followed for each branch a conversation chose | Only on turns of that branch |
-| Work kits | Worker bundles that group scripts, checks and small tools around a skill | Only for workers that use that work kit |
+  core["Core · lina-core<br/>picks smallest fitting free slot<br/>pins versions per run"]
 
-- Calls in a work kit that cost money are written into the work kit in advance, and go through the core when they run.
-- The core itself runs a work kit's checks to judge the end, under rule 4. Results a machine confirmed and results a model judged are recorded apart.
-- Work kits made by other people come in as plugins. The owner approves installing one, its version is pinned, and it runs only inside a slot of a node.
-- Outside tool servers and plugins are attached by choice, and LINA runs without them. Responses from attached tools are passed on as data only, under rule 8, and the permissions domain holds the permission to call them and holds their secrets.
+  subgraph slot["Container-slot node · fixed-size container isolation"]
+    direction LR
+    r1["lina-node"] --> s1["small slot"] & l1["large slot"] & g1["GPU slot"]
+  end
+  subgraph host["Whole-device node · native host environment (Mac · Linux)"]
+    direction LR
+    r2["lina-node"] --> q2["load-based queue<br/>native · OS-specific work"]
+  end
 
-## How this document changes
+  app -- "core API" --> core
+  h3 -- "screen control<br/>via permissions domain" --- core
+  core <-- "free slots · dispatch" --> r1
+  core <-- "available capacity · dispatch" --> r2
+```
 
-This document is frozen in the same way as the manifesto. Changing it takes the owner's approval. Detailed rules, such as what is asked, data table names and wire format fields, slot sizes and storage products, belong to `docs/` and must not contradict this document. Where the implementation falls short of this document, an issue records it. This document never says "not yet".
+- **Nodes connect outbound from work machines to the core.** One `lina-node` runs per work machine to report available resources and pull work. The node always initiates the connection to the core; the core never connects into a node. When a new machine joins, the node measures hardware resources and proposes an allocation mode and layout, which becomes fixed once the owner confirms it.
+- **Nodes come in two allocation modes independent of OS.** Allocation mode is chosen by workload rather than hardcoded to OS (macOS uses whole-device mode for its native environment, while Linux machines may run in either mode).
+  - **Container-slot node.** Partitions the machine into fixed-size isolated container workspaces called slots. Slot tiers are standardized across all nodes, with host OS headroom reserved first. Nodes with GPUs expose dedicated GPU slots alongside standard CPU and memory tiers. Each slot enforces hard resource caps so an overrun terminates only that run.
+  - **Whole-device node.** Uses the host OS environment directly without container partitioning. Intended for workloads requiring native builds, GUI apps, or dedicated hardware; heavy and screen-control runs claim the machine exclusively, while light tasks run sequentially or at bounded concurrency within load limits.
+- **The core owns placement and failure recovery.** The core computes each task's required profile (node mode, slot size, OS, GPU, permissions) and places it in the smallest fitting free slot (best-fit) or routes it to a matching whole-device node queue. Active nodes renew leases periodically; if a node stays silent past its hold grace period, the core marks the run lost and reassigns it to another eligible node while rejecting late uploads from the stale claim.
+- **Worker outbound traffic passes through a single node gate with pre-egress secret scanning.** Inbound reads such as search, web pages, code repositories, packages, and input materials are open by default. Outbound writes open only to the core, the model gateway, and destinations declared in advance in that task's work kit. Attempts to send data to undeclared destinations are blocked by the gate and routed to `permissions` for judgment. Before commits, logs, completion reports, or artifacts leave a node, pre-egress scanning checks for leaked secrets and aborts the run as unverified if any match is found.
+- **The core enforces version pinning and zero-interruption upgrades.** Nodes prefetch engines and base tools, while work kits travel as data in the session bundle. The core records exact engine, work-kit, and node versions per run, and any started run finishes on those pinned versions. On server upgrade, nodes prefetch the new release and only upgraded nodes accept new work; busy nodes finish active runs cleanly before switching over.
+
+## Library and extensions
+
+LINA separates its repository-reviewed **built-in library** (how LINA works) from **optional extensions** (what LINA connects to and adds) chosen by the owner.
+
+### Built-in library
+
+The built-in library stores only **certified assets** admitted through repository review and checks, and nothing in it is created or modified at runtime. Personal owner settings such as accounts, personas, and thresholds live outside the library as storage data.
+
+| Layer | Contents | When loaded | Boundaries and constraints |
+|---|---|---|---|
+| Base rules | Shared behavior, response, and safety guidelines for all agents | Start of every session (leading fixed prompt) | Changed only via code release. Always overrides conflicting playbooks, work kits, or custom skills |
+| Playbooks | Situation-specific reasoning sequences and response procedures (conversation routing, goal planning and review) | Only on turns or sessions selected by the router or core | Focused on reasoning and procedure. Never embeds execution scripts or secrets directly |
+| Work kits | Skill docs, execution scripts, mechanical verification checks, small tools, plus declarations for allowed outbound targets, pay-per-use calls, and secret names | Only for worker sessions using that work kit | Runs only inside node execution space. Undeclared outbound transfers and billed calls are blocked |
+
+- **Billed calls and outbound targets are declared in advance in work kits.** Pay-per-use API calls and outbound destinations must be declared in the work kit manifest, and at runtime route through `permissions` to enforce the approval floor (Principle 7) and execution limits.
+- **Mechanical work-kit checks run in the core.** Under Principle 3, the core executes verification checks directly to judge completion, recording mechanical verification results separately from model reviews.
+
+### Optional extensions (connectors, plugins, and custom skills)
+
+Under Principle 6, owners attach optional extensions as needed, and LINA runs normally without them.
+
+- **Connectors (external services and MCP servers).** Integration bridges to external services such as mail, calendars, external GitHub, document or note tools, and local MCP servers. Once the owner approves connection via OAuth or tokens, `permissions` stores credentials out of model sight and restricts visibility per agent allowlist. Outbound writes or external mutations pass through `permissions` first, and every response enters strictly as untrusted external data under Principle 8.
+- **Third-party plugins.** External work-kit packages installed with owner approval and pinned versions, restricted strictly to isolated container-slot nodes rather than whole-device nodes.
+- **Owner custom skills.** Custom procedures registered and approved directly by the owner for personal workflows. They live in owner storage separate from the code-released built-in library, cannot be created or edited autonomously by models, and always yield to Base rules on conflict.
