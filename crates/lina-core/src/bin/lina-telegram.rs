@@ -8,6 +8,10 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::StreamExt;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage: lina-telegram --core <url of /api/lina> --agent <agent> \
@@ -19,6 +23,11 @@ const MAX_MESSAGE_UTF16: usize = 4096;
 const RECEIPT_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 const POLL_SECONDS: u64 = 30;
 const RETRY: Duration = Duration::from_secs(1);
+const DOWNLOAD_SECONDS: u64 = 60;
+/// The largest file the bridge sends to the core. It is the one place that decides a file is too big, and
+/// [`Client::fetch`] is the one place that acts on it, so a path that stores big files can replace both.
+const FILE_LIMIT: u64 = 8 * 1024 * 1024;
+const TOO_LARGE: &str = "I can take files up to 8 MiB for now.";
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -34,6 +43,8 @@ enum Error {
         method: &'static str,
         description: String,
     },
+    #[error("Telegram would not hand over the file ({0})")]
+    Download(reqwest::StatusCode),
     #[error("the core refused the message: {0}")]
     Core(String),
     #[error("receipts file: {0}")]
@@ -44,6 +55,139 @@ impl Error {
     fn http(error: reqwest::Error) -> Self {
         Self::Http(error.without_url())
     }
+}
+
+/// What the bridge takes from a Telegram message. Everything else in it is dropped.
+#[derive(Deserialize)]
+struct Message {
+    chat: Chat,
+    text: Option<String>,
+    caption: Option<String>,
+    /// The sizes of one picture.
+    #[serde(default)]
+    photo: Vec<PhotoSize>,
+    document: Option<Document>,
+}
+
+#[derive(Deserialize)]
+struct Chat {
+    id: i64,
+}
+
+#[derive(Deserialize)]
+struct PhotoSize {
+    file_id: String,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    file_size: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Document {
+    file_id: String,
+    file_name: Option<String>,
+    mime_type: Option<String>,
+    file_size: Option<u64>,
+}
+
+/// A message the bridge sends on: the words, then at most one picture or file.
+struct Inbound {
+    chat: i64,
+    words: Option<String>,
+    attachment: Option<Attachment>,
+}
+
+struct Attachment {
+    file_id: String,
+    size: Option<u64>,
+    shape: Shape,
+}
+
+enum Shape {
+    Photo,
+    Document { name: String, media_type: String },
+}
+
+impl Inbound {
+    /// `None` for a message with nothing to send, such as a sticker or a location.
+    fn from_message(message: &Value) -> Option<Self> {
+        let Message {
+            chat,
+            text,
+            caption,
+            photo,
+            document,
+        } = serde_json::from_value(message.clone()).ok()?;
+        let largest = photo
+            .into_iter()
+            .max_by_key(|p| u64::from(p.width) * u64::from(p.height))
+            .map(|p| Attachment {
+                file_id: p.file_id,
+                size: p.file_size,
+                shape: Shape::Photo,
+            });
+        let attachment = largest.or_else(|| {
+            document.map(|d| Attachment {
+                file_id: d.file_id,
+                size: d.file_size,
+                shape: Shape::Document {
+                    name: d.file_name.unwrap_or_else(|| "file".to_owned()),
+                    media_type: d
+                        .mime_type
+                        .unwrap_or_else(|| "application/octet-stream".to_owned()),
+                },
+            })
+        });
+        let words = text.or(caption);
+        (words.is_some() || attachment.is_some()).then_some(Self {
+            chat: chat.id,
+            words,
+            attachment,
+        })
+    }
+}
+
+impl Attachment {
+    /// The part for the file, as the talk route takes it: a picture is an image, anything else a file.
+    fn part(&self, path: &str, bytes: &[u8]) -> Value {
+        let data = STANDARD.encode(bytes);
+        let image = |media_type: &str| json!({"type": "image", "url": format!("data:{media_type};base64,{data}")});
+        match &self.shape {
+            Shape::Photo => image(picture_type(path)),
+            Shape::Document { media_type, .. } if media_type.starts_with("image/") => {
+                image(media_type)
+            }
+            Shape::Document { name, media_type } => {
+                json!({"type": "file", "name": name, "media_type": media_type, "data": data})
+            }
+        }
+    }
+}
+
+/// Telegram sends pictures as JPEG, and says so in the extension of the path it gives.
+fn picture_type(path: &str) -> &'static str {
+    match path
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => "image/jpeg",
+    }
+}
+
+enum Fetched {
+    File { path: String, bytes: Vec<u8> },
+    TooLarge,
+}
+
+enum Outcome {
+    Parts(Vec<Value>),
+    TooLarge,
 }
 
 struct Config {
@@ -129,6 +273,8 @@ struct Client {
     http: reqwest::Client,
     /// `<bot api>/bot<token>`; never printed.
     bot: String,
+    /// `<bot api>/file/bot<token>`; never printed.
+    files: String,
     app_token: String,
     config: Config,
 }
@@ -165,14 +311,77 @@ impl Client {
         }
     }
 
-    async fn talk(&self, text: &str) -> Result<Vec<String>, Error> {
+    /// Downloads a file the owner sent. A file over [`FILE_LIMIT`] is not downloaded, by the size Telegram
+    /// announced or, failing that, by the bytes that arrive.
+    async fn fetch(&self, file_id: &str, announced: Option<u64>) -> Result<Fetched, Error> {
+        if announced.is_some_and(|size| size > FILE_LIMIT) {
+            return Ok(Fetched::TooLarge);
+        }
+        let info = self
+            .bot_api(
+                "getFile",
+                json!({"file_id": file_id}),
+                Duration::from_secs(30),
+            )
+            .await?;
+        let Some(path) = info["file_path"].as_str() else {
+            return Err(Error::Refused {
+                method: "getFile",
+                description: "it gave no path for the file".to_owned(),
+            });
+        };
+        let resp = self
+            .http
+            .get(format!("{}/{path}", self.files))
+            .timeout(Duration::from_secs(DOWNLOAD_SECONDS))
+            .send()
+            .await
+            .map_err(Error::http)?;
+        if !resp.status().is_success() {
+            return Err(Error::Download(resp.status()));
+        }
+        let (mut stream, mut bytes) = (resp.bytes_stream(), Vec::new());
+        while let Some(chunk) = stream.next().await {
+            bytes.extend_from_slice(&chunk.map_err(Error::http)?);
+            if bytes.len() as u64 > FILE_LIMIT {
+                return Ok(Fetched::TooLarge);
+            }
+        }
+        Ok(Fetched::File {
+            path: path.to_owned(),
+            bytes,
+        })
+    }
+
+    async fn parts(&self, inbound: &Inbound) -> Result<Outcome, Error> {
+        let mut parts = Vec::new();
+        if let Some(words) = &inbound.words {
+            parts.push(json!({"type": "text", "text": words}));
+        }
+        if let Some(file) = &inbound.attachment {
+            match self.fetch(&file.file_id, file.size).await? {
+                Fetched::File { path, bytes } => parts.push(file.part(&path, &bytes)),
+                Fetched::TooLarge => return Ok(Outcome::TooLarge),
+            }
+        }
+        Ok(Outcome::Parts(parts))
+    }
+
+    async fn replies(&self, inbound: &Inbound) -> Result<Vec<String>, Error> {
+        match self.parts(inbound).await? {
+            Outcome::Parts(parts) => self.talk(&parts).await,
+            Outcome::TooLarge => Ok(vec![TOO_LARGE.to_owned()]),
+        }
+    }
+
+    async fn talk(&self, parts: &[Value]) -> Result<Vec<String>, Error> {
         let url = format!("{}/agents/{}/talk", self.config.core, self.config.agent);
         let resp = self
             .http
             .post(url)
             .header("x-lina-token", &self.app_token)
             .header("x-lina-client", "telegram")
-            .json(&json!({"parts": [{"type": "text", "text": text}]}))
+            .json(&json!({"parts": parts}))
             .send()
             .await
             .map_err(Error::http)?;
@@ -194,19 +403,19 @@ impl Client {
         if msg["from"]["id"].as_i64() != Some(self.config.owner) {
             return Ok(());
         }
-        let (Some(chat), Some(text)) = (msg["chat"]["id"].as_i64(), msg["text"].as_str()) else {
+        let Some(inbound) = Inbound::from_message(msg) else {
             return Ok(());
         };
         if !receipts.take(id)? {
             return Ok(());
         }
         let replies = self
-            .talk(text)
+            .replies(&inbound)
             .await
             .unwrap_or_else(|e| vec![e.to_string()]);
         for reply in replies {
             for part in split(&reply) {
-                let body = json!({"chat_id": chat, "text": part});
+                let body = json!({"chat_id": inbound.chat, "text": part});
                 self.bot_api("sendMessage", body, Duration::from_secs(30))
                     .await?;
             }
@@ -248,9 +457,11 @@ fn split(text: &str) -> Vec<&str> {
 
 async fn run(config: Config) -> Result<Infallible, Error> {
     let bot_token = required("TELEGRAM_BOT_TOKEN")?;
+    let api = config.bot_api.trim_end_matches('/').to_owned();
     let client = Client {
         http: reqwest::Client::builder().build().map_err(Error::http)?,
-        bot: format!("{}/bot{bot_token}", config.bot_api.trim_end_matches('/')),
+        bot: format!("{api}/bot{bot_token}"),
+        files: format!("{api}/file/bot{bot_token}"),
         app_token: required("LINA_APP_TOKEN")?,
         config,
     };
