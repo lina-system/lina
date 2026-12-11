@@ -35,12 +35,14 @@ const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, 
       AND (SELECT count(*) FROM goals.runs f WHERE f.task_id = t.task_id AND f.state = 'rejected' AND f.verified_by = 'core' AND f.cause <> 'lost'
              AND f.attempt >= (SELECT coalesce(max(o.attempt), 0) FROM goals.runs o WHERE o.task_id = t.task_id AND o.started_by <> 'rule')) <= $2
       AND (SELECT count(*) FROM goals.runs a WHERE a.task_id = t.task_id AND a.cause <> 'lost') < $3
-      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open') ORDER BY t.n";
+      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
+          AND NOT EXISTS (SELECT FROM goals.decisions d WHERE d.todo_id = w.todo_id AND d.origin = 'default')) ORDER BY t.n";
 
 const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
     WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
       AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
-      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open') ORDER BY t.n";
+      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
+          AND NOT EXISTS (SELECT FROM goals.decisions d WHERE d.todo_id = w.todo_id AND d.origin = 'default')) ORDER BY t.n";
 
 /// Person answers after last admitted turn (missed by its digest) or agent answers after last turn ended; core ends ignored.
 const ANSWERED: &str = "SELECT EXISTS (SELECT FROM goals.todos w,
@@ -50,7 +52,11 @@ const ANSWERED: &str = "SELECT EXISTS (SELECT FROM goals.todos w,
       AND (w.ended_by = 'person' AND w.state_at > t.admitted OR w.ended_by = 'agent' AND w.state_at > t.ended))";
 
 const FAILED: &str = "SELECT error FROM talk.turns WHERE conversation_id = $1 AND state = 'failed' ORDER BY seq DESC LIMIT 1";
-const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || answer FROM goals.todos WHERE task_id = $1 AND state = 'done' AND answer IS NOT NULL ORDER BY created_at, todo_id";
+/// A to-do that went ahead on its recommendation (lina#112) no longer holds its task, which goes on with it.
+const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || coalesce(answer, recommend) FROM goals.todos w WHERE task_id = $1
+    AND (state = 'done' AND answer IS NOT NULL
+        OR state = 'open' AND EXISTS (SELECT FROM goals.decisions d WHERE d.todo_id = w.todo_id AND d.origin = 'default'))
+    ORDER BY created_at, todo_id";
 const SKILLS: &str = "SELECT skills FROM goals.tasks WHERE task_id = $1";
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";

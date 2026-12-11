@@ -1800,7 +1800,7 @@ async fn a_goal_naming_its_agents_decision_the_same_makes_it_the_goals_one_card(
     let mut agents = decision(WHAT, "2026-12-04");
     agents["judgement"] = json!(true);
     let mut goals = decision(RETITLED, "2026-12-05");
-    goals["task"] = json!(1);
+    (goals["task"], goals["recommend"]) = (json!(1), json!(LATER));
     let tell = next_call("goal_tell", json!({"goal": goal.0.to_string()}));
     let app = vec![next_call("todo_open", agents), tell, text("Left & told.")];
     let o = next_call("todo_open", goals.clone());
@@ -1963,10 +1963,12 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
     let oid = todo_by_what(&s, other).await;
     answer(&c, oid, json!({"text": "Yes."})).await;
 
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    for task in [first, second] {
-        assert!(item_state(&s, task.0).await == "waiting" && runs(&s, task).await == 0);
-    }
+    // The goal's own question went ahead at once, so its task starts; the first still waits for the person.
+    until("the goal's task started", async || {
+        runs(&s, second).await == 1
+    })
+    .await;
+    assert!(item_state(&s, first.0).await == "waiting" && runs(&s, first).await == 0);
     let sql = "SELECT todo_id, task_id, same_as FROM goals.todos WHERE cardinality(options) > 0 ORDER BY created_at, todo_id";
     let rows: Vec<(Uuid, Uuid, Option<Uuid>)> =
         q_all(&s, sql, &[], |r| (r.get(0), r.get(1), r.get(2))).await;
@@ -2235,4 +2237,30 @@ async fn a_question_on_a_goal_asked_from_a_conversation_goes_ahead_in_the_goals_
     shared(&s, async |tx| goals::todo_wait(tx, todo, at).await).await;
     let turns = goals::go_ahead(&s, DateTime::from(at)).await;
     assert_eq!(turns.len(), 1, "no turn went on with the recommendation");
+}
+
+#[tokio::test]
+async fn a_goal_question_that_goes_ahead_lets_its_task_start_with_the_recommendation() {
+    let (db, s) = store("todo_default_task").await;
+    let (goal, _, task) = twin_goal(&s, WHAT).await;
+    let (todo, ..) = decision_row(&s).await;
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, TodoId(todo), WHAT, EARLIER, false).await
+    })
+    .await;
+    let m = Magpie::keyed(session, vec![("goal", text("Going on."))]);
+    let _c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
+    until("the task started", async || runs(&s, task).await == 1).await;
+    let brief: String = one_id(
+        &s,
+        "SELECT brief FROM goals.runs WHERE task_id = $1",
+        task.0,
+    )
+    .await;
+    assert!(brief.contains(&format!("{WHAT} -> {EARLIER}")), "{brief}");
+    assert_eq!(
+        item_state(&s, todo).await,
+        "waiting",
+        "the card stays open for the person"
+    );
 }

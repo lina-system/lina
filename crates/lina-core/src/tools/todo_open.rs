@@ -23,6 +23,7 @@ const MAY_HOLD: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > (now(
     AND NOT EXISTS (SELECT FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner')
     AND NOT EXISTS (SELECT FROM talk.messages
         WHERE agent_id = $4 AND native ->> 'told' = $1::text AND role = 'user' AND speaker = 'owner')";
+const RECOMMEND: &str = "SELECT coalesce(recommend, '') FROM goals.todos WHERE todo_id = $1";
 const KEPT: &str = "SELECT state FROM goals.goals WHERE goal_id = $1 AND agent = $2";
 
 #[derive(Deserialize)]
@@ -245,7 +246,12 @@ async fn open(
     };
     // Outside the gate a question goes ahead on its recommendation (lina#112): at once in a goal's session, which
     // stays open for the person, and from a conversation when nobody answers before the wait is over.
-    let go_on_with = (!new.recommend.is_empty()).then_some(new.recommend);
+    // A card asked again keeps its recommendation (crate::goals::todo_same leaves it), and goes on with that one.
+    let kept: String = match again {
+        true => tx.query_one(RECOMMEND, &[&todo.0]).await?.get(0),
+        false => new.recommend.to_owned(),
+    };
+    let go_on_with = (!kept.is_empty()).then_some(kept.as_str());
     if let Some(recommend) = go_on_with {
         match &conv_goal {
             Some(g) => {
