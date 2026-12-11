@@ -227,3 +227,25 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
         0
     );
 }
+
+#[tokio::test]
+async fn a_goal_session_starts_a_subagent_with_task_for_a_short_look_up() {
+    let open = json!({"title": "Look it up", "purpose": "A look-up", "direction": "Look it up."});
+    let t = json!({"context": "Check the vendor.", "tasks": [{"task": "Name one vendor.", "solutionSpace": "one vendor, named", "name": "Looker"}]});
+    let r = vec![
+        ("app", call_id("call_open_goal", "goal_open", open)),
+        ("app", text("The goal is open.")),
+        ("goal", call_id("call_task", "task", t)),
+        ("goal", text("The look-up is under way.")),
+        ("app", text("Vendor One.")),
+    ];
+    let (_db, _s, m, _core) = boot_talk("goal_task_look_up", r, "Look it up.", "goal", 2).await;
+    let started = tool_result_text(&asked(&m, "goal")[1], "call_task");
+    assert!(!started.contains("never does the work itself"), "{started}");
+    until("the subagent did not ask the gateway", async || {
+        asked(&m, "app")
+            .iter()
+            .any(|r| r.body.to_string().contains("one vendor, named"))
+    })
+    .await;
+}
