@@ -70,6 +70,8 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/milestones?state=all&per_page=100" \
             | python3 scripts/release/milestone_closed.py "$VERSION"
+      - name: Released store migrations are immutable
+        run: python3 scripts/ci/check_release_migrations.py
 
   public-text:
     # The texts a release publishes carry no private details (app/scripts/check-personal-data.ts).
