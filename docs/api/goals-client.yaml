@@ -122,7 +122,7 @@ paths:
 components:
   parameters:
     Id: {name: id, in: path, required: true, schema: {type: string}}
-    Client: {name: X-Lina-Client, in: header, required: true, description: 'The client that sends the words the owner typed. A client names itself once per build.', schema: {type: string, enum: [web, desktop, mobile, glasses, telegram]}}
+    Client: {name: X-Lina-Client, in: header, required: true, description: 'The client that sends the words the owner typed. A client names itself once per build.', schema: {type: string, enum: [web, desktop, mobile, glasses, telegram, terminal]}}
     Board: {name: board, in: query, required: false, schema: {type: string}}
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
   headers:

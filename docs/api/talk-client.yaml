@@ -36,7 +36,7 @@ paths:
     post: {operationId: stopAgentTalk, responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
 components:
   parameters:
-    Client: {name: X-Lina-Client, in: header, required: true, description: 'The client that sends the message. A client names itself once per build.', schema: {type: string, enum: [web, desktop, mobile, glasses, telegram]}}
+    Client: {name: X-Lina-Client, in: header, required: true, description: 'The client that sends the message. A client names itself once per build.', schema: {type: string, enum: [web, desktop, mobile, glasses, telegram, terminal]}}
   responses:
     ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
