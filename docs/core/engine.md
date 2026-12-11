@@ -58,7 +58,7 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 | Type | Fields | Meaning |
 | --- | --- | --- |
 | `line` | `line` | Replay stored session line after `hello` and before `open`. |
-| `open` | `version`, `system_prompt`, `tools`, `models`, `model`, `effort` (`none..max`), `session`, `mcp_servers`, `tool_limit?`, `env?`, `ended_lines?` | Open session with fixed system prompt, host tool schemas, gateway models, MCP servers ([mcp.md](mcp.md)), and turn env. |
+| `open` | `version`, `system_prompt`, `tools`, `models`, `model`, `effort` (`none..max`), `session`, `mcp_servers`, `tool_limit?`, `result_max`, `env?`, `ended_lines?` | Open session with fixed system prompt, host tool schemas, gateway models, MCP servers ([mcp.md](mcp.md)), the result bound (below), and turn env. |
 | `say` | `text`, `images?`, `when` (`now\|after`), `notes?` | User input (with `notes` on turn opening only). Images normalize to `200..1568` px / `<= 500 KiB` when supported. |
 | `stop` | none | Abort active turn and queued unstarted `say` frames; settles as `stopped`. The core sends no more of the answer from the moment it stops, and ends an engine that has not settled 1 s later, so a stop ends the turn within 5 s whatever the size of the answer. The stored reply keeps only the text the stream sent. |
 | `hold` | none | Pause before next top-level model request once background commands finish; responds `held`. |
@@ -71,7 +71,7 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 
 ```json
 {"type":"line","line":"{\"type\":\"message\"}"}
-{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true,"images":true}],"model":"example-large","effort":"medium","session":"0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d","mcp_servers":[{"name":"notes","command":"notes-mcp","args":["--read-only"],"env":{"NOTES_DIR":"/srv/notes"},"timeout_ms":10000},{"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"Bearer invented-key"}}],"tool_limit":60,"env":{"DEPLOY_TOKEN":"invented-token"},"ended_lines":12}
+{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true,"images":true}],"model":"example-large","effort":"medium","session":"0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d","mcp_servers":[{"name":"notes","command":"notes-mcp","args":["--read-only"],"env":{"NOTES_DIR":"/srv/notes"},"timeout_ms":10000},{"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"Bearer invented-key"}}],"tool_limit":60,"result_max":32000,"env":{"DEPLOY_TOKEN":"invented-token"},"ended_lines":12}
 {"type":"say","text":"Is the build green?","images":["data:image/png;base64,aGVsbG8="],"when":"now","notes":"Today: Thu 2026-01-01."}
 {"type":"stop"}
 {"type":"hold"}
@@ -80,6 +80,14 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"verdict","id":"a1","verdict":"block","reason":"The folder holds the release."}
 {"type":"masked","id":"m1","texts":["1:db postgres://reader:***@db.example/app"]}
 ```
+
+## Result bound
+
+One tool result reaches the model whole or not at all: the gateway route swaps a result above about 50,000 characters (it measured 50,000 whole and 56,000 swapped) for a file on the gateway's own machine, which the model cannot read from here. So no single result the core or its engine sends passes `result_max` UTF-8 bytes, 32,000 (`crate::tools::RESULT_MAX`; bytes are never fewer than characters, so the bound holds however the route counts). A larger result is saved in full and becomes one block: `<persisted-output>` with its size in characters, `Full output saved to: <path>`, and a preview of its first 1,500 characters. The model pages the file with `read`.
+
+- **The core** writes the block for the result of a host tool, or of one tool's own budget in characters (`tools/budget.rs`), under `LINA_HOME/tool-results/`.
+- **The engine** writes the same block for every other result, errors included, in the last `tool_result` handler (after redaction, so the file holds what the model would have seen), under `<TMPDIR>/tool-results/<uuid>.txt` with mode `0600`. Images stay. `TMPDIR` is the conversation's scratch folder on app chats and the core's own on a goal's turn; the core's read rules judge a path in either as they judge any file outside `LINA_HOME`'s credential stores.
+- **Spills.** The engine keeps a result of its own tools near 24 KB (`tools.artifactSpillThreshold` 24, 10 KB of head and of tail) and saves the rest as `local://N.log`. The `ask` frame for a `read` of that URL carries the file's absolute path, so the core's read rules can judge it.
 
 ## Process isolation and `lina` entry
 

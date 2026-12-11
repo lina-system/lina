@@ -1,4 +1,4 @@
-//! Result budgets: saves oversized results under home and returns a preview + path.
+//! Result bound and budgets: saves an oversized result under home and returns a preview + path.
 
 use std::borrow::Cow;
 use std::fs;
@@ -7,12 +7,17 @@ use std::path::Path;
 use serde_json::Value;
 use uuid::Uuid;
 
-const ROUND: usize = 200_000;
 const PREVIEW: usize = 1_500;
 
-/// Shortens `text` when it exceeds `budget` (or [`ROUND`] when unbudgeted).
+/// The most UTF-8 bytes one tool result may take when it reaches the model, from the core or its engine. The gateway
+/// route swaps a larger result for a file on its own machine somewhere between 50,000 and 56,000 characters, so the
+/// model could not read it from here. Bytes are never fewer than characters, so a byte bound holds however the route
+/// counts, and 32,000 stays well under its token limit. The engine takes the same number in `open` (docs/core/engine.md).
+pub const RESULT_MAX: usize = 32_000;
+
+/// Shortens `text` when it exceeds [`RESULT_MAX`] bytes or its tool's own `budget` in characters.
 pub fn fit(home: &Path, budget: Option<usize>, text: String) -> String {
-    if text.chars().count() > budget.unwrap_or(ROUND) {
+    if text.len() > RESULT_MAX || budget.is_some_and(|b| text.chars().count() > b) {
         shorten(home, &text)
     } else {
         text

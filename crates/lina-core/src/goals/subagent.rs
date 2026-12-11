@@ -143,6 +143,7 @@ async fn on_engine(
         session: claimed.run.0.to_string(),
         mcp_servers: Vec::new(),
         tool_limit: services.tool_limit.as_secs(),
+        result_max: crate::RESULT_MAX,
         env: CommandEnv::default(),
         ended_lines: 0,
     };

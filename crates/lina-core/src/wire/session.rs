@@ -283,7 +283,7 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, env: CommandEnv::default(), ended_lines: 0 } }
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), ended_lines: 0 } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION });

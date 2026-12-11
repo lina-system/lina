@@ -62,7 +62,7 @@ export const modelSpec = (recorder: Recorder, overrides: Record<string, unknown>
 
 export const openFrame = (recorder: Recorder, overrides: Record<string, unknown> = {}): Frame => ({
 	type: "open", version: 1, system_prompt: "You are the build helper.", tools: [],
-	models: [modelSpec(recorder)], model: "recorded-model", effort: "none", session: "conversation-1", mcp_servers: [], ...overrides,
+	models: [modelSpec(recorder)], model: "recorded-model", effort: "none", session: "conversation-1", mcp_servers: [], result_max: 32_000, ...overrides,
 });
 
 export function useHarness() {

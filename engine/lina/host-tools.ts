@@ -50,6 +50,15 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 	}));
 }
 
+const LOCAL = "local://";
+
+/** The file a `local://` target names, which the core's read rules can judge; any other target, or one that leaves the root, as given. */
+function localFile(root: string, target: string): string {
+	if (!target.startsWith(LOCAL)) return target;
+	const file = path.resolve(root, target.slice(LOCAL.length));
+	return file.startsWith(root + path.sep) ? file : target;
+}
+
 export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts: Replies<VerdictFrame>): ExtensionFactory {
 	return pi => {
 		pi.on("tool_call", async (event, ctx) => {
@@ -58,7 +67,8 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			const tool = session && isAgentViewSession(session) ? session.getToolByName(event.toolName) : undefined;
 			if (!tool) throw new Error(`no tool ${event.toolName} in the session of ${ctx.agent.id}`);
 			const input = event.input as unknown as Record<string, unknown>;
-			const targets = (tool.approvalCacheTargets?.(input) ?? []).filter(t => t.length > 0);
+			const root = resolveLocalRoot(ctx.sessionManager);
+			const targets = (tool.approvalCacheTargets?.(input) ?? []).filter(t => t.length > 0).map(t => (tool.name === "read" ? localFile(root, t) : t));
 			// Public URL reads report no approvalCacheTargets locally, so forward the URL for core policy.
 			if (targets.length === 0 && tool.name === "read" && typeof input.path === "string" && isReadableUrlPath(input.path)) targets.push(input.path);
 			const server = (tool as { mcpServerName?: unknown }).mcpServerName;

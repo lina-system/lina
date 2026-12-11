@@ -25,7 +25,7 @@ export type McpServerSpec = { name: string; timeout_ms?: number } & (
 
 export interface OpenFrame {
 	type: "open"; version: number; system_prompt: string; tools: HostToolSpec[]; models: ModelSpec[];
-	model: string; effort: Effort; session: string; mcp_servers: McpServerSpec[]; tool_limit: number;
+	model: string; effort: Effort; session: string; mcp_servers: McpServerSpec[]; tool_limit: number; result_max: number;
 	env: Record<string, string>; ended_lines: number;
 }
 
@@ -90,6 +90,12 @@ function wholeOrZero(open: JsonObject, key: string, unit: string): number {
 	return value;
 }
 
+function resultMax(open: JsonObject): number {
+	const value = num(open, "result_max");
+	if (!Number.isInteger(value) || value < 1) throw malformed("open", `"result_max" must be a whole number of bytes above 0`);
+	return value;
+}
+
 function imagesField(frame: JsonObject): ImageContent[] | undefined {
 	if (frame.images === undefined) return undefined;
 	if (!Array.isArray(frame.images)) throw malformed(String(frame.type), `"images" must be a list`);
@@ -136,7 +142,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	return {
 		type: "open", version, system_prompt: str(frame, "system_prompt"), tools, models,
 		model: str(frame, "model"), effort: effort as Effort, session: str(frame, "session"),
-		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"),
+		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"), result_max: resultMax(frame),
 		env: { ...opt(frame, "env", isStringMap, "an object of strings") }, ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
 	};
 }

@@ -487,7 +487,7 @@ mod tests {
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
-            tool_limit: 60, env: frame::CommandEnv::default(), ended_lines: 0,
+            tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), ended_lines: 0,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();

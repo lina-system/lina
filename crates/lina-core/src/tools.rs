@@ -55,6 +55,7 @@ use crate::services::{AppTools, Services};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::frames::{Frame, Step};
 use crate::talk::{Kind, Turn};
+pub use budget::RESULT_MAX;
 
 pub type Body = Box<dyn Fn(Value, String) -> BoxFuture<'static, Value> + Send + Sync>;
 pub type Ask = Box<dyn Fn(&Value) -> Option<Question> + Send + Sync>;

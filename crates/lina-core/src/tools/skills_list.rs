@@ -25,7 +25,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         description,
         json!({"type": "object", "properties": {}}),
         Step::Other,
-        Some(100_000),
+        None,
         |_| String::new(),
         ctx,
         move |(home, agent, role), _, _| {

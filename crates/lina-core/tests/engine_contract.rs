@@ -71,6 +71,7 @@ fn open(magpie: &Magpie) -> Open {
         session: "conversation-1".into(),
         mcp_servers: Vec::new(),
         tool_limit: 0,
+        result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
         ended_lines: 0,
     }

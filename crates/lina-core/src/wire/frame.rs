@@ -136,6 +136,8 @@ pub struct Open {
     pub mcp_servers: Vec<McpServer>,
     /// Command timeout in seconds (`--tool-limit`); 0 sets none.
     pub tool_limit: u64,
+    /// The most UTF-8 bytes one tool result may take; the engine turns a larger one into the core's block of a preview and a path.
+    pub result_max: usize,
     /// Skill variables passed on top of the cleared command environment.
     #[serde(skip_serializing_if = "CommandEnv::is_empty")]
     pub env: CommandEnv,

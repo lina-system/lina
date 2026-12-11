@@ -27,6 +27,7 @@ import {
 } from "./frames";
 import { createAskExtension, createHostTools, createMaskExtension, createScratchNoteExtension, createSearchGate, createToolLimitExtension, Replies } from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
+import { createResultBoundExtension } from "./result-bound";
 import { FrameSessionStorage } from "./session-lines";
 
 const SECRET_MASK = "«redacted-secret»";
@@ -74,6 +75,8 @@ export class Engine {
 			"async.enabled": false, "bash.autoBackground.enabled": false, "bash.remindBackground": false, "compaction.enabled": false,
 			"compaction.supersedeReads": false, "compaction.dropUseless": false, "model.loopGuard.enabled": false,
 			"images.describeForTextModels": false, "magicKeywords.enabled": false, "todo.reminders": false,
+			// A spilled view (10 KB of head and of tail) and a read page, which stops at the threshold, stay under the result bound.
+			"tools.artifactSpillThreshold": 24, "tools.artifactHeadBytes": 10, "tools.artifactTailBytes": 10,
 			// Keep subagents on the main thread for the ask hook and avoid auto-tier extra model requests.
 			"task.agentModelOverrides": { task: `lina-${index}/${open.model}:${THINKING[open.effort]}` },
 			"worktree.clone": false, "mcp.shared": false,
@@ -124,7 +127,7 @@ export class Engine {
 				systemPrompt: open.system_prompt, thinkingLevel: THINKING[open.effort], customTools: createHostTools(open.tools, results),
 				extensions: [
 					createAskExtension(hostToolNames, verdicts), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
-					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0),
+					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0), createResultBoundExtension(open.result_max),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
 				sessionManager, ...DISKLESS_SESSION_OPTIONS, ...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
