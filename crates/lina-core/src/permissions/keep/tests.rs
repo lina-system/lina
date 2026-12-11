@@ -532,6 +532,20 @@ fn an_undo_never_removes_build_output_under_a_folder_where_git_tracks_a_link() {
 }
 
 #[test]
+fn hidden_edits_to_a_tracked_file_in_a_build_folder_come_back() {
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        let room = Room::new();
+        room.repo();
+        room.put(&[("build/config.py", "tracked")]);
+        room.sh(&format!("git add -f build/config.py && git commit -qm build && echo mine > build/config.py && git update-index {mark} build/config.py"));
+        let [before, ran, undone] = room.round("printf overwritten > build/config.py");
+        assert_eq!(before["build/config.py"], b"mine\n", "{mark}");
+        assert_eq!(ran["build/config.py"], b"overwritten", "{mark}");
+        assert_eq!(before, undone, "{mark}");
+    }
+}
+
+#[test]
 fn a_repository_missing_its_head_comes_back() {
     let room = Room::new();
     room.repo();

@@ -646,25 +646,33 @@ struct Leave {
     asked: Vec<PathBuf>,
     /// The core's own folder under the root, when the root holds it.
     own: Option<PathBuf>,
+    /// The tracked files whose bytes git holds: not those it is told to leave alone.
     tracked: HashSet<PathBuf>,
+    /// Every file git tracks, and the folders they are in, which a build folder keeps.
+    every: HashSet<PathBuf>,
     tracked_dirs: HashSet<PathBuf>,
 }
 
 impl Leave {
     fn of(root: &Path, git: bool, own: Option<&Path>, asked: &[PathBuf]) -> Self {
-        // A file marked assume-unchanged or skip-worktree keeps edits a stash leaves out: the store keeps its bytes.
-        let tracked: HashSet<PathBuf> = if git {
+        let listed: Vec<(String, PathBuf)> = if git {
             self::git(root, &["ls-files", "-v", "-z"])
                 .unwrap_or_default()
                 .split('\0')
                 .filter_map(|n| n.split_once(' '))
-                .filter(|(tag, _)| tag.chars().all(|c| c.is_ascii_uppercase() && c != 'S'))
-                .map(|(_, n)| PathBuf::from(n))
+                .map(|(tag, n)| (tag.to_owned(), PathBuf::from(n)))
                 .collect()
         } else {
-            HashSet::new()
+            Vec::new()
         };
-        let tracked_dirs = tracked
+        // A file marked assume-unchanged or skip-worktree keeps edits a stash leaves out: the store keeps its bytes.
+        let tracked: HashSet<PathBuf> = listed
+            .iter()
+            .filter(|(tag, _)| tag.chars().all(|c| c.is_ascii_uppercase() && c != 'S'))
+            .map(|(_, n)| n.clone())
+            .collect();
+        let every: HashSet<PathBuf> = listed.into_iter().map(|(_, n)| n).collect();
+        let tracked_dirs = every
             .iter()
             .flat_map(|t| t.ancestors().skip(1).map(Path::to_owned))
             .filter(|d| !d.as_os_str().is_empty())
@@ -678,6 +686,7 @@ impl Leave {
             asked: asked.to_vec(),
             own,
             tracked,
+            every,
             tracked_dirs,
         }
     }
@@ -704,7 +713,7 @@ impl Leave {
             && !if dir {
                 self.tracked_dirs.contains(rel)
             } else {
-                self.tracked.contains(rel)
+                self.every.contains(rel)
             }
     }
 }

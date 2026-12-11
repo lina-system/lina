@@ -155,16 +155,21 @@ fn quoted_paths(text: &str) -> Vec<String> {
 pub fn named(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let quoted = quoted_paths(text);
-    let words = quoted.iter().map(String::as_str).chain(
+    // `//` after a `:` starts a URL's host; anywhere else it is the root, as many slashes as written.
+    let words = quoted.iter().map(|w| (w.as_str(), false)).chain(
         PATHS
             .captures_iter(text)
             .filter_map(|c| c.get(1))
-            .map(|m| m.as_str()),
+            .map(|m| (m.as_str(), text[..m.start()].ends_with(':'))),
     );
-    for word in words {
-        if word.starts_with("//") {
+    for (word, after_colon) in words {
+        if word.starts_with("//") && after_colon {
             continue;
         }
+        let word = match word.trim_start_matches('/') {
+            rest if word.starts_with("//") => &word[word.len() - rest.len() - 1..],
+            _ => word,
+        };
         let (lead, rest) = ["$HOME", "${HOME}", "$TMPDIR", "${TMPDIR}"]
             .iter()
             .find_map(|k| word.strip_prefix(k).map(|r| (*k, r)))
@@ -198,6 +203,12 @@ mod tests {
                      "ls; rm x", "X=1", "cat <(rm x)"] {
             assert!(!read_only(text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_path_with_more_than_one_leading_slash_is_the_root_s_and_a_url_s_host_is_not() {
+        assert_eq!(named("rm //tmp/external ///srv/x"), ["/tmp/external", "/srv/x"]);
+        assert_eq!(named("curl https://example.com/a -o /srv/a"), ["/srv/a"]);
     }
 
     #[test]
