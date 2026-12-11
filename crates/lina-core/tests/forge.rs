@@ -859,3 +859,23 @@ async fn a_proven_runs_files_for_an_area_with_no_repository_make_it_and_land_the
     let (c, g, r) = Ctx::setup("absent_area", &[], Some("album")).await;
     c.drive_to("album", g, r).await;
 }
+
+#[tokio::test]
+async fn a_repository_on_a_percent_encoded_file_forge_is_made_where_git_reads_it() {
+    let root = folder("encoded-forge");
+    let forge = Git::new(
+        &format!("file://{}/my%20forge/{{repo}}.git", root.display()),
+        &root.join("home"),
+    );
+    let files = [("notes.md".to_owned(), b"the notes".to_vec())];
+    let commit = forge
+        .commit("album", Change::Write(&files), &Author::core(), "Save")
+        .await
+        .unwrap();
+    let made = root.join("my forge").join("album.git");
+    assert_eq!(lines(&git(&made, &["log", "--format=%H"])), vec![commit]);
+    assert_eq!(
+        forge.read("album", None, "notes.md").await.unwrap(),
+        b"the notes"
+    );
+}
