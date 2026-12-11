@@ -1052,14 +1052,16 @@ fn a_file_made_in_new_folders_is_kept_as_the_nearest_folder_there() {
     let room = Room::new();
     room.repo();
     room.put(&[("notes.txt", "old notes")]);
-    let made = room.work.join("docs/new/AGENTS.md");
-    let handle = super::files(std::slice::from_ref(&made), &room.place()).unwrap();
-    let handle = handle.expect("a new file in new folders was not kept");
-    assert_eq!(handle.roots[0].path, room.work);
-    fs::create_dir_all(made.parent().unwrap()).unwrap();
-    fs::write(&made, "rules").unwrap();
-    let mut handle = handle;
-    handle.after = Some(prints(&room.kept, &handle));
-    restore(&room.kept, &handle).unwrap();
-    assert!(!room.work.join("docs").exists());
+    // `build` is a name of build output, which a snapshot leaves out unless a path names it.
+    for made in ["docs/new/AGENTS.md", "build/AGENTS.md"] {
+        let made = room.work.join(made);
+        let handle = super::files(std::slice::from_ref(&made), &room.place()).unwrap();
+        let mut handle = handle.expect("a new file in new folders was not kept");
+        assert_eq!(handle.roots[0].path, room.work);
+        fs::create_dir_all(made.parent().unwrap()).unwrap();
+        fs::write(&made, "rules").unwrap();
+        handle.after = Some(prints(&room.kept, &handle));
+        restore(&room.kept, &handle).unwrap();
+        assert!(!made.exists(), "{}", made.display());
+    }
 }

@@ -451,6 +451,27 @@ fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, U
             None => found.push(root),
         }
     }
+    // A file not there yet is kept by a folder above it, and the file itself is still a path the write names: else a
+    // new `build/AGENTS.md` would be left out as build output and an undo would leave it.
+    if let Target::Files(paths) = target {
+        let real = |p: &Path| {
+            let there = p.ancestors().find(|a| a.symlink_metadata().is_ok())?;
+            Some(
+                fs::canonicalize(there)
+                    .ok()?
+                    .join(p.strip_prefix(there).ok()?),
+            )
+        };
+        for root in found.iter_mut().filter(|r| r.git) {
+            root.asked.extend(
+                paths
+                    .iter()
+                    .filter_map(|p| real(p))
+                    .filter_map(|p| Some(p.strip_prefix(&root.path).ok()?.to_owned()))
+                    .filter(|a| !a.as_os_str().is_empty()),
+            );
+        }
+    }
     found.sort_by(|a, b| a.path.cmp(&b.path));
     let mut roots: Vec<Root> = Vec::new();
     for root in found {
