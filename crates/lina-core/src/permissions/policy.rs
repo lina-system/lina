@@ -11,7 +11,7 @@ pub(crate) mod write;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -342,27 +342,39 @@ fn readable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
         })
 }
 
-/// Whether a URL host as written is local/private without DNS lookup (matches engine `isApprovalPublicUrl`).
-#[rustfmt::skip]
+/// Whether a URL host as written is local/private without DNS lookup (matches engine `isPrivateHostName`).
 fn private_address(target: &str) -> bool {
+    Url::parse(target).is_ok_and(|url| url.host().is_some_and(|h| private_host(&h)))
+}
+
+/// Whether a host as written names this machine or its private network, without asking DNS.
+#[rustfmt::skip]
+pub(crate) fn private_host(host: &Host<&str>) -> bool {
+    match host {
+        // Single-label names and RFC 6761/6762/8375 suffixes resolve locally; parser leaves trailing dot.
+        Host::Domain(name) => {
+            let name = name.trim_end_matches('.');
+            !name.contains('.') || [".localhost", ".local", ".internal", ".home.arpa"].iter().any(|s| name.ends_with(s))
+        }
+        Host::Ipv4(ip) => private_ip(IpAddr::V4(*ip)),
+        Host::Ipv6(ip) => private_ip(IpAddr::V6(*ip)),
+    }
+}
+
+/// Whether an address is loopback, private, shared, link-local, unspecified or reserved.
+#[rustfmt::skip]
+pub(crate) fn private_ip(ip: IpAddr) -> bool {
     fn v4(ip: Ipv4Addr) -> bool {
         let [a, b, ..] = ip.octets();
         ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
             || (a == 100 && b & 0xc0 == 64) || a >= 224
     }
-    let Ok(url) = Url::parse(target) else { return false; };
-    match url.host() {
-        // Single-label names and RFC 6761/6762/8375 suffixes resolve locally; parser leaves trailing dot.
-        Some(Host::Domain(name)) => {
-            let name = name.trim_end_matches('.');
-            !name.contains('.') || [".localhost", ".local", ".internal", ".home.arpa"].iter().any(|s| name.ends_with(s))
-        }
-        Some(Host::Ipv4(ip)) => v4(ip),
-        Some(Host::Ipv6(ip)) => {
+    match ip {
+        IpAddr::V4(ip) => v4(ip),
+        IpAddr::V6(ip) => {
             let f = ip.segments()[0];
             ip.is_loopback() || ip.is_unspecified() || f & 0xfe00 == 0xfc00 || f & 0xffc0 == 0xfe80 || ip.to_ipv4_mapped().is_some_and(v4)
         }
-        None => false,
     }
 }
 

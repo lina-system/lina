@@ -28,10 +28,10 @@ Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Each 
 | `rewrite` | `from`, `lines`, `size` | Replace lines `[from..]` cleanly with byte-size check. |
 | `tool_call` | `id`, `call`, `tool`, `arguments` | Run host tool; core responds with `tool_result`. |
 | `ask` | `id`, `call`, `tool`, `arguments`, `tier` (`read\|write\|exec`), `targets?`, `server?` | Gate an engine or MCP tool call; core responds with `verdict`. |
-| `mask` | `id`, `texts` | Redact engine tool output texts before model sees them (`masked`). |
+| `mask` | `id`, `texts`, optional `quote` (`source`, `count`) | Redact engine tool output texts before model sees them (`masked`). With `quote`, the first `count` texts are outside text (a web page, a search result, an MCP tool's answer) and come back inside the core's quoted `<external-data>` block, every line marked (lina#575). |
 | `piece` | `answer` (assistant timestamp ms), `text` | Streaming text delta (`"\n"` between text blocks). |
 | `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed` | Model call usage/timing for every completed, stopped, or failed assistant call. |
-| `read` | `tool`, `call`, `kind` (`file\|web_page\|tool_result`), `source`, (`text` or `sha256`+`bytes`) | File/page/MCP/web_search ground record (`<= 8 MiB` inline text, larger digested). |
+| `read` | `tool`, `call`, `kind` (`file\|web_page\|tool_result`), `source`, (`text` or `sha256`+`bytes`) | File/page/MCP/web_search ground record (`<= 8 MiB` inline text, larger digested). The first one that is not a `file` marks the turn: `talk.turns.outside_tool` and `outside_call` (lina#575). |
 | `settled` | `says`, `outcome` (`completed\|stopped\|failed`), `error?` (`message`, `status?`, `retry_after_ms?`, `model_call?`, `images?`) | Turn finished; reconciles counted `say`/`retry` frames. |
 | `held` | none | Paused cleanly before next top-level model request after `hold`. |
 | `error` | `name` (`version\|malformed\|unknown_frame\|failed`), `message` | Fatal engine error; process exits. |

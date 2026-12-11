@@ -3,16 +3,18 @@
 
 use std::fmt::Write;
 use std::fs;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use regex::Regex;
-use reqwest::Client;
-use url::Url;
+use reqwest::{Client, header::LOCATION, redirect::Policy};
+use url::{Host, Url};
 
-use crate::permissions::policy::read;
+use crate::permissions::policy::{self, read};
 use crate::permissions::redact;
+use crate::quoted::{self, Quoted};
 
 /// `@file:` and `@url:` references without line ranges; quoted values hold no newline.
 static REFERENCE: LazyLock<Regex> =
@@ -21,6 +23,8 @@ const TRAILING: &[char] = &[',', '.', ';', '!', '?'];
 const MOST: usize = 16;
 const TOKEN_BYTES: usize = 4;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// The most redirects an `@url:` fetch follows.
+const HOPS: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -125,7 +129,7 @@ pub async fn expand(words: &str, scope: &Scope<'_>) -> Result<String, TooLarge> 
                 if held > most {
                     return Err(TooLarge { limit });
                 }
-                attached.push((&r.raw, text));
+                attached.push((&r.raw, r.kind, text));
             }
             Err(Missed::Refused(reason)) => missed.push((&r.raw, reason)),
             Err(Missed::TooLarge) => return Err(TooLarge { limit }),
@@ -139,10 +143,24 @@ pub async fn expand(words: &str, scope: &Scope<'_>) -> Result<String, TooLarge> 
         }
     }
     if !attached.is_empty() {
-        msg.push_str("\n\n--- Attached Context ---");
-        for (raw, text) in attached {
-            let _ = write!(msg, "\n\n{raw}\n```\n{text}\n```");
-        }
+        // What a reference brings in is not the owner's words: it goes in the quoted block, every line marked.
+        let date = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+            .format("%Y-%m-%d")
+            .to_string();
+        let items: Vec<Quoted<'_>> = attached
+            .iter()
+            .map(|(raw, kind, text)| Quoted {
+                source: raw,
+                date: &date,
+                origin: match kind {
+                    Kind::File => "a file",
+                    Kind::Url => "the web",
+                },
+                text,
+            })
+            .collect();
+        msg.push_str("\n\n");
+        msg.push_str(&quoted::block(&items));
     }
     Ok(msg)
 }
@@ -176,28 +194,85 @@ fn file(target: &str, scope: &Scope<'_>, most: usize) -> Result<String, Missed> 
 }
 
 async fn url(target: &str, most: usize) -> Result<String, Missed> {
-    let address =
+    let mut address =
         Url::parse(target).map_err(|e| Missed::Refused(format!("not an address: {e}")))?;
-    if !matches!(address.scheme(), "http" | "https") {
-        return refused("only http and https addresses are fetched");
-    }
+    // The owner named the first host; any other a redirect leads to is fetched only at public addresses.
+    let asked = address.host_str().map(str::to_owned);
     let show =
         |e: reqwest::Error| Missed::Refused(format!("the fetch failed: {}", e.without_url()));
-    let client = Client::builder()
-        .timeout(FETCH_TIMEOUT)
-        .build()
-        .map_err(show)?;
-    let mut resp = client.get(address).send().await.map_err(show)?;
-    let status = resp.status();
-    if !status.is_success() {
-        return refused(format!("the server answered {status}"));
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(show)? {
-        body.extend_from_slice(&chunk);
-        if body.len() > most {
-            return Err(Missed::TooLarge);
+    for _ in 0..=HOPS {
+        if !matches!(address.scheme(), "http" | "https") {
+            return refused("only http and https addresses are fetched");
         }
+        let mut client = Client::builder()
+            .timeout(FETCH_TIMEOUT)
+            .redirect(Policy::none());
+        if address.host_str() != asked.as_deref() {
+            let (domain, at) = public(&address).await?;
+            // The connection goes to the addresses judged, so the name cannot lead elsewhere in between.
+            if let Some(domain) = domain {
+                client = client.resolve_to_addrs(&domain, &at);
+            }
+        }
+        let mut resp = client
+            .build()
+            .map_err(show)?
+            .get(address.clone())
+            .send()
+            .await
+            .map_err(show)?;
+        let status = resp.status();
+        if status.is_redirection() {
+            let next = resp
+                .headers()
+                .get(LOCATION)
+                .and_then(|l| l.to_str().ok())
+                .ok_or_else(|| Missed::Refused(format!("the server answered {status}")))?;
+            address = address.join(next).map_err(|e| {
+                Missed::Refused(format!("the server redirected to no address: {e}"))
+            })?;
+            continue;
+        }
+        if !status.is_success() {
+            return refused(format!("the server answered {status}"));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(show)? {
+            body.extend_from_slice(&chunk);
+            if body.len() > most {
+                return Err(Missed::TooLarge);
+            }
+        }
+        return String::from_utf8(body)
+            .map_err(|_| Missed::Refused("the body is not text".to_owned()));
     }
-    String::from_utf8(body).map_err(|_| Missed::Refused("the body is not text".to_owned()))
+    refused(format!("the address redirects more than {HOPS} times"))
+}
+
+/// A redirect's host when it is public by name and by every address it resolves to: its name, if it has one, and
+/// those addresses.
+async fn public(address: &Url) -> Result<(Option<String>, Vec<SocketAddr>), Missed> {
+    let host = address
+        .host()
+        .ok_or_else(|| Missed::Refused("the server redirected to no host".into()))?;
+    let shown = address.host_str().unwrap_or_default();
+    if policy::private_host(&host) {
+        return refused(format!(
+            "it redirects to {shown}, on this machine or its private network"
+        ));
+    }
+    let Host::Domain(domain) = host else {
+        return Ok((None, Vec::new()));
+    };
+    let port = address.port_or_known_default().unwrap_or(80);
+    let at: Vec<SocketAddr> = tokio::net::lookup_host((domain, port))
+        .await
+        .map_err(|e| Missed::Refused(format!("{shown} does not resolve: {e}")))?
+        .collect();
+    if at.iter().any(|a| policy::private_ip(a.ip())) {
+        return refused(format!(
+            "it redirects to {shown}, whose name leads to this machine or its private network"
+        ));
+    }
+    Ok((Some(domain.to_owned()), at))
 }
