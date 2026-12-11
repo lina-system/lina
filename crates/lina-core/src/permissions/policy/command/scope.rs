@@ -126,12 +126,42 @@ static PATHS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the path pattern compiles")
 });
 
+/// A quoted word, whose spaces are part of it.
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""((?:[^"\\]|\\.)*)"|'([^']*)'"#).expect("the quoted pattern compiles")
+});
+
+/// The quoted words of `text` that hold a space and read as a path, whole: [`PATHS`] ends a path at a space.
+fn quoted_paths(text: &str) -> Vec<String> {
+    QUOTED
+        .captures_iter(text)
+        .filter_map(|c| match (c.get(1), c.get(2)) {
+            (Some(d), _) => Some(d.as_str().replace("\\\"", "\"").replace("\\\\", "\\")),
+            (_, Some(q)) => Some(q.as_str().to_owned()),
+            _ => None,
+        })
+        .filter(|w| w.contains(char::is_whitespace))
+        .filter(|w| {
+            PATHS
+                .captures(w)
+                .and_then(|c| c.get(1))
+                .is_some_and(|m| m.start() == 0)
+        })
+        .collect()
+}
+
 /// The paths `text` names, as written. A glob, a variable or braces end the path where they start, so a word names
 /// the folder it reaches into.
 pub fn named(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    for m in PATHS.captures_iter(text).filter_map(|c| c.get(1)) {
-        let word = m.as_str();
+    let quoted = quoted_paths(text);
+    let words = quoted.iter().map(String::as_str).chain(
+        PATHS
+            .captures_iter(text)
+            .filter_map(|c| c.get(1))
+            .map(|m| m.as_str()),
+    );
+    for word in words {
         if word.starts_with("//") {
             continue;
         }
@@ -171,12 +201,21 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_path_keeps_its_spaces() {
+        let found = named(r#"rm -rf "/srv/old files" '/srv/my notes/a b.txt' "$HOME/x y/*" "not a path""#);
+        for p in ["/srv/old files", "/srv/my notes/a b.txt", "$HOME/x y"] {
+            assert!(found.iter().any(|f| f == p), "{p}: {found:?}");
+        }
+        assert!(!found.iter().any(|f| f.contains("not a")), "{found:?}");
+    }
+
+    #[test]
     fn named_paths_are_found_wherever_they_are_written() {
         for (text, paths) in [
             ("rm -rf /srv/app/data", &["/srv/app/data"][..]),
             ("D=/srv/app; rm -rf $D/data", &["/srv/app"]),
             ("python3 -c \"import shutil; shutil.rmtree('/srv/old')\"", &["/srv/old"]),
-            ("rm ~/notes.txt \"$HOME/x y\"", &["~/notes.txt", "$HOME/x"]),
+            ("rm ~/notes.txt \"$HOME/x y\"", &["$HOME/x y", "~/notes.txt", "$HOME/x"]),
             ("ls /srv/app/*.tmp | xargs rm", &["/srv/app"]),
             ("rm -r ../sibling", &["../sibling"]),
             ("curl -o out https://example.com/a/b", &[]),

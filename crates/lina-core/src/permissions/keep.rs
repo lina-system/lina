@@ -1083,8 +1083,20 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
         if by_git && now.repo != after.repo {
             changed.push(scope.root.clone());
         }
+        // Git rewrites every file it tracks; one whose bytes the store holds (edits git is told to leave alone) is put
+        // back after it, though the command left it as it was.
+        let rewritten: Vec<PathBuf> = if by_git {
+            was.values()
+                .filter(|f| f.kind == Kind::File && !f.tracked && written.contains(&f.path))
+                .filter(|f| !undone.contains(&f.path))
+                .map(|f| f.path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let files: Vec<(PathBuf, Option<File>)> = undone
             .into_iter()
+            .chain(rewritten)
             // What git tracked before the command is git's to put back; anything else the store puts back or removes.
             .filter(|p| !(by_git && was.get(p.as_path()).is_some_and(|f| f.tracked)))
             .map(|p| {

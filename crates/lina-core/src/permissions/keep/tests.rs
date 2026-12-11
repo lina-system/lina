@@ -366,7 +366,31 @@ fn edits_git_is_told_to_ignore_come_back() {
             "{mark}"
         );
         assert_eq!(before, undone, "{mark}");
+        // Git puts back another file it tracks: the hidden edits it rewrites on the way come back too.
+        let room = Room::new();
+        room.repo();
+        room.sh(&format!(
+            "git commit -qam two && echo mine > f && git update-index {mark} f"
+        ));
+        let [before, ran, undone] = room.round("echo broken > g");
+        assert_eq!(
+            (ran["f"].as_slice(), ran["g"].as_slice()),
+            (&b"mine\n"[..], &b"broken\n"[..]),
+            "{mark}"
+        );
+        assert_eq!(before, undone, "{mark}: another file");
     }
+}
+
+#[test]
+fn a_quoted_folder_with_a_space_outside_the_folder_is_kept() {
+    let room = Room::new();
+    let far = room.root.join("far/old files");
+    fs::create_dir_all(&far).unwrap();
+    fs::write(far.join("a.txt"), "far").unwrap();
+    let text = format!("rm -rf \"{}\"", far.display());
+    room.round_at(&text, &room.root.join("far"));
+    assert_eq!(fs::read_to_string(far.join("a.txt")).unwrap(), "far");
 }
 
 #[test]
