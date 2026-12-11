@@ -745,6 +745,33 @@ async fn plan_refuses_a_task_with_no_purpose() {
     assert!(scalar::<i64>(&s, "SELECT count(*) FROM goals.tasks").await == 0);
 }
 
+#[tokio::test]
+async fn plan_refuses_the_tool_subagent_whole_and_names_the_two_ways_left() {
+    let (db, s) = store("subagent_refused").await;
+    let task = |title: &str| json!({"title": title, "purpose": PURPOSE, "done_when": CHECK, "kind": "other", "brief": "Name one vendor."});
+    let mut look = task("Look up one vendor");
+    look["tool"] = json!("subagent");
+    let args = json!({"add": [task("Pick a shop"), look], "line": "I look the vendors up."});
+    let (po, pl) = (purpose_open(), text("The goal is open."));
+    let rep = vec![
+        ("app", po),
+        ("app", pl),
+        ("goal", call("call_plan", "plan", args)),
+        ("goal", text("Nothing was planned.")),
+    ];
+    let m = Magpie::keyed(session, rep);
+    let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
+    post_app(&c, "Buy a chair.").await;
+    wait_goal(&m, 2).await;
+
+    let refused = tool_result(&asked(&m, "goal")[1], "call_plan");
+    let msg = "the task 'Look up one vendor' names the tool subagent, which no longer exists: for a short look-up, call the task tool in this goal session; for longer work, plan a run on a machine, leaving tool out or naming one of the proven tools";
+    assert!(refused["error"] == msg, "{refused}");
+    drop(c);
+    let counts = "SELECT (SELECT count(*) FROM goals.tasks) + (SELECT count(*) FROM goals.runs) + (SELECT count(*) FROM goals.goals WHERE line <> '')";
+    assert!(scalar::<i64>(&s, counts).await == 0);
+}
+
 async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
     let g = |index, memory| goals::Gpu { index, memory };
     let gpus = vec![g(0, 4000), g(1, 16_000)];
