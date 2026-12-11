@@ -1,6 +1,6 @@
 # Versioning
 
-LINA starts its version at `0.0.1`. Hermes upstream versions and tags are not carried over. The core and its
+LINA starts its version at `0.0.1`. The core and its
 binaries and the app carry one version. The engine (`engine/`) is maintained directly as part of LINA
 ([docs/core/engine.md](core/engine.md)); a release archive names it by the release version.
 
