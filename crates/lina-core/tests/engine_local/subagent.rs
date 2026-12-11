@@ -244,3 +244,34 @@ async fn a_run_whose_attempts_run_out_ends_without_a_result() {
     assert_eq!(run.judged().await, ("unverified".into(), Some(1), None));
     assert_eq!(run.retries(), 2);
 }
+
+#[tokio::test]
+async fn a_run_that_saves_the_same_file_again_and_again_ends_as_repeated() {
+    let frames: Vec<Value> = (1..=5).map(|i| artifact(&format!("c{i}"))).collect();
+    let run = started("repeated", &format!("await:{}", Value::from(frames))).await;
+    assert_eq!(run.judged().await, ("unverified".into(), Some(1), None));
+    let owner = owner_client(&run.database).await;
+    let cause: String = scalar(
+        &owner,
+        "SELECT cause FROM goals.runs WHERE run_id = $1",
+        &[&run.run.0],
+    )
+    .await;
+    assert!(cause.starts_with("repeated"), "{cause}");
+    let sent = run.stand_in.sent();
+    let answer = |id: &str| {
+        sent.iter()
+            .find(|f| f["type"] == "tool_result" && f["id"] == id)
+            .unwrap_or_else(|| panic!("no answer to {id}"))
+    };
+    assert_eq!(answer("c2")["text"], "saved notes.md");
+    assert!(
+        answer("c3")["note"]
+            .as_str()
+            .unwrap()
+            .contains("will not run")
+    );
+    assert_eq!(answer("c4")["is_error"], true);
+    assert_eq!(answer("c5")["is_error"], true);
+    assert!(sent.iter().any(|f| f["type"] == "stop"), "{sent:?}");
+}

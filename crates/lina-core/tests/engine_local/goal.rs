@@ -379,3 +379,53 @@ async fn two_wakes_whose_lines_repeat_an_id_each_keep_their_rows() {
         assert_eq!(f.rows(*turn, "assistant").await, ["Looked."]);
     }
 }
+
+#[tokio::test]
+async fn a_goal_turn_that_repeats_a_call_gets_a_warning_then_refusals_and_ends() {
+    let f = fixture("tally").await;
+    let frames: Vec<Value> = (1..=5)
+        .map(|i| json!({"type": "tool_call", "id": format!("r{i}"), "call": format!("r{i}"), "tool": "work_list", "arguments": {}}))
+        .collect();
+    f.stand_in.next(&frames);
+    let mut core = f.core(GOAL_DRIVER_ON);
+    let turns = f.ended(1).await;
+    core.terminate();
+
+    assert_eq!(turns[0].1, "failed");
+    let cause: String = f
+        .owner
+        .query_one(
+            "SELECT cause FROM talk.turns WHERE turn_id = $1",
+            &[&turns[0].0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(cause, "repeated");
+    for id in ["r1", "r2"] {
+        assert!(f.stand_in.answer(id).get("note").is_none(), "{id}");
+    }
+    let third = f.stand_in.answer("r3");
+    assert!(
+        third["note"].as_str().unwrap().contains("will not run"),
+        "{third}"
+    );
+    for id in ["r4", "r5"] {
+        let refused = f.stand_in.answer(id);
+        assert_eq!(refused["is_error"], true, "{refused}");
+        assert!(
+            refused["text"].as_str().unwrap().contains("did not run"),
+            "{refused}"
+        );
+    }
+    let sent = f.stand_in.sent();
+    let at = |kind: &str, id: Option<&str>| {
+        sent.iter()
+            .position(|s| s["type"] == kind && id.is_none_or(|id| s["id"] == id))
+            .unwrap_or_else(|| panic!("the core sent no {kind}"))
+    };
+    assert!(
+        at("tool_result", Some("r5")) < at("stop", None),
+        "the refusal goes before the stop"
+    );
+}

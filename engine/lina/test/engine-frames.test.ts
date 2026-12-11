@@ -208,6 +208,33 @@ describe("a turn crosses the wire", () => {
 		expect(engine.framesOf("read")).toEqual([{ type: "read", tool: "read", call: expect.any(String), kind: "file", source: path.join(layout.project, "notes.txt"), text: "CANARY-CONTENT\n" }]);
 	}, 90_000);
 
+	test("a note on an allowing verdict follows the result of the engine's own tool", async () => {
+		const layout = await makeLayout();
+		await Bun.write(path.join(layout.project, "notes.txt"), "CANARY-CONTENT\n");
+		const engine = await h.open(layout);
+		h.recorder.script(readCall("notes.txt"), { text: "Read it." });
+		engine.send(say("read the notes"));
+		await engine.driveTurn({ onAsk: f => ({ type: "verdict", id: f.id, verdict: "allow", note: "This call repeats an earlier one." }) });
+		expect(nthToolJson(1)).toMatch(/CANARY-CONTENT[\s\S]*This call repeats an earlier one\./);
+	}, 90_000);
+
+	test("a note on a host tool's result follows its text as a second part", async () => {
+		const engine = await h.open(await makeLayout(), { tools: [HOST_SEARCH] });
+		h.recorder.script(call("search", { query: "build status" }), { text: "Done." });
+		engine.send(say("is the build green?"));
+		await engine.driveTurn({ onCall: f => ({ ...toolResult(f.id, "The last build passed."), note: "This call repeats an earlier one." }) });
+		expect(nthToolJson(1)).toMatch(/The last build passed\.[\s\S]*This call repeats an earlier one\./);
+	}, 90_000);
+
+	test.each([
+		["tool_result", { ...toolResult("c1"), note: 5 }],
+		["verdict", { type: "verdict", id: "a1", verdict: "allow", note: 5 }],
+	])("a %s frame whose note is not a string is malformed", async (_type, frame) => {
+		const engine = await h.open(await makeLayout());
+		engine.send(frame as Frame);
+		expect(await engine.nextOfType("error")).toMatchObject({ name: "malformed" });
+	}, 60_000);
+
 	test("a read frame carries only what the tool held, and the digest of what is too large to keep", async () => {
 		const layout = await makeLayout();
 		await Bun.write(path.join(layout.project, "long.txt"), Array.from({ length: 200_000 }, (_, n) => `entry ${n + 1} of a long log`).join("\n"));
