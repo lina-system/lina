@@ -1,0 +1,24 @@
+# Design notes
+
+Design notes under `docs/design/` and `docs/core/` record why a rule exists and how the repository proves it. Write a note when a bug, regression, or product decision locks in a lasting invariant.
+
+## Required sections
+
+Every note in `docs/design/*.md` or `docs/core/*.md` answers three questions.
+
+1. **Invariant.** State the rule or decision in plain, concrete terms. Name the boundary, file, or contract that holds it.
+2. **Forcing failure.** Link the issue, pull request, or incident that required the rule. Explain what broke before the rule existed.
+3. **Proof.** Name the test file or runnable command that verifies the invariant. A reader must be able to rerun the check locally.
+
+## Where each rule belongs
+
+Keep the root `AGENTS.md` short and limited to judgment rules that no script can check.
+
+- Put mechanical rules in an executable check under `scripts/ci/` and verify it in `tests/ci/`.
+- Put design rationale and user-facing invariants in `docs/design/` or `docs/core/`.
+- Delete prose from `AGENTS.md` once a check under `scripts/ci/` enforces the same rule.
+
+## Current notes
+
+- [Cards in the app](cards.md) covers card layout, question completion, and approval-floor controls in `lina-app`.
+- [The chat window](chat.md) covers message column widths, spacing, corners, and composer layout checked by `app/tests/chat-layout.spec.ts`.

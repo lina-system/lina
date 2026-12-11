@@ -103,6 +103,11 @@ jobs:
       - name: Store migrations remove no data
         run: python3 scripts/ci/check_migration_data.py --base HEAD^1
 
+      - name: Released store migrations are immutable
+        run: |
+          git fetch --no-tags --depth=2 origin 'refs/tags/v*:refs/tags/v*'
+          python3 scripts/ci/check_release_migrations.py
+
       - name: Agent-facing text is short and names files that exist
         run: bash scripts/ci/check_agent_text.sh
 
@@ -114,6 +119,9 @@ jobs:
 
       - name: No old name comes back
         run: python3 scripts/ci/check_old_names.py
+
+      - name: Anti-slop lint checks
+        run: python3 scripts/ci/check_anti_slop.py
 
       - name: Outside actions are pinned to a commit SHA
         run: bash scripts/ci/check_action_pins.sh
@@ -353,6 +361,9 @@ jobs:
         uses: ./.github/actions/retry
         with:
           command: python3 -m venv "$RUNNER_TEMP/test-venv" && "$RUNNER_TEMP/test-venv/bin/pip" install --quiet pytest==9.1.1 ruamel.yaml==0.18.16
+
+      - name: Fetch release tags
+        run: git fetch --no-tags --depth=1 origin 'refs/tags/v*:refs/tags/v*'
 
       - name: Run tests/ci
         run: '"$RUNNER_TEMP/test-venv/bin/python" -m pytest tests/ci -q'
