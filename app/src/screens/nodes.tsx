@@ -15,7 +15,8 @@ type JoinStep = { readonly kind: "naming" } | { readonly kind: "invited"; readon
 
 export function joinStep(invite: NodeInvite | null, nodes: readonly RecordNode[]): JoinStep {
   if (!invite) return { kind: "naming" };
-  const node = nodes.find((e) => e.name === invite.name && e.joined);
+  // A node holds its token a moment before its first report, which is what carries the machine it measured.
+  const node = nodes.find((e) => e.name === invite.name && e.joined && e.seenAt !== null);
   return node ? { kind: "joined", node } : { kind: "invited", invite };
 }
 

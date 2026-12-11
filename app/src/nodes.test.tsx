@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { NODE_INVITE_CODE, SyntheticSource } from "./data/synthetic-source";
+import { machineRow } from "./fixtures/synthetic";
+import { joinStep } from "./screens/nodes";
 import { openApp, typeText } from "./test/helpers";
 import { W } from "./words";
 
@@ -26,6 +28,10 @@ const invite = async (view: Awaited<ReturnType<typeof openSheet>>["view"], name:
 };
 
 describe("nodes screen", () => {
+  test("a node that took its token but has not reported its machine yet keeps the sheet waiting", () => {
+    const invite = { name: "새 노드", code: NODE_INVITE_CODE, expires_in: 600 }, reported = machineRow("새 노드", "ag-1", 1_700_000_000, 1, 0, []);
+    expect([joinStep(invite, [{ ...reported, seenAt: null, os: null, arch: null, cpus: null, memory: null }]).kind, joinStep(invite, [reported]).kind]).toEqual(["invited", "joined"]);
+  });
   test("the sidebar footer holds Desk, nodes and settings in that order, and the nodes row opens the screen at both widths", async () => {
     for (const wide of [true, false]) {
       const view = await openApp("#/talk", { wide });
