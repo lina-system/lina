@@ -114,6 +114,7 @@ impl View {
             recommend: None,
             judgement: false,
             secret,
+            act: None,
         })
     }
 
