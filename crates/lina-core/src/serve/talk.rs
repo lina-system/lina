@@ -39,7 +39,8 @@ use crate::talk::references::Scope;
 use crate::talk::steer::Steer;
 use crate::talk::{self, Admission, Opener, Target, Turn};
 
-/// Room for a message of MAX_CHARS with every character escaped as a surrogate pair, 12 bytes each.
+/// Room for the `input::MAX_CHARS` characters of the text, names and targets of a message with every character escaped
+/// as a surrogate pair, 12 bytes each; the route adds `input::MAX_BYTES` for the images and files.
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
 const KEEPALIVE: Duration = Duration::from_secs(10);
 pub(super) const STOPS: usize = 16;
@@ -216,7 +217,8 @@ async fn said(
     client: Client,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
-    // The limit admits every message the contract allows with the largest images, so only images make a body over it.
+    // The limit admits every message the contract allows, with its images and files at the most `input::MAX_BYTES`
+    // allows, so a body over it is too large whatever its parts.
     let body = body.map_err(|_| too_large())?;
     let Json(request) = Json::<TalkRequest>::from_bytes(&body).map_err(|_| {
         Refusal::bad_request(
