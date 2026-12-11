@@ -285,7 +285,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "push" "POST /push/subscriptions" => with("/push/subscriptions", sub(ep)), with("/push/subscriptions", sub("https://push.example.com/synthetic"));
         "push" "POST /push/subscriptions/remove" => with("/push/subscriptions/remove", json!({"endpoint": ep})), with("/push/subscriptions/remove", json!({}));
         "board" "POST /nodes/{name}/restart" => with("/nodes/box/restart", json!({"service": "worker"})), with("/nodes/nowhere/restart", json!({"service": "worker"}));
-        "board" "POST /nodes/{name}/sign-in" => with("/nodes/box/sign-in", json!({"runner": "claude"})), with("/nodes/box/sign-in", json!({"runner": "nothing"}));
+        "board" "POST /nodes/{name}/sign-in" => with("/nodes/box/sign-in", json!({"tool": "claude"})), with("/nodes/box/sign-in", json!({"tool": "nothing"}));
         "desk" "GET /desk/tree" => to("/desk/tree");
         "desk" "GET /desk/file" => to(format!("/desk/file?repo=inbox&path={dp}&commit={f1}")), to("/desk/file?repo=inbox&path=none.md");
         "desk" "GET /desk/history" => to(format!("/desk/history?repo=inbox&path={dp}")), to("/desk/history?repo=inbox&path=none.md");

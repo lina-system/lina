@@ -355,7 +355,10 @@ export interface components {
             name: string;
             /** @enum {string|null} */
             os: "linux" | "macos" | null;
-            runners: {
+            running: number;
+            seenAt: number | null;
+            steady: boolean | null;
+            tools: {
                 failure: {
                     exitCode: number | null;
                     /** @enum {string} */
@@ -369,9 +372,6 @@ export interface components {
                 /** @enum {string} */
                 state: "passing" | "failing";
             }[];
-            running: number;
-            seenAt: number | null;
-            steady: boolean | null;
             unconfined: string[];
             userSetup: string[];
         };
@@ -641,7 +641,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    runner: string;
+                    tool: string;
                 };
             };
         };

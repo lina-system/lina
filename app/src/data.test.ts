@@ -165,6 +165,17 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(await syn2.answer("T404", { text: "네" })).toMatchObject({ ok: false, status: 404 });
   });
 
+  test("a device sign-in names the tool in its body, and the synthetic node refuses a tool it does not report", async () => {
+    const rec = recordingFetch(() => new Response(JSON.stringify({ ok: true, device: "box", action: "sign-in", state: "started" }), { status: 202 }));
+    await new HttpSource({ fetch: rec.fetchImpl }).signInDevice("box 1", "codex");
+    expect(rec.calls.map((c) => [c.method, c.url, c.body])).toEqual([["POST", `${BOARD_BASE}/nodes/box%201/sign-in`, { tool: "codex" }]]);
+
+    const syn = new SyntheticSource();
+    const node = syn.scene.devices.nodes.find((n) => n.tools.length > 0)!;
+    expect(await syn.signInDevice(node.name, "nothing")).toMatchObject({ ok: false, status: 404, detail: "the machine reports no tool of this name" });
+    expect(await syn.signInDevice(node.name, node.tools[0].name)).toMatchObject({ ok: true, data: { action: "sign-in", state: "started" } });
+  });
+
   test("talk streaming, refusals, HTTP SSE talk and stopAgentTalk", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     try {

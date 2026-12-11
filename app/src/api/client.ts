@@ -29,7 +29,7 @@ export type SettingsWritten = SettingsApi["schemas"]["WriteResult"]; export type
 export type SettingsPatch = { readonly [key: string]: unknown };
 export type DeskTree = Desk["schemas"]["DeskTree"]; export type DeskRepo = Desk["schemas"]["DeskRepo"];
 export type NodesView = Board["schemas"]["NodesView"];
-export type MachineRunner = Board["schemas"]["RecordNode"]["runners"][number];
+export type MachineTool = Board["schemas"]["RecordNode"]["tools"][number];
 export type DeviceAsk = Board["schemas"]["DeviceAsk"];
 
 export type Routes = {
