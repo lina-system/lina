@@ -1,0 +1,151 @@
+import { expect, test, type Page } from "@playwright/test";
+import { gotoSynthetic, settledAnimations } from "./helpers";
+
+// The chat layout rules of docs/design/chat.md, measured on the drawn page in Chromium and WebKit (projects layout-*).
+const SIZES = [
+  { name: "1440", viewport: { width: 1440, height: 900 } },
+  { name: "1280", viewport: { width: 1280, height: 800 } },
+  { name: "390", viewport: { width: 390, height: 844 } },
+] as const;
+
+interface Measured { readonly fails: string[]; readonly agent: number; readonly boxes: number; readonly gap: number | null; readonly column: number }
+
+function measure(scrolled: boolean): Measured {
+  const rect = (el: Element) => el.getBoundingClientRect();
+  const label = (el: Element) => (el as HTMLElement).dataset.testid || [...el.classList].slice(0, 2).join(".") || el.tagName.toLowerCase();
+  const phone = document.querySelector(".stack") !== null;
+  const column = document.querySelector(".talk"), pane = document.querySelector(phone ? ".phone-main" : ".talk-pane");
+  const scroller = document.querySelector(phone ? ".phone-main" : ".agent-talk-turns"), composer = document.querySelector(".agent-talk-form");
+  const fails: string[] = [];
+  if (!column || !pane || !scroller || !composer) return { fails: ["no chat window"], agent: 0, boxes: 0, gap: null, column: 0 };
+  const c = rect(column), p = rect(pane), view = rect(scroller);
+  const mid = (r: DOMRect) => (r.left + r.right) / 2;
+  if (Math.abs(mid(c) - mid(p)) > 1) fails.push(`center: column ${mid(c).toFixed(1)} vs pane ${mid(p).toFixed(1)}`);
+  const drawn = (el: Element) => el.getClientRects().length > 0 && rect(el).height > 0;
+  const agent = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .talk-group.is-agent .talk-time, .talk-card > *, .talk-dock > *")].filter(drawn);
+  for (const el of agent) if (Math.abs(rect(el).left - c.left) > 1) fails.push(`left: ${label(el)} at ${rect(el).left.toFixed(1)} vs column ${c.left.toFixed(1)}`);
+  for (const el of document.querySelectorAll(".talk-group.is-mine .talk-bubble")) {
+    const b = rect(el);
+    if (Math.abs(b.right - c.right) > 1) fails.push(`mine: right ${b.right.toFixed(1)} vs column ${c.right.toFixed(1)}`);
+    if (b.width > c.width * 0.75 + 1) fails.push(`mine: ${b.width.toFixed(0)} wider than 75% of ${c.width.toFixed(0)}`);
+  }
+  const k = rect(composer);
+  if (Math.abs(mid(k) - mid(c)) > 1) fails.push(`center: composer ${mid(k).toFixed(1)} vs column ${mid(c).toFixed(1)}`);
+  if (Math.abs(k.width - c.width) > 1) fails.push(`width: composer ${k.width.toFixed(1)} vs column ${c.width.toFixed(1)}`);
+  const docked = document.querySelector(".item-card.is-docked");
+  let gap: number | null = null;
+  if (docked) {
+    const a = rect(docked);
+    gap = +(k.top - a.bottom).toFixed(1);
+    if (Math.abs(mid(a) - mid(k)) > 1) fails.push(`center: approval ${mid(a).toFixed(1)} vs composer ${mid(k).toFixed(1)}`);
+    if (Math.abs(a.width - k.width) > 1) fails.push(`width: approval ${a.width.toFixed(1)} vs composer ${k.width.toFixed(1)}`);
+    if (gap < 12 - 0.5 || gap > 16 + 0.5) fails.push(`gap: approval to composer ${gap}`);
+  } else fails.push("no docked approval card");
+  const pinned = (el: Element) => el.matches(".agent-talk-form, .item-card.is-docked, .talk-jump");
+  const boxes = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .talk-time, .talk-group.is-mine .talk-bubble, .item-card, .talk-day, .agent-talk-form, .talk-jump, .talk-group.is-agent > .mark, .talk-name")]
+    .filter((el) => drawn(el) && (pinned(el) || (rect(el).bottom > view.top + 1 && rect(el).top < view.bottom - 1)))
+    .map((el) => { const b = rect(el), fixed = pinned(el); return { el: label(el), fixed, x: b.left, r: b.right, y: fixed ? b.top : Math.max(b.top, view.top), b: fixed ? b.bottom : Math.min(b.bottom, view.bottom) }; });
+  for (let i = 0; i < boxes.length; i += 1) for (let j = i + 1; j < boxes.length; j += 1) {
+    const A = boxes[i], B = boxes[j], ox = Math.min(A.r, B.r) - Math.max(A.x, B.x), oy = Math.min(A.b, B.b) - Math.max(A.y, B.y);
+    if (ox > 0.5 && oy > 0.5 && !(scrolled && (A.fixed || B.fixed))) fails.push(`overlap: ${A.el} x ${B.el} (${ox.toFixed(0)}x${oy.toFixed(0)})`);
+  }
+  return { fails, agent: agent.length, boxes: boxes.length, gap, column: c.width };
+}
+
+async function openLayout(page: Page, panel: boolean): Promise<void> {
+  await gotoSynthetic(page, `#/talk/ag-1${panel ? "/me" : ""}`, "&chat=layout", null);
+  await expect(page.locator(".item-card.is-docked")).toBeVisible();
+  if (panel) await expect(page.getByTestId("side-head")).toBeVisible();
+  await settledAnimations(page);
+  const scroller = page.locator((page.viewportSize()?.width ?? 0) < 900 ? ".phone-main" : ".agent-talk-turns");
+  await expect.poll(() => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
+}
+
+test.describe("chat layout", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const size of SIZES) {
+    for (const colorScheme of ["dark", "light"] as const) {
+      for (const panel of [false, true]) {
+        test(`${size.name} ${colorScheme} panel ${panel ? "open" : "closed"}: one column, one agent edge, no overlap, the approval card docked above the composer`, async ({ page }, info) => {
+          await page.setViewportSize(size.viewport);
+          await page.emulateMedia({ colorScheme });
+          await openLayout(page, panel);
+          const m = await page.evaluate(measure, false);
+          await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}.png`) });
+          // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
+          await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el) => el.scrollTo({ top: 0, behavior: "instant" }));
+          const top = await page.evaluate(measure, true);
+          await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}-top.png`) });
+          expect(m.fails).toEqual([]);
+          expect(top.fails).toEqual([]);
+          expect(m.agent).toBeGreaterThanOrEqual(8);
+          expect(m.column).toBeLessThanOrEqual(760);
+        });
+      }
+    }
+  }
+});
+
+test.describe("phone screen change and arrivals (lina#665)", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("a push into a chat moves the phone screen sideways only", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await gotoSynthetic(page, "#/talk");
+    const row = page.locator('a[href^="#/talk/ag-"]').first();
+    await expect(row).toBeVisible();
+    const samples = await row.evaluate(async (link) => {
+      const matrix = (pseudo: string) => { const v = /matrix\(([^)]+)\)/.exec(getComputedStyle(document.documentElement, pseudo).transform); return v ? v[1].split(",").map(Number) : null; };
+      (link as HTMLElement).click();
+      const out: { group: number[] | null; next: number[] | null }[] = [];
+      for (const t0 = performance.now(); performance.now() - t0 < 500;) {
+        await new Promise((r) => requestAnimationFrame(r));
+        out.push({ group: matrix("::view-transition-group(phone-screen)"), next: matrix("::view-transition-new(phone-screen)") });
+      }
+      return out;
+    });
+    await expect(page).toHaveURL(/#\/talk\/ag-/);
+    expect(Math.max(0, ...samples.map((s) => Math.abs(s.group?.[5] ?? 0)))).toBeLessThanOrEqual(0.5);
+    expect(samples.some((s) => Math.abs(s.next?.[4] ?? 0) > 1), "the new screen slid in from the side").toBe(true);
+  });
+
+  for (const size of [SIZES[0], SIZES[2]]) {
+    test(`${size.name}: what is already in the history does not play an arrival when the chat opens; a reply that comes in does`, async ({ page }) => {
+      await page.addInitScript(() => {
+        const seen: string[] = [];
+        (window as unknown as { __arrivals: string[] }).__arrivals = seen;
+        document.addEventListener("animationstart", (event) => { const el = event.target as Element; if (el.matches?.(".talk-turn, .talk-card")) seen.push(`${event.animationName} ${el.className}`); }, true);
+      });
+      const arrivals = () => page.evaluate(() => (window as unknown as { __arrivals: string[] }).__arrivals.splice(0));
+      await page.setViewportSize(size.viewport);
+      await openLayout(page, false);
+      expect(await arrivals()).toEqual([]);
+      const field = page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" });
+      await field.fill("오늘 밤 결과도 알려 줘요.");
+      await field.press("Enter");
+      await expect(page.locator(".talk-turn.is-agent.is-arrived")).toHaveCount(1, { timeout: 10_000 });
+      expect((await arrivals()).length).toBeGreaterThan(0);
+      await page.evaluate(() => { location.hash = "#/todos"; });
+      await expect(page.getByTestId("agent-talk")).toHaveCount(0);
+      await arrivals();
+      await page.evaluate(() => { location.hash = "#/talk/ag-1"; });
+      await expect(page.locator(".item-card.is-docked")).toBeVisible();
+      await settledAnimations(page);
+      expect(await arrivals()).toEqual([]);
+      await expect(page.locator(".is-arrived")).toHaveCount(0);
+      // Leave while a reply is still coming and come back after it ended: it is history by then and does not play either.
+      await field.fill("메일 백업도 다시 확인해 줘요.");
+      await field.press("Enter");
+      await expect(page.getByTestId("talk-mine").last()).toHaveText("메일 백업도 다시 확인해 줘요.");
+      await page.evaluate(() => { location.hash = "#/todos"; });
+      await expect(page.getByTestId("agent-talk")).toHaveCount(0);
+      await page.waitForTimeout(4_000);
+      await arrivals();
+      await page.evaluate(() => { location.hash = "#/talk/ag-1"; });
+      await expect(page.getByTestId("talk-mine").last()).toHaveText("메일 백업도 다시 확인해 줘요.");
+      await expect(page.getByTestId("talk-live")).toHaveCount(0);
+      await settledAnimations(page);
+      expect(await arrivals()).toEqual([]);
+    });
+  }
+});

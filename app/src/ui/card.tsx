@@ -31,7 +31,7 @@ export function CardMark({ card }: { card: Card }) {
   return <span class={`item-card-mark is-${mark.kind === "task" ? `task is-${mark.step}` : mark.kind}`} aria-hidden="true" />;
 }
 
-export function ItemCard({ id }: { id: string }) {
+export function ItemCard({ id, docked = false }: { id: string; docked?: boolean }) {
   const { model, store } = useApp(), actions = useActions(), openItem = useOpen();
   const rows = store.listed(), listed = rows.find((row) => row.id === id), read = Boolean(store.get("items") && store.final());
   useEffect(() => {
@@ -42,7 +42,7 @@ export function ItemCard({ id }: { id: string }) {
   const card = cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(id) });
   const { file } = card;
   const busy = actions.cardBusy(id);
-  const look = [card.folded && "is-folded", card.struck && "is-struck", card.mark.kind === "question" && "is-question", card.approval && "is-approval"].filter(Boolean).join(" ");
+  const look = [card.folded && "is-folded", card.struck && "is-struck", card.mark.kind === "question" && "is-question", card.approval && "is-approval", docked && "is-docked"].filter(Boolean).join(" ");
   return (
     <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id} role={card.folded ? "group" : undefined} aria-label={card.folded ? (card.status ? `${card.title}${SEP}${card.status}` : card.title) : undefined}>
       <div class="item-card-row">

@@ -6,6 +6,7 @@ import { bindKeyboardInset } from "./keyboard-inset";
 import { registerServiceWorker } from "./pwa";
 import "./design/tokens.css";
 import "./app.css";
+import "./chat.css";
 
 bindKeyboardInset();
 registerServiceWorker();

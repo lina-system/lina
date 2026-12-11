@@ -24,16 +24,22 @@ export default defineConfig({
     timeout: 60_000,
   },
   projects: [
+    // The chat layout checks run in both engines the owner's devices use (docs/design/chat.md); they set their own sizes.
+    { name: "layout-chromium", testMatch: /chat-layout\.spec\.ts/, use: { browserName: "chromium", deviceScaleFactor: 1 } },
+    { name: "layout-webkit", testMatch: /chat-layout\.spec\.ts/, use: { browserName: "webkit", deviceScaleFactor: 1 } },
     {
       name: "wide",
+      testIgnore: /chat-layout\.spec\.ts/,
       use: { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: "light" },
     },
     {
       name: "wide-dark",
+      testIgnore: /chat-layout\.spec\.ts/,
       use: { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: "dark" },
     },
     {
       name: "phone",
+      testIgnore: /chat-layout\.spec\.ts/,
       use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: "light", hasTouch: true, isMobile: true },
     },
   ],

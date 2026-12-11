@@ -7,7 +7,7 @@ import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
 import { storedTitle } from "../model";
 import { type Arrival, flush, type Paced, pace } from "../model/pace";
-import { approvalLabel } from "../model/todos";
+import { approvalLabel, openTodos } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { href, linkClick } from "../router";
@@ -169,6 +169,18 @@ function focusFree(field: Element): boolean {
 function TalkField({ className, text, onText, onEnter, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, children }: { className?: string; text: string; onText: (value: string) => void; onEnter: () => void; posting: boolean; streaming: boolean; open: boolean; afterThis: boolean; onAfterThis: () => void; onSend: () => void; onStop: () => void; children?: ComponentChildren }) {
   const form = useRef<HTMLDivElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
   useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, []);
+  useEffect(() => {
+    const el = form.current, host = el?.closest<HTMLElement>(".agent-talk"), turns = host?.querySelector<HTMLElement>(".agent-talk-turns");
+    if (!el || !host || !turns || typeof ResizeObserver === "undefined") return;
+    const read = () => {
+      host.style.setProperty("--composer-h", `${el.offsetHeight}px`);
+      host.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
+    };
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(el); observer.observe(turns);
+    return () => observer.disconnect();
+  }, []);
   return (
     <div ref={form} class={className ? `comment-form talk-form ${className}` : "comment-form talk-form"}>
       <KoreanInput label={W.talkField} value={text} onValue={onText} onEnter={onEnter} inline multiline />
@@ -229,6 +241,10 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
     if (atEnd.current) pin(scroller);
     else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
   });
+  // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
+  const opened = useRef<ReadonlySet<string> | null>(null);
+  if (opened.current === null && lines.length) opened.current = new Set(lines.map((line) => line.key));
+  const fresh = (line: ThreadLine) => line.arrived === true && opened.current !== null && !opened.current.has(line.key);
   const last = lines.at(-1);
   let lastMine: string | null = null;
   for (const line of lines) if (line.mine && line.state !== "kept") lastMine = line.key;
@@ -242,11 +258,25 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
   }, [lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine]);
   useLayoutEffect(() => { if (!atEnd.current) noteTop(); }, [lines.length, last?.key, last?.text, last?.ref?.id]);
+  // The newest approval of this chat still waiting on the owner leaves its place in the thread and docks above the
+  // composer, whatever came after it; answered, it is drawn where it was asked again (docs/design/chat.md).
+  const parts = threadOf(lapsedInPlace(lines, itemOf), now);
+  const docked = parts.flatMap((part) => {
+    if (part.kind !== "card" || part.line.ref.kind !== "item") return [];
+    const item = itemOf(part.line.ref.id);
+    return item?.kind === "todo" && item.todo.approval && openTodos([item]).length ? [item] : [];
+  }).sort((a, b) => b.since - a.since || (a.id < b.id ? 1 : -1))[0]?.id;
+  const dock = useRef<HTMLDivElement>(null);
+  // On a phone the button back to the latest sits above the docked card, so the window knows its height.
+  useLayoutEffect(() => {
+    const host = list.current?.closest<HTMLElement>(".agent-talk");
+    host?.style.setProperty("--chat-docked", dock.current ? `${dock.current.getBoundingClientRect().height + 16}px` : "0px");
+  });
   const marked = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!mark) marked.current = null;
     if (!mark || marked.current === mark) return;
-    const card = [...(list.current?.querySelectorAll<HTMLElement>("[data-item]") ?? [])].find((each) => each.dataset.item === mark);
+    const card = [...(list.current?.parentElement?.querySelectorAll<HTMLElement>("[data-item]") ?? [])].find((each) => each.dataset.item === mark);
     if (!card) return;
     marked.current = mark; card.scrollIntoView?.({ block: "center" });
     const scroller = list.current && scrollerOf(list.current);
@@ -256,10 +286,11 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
-        {threadOf(lapsedInPlace(lines, itemOf), now).map((part) => {
+        {parts.map((part) => {
           if (part.kind === "day") return <li key={part.key} class="talk-day" data-testid="talk-day"><span>{part.label}</span></li>;
+          if (part.kind === "card" && part.line.ref.kind === "item" && part.line.ref.id === docked) return null;
           if (part.kind !== "group") {
-            const arrived = part.kind !== "asked" && part.line.arrived ? " is-arrived" : "";
+            const arrived = part.kind !== "asked" && fresh(part.line) ? " is-arrived" : "";
             const body = part.kind === "asked" ? <AskedCard asked={part.asked} /> : part.kind === "draft" ? <DraftReportCard title={part.draft.title} line={part.draft.line} agent={part.line.agent ?? agent ?? undefined} /> : part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />;
             return <li key={part.key} class={`talk-card${arrived}`}>{body}</li>;
           }
@@ -274,7 +305,7 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
                     {line.state === "stopped" && <span class="sub" data-testid="talk-stopped-turn">{STATE_WORD.stopped}</span>}
                   </div>
                 ) : (
-                  <div key={line.key} class={`talk-turn is-agent${line.arrived ? " is-arrived" : ""}`} data-testid="talk-reply" aria-busy={line.state === "streaming" ? "true" : undefined}>
+                  <div key={line.key} class={`talk-turn is-agent${fresh(line) ? " is-arrived" : ""}`} data-testid="talk-reply" aria-busy={line.state === "streaming" ? "true" : undefined}>
                     <AgentLine text={line.text} streaming={line.state === "streaming"} />
                   </div>
                 ))}
@@ -285,6 +316,7 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
           );
         })}
       </ol>
+      {docked ? <div class="talk-dock" ref={dock} data-testid="talk-dock"><ItemCard id={docked} docked /></div> : null}
       {away ? <div class="talk-jump-bar"><button type="button" class="talk-jump" data-testid="talk-jump" aria-label={W.toLatest(unseen)} onClick={toEnd}><TalkSvg d="M12 5v14M5 12l7 7 7-7" />{unseen ? <span class="talk-jump-count">{unseen}</span> : null}</button></div> : null}
     </>
   );

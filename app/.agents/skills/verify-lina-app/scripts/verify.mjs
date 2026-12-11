@@ -1317,12 +1317,14 @@ const drivers = {
         check((await page.locator("[data-testid=pinned-bar], .talk-strip").count()) === 0, agent + " draws a to-do strip");
         const read = { title: await text(line.locator(".doing-title")), status: await text(line.locator(".doing-status")), more: (await line.locator(".doing-more").allInnerTexts()).join("").trim() };
         check(read.title === title && read.status !== "" && read.more === more, agent + "'s line reads " + JSON.stringify(read));
-        // Above the field, and under the turns: it takes its own room in the bar and covers no message.
+        // Inside the composer above the field, and under the turns: the thread at its end stops above the composer
+        // (docs/design/chat.md), so the line covers no message.
         const edges = await box().evaluate((talk) => {
           const at = (selector) => talk.querySelector(selector).getBoundingClientRect();
-          return { turns: at(".agent-talk-turns").bottom, top: at("[data-testid=doing-line]").top, bottom: at("[data-testid=doing-line]").bottom, field: at(".agent-talk-form textarea").top };
+          const last = talk.querySelector(".talk > li:last-child");
+          return { form: at(".agent-talk-form").top, turns: last ? last.getBoundingClientRect().bottom : 0, top: at("[data-testid=doing-line]").top, bottom: at("[data-testid=doing-line]").bottom, field: at(".agent-talk-form textarea").top };
         });
-        check(edges.top >= edges.turns - 1 && edges.bottom <= edges.field + 1, agent + "'s line is not between the turns and the field: " + JSON.stringify(edges));
+        check(edges.top >= edges.form - 1 && edges.turns <= edges.form + 1 && edges.bottom <= edges.field + 1, agent + "'s line is not between the turns and the field: " + JSON.stringify(edges));
         seen.push([read.title, read.status, read.more].filter(Boolean).join(" "));
       }
       await line.click();
