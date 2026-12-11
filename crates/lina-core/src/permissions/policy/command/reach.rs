@@ -15,12 +15,14 @@ pub struct Reach {
     pub lists: Vec<String>,
     /// Files the command writes over in place or replaces.
     pub replaces: Vec<String>,
-    /// `cp`, `mv` and `install`: the sources and the destination, whose kind on disk says what is written over.
+    /// `cp`, `mv` and `install`: the sources and the destination, whose kind on disk says what is written over. No
+    /// sources (`-T`) means the destination itself is written over, a folder included.
     pub copies: Vec<(Vec<String>, String)>,
     /// `git clean`: the folder of `-C` and the arguments after `clean`, for a dry run that names what it deletes.
     pub cleans: Vec<(Option<String>, Vec<String>)>,
-    /// `git reset --hard` and `git checkout`, which may drop uncommitted changes: the folder of `-C`.
-    pub resets: Vec<Option<String>>,
+    /// `git reset --hard` and `git checkout`, which may drop uncommitted changes: the folder of `-C` and the arguments
+    /// after the subcommand, whose first operand may name the commit it writes out.
+    pub resets: Vec<(Option<String>, Vec<String>)>,
     /// Folders `cd` goes to, against which a relative path may resolve as well.
     pub dirs: Vec<String>,
     /// It deletes or writes over something no word names.
@@ -296,6 +298,8 @@ fn operands<'a>(args: &'a [String], with_value: &'a [&str]) -> impl Iterator<Ite
 }
 
 fn copies(args: &[String], reach: &mut Reach) {
+    // `-T` writes the source over the destination itself, never into it.
+    let mut whole = false;
     let mut target = None;
     let mut rest = Vec::new();
     let mut it = args.iter();
@@ -305,6 +309,8 @@ fn copies(args: &[String], reach: &mut Reach) {
             _ if done || !a.starts_with('-') => rest.push(a.as_str()),
             "--" => done = true,
             "-t" => target = it.next().map(String::as_str),
+            "--no-target-directory" => whole = true,
+            _ if !a.starts_with("--") && a.contains('T') => whole = true,
             "-S" | "-m" | "-o" | "-g" => {
                 it.next();
             }
@@ -326,6 +332,8 @@ fn copies(args: &[String], reach: &mut Reach) {
         reach.unnamed = true;
         return;
     }
+    // No sources stands for the destination itself.
+    let sources = if whole { Vec::new() } else { sources };
     reach.copies.push((
         sources.into_iter().map(str::to_owned).collect(),
         dest.to_owned(),
@@ -364,14 +372,14 @@ fn git(args: &[String], reach: &mut Reach) {
                 .iter()
                 .any(|a| a.len() >= 3 && "--hard".starts_with(a.as_str())) =>
         {
-            reach.resets.push(dir)
+            reach.resets.push((dir, rest.to_vec()))
         }
         "checkout"
             if !rest
                 .iter()
                 .any(|a| ["-b", "-B", "--orphan"].contains(&a.as_str())) =>
         {
-            reach.resets.push(dir)
+            reach.resets.push((dir, rest.to_vec()))
         }
         _ => {}
     }
@@ -467,8 +475,8 @@ mod tests {
         assert_eq!(reach("git clean -fdx").cleans, vec![(None, v(&["-fdx"]))]);
         assert_eq!(reach("git -C /srv/repo clean -f -d build").cleans, vec![(Some("/srv/repo".into()), v(&["-f", "-d", "build"]))]);
         assert!(reach("git clean -n").cleans.is_empty());
-        assert_eq!(reach("git reset --hard origin/main").resets, vec![None]);
-        assert_eq!(reach("git -C ../app checkout -- src/").resets, vec![Some("../app".into())]);
+        assert_eq!(reach("git reset --hard origin/main").resets, vec![(None, v(&["--hard", "origin/main"]))]);
+        assert_eq!(reach("git -C ../app checkout -- src/").resets, vec![(Some("../app".into()), v(&["--", "src/"]))]);
         assert!(reach("git checkout -b topic").resets.is_empty() && reach("git reset --soft HEAD~1").resets.is_empty());
         assert_eq!(reach("cd && rm -r x").dirs, v(&["~"]));
         for text in ["rm -rf ~other/x", "cd - && rm -r x", "pushd /a && popd && rm -r x", "rm -rf \"$BUILD\"", "rm -rf $(cat list)", "cat list | xargs rm", "echo x > \"$OUT\"", "rm -rf {a,b}", "cp a \"$DEST\""] {

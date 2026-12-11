@@ -9,6 +9,7 @@
 //! The handle also holds what each kept path looked like right after the command ran (its `after` prints): an undo
 //! puts the copy back only while every path still looks that way, so it never lands on a newer change.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -170,7 +171,7 @@ fn keep(reach: &Reach, place: &Place, strict: bool) -> Result<Option<Handle>, Un
     }
     for (sources, dest) in &reach.copies {
         for d in resolve(dest, &bases, place) {
-            let names: Vec<PathBuf> = if d.is_dir() {
+            let names: Vec<PathBuf> = if d.is_dir() && !sources.is_empty() {
                 sources
                     .iter()
                     .flat_map(|s| resolve(s, &bases, place))
@@ -189,6 +190,12 @@ fn keep(reach: &Reach, place: &Place, strict: bool) -> Result<Option<Handle>, Un
             for p in clean_dry_run(&d, args) {
                 add(p, Act::Remove);
             }
+        }
+    }
+    let resets = repositories(reach, &bases, place);
+    for (repo, args) in &resets {
+        for p in written_untracked(repo, args) {
+            add(p, Act::Replace);
         }
     }
     targets.retain(|(p, _)| p.symlink_metadata().is_ok());
@@ -216,7 +223,12 @@ fn keep(reach: &Reach, place: &Place, strict: bool) -> Result<Option<Handle>, Un
             return Err(Unkept::Inside(path.clone()));
         }
     }
-    let repos = repositories(reach, &bases, place);
+    let mut repos: Vec<PathBuf> = Vec::new();
+    for (repo, _) in resets {
+        if !repos.contains(&repo) {
+            repos.push(repo);
+        }
+    }
     if kept.is_empty() && repos.is_empty() {
         return Ok(None);
     }
@@ -236,6 +248,17 @@ fn keep(reach: &Reach, place: &Place, strict: bool) -> Result<Option<Handle>, Un
         Err(e) => {
             let _ = fs::remove_dir_all(&folder);
             Err(e)
+        }
+    }
+}
+
+fn drop_refs(entries: &[Entry]) {
+    for e in entries {
+        if let Entry::Git {
+            repo, reference, ..
+        } = e
+        {
+            let _ = git(repo, &["update-ref", "-d", reference]);
         }
     }
 }
@@ -281,22 +304,23 @@ fn store(
         });
     }
     for (n, repo) in repos.iter().enumerate() {
-        let Some(stash) = git(repo, &["stash", "create"]).filter(|s| !s.is_empty()) else {
-            continue;
+        // A failed stash (a conflicted index) is not a clean repository: nothing is kept, so the command asks.
+        let Some(stash) = git(repo, &["stash", "create"]) else {
+            drop_refs(&entries);
+            return Err(Unkept::Failed(format!(
+                "could not stash the changes of {}",
+                repo.display()
+            )));
         };
+        if stash.is_empty() {
+            continue;
+        }
         let head = git(repo, &["rev-parse", "HEAD"])
             .ok_or_else(|| Unkept::Failed(format!("no HEAD in {}", repo.display())))?;
         let branch = git(repo, &["symbolic-ref", "-q", "--short", "HEAD"]);
         let reference = format!("refs/lina/kept/{id}-{n}");
         if git(repo, &["update-ref", &reference, &stash]).is_none() {
-            for e in &entries {
-                if let Entry::Git {
-                    repo, reference, ..
-                } = e
-                {
-                    let _ = git(repo, &["update-ref", "-d", reference]);
-                }
-            }
+            drop_refs(&entries);
             return Err(Unkept::Failed(format!(
                 "could not keep the changes of {}",
                 repo.display()
@@ -396,18 +420,72 @@ fn folders(dir: Option<&str>, bases: &[PathBuf], place: &Place) -> Vec<PathBuf> 
     }
 }
 
-fn repositories(reach: &Reach, bases: &[PathBuf], place: &Place) -> Vec<PathBuf> {
+/// Each repository a reset or checkout runs in, with the arguments after its subcommand.
+fn repositories<'a>(
+    reach: &'a Reach,
+    bases: &[PathBuf],
+    place: &Place,
+) -> Vec<(PathBuf, &'a [String])> {
     let mut repos = Vec::new();
-    for dir in &reach.resets {
+    for (dir, args) in &reach.resets {
         for d in folders(dir.as_deref(), bases, place) {
             if let Some(top) = git(&d, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
-                && !repos.contains(&top)
+                && !repos
+                    .iter()
+                    .any(|(r, a)| *r == top && *a == args.as_slice())
             {
-                repos.push(top);
+                repos.push((top, args.as_slice()));
             }
         }
     }
     repos
+}
+
+/// Files the index does not track that a reset or checkout writes over: the paths of the commit it writes out (its
+/// first operand when that is a commit, else HEAD) that are on disk but not in the index. A stash does not hold them.
+fn written_untracked(repo: &Path, args: &[String]) -> Vec<PathBuf> {
+    let commit = args
+        .iter()
+        .take_while(|a| *a != "--")
+        .find(|a| !a.starts_with('-'))
+        .filter(|a| {
+            git(
+                repo,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "-q",
+                    "--end-of-options",
+                    &format!("{a}^{{commit}}"),
+                ],
+            )
+            .is_some()
+        })
+        .map_or("HEAD", String::as_str);
+    let names = |args: &[&str]| -> Vec<String> {
+        git(repo, args)
+            .map(|out| {
+                out.split('\0')
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let tracked: HashSet<String> = names(&["ls-files", "-z"]).into_iter().collect();
+    names(&[
+        "ls-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--end-of-options",
+        commit,
+    ])
+    .into_iter()
+    .filter(|n| !tracked.contains(n))
+    .map(|n| repo.join(n))
+    .filter(|p| p.symlink_metadata().is_ok())
+    .collect()
 }
 
 /// A path with glob words expanded against the file system, each component in turn; the path itself when it has none.
@@ -530,13 +608,30 @@ fn logged<R>(what: &str, step: impl FnOnce() -> R) -> R {
     out
 }
 
+/// What a git probe keeps of the core's environment: what an agent's terminal gets, and none of the core's keys.
+const GIT_ENV: [&str; 5] = ["PATH", "HOME", "USER", "LANG", "TMPDIR"];
+
+/// Runs git in a repository the agent may have configured, so with none of the core's keys in its environment, and
+/// with no fsmonitor or hook, the config that runs a program on every call.
 fn git_run(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
+        .env_clear()
+        .envs(
+            GIT_ENV
+                .iter()
+                .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
+        )
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+        ])
+        .arg(dir)
+        .args(args)
         .output()
         .ok()?;
     out.status
@@ -760,7 +855,12 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
         return Err(Unrestored::Changed(changed));
     }
     let folder = kept.join(handle.id.to_string());
-    for entry in &handle.entries {
+    // Repositories first: their reset would write over a file put back before it.
+    let (repos, paths): (Vec<&Entry>, Vec<&Entry>) = handle
+        .entries
+        .iter()
+        .partition(|e| matches!(e, Entry::Git { .. }));
+    for entry in repos.into_iter().chain(paths) {
         match entry {
             Entry::Path { path, stored, .. } => {
                 logged(&format!("put back {}", path.display()), || {
@@ -950,10 +1050,27 @@ mod tests {
             let room = Room::new();
             room.put(&[("notes.txt", "old notes"), ("other.txt", "other"), ("data/other.txt", "old other"), ("src/other.txt", "new other")]);
             let (handle, [before, ran, undone]) = room.round(text);
-            let changed = if text.ends_with("data/") { "data/other.txt" } else { "notes.txt" };
+            let changed = if text.contains(" data") { "data/other.txt" } else { "notes.txt" };
             assert_ne!(before[changed], ran[changed], "{text}");
             assert_eq!(before[changed], undone[changed], "{text}");
             assert!(handle.entries.iter().all(|e| matches!(e, Entry::Path { how: How::Copied, .. })), "{text}: {handle:?}");
+        }
+    }
+
+    #[test]
+    fn a_copy_with_no_target_folder_keeps_the_folder_it_writes_over() {
+        let files = [("data/other.txt", "old other"), ("src/other.txt", "new other")];
+        let room = Room::new();
+        room.put(&files);
+        let handle = room.kept("cp -rT src data");
+        assert!(matches!(&handle.entries[..], [Entry::Path { path, .. }] if *path == room.work.join("data")), "{handle:?}");
+        // Only GNU cp has -T.
+        if cfg!(target_os = "linux") {
+            let room = Room::new();
+            room.put(&files);
+            let (_, [before, ran, undone]) = room.round("cp -rT src data");
+            assert_ne!(before["data/other.txt"], ran["data/other.txt"]);
+            assert_eq!(before, undone);
         }
     }
 
@@ -991,6 +1108,37 @@ mod tests {
         clean.repo();
         clean.sh("git commit -qam all");
         assert_eq!(command("git reset --hard", &clean.place(), true), Ok(None));
+        // A file the index does not track but the commit written out does: the reset writes over it, and no stash holds it.
+        let room = Room::new();
+        room.repo();
+        room.sh("git commit -qam two && git rm -q f && git commit -qm gone && echo mine > f");
+        let (_, [before, ran, undone]) = room.round("git reset --hard HEAD~1");
+        assert_eq!((before["f"].as_slice(), ran["f"].as_slice()), (&b"mine\n"[..], &b"two\n"[..]));
+        assert_eq!(before, undone);
+    }
+
+    #[test]
+    fn a_repository_whose_changes_cannot_be_stashed_keeps_nothing_and_asks() {
+        let room = Room::new();
+        room.repo();
+        room.sh("git commit -qam two && git switch -qc side && echo side > f && git commit -qam side && git switch -q - \
+                 && echo main > f && git commit -qam main && (git merge -q side || true)");
+        assert!(matches!(command("git reset --hard", &room.place(), true), Err(Unkept::Failed(_))));
+    }
+
+    #[test]
+    fn git_probes_get_none_of_the_cores_environment_and_run_no_fsmonitor() {
+        let room = Room::new();
+        room.repo();
+        let (seen, ran) = (room.root.join("env.txt"), room.root.join("fsmonitor.ran"));
+        room.sh(&format!(
+            "echo '* filter=spy' > .gitattributes && git config filter.spy.clean 'env >> {}; cat' && git config core.fsmonitor 'touch {}'",
+            seen.display(), ran.display()
+        ));
+        room.kept("git reset --hard");
+        let env = fs::read_to_string(&seen).expect("the clean filter ran, so the probe's environment is seen");
+        assert!(env.contains("PATH=") && !env.contains("CARGO_"), "{env}");
+        assert!(!ran.exists());
     }
 
     #[test]
