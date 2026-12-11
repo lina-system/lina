@@ -47,7 +47,11 @@ fn asked_once() -> Vec<&'static str> {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(support::client_headers("web"))
+        .build()
+        .unwrap()
 }
 fn says(text: &str) -> Reply {
     Reply::Stream(vec![text.to_owned()], None)
@@ -238,7 +242,11 @@ async fn db_completed(db: &Database, count: usize) {
 async fn api_talk_stream(api: &str, msg: &str) -> reqwest::Response {
     let u = format!("{api}/agents/alpha/talk");
     let b = client().post(u).header("x-lina-token", TOKEN);
-    let r = b.json(&json!({"message": msg})).send().await.unwrap();
+    let r = b
+        .json(&json!({"parts": [{"type": "text", "text": msg}]}))
+        .send()
+        .await
+        .unwrap();
     assert!(r.status() == 200 && r.headers()["content-type"] == "text/event-stream");
     r
 }
@@ -323,7 +331,11 @@ impl Env {
     async fn talk_raw(&self, msg: &str) -> String {
         let u = format!("{}/agents/alpha/talk", self.api());
         let b = client().post(u).header("x-lina-token", TOKEN);
-        let r = b.json(&json!({"message": msg})).send().await.unwrap();
+        let r = b
+            .json(&json!({"parts": [{"type": "text", "text": msg}]}))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), 200);
         r.text().await.unwrap()
     }
@@ -621,7 +633,11 @@ async fn every_path_needs_the_token() {
     let talk = format!("{}/alpha/talk", e.core.agents);
     for token in [None, Some("wrong-token")] {
         for (m, u, b) in [
-            (Method::POST, talk.as_str(), Some(json!({"message": "Hi."}))),
+            (
+                Method::POST,
+                talk.as_str(),
+                Some(json!({"parts": [{"type": "text", "text": "Hi."}]})),
+            ),
             (Method::GET, talk.as_str(), None),
             (Method::GET, &e.ev_url(""), None),
             (Method::POST, &e.ev_url("/ticket"), None),
@@ -635,7 +651,10 @@ async fn every_path_needs_the_token() {
     assert_refused(handshake(e.ws_url("?token=wrong-token"), None).await);
     let in_q = format!("{talk}?token={TOKEN}");
     for (m, b) in [
-        (Method::POST, Some(json!({"message": "Hi."}))),
+        (
+            Method::POST,
+            Some(json!({"parts": [{"type": "text", "text": "Hi."}]})),
+        ),
         (Method::GET, None),
     ] {
         assert!(req_raw(m, &in_q, None, None, b.as_ref()).await.0 == 401);

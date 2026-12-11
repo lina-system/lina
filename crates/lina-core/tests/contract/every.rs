@@ -84,7 +84,8 @@ impl Call {
         let m = Method::from_bytes(method.as_bytes()).unwrap();
         let r = client()
             .request(m, url(core, &self.path))
-            .header("x-forwarded-for", OWNER_ADDRESS);
+            .header("x-forwarded-for", OWNER_ADDRESS)
+            .header("x-lina-client", "web");
         match (&self.body, self.bytes) {
             (Some(b), _) => r.json(b),
             (None, Some(bs)) => r.body(bs),
@@ -235,7 +236,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (g, p, t, ro, s) = (goal.0, packed.0, open_todo.0, reopen.0, silent.0);
     let (r, n, y, z) = (run.0, notice.0, yearly.0, NO_ITEM);
     let (dp, f1, f2, bus) = (desk::PLAN, &forge.first, &forge.second, b"Take the bus.\n");
-    let (col, hi) = (json!({"color": "#112233"}), json!({"message": "Hi."}));
+    let (col, hi) = (
+        json!({"color": "#112233"}),
+        json!({"parts": [{"type": "text", "text": "Hi."}]}),
+    );
     let (tue, area) = (json!({"text": "Tuesday"}), json!({"area": "album"}));
 
     let rows = ops! {

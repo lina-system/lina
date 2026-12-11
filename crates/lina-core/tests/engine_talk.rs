@@ -40,6 +40,8 @@ mod external;
 mod failure;
 #[path = "talk/images.rs"]
 mod images;
+#[path = "talk/input.rs"]
+mod input;
 #[path = "talk/kept.rs"]
 mod kept;
 #[path = "talk/mcp_servers.rs"]

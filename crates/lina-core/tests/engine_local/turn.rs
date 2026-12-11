@@ -133,7 +133,11 @@ impl StandIn {
 }
 
 async fn post(core: &Core, message: &str) -> Vec<(String, Value)> {
-    post_body(core.agents.clone(), json!({"message": message})).await
+    post_body(
+        core.agents.clone(),
+        json!({"parts": [{"type": "text", "text": message}]}),
+    )
+    .await
 }
 
 async fn post_body(agents: String, body: Value) -> Vec<(String, Value)> {
@@ -948,7 +952,7 @@ async fn a_message_during_a_turn_steers_it_and_one_after_this_opens_the_next() {
 
     let after = tokio::spawn(post_body(
         c.core.agents.clone(),
-        json!({"message": sending(&[json!({"type": "line", "line": assistant_line("a1", Some(2), "Afterwards.")})]), "after_this": true}),
+        json!({"parts": [{"type": "text", "text": sending(&[json!({"type": "line", "line": assistant_line("a1", Some(2), "Afterwards.")})])}], "after_this": true}),
     ));
     wait_until("the message after this was not queued", async || {
         (c.turns().await.len() >= 2).then_some(())
@@ -988,7 +992,7 @@ async fn a_message_during_a_turn_steers_it_and_one_after_this_opens_the_next() {
     let t = c.settled(2).await;
     assert!(t.iter().all(|(_, s)| s == "complete"), "{t:?}");
     let users: Vec<String> = c
-        .col("SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND native IS NULL ORDER BY message_id", &[&t[0].0])
+        .col("SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND (native IS NULL OR native->'input' IS NOT NULL) ORDER BY message_id", &[&t[0].0])
         .await;
     assert_eq!(
         users.len(),

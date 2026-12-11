@@ -144,7 +144,11 @@ async fn q_all<T: Send + 'static>(
     .await
 }
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(support::client_headers("web"))
+        .build()
+        .unwrap()
 }
 async fn authed_req(m: Method, url: String, body: Option<&Value>) -> reqwest::Response {
     let mut b = client().request(m, url).header("x-lina-token", TOKEN);
@@ -157,7 +161,12 @@ fn api(core: &Core) -> &str {
     core.agents.strip_suffix("/agents").unwrap()
 }
 async fn post_talk(url: String, msg: &str) {
-    let r = authed_req(Method::POST, url, Some(&json!({"message": msg}))).await;
+    let r = authed_req(
+        Method::POST,
+        url,
+        Some(&json!({"parts": [{"type": "text", "text": msg}]})),
+    )
+    .await;
     assert!(r.status() == StatusCode::OK);
     let body = r.text().await.unwrap();
     assert!(body.contains("event: run.completed"), "{body}");

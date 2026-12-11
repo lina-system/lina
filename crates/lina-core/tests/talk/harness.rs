@@ -64,8 +64,36 @@ fn validator() -> &'static jsonschema::Validator {
     })
 }
 
+/// A client of the web app: its requests say so in the header the talk and answer routes require.
 pub fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(crate::support::client_headers("web"))
+        .build()
+        .unwrap()
+}
+
+/// The body of a talk request: the text, then each image, as parts.
+pub fn typed_with(msg: &str, images: &[String]) -> Value {
+    let images = images
+        .iter()
+        .map(|url| json!({"type": "image", "url": url}));
+    let parts: Vec<Value> = [json!({"type": "text", "text": msg})]
+        .into_iter()
+        .chain(images)
+        .collect();
+    json!({"parts": parts})
+}
+
+pub fn typed(msg: &str) -> Value {
+    typed_with(msg, &[])
+}
+
+/// A message that waits for the turn that runs, instead of steering it.
+pub fn typed_after(msg: &str) -> Value {
+    let mut body = typed(msg);
+    body["after_this"] = json!(true);
+    body
 }
 
 async fn go(b: reqwest::RequestBuilder) -> reqwest::Response {
@@ -93,7 +121,7 @@ pub async fn whole(mut resp: reqwest::Response) -> String {
 }
 
 pub async fn send(core: &Core, agent: &str, msg: &str) -> reqwest::Response {
-    talk(core, agent, json!({"message": msg})).await
+    talk(core, agent, typed(msg)).await
 }
 
 pub async fn talk(core: &Core, agent: &str, req: Value) -> reqwest::Response {

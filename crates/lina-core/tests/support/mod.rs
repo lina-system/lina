@@ -394,6 +394,17 @@ fn store() -> &'static Store {
     })
 }
 
+/// The header the talk and answer routes need to know which client sent a message.
+#[allow(dead_code)]
+pub fn client_headers(client: &'static str) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-lina-client",
+        reqwest::header::HeaderValue::from_static(client),
+    );
+    headers
+}
+
 /// A store of its own that no migration has run on: what an install's first `lina-core migrate` meets. It is
 /// removed when the test process ends.
 #[allow(dead_code)]

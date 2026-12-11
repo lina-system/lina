@@ -447,7 +447,11 @@ pub fn api(core: &Core) -> &str {
     core.agents.strip_suffix("/agents").unwrap()
 }
 pub fn http() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(crate::support::client_headers("web"))
+        .build()
+        .unwrap()
 }
 fn req_api(m: reqwest::Method, url: String) -> reqwest::RequestBuilder {
     http().request(m, url).header("x-lina-token", TOKEN)
@@ -498,7 +502,11 @@ pub async fn answer_item(core: &Core, id: Uuid, words: &str) {
 }
 pub async fn talk_agent(core: &Core, agent: &str, msg: &str) -> Vec<(String, Value)> {
     let url = format!("{}/{agent}/talk", core.agents);
-    let r = send(req_api(reqwest::Method::POST, url).json(&json!({"message": msg}))).await;
+    let r = send(
+        req_api(reqwest::Method::POST, url)
+            .json(&json!({"parts": [{"type": "text", "text": msg}]})),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.text().await.unwrap();
     assert!(body.contains("event: run.completed"), "{body}");
