@@ -499,12 +499,10 @@ mod tests {
         assert!(matches!(vault.add("mail", Vec::new()).await, Err(SecretsError::Taken(_))));
         assert!(matches!(vault.delete("mail").await, Err(SecretsError::Missing(_))));
 
-        // Delete removes item completely so the title can be added again.
         let key_id = vault.add("key", vec![field("credential", "a-key-of-some-length")]).await.unwrap();
         assert_eq!(vault.delete("key").await.unwrap(), key_id);
         assert!(vault.list(None).await.unwrap().is_empty() && vault.add("key", Vec::new()).await.is_ok());
 
-        // Vault wrapper forwards values and refuses secrets shorter than SHORTEST.
         let items = StandIn::default();
         items.add("key", vec![field("credential", "a-key-of-some-length")]).await.unwrap();
         items.add("pin", vec![field("code", "1234567")]).await.unwrap();

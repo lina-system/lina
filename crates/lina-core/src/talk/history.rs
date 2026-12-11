@@ -166,7 +166,6 @@ pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, 
         .await
 }
 
-/// The messages of one conversation of the agent, as [`history`] gives the app conversation's.
 pub async fn history_of(
     store: &Store,
     agent: &AgentId,
@@ -213,7 +212,6 @@ fn says_running(messages: &[Entry]) -> bool {
         .any(|entry| entry.state.as_deref() == Some("running"))
 }
 
-/// Stored assistant text of the running turn. Empty is absent.
 async fn draft(
     transaction: &Transaction<'_>,
     session: &str,
@@ -230,7 +228,6 @@ async fn draft(
     Ok((!reply.is_empty()).then_some(reply))
 }
 
-/// The history's messages of the conversation `session_id`, in order; none for no conversation.
 pub(crate) async fn entries(
     transaction: &Transaction<'_>,
     agent: &AgentId,

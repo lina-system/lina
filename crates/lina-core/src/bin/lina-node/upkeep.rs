@@ -1,4 +1,4 @@
-//! Coding-tool upkeep (version, vendor updates, confined/unconfined/GPU proofs) and machine probes
+//! Coding-tool upkeep (version, vendor updates, confined/unconfined/GPU proofs) and node probes
 //! (GPUs, permissions).
 
 use std::env;

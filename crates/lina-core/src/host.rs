@@ -24,16 +24,13 @@ use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
 use crate::wire::servers::Access;
 
-/// What the model reads of a call that waits for the person's yes, for a host tool and for the engine's own alike.
 pub const CARD: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer \
                         comes as a new message. Do not ask again, and do not try another way to the same end. End \
                         the turn now.";
 
-/// What the model reads once its question is the person's to-do.
 pub const ASKED: &str = "The question is now a card for the person, and their answer comes as a new message. Do not \
                          ask again. End the turn now.";
 
-/// What the model reads when the core could not keep the call's row, card or grant: nothing ran.
 const UNKEPT: &str = "This call did not run: the core could not store its record of it.";
 
 /// A call id comes from the model. One the conversation has already keeps its first row.
@@ -109,7 +106,6 @@ impl Host<'_> {
         (self.tools.fit(&call.tool, result.to_string()), is_error)
     }
 
-    /// Marks the calls the turn leaves with no result, once its engine session has ended.
     pub async fn close(&self) {
         self.write(UNKNOWN, &[&self.turn]).await;
     }
@@ -148,7 +144,6 @@ impl Host<'_> {
         }
     }
 
-    /// The result of the call: the tool's, or what the model reads of a question that is now the person's card.
     async fn answer(&self, call: &Call) -> Value {
         let arguments = Value::Object(call.arguments.clone());
         match self.tools.question(&call.tool, &arguments) {

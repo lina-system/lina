@@ -74,7 +74,7 @@ pub struct Core {
 /// goes. A later `--goal-driver on` wins. With the `engine` feature, on the real engine.
 ///
 /// It passes no switch that keeps the core from writing into its home: the test that a fresh home gets no
-/// `mcp.json` (tests/home.rs) relies on that.
+/// `mcp.json` (tests/goals_suite/home.rs) relies on that.
 pub fn command(database: &Database, magpie: &Magpie) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
     command
@@ -195,7 +195,6 @@ impl Core {
         Self::start_with(database, magpie, &[])
     }
 
-    /// A core with these variables set on top of the test's own environment.
     #[allow(
         dead_code,
         reason = "the binaries that test the goal driver start with arguments"
@@ -204,7 +203,6 @@ impl Core {
         Self::launch(database, magpie, vars, &[])
     }
 
-    /// A core started with these arguments after `serve --listen`.
     #[allow(
         dead_code,
         reason = "not every test binary passes extra serve arguments"
@@ -213,7 +211,6 @@ impl Core {
         Self::launch(database, magpie, &[], args)
     }
 
-    /// A core with both these variables and these arguments.
     #[allow(dead_code, reason = "not every test binary sets both")]
     pub fn launch(
         database: &Database,
@@ -256,7 +253,6 @@ impl Core {
         core
     }
 
-    /// The core `child`, which printed `line` first.
     pub fn listening(child: Child, line: &str) -> Self {
         let address = line
             .trim()
@@ -271,7 +267,6 @@ impl Core {
         }
     }
 
-    /// Sends the core SIGTERM and waits for it to exit.
     #[allow(dead_code, reason = "not every test binary shuts the core down")]
     pub fn terminate(&mut self) {
         let pid = self.child.id().to_string();
@@ -301,7 +296,6 @@ impl Core {
         self.child.id()
     }
 
-    /// The lines the core wrote to its stderr so far.
     #[allow(dead_code, reason = "not every test binary reads the log")]
     pub fn stderr(&self) -> Vec<String> {
         self.stderr.lock().unwrap().clone()

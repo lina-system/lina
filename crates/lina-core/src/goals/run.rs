@@ -76,7 +76,7 @@ const NEEDS_SET: &str = "UPDATE goals.tasks t SET needs = $2
 const VERSION_SET: &str = "UPDATE goals.tasks SET needs = $2 WHERE task_id = $1";
 const RENEW: &str = "UPDATE goals.runs SET lease_until = now() + make_interval(secs => $3)
     WHERE run_id = $1 AND claim = $2 AND state = 'running'";
-/// Plain subagent runs only: a machine's run stays held until another machine takes it or the person cancels it.
+/// Plain subagent runs only: a node's run stays held until another node takes it or the owner cancels it.
 const LAPSED: &str =
     "SELECT r.run_id, r.task_id, r.brief, t.tool FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.state = 'running' AND r.node_id IS NULL AND r.lease_until < now()";
@@ -110,7 +110,7 @@ fn tools_object(tools: &str) -> String {
     )
 }
 
-/// SQL predicate: whether a machine with `tools` and `facts` meets `run_tool` and `needs`.
+/// SQL predicate: whether a node with `tools` and `facts` meets `run_tool` and `needs`.
 pub(crate) fn machine_can_take(tools: &str, facts: &str, run_tool: &str, needs: &str) -> String {
     let rows = tool_rows();
     let names = rows

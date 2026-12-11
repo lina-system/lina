@@ -1,4 +1,4 @@
-//! Work settings revisions and ETag-guarded merge/rollback writes.
+//! Settings revisions and ETag-guarded merge/rollback writes.
 
 mod check;
 

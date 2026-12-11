@@ -1,4 +1,4 @@
-//! A goal's plan: numbered tasks, machine needs, and plan changes.
+//! A goal's plan: numbered tasks, node needs, and plan changes.
 
 use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Json;

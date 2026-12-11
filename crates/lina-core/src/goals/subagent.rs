@@ -1,4 +1,4 @@
-//! Plain subagent runner (docs/core/engine.md): runs `subagent` tasks directly on the goal agent's model.
+//! Plain subagent execution (docs/core/engine.md): runs `subagent` tasks on `lina-engine` with the goal agent's model.
 
 use std::time::{Duration, SystemTime};
 

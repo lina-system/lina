@@ -14,7 +14,7 @@ use url::Url;
 use crate::permissions::policy::read;
 use crate::permissions::redact;
 
-/// Matches agent/context_references.py without line ranges; quoted values hold no newline.
+/// `@file:` and `@url:` references without line ranges; quoted values hold no newline.
 static REFERENCE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"@(file|url):(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)"#).unwrap());
 const TRAILING: &[char] = &[',', '.', ';', '!', '?'];

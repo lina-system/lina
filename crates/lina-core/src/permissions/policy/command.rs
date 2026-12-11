@@ -1,9 +1,7 @@
-//! Whether a terminal command runs, is put to the person first, or never runs.
+//! Approval-floor and dangerous command detection for POSIX shell commands.
 //!
-//! A port of the detection half of `tools/approval_detection.py` (hardline floor and dangerous
-//! patterns) for the POSIX shell. It reads the command text only, so it is a net under the model's
-//! mistakes, not a security boundary: anything the shell builds at run time (`$var`, `$(cmd)`, a
-//! script file) is beyond it.
+//! Reads command text only, so it is a net under model mistakes rather than a security boundary:
+//! anything the shell builds at run time (`$var`, `$(cmd)`, a script file) is beyond it.
 
 mod normalize;
 mod patterns;

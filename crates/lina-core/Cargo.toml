@@ -8,12 +8,11 @@ publish = false
 # The test seams: the vault stand-in and the test binaries below. Only the dev-dependency turns it on, so `cargo test`
 # builds the binary with them and every other build leaves them out.
 test-tools = []
-# The tests that start lina-engine built from engine/, which `LINA_ENGINE` names. Only the Engine contract jobs turn it
-# on: a lane that builds no engine does not build the targets that need it, so none of their tests is there to be
-# skipped. With the feature every test core of the package is served on the engine (tests/server/mod.rs), so a run
-# names its targets with `--test`: a target still written for the core's former loop does not hold there.
+# Enables tests that launch the real `lina-engine` binary named by `LINA_ENGINE`. Kept behind a feature so lanes
+# without an engine build skip compiling those targets. With this feature enabled, `tests/server/mod.rs` serves
+# every test core on `lina-engine`.
 engine = []
-# The one test that asks a real large-file store (tests/large_files.rs names its variables). Turned on by hand.
+# Opt-in test against a real S3 large-file store (tests/node_suite/large_files.rs names its variables).
 real-large-files = []
 
 # The stdio MCP server of tests/talk/mcp_servers.rs; the test-tools feature keeps it out of every build but `cargo test`.
@@ -22,7 +21,7 @@ name = "mcp-fixture"
 path = "tests/fixtures/mcp_server.rs"
 required-features = ["test-tools"]
 
-# The stand-in engine of tests/engine_wire.rs, which writes the frames of docs/core/engine.md as literal text.
+# Stand-in engine for tests/engine_local/wire.rs writing the literal frames of docs/core/engine.md.
 [[bin]]
 name = "engine-stand-in"
 path = "tests/fixtures/engine_stand_in.rs"

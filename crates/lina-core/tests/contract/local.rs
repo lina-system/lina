@@ -1,4 +1,4 @@
-//! The app's reads of what lives outside the work view (lina#1102): the status checks, the devices, an agent's picture
+//! The app's reads of what lives outside the goals view (lina#1102): the status checks, the devices, an agent's picture
 //! and the push key. The core runs with a `LINA_HOME` of its own, a folder of the test.
 
 use std::fs;

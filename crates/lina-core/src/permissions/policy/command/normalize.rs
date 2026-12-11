@@ -1,12 +1,11 @@
-//! Spelling tricks undone before matching, ported from `_normalize_command_for_detection` and
-//! `_lower_preserving_flags` in `tools/approval_detection.py`. Detection-only: the command that runs
+//! Command text normalization before pattern matching. Detection-only: the command that runs
 //! is never rewritten.
 
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-/// ECMA-48 escape sequences and 8-bit C1 controls (`tools/ansi_strip.py`).
+/// ECMA-48 escape sequences and 8-bit C1 controls.
 static ANSI: LazyLock<Regex> = LazyLock::new(|| {
     compile(
         r"(?s)\x1b(?:\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\][\s\S]*?(?:\x07|\x1b\\)|[PX^_][\s\S]*?(?:\x1b\\)|[\x20-\x2f]+[\x30-\x7e]|[\x30-\x7e])|\x9b[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\x9d[\s\S]*?(?:\x07|\x9c)|[\x80-\x9f]",

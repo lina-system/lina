@@ -68,7 +68,7 @@ fn latest(
     }
 }
 
-/// Moves `next_due` (taking events lock before conversation lock, matching every work change) and queues the turn.
+/// Moves `next_due` (taking events lock before conversation lock, matching every goals change) and queues the turn.
 async fn fire_once(
     tx: &Transaction<'_>,
     due: &Due,

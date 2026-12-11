@@ -1,4 +1,4 @@
-//! Fleet devices, pairings, vault connections, hub status checks and avatars.
+//! Nodes, pairings, vault connections, server status checks, and avatars.
 
 use std::fs::{self, File};
 use std::io::Read as _;
@@ -93,7 +93,7 @@ async fn ask(app: &App, name: String, ask: Ask<'_>) -> Res {
     };
     match asked {
         Asked::Started => {}
-        // A restart asked again is idempotent; a second sign-in of one runner would race the first.
+        // A restart asked again is idempotent; a second sign-in of one coding tool would race the first.
         Asked::Open if matches!(ask, Ask::Restart { .. }) => {}
         Asked::Open => {
             return Err(Refusal::conflict(
@@ -398,7 +398,6 @@ fn serve_avatar(
 }
 
 fn stored_avatar(home: &FsPath, agent: &str) -> Option<(&'static str, Vec<u8>)> {
-    // The default profile's folder is the home itself, as in the Python tree, so its picture stays where it is.
     let profile = match agent {
         "default" => home.to_path_buf(),
         agent => home.join("profiles").join(agent),

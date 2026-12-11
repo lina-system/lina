@@ -10,7 +10,7 @@ use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
 
 const AGENT: &str = "SELECT agent_id FROM talk.conversations WHERE conversation_id = $1";
-// Source is `core` because a pointing message has no state.db turn; ON CONFLICT handles messages_one_card.
+// Source is `core` because a pointing message belongs to no turn; ON CONFLICT handles messages_one_card.
 const MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, ts, native)
     VALUES ($1, 'core', $2, $3, $3, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5) ON CONFLICT DO NOTHING";
 const REPORT: &str = "INSERT INTO goals.reports (report_id, agent_id, title, summary, goal) VALUES ($1, $2, $3, $4, $5)";

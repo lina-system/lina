@@ -1,9 +1,8 @@
-//! The hardline and dangerous pattern tables, ported from `tools/approval_detection.py`.
+//! Approval-floor and dangerous shell pattern tables.
 //!
-//! Patterns are kept in the Python spelling with shared fragments written `%NAME%`, so each line can
-//! be compared with its Python source. Python matches with `re.IGNORECASE | re.DOTALL`, here `(?is)`.
-//! Rust's `regex` has no look-around: the few patterns that used it are rewritten to consuming forms
-//! that give the same yes/no answer (only `is_match` is ever asked), or matched by a few lines of code.
+//! Shared fragments use `%NAME%` substitution and compile with `(?is)`. Because Rust's `regex`
+//! has no look-around, patterns that need lookahead use consuming boundary forms (safe because
+//! only `is_match` is queried) or explicit matcher logic.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -21,7 +20,7 @@ const FRAGMENTS: &[(&str, &str)] = &[
     ("SHELL_RC_FILES", r"(?:~|\$home|\$\{home\})/\.(?:bashrc|zshrc|profile|bash_profile|zprofile)\b"),
     ("CREDENTIAL_FILES", r"(?:~|\$home|\$\{home\})/\.(?:netrc|pgpass|npmrc|pypirc)\b"),
     ("HOME_PREFIX", r"(?:~|\$home|\$\{home\})/"),
-    // Python's _SECRET_FILE minus its project-env branch, which carries a lookahead and is spelled where it is used.
+    // Fixed secret paths without the project-env branch, which adds a trailing boundary where used.
     ("SECRET_FILE_FIXED", r"(?:%SSH_SENSITIVE_PATH%|%HERMES_ENV_PATH%|%CREDENTIAL_FILES%|%HOME_PREFIX%\.(?:aws/credentials|git-credentials|config/gh/hosts\.yml|docker/config\.json|kube/config)\b|/etc/(?:shadow|passwd)\b|\bid_(?:rsa|ed25519|ecdsa|dsa)\b)"),
     // `(?![\w-])` after the project env path becomes one consumed character or the end; every use sits at the end of a pattern that is only asked whether it matches.
     ("SECRET_FILE", r"(?:%SECRET_FILE_FIXED%|%PROJECT_ENV_PATH%(?:[^\w\-]|$))"),

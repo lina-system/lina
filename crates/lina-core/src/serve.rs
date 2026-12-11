@@ -265,7 +265,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     }
     let router = Router::new()
         .nest("/api/lina", api)
-        // Beside `/api/lina`: work machines use a machine token, and `/pair` trades a pairing code before having one.
+        // Beside `/api/lina`: nodes use a node token, and `/pair` trades a pairing code before having one.
         .nest(
             "/api/lina/node",
             node::routes(large_files::file_limit(&app)).merge(large_files::routes()),

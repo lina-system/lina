@@ -46,7 +46,7 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Proven tools on joined machines (tools that failed proof are omitted by the node).
+/// Proven tools on joined nodes (tools that failed proof are omitted by the node).
 const PROVEN: &str =
     "SELECT m.name, k, (coalesce(m.facts->'unconfined', '[]'::jsonb) ? k) FROM goals.nodes m,
     jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k

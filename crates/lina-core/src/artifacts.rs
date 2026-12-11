@@ -15,7 +15,7 @@ use crate::goals::{self, Artifact, Claim, RunId};
 use crate::large_files::Pointer;
 use crate::store::{Store, StoreError};
 
-/// Max total bytes under `<home>/artifacts` (docs/design/storage-by-address.md).
+/// Max total bytes under `<home>/artifacts` (docs/core/storage.md).
 pub const STAGING_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]

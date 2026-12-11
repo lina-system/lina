@@ -12,7 +12,7 @@ pub struct RunResult {
     pub title: String,
     pub stands: String,
     pub next: String,
-    /// Produced filenames (excludes `RESULT.md`, which is the runner's report, not a person artifact).
+    /// Produced filenames (excludes `RESULT.md`, which is the worker's report, not an output artifact).
     pub artifacts: Vec<String>,
     pub needs: String,
     pub body: String,

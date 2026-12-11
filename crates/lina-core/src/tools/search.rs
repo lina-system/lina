@@ -1,4 +1,4 @@
-//! search: full-text and vector search over readable memory and work rows via `memory.search`.
+//! search: full-text and vector search over readable memory and goals rows via `memory.search`.
 
 use std::collections::HashMap;
 

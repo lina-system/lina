@@ -1,4 +1,4 @@
-//! Work settings and per-agent settings: `/settings*` and `PATCH /agents/{agent}`.
+//! Settings and per-agent settings: `/settings*` and `PATCH /agents/{agent}`.
 //! Writes require an owner device; `writable` reflects whether the gate admits the caller.
 
 use std::sync::Arc;
@@ -44,7 +44,6 @@ fn invalid_route() -> Refusal {
     )
 }
 
-/// The first fault and how many more, as the Python layer named them.
 fn invalid_settings(faults: &[(String, String)]) -> Refusal {
     let mut message = match faults.first() {
         Some((path, fault)) if path.is_empty() => fault.clone(),

@@ -98,12 +98,10 @@ pub const CACHE_LIFE: Duration = Duration::from_secs(60 * 60);
 /// turn id cannot be built without one. The call's row in `public.model_calls` stores them.
 #[derive(Clone, Copy)]
 pub enum Purpose<'a> {
-    /// A turn of the app chat.
     Turn {
         agent: &'a AgentId,
         turn: Uuid,
     },
-    /// A turn of a goal's chat.
     GoalTurn {
         agent: &'a AgentId,
         turn: Uuid,
@@ -123,7 +121,6 @@ pub enum Purpose<'a> {
     Person {
         agent: &'a AgentId,
     },
-    /// The one sentence of a to-do or a notice.
     Sentence {
         agent: &'a AgentId,
     },
@@ -137,7 +134,6 @@ pub enum Purpose<'a> {
 }
 
 impl Purpose<'_> {
-    /// The name `public.model_calls.purpose` stores.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Turn { .. } => "turn",
@@ -196,7 +192,6 @@ pub struct Request<'a> {
 }
 
 pub struct Completion {
-    /// Complete visible text from the streamed reply.
     pub text: String,
     /// Magpie's last `usage` object, as it sent it.
     pub usage: Option<Value>,
@@ -235,9 +230,7 @@ impl ModelError {
     }
 }
 
-/// The width of every stored vector.
 pub const WIDTH: usize = 1024;
-/// The most characters of one text that is embedded.
 pub const MAX_TEXT: usize = 24_000;
 
 pub trait Embed: Send + Sync {
@@ -249,7 +242,6 @@ pub trait Embed: Send + Sync {
     fn model(&self) -> &str;
 }
 
-/// A vector as pgvector reads one from text.
 pub(crate) fn vector_text(vector: &[f32]) -> String {
     let values: Vec<String> = vector.iter().map(f32::to_string).collect();
     format!("[{}]", values.join(","))

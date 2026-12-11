@@ -1,4 +1,4 @@
-//! Disk limit over tasks/ and files/ (docs/design/storage-by-address.md). Run loop and
+//! Disk limit over tasks/ and files/ (docs/core/nodes.md). Run loop and
 //! `lina-node fetch` share `sweep`, which may run concurrently so missing entries count as gone.
 
 use std::collections::HashSet;
