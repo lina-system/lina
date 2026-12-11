@@ -181,6 +181,38 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         put_file(home.join("profiles/alpha/assets/avatar.png"), b"\x89PNG\r\n\x1a\n a picture"); put_file(home.join("person/avatar.png"), b"\x89PNG\r\n\x1a\n a picture");
         put_file(lina_core::artifacts::blob(&home, run, &sha256), b"the notes"); put_file(home.join("status/backup.json"), st_v.to_string().as_bytes());
     }
+    let undone = {
+        let work = out.join("undo");
+        put_file(work.join("notes.txt"), b"the notes");
+        let kept = home.join(permissions::keep::FOLDER);
+        let place = permissions::keep::Place {
+            workdir: &work,
+            home: None,
+            scratch: None,
+            kept: &kept,
+        };
+        let handle = permissions::keep::command("rm notes.txt", &place, true)
+            .unwrap()
+            .unwrap();
+        fs::remove_file(work.join("notes.txt")).unwrap();
+        let after = permissions::keep::prints(&handle.entries);
+        store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                let id = permissions::decision::kept(
+                    tx,
+                    &AgentId::new("alpha"),
+                    conv,
+                    "rm notes.txt",
+                    &[],
+                    &handle,
+                )
+                .await?;
+                permissions::decision::settle(tx, id, &after).await?;
+                Ok(id)
+            })
+            .await
+            .unwrap()
+    };
     let (forge, large_files) = (desk::forge(&out), desk::empty_store().await);
     let (stdout, stderr) = (out.join("stdout"), out.join("stderr"));
     let hi = || stream_reply("Hello.");
@@ -228,6 +260,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "work" "POST /goals/items/{id}/title" => with(format!("/goals/items/{p}/title"), json!({"title": "Bags are packed"})), with(format!("/goals/items/{z}/title"), json!({"title": "A title"}));
         "work" "POST /goals/items/{id}/reopen" => to(format!("/goals/items/{ro}/reopen")), to(format!("/goals/items/{z}/reopen"));
         "work" "POST /runs/{run}/cancel" => to(format!("/runs/{s}/cancel")), to(format!("/runs/{r}/cancel"));
+        "work" "POST /decisions/{id}/undo" => to(format!("/decisions/{undone}/undo")), to(format!("/decisions/{undone}/undo"));
         "work" "GET /notices" => to("/notices"), to(format!("/notices?before={z}"));
         "work" "POST /notices/{id}/read" => to(format!("/notices/{n}/read")), to(format!("/notices/{z}/read"));
         "work" "POST /notices/read" => with("/notices/read", json!({"through": n})), with("/notices/read", json!({"through": z}));

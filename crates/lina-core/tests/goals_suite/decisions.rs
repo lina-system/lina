@@ -1,0 +1,230 @@
+//! A copy the core keeps before a command deletes or writes over files is a decision row, and the owner undoes the
+//! command from that row (lina#609): the files come back byte for byte, never over a newer change, and a kept copy
+//! past its time or above its room is removed as a row of its own.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use lina_core::permissions::decision;
+use lina_core::permissions::keep::{self, Handle, Place};
+use lina_core::store::{AgentId, Store};
+use reqwest::Method;
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::magpie::Magpie;
+use crate::server::{Core, OWNER_ADDRESS};
+use crate::{api_json, db_init, start_gated, store, tmp_dir};
+
+fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut pending = vec![dir.to_owned()];
+    while let Some(d) = pending.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                pending.push(p)
+            } else {
+                out.insert(p.clone(), fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// Keeps what `command` changes in `work`, writes its row for alpha, and gives the row and its handle.
+async fn kept(s: &Store, core: &Core, work: &Path, command: &str) -> (i64, Handle) {
+    let kept = core.home.join(keep::FOLDER);
+    let place = Place {
+        workdir: work,
+        home: None,
+        scratch: None,
+        kept: &kept,
+    };
+    let handle = keep::command(command, &place, true).unwrap().unwrap();
+    let id = s
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            decision::kept(
+                tx,
+                &AgentId::new("alpha"),
+                Uuid::new_v4(),
+                command,
+                &["recursive_delete"],
+                &handle,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    (id, handle)
+}
+
+async fn settle(s: &Store, id: i64, handle: &Handle) {
+    let after = keep::prints(&handle.entries);
+    s.scoped(&AgentId::new("alpha"), async |tx| {
+        decision::settle(tx, id, &after).await
+    })
+    .await
+    .unwrap();
+}
+
+async fn undo(core: &Core, id: i64) -> (u16, Value) {
+    api_json(
+        core,
+        Method::POST,
+        &format!("/decisions/{id}/undo"),
+        Some(OWNER_ADDRESS),
+        None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_kept_delete_is_undone_from_its_row_byte_for_byte_and_never_over_a_newer_change() {
+    let db = db_init("decisions_undo", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "decisions_undo");
+    let s = store(&db, 2).await;
+    let work = tmp_dir("decisions_undo_work");
+    fs::create_dir_all(work.join("data/deep")).unwrap();
+    fs::write(work.join("data/a.txt"), "alpha").unwrap();
+    fs::write(
+        work.join("data/deep/b.bin"),
+        (0..=255u8).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let before = files(&work);
+
+    let (id, handle) = kept(&s, &core, &work, "rm -r data").await;
+    fs::remove_dir_all(work.join("data")).unwrap();
+    let (st, body) = undo(&core, id).await;
+    assert!(
+        st == 409
+            && body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("has not ended"),
+        "{st} {body}"
+    );
+
+    settle(&s, id, &handle).await;
+    fs::create_dir_all(work.join("data")).unwrap();
+    fs::write(work.join("data/new.txt"), "newer").unwrap();
+    let (st, body) = undo(&core, id).await;
+    assert!(
+        st == 409
+            && body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("changed after the command"),
+        "{st} {body}"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("data/new.txt")).unwrap(),
+        "newer"
+    );
+
+    fs::remove_dir_all(work.join("data")).unwrap();
+    let (st, body) = undo(&core, id).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(files(&work), before);
+    let by = body["undone_by"].as_i64().unwrap();
+    let (kind, spent): (String, Option<i64>) = s
+        .shared(async |tx| {
+            let k = tx
+                .query_one(
+                    "SELECT kind FROM permissions.decisions WHERE decision_id = $1",
+                    &[&by],
+                )
+                .await?
+                .get(0);
+            Ok((
+                k,
+                tx.query_one(
+                    "SELECT spent_by FROM permissions.decisions WHERE decision_id = $1",
+                    &[&id],
+                )
+                .await?
+                .get(0),
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!((kind.as_str(), spent), ("undone", Some(by)));
+
+    let (st, body) = undo(&core, id).await;
+    assert!(
+        st == 409
+            && body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("already used up"),
+        "{st} {body}"
+    );
+    assert_eq!(undo(&core, i64::MAX).await.0, 404);
+    let (st, _) = api_json(
+        &core,
+        Method::POST,
+        &format!("/decisions/{id}/undo"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 403);
+}
+
+#[tokio::test]
+async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_row() {
+    let db = db_init("decisions_sweep", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "decisions_sweep");
+    let s = store(&db, 2).await;
+    let work = tmp_dir("decisions_sweep_work");
+    let mut rows = Vec::new();
+    for n in 0..3 {
+        fs::write(work.join("notes.txt"), vec![b'x'; 1000 + n]).unwrap();
+        let (id, handle) = kept(&s, &core, &work, "echo new > notes.txt").await;
+        rows.push((id, handle));
+    }
+    let kept = core.home.join(keep::FOLDER);
+    let now = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    // Room for the newest copy alone: the two older ones go, oldest first.
+    decision::sweep_within(&s, &kept, now, Duration::from_secs(3600), 1500).await;
+    let removed = |s: &Store| {
+        let s = s.clone();
+        async move {
+            s.shared(async |tx| {
+                let r = tx.query("SELECT (evidence->>'decision')::bigint FROM permissions.decisions WHERE kind = 'removed' ORDER BY decision_id", &[]).await?;
+                Ok(r.iter().map(|r| r.get::<_, i64>(0)).collect::<Vec<_>>())
+            })
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(removed(&s).await, vec![rows[0].0, rows[1].0]);
+    assert!(
+        !kept.join(rows[0].1.id.to_string()).exists()
+            && kept.join(rows[2].1.id.to_string()).exists()
+    );
+    // A day later than its time, the last one goes too.
+    decision::sweep_within(&s, &kept, now + 7200, Duration::from_secs(3600), 1 << 30).await;
+    assert_eq!(removed(&s).await, vec![rows[0].0, rows[1].0, rows[2].0]);
+    assert!(!kept.join(rows[2].1.id.to_string()).exists());
+    let (st, body) = undo(&core, rows[2].0).await;
+    assert!(
+        st == 409
+            && body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("already used up"),
+        "{st} {body}"
+    );
+}

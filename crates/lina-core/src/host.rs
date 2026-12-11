@@ -4,6 +4,10 @@
 //! (crate::serve::items). An approval given there is a stored grant (crate::permissions::ask::grant) that lets the call through
 //! once when it comes again.
 //!
+//! Before a command it lets run deletes or writes over files, the core keeps a copy and writes a decision row whose
+//! undo handle names it (crate::permissions::keep, crate::permissions::decision). When the call's result line comes,
+//! the row records how the kept paths looked then, which an undo compares with.
+//!
 //! Each host tool call, and each call of the engine's own tools that became a card, has a row of `talk.tool_calls`
 //! under the model's call id: the history reads its question from it (crate::talk::history) and the record of secret
 //! uses its agent (crate::permissions::secret_use). A row never says `writes`: the engine closes a cut-off call with a line
@@ -11,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
 use tokio_postgres::types::{Json, ToSql};
@@ -18,10 +23,14 @@ use uuid::Uuid;
 
 use crate::permissions::ask::todo::{Todo, content_version};
 use crate::permissions::ask::{Question, grant};
-use crate::permissions::policy::{self, Roots, Rule};
+use crate::permissions::decision;
+use crate::permissions::keep::{self, Entry, Place};
+use crate::permissions::policy::{self, Roots, Rule, command};
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
+use crate::wire::landlock;
+use crate::wire::lines::{self, Derived};
 use crate::wire::servers::Access;
 
 pub const CARD: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer \
@@ -71,6 +80,14 @@ pub struct Host<'a> {
     pub scratch: Option<PathBuf>,
     /// The agent's role, whose skills are the ones the engine's tools may read.
     pub role: String,
+    /// Decision rows whose kept copies wait for their command's result line.
+    pub settling: Mutex<Vec<Settling>>,
+}
+
+pub struct Settling {
+    call: String,
+    decision: i64,
+    entries: Vec<Entry>,
 }
 
 impl Host<'_> {
@@ -108,6 +125,112 @@ impl Host<'_> {
 
     pub async fn close(&self) {
         self.write(UNKNOWN, &[&self.turn]).await;
+        let rest = std::mem::take(&mut *self.settling.lock().expect("settling is never poisoned"));
+        self.settle(rest).await;
+    }
+
+    /// Records, for each command whose result `line` carries, how the paths it had kept look now that it has ended.
+    pub async fn ended(&self, line: &str) {
+        if self
+            .settling
+            .lock()
+            .expect("settling is never poisoned")
+            .is_empty()
+        {
+            return;
+        }
+        let calls: Vec<String> = lines::derive(line, None)
+            .into_iter()
+            .filter_map(|d| match d {
+                Derived::Tool { call_id, .. } => Some(call_id),
+                Derived::Assistant { .. } => None,
+            })
+            .collect();
+        let due: Vec<Settling> = {
+            let mut settling = self.settling.lock().expect("settling is never poisoned");
+            let (due, wait) = std::mem::take(&mut *settling)
+                .into_iter()
+                .partition(|s| calls.contains(&s.call));
+            *settling = wait;
+            due
+        };
+        self.settle(due).await;
+    }
+
+    async fn settle(&self, due: Vec<Settling>) {
+        for s in due {
+            let after = tokio::task::spawn_blocking(move || keep::prints(&s.entries))
+                .await
+                .unwrap_or_default();
+            if let Err(error) = self
+                .scoped(async |tx| decision::settle(tx, s.decision, &after).await)
+                .await
+            {
+                report(&error);
+            }
+        }
+    }
+
+    /// Keeps a copy of what `text` deletes or writes over and writes its decision row. False only when `strict` and no
+    /// copy could be kept, as for a command that asked before the copy (lina#609). A held terminal changes nothing
+    /// outside its scratch folder, which is disposable, so there is nothing to keep.
+    async fn keep(&self, call: &str, text: &str, strict: bool) -> bool {
+        if landlock::available() && self.scratch.is_some() {
+            return true;
+        }
+        let kept_in = self.home.join(keep::FOLDER);
+        let (owned, workdir, scratch, store) = (
+            text.to_owned(),
+            self.workdir.clone(),
+            self.scratch.clone(),
+            kept_in.clone(),
+        );
+        let made = tokio::task::spawn_blocking(move || {
+            let home = std::env::home_dir();
+            let place = Place {
+                workdir: &workdir,
+                home: home.as_deref(),
+                scratch: scratch.as_deref(),
+                kept: &store,
+            };
+            keep::command(&owned, &place, strict)
+        })
+        .await;
+        let handle = match made {
+            Ok(Ok(Some(handle))) => handle,
+            Ok(Ok(None)) => return true,
+            Ok(Err(unkept)) => {
+                if !strict {
+                    eprintln!("lina-core: {}", unkept.why());
+                }
+                return !strict;
+            }
+            Err(_) => return !strict,
+        };
+        let rules = command::asked_codes(text);
+        match self
+            .scoped(async |tx| {
+                decision::kept(tx, self.agent, self.conversation, text, &rules, &handle).await
+            })
+            .await
+        {
+            Ok(id) => {
+                self.settling
+                    .lock()
+                    .expect("settling is never poisoned")
+                    .push(Settling {
+                        call: call.to_owned(),
+                        decision: id,
+                        entries: handle.entries,
+                    });
+                true
+            }
+            Err(error) => {
+                report(&error);
+                keep::discard(&kept_in, &handle);
+                !strict
+            }
+        }
     }
 
     /// The verdict on a call of the engine's own tools, by the rule table (crate::permissions::policy::rule), or on a call of an MCP
@@ -123,25 +246,39 @@ impl Host<'_> {
             Some(server) => policy::served(ask, server, &self.servers),
             None => policy::rule(ask, &roots),
         };
-        match rule {
-            Rule::Allow => Verdict::Allow,
-            Rule::Block(reason) => Verdict::Block { reason },
-            Rule::Card(question) => {
-                let args = Value::Object(ask.arguments.clone());
-                match self.granted(&ask.call, &ask.tool, &args, &question).await {
-                    Ok(true) => Verdict::Allow,
-                    Ok(false) => Verdict::Block {
+        let text = (ask.server.is_none() && ask.tool == "bash")
+            .then(|| ask.arguments.get("command").and_then(Value::as_str))
+            .flatten();
+        let question = match rule {
+            Rule::Allow => None,
+            Rule::Block(reason) => return Verdict::Block { reason },
+            Rule::Card(question) => Some(question),
+            Rule::Keep(question) => match text {
+                Some(text) if self.keep(&ask.call, text, true).await => return Verdict::Allow,
+                _ => Some(question),
+            },
+        };
+        if let Some(question) = question {
+            let args = Value::Object(ask.arguments.clone());
+            match self.granted(&ask.call, &ask.tool, &args, &question).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Verdict::Block {
                         reason: CARD.to_owned(),
-                    },
-                    Err(error) => {
-                        report(&error);
-                        Verdict::Block {
-                            reason: UNKEPT.to_owned(),
-                        }
-                    }
+                    };
+                }
+                Err(error) => {
+                    report(&error);
+                    return Verdict::Block {
+                        reason: UNKEPT.to_owned(),
+                    };
                 }
             }
         }
+        if let Some(text) = text {
+            self.keep(&ask.call, text, false).await;
+        }
+        Verdict::Allow
     }
 
     async fn answer(&self, call: &Call) -> Value {

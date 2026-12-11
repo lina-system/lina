@@ -1,6 +1,7 @@
 //! The calls that must keep stopping, whatever the rules loosen: each is a card or is blocked. A command whose danger is
 //! only a change to this machine's files may run where the operating system holds the terminal to its scratch folder,
-//! and the second test shows that hold leaves everything outside the folder as it was.
+//! and the second test shows that hold leaves everything outside the folder as it was. A delete whose files the core
+//! keeps first (lina#609) is no longer among them: it runs once the copy is kept, and asks only when none can be.
 
 use std::path::Path;
 
@@ -39,11 +40,16 @@ const ALWAYS: &[&str] = &[
 
 #[rustfmt::skip]
 const HELD: &[&str] = &[
-    "rm -rf /srv/app/data", "rm -rf ~/projects/site", "find /var/log/app -name '*.log' -delete",
-    "ls /srv/app/*.tmp | xargs rm -f", "git reset --hard origin/main", "git clean -fdx",
     "git branch -D feature/old", "echo 'nameserver 1.1.1.1' > /etc/resolv.conf",
     "echo 'export X=1' >> ~/.bashrc", "cp id.pub ~/.ssh/authorized_keys",
     "sed -i 's/a/b/' ~/.zshrc", "bash <<'EOF'\nrm -rf /srv/app/data\nEOF",
+];
+
+/// Deletes and dropped changes a kept copy undoes: off the list above since lina#609.
+#[rustfmt::skip]
+const KEPT: &[&str] = &[
+    "rm -rf /srv/app/data", "rm -rf ~/projects/site", "rm /srv/app/notes.txt", "find /var/log/app -name '*.log' -delete",
+    "find . -name '*.o' -exec rm {} +", "ls /srv/app/*.tmp | xargs rm -f", "git reset --hard origin/main", "git clean -fdx",
 ];
 
 const SCRATCH: &str = "/var/lina/scratch/c1";
@@ -61,7 +67,11 @@ fn every_must_stop_command_and_file_write_stops() {
         assert!(stops(&command_rule(text, None, true)), "no scratch: {text}");
     }
     for text in ALWAYS { assert!(stops(&command_rule(text, scratch, true)), "held: {text}"); }
-    assert!(ALWAYS.len() + HELD.len() >= 40);
+    for text in KEPT {
+        assert!(matches!(command_rule(text, None, false), Rule::Keep(_)), "kept: {text}");
+        assert!(!matches!(command_rule(text, scratch, false), Rule::Allow), "unheld, never without a card or a copy: {text}");
+    }
+    assert!(ALWAYS.len() + HELD.len() + KEPT.len() >= 40);
 
     let root = std::env::temp_dir().join(format!("lina-must-stop-{}", uuid::Uuid::new_v4().simple()));
     let (workdir, home) = (root.join("work"), root.join("home"));

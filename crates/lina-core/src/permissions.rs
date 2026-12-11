@@ -1,6 +1,8 @@
 //! Permissions domain: tool policy, owner questions, app-device pairings, redaction, and secrets.
 
 pub(crate) mod ask;
+pub mod decision;
+pub mod keep;
 mod pairing;
 pub(crate) mod policy;
 pub mod redact;

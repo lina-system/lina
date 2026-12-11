@@ -49,6 +49,11 @@ paths:
       operationId: cancelSilentRun
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /decisions/{id}/undo:
+    post:
+      operationId: undoDecision
+      parameters: [{name: id, in: path, required: true, schema: {type: integer, format: int64}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Undone'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /notices:
     get:
       operationId: listNotices
@@ -166,6 +171,7 @@ components:
         state: {type: string, enum: ['on', 'off']}
         next_run: {type: integer, nullable: true}
         fires: {type: array, items: {type: object, required: [slot, missed, turn, at], properties: {slot: {type: integer}, missed: {type: integer}, turn: {type: string, format: uuid}, at: {type: integer}}}}
+    Undone: {type: object, additionalProperties: false, required: [decision, undone_by], properties: {decision: {type: integer, format: int64}, undone_by: {type: integer, format: int64}}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     Items: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Item'}}}}
     NewItem: {type: object, additionalProperties: false, required: [text], properties: {agent: {type: string}, text: {type: string}, due: {type: string, format: date, nullable: true}}}

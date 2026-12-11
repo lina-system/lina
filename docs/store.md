@@ -12,7 +12,7 @@ One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), plus `public` fo
 | `goals` | goals, tasks, runs, artifacts, todos, decisions, retros, routines and their fires, reports and their versions, and `nodes` (currently in `goals` while [ARCHITECTURE.md](../ARCHITECTURE.md#core-domain-rules) places the node registry in the shared platform) |
 | `memory` | raw sources and spans, `standing_rules`, Brain pages, aliases, lines, and line sources ([pages.md](core/pages.md)), embeddings (`qwen3-embedding-8b`, 1,024 dims) and chunks, external channel intake (`channel_*`), people and their links, and the search function |
 | `world` | agents, the owner, tastes |
-| `permissions` | call grants, pairings, secret store connections and uses |
+| `permissions` | call grants, decisions, pairings, secret store connections and uses |
 | `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, and web push (`push_subscriptions`, `pushes`) |
 
 - [`services/store/renames.tsv`](../services/store/renames.tsv) maps every object name before migration `0206` to its current name (tables, views, sequences, functions, domain types, indexes). `data report --before` reads it to match old reports against renamed tables.

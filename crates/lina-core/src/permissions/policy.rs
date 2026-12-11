@@ -29,6 +29,9 @@ pub enum Rule {
     /// Never runs; the text says why, and the model reads it.
     Block(String),
     Card(Question),
+    /// A command that runs once the core has kept a copy of what it deletes (crate::permissions::keep), and asks with
+    /// this card when no copy can be kept.
+    Keep(Question),
 }
 
 pub struct Roots<'a> {
@@ -117,7 +120,14 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
     };
     match verdict {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
-        command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit, LASTING)),
+        command::Verdict::Asks(hit) => {
+            let card = command_card(text, hit, LASTING);
+            match scratch {
+                Some(s) if !held && command::leaves_scratch(text, s) => Rule::Card(card),
+                _ if command::keepable(text) => Rule::Keep(card),
+                _ => Rule::Card(card),
+            }
+        }
         command::Verdict::Runs => match scratch {
             Some(s) if !held && command::leaves_scratch(text, s) => {
                 card_of(text.to_owned(), SCRATCH_ONLY.to_owned())
@@ -346,7 +356,7 @@ mod tests {
         }
     }
     fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }
-    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow => panic!("allowed"), Rule::Block(w) => panic!("blocked: {w}") } }
+    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow => panic!("allowed"), Rule::Keep(_) => panic!("kept"), Rule::Block(w) => panic!("blocked: {w}") } }
 
     #[test]
     fn mcp_trust_redaction_and_truncation() {
