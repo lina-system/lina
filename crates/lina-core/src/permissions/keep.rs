@@ -233,31 +233,50 @@ pub fn command_within(command: &str, place: &Place, caps: Caps) -> Result<Option
     if scope::read_only(command) {
         return Ok(None);
     }
-    let roots = roots(command, place)?;
-    if roots.is_empty() {
-        return Ok(None);
-    }
     // Until its manifest is written, nothing names the files a snapshot stores: collection waits for it.
     let _held = hold(place.kept, false).map_err(failed(place.kept))?;
     let id = Uuid::new_v4();
-    let mut budget = Budget {
-        caps,
-        files: 0,
-        bytes: 0,
-    };
-    let mut scopes = Vec::new();
-    for (n, root) in roots.iter().enumerate() {
-        let made = logged(&format!("snapshot {}", root.path.display()), || {
-            snapshot(place.kept, id, n, root, &mut budget)
-        });
-        match made {
-            Ok(scope) => scopes.push(scope),
-            Err(e) => {
-                drop_refs(&scopes);
-                return Err(e);
+    // A symlink in a scope that leads out of every scope lets a write through it change what lies there: what it
+    // leads to is kept as a named path would be, until no link leads anywhere new.
+    let mut also: Vec<PathBuf> = Vec::new();
+    let (roots, scopes) = loop {
+        let roots = roots(command, place, &also)?;
+        if roots.is_empty() {
+            return Ok(None);
+        }
+        let mut budget = Budget {
+            caps,
+            files: 0,
+            bytes: 0,
+        };
+        let mut scopes = Vec::new();
+        for (n, root) in roots.iter().enumerate() {
+            let made = logged(&format!("snapshot {}", root.path.display()), || {
+                snapshot(place.kept, id, n, root, &mut budget)
+            });
+            match made {
+                Ok(scope) => scopes.push(scope),
+                Err(e) => {
+                    drop_refs(&scopes);
+                    return Err(e);
+                }
             }
         }
-    }
+        let new: Vec<PathBuf> = outbound(&roots, &scopes)
+            .into_iter()
+            .filter(|t| !also.contains(t))
+            .collect();
+        if new.is_empty() {
+            break (roots, scopes);
+        }
+        drop_refs(&scopes);
+        also.extend(new);
+        if also.len() > MOST_LINKED {
+            return Err(Unkept::Failed(
+                "its symlinks lead to too many places".into(),
+            ));
+        }
+    };
     let snapshot = Snapshot { id, scopes };
     if let Err(e) = write_json(&stored(place.kept, id), &snapshot) {
         drop_refs(&snapshot.scopes);
@@ -272,6 +291,27 @@ pub fn command_within(command: &str, place: &Place, caps: Caps) -> Result<Option
         roots,
         after: None,
     }))
+}
+
+/// The most places outside its scopes the symlinks in a command's scopes may lead to.
+const MOST_LINKED: usize = 64;
+
+/// Where the symlinks in `scopes` lead that lies in none of `roots`.
+fn outbound(roots: &[Root], scopes: &[Scope]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = scopes
+        .iter()
+        .flat_map(|s| {
+            s.files
+                .iter()
+                .filter(|f| f.kind == Kind::Link)
+                .map(|f| at(&s.root, &f.path))
+        })
+        .filter_map(|link| fs::canonicalize(link).ok())
+        .filter(|t| !roots.iter().any(|r| t.starts_with(&r.path)))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Where a handle's snapshot is written.
@@ -290,10 +330,10 @@ fn object(kept: &Path, hash: &str) -> PathBuf {
     kept.join(OBJECTS).join(&hash[..2]).join(hash)
 }
 
-/// The folder the command runs in and each existing path its text names, each widened to the top of its git work
-/// tree, with any root inside another left out. Nothing in the scratch folder or the core's own folder (the one that
-/// holds the store) is kept.
-fn roots(command: &str, place: &Place) -> Result<Vec<Root>, Unkept> {
+/// The folder the command runs in, each existing path its text names, and the paths in `also`, each widened to the top
+/// of its git work tree, with any root inside another left out. Nothing in the scratch folder or the core's own folder
+/// (the one that holds the store) is kept.
+fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Unkept> {
     let workdir = fs::canonicalize(place.workdir).unwrap_or_else(|_| place.workdir.to_owned());
     let scratch = place
         .scratch
@@ -312,6 +352,7 @@ fn roots(command: &str, place: &Place) -> Result<Vec<Root>, Unkept> {
             let target = p.is_symlink().then(|| fs::canonicalize(&p).ok()).flatten();
             std::iter::once(p).chain(target)
         })
+        .chain(also.iter().cloned())
         .filter(|p| p.symlink_metadata().is_ok());
     for (n, path) in std::iter::once(workdir.clone()).chain(named).enumerate() {
         if scratch.as_ref().is_some_and(|s| path.starts_with(s)) {

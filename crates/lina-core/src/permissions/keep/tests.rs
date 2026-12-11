@@ -471,6 +471,29 @@ fn an_undo_never_resets_a_branch_that_moved_after_the_command() {
 }
 
 #[test]
+fn a_write_through_a_link_that_leads_out_of_the_folder_is_undone() {
+    let room = Room::new();
+    let far = room.root.join("far");
+    fs::create_dir_all(&far).unwrap();
+    fs::write(far.join("t.txt"), "far").unwrap();
+    symlink(far.join("t.txt"), room.work.join("link.txt")).unwrap();
+    symlink(&far, room.work.join("dir")).unwrap();
+    for text in ["printf new > link.txt", "rm dir/t.txt"] {
+        let (handle, [before, ran, undone]) = room.round_at(text, &far);
+        assert!(
+            handle
+                .roots
+                .iter()
+                .any(|r| r.path.starts_with(fs::canonicalize(&far).unwrap())),
+            "{text}: {:?}",
+            handle.roots
+        );
+        assert_ne!(before, ran, "{text}");
+        assert_eq!(before, undone, "{text}");
+    }
+}
+
+#[test]
 fn a_repository_missing_its_head_comes_back() {
     let room = Room::new();
     room.repo();
