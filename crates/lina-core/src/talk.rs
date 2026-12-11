@@ -9,6 +9,7 @@ mod notice;
 pub mod point;
 pub(crate) mod references;
 pub(crate) mod run;
+pub(crate) mod running;
 pub(crate) mod shells;
 pub(crate) mod speech;
 pub(crate) mod split;
@@ -29,7 +30,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::events;
-use crate::goals::{self, EndedBy, session as goal};
+use crate::goals::session as goal;
 use crate::memory::briefing;
 use crate::model::{self, with_images};
 use crate::permissions::ask::todo;
@@ -355,7 +356,7 @@ pub(crate) async fn insert_note(
     .await
 }
 
-/// Admits an owner turn, closing non-secret open questions of its conversation with `words`.
+/// Admits an owner turn, settling the open questions of its conversation with `words` (crate::permissions::ask::todo::heard).
 pub(crate) async fn admit(
     store: &Store,
     agent: &AgentId,
@@ -373,17 +374,8 @@ pub(crate) async fn admit(
                 Some(c) => c,
                 None => app_conversation(tx, agent, &row).await?,
             };
-            // Close raised todos before locking the conversation (goals mutations take the events lock first).
-            for raised in goals::todos_raised(tx, &todo::prefix(conversation)).await? {
-                if goals::todo_told(tx, raised)
-                    .await?
-                    .and_then(|t| t.once_key)
-                    .is_some_and(|k| todo::secret(&k).is_some())
-                {
-                    continue;
-                }
-                goals::todo_close(tx, raised, Some(words), EndedBy::Person, None).await?;
-            }
+            // Settle open questions before locking the conversation (goals mutations take the events lock first).
+            let went = todo::heard(tx, conversation, target.item, words).await?;
             let native = pointing(target.item);
             let turn = match goal::of_conversation(tx, conversation).await? {
                 Some(goal) => goal::admit_words(tx, &goal, &row, id, words, images, native).await?,
@@ -402,6 +394,10 @@ pub(crate) async fn admit(
                     .await?
                 }
             };
+            if let Some(note) = todo::went_ahead_note(&went) {
+                let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
+                insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
+            }
             Ok(Admission::Admitted(turn))
         })
         .await

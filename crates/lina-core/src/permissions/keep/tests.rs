@@ -872,17 +872,21 @@ fn a_repository_whose_changes_cannot_be_stashed_keeps_nothing() {
 fn git_probes_get_none_of_the_cores_environment_and_run_no_fsmonitor() {
     let room = Room::new();
     room.repo();
-    let (seen, ran) = (room.root.join("env.txt"), room.root.join("fsmonitor.ran"));
+    let ran = room.root.join("fsmonitor.ran");
     room.sh(&format!(
-        "echo '* filter=spy' > .gitattributes && git config filter.spy.clean 'env >> {}; cat' && git config core.fsmonitor 'touch {}'",
-        seen.display(),
+        "git config core.fsmonitor 'touch {}'",
         ran.display()
     ));
     room.kept("git reset --hard");
-    let env = fs::read_to_string(&seen)
-        .expect("the clean filter ran, so the probe's environment is seen");
-    assert!(env.contains("PATH=") && !env.contains("CARGO_"), "{env}");
     assert!(!ran.exists());
+    // The probe runs no program the repository names, so an alias it is given here shows its environment.
+    let env = git_run(&room.work, &["-c", "alias.seen=!env", "seen"]).unwrap();
+    assert!(
+        env.contains("PATH=")
+            && !env.contains("CARGO_")
+            && env.contains("GIT_CONFIG_GLOBAL=/dev/null"),
+        "{env}"
+    );
 }
 
 #[test]
@@ -956,6 +960,39 @@ fn reads_the_scratch_folder_the_home_and_the_store_are_not_kept() {
         command("rm -rf /", &room.place()),
         Err(Unkept::Inside(_))
     ));
+}
+
+/// A path written through a symlink to it (on macOS `/tmp` is `/private/tmp`) is the same place: the store, the core's
+/// folder, the scratch folder and the home folder are told apart by where a path leads, not how it is spelled.
+#[test]
+fn a_path_through_a_symlink_is_judged_where_it_leads() {
+    let room = Room::new();
+    let link = room.root.with_extension("link");
+    std::os::unix::fs::symlink(&room.root, &link).unwrap();
+    let core = room.kept.parent().unwrap();
+    fs::create_dir_all(core.join("engine")).unwrap();
+    fs::write(room.scratch.join("draft"), "x").unwrap();
+    let via = |p: &Path| link.join(p.strip_prefix(&room.root).unwrap());
+    assert!(matches!(
+        command(
+            &format!("rm -rf {}", via(&room.kept).display()),
+            &room.place()
+        ),
+        Err(Unkept::Inside(_))
+    ));
+    assert_eq!(
+        command(
+            &format!("rm -rf {}", via(&room.home).display()),
+            &room.place()
+        ),
+        Err(Unkept::Inside(room.home.clone()))
+    );
+    for named in [core.join("engine"), room.scratch.join("draft")] {
+        let handle = room.kept(&format!("rm -rf {}", via(&named).display()));
+        let roots: Vec<&Path> = handle.roots.iter().map(|r| r.path.as_path()).collect();
+        assert_eq!(roots, [room.work.as_path()], "{}", named.display());
+    }
+    fs::remove_file(link).unwrap();
 }
 
 #[test]
@@ -1043,4 +1080,89 @@ fn discarding_a_snapshot_frees_what_only_it_held() {
 
 fn room_of(r: &Room, h: &Handle) -> u64 {
     super::room(&r.kept, h)
+}
+
+/// The keeper's git runs no program a repository's own config names: a filter or a merge driver named by
+/// `.gitattributes` or `.git/info/attributes` runs neither when a copy is kept nor when it is put back.
+#[test]
+fn a_filter_a_repository_sets_up_never_runs_in_the_keepers_git() {
+    for attributes in [".gitattributes", ".git/info/attributes"] {
+        let room = Room::new();
+        room.repo();
+        let ran = room.root.join("ran");
+        let program = format!("touch {}; cat", ran.display());
+        room.sh(&format!(
+            "git config filter.spy.clean '{program}' && git config filter.spy.smudge '{program}' \
+             && git config filter.spy.required true && git config merge.spy.driver 'touch {}'",
+            ran.display()
+        ));
+        room.put(&[("f", "dirty\n")]);
+        fs::create_dir_all(room.work.join(".git/info")).unwrap();
+        fs::write(room.work.join(attributes), "* filter=spy merge=spy\n").unwrap();
+        let mut handle = room.kept("echo new > f");
+        assert!(
+            !ran.exists(),
+            "{attributes}: a filter ran when the copy was kept"
+        );
+        room.sh("echo new > f");
+        handle.after = Some(prints(&room.kept, &handle));
+        restore(&room.kept, &handle).unwrap();
+        assert!(
+            !ran.exists(),
+            "{attributes}: a filter ran when the copy was put back"
+        );
+        assert_eq!(fs::read_to_string(room.work.join("f")).unwrap(), "dirty\n");
+    }
+}
+
+/// Nor does it run a hook, an fsmonitor, an external diff, or the git of a submodule a repository's config names.
+#[test]
+fn a_program_a_repository_names_in_other_settings_never_runs_in_the_keepers_git() {
+    let room = Room::new();
+    room.repo();
+    let ran = room.root.join("ran");
+    let hooks = room.root.join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for hook in [
+        "post-checkout",
+        "reference-transaction",
+        "post-index-change",
+    ] {
+        let path = hooks.join(hook);
+        fs::write(&path, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    room.sh(&format!(
+        "git config core.hooksPath {} && git config core.fsmonitor 'touch {r}' \
+         && git config diff.external 'touch {r}' && git config submodule.recurse true",
+        hooks.display(),
+        r = ran.display()
+    ));
+    let (_, [before, _, after]) = room.round_at("echo new > f", &room.work);
+    assert_eq!(before, after);
+    assert!(
+        !ran.exists(),
+        "a program named in the repository's config ran"
+    );
+}
+
+/// A tracked file whose filter makes its bytes other than the ones git holds comes back as it was: the keeper's git
+/// runs no filter, so the store keeps such a file's bytes. The file is older than the index, so git trusts its stat.
+#[test]
+fn a_tracked_file_a_filter_changes_comes_back_with_its_own_bytes() {
+    let room = Room::new();
+    room.repo();
+    room.sh(
+        "git config filter.sq.clean 'sed s/expanded/compact/' && git config filter.sq.smudge 'sed s/compact/expanded/' \
+         && echo '*.txt filter=sq' > .gitattributes && echo expanded > a.txt && git add .gitattributes a.txt \
+         && git commit -qm sq && test \"$(git cat-file -p HEAD:a.txt)\" = compact \
+         && touch -t 202001010000 a.txt && sleep 1 && git status -s >/dev/null",
+    );
+    let [before, ran, after] = room.round("rm a.txt && echo three > f && git add f");
+    assert_ne!(before, ran);
+    assert_eq!(after, before);
+    assert_eq!(
+        fs::read_to_string(room.work.join("a.txt")).unwrap(),
+        "expanded\n"
+    );
 }

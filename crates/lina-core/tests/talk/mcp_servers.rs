@@ -11,7 +11,7 @@ fn mcp_home(name: &str, servers: Value) -> PathBuf {
 }
 
 fn fixture(name: &str, server: &str, extra: Value) -> Value {
-    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{server}.log"));
+    let log = tmp().join(format!("{name}-{server}.log"));
     let _ = fs::remove_file(&log);
     let mut entry = json!({"command": env!("CARGO_BIN_EXE_mcp-fixture"), "args": [log]});
     entry
@@ -22,7 +22,7 @@ fn fixture(name: &str, server: &str, extra: Value) -> Value {
 }
 
 fn called(name: &str, server: &str) -> Vec<String> {
-    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{server}.log"));
+    let log = tmp().join(format!("{name}-{server}.log"));
     fs::read_to_string(log)
         .unwrap_or_default()
         .lines()

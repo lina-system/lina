@@ -340,7 +340,9 @@ async fn the_engine_opens_at_the_turns_effort() {
 
 fn arguments(tool: &str) -> Value {
     match tool {
-        "clarify" => json!({"question": "Which day?", "choices": ["Monday", "Friday"]}),
+        "clarify" => {
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"})
+        }
         "goal_open" => {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries"})
         }
@@ -651,7 +653,8 @@ async fn an_engine_that_dies_leaves_its_last_standard_error_in_the_cores_log_onl
 #[tokio::test]
 async fn a_clarify_call_answers_at_once_and_is_the_persons_todo() {
     let c = TurnCtx::new("clarify").await;
-    let q = json!({"question": "Which day?", "choices": ["Monday", "Friday"]});
+    let q =
+        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
     let stream = c
         .post(&awaiting(&json!([tool_call("q-1", "clarify", q)])))
         .await;
@@ -1202,4 +1205,136 @@ async fn a_call_made_by_the_turns_last_words_stays_with_them() {
     };
     assert_eq!(steps("Looking."), Some(vec!["f-1".to_owned()]), "{hist}");
     assert_eq!(steps("First."), None, "{hist}");
+}
+
+#[tokio::test]
+async fn a_search_and_a_page_read_keep_what_they_found_with_the_step() {
+    let c = TurnCtx::new("tool_found").await;
+    let calls = json!({"type": "message", "id": "t1", "message": {"role": "assistant", "timestamp": 1, "content": [
+        {"type": "toolCall", "id": "s-1", "name": "web_search", "arguments": {"query": "quiet keyboards"}},
+        {"type": "toolCall", "id": "p-1", "name": "read", "arguments": {"path": "https://example.com/k"}},
+        {"type": "toolCall", "id": "p-2", "name": "read", "arguments": {"path": "https://example.org/a"}},
+        {"type": "toolCall", "id": "s-2", "name": "web_search", "arguments": {"query": "nothing"}},
+        {"type": "toolCall", "id": "f-1", "name": "read", "arguments": {"path": "plan.md"}},
+    ]}});
+    let result = |id: &str, call: &str, tool: &str, details: Value, error: bool| {
+        json!({"type": "line", "line": json!({"type": "message", "id": id, "message": {"role": "toolResult", "toolCallId": call,
+            "toolName": tool, "content": [{"type": "text", "text": "the full result"}], "details": details, "isError": error}}).to_string()})
+    };
+    let sources: Vec<Value> = (1..=4)
+        .map(|i| json!({"title": format!("Keyboard {i}"), "url": format!("https://shop{i}.example/k"), "snippet": "what the page says"}))
+        .collect();
+    let mut sources = sources;
+    sources[0]["url"] = json!("https://owner:secret@shop1.example/k?access_token=secret");
+    let stream = c
+        .post(&sending(&[
+            line_frame(calls),
+            result("r1", "s-1", "web_search", json!({"response": {"sources": sources}}), false),
+            result("r2", "p-1", "read", json!({"kind": "url", "url": "https://example.com/k", "finalUrl": "https://www.example.com/keyboards"}), false),
+            result("r2b", "p-2", "read", json!({"kind": "url", "url": "https://example.org/a", "finalUrl": "https://example.org/a/"}), false),
+            result("r3", "s-2", "web_search", json!({"response": {"sources": [{"title": "Never shown", "url": "https://x.example/"}]}}), true),
+            result("r4", "f-1", "read", json!({"kind": "file"}), false),
+            json!({"type": "line", "line": assistant_line("t2", Some(2), "Found three.")}),
+        ]))
+        .await;
+    let pages = |found: &Value| -> Vec<(Option<String>, String)> {
+        assert_eq!(found["trust"], "untrusted", "{found}");
+        found["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["title"].as_str().map(str::to_owned),
+                    p["url"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let searched = vec![
+        (
+            Some("Keyboard 1".to_owned()),
+            "https://***:***@shop1.example/k?access_token=***".to_owned(),
+        ),
+        (
+            Some("Keyboard 2".to_owned()),
+            "https://shop2.example/k".to_owned(),
+        ),
+        (
+            Some("Keyboard 3".to_owned()),
+            "https://shop3.example/k".to_owned(),
+        ),
+    ];
+    // A page read has no title: it keeps where a redirect took it, and nothing when it landed where it asked.
+    let read = vec![(None, "https://www.example.com/keyboards".to_owned())];
+    let ended = |call: &str| {
+        stream
+            .iter()
+            .find(|(e, d)| e.starts_with("tool.") && e != "tool.started" && d["call_id"] == call)
+            .map(|(_, d)| d.clone())
+            .unwrap_or_else(|| panic!("{stream:?}"))
+    };
+    let started: Vec<(&str, &str)> = stream
+        .iter()
+        .filter(|(e, _)| e == "tool.started")
+        .map(|(_, d)| (d["call_id"].as_str().unwrap(), d["step"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        started,
+        [
+            ("s-1", "searching_the_web"),
+            ("p-1", "reading_a_page"),
+            ("p-2", "reading_a_page"),
+            ("s-2", "searching_the_web"),
+            ("f-1", "reading_a_file")
+        ],
+        "{stream:?}"
+    );
+    assert_eq!(pages(&ended("s-1")["found"]), searched);
+    assert_eq!(pages(&ended("p-1")["found"]), read);
+    assert!(
+        ["p-2", "s-2", "f-1"]
+            .iter()
+            .all(|call| ended(call).get("found").is_none()),
+        "{stream:?}"
+    );
+
+    c.settled(1).await;
+    let hist = c.history().await;
+    let reply = hist["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["content"] == "Found three.")
+        .unwrap_or_else(|| panic!("{hist}"));
+    let tools = reply["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"));
+    let kept = |call: &str| {
+        tools
+            .iter()
+            .find(|t| t["call_id"] == call)
+            .unwrap_or_else(|| panic!("{reply}"))
+    };
+    assert_eq!(pages(&kept("s-1")["found"]), searched);
+    assert_eq!(pages(&kept("p-1")["found"]), read);
+    assert!(
+        ["p-2", "s-2", "f-1"]
+            .iter()
+            .all(|call| kept(call).get("found").is_none()),
+        "{reply}"
+    );
+    // The full result stays in the tool's row, where the model's context is read from.
+    let rows: Vec<String> = c
+        .owner
+        .query(
+            "SELECT content FROM talk.messages WHERE role = 'tool' ORDER BY message_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(rows, ["the full result"; 5]);
 }

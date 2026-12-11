@@ -259,10 +259,55 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-const SECRET_PARTS: &str =
-    "APIKEY KEY TOKEN SECRET PASSWORD PASSWD PASS PW CREDENTIAL CREDENTIALS AUTH";
+/// Names that mean a secret whatever the value after them: `pw: 0000` is one.
+const SECRET_NAMES: &str = "APIKEY PASSWORD PASSWD PW PIN TOKEN";
+/// Names that also head plain text (`Pass: 12`, `The key: simplicity`), so the value must look like a secret too.
+const HINT_NAMES: &str = "KEY SECRET PASS AUTH CREDENTIAL CREDENTIALS";
+/// A word before a hint name that says what it unlocks, which makes the whole name a secret one (`client_secret`, `db_pass`).
+const NAME_OWNERS: &str =
+    "API CLIENT APP AWS ACCESS PRIVATE AUTH SIGNING ENCRYPTION MASTER JWT DB SMTP ADMIN ROOT";
 /// Password names mask a path too; other names keep one (`SSH_AUTH_SOCK=/run/agent.sock`).
 const PASSWORD_PARTS: &str = "PASSWORD PASSWD PASS PW";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Label {
+    Secret,
+    Hint,
+}
+
+/// The strength of the label in `words` (upper case): all of them when `whole_name`, else the last one and the word before it.
+fn label(words: &[String], whole_name: bool) -> Option<Label> {
+    let from = if whole_name { 0 } else { words.len() - 1 };
+    let has = |set: &str| words[from..].iter().any(|w| has_part(set, w));
+    let owned = words[from.saturating_sub(1)..]
+        .windows(2)
+        .any(|p| has_part(HINT_NAMES, &p[1]) && has_part(NAME_OWNERS, &p[0]));
+    if has(SECRET_NAMES) || owned {
+        Some(Label::Secret)
+    } else if has(HINT_NAMES) {
+        Some(Label::Hint)
+    } else {
+        None
+    }
+}
+
+fn convicts(label: Label, value: &str) -> bool {
+    label == Label::Secret || looks_secret(value)
+}
+
+/// A value a hint label cannot vouch for must look random: a word, a country code or a count is not a secret.
+fn looks_secret(value: &str) -> bool {
+    let (mut letters, mut digits, mut flips, mut lower) = (false, false, 0, false);
+    for ch in value.chars() {
+        letters |= ch.is_alphabetic();
+        digits |= ch.is_ascii_digit();
+        flips += usize::from(lower && ch.is_uppercase());
+        lower = ch.is_lowercase();
+    }
+    let len = value.chars().count();
+    // Random base62 with no digit still flips case often; a camel-cased word flips once or twice.
+    (len >= 8 && letters && digits) || (len >= 16 && flips >= 3)
+}
 const FIELD_NAME: &str = r"[A-Za-z_][A-Za-z0-9_.\-]*";
 
 static FIELD_PATTERNS: LazyLock<(Vec<Regex>, Regex)> = LazyLock::new(|| {
@@ -306,7 +351,47 @@ fn secret_fields(text: &str) -> String {
     let out = quoted
         .iter()
         .fold(text.to_owned(), |acc, pat| mask_fields(&acc, pat, false));
-    mask_fields(&form_fields(&out), colon, true)
+    korean_labels(&mask_fields(&form_fields(&out), colon, true))
+}
+
+static KOREAN_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    // A leading Hangul syllable is allowed before the password words (`임시비밀번호`) but not before the bare `키`, which ends `스키`.
+    // 토큰 is a hint: in Korean AI talk it also counts model tokens (`토큰 3000개`).
+    let secret = r"비밀번호|비번|암호|패스워드|패스코드|(?:핀|pin)\s?(?:번호|코드)|api\s?키";
+    let hint = r"토큰|인증\s?키|비밀\s?키|시크릿(?:\s?키)?|(?:^|[^\p{Hangul}])키";
+    // The value is an ASCII run so a particle after it (`hunter2야`) stays outside.
+    Regex::new(&format!(
+        r#"(?i)(?:(?P<secret>{secret})|(?P<hint>{hint}))(?:은|는|이|가)?(?:\s*[:=：]\s*|\s+)["'“‘]?(?P<value>[^\s\p{{Hangul}},;&|"'”’]+)"#
+    ))
+    .unwrap()
+});
+
+/// Masks the value after a Korean password, PIN or key label; the English labels go through [`FIELD_PATTERNS`].
+fn korean_labels(text: &str) -> String {
+    KOREAN_LABEL
+        .replace_all(text, |caps: &Captures| {
+            let whole = caps.get(0).unwrap();
+            let value = caps.name("value").unwrap();
+            let val = value.as_str().trim_end_matches(['.', '!', '?']);
+            let label = if caps.name("secret").is_some() {
+                Label::Secret
+            } else {
+                Label::Hint
+            };
+            if !masks(Some(label), val, false) || clock(val) {
+                return whole.as_str().to_owned();
+            }
+            let (start, end) = (
+                value.start() - whole.start(),
+                value.start() + val.len() - whole.start(),
+            );
+            format!(
+                "{}{SECRET}{}",
+                &whole.as_str()[..start],
+                &whole.as_str()[end..]
+            )
+        })
+        .into_owned()
 }
 
 fn form_fields(text: &str) -> String {
@@ -430,19 +515,36 @@ fn has_part(set: &str, word: &str) -> bool {
     set.split_ascii_whitespace().any(|p| p == word)
 }
 
-fn conceal(name: &str, value: &str, reject_clock: bool) -> bool {
-    named(name, SECRET_PARTS)
-        && !is_safe_value(value, named(name, PASSWORD_PARTS))
-        && !(reject_clock && clock(value))
+fn masks(label: Option<Label>, value: &str, password: bool) -> bool {
+    label.is_some_and(|l| !is_safe_value(value, password) && convicts(l, value))
 }
 
-fn named(name: &str, parts: &str) -> bool {
-    let tail = name.rsplit(['_', '-', '.']).next().unwrap_or(name);
+fn conceal(name: &str, value: &str, reject_clock: bool) -> bool {
+    masks(
+        label(&name_words(name), false),
+        value,
+        named(name, PASSWORD_PARTS),
+    ) && !(reject_clock && clock(value))
+}
+
+/// Upper-case words of a field name, split at `_`, `-`, `.` and lower-to-upper case changes in the last one (`accessToken`).
+fn name_words(name: &str) -> Vec<String> {
+    let mut segments: Vec<&str> = name.split(['_', '-', '.']).collect();
+    let tail = segments.pop().unwrap_or(name);
     let b = tail.as_bytes();
     let at = (1..b.len())
         .rfind(|&i| b[i].is_ascii_uppercase() && b[i - 1].is_ascii_lowercase())
         .unwrap_or(0);
-    has_part(parts, &tail[at..].to_ascii_uppercase())
+    let mut words: Vec<String> = segments.iter().map(|s| s.to_ascii_uppercase()).collect();
+    if at > 0 {
+        words.push(tail[..at].to_ascii_uppercase());
+    }
+    words.push(tail[at..].to_ascii_uppercase());
+    words
+}
+
+fn named(name: &str, parts: &str) -> bool {
+    has_part(parts, name_words(name).last().unwrap())
 }
 
 fn clock(value: &str) -> bool {
@@ -463,9 +565,10 @@ pub fn would_mask(text: &str) -> bool {
     file_content(text, true) != text
 }
 
-const SENSITIVE_URL_PARAMS: &str = "access_token refresh_token id_token token api_key apikey \
-    client_secret password auth jwt session secret key code signature x-amz-signature \
-    x-goog-signature sig";
+const SECRET_URL_PARAMS: &str = "access_token refresh_token id_token token api_key apikey \
+    client_secret password jwt secret signature x-amz-signature x-goog-signature sig";
+/// Names that also carry plain values (`?key=apples`, `?code=KR`), so the value must look like a secret.
+const HINT_URL_PARAMS: &str = "auth session key code";
 
 static URL_PARAM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s"'<>]*)"#).unwrap());
@@ -473,12 +576,11 @@ static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"//[^/\s?#@]
 
 /// Masks sensitive URL parameters as `***` and URL userinfo as `***:***@`.
 pub fn url_credentials(text: &str) -> String {
-    let text = URL_PARAM.replace_all(text, |caps: &Captures| {
-        if has_part(SENSITIVE_URL_PARAMS, &canonical_url_param_name(&caps[2])) {
+    let text = URL_PARAM.replace_all(text, |caps: &Captures| match url_param_label(&caps[2]) {
+        Some(label) if convicts(label, &form_decoded(&caps[3])) => {
             format!("{}{}=***", &caps[1], &caps[2])
-        } else {
-            caps[0].to_owned()
         }
+        _ => caps[0].to_owned(),
     });
     URL_USERINFO.replace_all(&text, "//***:***@").into_owned()
 }
@@ -489,14 +591,18 @@ pub fn stored(text: &str) -> String {
     url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true))
 }
 
-fn canonical_url_param_name(name: &str) -> String {
+fn form_decoded(text: &str) -> String {
+    // Escape decoded `&` and `=` so the form parser treats them as characters of the text.
+    let escaped = text.replace('&', "%26").replace('=', "%3D");
+    url::form_urlencoded::parse(escaped.as_bytes())
+        .map(|(n, _)| n.into_owned())
+        .collect()
+}
+
+fn url_param_label(name: &str) -> Option<Label> {
     let mut decoded = name.to_owned();
     for _ in 0..3 {
-        // Escape decoded `&` and `=` so the form parser treats them as characters of the name.
-        let escaped = decoded.replace('&', "%26").replace('=', "%3D");
-        let next: String = url::form_urlencoded::parse(escaped.as_bytes())
-            .map(|(n, _)| n.into_owned())
-            .collect();
+        let next = form_decoded(&decoded);
         if next == decoded {
             break;
         }
@@ -504,11 +610,16 @@ fn canonical_url_param_name(name: &str) -> String {
     }
     // Rust to_lowercase does not full-casefold ß/ſ.
     let folded = decoded.to_lowercase().replace('ß', "ss").replace('ſ', "s");
-    if has_part(SENSITIVE_URL_PARAMS, &folded) {
-        folded
-    } else {
-        folded.replace('-', "_")
-    }
+    let known = |n: &str| {
+        if has_part(SECRET_URL_PARAMS, n) {
+            Some(Label::Secret)
+        } else if has_part(HINT_URL_PARAMS, n) {
+            Some(Label::Hint)
+        } else {
+            None
+        }
+    };
+    known(&folded).or_else(|| known(&folded.replace('-', "_")))
 }
 
 fn prefixed(text: &str) -> String {
@@ -543,7 +654,6 @@ fn prefixed(text: &str) -> String {
 
 fn assigned(name: &str, value: &str) -> String {
     let parts: Vec<String> = name.split('_').map(str::to_ascii_uppercase).collect();
-    let has = |set: &str| parts.iter().any(|p| has_part(set, p));
     let (quote, inner, rest) = match value
         .chars()
         .next()
@@ -556,7 +666,8 @@ fn assigned(name: &str, value: &str) -> String {
             ("", &value[..end], &value[end..])
         }
     };
-    if !has(SECRET_PARTS) || is_safe_value(inner, has(PASSWORD_PARTS)) {
+    let password = parts.iter().any(|p| has_part(PASSWORD_PARTS, p));
+    if !masks(label(&parts, true), inner, password) {
         return value.to_owned();
     }
     format!("{quote}{SECRET}{rest}")
@@ -686,6 +797,101 @@ mod tests {
         for (input, sf, exp) in cases {
             let expected = if exp.is_empty() { input.to_owned() } else { exp.replace("{S}", SECRET) };
             assert_eq!(file_content(input, sf), expected, "sf={sf} {input}");
+        }
+    }
+
+    #[test]
+    fn a_label_that_may_head_plain_text_masks_only_a_value_that_looks_like_a_secret() {
+        let cases = [
+            ("The key: simplicity.", "The key: simplicity."),
+            ("The key: kJ8x2LpQ9zWm.", "The key: {S}."),
+            (r#"const key = "theme";"#, r#"const key = "theme";"#),
+            (r#"const key = "kJ8x2LpQ9zWm";"#, r#"const key = "{S}";"#),
+            ("Pass: 12, Fail: 0", "Pass: 12, Fail: 0"),
+            ("Pass: x7Kq92LmZp4, Fail: 0", "Pass: {S}, Fail: 0"),
+            ("secret: be kind", "secret: be kind"),
+            ("key: kQzXmPvLrTwNbYcHdGf", "key: {S}"),
+            ("key: Simplicity", "key: Simplicity"),
+            ("key: 2024-01-15", "key: 2024-01-15"),
+        ];
+        for sf in [false, true] {
+            for (input, exp) in cases {
+                assert_eq!(file_content(input, sf), exp.replace("{S}", SECRET), "sf={sf} {input}");
+            }
+        }
+        let assignments = [
+            ("KEY=theme\n", "KEY=theme\n"),
+            ("KEY=kJ8x2LpQ9zWm\n", "KEY={S}\n"),
+            ("PASS=12\n", "PASS=12\n"),
+        ];
+        for (input, exp) in assignments {
+            assert_eq!(file_content(input, true), exp.replace("{S}", SECRET), "{input}");
+        }
+    }
+
+    #[test]
+    fn a_label_that_always_means_a_secret_masks_any_value() {
+        let cases = [
+            ("My password: hunter2", "My password: {S}"),
+            ("pw: 0000", "pw: {S}"),
+            ("My pin: 1234", "My pin: {S}"),
+            ("token: letmein", "token: {S}"),
+            ("api_key: letmein", "api_key: {S}"),
+            ("client_secret: letmein", "client_secret: {S}"),
+            ("db_pass: letmein", "db_pass: {S}"),
+            ("sk-abcdefghij0123456789", "«redacted:sk-…»"),
+        ];
+        for sf in [false, true] {
+            for (input, exp) in cases {
+                assert_eq!(file_content(input, sf), exp.replace("{S}", SECRET), "sf={sf} {input}");
+            }
+        }
+        assert_eq!(file_content("DB_PASS=letmein\n", true), format!("DB_PASS={SECRET}\n"));
+    }
+
+    #[test]
+    fn a_korean_label_for_a_password_pin_or_key_masks_the_value_after_it() {
+        let cases = [
+            ("비밀번호: 1234", "비밀번호: {S}"),
+            ("내 비밀번호는 hunter2야.", "내 비밀번호는 {S}야."),
+            ("비번 0000", "비번 {S}"),
+            ("임시비밀번호 = letmein", "임시비밀번호 = {S}"),
+            ("암호: letmein", "암호: {S}"),
+            ("핀 번호: 4821", "핀 번호: {S}"),
+            ("PIN번호 4821", "PIN번호 {S}"),
+            ("API 키: kJ8x2LpQ9zWm", "API 키: {S}"),
+            ("키: kJ8x2LpQ9zWm", "키: {S}"),
+            ("키: simplicity", "키: simplicity"),
+            ("토큰: abc123xyz9", "토큰: {S}"),
+            ("토큰 3000개 초과", "토큰 3000개 초과"),
+            ("비밀번호 변경 방법", "비밀번호 변경 방법"),
+            ("비밀번호를 입력하세요", "비밀번호를 입력하세요"),
+            ("암호화: AES256", "암호화: AES256"),
+            ("스키 2024", "스키 2024"),
+            ("비밀번호: 09:15", "비밀번호: 09:15"),
+        ];
+        for sf in [false, true] {
+            for (input, exp) in cases {
+                assert_eq!(file_content(input, sf), exp.replace("{S}", SECRET), "sf={sf} {input}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_query_value_is_masked_only_when_its_name_or_value_says_secret() {
+        let cases = [
+            ("https://x.test/a?key=apples&code=KR&lang=en", "https://x.test/a?key=apples&code=KR&lang=en"),
+            ("https://x.test/a?key=apples%20and%20pears", "https://x.test/a?key=apples%20and%20pears"),
+            ("https://x.test/a?session=abc", "https://x.test/a?session=abc"),
+            ("https://x.test/a?%6bey=apples", "https://x.test/a?%6bey=apples"),
+            ("https://x.test/a?key=kJ8x2LpQ9zWm&code=4%2F0AX4XfWhq", "https://x.test/a?key=***&code=***"),
+            ("https://x.test/a?session=a1B2c3D4e5#top", "https://x.test/a?session=***#top"),
+            ("https://x.test/a?%6bey=kJ8x2LpQ9zWm", "https://x.test/a?%6bey=***"),
+            ("https://x.test/a?token=1&password=letmein", "https://x.test/a?token=***&password=***"),
+            ("https://x.test/a?access-token=abc", "https://x.test/a?access-token=***"),
+        ];
+        for (input, exp) in cases {
+            assert_eq!(url_credentials(input), exp, "{input}");
         }
     }
 

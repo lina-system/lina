@@ -101,6 +101,14 @@ pub async fn post(core: &Core, agent: &str, msg: &str) -> Vec<Frame> {
     frames(&whole(send(core, agent, msg).await).await)
 }
 
+/// A message sent as a reply to the card `item`.
+pub async fn reply_to(core: &Core, item: &str, msg: &str) -> Vec<Frame> {
+    let url = format!("{}/goals/items/{item}/talk", api(core));
+    let r = go(client().post(url).json(&json!({"message": msg}))).await;
+    assert!(r.status() == 200, "{}", r.status());
+    frames(&whole(r).await)
+}
+
 pub async fn say(core: &Core, msg: &str) -> Vec<Frame> {
     post(core, "alpha", msg).await
 }
@@ -327,15 +335,21 @@ pub async fn turns(db: &Database) -> Vec<String> {
     db_col(db, "SELECT state FROM talk.turns").await
 }
 
+/// Cargo's scratch folder, canonical: the core reports the paths it resolved (`/private/tmp/...` on
+/// macOS, where `/tmp` is a symlink), so the tests must expect those.
+pub fn tmp() -> PathBuf {
+    fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
 pub fn workdir(db: &Database, name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir = tmp().join(name);
     fs::create_dir_all(&dir).unwrap();
     db.lina_core(&["agent", "set", "alpha", "--workdir", dir.to_str().unwrap()]);
     dir
 }
 
 pub fn folders(db: &Database, name: &str) -> (PathBuf, PathBuf) {
-    let t = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let t = tmp();
     let home = t.join(format!("{name}_home"));
     let _ = (fs::remove_dir_all(t.join(name)), fs::remove_dir_all(&home));
     fs::create_dir_all(&home).unwrap();
@@ -435,7 +449,7 @@ pub async fn stored(db: &Database) -> (Vec<String>, Vec<Stored>) {
 }
 
 pub fn log(name: &str) -> PathBuf {
-    let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.log"));
+    let p = tmp().join(format!("{name}.log"));
     fs::write(&p, "").unwrap();
     p
 }
@@ -545,7 +559,7 @@ pub async fn failed(
 }
 
 pub fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir = tmp().join(name);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

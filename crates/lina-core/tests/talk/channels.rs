@@ -52,7 +52,7 @@ async fn channels_backlog_and_extract() {
             let ts = DateTime::<Utc>::from(SystemTime::now()).to_rfc3339();
             json!({"channel": "talk", "account": "t-rin", "room": r, "id": id, "sender": s, "ts": ts, "text": t}).to_string()
         }).collect();
-        let f = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.jsonl"));
+        let f = tmp().join(format!("{name}.jsonl"));
         fs::write(&f, ls.join("\n")).unwrap();
         db.lina_core(&["keep", "channels", f.to_str().unwrap()]);
     };

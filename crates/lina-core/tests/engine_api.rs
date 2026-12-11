@@ -250,6 +250,13 @@ async fn api_talk_stream(api: &str, msg: &str) -> reqwest::Response {
     assert!(r.status() == 200 && r.headers()["content-type"] == "text/event-stream");
     r
 }
+async fn api_item_talk(api: &str, item: &str, msg: &str) -> reqwest::Response {
+    let u = format!("{api}/goals/items/{item}/talk");
+    let b = client().post(u).header("x-lina-token", TOKEN);
+    let r = b.json(&json!({"message": msg})).send().await.unwrap();
+    assert!(r.status() == 200, "{}", r.status());
+    r
+}
 async fn api_card(api: &str) -> Value {
     let u = format!("{api}/goals/items?on_person=true");
     let items = req_json(Method::GET, &u, None, None).await.1["items"]
@@ -913,18 +920,34 @@ fn entries(history: &Value) -> Vec<Value> {
 #[tokio::test]
 async fn clarify_answers_reach_model_and_return_in_history() {
     let txt = "Whichever day the room is free.";
-    for (suf, ch, opt, said, hist) in [
-        ("clarify_choices", true, Some("Friday"), "Friday", false),
-        ("clarify_free", false, None, "The slides.", false),
-        ("history_option", true, Some("Friday"), "Friday", true),
-        ("history_typed", true, None, txt, true),
+    for (suf, ch, opt, said, hist, reply) in [
+        (
+            "clarify_choices",
+            true,
+            Some("Friday"),
+            "Friday",
+            false,
+            false,
+        ),
+        ("clarify_free", false, None, "The slides.", false, false),
+        (
+            "history_option",
+            true,
+            Some("Friday"),
+            "Friday",
+            true,
+            false,
+        ),
+        ("history_typed", true, None, "Friday", true, false),
+        ("history_reply", true, None, txt, true, true),
     ] {
-        run_clarify(&format!("questions_{suf}"), ch, opt, said, hist).await;
+        run_clarify(&format!("questions_{suf}"), ch, opt, said, hist, reply).await;
     }
 }
-async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: bool) {
-    let day = json!({"question": "Which day?", "choices": ["Monday", "Friday"]});
-    let free = json!({"question": "Anything to bring?"});
+async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: bool, reply: bool) {
+    let day =
+        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
+    let free = json!({"question": "Anything to bring?", "recommend": "Nothing."});
     let (args, opts) = if ch {
         (day, json!(["Monday", "Friday"]))
     } else {
@@ -950,7 +973,7 @@ async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: 
 
     let user = json!({"role": "user", "content": "Book the room.", "state": "complete"});
     let q_row = |state: &str, ans: Value, by: Value| {
-        let q = json!({"options": ["Monday", "Friday"], "recommend": null, "state": state, "answer": ans, "answered_by": by, "answered_at": null});
+        let q = json!({"options": ["Monday", "Friday"], "recommend": "Monday", "state": state, "answer": ans, "answered_by": by, "answered_at": null});
         json!({"role": "clarify", "content": "Which day?", "question": q})
     };
     let card_rows = [
@@ -964,7 +987,11 @@ async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: 
     }
 
     let before = now();
-    if opt.is_none() && hist {
+    if reply {
+        let id = waiting["id"].as_str().unwrap();
+        let mut r = api_item_talk(e.api(), id, said).await;
+        read_frames(&mut r, &mut String::new(), None).await;
+    } else if opt.is_none() && hist {
         e.post(said).await;
     } else {
         let b = opt.map_or_else(|| json!({"text": said}), |o| json!({"option": o}));
@@ -1021,6 +1048,7 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
         tailscale: "tailscale".into(),
     };
     let core = lina_core::serve::Core {
+        app: None,
         cors: None,
         engine: server::engine(),
         forge: None,

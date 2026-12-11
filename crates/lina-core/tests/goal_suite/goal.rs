@@ -397,7 +397,8 @@ async fn a_follow_up_keeps_the_brief_the_session_revised() {
 async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on() {
     let what = "Which vendor list should the run use?";
     let ans = "Use last year's list in the shared folder.";
-    let ta = json!({"what": what, "why": "Two runs named a file they never uploaded.", "recommend": "Point it at last year's list", "task": 1});
+    // Only the person knows the list: a to-do with no options and no recommendation waits for the person (lina#112).
+    let ta = json!({"what": what, "why": "Two runs named a file they never uploaded.", "task": 1});
     let replies = vec![
         ("goal", call("todo_open", ta)),
         ("goal", text("I asked the person.")),
@@ -1080,6 +1081,7 @@ async fn start_driver(
         .await
         .unwrap();
     let core = lina_core::serve::Core {
+        app: None,
         cors: None,
         engine,
         forge: None,

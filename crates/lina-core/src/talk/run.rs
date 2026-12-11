@@ -31,6 +31,7 @@ use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
+use crate::talk::running::Running;
 use crate::talk::split::{Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
 use crate::wire::before;
@@ -82,7 +83,8 @@ const SETTLE: Duration = Duration::from_secs(1);
 /// core writes for a stopped engine keeps no more, so the write stays inside the stop's bound.
 const KEPT_CHARS: usize = 500_000;
 const PREVIEW: usize = 120;
-const ENGINE_TOOLS: [(&str, Step, &str); 8] = [
+const ENGINE_TOOLS: [(&str, Step, &str); 9] = [
+    ("web_search", Step::SearchingTheWeb, "query"),
     ("bash", Step::RunningACommand, "command"),
     ("read", Step::ReadingAFile, "path"),
     ("ls", Step::ReadingAFile, "path"),
@@ -244,6 +246,7 @@ struct Setup {
 
 struct Stream<'a> {
     frames: &'a UnboundedSender<Frame>,
+    running: &'a Running,
     turn: &'a Turn,
     talk: bool,
     scope: Option<Uuid>,
@@ -278,6 +281,17 @@ struct Answering {
 pub(crate) fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let (preview, step) = match ENGINE_TOOLS.iter().find(|(n, ..)| *n == call.name) {
+        // `read` takes a web address as well as a file (lina#686).
+        Some(("read", ..))
+            if args["path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("https://") || p.starts_with("http://")) =>
+        {
+            (
+                args["path"].as_str().map(preview).unwrap_or_default(),
+                Step::ReadingAPage,
+            )
+        }
         Some((_, step, key)) => (args[*key].as_str().map(preview).unwrap_or_default(), *step),
         None => (tools.preview(&call.name, &args), tools.step(&call.name)),
     };
@@ -290,9 +304,10 @@ pub(crate) fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
 }
 
 impl<'a> Stream<'a> {
-    fn new(frames: &'a UnboundedSender<Frame>, turn: &'a Turn) -> Self {
+    fn new(frames: &'a UnboundedSender<Frame>, running: &'a Running, turn: &'a Turn) -> Self {
         Self {
             frames,
+            running,
             turn,
             talk: false,
             scope: None,
@@ -365,12 +380,16 @@ impl<'a> Stream<'a> {
                 } => {
                     if self.late.is_none() {
                         self.said.remove(id);
+                        self.running.stored(self.turn.conversation, id);
                     }
                     answer = true;
                     calls.extend(made);
                 }
                 Derived::Tool {
-                    call_id, failed, ..
+                    call_id,
+                    failed,
+                    found,
+                    ..
                 } => match self.calls.remove(call_id) {
                     Some(Shown::Open(call)) => {
                         send(
@@ -378,6 +397,7 @@ impl<'a> Stream<'a> {
                             Frame::ToolEnded {
                                 call,
                                 failed: *failed,
+                                found: found.clone(),
                             },
                         );
                     }
@@ -389,6 +409,7 @@ impl<'a> Stream<'a> {
                             Frame::ToolEnded {
                                 call,
                                 failed: *failed,
+                                found: found.clone(),
                             },
                         );
                     }
@@ -439,17 +460,23 @@ impl<'a> Stream<'a> {
                     let id = lines::uid(&self.turn.agent, self.turn.conversation, answer, *bubbles);
                     *bubbles += 1;
                     self.started.insert(id.clone());
+                    if self.scope.is_none() {
+                        self.running
+                            .start(self.turn.conversation, answer, id.clone());
+                    }
                     msg_started(id)
                 }
-                Piece::Text(delta) => Frame::AssistantDelta {
-                    message_id: lines::uid(
+                Piece::Text(delta) => {
+                    let message_id = lines::uid(
                         &self.turn.agent,
                         self.turn.conversation,
                         answer,
                         bubbles.saturating_sub(1),
-                    ),
-                    delta,
-                },
+                    );
+                    self.running
+                        .add(self.turn.conversation, &message_id, &delta);
+                    Frame::AssistantDelta { message_id, delta }
+                }
             };
             send(self.frames, frame);
         }
@@ -472,7 +499,7 @@ pub async fn run(
             start(services, engine, &turn, &frames).await
         } => Some(started),
     };
-    let mut stream = Stream::new(&frames, &turn);
+    let mut stream = Stream::new(&frames, &services.running, &turn);
     let (mut usage, mut stderr, mut said, mut kept) = (None, String::new(), None, None);
     let ended = match started {
         None => Ended::Stopped,
@@ -546,7 +573,14 @@ pub async fn run(
     if !matches!(ended, Ended::Completed) {
         for call in stream.calls.into_values() {
             if let Shown::Open(call) = call {
-                send(&frames, Frame::ToolEnded { call, failed: true });
+                send(
+                    &frames,
+                    Frame::ToolEnded {
+                        call,
+                        failed: true,
+                        found: None,
+                    },
+                );
             }
         }
     }
@@ -584,6 +618,7 @@ pub async fn run(
             end_frames(&frames, Frame::RunCancelled { message_id: last });
         }
     }
+    services.running.ended(turn.conversation);
 }
 
 async fn start(

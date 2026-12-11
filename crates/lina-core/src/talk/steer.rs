@@ -167,6 +167,7 @@ mod tests {
     use crate::talk::failure::Cause;
     use crate::talk::frames::Frame;
     use crate::talk::input::{Client, Input};
+    use crate::talk::running::Running;
     use crate::talk::shells::Shells;
     use crate::talk::{Target, Turn, opening};
 
@@ -179,6 +180,7 @@ mod tests {
             home: PathBuf::new(),
             model: magpie,
             refine: Notify::new(),
+            running: Running::default(),
             secrets: None,
             shells: Shells::default(),
             steers: Steers::default(),
