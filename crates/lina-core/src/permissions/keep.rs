@@ -237,6 +237,8 @@ pub fn command_within(command: &str, place: &Place, caps: Caps) -> Result<Option
     if roots.is_empty() {
         return Ok(None);
     }
+    // Until its manifest is written, nothing names the files a snapshot stores: collection waits for it.
+    let _held = hold(place.kept, false).map_err(failed(place.kept))?;
     let id = Uuid::new_v4();
     let mut budget = Budget {
         caps,
@@ -593,12 +595,14 @@ struct Leave {
 
 impl Leave {
     fn of(root: &Path, git: bool, own: Option<&Path>, asked: &[PathBuf]) -> Self {
+        // A file marked assume-unchanged or skip-worktree keeps edits a stash leaves out: the store keeps its bytes.
         let tracked: HashSet<PathBuf> = if git {
-            self::git(root, &["ls-files", "-z"])
+            self::git(root, &["ls-files", "-v", "-z"])
                 .unwrap_or_default()
                 .split('\0')
-                .filter(|n| !n.is_empty())
-                .map(PathBuf::from)
+                .filter_map(|n| n.split_once(' '))
+                .filter(|(tag, _)| tag.chars().all(|c| c.is_ascii_uppercase() && c != 'S'))
+                .map(|(_, n)| PathBuf::from(n))
                 .collect()
         } else {
             HashSet::new()
@@ -1040,6 +1044,9 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
                 .repo
                 .iter()
                 .flat_map(|r| tracked_by(&scope.root, r))
+                // A file made where git will make a folder stands in its way too.
+                .flat_map(|p| p.ancestors().map(Path::to_owned).collect::<Vec<_>>())
+                .filter(|p| !p.as_os_str().is_empty())
                 .collect()
         } else {
             HashSet::new()
@@ -1171,9 +1178,9 @@ fn tracked_by(root: &Path, repo: &Repo) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Puts back from the store what an undo needs of a work tree's `.git` and the command removed: all of it when the
-/// folder is gone, else the objects the kept commit is made of when git no longer finds it. Nothing there is written
-/// over.
+/// Puts back from the store what an undo needs of a work tree's `.git` and the command removed: every missing file
+/// when git cannot open the repository, else the objects the kept commit is made of when git no longer finds it.
+/// Nothing there is written over.
 fn regit(kept: &Path, scope: &Scope, repo: &Repo) -> Result<(), Unrestored> {
     let whole = scope.root.join(".git").symlink_metadata().is_err();
     let held = repo.stash.as_deref().unwrap_or(&repo.head);
@@ -1186,9 +1193,11 @@ fn regit(kept: &Path, scope: &Scope, repo: &Repo) -> Result<(), Unrestored> {
     {
         return Ok(());
     }
+    // Git that cannot open the repository (`HEAD` or `config` gone) needs what it misses, not only objects.
+    let broken = whole || git(&scope.root, &["rev-parse", "--git-dir"]).is_none();
     for file in &scope.git_dir {
         let path = at(&scope.root, &file.path);
-        if (whole || file.path.starts_with(".git/objects")) && path.symlink_metadata().is_err() {
+        if (broken || file.path.starts_with(".git/objects")) && path.symlink_metadata().is_err() {
             logged(&format!("put back {}", path.display()), || {
                 put_back(kept, file, &path)
             })?;
@@ -1276,7 +1285,27 @@ fn hashes(snapshot: &Snapshot) -> Vec<String> {
 }
 
 /// Removes every stored file no snapshot names.
+/// The store's lock: shared while a snapshot is made, whole while stored files nothing names are removed.
+fn hold(kept: &Path, whole: bool) -> io::Result<fs::File> {
+    private_dir(kept)?;
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(kept.join("lock"))?;
+    if whole {
+        lock.lock()?;
+    } else {
+        lock.lock_shared()?;
+    }
+    Ok(lock)
+}
+
 fn collect(kept: &Path) {
+    let Ok(_held) = hold(kept, true) else {
+        return;
+    };
     // A snapshot this cannot read (one being written) might name any file: keep everything rather than guess.
     let Some(all) = snapshots(kept) else {
         return;

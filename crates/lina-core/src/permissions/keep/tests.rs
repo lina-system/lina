@@ -332,6 +332,76 @@ fn an_undo_never_writes_over_a_tracked_file_made_again_that_was_missing_before()
 }
 
 #[test]
+fn an_undo_never_removes_a_file_made_where_git_would_make_a_folder() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[("node/file", "tracked")]);
+    room.sh("git add node && git commit -qm node && rm -r node");
+    let mut handle = room.kept("echo three > f");
+    room.sh("echo three > f");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("echo newer > node");
+    let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else {
+        panic!("removed a newer file standing where git makes a folder")
+    };
+    assert!(paths.contains(&room.work.join("node")), "{paths:?}");
+    assert_eq!(
+        fs::read_to_string(room.work.join("node")).unwrap(),
+        "newer\n"
+    );
+}
+
+#[test]
+fn edits_git_is_told_to_ignore_come_back() {
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        let room = Room::new();
+        room.repo();
+        room.sh(&format!(
+            "git commit -qam two && echo mine > f && git update-index {mark} f"
+        ));
+        let [before, ran, undone] = room.round("echo broken > f");
+        assert_eq!(
+            (before["f"].as_slice(), ran["f"].as_slice()),
+            (&b"mine\n"[..], &b"broken\n"[..]),
+            "{mark}"
+        );
+        assert_eq!(before, undone, "{mark}");
+    }
+}
+
+#[test]
+fn a_repository_missing_its_head_comes_back() {
+    let room = Room::new();
+    room.repo();
+    let head = git(&room.work, &["rev-parse", "HEAD"]);
+    let [before, _, undone] = room.round("rm .git/HEAD && echo broken > f");
+    assert_eq!(before, undone);
+    assert_eq!(git(&room.work, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn stored_files_of_a_snapshot_being_made_are_not_collected() {
+    let room = Room::new();
+    room.put(TREE);
+    let old = room.kept("rm notes.txt");
+    let held = hold(&room.kept, false).unwrap();
+    let fresh = put(&room.kept, &room.work.join("notes.txt")).unwrap();
+    let kept = room.kept.clone();
+    let collector = std::thread::spawn(move || discard(&kept, &old));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        object(&room.kept, &fresh).exists(),
+        "collected while a snapshot was being made"
+    );
+    assert!(
+        !collector.is_finished(),
+        "collection did not wait for the snapshot"
+    );
+    drop(held);
+    collector.join().unwrap();
+}
+
+#[test]
 fn a_write_that_keeps_the_modification_time_is_seen_and_undone() {
     let room = Room::new();
     room.put(&[("notes.txt", "old")]);
