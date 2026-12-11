@@ -483,6 +483,12 @@ pub fn url_credentials(text: &str) -> String {
     URL_USERINFO.replace_all(&text, "//***:***@").into_owned()
 }
 
+/// The rule for text that is stored or sent to a model: key blocks, secret names and known key shapes, then URL
+/// credentials. The owner's input and the memory spool both mask with it, so there is one rule.
+pub fn stored(text: &str) -> String {
+    url_credentials(&file_content(&key_blocks(text), true))
+}
+
 fn canonical_url_param_name(name: &str) -> String {
     let mut decoded = name.to_owned();
     for _ in 0..3 {
@@ -572,6 +578,27 @@ fn closing_quote(value: &str, quote: char) -> Option<usize> {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_leaves_text_without_a_secret_as_it_is() {
+        for text in [
+            "Plan the week, then book the dentist for Tuesday.",
+            "한국어 문장도 그대로 남아야 합니다. 비밀번호를 바꾸는 방법을 알려 주세요.",
+            "let x = 1;\nlet total = x + 2;\nPATH=/usr/bin\nHOME=/home/lina\nexport EDITOR=vim",
+            "See https://example.com/docs/page?lang=en#top for the details.",
+            "The call is at 12:30, and the next one at 9:05:30.",
+            "git clone https://github.com/lina-system/lina.git && cd lina",
+        ] {
+            assert_eq!(stored(text), text);
+        }
+    }
+
+    #[test]
+    fn stored_masks_what_the_memory_spool_masks() {
+        let key = format!("sk-{}", "a".repeat(30));
+        let masked = stored(&format!("use {key} on https://user:pw@example.com/x?token=abc"));
+        assert!(!masked.contains(&key) && !masked.contains("user:pw") && !masked.contains("token=abc"), "{masked}");
+    }
 
     #[test]
     fn exact_masks_every_occurrence_of_each_value() {

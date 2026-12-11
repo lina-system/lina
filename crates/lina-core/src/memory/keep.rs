@@ -253,8 +253,7 @@ fn kept(message: Message, event_id: &str) -> Result<Kept, &'static str> {
 
 /// Strips NUL bytes because Postgres text columns reject them.
 pub(super) fn mask(text: &str) -> String {
-    redact::url_credentials(&redact::file_content(&redact::key_blocks(text), true))
-        .replace('\0', "")
+    redact::stored(text).replace('\0', "")
 }
 
 /// Masks every string and key; drops `raw` at every depth (platform's whole payload).
