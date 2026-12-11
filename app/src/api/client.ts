@@ -31,6 +31,7 @@ export type DeskTree = Desk["schemas"]["DeskTree"]; export type DeskRepo = Desk[
 export type NodesView = Board["schemas"]["NodesView"];
 export type MachineRunner = Board["schemas"]["RecordNode"]["runners"][number];
 export type DeviceAsk = Board["schemas"]["DeviceAsk"];
+export type RecordNode = Board["schemas"]["RecordNode"]; export type NodeInvite = Board["schemas"]["NodeInvite"];
 
 export type Routes = {
   items: Json<WorkPaths["/goals/items"]["get"]>; item: Json<WorkPaths["/goals/items/{id}"]["get"]>;

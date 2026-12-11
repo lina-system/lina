@@ -1,7 +1,7 @@
 import type { WriteResult } from "../data/source";
 import { W } from "../words";
 
-export type WriteKind = "comment" | "answer" | "reopen" | "signIn";
+export type WriteKind = "comment" | "answer" | "reopen" | "signIn" | "invite";
 
 const GUIDE = /(?:^|\n)\s*(?:Guide|가이드): .* · work fields (.+)$/;
 const RULE_HIT = /(?:Rule hit|걸린 규칙): (.+)/g;
@@ -43,10 +43,13 @@ const CONFLICT: Partial<Record<WriteKind, string>> = {
   answer: W.errNoDecision,
 };
 
+const INVITE_CODE: Readonly<Record<string, string>> = { invalid_name: W.errNodeName, node_exists: W.errNodeExists, no_keeper: W.errNoKeeper };
+
 const TEXT_LIMIT = /^text must be 1-(\d+) characters after trimming$/;
 
 export function writeError(kind: WriteKind, result: Extract<WriteResult<unknown>, { ok: false }>): string {
   if (result.status === 429) return W.errTooMany;
+  if (kind === "invite") return (result.code && INVITE_CODE[result.code]) || (result.status === 403 ? W.settingsReadOnly : result.detail ? W.saveFailed : W.writeFailed);
   const limit = TEXT_LIMIT.exec(result.detail ?? "");
   if (limit) return W.errTextMax(Number(limit[1]));
   const known = result.detail ? REFUSALS.find(([pattern]) => pattern.test(result.detail ?? "")) : undefined;
