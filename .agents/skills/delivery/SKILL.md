@@ -1,36 +1,31 @@
 ---
 name: delivery
-description: "Take an issue to a merged pull request under the checks."
-version: 1.0.0
-author: LINA, Hermes Agent
-license: MIT
-platforms: [linux, macos, windows]
-metadata:
-  hermes:
-    tags: [delivery, issues, pull-requests, merge, ci, review]
-    category: software-development
-    related_skills: [github]
+description: "Take an issue to a merged pull request under LINA's required checks and merge queue."
 ---
 
-# Delivery Skill
+# Delivery
 
-The command path from an issue to a merged pull request in a lina-system repository. The
-rules themselves are in [docs/delivery.md](../../../docs/delivery.md); this skill does not
-restate them.
+The command path from an issue to a merged pull request in a `lina-system` repository. The full
+rules live in [docs/delivery.md](../../../docs/delivery.md); this skill does not restate them.
 
-## When to Use
+## When to use
 
-- Before you start an issue, open a pull request or merge one in a lina-system repository.
+Before you start an issue, open a pull request, or merge one in this repository.
 
 ## Procedure
 
-1. Check the issue can start: `gh issue view <n> --json body,labels,milestone`
-2. Branch from the latest `dev`: `git switch -c <type>/<n>-<slug> origin/dev`
-3. Open one pull request for the issue, into `dev`:
-   `gh pr create --base dev --title "<type>(<scope>): <what>" --body-file <file>`.
-   A change users see adds its changelog line as a new file `changelog.d/<n>.md` (a heading
-   `### Added`, `### Changed`, `### Fixed` or `### Removed`, an empty line, one bullet ending
-   `(lina#<n>)`), never as a line in `CHANGELOG.md`.
-4. Wait for the required checks on the head: `gh pr checks <pr> --required --watch`
-5. On a P0/P1 finding, fix it on the branch; the new head gets its own review.
-6. Merge only as step 7 of the rules says.
+1. Check the issue is open and unblocked:
+   `gh issue view <n> --json body,labels,milestone,state`
+2. Branch from the latest `dev`:
+   `git switch -c <type>/<n>-<slug> origin/dev`
+3. If the change is user-visible, add `changelog.d/<n>.md` (a heading `### Added`, `### Changed`,
+   `### Fixed`, or `### Removed`, an empty line, and one bullet ending `(lina#<n>)`). Never edit
+   `CHANGELOG.md` directly. Otherwise add the `no-changelog` label on the pull request.
+4. Open one pull request into `dev` with `Closes #<n>`, checked `## Done when`, and real
+   `## Verification` output:
+   `gh pr create --base dev --title "<type>(<scope>): <what>" --body-file <file>`
+5. Wait for all required checks on the head commit:
+   `gh pr checks <pr> --required --watch`
+6. On any P0 or P1 review finding, fix it on the branch and push; the new head gets its own review.
+7. Merge only when required checks and `dev` CI are green:
+   `gh pr merge <pr> --merge` (into the merge queue, never `--admin`).
