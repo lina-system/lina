@@ -19,6 +19,8 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   { id: "settings-device", hash: "#/settings/device/machine-a" },
   { id: "settings-readonly", hash: "#/settings", query: "&settings=readonly" },
   { id: "settings-rollback", hash: "#/settings", open: async (page) => { await page.getByTestId("rollback").click(); await expect(page.getByRole("dialog", { name: "한 단계 되돌리기" })).toBeVisible(); } },
+  { id: "nodes", hash: "#/nodes" },
+  { id: "nodes-join", hash: "#/nodes", open: async (page) => { await page.getByTestId("node-join").click(); await page.getByRole("textbox", { name: "노드 이름" }).fill("새 노드"); await page.getByTestId("node-invite").click(); await expect(page.getByTestId("node-command")).toBeVisible(); await settledAnimations(page); } },
   { id: "settings-refused", hash: "#/settings", open: async (page) => { await page.getByTestId("screen-settings").getByRole("switch", { name: "model-a 켜기" }).click(); await expect(page.getByTestId("write-error")).toHaveText("worker.default_runner: runner 'claude' is off"); } },
   { id: "safe-area", hash: "#/items/k-101", phoneOnly: true, open: async (page) => page.evaluate(() => { document.documentElement.style.setProperty("--safe-top", "47px"); document.documentElement.style.setProperty("--safe-bottom", "34px"); }) },
   { id: "bell", hash: "#/talk", open: async (page) => { await page.getByTestId("bell").click(); await expect(page.getByTestId("notices")).toBeVisible(); } },

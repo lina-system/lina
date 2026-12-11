@@ -44,7 +44,7 @@ impl Rec {
         open_goal(&self.s, "alpha", t, None).await
     }
     async fn m(&self, n: &str) -> MachineId {
-        sh! { &self.s, |tx| goals::machine_invite(tx, n, &self.agent, n, LEASE).await }
+        sh! { &self.s, |tx| Ok(goals::machine_invite(tx, n, &self.agent, n, LEASE).await?.unwrap()) }
     }
     async fn add(&self, g: GoalId, ts: &[NewTask]) -> Vec<TaskId> {
         plan(&self.s, g, ts).await

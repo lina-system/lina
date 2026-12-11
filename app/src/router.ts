@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { WORK_ONLY } from "./mode";
 import type { SideItem } from "./side";
 
-export type ListName = "settings" | "talks" | "todos" | "desk";
+export type ListName = "settings" | "talks" | "todos" | "desk" | "nodes";
 export type TodoPanel = { readonly kind: "chat"; readonly agent: string; readonly card?: string } | { readonly kind: "detail"; readonly id: string };
 export type Route =
   | { readonly name: "home" } | { readonly name: Exclude<ListName, "todos"> } | { readonly name: "todos"; readonly panel?: TodoPanel }
@@ -10,15 +10,15 @@ export type Route =
   | { readonly name: "setting"; readonly page: string } | { readonly name: "report"; readonly id: string; readonly version?: number }
   | { readonly name: "file"; readonly repo: string; readonly path: string } | { readonly name: "result"; readonly run: string; readonly path: string };
 
-const LISTS: readonly ListName[] = ["settings", "talks", "todos", "desk"];
+const LISTS: readonly ListName[] = ["settings", "talks", "todos", "desk", "nodes"];
 const RETIRED_LISTS: Readonly<Record<string, Route>> = { home: { name: "todos" }, running: { name: "todos" }, inbox: { name: "todos" }, today: { name: "todos" }, due: { name: "todos" }, goals: { name: "todos" }, done: { name: "todos" }, status: { name: "settings" } };
 const PATHS: Record<string, Route["name"]> = { agents: "talk", goals: "goal", items: "item", cards: "item", group: "item", talk: "talk" };
 const SEGMENT: Record<string, string> = { goal: "goals", item: "items", talk: "talk" };
-const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "settings", "setting", "report", "desk", "file"]);
+const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "settings", "setting", "report", "desk", "file", "nodes"]);
 
 export const isHiddenInWork = (name: Route["name"]) => HIDDEN_IN_WORK.has(name);
 export type Tab = "talk" | "work" | "status";
-export const tabOf = (route: Route): Tab => (route.name === "talks" || route.name === "talk" ? "talk" : route.name === "settings" || route.name === "setting" ? "status" : "work");
+export const tabOf = (route: Route): Tab => (route.name === "talks" || route.name === "talk" ? "talk" : route.name === "settings" || route.name === "setting" || route.name === "nodes" ? "status" : "work");
 const versionOf = (q: URLSearchParams) => { const v = q.get("v"); return v && /^[1-9]\d*$/.test(v) ? { version: Number(v) } : {}; };
 const segs = (...parts: string[]) => parts.map(encodeURIComponent).join("/");
 

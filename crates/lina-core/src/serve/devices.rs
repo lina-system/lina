@@ -24,6 +24,7 @@ use super::{
 };
 use crate::goals::{self, Ask, Asked};
 use crate::permissions::{self, PairingId};
+use crate::store::AgentId;
 
 const SERVICES: [&str; 2] = ["worker", "proxy"];
 /// 32 letters and digits with none that reads as another, so a byte % 32 picks each with the same chance.
@@ -42,6 +43,7 @@ const AVATAR_CACHE: &str = "private, max-age=3600";
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/nodes", get(machines))
+        .route("/nodes/invites", post(node_invite))
         .route("/nodes/{name}/restart", post(restart))
         .route("/nodes/{name}/sign-in", post(sign_in))
         .route("/pairings", get(pairings).post(pair_start))
@@ -55,6 +57,37 @@ pub(super) fn routes() -> Router<Arc<App>> {
 async fn machines(State(app): AppState, headers: HeaderMap) -> Res {
     let machines = app.shared(async |tx| goals::machines(tx).await).await?;
     Ok(tagged_stamped(&headers, json!({"nodes": machines})))
+}
+
+/// The button that joins a new node: opens the same single-use invite as `lina-core node invite`, kept by the
+/// person's own agent. Asking again for a name that never joined replaces its unused code.
+async fn node_invite(
+    State(app): AppState,
+    _d: Device,
+    body: Result<Bytes, BytesRejection>,
+) -> JsonRes {
+    let name = json_trimmed(body, "name")
+        .filter(|s| s.chars().count() <= NAME_LENGTH)
+        .ok_or_else(|| Refusal::bad_request("invalid_name", "name must be 1 to 64 characters"))?;
+    let code = goals::invite_code();
+    app.shared(async |tx| {
+        let Some(keeper) = goals::person(tx).await?.lina_agent else {
+            return Ok(Err(Refusal::conflict(
+                "no_keeper",
+                "the person has no agent to keep a node",
+            )));
+        };
+        let invited =
+            goals::machine_invite(tx, &name, &AgentId::new(keeper), &code, goals::INVITE_LIFE)
+                .await?;
+        Ok(invited.map(drop).ok_or_else(|| {
+            Refusal::conflict("node_exists", "a node with this name has already joined")
+        }))
+    })
+    .await??;
+    Ok(Json(
+        json!({"name": name, "code": code, "expires_in": goals::INVITE_LIFE.as_secs()}),
+    ))
 }
 
 async fn restart(

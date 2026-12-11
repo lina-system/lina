@@ -86,6 +86,8 @@ enum Error {
     NoAgent(String),
     #[error("no failed turn has the id {0}")]
     NoFailedTurn(String),
+    #[error("a node named {0} has already joined")]
+    NodeJoined(String),
     #[error("{0} must be set")]
     Unset(&'static str),
     #[error("{0}")]
@@ -601,18 +603,19 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (keeper, core) = keeper.zip(core).ok_or(Error::Usage)?;
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).expect("the system random source");
-    let code = hex(&bytes);
+    let code = goals::invite_code();
     let (store, keeper) = (
         Store::connect(&required("LINA_STORE_DSN")?, 1).await?,
         AgentId::new(keeper),
     );
-    store
+    let invited = store
         .shared(async |tx| {
-            goals::machine_invite(tx, name, &keeper, &code, Duration::from_secs(600)).await
+            goals::machine_invite(tx, name, &keeper, &code, goals::INVITE_LIFE).await
         })
         .await?;
+    if invited.is_none() {
+        return Err(Error::NodeJoined(name.to_owned()));
+    }
     println!("lina-node join {core} {code}");
     Ok(())
 }

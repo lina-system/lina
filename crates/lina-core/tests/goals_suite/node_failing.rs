@@ -11,7 +11,7 @@ async fn a_failing_tool_keeps_its_since_leaves_when_no_longer_named_and_opens_no
     let db = support::database("machine_failing");
     set_agents(&db, &["alpha"]);
     let s = store(&db, 1).await;
-    let m = sh! { &s, |tx| goals::machine_invite(tx, "box", &AgentId::new("alpha"), "code", Duration::from_secs(60)).await };
+    let m = sh! { &s, |tx| Ok(goals::machine_invite(tx, "box", &AgentId::new("alpha"), "code", Duration::from_secs(60)).await?.unwrap()) };
     let f = facts(Os::Linux, Vec::new(), 0, 1, 1);
     let poll = async |failing: &[FailingTool]| -> Value {
         sh! { &s, |tx| {

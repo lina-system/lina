@@ -17,3 +17,5 @@ LICENSES/pstack-MIT.txt lina-server
 LICENSES/prompt-kit-MIT.txt lina-server
 LICENSES/ai-elements-NOTICE.txt lina-server
 LICENSES/use-stick-to-bottom-MIT.txt lina-server
+LICENSES/liquid-glass-shuding-MIT.txt lina-server
+LICENSES/liquid-glass-react-MIT.txt lina-server
