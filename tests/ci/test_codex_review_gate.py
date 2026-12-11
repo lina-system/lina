@@ -162,7 +162,7 @@ def test_comments_from_other_authors_never_count():
 
 def test_failed_codex_review_stays_pending():
     status = gate.review_status(HEAD, [], [], [_summary(HEAD, status="failed", findings=True)])
-    assert status.state == "pending" and "@codex review" in status.description
+    assert status.state == "pending" and "re-request review" in status.description
 
 
 def _issue(number: int, state: str = "OPEN", repo: str = REPO) -> dict[str, Any]:
@@ -413,7 +413,7 @@ def test_green_dev_refreshes_only_a_pending_queue_dev_green(monkeypatch, capsys)
         if path == f"repos/{REPO}/commits/{pending}/statuses?per_page=100":
             # Newest first. An older success must not hide the pending state.
             return "\n".join([
-                json.dumps({"context": "Codex review", "state": "success"}),
+                json.dumps({"context": "Automated review", "state": "success"}),
                 json.dumps({"context": "dev green", "state": "pending"}),
                 json.dumps({"context": "dev green", "state": "success"}),
                 json.dumps({"context": "Linked issue", "state": "success"}),
@@ -743,7 +743,7 @@ def test_an_unchanged_status_is_not_posted_again(monkeypatch):
             "head": {"sha": HEAD, "ref": "fix/83-status"}, "labels": [],
             "html_url": "https://github.com/lina-system/lina/pull/83"}
     dev_description = f"dev push CI is green at {dev[:7]}"
-    review_description = f"Waiting for the Codex review of {HEAD[:7]}"
+    review_description = f"Waiting for automated review of {HEAD[:7]}"
     linked_description = "No 'Closes #n': link an issue, or add the 'no-issue' label"
     freeze_description = "Manifesto and architecture files unchanged"
     other_url = "https://github.com/lina-system/lina/actions/runs/1"
@@ -751,7 +751,7 @@ def test_an_unchanged_status_is_not_posted_again(monkeypatch):
                      "target_url": other_url}
     unchanged_freeze = {"context": "Manifesto freeze", "state": "success",
                         "description": freeze_description, "target_url": other_url}
-    changed_description = {"context": "Codex review", "state": "pending",
+    changed_description = {"context": "Automated review", "state": "pending",
                            "description": "stale review text", "target_url": pull["html_url"]}
     changed_state = {"context": "Linked issue", "state": "success", "description": linked_description,
                      "target_url": pull["html_url"]}
@@ -782,7 +782,7 @@ def test_an_unchanged_status_is_not_posted_again(monkeypatch):
     assert gate.main(["--repo", REPO, "--pr", "83"]) == 0
     contexts = [arg.removeprefix("context=") for args in posted for arg in args
                 if arg.startswith("context=")]
-    assert contexts == ["Codex review", "Linked issue"]
+    assert contexts == ["Automated review", "Linked issue"]
     assert f"description={review_description}" in posted[0]
     assert f"description={linked_description}" in posted[1]
     assert all(pull["html_url"] in arg for args in posted for arg in args if arg.startswith("target_url="))

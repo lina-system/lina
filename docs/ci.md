@@ -1,42 +1,46 @@
 # CI
 
-GitHub Actions workflows live in `.github/workflows/`:
-- `ci.yml` ("CI"): runs on PRs into `dev` and `main`, pushes to `dev`, and `workflow_dispatch`. The first job (`detect`) runs `scripts/ci/classify_changes.py` so unaffected lanes skip cleanly. Non-required jobs in `ci.yml` include `Diff checks` (`check_blob_size.py` 500 KiB cap with exceptions in `.github/blob-size-allowlist.txt`, `check_rust_toolchain_pin.sh`, and supply-chain scan), `App glasses lens (simulator)`, and Linux binary builds.
+GitHub Actions workflows live in `.github/workflows/`.
+
+- `ci.yml` ("CI"): runs on pull requests into `dev` and `main`, merge-queue entries (`merge_group`), pushes to `dev`, and `workflow_dispatch`. The first job (`detect`) runs `scripts/ci/classify_changes.py` so unaffected lanes skip cleanly, and `scripts/ci/queue_tested.py` so a merge-queue entry skips jobs that already passed on an identical pull-request tree.
 - `engine.yml` ("Engine"): runs on `engine/`, `crates/lina-mock-magpie/`, or `.github/workflows/engine.yml` changes ([core/engine.md](core/engine.md)).
-- `app-native.yml`: checks the `app/native/` workspace skeleton on macOS.
-- `cargo-deny.yml`: checks `deny.toml` bans and sources (and advisories on daily or lockfile changes).
-- `codeql-swift.yml`: CodeQL Swift analysis for `helper/macos/` (non-required).
-- `codex-review-gate.yml` ("Merge gates") and `merge-gate-signal.yml`: set `Codex review`, `Linked issue`, `dev green`, and `Manifesto freeze` commit statuses via `scripts/ci/codex_review_gate.py`.
-- `ui-qa.yml`: runs browser QA against `app/.agents/skills/verify-lina-app/` on `ui`-labelled PRs.
+- `app-native.yml` ("App native"): checks the `app/native/` workspace skeleton on macOS.
+- `cargo-deny.yml` ("Rust dependency policy"): checks `deny.toml` bans and sources on pull requests, and advisories daily or on lockfile changes.
+- `codeql-swift.yml` ("Swift static analysis"): static Swift analysis for `helper/macos/` (non-required).
+- `codex-review-gate.yml` ("Merge gates") and `merge-gate-signal.yml` ("Merge gate signal"): set the `Automated review`, `Linked issue`, `dev green`, and `Manifesto freeze` commit statuses via `scripts/ci/codex_review_gate.py`.
+- `ui-qa.yml` ("UI QA"): runs browser QA against `app/.agents/skills/verify-lina-app/` on `ui`-labelled pull requests.
 
 ## Required checks on `dev` and `main`
 
-Skipped checks count as passed so unrelated diffs do not block. The ruleset requires these 14 checks by exact name:
+Skipped checks count as passed so unrelated diffs do not block. The ruleset requires these 13 checks by exact name.
 
 | Check | Source | Green when |
 | --- | --- | --- |
-| **Lint** | `ci.yml` | `ruff check .`, `check_migration_numbers.py`, `check_migration_data.py`, `check_agent_text.sh`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py`, `check_action_pins.sh`, and `check_core_loop_stays_deleted.sh` pass. |
-| **Rust tests (Linux)** | `ci.yml` | `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` via `scripts/ci/cargo_test_parallel.py` (fails on any `#[ignore]`). |
-| **Rust tests (Linux arm64)** | `ci.yml` | Clippy and `cargo test --locked --workspace` on the arm64 runner. |
-| **Rust tests (macOS)** | `ci.yml` | `cargo test` of `lina-core` on macOS (Homebrew Postgres with pgvector) when `helper/` or macOS paths change, or on `dev` push. |
-| **CI script tests** | `ci.yml` | `pytest tests/ci` when `tests/ci/`, `scripts/ci/`, or `.github/` change. |
-| **LINA Helper (macOS)** | `ci.yml` | Swift tests, `unlock` native checks, and helper build pass when `helper/` changes. |
+| **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_agent_text.sh`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, and `ruff check .` pass. |
+| **Rust tests (Linux)** | `ci.yml` | `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` via `scripts/ci/cargo_test_parallel.py --jobs 1` (fails on any `#[ignore]`). |
+| **Rust tests (macOS)** | `ci.yml` | `cargo test --locked --package lina-core` on macOS (Homebrew Postgres with pgvector, no locale) when `helper/`, macOS paths, or `rust-toolchain.toml` change, on `dev-red-fix`, or on `dev` push. |
+| **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, or `.github/` change. |
+| **Library script tests** | `ci.yml` | `check_library_tests.py` passes, and `node --test`, `bun test`, and `statechart` (with pinned TLC and Lean) pass when `library/`, `scripts/ci/check_library_tests.py`, or `.github/` change. |
+| **LINA Helper (macOS)** | `ci.yml` | Swift tests, `unlock` native checks, and helper app build pass when `helper/` or `.github/` change. |
 | **App (build, test and capture)** | `ci.yml` | In `app/`: `check:personal`, `npm run generate` (clean git diff on `src/api`), `npm test`, `npm run build`, and Playwright captures pass. |
-| **App build (Linux arm64)** | `ci.yml` | In `app/`: `npm test` and `npm run build` pass on the arm64 runner. |
-| **Engine contract** | `ci.yml` | `cargo_test_parallel.py --features engine --package lina-core` passes `engine_contract`, `engine_talk`, `contract`, and `engine_api` against a built `lina-engine`. |
-| **Engine contract (goal)** | `ci.yml` | `cargo_test_parallel.py --features engine --package lina-core` passes `goal_suite`, `todo_suite`, and `voice` against a built `lina-engine`. |
-| **Codex review** | `codex-review-gate.yml` | No unresolved P0 or P1 Codex review comments on the current head. |
-| **Linked issue** | `codex-review-gate.yml` | PR body closes an issue or carries the `no-issue` label. |
-| **dev green** | `codex-review-gate.yml` | Latest `dev` CI push run passed (or the PR carries `dev-red-fix` or `dev-red-approved`). |
-| **Manifesto freeze** | `codex-review-gate.yml` | `MANIFESTO*.md` is untouched or the PR carries `manifesto-approved`, and `ARCHITECTURE*.md` is untouched or the PR carries `architecture-approved`. |
+| **Engine contract** | `ci.yml` | `cargo_test_parallel.py --jobs 1 --package lina-core --features engine` passes `engine_contract`, `engine_talk`, `contract`, and `engine_api` against a built `lina-engine`. |
+| **Engine contract (goal)** | `ci.yml` | `cargo_test_parallel.py --jobs 1 --package lina-core --features engine` passes `goal_suite`, `todo_suite`, and `voice` against a built `lina-engine`. |
+| **Automated review** | `codex-review-gate.yml` | No unresolved P0 or P1 automated review findings on the current head. |
+| **Linked issue** | `codex-review-gate.yml` | Pull request body closes an open issue in this repository or carries the `no-issue` label. |
+| **dev green** | `codex-review-gate.yml` | Latest `dev` push CI run passed, or the pull request carries `dev-red-fix` (fixing dev's red without adding new failures) or `dev-red-approved`. |
+| **Manifesto freeze** | `codex-review-gate.yml` | `MANIFESTO*.md` is untouched or the pull request carries `manifesto-approved`, and `ARCHITECTURE*.md` is untouched or the pull request carries `architecture-approved`. |
 
-## Other checks in `ci.yml`
+## Merge queue and `dev` push split
 
-- **Library script tests** (on `ubuntu-24.04`) runs when `library/` or `.github/` change. It runs `check_library_tests.py`, which fails when a script under `library/skills` has no test and is not listed with a reason. It then runs the tests of the skills' scripts: `node --test` for the `.mjs` tests, `bun test` for `follow-playbook`, and `npm test` for `statechart`, with the TLC and the Lean that `statechart` pins.
+The `dev` merge queue verifies every merge commit before it lands on `dev`, so `ci.yml` splits work across events instead of running the same jobs twice.
+
+- **Pull request and `merge_group`:** run `Lint`, `Rust tests (Linux)`, `Engine contract`, `Engine contract (goal)`, `CI script tests`, `Library script tests`, `LINA Helper (macOS)`, `App (build, test and capture)`, `App glasses lens (simulator)`, and `Rust tests (macOS)` on macOS-specific changes. In `merge_group`, `scripts/ci/queue_tested.py` skips any lane job that already passed on an identical pull-request tree.
+- **Push to `dev`:** skips the merge-queue jobs above and runs post-merge verification and release builds only: `Rust tests (macOS)`, `Rust tests (Linux arm64)`, `Linux binaries (x64)`, and `Linux binaries (arm64)`. A pull request with the `dev-red-fix` label also runs these four jobs so a fix proves itself before merging.
+- **`workflow_dispatch`:** runs every job as a full manual sweep.
 
 ## Runners and toolchain
 
-- Self-hosted Linux runners (`lina-ci`, `lina-ci-heavy`) run x64 and arm64 jobs when the actor is in `LINA_CI_TRUSTED_ACTORS` and the job key is in `LINA_CI_SELF_HOSTED_JOBS`; otherwise jobs run on GitHub runners (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-latest`).
-- Rust toolchains are pinned in toolchain files per workspace: `rust-toolchain.toml` (`1.100.1`) for the core workspace, `engine/rust-toolchain.toml` (`nightly-2026-11-08`) for the engine, and `app/native/rust-toolchain.toml` (`1.99.1`) for the native app skeleton. `check_rust_toolchain_pin.sh` fails if a workflow or script overrides the toolchain with `cargo +...`, `rustup toolchain install <version>`, or `RUSTUP_TOOLCHAIN=...`.
+- Every workflow runs on GitHub-hosted runners only (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-latest`, and `macos-15`).
+- Rust toolchains are pinned per workspace: `rust-toolchain.toml` (`1.100.1`) for the core workspace, `engine/rust-toolchain.toml` (`nightly-2026-11-08`) for the engine, and `app/native/rust-toolchain.toml` (`1.99.1`) for the native app skeleton. `check_rust_toolchain_pin.sh` fails if a workflow or script overrides the toolchain with `cargo +...`, `rustup toolchain install <version>`, or `RUSTUP_TOOLCHAIN=...`.
 - Release notes and public text check: `node app/scripts/check-personal-data.ts --files README.md CHANGELOG.md`.
 - Release archives in `release.yml`: `lina-core-<version>-linux-x86_64.tar.gz` and `lina-core-<version>-linux-arm64.tar.gz` (`lina-core`, `lina-node`, `lina-telegram`, `lina-engine`, `skills/`, `store/initdb`, `licenses/`), `lina-engine-<version>-macos-arm64.tar.gz` (`lina-engine`, `licenses/`), and `lina-app-<version>.tar.gz` (`app/`, `licenses/`), plus `SHA256SUMS` and build provenance attestations.

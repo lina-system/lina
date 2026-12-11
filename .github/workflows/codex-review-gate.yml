@@ -1,7 +1,7 @@
 name: Merge gates
 
 # Sets four commit statuses on a pull request's head commit, all required by the dev ruleset
-# (docs/ci.md): "Codex review" (the Codex reviewer looked at this head and left no P0/P1
+# (docs/ci.md): "Automated review" (the automated reviewer looked at this head and left no P0/P1
 # finding on it), "Linked issue" (the body closes an open issue of this repository, or the
 # pull request carries the `no-issue` label) and "dev green" (the latest dev push CI passed, or
 # this is a `dev-red-fix` pull request that removes dev's red and adds none, or the owner set

@@ -1,4 +1,4 @@
-name: CodeQL Swift
+name: Swift static analysis
 
 on:
   pull_request:

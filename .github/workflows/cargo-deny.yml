@@ -1,7 +1,7 @@
-name: cargo-deny
+name: Rust dependency policy
 
-# The Rust dependency check (docs/ci.md, "cargo-deny"; rules in deny.toml). A pull request
-# always gets the `cargo-deny` check: bans and sources when a Cargo.toml, Cargo.lock, deny.toml
+# The Rust dependency check (docs/ci.md; rules in deny.toml). A pull request always gets the
+# `Rust dependency policy` check: bans and sources when a Cargo.toml, Cargo.lock, deny.toml
 # or this file changed, advisories too when Cargo.lock or deny.toml changed. Advisories do not
 # run on every pull request: a newly published one would turn every open pull request red.
 # Once a day on dev they run alone and open one issue per hit.
@@ -27,7 +27,7 @@ env:
 
 jobs:
   pull-request:
-    name: cargo-deny
+    name: Rust dependency policy
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -43,8 +43,8 @@ jobs:
           changed=$(git diff --name-only HEAD^1 HEAD)
           rules='^(deny\.toml|\.github/workflows/cargo-deny\.yml)$'
           manifests=false; lock=false
-          if printf '%s\n' "$changed" | grep -Eq "(^|/)Cargo\.(toml|lock)\$|$rules"; then manifests=true; fi
-          if printf '%s\n' "$changed" | grep -Eq "^(Cargo\.lock|deny\.toml)\$"; then lock=true; fi
+          if grep -Eq "(^|/)Cargo\.(toml|lock)\$|$rules" <<< "$changed"; then manifests=true; fi
+          if grep -Eq "^(Cargo\.lock|deny\.toml)\$" <<< "$changed"; then lock=true; fi
           echo "manifests=$manifests" >> "$GITHUB_OUTPUT"
           echo "lock=$lock" >> "$GITHUB_OUTPUT"
           echo "Rust manifests or rules changed: $manifests; Cargo.lock or deny.toml changed: $lock"
@@ -70,7 +70,7 @@ jobs:
         run: cargo-deny --locked check advisories
 
   daily:
-    name: cargo-deny advisories (dev)
+    name: Rust dependency advisories (dev)
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

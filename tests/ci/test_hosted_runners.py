@@ -16,6 +16,7 @@ FORBIDDEN_TOKENS = (
     "LINA_CI_SELF_HOSTED_JOBS",
     "runner.environment",
 )
+FORBIDDEN_CHECK_TOOLS = ("codex", "codeql", "cargo-deny", "blacksmith")
 
 
 def _load(path: Path) -> dict:
@@ -45,3 +46,21 @@ def test_no_workflow_references_self_hosted_routing():
         for token in FORBIDDEN_TOKENS:
             assert token not in text, f"{path.name} still mentions {token}"
     assert not (REPO / ".github" / "actionlint.yaml").exists()
+
+
+def test_check_names_do_not_expose_external_tool_names():
+    from scripts.ci import codex_review_gate
+
+    names = [codex_review_gate.REVIEW_CONTEXT, codex_review_gate.LINKED_CONTEXT,
+             codex_review_gate.DEV_CONTEXT, codex_review_gate.FREEZE_CONTEXT]
+    for path in WORKFLOWS:
+        workflow = _load(path)
+        if workflow.get("name"):
+            names.append(workflow["name"])
+        for body in (workflow.get("jobs") or {}).values():
+            if body.get("name"):
+                names.append(body["name"])
+    for name in names:
+        lowered = name.lower()
+        for tool in FORBIDDEN_CHECK_TOOLS:
+            assert tool not in lowered, f"check name {name!r} exposes external tool {tool!r}"

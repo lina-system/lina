@@ -1,4 +1,4 @@
-"""Merge gates for a pull request: Codex review, Linked issue, dev green, and Manifesto freeze.
+"""Merge gates for a pull request: Automated review, Linked issue, dev green, and Manifesto freeze.
 
     python3 scripts/ci/codex_review_gate.py --repo owner/name (--pr 123 | --all) [--dry-run]
     python3 scripts/ci/codex_review_gate.py --repo owner/name --merge-group <head_ref> --sha <sha>
@@ -16,7 +16,7 @@ from collections import namedtuple
 from typing import Any
 
 CODEX_BOT = "chatgpt-codex-connector[bot]"
-REVIEW_CONTEXT = "Codex review"
+REVIEW_CONTEXT = "Automated review"
 LINKED_CONTEXT = "Linked issue"
 BLOCKING = frozenset({0, 1})
 NO_ISSUE_LABEL = "no-issue"
@@ -92,10 +92,10 @@ def review_status(head_sha: str, reviews: list[dict[str, Any]], review_comments:
             break
     if newest is not None or (state.get("commit_sha") == head_sha and state.get("status") == "completed") or clean:
         tail = f"; {len(findings)} P2/P3 finding(s)" if findings else ""
-        return Status("success", _limit(f"Codex reviewed {short}: no P0/P1 findings{tail}"))
+        return Status("success", _limit(f"Automated review passed on {short}: no P0/P1 findings{tail}"))
     if state.get("commit_sha") == head_sha and state.get("status") == "failed":
-        return Status("pending", f"Codex could not review {short}; comment '@codex review'")
-    return Status("pending", f"Waiting for the Codex review of {short}")
+        return Status("pending", f"Automated review could not finish on {short}; re-request review")
+    return Status("pending", f"Waiting for automated review of {short}")
 
 def linked_issue_status(repo: str, branch: str, closing: list[dict[str, Any]], labels: frozenset[str] = frozenset()) -> Status:
     if NO_ISSUE_LABEL in labels:
