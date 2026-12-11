@@ -41,13 +41,36 @@ function measure(scrolled: boolean): Measured {
     if (Math.abs(a.width - k.width) > 1) fails.push(`width: approval ${a.width.toFixed(1)} vs composer ${k.width.toFixed(1)}`);
     if (gap < 12 - 0.5 || gap > 16 + 0.5) fails.push(`gap: approval to composer ${gap}`);
   } else fails.push("no docked approval card");
+  // The floating layer: the docked card with its label, the composer and the button back to the latest. Nothing that
+  // scrolls under it shows through any of its parts, its top edge fades what passes under it, the label sits inside it
+  // with 8 px of the layer above it, and none of its parts overlaps another (docs/design/chat.md, Composer).
+  const layer = ".talk-dock, .agent-talk-form, .talk-jump";
+  for (const el of document.querySelectorAll(".talk-dock, .talk-dock > *, .agent-talk-form, .talk-jump")) {
+    if (!drawn(el)) continue;
+    const b = rect(el);
+    for (const fx of [0.25, 0.5, 0.75]) for (const fy of [0.25, 0.5, 0.75]) {
+      const x = b.left + b.width * fx, y = b.top + b.height * fy, at = document.elementFromPoint(x, y);
+      if (y >= 0 && y < innerHeight && !at?.closest(layer)) fails.push(`layer: ${label(el)} shows ${at ? label(at) : "nothing"} at ${x.toFixed(0)},${y.toFixed(0)}`);
+    }
+  }
+  const dock = document.querySelector(".talk-dock");
+  if (dock) {
+    const fade = getComputedStyle(dock, "::before");
+    // The band above the dock: a fade of at least 12 px that ends in 8 px of the page, so the label never meets the cut.
+    const [band, stop] = [parseFloat(fade.height), parseFloat(/\)\s+([\d.]+)px\)$/.exec(fade.backgroundImage)?.[1] ?? "NaN")];
+    if (!fade.backgroundImage.includes("gradient") || !(stop >= 12) || band - stop < 8 - 0.5) fails.push(`fade: the docked card's top edge has ${fade.backgroundImage} over ${fade.height}`);
+    const kind = dock.querySelector(":scope > .kind-label");
+    if (kind && Math.abs(rect(kind).top - rect(dock).top) > 0.5) fails.push(`layer: the docked label is not at the layer's top (${(rect(kind).top - rect(dock).top).toFixed(1)} px)`);
+  }
+  const under = getComputedStyle(composer, "::after");
+  if (!under.backgroundImage.includes("gradient") || parseFloat(under.top) > -12) fails.push(`fade: the composer's top edge has ${under.backgroundImage} ${under.top}`);
   const pinned = (el: Element) => el.matches(".agent-talk-form, .item-card.is-docked, .talk-dock > .kind-label, .talk-jump");
   const boxes = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .steps, .kind-label, .talk-time, .talk-group.is-mine .talk-bubble, .item-card, .talk-day, .agent-talk-form, .talk-jump, .talk-group.is-agent > .mark, .talk-name")]
     .filter((el) => drawn(el) && (pinned(el) || (rect(el).bottom > view.top + 1 && rect(el).top < view.bottom - 1)))
     .map((el) => { const b = rect(el), fixed = pinned(el); return { el: label(el), fixed, x: b.left, r: b.right, y: fixed ? b.top : Math.max(b.top, view.top), b: fixed ? b.bottom : Math.min(b.bottom, view.bottom) }; });
   for (let i = 0; i < boxes.length; i += 1) for (let j = i + 1; j < boxes.length; j += 1) {
     const A = boxes[i], B = boxes[j], ox = Math.min(A.r, B.r) - Math.max(A.x, B.x), oy = Math.min(A.b, B.b) - Math.max(A.y, B.y);
-    if (ox > 0.5 && oy > 0.5 && !(scrolled && (A.fixed || B.fixed))) fails.push(`overlap: ${A.el} x ${B.el} (${ox.toFixed(0)}x${oy.toFixed(0)})`);
+    if (ox > 0.5 && oy > 0.5 && !(scrolled && A.fixed !== B.fixed)) fails.push(`overlap: ${A.el} x ${B.el} (${ox.toFixed(0)}x${oy.toFixed(0)})`);
   }
   return { fails, agent: agent.length, boxes: boxes.length, gap, column: c.width };
 }
@@ -74,6 +97,9 @@ test.describe("chat layout", () => {
           await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}.png`) });
           // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
           await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el) => el.scrollTo({ top: 0, behavior: "instant" }));
+          // Read up, the button back to the latest joins the floating layer and is measured with it.
+          await expect(page.getByTestId("talk-jump")).toBeVisible();
+          await settledAnimations(page);
           const top = await page.evaluate(measure, true);
           await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}-top.png`) });
           expect(m.fails).toEqual([]);

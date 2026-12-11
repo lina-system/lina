@@ -334,7 +334,8 @@ button.item-card-title::after { content: ""; position: absolute; inset: 0; }
 button.item-card-title:focus-visible { outline: none; }
 button.item-card-title:focus-visible::after { border-radius: var(--r-box); outline: 2px solid var(--accent); outline-offset: -2px; }
 .item-card.is-question.is-approval .item-card-title, .item-card-command { display: block; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
-.item-card-command { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; }
+.item-card-command { font-size: 14px; }
+.item-card-command.is-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .item-card.is-struck .item-card-title { color: var(--label-2); text-decoration: line-through; }
 .item-card.is-folded .item-card-text { flex-direction: row; flex-wrap: wrap; font-size: 15px; }
 .item-card.is-folded .item-card-title { min-width: 3em; font-size: 15px; font-weight: 500; }
