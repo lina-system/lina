@@ -44,7 +44,7 @@ How LINA is built is in [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITEC
 | `engine/` | Agent execution engine (`lina-engine`), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
 | `app/` | Web app and glasses client |
 | `helper/macos/` | macOS helper (`lina-helper`) and screen/accessibility driver |
-| `services/store/` | PostgreSQL + `pgvector` schema migrations and row-level security |
+| `services/` | `server/`: the install command and the `lina-server` service unit; `store/`: PostgreSQL + `pgvector` schema migrations and row-level security |
 | `library/` | Built-in library ([library/README.md](library/README.md)): `base/` (base rules) and `skills/` (playbooks and work kits, not yet split into separate folders) |
 | `docs/` | [Core docs](docs/core/README.md), [install and upgrade guide](docs/install.md), OpenAPI schemas (`docs/api/`), and [delivery rules](docs/delivery.md) |
 | `scripts/` | CI and tooling scripts |
@@ -53,12 +53,16 @@ How LINA is built is in [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITEC
 
 ## Install
 
-Alpha server installation, manual upgrade, and older-install migration steps live in [docs/install.md](docs/install.md). Core flags and environment variables are in [docs/core/README.md](docs/core/README.md).
+```sh
+curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/services/server/install.sh | bash
+```
+
+To change things from the app, register your own device: set `LINA_SERVE_FLAGS=--owner-login <Tailscale login> --owner-devices <device>` in `~/lina-server/env` and run `systemctl --user restart lina-server` ([docs/install.md](docs/install.md)).
 
 ## Repository
 
 `dev` is the default branch; `main` holds releases. Every component of `lina-server` and its clients lives in this
-repository: the Rust core (`crates/`), the agent engine (`engine/`), database migrations (`services/store/`), the web
+repository: the Rust core (`crates/`), the agent engine (`engine/`), database migrations (`services/store/`), the install command (`services/server/`), the web
 and glasses client (`app/`), macOS helper (`helper/macos/`), the built-in library (`library/`), and docs (`docs/`).
 
 ## License and contributions

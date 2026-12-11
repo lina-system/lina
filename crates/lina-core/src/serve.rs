@@ -1,6 +1,7 @@
 //! What `lina-core serve` serves under `/api/lina`: token check, shared state, views, events socket, and `Error`
 //! refusals. Each domain lives in a file under `serve/`.
 
+mod app;
 mod decisions;
 mod desk;
 mod devices;
@@ -68,6 +69,8 @@ type JsonRes<T = Value> = Result<Json<T>, Refusal>;
 
 /// What `main` starts the core with. Fields are in name order, as [`App`]'s are.
 pub struct Core {
+    /// The built web app, served under `/app/`. Unset serves no app.
+    pub app: Option<PathBuf>,
     pub cors: Option<Origin>,
     pub forge: Option<Git>,
     pub engine: PathBuf,
@@ -215,6 +218,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         eprintln!("lina-core: emptying {}: {error}", forge.scratch.display());
     }
     let (cors, goal_driver) = (core.cors, core.goal_driver);
+    let app_folder = core.app;
     let vapid = push::Vapid::from_env();
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join(crate::permissions::policy::ENGINE);
@@ -272,7 +276,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     if let Some(origin) = cors {
         api = api.layer(middleware::from_fn_with_state(origin, gate::cors_layer));
     }
-    let router = Router::new()
+    let mut router = Router::new()
         .nest("/api/lina", api)
         // Beside `/api/lina`: nodes use a node token, and `/pair` trades a pairing code before having one.
         .nest(
@@ -281,6 +285,9 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         )
         .route("/api/lina/pair", post(devices::pair))
         .with_state(Arc::clone(&app));
+    if let Some(folder) = app_folder {
+        router = router.merge(app::routes(folder));
+    }
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }

@@ -295,6 +295,7 @@ async fn serve_core(
         tailscale: "tailscale".into(),
     };
     let c = lina_core::serve::Core {
+        app: None,
         cors: None,
         engine: server::engine(),
         forge: None,
