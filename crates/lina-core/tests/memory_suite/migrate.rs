@@ -255,7 +255,7 @@ async fn the_migration_marks_the_to_dos_an_agent_or_the_core_opened() {
 async fn the_events_migration_renames_the_source_work_to_goals_and_leaves_other_sources_and_the_order_alone()
  {
     let rows = "INSERT INTO public.events (source, kind, id) VALUES ('work', 'goal', 'g1'), ('talk', 'message', 'ada'), ('work', 'notice', 'n1'), ('settings', 'revised', '3')";
-    let (_store, c) = migrated_from_below("0211", rows, false).await;
+    let (_store, c) = migrated_from_below("0212", rows, false).await;
     let events: Vec<(String, String, String)> = rows! { c, "SELECT source, kind, id FROM public.events ORDER BY seq" => |r| (r.get(0), r.get(1), r.get(2)) };
     let want = [
         ("goals", "goal", "g1"),

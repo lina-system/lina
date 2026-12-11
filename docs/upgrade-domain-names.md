@@ -1,7 +1,7 @@
 # Upgrading from `v0.0.1-alpha.1`: the domain names
 
 The release after `v0.0.1-alpha.1` gives the store, the node program, the token header and some routes the
-names of [ARCHITECTURE.md](../ARCHITECTURE.md) (store migrations `0204` to `0208`, and `0211`;
+names of [ARCHITECTURE.md](../ARCHITECTURE.md) (store migrations `0204` to `0208`, and `0212`;
 [services/store/renames.tsv](../services/store/renames.tsv) maps every store name). The server and its nodes change
 together: nothing answers an old name. Follow the upgrade steps in [docs/install.md](install.md#upgrade), and do these
 once with them:
@@ -16,7 +16,7 @@ once with them:
    (`ctx.*` and the tables no code read; the two migration files list them), `missing columns: memory.pages
    (root_id)` is the one column `0205` drops, `public.settings` is listed as
    `rewritten by a migration` with its row count as before (the key `devices.workers` is now `devices.nodes`), so is
-   `public.events` (`0211` gives the goals domain's events the source `goals` where they said `work`), and
+   `public.events` (`0212` gives the goals domain's events the source `goals` where they said `work`), and
    `public.schema_migrations` gains one row per new migration. A `changed:` line, or a missing table that those two
    migrations do not name, means stop and restore.
 4. **Check a live chat.** Start `lina-server`, open the web app, see that earlier conversations are there, send a

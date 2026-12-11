@@ -92,7 +92,7 @@ ALLOWED = {
     "crates/lina-core/src/serve.rs": {"agent folder"},
     "docs/core/README.md": {"agent folder"},
     # The migration renames the events' source, and its test seeds the old one.
-    "services/store/migrations/0211_events_source_goals.sql": {"events source"},
+    "services/store/migrations/0212_events_source_goals.sql": {"events source"},
     # The upgrade notes name what an installed server still holds and what its clients still send.
     "docs/upgrade-domain-names.md": {"program", "settings key", "header", "route", "agent folder", "events source", "tool field",
                                       "placeholder", "home"},
