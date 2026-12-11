@@ -24,7 +24,7 @@ pub use notice::{
 
 use std::path::PathBuf;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -39,6 +39,7 @@ use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::wire::lines::Conversation;
 use failure::Failure;
 use frames::Frame;
+use input::Input;
 use point::{Pointer, PointerKind};
 
 const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
@@ -204,27 +205,57 @@ pub(crate) async fn system(
     ))
 }
 
+/// Who a user-role row is from. The owner's row is written only from an [`Input`], so every owner row keeps its client
+/// and its parts; the core writes its own words under an [`Opener`] and never carries images.
+#[derive(Clone, Copy)]
+pub(crate) enum Said<'a> {
+    Owner(&'a Input),
+    Core(Opener, &'a str),
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Opener {
-    Owner,
     Routine,
     Goal,
     Note,
 }
 
 impl Opener {
-    pub(crate) fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Self::Owner => "[LINA app]",
             Self::Routine => "[LINA routine]",
             Self::Goal => "[LINA goal]",
             Self::Note => "[LINA note]",
         }
     }
-    pub(crate) fn speaker(self) -> &'static str {
+}
+
+impl<'a> Said<'a> {
+    fn label(self) -> &'static str {
         match self {
-            Self::Routine | Self::Goal | Self::Note => "gateway",
-            Self::Owner => "owner",
+            Self::Owner(_) => "[LINA app]",
+            Self::Core(opener, _) => opener.label(),
+        }
+    }
+
+    fn speaker(self) -> &'static str {
+        match self {
+            Self::Owner(_) => "owner",
+            Self::Core(..) => "gateway",
+        }
+    }
+
+    fn words(self) -> &'a str {
+        match self {
+            Self::Owner(input) => input.words(),
+            Self::Core(_, words) => words,
+        }
+    }
+
+    fn images(self) -> &'a [String] {
+        match self {
+            Self::Owner(input) => input.images(),
+            Self::Core(..) => &[],
         }
     }
 }
@@ -256,25 +287,20 @@ pub(crate) async fn queue_turn(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a turn's identity, its agent row, its message and that message's native members"
-)]
+/// `native` holds the members a caller adds to the row (a pointer, the to-dos an answer ended); an owner's row also keeps
+/// the client and parts of its input.
 pub(crate) async fn queue(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
     conversation: Uuid,
     id: Uuid,
-    opener: Opener,
-    words: &str,
-    images: &[String],
+    said: Said<'_>,
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let mut turn = queue_turn(tx, agent, row, conversation, id).await?;
     let tz = row.get("timezone");
-    turn.content =
-        insert_message(tx, &turn, &turn.message, tz, opener, words, images, native).await?;
+    turn.content = insert_message(tx, &turn, &turn.message, tz, said, native).await?;
     Ok(turn)
 }
 
@@ -303,33 +329,35 @@ async fn add_user_msg(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a message's turn, uid and first line, then its words, images and native members"
-)]
+/// The one writer of a user-role row. Its native column is the image parts, then `native`, then an owner's input.
 pub(crate) async fn insert_message(
     tx: &Transaction<'_>,
     turn: &Turn,
     uid: &str,
     timezone: &str,
-    opener: Opener,
-    words: &str,
-    images: &[String],
+    said: Said<'_>,
     native: Option<Value>,
 ) -> Result<String, StoreError> {
     let first: String = tx
-        .query_one(FIRST_LINE, &[&opener.label(), &timezone])
+        .query_one(FIRST_LINE, &[&said.label(), &timezone])
         .await?
         .get(0);
-    let (content, parts) = with_images(format!("{first}\n\n{words}"), images.to_vec());
-    let native = match (parts, native) {
-        (Some(Value::Object(mut parts)), Some(Value::Object(members))) => {
-            parts.extend(members);
-            Some(Value::Object(parts))
-        }
-        (parts, native) => parts.or(native),
+    let (content, parts) = with_images(
+        format!("{first}\n\n{}", said.words()),
+        said.images().to_vec(),
+    );
+    let owner = match said {
+        Said::Owner(input) => Some(input.native()),
+        Said::Core(..) => None,
     };
-    add_user_msg(tx, uid, turn, opener.speaker(), &content, &native).await?;
+    let mut members = Map::new();
+    for set in [parts, native, owner] {
+        if let Some(Value::Object(set)) = set {
+            members.extend(set);
+        }
+    }
+    let native = (!members.is_empty()).then_some(Value::Object(members));
+    add_user_msg(tx, uid, turn, said.speaker(), &content, &native).await?;
     Ok(content)
 }
 
@@ -356,14 +384,13 @@ pub(crate) async fn insert_note(
     .await
 }
 
-/// Admits an owner turn, settling the open questions of its conversation with `words` (crate::permissions::ask::todo::heard).
+/// Admits an owner turn, settling the open questions of its conversation with the words of `input` (crate::permissions::ask::todo::heard).
 pub(crate) async fn admit(
     store: &Store,
     agent: &AgentId,
     target: Target,
     id: Uuid,
-    words: &str,
-    images: &[String],
+    input: &Input,
 ) -> Result<Admission, StoreError> {
     store
         .scoped(agent, async |tx| {
@@ -375,10 +402,10 @@ pub(crate) async fn admit(
                 None => app_conversation(tx, agent, &row).await?,
             };
             // Settle open questions before locking the conversation (goals mutations take the events lock first).
-            let went = todo::heard(tx, conversation, target.item, words).await?;
+            let went = todo::heard(tx, conversation, target.item, input.words()).await?;
             let native = pointing(target.item);
             let turn = match goal::of_conversation(tx, conversation).await? {
-                Some(goal) => goal::admit_words(tx, &goal, &row, id, words, images, native).await?,
+                Some(goal) => goal::admit_words(tx, &goal, &row, id, input, native).await?,
                 None => {
                     queue(
                         tx,
@@ -386,9 +413,7 @@ pub(crate) async fn admit(
                         &row,
                         conversation,
                         id,
-                        Opener::Owner,
-                        words,
-                        images,
+                        Said::Owner(input),
                         native,
                     )
                     .await?

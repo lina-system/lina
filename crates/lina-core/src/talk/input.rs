@@ -30,15 +30,18 @@ pub enum Client {
     Mobile,
     Glasses,
     Telegram,
+    /// A command run in a terminal: the install command and lina-core's own commands.
+    Terminal,
 }
 
 impl Client {
-    pub const ALL: [Client; 5] = [
+    pub const ALL: [Client; 6] = [
         Self::Web,
         Self::Desktop,
         Self::Mobile,
         Self::Glasses,
         Self::Telegram,
+        Self::Terminal,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -48,6 +51,7 @@ impl Client {
             Self::Mobile => "mobile",
             Self::Glasses => "glasses",
             Self::Telegram => "telegram",
+            Self::Terminal => "terminal",
         }
     }
 
@@ -122,17 +126,6 @@ impl Input {
 
     pub fn native(&self) -> Value {
         json!({"input": {"client": self.client.as_str(), "parts": self.parts}})
-    }
-
-    pub fn with_native(&self, members: Option<Value>) -> Option<Value> {
-        let mut native = self.native();
-        if let Some(Value::Object(members)) = members {
-            native
-                .as_object_mut()
-                .expect("native is an object")
-                .extend(members);
-        }
-        Some(native)
     }
 
     /// One text, masked and otherwise as it is: the words the core writes for the owner, such as a to-do's answer.
@@ -239,13 +232,26 @@ impl Body {
     }
 }
 
+/// A text file whose content goes into the words.
+struct Read {
+    name: String,
+    text: String,
+}
+
+/// A file whose bytes the model is not sent: the words only name it.
+struct Named {
+    name: String,
+    media_type: String,
+    size: u64,
+}
+
 #[derive(Default)]
 struct Taken {
     texts: Vec<String>,
     images: Vec<String>,
     refs: Vec<Reference>,
-    read: Vec<(String, String)>,
-    named: Vec<(String, String, u64)>,
+    read: Vec<Read>,
+    named: Vec<Named>,
     stored: Vec<Pointer>,
     parts: Vec<Value>,
 }
@@ -321,10 +327,15 @@ impl Taken {
             "data": STANDARD.encode(&kept),
         }));
         match text {
-            Some(text) => self.read.push((name.to_owned(), text)),
-            None => self
-                .named
-                .push((name.to_owned(), media_type.to_owned(), bytes.len() as u64)),
+            Some(text) => self.read.push(Read {
+                name: name.to_owned(),
+                text,
+            }),
+            None => self.named.push(Named {
+                name: name.to_owned(),
+                media_type: media_type.to_owned(),
+                size: bytes.len() as u64,
+            }),
         }
     }
 
@@ -336,8 +347,11 @@ impl Taken {
             "size": pointer.size,
             "sha256": pointer.sha256.to_string(),
         }));
-        self.named
-            .push((name.to_owned(), media_type.to_owned(), pointer.size));
+        self.named.push(Named {
+            name: name.to_owned(),
+            media_type: media_type.to_owned(),
+            size: pointer.size,
+        });
         self.stored.push(pointer);
     }
 
@@ -367,14 +381,19 @@ impl Taken {
         let files: Vec<(&str, &str)> = self
             .read
             .iter()
-            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .map(|read| (read.name.as_str(), read.text.as_str()))
             .collect();
         let mut words = references::expand(&self.texts.join("\n\n"), &self.refs, &files, scope)
             .await
             .map_err(|too| Refused::ReferencesTooLarge { limit: too.limit })?;
         if !self.named.is_empty() {
             words.push_str("\n\n--- Attached files ---");
-            for (name, media_type, size) in &self.named {
+            for Named {
+                name,
+                media_type,
+                size,
+            } in &self.named
+            {
                 let _ = write!(words, "\n- {name} ({media_type}, {size} bytes)");
             }
         }

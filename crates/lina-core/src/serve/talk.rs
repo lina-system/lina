@@ -37,7 +37,7 @@ use crate::talk::history::History;
 use crate::talk::input::{self, Client, Input, Refused, Sent};
 use crate::talk::references::Scope;
 use crate::talk::steer::Steer;
-use crate::talk::{self, Admission, Opener, Target, Turn};
+use crate::talk::{self, Admission, Opener, Said, Target, Turn};
 
 /// Room for the `input::MAX_CHARS` characters of the text, names and targets of a message with every character escaped
 /// as a surrogate pair, 12 bytes each; the route adds `input::MAX_BYTES` for the images and files.
@@ -311,16 +311,9 @@ async fn enqueue(
             return Ok((receiver, envelope));
         }
         let id = Uuid::new_v4();
-        let turn = match talk::admit(
-            &app.services.store,
-            &agent,
-            target,
-            id,
-            input.words(),
-            input.images(),
-        )
-        .await
-        .map_err(Refusal::store)?
+        let turn = match talk::admit(&app.services.store, &agent, target, id, &input)
+            .await
+            .map_err(Refusal::store)?
         {
             Admission::Admitted(turn) => turn,
             Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
@@ -474,8 +467,7 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
         &steer.agent,
         steer.target,
         steer.id,
-        steer.input.words(),
-        steer.input.images(),
+        &steer.input,
     )
     .await;
     let failure = match admitted {
@@ -612,9 +604,7 @@ async fn automation_run(
                 &row,
                 conversation,
                 turn_id,
-                Opener::Routine,
-                &prompt,
-                &[],
+                Said::Core(Opener::Routine, &prompt),
                 None,
             )
             .await?;

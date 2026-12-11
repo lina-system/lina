@@ -16,7 +16,8 @@ use crate::goals::{self, GoalId, TaskId};
 use crate::memory::briefing;
 use crate::prompt;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk::{self, Kind, Opener, Turn};
+use crate::talk::input::Input;
+use crate::talk::{self, Kind, Opener, Said, Turn};
 
 const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, $2, 'goal', $3)";
 const STORED: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1";
@@ -332,9 +333,7 @@ async fn wake_turn(
         &turn,
         uid,
         row.get("timezone"),
-        Opener::Goal,
-        &body,
-        &[],
+        Said::Core(Opener::Goal, &body),
         Some(json!({"note": {}})),
     )
     .await?;
@@ -357,24 +356,14 @@ pub async fn admit_words(
     goal: &Goal,
     row: &Row,
     id: Uuid,
-    words: &str,
-    images: &[String],
+    input: &Input,
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     // Digest precedes the owner's words so the request sees the state first.
     let (mut turn, _) = wake_turn(tx, goal, row, id, Some(talk::uid(&goal.agent)), WORDS).await?;
     let tz = row.get("timezone");
-    turn.content = talk::insert_message(
-        tx,
-        &turn,
-        &turn.message,
-        tz,
-        Opener::Owner,
-        words,
-        images,
-        native,
-    )
-    .await?;
+    turn.content =
+        talk::insert_message(tx, &turn, &turn.message, tz, Said::Owner(input), native).await?;
     Ok(turn)
 }
 
@@ -393,9 +382,7 @@ pub async fn note(
             turn,
             &uid,
             timezone,
-            Opener::Note,
-            &words,
-            &[],
+            Said::Core(Opener::Note, &words),
             Some(native),
         )
         .await?;
@@ -426,9 +413,7 @@ pub async fn hear(
             turn,
             &uid,
             timezone,
-            Opener::Note,
-            &words,
-            &[],
+            Said::Core(Opener::Note, &words),
             Some(json!({"note": {}})),
         )
         .await?,

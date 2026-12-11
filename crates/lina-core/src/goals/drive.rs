@@ -19,8 +19,9 @@ use crate::model;
 use crate::permissions::ask::todo::Key;
 use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
+use crate::talk::input::{Client, Input};
 use crate::talk::point;
-use crate::talk::{self, Opener, Turn};
+use crate::talk::{self, Opener, Said, Turn};
 
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
 const GOAL_STATE: &str = "SELECT state, wakes, title FROM goals.goals WHERE goal_id = $1";
@@ -252,18 +253,20 @@ async fn went_on(
             &row,
             conversation,
             Uuid::new_v4(),
-            Opener::Note,
-            &words,
-            &[],
+            Said::Core(Opener::Note, &words),
             native,
         );
         return Ok(Some(turn.await?));
     }
     if let Some(goal) = goal {
         return match session::of_goal(tx, goal).await? {
-            Some(g) if g.state == "open" => Ok(Some(
-                session::admit_words(tx, &g, &row, Uuid::new_v4(), &words, &[], native).await?,
-            )),
+            Some(g) if g.state == "open" => {
+                // A goal's session keeps this as the person's own line so its digest lists it.
+                let input = Input::from_words(Client::Terminal, &words);
+                Ok(Some(
+                    session::admit_words(tx, &g, &row, Uuid::new_v4(), &input, native).await?,
+                ))
+            }
             _ => Ok(None),
         };
     }
@@ -275,9 +278,7 @@ async fn went_on(
             &row,
             chat,
             Uuid::new_v4(),
-            Opener::Note,
-            &words,
-            &[],
+            Said::Core(Opener::Note, &words),
             native,
         )
         .await?,

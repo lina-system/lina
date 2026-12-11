@@ -13,7 +13,7 @@ use crate::store::AgentId;
 use crate::talk::failure::Failure;
 use crate::talk::frames::Frame;
 use crate::talk::input::Input;
-use crate::talk::{Opener, Target, Turn, end_frames, insert_message, opening, pointing};
+use crate::talk::{Said, Target, Turn, end_frames, insert_message, opening, pointing};
 use crate::wire::frame::Words;
 
 pub struct Steer {
@@ -127,10 +127,8 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
                     turn,
                     message,
                     timezone,
-                    Opener::Owner,
-                    input.words(),
-                    input.images(),
-                    input.with_native(pointing(*item)),
+                    Said::Owner(input),
+                    pointing(*item),
                 )
                 .await?;
                 stored.push(Words {

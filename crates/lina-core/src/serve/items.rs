@@ -30,7 +30,7 @@ use crate::{
     },
     store::{AgentId, StoreError, Transaction},
     talk::{
-        self as chat, NoticeId, NoticeRead, Opener,
+        self as chat, NoticeId, NoticeRead, Said,
         input::{Client, Input},
     },
 };
@@ -554,11 +554,11 @@ async fn answer_todo(
                     told.what
                 );
                 let input = Input::from_words(client, &words);
-                let native = input.with_native(Some(json!({"answers": ended.0})));
+                let native = Some(json!({"answers": ended.0}));
                 // Goal sessions start with no stored lines, so goal turns carry the goal digest.
                 let turn = match crate::goals::session::of_conversation(tx, conversation).await? {
-                    Some(goal) => crate::goals::session::admit_words(tx, &goal, row, Uuid::new_v4(), input.words(), &[], native).await?,
-                    None => crate::talk::queue(tx, keeper, row, conversation, Uuid::new_v4(), Opener::Owner, input.words(), &[], native).await?,
+                    Some(goal) => crate::goals::session::admit_words(tx, &goal, row, Uuid::new_v4(), &input, native).await?,
+                    None => chat::queue(tx, keeper, row, conversation, Uuid::new_v4(), Said::Owner(&input), native).await?,
                 };
                 turns.push(turn);
             }
