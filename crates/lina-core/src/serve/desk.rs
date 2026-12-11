@@ -101,6 +101,11 @@ fn refused(error: ForgeError) -> Refusal {
         ForgeError::Missing => {
             Refusal::not_found("unknown_file", "the repository has no such file or version")
         }
+        error @ ForgeError::NoRepository(_) => Refusal::new(
+            StatusCode::BAD_GATEWAY,
+            "missing_repository",
+            error.to_string(),
+        ),
         error => forge_error(
             "the Desk's forge",
             "the forge that holds the Desk cannot be reached",

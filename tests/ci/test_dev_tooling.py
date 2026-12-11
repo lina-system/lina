@@ -112,6 +112,40 @@ def test_verify_plan_json_output_is_order_independent():
     assert first.stdout == second.stdout
 
 
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["staged", "committed"])
+def test_verify_plan_counts_both_paths_of_a_rename_across_surfaces(tmp_path: Path, committed: bool):
+    repo = tmp_path / "repo"
+    (repo / "app" / "src").mkdir(parents=True)
+    (repo / "crates" / "lina-core" / "src").mkdir(parents=True)
+    (repo / "app" / "src" / "moved.tsx").write_text("export const moved = 1;\n" * 20)
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "mv", "app/src/moved.tsx", "crates/lina-core/src/moved.rs")
+    if committed:
+        _git(repo, "commit", "-q", "-m", "move across surfaces")
+        base = "HEAD~1"
+    else:
+        base = "HEAD"
+
+    changed = verify_plan.collect_git_changed_files(base, repo_root=repo)
+    plan = verify_plan.build_plan(list(changed), base=base)
+
+    assert set(plan.changed_files) == {"app/src/moved.tsx", "crates/lina-core/src/moved.rs"}
+    assert {"app", "core"} <= set(plan.affected_surfaces)
+    command_ids = {item["id"] for item in plan.runnable_commands}
+    assert {"app-test", "core-clippy"} <= command_ids
+
+
 def test_verify_plan_run_propagates_pass_and_fail(tmp_path: Path, monkeypatch, capsys):
     ok_plan = verify_plan.VerifyPlan(
         base="origin/dev",
@@ -273,6 +307,61 @@ def test_renewing_stale_lease_keeps_its_ports_reserved(tmp_path: Path, monkeypat
     lease_b = worktree_registry.allocate(wt_b, ["api"], registry_dir=reg_dir, port_range=port_range)
     assert set(lease_b.ports.values()).isdisjoint(renewed_a.ports.values())
     assert worktree_registry.get_status(registry_dir=reg_dir, worktree=wt_a)["stale"] is False
+
+
+def test_renewing_lease_hands_out_another_port_when_another_program_took_it(tmp_path: Path):
+    reg_dir = tmp_path / "registry"
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    start = _find_free_port()
+    port_range = (start, start + 50)
+
+    first = worktree_registry.allocate(wt, ["api"], registry_dir=reg_dir, port_range=port_range)
+    assert first.ports["api"] == start
+    exited = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.4)"])
+    try:
+        worktree_registry.register_pid(wt, "api", exited.pid, registry_dir=reg_dir)
+    finally:
+        exited.wait(timeout=5)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other_program:
+        other_program.bind(("127.0.0.1", start))
+        other_program.listen()
+        renewed = worktree_registry.allocate(wt, ["api"], registry_dir=reg_dir, port_range=port_range)
+
+    assert renewed.ports["api"] != start
+    assert port_range[0] < renewed.ports["api"] <= port_range[1]
+
+
+def test_renewing_lease_keeps_the_port_its_running_service_holds(tmp_path: Path):
+    reg_dir = tmp_path / "registry"
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    start = _find_free_port()
+    port_range = (start, start + 50)
+
+    first = worktree_registry.allocate(wt, ["api"], registry_dir=reg_dir, port_range=port_range)
+    service = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import socket, sys, time\n"
+            "s = socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1]))); s.listen()\n"
+            "print('ready', flush=True); time.sleep(30)",
+            str(first.ports["api"]),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert service.stdout is not None and service.stdout.readline().strip() == "ready"
+        worktree_registry.register_pid(wt, "api", service.pid, registry_dir=reg_dir)
+        renewed = worktree_registry.allocate(wt, ["api"], registry_dir=reg_dir, port_range=port_range)
+    finally:
+        service.kill()
+        service.wait(timeout=5)
+
+    assert renewed.ports == first.ports
 
 
 def test_stop_terminates_live_process_and_refuses_recycled_pid(tmp_path: Path):

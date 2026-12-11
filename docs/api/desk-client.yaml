@@ -83,7 +83,7 @@ components:
     Repo: {name: repo, in: query, required: true, schema: {type: string}}
   responses:
     Committed: {content: {application/json: {schema: {$ref: '#/components/schemas/DeskCommit'}}}}
-    ForgeError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    ForgeError: {description: 'A forge failure. On 502 the code is missing_repository when the forge has no repository of that name and the core cannot make one there, and forge_error when the forge cannot be reached.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     NotOwnerDevice: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}

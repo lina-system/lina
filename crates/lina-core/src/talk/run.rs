@@ -24,8 +24,8 @@ use crate::goals::session;
 use crate::host::Host;
 use crate::memory::sources::{self, Held, Original};
 use crate::model::{self, Call, Part, Purpose};
-use crate::permissions::policy;
 use crate::permissions::redact;
+use crate::permissions::{keep, policy};
 use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
@@ -239,7 +239,8 @@ struct Setup {
     said: Words,
     model: String,
     effort: String,
-    workdir: Option<PathBuf>,
+    /// The folder the terminal starts in ([`folder`]).
+    folder: PathBuf,
     window: i32,
     role: String,
     prompt: String,
@@ -417,7 +418,7 @@ pub async fn run(
                 conversation: turn.conversation,
                 turn: turn.id,
                 tools,
-                workdir: folder(engine, &setup),
+                workdir: setup.folder.clone(),
                 home: services.home.clone(),
                 servers,
                 scratch,
@@ -569,9 +570,13 @@ async fn launch(
         env: CommandEnv(services.shells.given(turn.conversation)),
         ended_lines: base,
     };
+    fs::create_dir_all(&setup.folder).map_err(|e| {
+        eprintln!("lina-core: making {}: {e}", setup.folder.display());
+        fail(Cause::Store, STORE_FAILED)
+    })?;
     let mut launch = Launch::new(
         engine.program.clone(),
-        folder(engine, setup),
+        setup.folder.clone(),
         engine.home.clone(),
     );
     launch.args = vec!["lina".into()];
@@ -673,7 +678,7 @@ async fn setup(
         },
         model,
         effort,
-        workdir: row.get::<_, Option<String>>(2).map(PathBuf::from),
+        folder: folder(services, turn, row.get(2)),
         window: row.get(3),
         role,
         prompt: row.get(5),
@@ -685,12 +690,18 @@ async fn setup(
     })
 }
 
-fn folder(engine: &Engine, setup: &Setup) -> PathBuf {
-    setup
-        .workdir
-        .clone()
+/// The agent's own folder, else a work folder of the conversation's own (lina#692): never the engine's, whose state no
+/// command may change and no undo may roll back.
+fn folder(services: &Services, turn: &Turn, workdir: Option<String>) -> PathBuf {
+    workdir
+        .map(PathBuf::from)
         .filter(|d| d.is_dir())
-        .unwrap_or_else(|| engine.home.clone())
+        .unwrap_or_else(|| {
+            services
+                .home
+                .join(keep::WORK)
+                .join(turn.conversation.to_string())
+        })
 }
 
 async fn hear(services: &Services, turn: &Turn, timezone: Option<String>) -> Heard {

@@ -27,7 +27,7 @@ const ENV_FILES: &[&str] = &[
     ".env", ".env.local", ".env.development", ".env.production", ".env.test", ".env.staging", ".envrc",
 ];
 
-/// Credential stores relative to LINA home and `profiles/<name>`; directories deny everything under them.
+/// Credential stores relative to LINA home and `agents/<name>`; directories deny everything under them.
 #[rustfmt::skip]
 const STORES: &[&str] = &[
     ".env", "auth.json", "auth.lock", ".anthropic_oauth.json", "webhook_subscriptions.json",
@@ -193,27 +193,37 @@ pub(super) fn is_device(path: &Path) -> bool {
         || (p.starts_with("/proc/") && PROC_SUFFIXES.iter().any(|s| p.ends_with(s)))
 }
 
-pub(super) fn profile_roots(home: &Path) -> impl Iterator<Item = PathBuf> {
-    let profiles = fs::read_dir(home.join("profiles"))
+pub(super) fn agent_roots(home: &Path) -> impl Iterator<Item = PathBuf> {
+    let agents = fs::read_dir(home.join("agents"))
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path());
-    iter::once(home.to_owned()).chain(profiles)
+    iter::once(home.to_owned()).chain(agents)
 }
 
 #[rustfmt::skip]
 fn is_store(path: &Path, home: &Path) -> bool {
-    profile_roots(home).any(|root| {
+    agent_roots(home).any(|root| {
         STORES.iter().filter_map(|s| fs::canonicalize(root.join(s)).ok()).any(|s| path.starts_with(s))
     })
 }
 
-/// The core's store of the copies it keeps before a command (crate::permissions::keep), as written and as it leads.
+/// A folder of the LINA home, as written and as it leads.
+fn own(home: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
+    let folder = home.join(name);
+    let led = fs::canonicalize(&folder).ok();
+    iter::once(folder).chain(led)
+}
+
+/// The core's store of the copies it keeps before a command (crate::permissions::keep).
 fn kept(home: &Path) -> impl Iterator<Item = PathBuf> {
-    let store = home.join(crate::permissions::keep::FOLDER);
-    let led = fs::canonicalize(&store).ok();
-    iter::once(store).chain(led)
+    own(home, crate::permissions::keep::FOLDER)
+}
+
+/// Whether `path` lies in the engine's folder, whose state changes while a command runs (lina#692).
+pub(crate) fn in_engine(path: &Path, home: &Path) -> bool {
+    own(home, super::ENGINE).any(|s| path.starts_with(s))
 }
 
 /// Whether `path` lies in the store of kept copies, which holds the user's files as they were, secrets among them.

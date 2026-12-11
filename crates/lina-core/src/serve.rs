@@ -200,6 +200,13 @@ impl IntoResponse for Refusal {
 }
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
+    for agent in crate::world::folders::adopt(&core.home)? {
+        eprintln!(
+            "lina-core: moved {0}/profiles/{1} to {0}/agents/{1}",
+            core.home.display(),
+            agent
+        );
+    }
     // A crash can leave a forge call's clone behind, and no call is running yet.
     if let Some(forge) = &core.forge
         && let Err(error) = tokio::fs::remove_dir_all(&forge.scratch).await
@@ -210,7 +217,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let (cors, goal_driver) = (core.cors, core.goal_driver);
     let vapid = push::Vapid::from_env();
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
-    let home = core.home.join("engine");
+    let home = core.home.join(crate::permissions::policy::ENGINE);
     std::fs::create_dir_all(&home)?;
     let app = Arc::new(App {
         engine: Engine {

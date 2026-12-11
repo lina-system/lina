@@ -129,10 +129,10 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   }
   const filesName = MACHINE_NAMES.find((n) => !machines.includes(n)) ?? MACHINE_NAMES[0];
   type Machine = Scene["devices"]["nodes"][number];
-  type Failure = NonNullable<Machine["runners"][number]["failure"]>;
-  const machineRow = (name: string, keeper: string, seenAt: number | null, cap: number, running: number, runners: string[], failing: Readonly<Record<string, Failure>> = {}): Machine => ({
+  type Failure = NonNullable<Machine["tools"][number]["failure"]>;
+  const machineRow = (name: string, keeper: string, seenAt: number | null, cap: number, running: number, tools: string[], failing: Readonly<Record<string, Failure>> = {}): Machine => ({
     name, keeper, joined: seenAt !== null, seenAt, cap, running, os: "linux", arch: "x86_64", cpus: 8, memory: 16384, steady: true, fastLink: true, unconfined: [], userSetup: [], gpus: [],
-    runners: runners.map((r) => ({ name: r, state: failing[r] ? "failing" : "passing", failure: failing[r] ?? null, signIn: failing[r]?.kind === "no_token" ? "needs_person" : "signed_in", signingIn: false })),
+    tools: tools.map((r) => ({ name: r, state: failing[r] ? "failing" : "passing", failure: failing[r] ?? null, signIn: failing[r]?.kind === "no_token" ? "needs_person" : "signed_in", signingIn: false })),
   });
   return {
     now, rows, agents: { agents }, reports: {},
