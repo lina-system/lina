@@ -612,6 +612,31 @@ fn a_lone_file_removed_from_git_comes_back_and_never_over_a_newer_one() {
 }
 
 #[test]
+fn a_packed_ref_moved_after_the_command_is_never_put_back_to_its_old_value() {
+    let room = Room::new();
+    room.repo();
+    git(&room.work, &["tag", "v1"]);
+    let first = git(&room.work, &["rev-parse", "v1"]);
+    let [before, _, undone] = room.round("git pack-refs --all");
+    assert_eq!(before, undone);
+    assert_eq!(git(&room.work, &["rev-parse", "v1"]), first);
+
+    let text = "git pack-refs --all";
+    let mut handle = room.kept(text);
+    room.sh(text);
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("git commit -q --allow-empty -m newer && git tag -f v1 && git pack-refs --all");
+    let newer = git(&room.work, &["rev-parse", "v1"]);
+    assert_ne!(newer, first);
+    let tag = room.work.join(".git/refs/tags/v1");
+    assert!(
+        matches!(restore(&room.kept, &handle), Err(Unrestored::Changed(p)) if p.contains(&tag)),
+        "the newer tag was not reported"
+    );
+    assert_eq!(git(&room.work, &["rev-parse", "v1"]), newer);
+}
+
+#[test]
 fn stored_files_of_a_snapshot_being_made_are_not_collected() {
     let room = Room::new();
     room.put(TREE);
@@ -678,6 +703,9 @@ fn a_path_named_inside_a_build_folder_is_kept_in_every_spelling() {
         "rm 'build/my 'notes.txt",
         "rm build/my\\ notes.txt",
         "rm \"build/my \"notes.txt",
+        "echo $(rm 'build/my notes.txt')",
+        "echo \"$(rm 'build/my notes.txt')\"",
+        "echo `rm \"build/my notes.txt\"`",
     ] {
         room.put(&[("build/my notes.txt", "spaced notes")]);
         let [before, ran, after] = room.round(text);

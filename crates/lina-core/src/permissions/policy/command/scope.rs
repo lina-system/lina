@@ -212,14 +212,17 @@ fn relative_words(text: &str, found: &mut Vec<String>) {
             continue;
         }
         pos = we;
-        let word = strip_word_syntax(&text[ws..we]);
-        // A quoted script or the command of a `$(...)` or backtick substitution holds words of its own. Each pass
-        // removes quotes or a substitution's opening, so the reading ends.
-        let inner = word.replace("$(", "  ").replace('`', " ");
-        if inner != text[ws..we]
-            && inner.contains(|c: char| c.is_whitespace() || "'\";&|<>()".contains(c))
-        {
-            relative_words(&inner, found);
+        let raw = &text[ws..we];
+        let word = strip_word_syntax(raw);
+        // A quoted script holds words of its own, and so does the command of a `$(...)` or backtick substitution, read
+        // from the raw word so its own quotes still join its words. Each pass removes quotes or a substitution's
+        // opening, so the reading ends.
+        if word != raw && word.contains(|c: char| c.is_whitespace() || "'\";&|<>()".contains(c)) {
+            relative_words(&word, found);
+        }
+        let opened = raw.replace("$(", "  ").replace('`', " ");
+        if opened != raw {
+            relative_words(&opened, found);
         }
         let value = word.split_once('=').map(|(_, v)| v);
         for word in std::iter::once(word.as_str()).chain(value) {

@@ -984,7 +984,29 @@ pub struct State {
     /// The files of the work tree's own `.git` the snapshot holds that were missing once the command ended: an undo
     /// puts each back (lina#693).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub gone: Vec<PathBuf>,
+    pub gone: Vec<Gone>,
+}
+
+/// A file of `.git` missing once the command ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gone {
+    pub path: PathBuf,
+    /// For a loose ref, what the ref resolved to then, packed or loose: `git pack-refs` removes the file and keeps
+    /// the ref, and an undo must not put an old value back over one packed later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+}
+
+/// What the ref a file of `.git/refs` names resolves to now; `None` for a ref that is gone or any other file.
+fn resolved(root: &Path, rel: &Path) -> Option<String> {
+    let name = rel
+        .strip_prefix(".git")
+        .ok()
+        .filter(|r| r.starts_with("refs"))?;
+    git(
+        root,
+        &["rev-parse", "-q", "--verify", &name.to_string_lossy()],
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1064,7 +1086,10 @@ pub fn prints(kept: &Path, handle: &Handle) -> Vec<Option<String>> {
                     .iter()
                     .filter(|f| f.kind != Kind::Dir)
                     .filter(|f| at(&scope.root, &f.path).symlink_metadata().is_err())
-                    .map(|f| f.path.clone())
+                    .map(|f| Gone {
+                        path: f.path.clone(),
+                        resolved: resolved(&scope.root, &f.path),
+                    })
                     .collect();
             }
             Some(state)
@@ -1139,15 +1164,15 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
             by_path(&after.files),
             by_path(&now.files),
         );
-        // A file of `.git` the command removed goes back, unless something stands there now.
+        // A file of `.git` the command removed goes back, unless something stands there now or its ref moved since.
         let gone: Vec<&File> = scope
             .git_dir
             .iter()
-            .filter(|f| after.gone.contains(&f.path))
+            .filter(|f| after.gone.iter().any(|g| g.path == f.path))
             .collect();
-        for f in &gone {
-            let path = at(&scope.root, &f.path);
-            if path.symlink_metadata().is_ok() {
+        for g in &after.gone {
+            let path = at(&scope.root, &g.path);
+            if path.symlink_metadata().is_ok() || resolved(&scope.root, &g.path) != g.resolved {
                 changed.push(path);
             }
         }
