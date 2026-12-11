@@ -316,10 +316,93 @@ def _regex_allowed(prev: str, text: str, i: int) -> bool:
     return prev != "<"  # `</tag>` closes a JSX element
 
 
-def _strip_ts(text: str) -> str:
-    """Lex TypeScript: keep code and the code inside `${...}`; blank comments, strings, templates, regexes."""
+_JSX_OPEN = re.compile(  # `<T,>` and `<T extends U>` are generics, not elements
+    r"<(?:(?=>)|(?![\w$.:-]+\s*,)(?![\w$.:-]+\s+extends\b)[A-Za-z_$][\w$.:-]*)"
+)
+_JSX_CLOSE = re.compile(r"</\s*[A-Za-z_$]?[\w$.:-]*\s*>")
+_JSX_ATTR_WORD = re.compile(r"[\w$:.-]+")
+
+
+class _JsxMismatch(Exception):
+    """The `<` the lexer took for JSX was not JSX (a generic, a comparison): lex the file without JSX."""
+
+
+def _jsx_allowed(prev: str) -> bool:
+    """Decide whether a `<` at the current position can open a JSX element from the token before it."""
+    if prev.startswith("word:"):
+        return prev[5:] in _REGEX_AFTER_WORD
+    return prev not in ("value", ")", "]", "}")
+
+
+def _strip_jsx_children(text: str, i: int, stack: list[str], out: list[str]) -> tuple[int, bool]:
+    """Blank JSX text from i up to the next `<` or `{`; return the new index and whether an element closed."""
+    start = i
+    while i < len(text) and text[i] not in "<{":
+        i += 1
+    out.append("\n" * text.count("\n", start, i))
+    if i == len(text):
+        raise _JsxMismatch
+    if text[i] == "{":
+        stack.append("child")
+        out.append("{")
+        return i + 1, False
+    closing = _JSX_CLOSE.match(text, i)
+    if closing is not None:
+        stack.pop()
+        out.append("</>")
+        return closing.end(), True
+    opening = _JSX_OPEN.match(text, i)
+    if opening is None:
+        raise _JsxMismatch
+    stack.append("tag")
+    out.append(opening.group())
+    return opening.end(), False
+
+
+def _strip_jsx_tag(text: str, i: int, stack: list[str], out: list[str]) -> tuple[int, bool]:
+    """Lex inside an opening tag; return the new index and whether the element closed (`/>`)."""
+    ch = text[i]
+    if ch.isspace():
+        out.append(ch)
+        return i + 1, False
+    if text.startswith("/>", i):
+        stack.pop()
+        out.append("/>")
+        return i + 2, True
+    if ch == ">":
+        stack[-1] = "children"
+        out.append(ch)
+        return i + 1, False
+    if ch == "{":
+        stack.append("attr")
+        out.append(ch)
+        return i + 1, False
+    if ch in ("'", '"'):
+        end = text.find(ch, i + 1)
+        if end < 0:
+            raise _JsxMismatch
+        out.append(ch + "\n" * text.count("\n", i, end) + ch)
+        return end + 1, False
+    word = _JSX_ATTR_WORD.match(text, i)
+    if word is not None:
+        out.append(word.group())
+        return word.end(), False
+    if ch == "=":
+        out.append(ch)
+        return i + 1, False
+    raise _JsxMismatch
+
+
+def _strip_ts(text: str, *, jsx: bool) -> str:
+    """Lex TypeScript: keep code and the code inside `${...}` and JSX `{...}`; blank comments, strings, templates, regexes, JSX text.
+
+    With jsx, a `<` in expression position opens an element; raises _JsxMismatch when it was not one.
+    """
     out: list[str] = []
-    braces: list[bool] = []  # True for a `${` that returns to template text at its `}`
+    # "tpl" is a `${` that returns to template text at its `}`; "brace" is a plain `{`.
+    # "tag", "children", "attr" and "child" are JSX: inside an opening tag, in element text,
+    # and in a `{...}` of a tag or of element text.
+    stack: list[str] = []
     prev = ""
     i = 0
     n = len(text)
@@ -327,6 +410,15 @@ def _strip_ts(text: str) -> str:
         out.append("//")
         i = text.find("\n") if "\n" in text else n
     while i < n:
+        mode = stack[-1] if stack else ""
+        if mode in ("tag", "children"):
+            step = _strip_jsx_tag if mode == "tag" else _strip_jsx_children
+            i, closed = step(text, i, stack, out)
+            if closed:
+                prev = "value"
+            elif stack[-1] in ("attr", "child"):
+                prev = "{"
+            continue
         ch = text[i]
         if ch.isspace():
             out.append(ch)
@@ -340,13 +432,13 @@ def _strip_ts(text: str) -> str:
             i = _strip_ts_quoted(text, i, out)
             prev = "value"
             continue
-        if ch == "`" or (ch == "}" and braces and braces[-1]):
+        if ch == "`" or (ch == "}" and mode == "tpl"):
             if ch == "}":
-                braces.pop()
+                stack.pop()
             out.append(ch)
             i, opened = _strip_ts_template(text, i + 1, out)
             if opened:
-                braces.append(True)
+                stack.append("tpl")
             prev = "{" if opened else "value"
             continue
         if ch == "/" and _regex_allowed(prev, text, i):
@@ -355,6 +447,13 @@ def _strip_ts(text: str) -> str:
                 i = after_regex
                 prev = "value"
                 continue
+        if ch == "<" and jsx and _jsx_allowed(prev):
+            opening = _JSX_OPEN.match(text, i)
+            if opening is not None:
+                stack.append("tag")
+                out.append(opening.group())
+                i = opening.end()
+                continue
         word = _TS_WORD.match(text, i)
         if word:
             out.append(word.group())
@@ -362,12 +461,14 @@ def _strip_ts(text: str) -> str:
             i = word.end()
             continue
         if ch == "{":
-            braces.append(False)
-        elif ch == "}" and braces:
-            braces.pop()
+            stack.append("brace")
+        elif ch == "}" and stack:
+            stack.pop()
         out.append(ch)
         prev = ch
         i += 1
+    if any(mode in ("tag", "children", "attr", "child") for mode in stack):
+        raise _JsxMismatch
     return "".join(out)
 
 
@@ -441,14 +542,21 @@ def _strip_rust(text: str) -> str:
     return "".join(out)
 
 
-def strip_code(text: str, *, rust: bool) -> str:
-    """Blank comment bodies and string, template and regex literal contents, keeping every newline.
+def strip_code(text: str, *, rust: bool, jsx: bool = False) -> str:
+    """Blank comment bodies and string, template, regex and JSX text contents, keeping every newline.
 
     Line comments become ``//`` and block comments become ``/**/`` so a documented empty catch
     (``catch { /* ok */ }`` or ``catch {\\n  // ok\\n}``) is not treated as an empty catch block,
     while patterns mentioned inside comments or literals do not false-positive.
     """
-    return _strip_rust(text) if rust else _strip_ts(text)
+    if rust:
+        return _strip_rust(text)
+    if jsx:
+        try:
+            return _strip_ts(text, jsx=True)
+        except _JsxMismatch:
+            pass
+    return _strip_ts(text, jsx=False)
 
 
 def _has_allow_comment(raw_lines: list[str], line_no: int, pattern: re.Pattern[str]) -> bool:
@@ -470,7 +578,7 @@ def scan_text(
         return []
 
     raw_lines = text.splitlines()
-    stripped = strip_code(text, rust=(scope == "rust_test"))
+    stripped = strip_code(text, rust=(scope == "rust_test"), jsx=rel_path.endswith(".tsx"))
     findings: list[Finding] = []
 
     for rule in scope_rules:

@@ -92,10 +92,27 @@ exit $status
 
 pub struct Scratch(pub PathBuf);
 
+/// Where the node suite keeps its folders. A run held by `lina-node` may write to the temp folders (`$TMPDIR` and
+/// `/tmp`), so a node folder or home there would make "outside its folders" a path the run may write. When cargo's
+/// target folder lies in one (`CARGO_TARGET_DIR=/tmp/...`), the folders go to `/var/tmp` instead.
+fn scratch_root() -> PathBuf {
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let in_temp = target.canonicalize().is_ok_and(|real| {
+        [env::temp_dir(), PathBuf::from("/tmp")]
+            .iter()
+            .filter_map(|temp| temp.canonicalize().ok())
+            .any(|temp| real.starts_with(temp))
+    });
+    if in_temp {
+        PathBuf::from("/var/tmp/lina-node-suite")
+    } else {
+        target.to_path_buf()
+    }
+}
+
 impl Scratch {
     pub fn new(name: &str) -> Self {
-        let path =
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("runner-{name}-{}", process::id()));
+        let path = scratch_root().join(format!("runner-{name}-{}", process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         Self(path)

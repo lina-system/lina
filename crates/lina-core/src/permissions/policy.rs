@@ -12,7 +12,7 @@ pub(crate) mod write;
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -30,6 +30,9 @@ pub enum Rule {
     Allow,
     /// Never runs; the text says why, and the model reads it.
     Block(String),
+    /// Never runs, as [`Rule::Block`], and the refusal is a decision row (crate::permissions::decision::refused): a call
+    /// that would change the engine's state.
+    Refused(String),
     Card(Question),
     /// A command that runs once the core has kept a copy of what it deletes (crate::permissions::keep), and asks with
     /// this card when no copy can be kept.
@@ -43,6 +46,10 @@ pub struct Roots<'a> {
     /// The role of the agent whose turn this is: a skill another role has is not its to read.
     pub role: &'a str,
 }
+
+/// The engine's folder under the LINA home (`LINA_ENGINE_HOME`), which holds its database and write-ahead log while a
+/// command runs: no command or file tool of an agent writes there (lina#692).
+pub const ENGINE: &str = "engine";
 
 pub const SCRATCH_ONLY: &str = "This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.";
 
@@ -65,6 +72,7 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
     if ask.tool == "bash" {
         return match ask.arguments.get("command").and_then(Value::as_str) {
             Some(text) if reaches_kept(text, roots) => Rule::Block(KEPT.to_owned()),
+            Some(text) if changes_engine(text, roots) => Rule::Refused(ENGINE_STATE.to_owned()),
             Some(text) => command_rule(text, roots.scratch, landlock::available()),
             None => Rule::Block("bash needs the command as the string `command`.".to_owned()),
         };
@@ -158,16 +166,50 @@ static KEPT_WORD: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the kept pattern compiles")
 });
 
-/// Whether a command could read the store of kept copies (crate::permissions::keep): a path it names lies in the store,
-/// or a search through a folder that holds the store, or `kept` named where it could lead there. A path is read as
-/// written, with `~`, `$HOME`, `$LINA_HOME` and `$TMPDIR` put in, and a relative path under the folder it runs in.
-fn reaches_kept(text: &str, roots: &Roots) -> bool {
+const ENGINE_STATE: &str = "Refused: this command or tool changes the engine's own state (LINA_HOME/engine), which no agent writes. Work in the folder the terminal starts in, or name another folder.";
+
+/// The command text with `$LINA_HOME` and `$LINA_ENGINE_HOME` put in.
+fn with_homes(text: &str, roots: &Roots) -> String {
     let core = roots.home.to_string_lossy();
-    let text = text
+    let engine = roots.home.join(ENGINE);
+    let engine = engine.to_string_lossy();
+    text.replace("${LINA_ENGINE_HOME}", &engine)
+        .replace("$LINA_ENGINE_HOME", &engine)
         .replace("${LINA_HOME}", &core)
-        .replace("$LINA_HOME", &core);
+        .replace("$LINA_HOME", &core)
+}
+
+/// Whether a command that may write runs in the engine's folder or names a path in it ([`named_paths`]).
+fn changes_engine(text: &str, roots: &Roots) -> bool {
+    !command::scope::read_only(text)
+        && (read::in_engine(&read::led(roots.workdir), roots.home)
+            || named_paths(&with_homes(text, roots), roots)
+                .iter()
+                .any(|p| read::in_engine(p, roots.home)))
+}
+
+/// Whether a command could read the store of kept copies (crate::permissions::keep): a path it names lies in the store
+/// ([`named_paths`]), or a search through a folder that holds the store, or `kept` named where it could lead there.
+fn reaches_kept(text: &str, roots: &Roots) -> bool {
+    let text = with_homes(text, roots);
+    let paths = named_paths(&text, roots);
+    let recursive = RECURSIVE.is_match(&text);
+    let workdir = read::led(roots.workdir);
+    let near = read::in_kept(&workdir, roots.home)
+        || workdir.starts_with(roots.home)
+        || fs::canonicalize(roots.home).is_ok_and(|h| workdir.starts_with(h));
+    paths.iter().any(|p| read::in_kept(p, roots.home))
+        || (recursive && paths.iter().any(|p| read::holds_kept(p, roots.home)))
+        || (recursive && read::holds_kept(&workdir, roots.home))
+        || (KEPT_WORD.is_match(&text)
+            && (near || paths.iter().any(|p| read::holds_kept(p, roots.home))))
+}
+
+/// The paths a command names, as written and as each leads: `~`, `$HOME` and `$TMPDIR` put in, and a relative path
+/// under the folder it runs in.
+fn named_paths(text: &str, roots: &Roots) -> Vec<PathBuf> {
     let user = std::env::home_dir();
-    let paths: Vec<_> = command::scope::named(&text)
+    command::scope::named(text)
         .iter()
         .filter_map(|word| {
             let (base, rest) = if let Some(rest) = word.strip_prefix('~') {
@@ -190,17 +232,7 @@ fn reaches_kept(text: &str, roots: &Roots) -> bool {
             Some(base.join(rest.trim_start_matches('/')))
         })
         .flat_map(|p| [read::normalize(&p), read::led(&p)])
-        .collect();
-    let recursive = RECURSIVE.is_match(&text);
-    let workdir = read::led(roots.workdir);
-    let near = read::in_kept(&workdir, roots.home)
-        || workdir.starts_with(roots.home)
-        || fs::canonicalize(roots.home).is_ok_and(|h| workdir.starts_with(h));
-    paths.iter().any(|p| read::in_kept(p, roots.home))
-        || (recursive && paths.iter().any(|p| read::holds_kept(p, roots.home)))
-        || (recursive && read::holds_kept(&workdir, roots.home))
-        || (KEPT_WORD.is_match(&text)
-            && (near || paths.iter().any(|p| read::holds_kept(p, roots.home))))
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -378,8 +410,15 @@ fn read_refusal(target: &str, roots: &Roots) -> Option<String> {
 fn writable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
     let mut card = None;
     for target in targets {
-        if !Path::new(target).is_absolute() {
+        let path = Path::new(target);
+        if !path.is_absolute() {
             return Rule::Block(unknown(target));
+        }
+        if [read::normalize(path), read::led(path)]
+            .iter()
+            .any(|p| read::in_engine(p, roots.home))
+        {
+            return Rule::Refused(ENGINE_STATE.to_owned());
         }
         if let Err(refusal) = write::authorize(target, Some(roots.workdir), roots.home) {
             return Rule::Block(error(&refusal));
@@ -437,7 +476,7 @@ mod tests {
         }
     }
     fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }
-    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow => panic!("allowed"), Rule::Keep(_) => panic!("kept"), Rule::Block(w) => panic!("blocked: {w}") } }
+    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow => panic!("allowed"), Rule::Keep(_) => panic!("kept"), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
 
     #[test]
     fn mcp_trust_redaction_and_truncation() {
@@ -488,6 +527,30 @@ mod tests {
         let Err(refusal) = read::authorize(&file, None, &p.home) else { panic!("the read tool opened a kept copy") };
         denied(refusal["error"].as_str().unwrap().to_owned());
         assert!(matches!(p.rd(&[format!("{TREE}{home}/engine")]), Rule::Allow));
+    }
+
+    #[test]
+    fn the_engines_state_is_never_written_by_a_command_or_a_file_tool() {
+        let p = Place::new("engine");
+        let (engine, work) = (p.home.join(ENGINE), p.home.join("work/c1"));
+        fs::create_dir_all(&engine).unwrap(); fs::create_dir_all(&work).unwrap();
+        let bash = |t: &str, workdir: &Path| {
+            rule(&asked("bash", json!({"command": t}), Tier::Exec, None), &Roots { workdir, home: &p.home, scratch: None, role: "planner" })
+        };
+        let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Refused(w) if w.contains("LINA_HOME/engine")), "{t}");
+        for t in [
+            format!("rm {}/agent.db", engine.display()), "rm -f $LINA_ENGINE_HOME/agent.db".into(), "echo x > ${LINA_ENGINE_HOME}/x".into(),
+            "cp notes.txt $LINA_HOME/engine/".into(), "rm -rf ../../engine".into(), "sqlite3 ../../engine/agent.db 'DELETE FROM t'".into(),
+        ] {
+            refused(bash(&t, &work), &t);
+        }
+        refused(bash("rm agent.db", &engine), "a write from the engine's folder");
+        for t in ["rm notes.txt", "cat ../../engine/agent.db", "ls $LINA_ENGINE_HOME"] {
+            assert!(!matches!(bash(t, &work), Rule::Refused(_) | Rule::Block(_)), "{t}");
+        }
+        refused(p.wr("write", &[engine.join("agent.db").display().to_string()]), "write tool");
+        refused(p.wr("edit", &[format!("{}/../../engine/models.yml", work.display())]), "edit tool through ..");
+        assert!(matches!(p.wr("write", &[work.join("notes.txt").display().to_string()]), Rule::Allow));
     }
 
     #[test]

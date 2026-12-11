@@ -1,5 +1,5 @@
 //! Daily removal pass (docs/core/storage.md): prunes unreferenced S3 objects and staging folders after
-//! [`UNNAMED_FOR`], and scratch folders after [`SCRATCH_FOR`]. Never deletes from buckets or staging on partial read errors.
+//! [`UNNAMED_FOR`], and scratch and work folders after [`SCRATCH_FOR`]. Never deletes from buckets or staging on partial read errors.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -12,12 +12,13 @@ use uuid::Uuid;
 use crate::forge::{self, Git};
 use crate::goals;
 use crate::large_files::{Bucket, LargeFiles, Sha256};
+use crate::permissions::keep;
 use crate::store::{Store, StoreError};
 
 pub const UNNAMED_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const SCRATCH_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
 pub const EVERY: Duration = Duration::from_secs(24 * 3600);
-const SCRATCH: [&str; 2] = ["tool-results", "scratch"];
+const SCRATCH: [&str; 3] = ["tool-results", "scratch", keep::WORK];
 
 const ROWS: &str = "SELECT a.sha256, bool_or(r.state NOT IN ('rejected', 'cancelled')),
         extract(epoch FROM max(r.state_at))::bigint

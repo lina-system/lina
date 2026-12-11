@@ -262,6 +262,46 @@ def test_regex_with_backtick_in_real_product_file_does_not_hide_later_code(tmp_p
     assert ("unsafe-any-cast", probe_line) in {(f.rule_id, f.line) for f in findings}
 
 
+_JSX_TEXT_TEST = """\
+import { render } from "./render";
+
+test("renders the hint", () => {
+  render(
+    <>
+      <span>Use test.only() here</span>
+      <p title="it.only() in an attribute">Don't call describe.only(...) or expect(x).toMatchSnapshot()</p>
+      <Row key={1} {...props}>
+        {items.map((item) => <i key={item}>it.only({item})</i>)}
+      </Row>
+    </>,
+  );
+});
+"""
+
+
+def test_jsx_text_in_a_tsx_test_is_not_scanned_as_code(tmp_path: Path):
+    _write_files(tmp_path, {"app/src/hint.test.tsx": _JSX_TEXT_TEST})
+    _, findings = cas.check(tmp_path)
+    assert findings == []
+
+
+def test_focused_calls_next_to_jsx_text_are_still_errors(tmp_path: Path):
+    source = """\
+test.only("before the markup", () => {});
+const hint = <span>Use test.only() here</span>;
+it.only("after the markup", () => {
+  render(<button onClick={() => describe.only("in an attribute", () => {})}>it.only() text</button>);
+});
+const generic = <T,>(value: T) => value;
+describe.only("after a generic arrow", () => {});
+const label = <b>{`${name}`} test.only() text</b>;
+test.only("after a template in markup", () => {});
+"""
+    _write_files(tmp_path, {"app/src/focus.test.tsx": source})
+    _, findings = cas.check(tmp_path)
+    assert [(f.rule_id, f.line) for f in findings] == [("focused-test", n) for n in (1, 3, 4, 7, 9)]
+
+
 def test_cli_passes_on_real_repo_checkout():
     proc = _run_cli(REPO)
     assert proc.returncode == 0, proc.stdout + proc.stderr
