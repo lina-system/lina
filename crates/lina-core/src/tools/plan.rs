@@ -155,8 +155,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 "description": "What is now decided, one fact each, kept for every later turn as yours or the person's",
                 "items": obj!({
                     "said": {"type": "string", "description": "The decision in one sentence"},
-                    "tier": {"type": "integer", "enum": [1, 2, 3], "description": "1: yours by itself (wording, small fixes, the how); 2: worth noting and easy to undo, and the core tells the person `said` as a notice; 3: the person's ground (money, people outside, what cannot be undone, what a thing is)"},
-                    "why": {"type": "string", "description": "What your tier-3 decision rests on and what changes if it is wrong, in one or two sentences; the person reads it when the goal ends. Required for your tier 3, none otherwise"},
+                    "tier": {"type": "integer", "enum": [1, 2, 3], "description": "1: yours by itself (wording, small fixes, the how); 2: proxy judgment worth noting and easy to undo, and the core tells the person `said` as a notice; 3: the person's ground, the approval floor (money, people outside, what cannot be undone) and what a thing is"},
+                    "why": {"type": "string", "description": "What your decision on the person's ground rests on and what changes if it is wrong, in one or two sentences; the person reads it when the goal ends. Required on the person's ground, none otherwise"},
                     "by": {"type": "string", "enum": ["agent", "person"], "description": "agent, the default: your choice. person: the person said it"},
                     "message": {"type": "integer", "description": "With by person, the id of the person's message it was said in, as the digest gives it; left out, their message of this turn"}
                 }, "said", "tier")
@@ -175,7 +175,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let dec_ok = arguments.decided.iter().all(|d| !d.said.trim().is_empty() && (1..=3).contains(&d.tier));
             ensure!(dec_ok, "every decided entry needs said and a tier of 1, 2 or 3");
             let miss_why = arguments.decided.iter().any(|d| d.by == By::Agent && d.tier == 3 && d.why.as_deref().is_none_or(|w| w.trim().is_empty()));
-            ensure!(!miss_why, "a tier-3 decided entry needs why: what the decision rests on and what changes if it is wrong, in one or two sentences");
+            ensure!(!miss_why, "a decided entry on the person's ground needs why: what the decision rests on and what changes if it is wrong, in one or two sentences");
             ensure!(arguments.drop.iter().all(|r| !r.why.trim().is_empty()), "every dropped task needs a why");
             for t in add.iter().filter(|t| t.tool.as_deref() == Some("subagent")) {
                 ensure!(t.skills.is_empty(), format!("the task '{}' is a subagent and does not load skills", t.title));

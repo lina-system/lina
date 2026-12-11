@@ -190,7 +190,7 @@ async fn a_tier_3_decision_rests_on_its_why_and_its_to_do_names_it() {
 
     let refused = joined_msgs(&asked(&m, "goal")[1..2]);
     assert!(
-        refused.contains("a tier-3 decided entry needs why"),
+        refused.contains("a decided entry on the person's ground needs why"),
         "{refused}"
     );
     let dsql = "SELECT sentence FROM goals.decisions WHERE goal_id = $1 AND origin = 'agent' ORDER BY decision_id";
