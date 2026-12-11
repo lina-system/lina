@@ -28,6 +28,23 @@ export function layoutRows(agent: string, other: string | undefined, now: number
 
 const used = (call_id: string, tool_name: string, step: NonNullable<Msg["tools"]>[number]["step"], preview: string, ms: number, state: "done" | "failed" = "done") => ({ call_id, tool_name, step, preview, state, ms });
 
+const DAY = 86_400;
+const EARLIER = [
+  ["지난주 백업 용량 정리해 줘요.", `지난주 용량이에요.\n\n${TABLE}\n\n사진이 가장 많이 늘었어요. 이번 달 안에 정리 규칙을 정하면 좋겠어요.`],
+  ["복구 연습은 어떻게 해요?", `이 순서로 해요. 원본은 건드리지 않아요.\n\n${CODE}\n\n스냅숏 하나를 임시 폴더에 풀어서 파일 몇 개를 열어 보면 돼요.`],
+  ["메일 백업이 왜 느려요?", "첨부 파일이 많은 편지함 두 개가 매번 처음부터 읽혀서 그래요. 증분으로 바꾸면 한 시간 안쪽으로 줄어요. 바꿀 때 첫 번째 실행만 오래 걸려요."],
+  ["어제 실패한 것만 다시 보여 줘요.", `실패는 하나예요.\n\n${TABLE}\n\n메일 쪽은 다시 돌리면 될 것 같아요.`],
+] as const;
+
+/** The layout chat after several earlier days of words, tables and code: long enough to scroll for a while (scripts/scroll-bench.mjs). */
+export function longMessages(agent: string, now: number, user: (id: string, text: string, at: number) => Msg, bot: (id: string, content: string, at: number, ref?: Msg["ref"]) => Msg): Msg[] {
+  const earlier = Array.from({ length: 6 }, (_, day) => EARLIER.flatMap(([asked, said], i) => {
+    const at = now - (6 - day) * DAY + i * 20 * MIN;
+    return [user(`long-${day}-${i}-q-${agent}`, asked, at), bot(`long-${day}-${i}-a-${agent}`, said, at + MIN)];
+  })).flat();
+  return [...earlier, ...layoutMessages(agent, now, user, bot)];
+}
+
 export function layoutMessages(agent: string, now: number, user: (id: string, text: string, at: number) => Msg, bot: (id: string, content: string, at: number, ref?: Msg["ref"]) => Msg): Msg[] {
   const card = (id: string, at: number) => bot(`card-${id}`, "", at, { kind: "item", id });
   const withTools = (message: Msg, tools: NonNullable<Msg["tools"]>): Msg => ({ ...message, tools });
