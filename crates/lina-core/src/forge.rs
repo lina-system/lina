@@ -14,6 +14,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
+use url::Url;
 use uuid::Uuid;
 
 use crate::artifacts;
@@ -215,8 +216,12 @@ impl Git {
     /// Where `repo` lives on this machine, or `None` on a forge the core has no way to make a repository on.
     fn local_folder(&self, repo: &str) -> Option<String> {
         let url = self.url(repo);
-        let path = url.strip_prefix("file://").unwrap_or(&url);
-        Path::new(path).is_absolute().then(|| path.to_owned())
+        // git reads a file URL percent-decoded, so the folder made must be the decoded one.
+        if url.starts_with("file://") {
+            let folder = Url::parse(&url).ok()?.to_file_path().ok()?;
+            return folder.into_os_string().into_string().ok();
+        }
+        Path::new(&url).is_absolute().then_some(url)
     }
 
     async fn make_repository(&self, repo: &str) -> Result<(), ForgeError> {
