@@ -294,8 +294,17 @@ fn roots(command: &str, place: &Place) -> Result<Vec<Root>, Unkept> {
         .into_iter()
         .filter_map(|w| resolve(&w, &workdir, place))
         .filter(|p| p.symlink_metadata().is_ok());
-    for path in std::iter::once(workdir.clone()).chain(named) {
+    for (n, path) in std::iter::once(workdir.clone()).chain(named).enumerate() {
         if scratch.as_ref().is_some_and(|s| path.starts_with(s)) {
+            continue;
+        }
+        // A path the command names that holds the store, or lies in it, could delete the copy an undo needs. The
+        // folder it runs in may hold the core's folder: a snapshot leaves that folder out.
+        if path.starts_with(&kept) || (n > 0 && kept.starts_with(&path)) {
+            return Err(Unkept::Inside(path));
+        }
+        // The core's own folder holds its state and the engine's, which a command's undo must never roll back.
+        if own.as_ref().is_some_and(|o| path.starts_with(o)) {
             continue;
         }
         let dir = if path.is_dir() {
@@ -311,16 +320,8 @@ fn roots(command: &str, place: &Place) -> Result<Vec<Root>, Unkept> {
             _ => Root { path, git: false },
         };
         let p = &root.path;
-        if p.parent().is_none()
-            || Some(p) == home.as_ref()
-            || p.starts_with(&kept)
-            || kept.starts_with(p)
-        {
+        if p.parent().is_none() || Some(p) == home.as_ref() {
             return Err(Unkept::Inside(p.clone()));
-        }
-        // The core's own folder holds its state and the engine's, which a command's undo must never roll back.
-        if own.as_ref().is_some_and(|o| p.starts_with(o)) {
-            continue;
         }
         if !found.iter().any(|r| r.path == root.path) {
             found.push(root);
@@ -413,7 +414,7 @@ fn snapshot(
         .git
         .then(|| git(&root.path, &["rev-parse", "-q", "--verify", "HEAD"]))
         .flatten();
-    let (repo, tracked) = match head {
+    let repo = match head {
         Some(head) => {
             // A failed stash (a merge in conflict) is not a clean tree: nothing is kept, so the command asks.
             let stash = git(&root.path, &["stash", "create"]).ok_or_else(|| {
@@ -432,24 +433,15 @@ fn snapshot(
                 ))
             })?;
             let branch = git(&root.path, &["symbolic-ref", "-q", "--short", "HEAD"]);
-            let tracked: HashSet<PathBuf> = git(&root.path, &["ls-files", "-z"])
-                .unwrap_or_default()
-                .split('\0')
-                .filter(|n| !n.is_empty())
-                .map(PathBuf::from)
-                .collect();
-            (
-                Some(Repo {
-                    head,
-                    branch,
-                    stash,
-                    reference,
-                    index: index_digest(&root.path),
-                }),
-                tracked,
-            )
+            Some(Repo {
+                head,
+                branch,
+                stash,
+                reference,
+                index: index_digest(&root.path),
+            })
         }
-        None => (None, HashSet::new()),
+        None => None,
     };
     let last: HashMap<PathBuf, File> = fs::read(latest(kept, &root.path))
         .ok()
@@ -459,7 +451,15 @@ fn snapshot(
         .map(|f| (f.path.clone(), f))
         .collect();
     let mut files = Vec::new();
-    let walked = walk(&root.path, root.git, &mut |rel, meta| {
+    let leave = Leave::of(&root.path, root.git, kept.parent());
+    // Git holds the bytes of a tracked file only where there is a commit to put the tree back on.
+    let none = HashSet::new();
+    let tracked = if repo.is_some() {
+        &leave.tracked
+    } else {
+        &none
+    };
+    let walked = walk(&root.path, &leave, &mut |rel, meta| {
         budget.entry()?;
         let mut file = describe(&root.path, rel, meta)?;
         if file.kind == Kind::File && !tracked.contains(rel) {
@@ -509,11 +509,66 @@ fn same(a: &File, b: &File) -> bool {
         && a.inode == b.inode
 }
 
-/// Visits `root` and, for a folder, everything under it, parents first, by path under the root. The root's own
-/// `.git` is left out, and in a work tree the folders of [`REBUILT`] too; a symlink is not followed.
+/// What a walk leaves out besides the root's own `.git`: the core's own folder, and in a work tree what sits in a
+/// [`REBUILT`] folder, unless git tracks it.
+struct Leave {
+    git: bool,
+    /// The core's own folder under the root, when the root holds it.
+    own: Option<PathBuf>,
+    tracked: HashSet<PathBuf>,
+    tracked_dirs: HashSet<PathBuf>,
+}
+
+impl Leave {
+    fn of(root: &Path, git: bool, own: Option<&Path>) -> Self {
+        let tracked: HashSet<PathBuf> = if git {
+            self::git(root, &["ls-files", "-z"])
+                .unwrap_or_default()
+                .split('\0')
+                .filter(|n| !n.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let tracked_dirs = tracked
+            .iter()
+            .flat_map(|t| t.ancestors().skip(1).map(Path::to_owned))
+            .filter(|d| !d.as_os_str().is_empty())
+            .collect();
+        let own = own
+            .map(|o| fs::canonicalize(o).unwrap_or_else(|_| o.to_owned()))
+            .and_then(|o| o.strip_prefix(root).ok().map(Path::to_owned))
+            .filter(|o| !o.as_os_str().is_empty());
+        Self {
+            git,
+            own,
+            tracked,
+            tracked_dirs,
+        }
+    }
+
+    fn out(&self, rel: &Path, dir: bool) -> bool {
+        if self.own.as_deref() == Some(rel) {
+            return true;
+        }
+        self.git
+            && rel
+                .components()
+                .any(|c| REBUILT.iter().any(|r| c.as_os_str() == *r))
+            && !if dir {
+                self.tracked_dirs.contains(rel)
+            } else {
+                self.tracked.contains(rel)
+            }
+    }
+}
+
+/// Visits `root` and, for a folder, everything under it, parents first, by path under the root, leaving out what
+/// `leave` says; a symlink is not followed.
 fn walk(
     root: &Path,
-    git: bool,
+    leave: &Leave,
     visit: &mut dyn FnMut(&Path, &fs::Metadata) -> Result<(), Unkept>,
 ) -> Result<(), Unkept> {
     let meta = match root.symlink_metadata() {
@@ -539,16 +594,14 @@ fn walk(
         names.sort();
         for name in names {
             let child = rel.join(&name);
-            if (rel.as_os_str().is_empty() && name == ".git")
-                || (git && REBUILT.iter().any(|r| name == *r))
-            {
+            if rel.as_os_str().is_empty() && name == ".git" {
                 continue;
             }
             let path = root.join(&child);
             let Ok(meta) = path.symlink_metadata() else {
                 continue;
             };
-            if !kept_kind(&meta) {
+            if !kept_kind(&meta) || leave.out(&child, meta.is_dir()) {
                 continue;
             }
             visit(&child, &meta)?;
@@ -558,6 +611,25 @@ fn walk(
         }
     }
     Ok(())
+}
+
+/// Everything under `dir` as it is on disk, nothing left out, by path under the scope's root.
+fn everything_under(root: &Path, dir: &Path) -> Vec<(PathBuf, fs::Metadata)> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_owned()];
+    while let Some(rel) = pending.pop() {
+        for e in fs::read_dir(at(root, &rel)).into_iter().flatten().flatten() {
+            let child = rel.join(e.file_name());
+            let Ok(meta) = at(root, &child).symlink_metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                pending.push(child.clone());
+            }
+            found.push((child, meta));
+        }
+    }
+    found
 }
 
 /// A folder, a file or a symlink: a device, a pipe or a socket holds nothing to keep.
@@ -748,7 +820,7 @@ fn index_digest(repo: &Path) -> String {
     ))
 }
 
-fn state(root: &Root) -> Option<State> {
+fn state(root: &Root, own: Option<&Path>) -> Option<State> {
     let repo = root.git.then(|| RepoState {
         head: git(&root.path, &["rev-parse", "-q", "--verify", "HEAD"]),
         branch: git(&root.path, &["symbolic-ref", "-q", "--short", "HEAD"]),
@@ -756,11 +828,14 @@ fn state(root: &Root) -> Option<State> {
     });
     let most = Caps::from_env().files.saturating_mul(2);
     let mut files = Vec::new();
-    walk(&root.path, root.git, &mut |rel, meta| {
+    let leave = Leave::of(&root.path, root.git, own);
+    walk(&root.path, &leave, &mut |rel, meta| {
         if files.len() >= most {
             return Err(Unkept::TooLarge);
         }
-        files.push(describe(&root.path, rel, meta)?);
+        let mut file = describe(&root.path, rel, meta)?;
+        file.tracked = file.kind == Kind::File && leave.tracked.contains(rel);
+        files.push(file);
         Ok(())
     })
     .ok()?;
@@ -774,7 +849,11 @@ fn after_path(kept: &Path, id: Uuid) -> PathBuf {
 /// Records how each root looks once the command ended, which an undo compares with, and gives a digest per root
 /// for the decision row; `None` for a root that could not be read whole.
 pub fn prints(kept: &Path, handle: &Handle) -> Vec<Option<String>> {
-    let states: Vec<Option<State>> = handle.roots.iter().map(state).collect();
+    let states: Vec<Option<State>> = handle
+        .roots
+        .iter()
+        .map(|r| state(r, kept.parent()))
+        .collect();
     if let Err(e) = write_json(&after_path(kept, handle.id), &states) {
         eprintln!(
             "lina-core: keep: could not record how {} ended: {e}",
@@ -833,7 +912,9 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
     let mut plans = Vec::new();
     let mut changed = Vec::new();
     for (i, (scope, root)) in snapshot.scopes.iter().zip(&handle.roots).enumerate() {
-        let (Some(after), Some(now)) = (after.get(i).cloned().flatten(), state(root)) else {
+        let (Some(after), Some(now)) =
+            (after.get(i).cloned().flatten(), state(root, kept.parent()))
+        else {
             changed.push(scope.root.clone());
             continue;
         };
@@ -875,12 +956,28 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
                 changed.push(at(&scope.root, p));
             }
         }
+        // A folder the undo removes or replaces goes with everything in it, so all of that must be the command's.
+        for p in &undone {
+            let replaces_dir = is.get(p.as_path()).is_some_and(|f| f.kind == Kind::Dir)
+                && was.get(p.as_path()).is_none_or(|f| f.kind != Kind::Dir);
+            if !replaces_dir {
+                continue;
+            }
+            for (q, meta) in everything_under(&scope.root, p) {
+                let ok = describe(&scope.root, &q, &meta)
+                    .is_ok_and(|d| alike(left.get(q.as_path()).copied(), Some(&d)));
+                if !ok {
+                    changed.push(at(&scope.root, &q));
+                }
+            }
+        }
         if by_git && now.repo != after.repo {
             changed.push(scope.root.clone());
         }
         let files: Vec<(PathBuf, Option<File>)> = undone
             .into_iter()
-            .filter(|p| !(by_git && is_tracked(p)))
+            // What git tracked before the command is git's to put back; anything else the store puts back or removes.
+            .filter(|p| !(by_git && was.get(p.as_path()).is_some_and(|f| f.tracked)))
             .map(|p| {
                 let was = was.get(p.as_path()).map(|f| (*f).clone());
                 (p, was)

@@ -300,6 +300,38 @@ fn folders_a_build_makes_again_are_left_out_of_a_work_tree_and_nothing_else() {
 }
 
 #[test]
+fn a_tracked_file_in_a_folder_named_like_build_output_comes_back() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[("build/config.py", "tracked"), ("build/out.o", "artifact")]);
+    room.sh("git add -f build/config.py && git commit -qm build");
+    let [before, ran, undone] = room.round("echo broken > build/config.py");
+    assert_ne!(before["build/config.py"], ran["build/config.py"]);
+    assert_eq!(before, undone);
+}
+
+#[test]
+fn an_undo_never_removes_what_was_added_under_a_folder_the_command_made() {
+    let room = Room::new();
+    room.put(TREE);
+    let mut handle = room.kept("mkdir -p made/deep && echo x > made/deep/x");
+    room.sh("mkdir -p made/deep && echo x > made/deep/x");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("echo newer > made/newer.txt && mkdir -p made/node_modules && echo dep > made/node_modules/d");
+    let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else {
+        panic!("removed a folder holding newer files")
+    };
+    assert!(
+        paths.contains(&room.work.join("made/newer.txt")),
+        "{paths:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(room.work.join("made/newer.txt")).unwrap(),
+        "newer\n"
+    );
+}
+
+#[test]
 fn a_file_kept_before_is_not_stored_again() {
     let room = Room::new();
     room.put(TREE);
@@ -446,6 +478,50 @@ fn reads_the_scratch_folder_the_home_and_the_store_are_not_kept() {
     ));
     assert!(matches!(
         command("rm -rf /", &room.place()),
+        Err(Unkept::Inside(_))
+    ));
+}
+
+#[test]
+fn a_work_tree_that_holds_the_cores_folder_is_kept_without_it() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[("notes.txt", "old notes")]);
+    let kept = room.work.join("state/kept");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(room.work.join("state/engine.db"), "engine").unwrap();
+    let place = Place {
+        workdir: &room.work,
+        home: Some(&room.home),
+        scratch: Some(&room.scratch),
+        kept: &kept,
+    };
+    let mut handle = command("echo new > notes.txt", &place).unwrap().unwrap();
+    let snapshot = read_snapshot(&kept, handle.id).unwrap();
+    assert!(
+        !snapshot.scopes[0]
+            .files
+            .iter()
+            .any(|f| f.path.starts_with("state")),
+        "{snapshot:?}"
+    );
+    room.sh("echo new > notes.txt");
+    handle.after = Some(prints(&kept, &handle));
+    room.sh("echo moved > state/engine.db");
+    restore(&kept, &handle).unwrap();
+    assert_eq!(
+        fs::read_to_string(room.work.join("notes.txt")).unwrap(),
+        "old notes"
+    );
+    assert_eq!(
+        fs::read_to_string(room.work.join("state/engine.db")).unwrap(),
+        "moved\n"
+    );
+    assert!(matches!(
+        command(
+            &format!("rm -rf {}", room.work.join("state").display()),
+            &place
+        ),
         Err(Unkept::Inside(_))
     ));
 }

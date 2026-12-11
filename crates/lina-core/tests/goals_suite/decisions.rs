@@ -175,6 +175,66 @@ async fn a_kept_delete_is_undone_from_its_row_byte_for_byte_and_never_over_a_new
     assert_eq!(st, 403);
 }
 
+/// Every decision row, whole, as text.
+async fn rows(s: &Store) -> String {
+    s.shared(async |tx| {
+        let r = tx
+            .query(
+                "SELECT row_to_json(d)::text FROM permissions.decisions d ORDER BY decision_id",
+                &[],
+            )
+            .await?;
+        Ok(r.iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_kept_copy_s_rows_and_undo_answers_name_paths_never_what_the_files_hold() {
+    let db = db_init("decisions_contents", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "decisions_contents");
+    let s = store(&db, 2).await;
+    let work = tmp_dir("decisions_contents_work");
+    let secrets = [
+        "API_KEY=sk-kept-never-shown-4417",
+        "the owner's private note 9182",
+    ];
+    fs::write(work.join(".env"), secrets[0]).unwrap();
+    fs::write(work.join("notes.txt"), secrets[1]).unwrap();
+    let shown = |text: &str| {
+        secrets
+            .iter()
+            .chain(&["sk-newer-never-shown-5520"])
+            .any(|x| text.contains(x))
+    };
+
+    let (id, handle) = kept(&s, &core, &work, "rm -f .env notes.txt").await;
+    fs::remove_file(work.join(".env")).unwrap();
+    fs::remove_file(work.join("notes.txt")).unwrap();
+    settle(&s, &core, id, &handle).await;
+    fs::write(work.join(".env"), "API_KEY=sk-newer-never-shown-5520").unwrap();
+    let (st, body) = undo(&core, id).await;
+    assert_eq!(st, 409, "{body}");
+    assert!(
+        body.to_string().contains(".env") && !shown(&body.to_string()),
+        "{body}"
+    );
+
+    fs::remove_file(work.join(".env")).unwrap();
+    let (st, body) = undo(&core, id).await;
+    assert_eq!(st, 200, "{body}");
+    assert!(!shown(&body.to_string()), "{body}");
+    assert_eq!(fs::read_to_string(work.join(".env")).unwrap(), secrets[0]);
+    let all = rows(&s).await;
+    let root = fs::canonicalize(&work).unwrap().display().to_string();
+    assert!(all.contains(&root) && !shown(&all), "{all}");
+}
+
 #[tokio::test]
 async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_row() {
     let db = db_init("decisions_sweep", &["alpha"]);
