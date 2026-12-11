@@ -3,12 +3,12 @@
 The release after `v0.0.1-alpha.1` gives the store, the node program, the token header and some routes the
 names of [ARCHITECTURE.md](../ARCHITECTURE.md) (store migrations `0204` to `0208`;
 [services/store/renames.tsv](../services/store/renames.tsv) maps every store name). The server and its nodes change
-together: nothing answers an old name. Follow the upgrade steps of the [README](../README.md#upgrade), and do these
+together: nothing answers an old name. Follow the upgrade steps in [docs/install.md](install.md#upgrade), and do these
 once with them:
 
 1. **Stop the nodes, then the server.** Wait until no run is running, stop the service of each node (the program
    there is still `lina-runner`), then stop `lina-server`.
-2. **Back up the store** (step 2 of the README) and copy each node's `~/.lina-runner/state.json` aside.
+2. **Back up the store** (step 2 of [docs/install.md](install.md#upgrade)) and copy each node's `~/.lina-runner/state.json` aside.
 3. **Compare every table's row count before and after.** `data report before-<version>.json` (step 2) holds each
    table's row count and a digest of its rows. After `migrate`, `data report after-<version>.json --before
    before-<version>.json` (step 4) compares each table with the one it became. Expect `verdict: changed` with no
