@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::Question;
+use crate::events;
 use crate::goals::{self, EndedBy, NewTodo, OpenedBy};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::point;
@@ -223,6 +224,8 @@ impl Todo {
                 ..
             }
         );
+        // Under the goals lock, so a question asked at the same time sees this one's card (crate::goals::todo_open).
+        tx.execute(events::LOCK, &[]).await?;
         let held = asking && query_bool(tx, CARD_OPEN, &[&prefix(*conversation)]).await?;
         let new = NewTodo {
             goal: None,

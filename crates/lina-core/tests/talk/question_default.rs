@@ -218,3 +218,29 @@ async fn a_to_do_asked_again_with_options_goes_ahead_like_a_new_one() {
         "the to-do asked again with options took no wait"
     );
 }
+
+#[tokio::test]
+async fn two_questions_asked_in_one_reply_show_one_card() {
+    let day =
+        r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"}"#;
+    let room = r#"{"question": "Which room?", "choices": ["A", "B"], "recommend": "A"}"#;
+    let both = Reply::Said(
+        vec![],
+        vec![
+            raw_call("call_day", "clarify", day),
+            raw_call("call_room", "clarify", room),
+        ],
+    );
+    let (db, _m, core) = start_alpha(
+        "question_default_same_reply",
+        rs! { both, says("I asked.") },
+    );
+    ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
+    let shown: i64 = q1(
+        &db,
+        "SELECT count(*) FROM goals.todos WHERE shown_at IS NOT NULL",
+        &[],
+    )
+    .await;
+    assert_eq!(shown, 1, "two question cards are shown at once");
+}

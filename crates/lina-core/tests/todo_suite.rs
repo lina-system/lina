@@ -2327,3 +2327,31 @@ async fn a_question_that_goes_ahead_in_its_goal_stops_its_conversation_wait() {
         "a question that went ahead in its goal still waits to go ahead again"
     );
 }
+
+#[tokio::test]
+async fn a_question_the_person_answered_and_reopened_does_not_go_ahead_on_its_old_wait() {
+    let (_db, s) = store("todo_default_reopened").await;
+    let key = format!("question:{}:day", Uuid::new_v4());
+    let opts = ["Monday".to_owned(), "Tuesday".to_owned()];
+    let mut new = new_todo(None, None, "Which day?", &opts);
+    (new.recommend, new.once_key) = ("Monday", Some(key.as_str()));
+    let todo = insert_todo(&s, new).await;
+    let at = SystemTime::now();
+    shared(&s, async |tx| {
+        goals::todo_wait(tx, todo, at).await?;
+        goals::todo_answer(tx, todo, goals::Answer::Option("Tuesday")).await?;
+        goals::todo_reopen(tx, todo).await.map(|_| ())
+    })
+    .await;
+    assert!(goals::go_ahead(&s, DateTime::from(at)).await.is_empty());
+    let state: String = one_id(
+        &s,
+        "SELECT state FROM goals.todos WHERE todo_id = $1",
+        todo.0,
+    )
+    .await;
+    assert_eq!(
+        state, "open",
+        "the reopened question went ahead on its old wait"
+    );
+}
