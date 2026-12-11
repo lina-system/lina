@@ -1193,3 +1193,23 @@ async fn goal_end_skips_goal_no_longer_done_or_stopped() {
     assert_eq!(ended, [gid]);
     server.abort();
 }
+
+#[tokio::test]
+async fn a_dropped_task_reaches_the_next_wake_with_its_reason() {
+    let why = "The vendors are listed already.";
+    let drop = json!({"drop": [{"task": 1, "why": why}]});
+    let replies = vec![
+        ("goal", call("plan", drop)),
+        ("goal", text("I dropped the task.")),
+        ("goal", text("Nothing more to do.")),
+    ];
+    let g = goal_box("goal_dropped_why", replies).await;
+    g.runner.take_exit(BLOCKED).await;
+    wait_asked(&g.magpie, "goal", 3).await;
+    let line = format!("1. Collect vendors [dropped: {why}] done when:");
+    assert!(
+        wake_msg(&g.magpie, 2).contains(&line),
+        "{}",
+        wake_msg(&g.magpie, 2)
+    );
+}
