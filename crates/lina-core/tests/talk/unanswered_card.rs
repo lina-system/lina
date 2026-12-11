@@ -93,14 +93,14 @@ async fn unanswered_cards_and_clarify_flows() {
         );
     }
     {
-        let a = json!({"question": "Pay the deposit?", "judgement": true});
+        let a = json!({"question": "Pay the deposit?", "recommend": "Pay it", "judgement": true});
         let (_db, _m, core) = start_alpha(
             "unanswered_card_judgement",
             rs! { call1("call_clarify", "clarify", a), says("I asked.") },
         );
         assert!(left_unanswered(&core).await.1["todo"]["judgement"] == true);
     }
-    // 2. Answering as_recommended or typing later answers todo and opens turn.
+    // 2. Answering as_recommended answers the todo and opens a turn; typing something else lets it go ahead.
     {
         let (_db, m, core) = start_alpha("unanswered_card_answer", clarifies());
         let (_, todo) = left_unanswered(&core).await;
@@ -114,14 +114,21 @@ async fn unanswered_cards_and_clarify_flows() {
     {
         let (_db, m, core) = start_alpha("unanswered_card_typed", clarifies());
         let (_, todo) = left_unanswered(&core).await;
+        // Words that are not one of its options do not answer the card (lina#112): it goes ahead on its
+        // recommendation, and the turn of those words is told so.
         let typed = say(&core, "Friday, please.").await;
         ev_end(&typed, "run.completed done");
         let sent = m.requests();
-        assert!(sent.len() == 3 && last_said(&sent[2]).ends_with("\n\nFriday, please."));
+        let told = sent[2].body.to_string();
+        assert!(
+            sent.len() == 3 && told.contains("Friday, please."),
+            "{told}"
+        );
+        assert!(last_said(&sent[2]).contains("went ahead on your recommendation: Friday"));
         assert_done_item(
             &item_json(&core, vs(&todo, "id")).await,
-            "person",
-            json!("Friday, please."),
+            "core",
+            json!("Friday"),
         );
     }
     // 3. Clarify options, recommend, limits, stop withdrawal, and multi-sentence refusal.

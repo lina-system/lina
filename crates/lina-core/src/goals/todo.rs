@@ -40,7 +40,7 @@ macro_rules! due {
             GROUP BY rule.ceiling),
         due AS (
             SELECT w.todo_id, w.keeper, w.created_at FROM goals.todos w JOIN slot ON w.created_at <= slot.at
-            WHERE w.state = 'open' AND w.shown_at IS NULL
+            WHERE w.state = 'open' AND w.shown_at IS NULL AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
             ORDER BY w.created_at, w.todo_id
             LIMIT (SELECT n FROM room)) "
     };
@@ -114,8 +114,14 @@ const ASKED: &str = "SELECT todo_id FROM goals.todos
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id LIMIT 1";
 const DUE: &str = "UPDATE goals.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
-const STATE: &str =
-    "SELECT state, options, recommend, goal_id, judgement FROM goals.todos WHERE todo_id = $1";
+const STATE: &str = "SELECT state, options, recommend, goal_id, judgement,
+        coalesce(state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> '', false)
+    FROM goals.todos WHERE todo_id = $1";
+/// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
+const UNDEFAULT: &str =
+    "UPDATE goals.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
+    WHERE todo_id = $1 AND state = 'done' AND ended_by = 'core' AND answer = recommend";
+const CORRECTED: &str = "UPDATE goals.todos SET note = $2 WHERE todo_id = $1 AND goal_id IS NULL";
 const IS_ITEM: &str = "SELECT EXISTS (SELECT FROM goals.items WHERE item_id = $1)";
 const RECOMMENDED: &str = "SELECT todo_id, recommend FROM goals.todos
     WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement
@@ -129,8 +135,7 @@ const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgeme
     WHERE todo_id = $1 AND keeper = $2 AND state = 'open' AND once_key IS NULL AND opened_by = 'agent'
         AND cardinality(options) > 0 AND options @> $3 AND options <@ $3";
 const ADOPT: &str = "UPDATE goals.todos
-    SET goal_id = coalesce(goal_id, $2), task_id = coalesce(task_id, $3), judgement = judgement OR $4,
-        auto_at = CASE WHEN $4 THEN NULL ELSE auto_at END
+    SET goal_id = coalesce(goal_id, $2), task_id = coalesce(task_id, $3), judgement = judgement OR $4
     WHERE todo_id = $1
         AND (goal_id IS NULL AND $2::uuid IS NOT NULL OR task_id IS NULL AND $3::uuid IS NOT NULL
              OR NOT judgement AND $4)
@@ -475,6 +480,9 @@ pub async fn todo_close(
     {
         crate::permissions::ask::todo::answered(tx, once_key, row.get(4), words).await?;
     }
+    if let Some(once_key) = row.get::<_, Option<&str>>(3) {
+        crate::permissions::ask::todo::show_next(tx, once_key).await?;
+    }
     if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
         let goal = GoalId(goal);
         touch(tx, goal).await?;
@@ -518,7 +526,7 @@ pub fn question_wait() -> std::time::Duration {
 }
 
 /// Has the open question `todo` go ahead on its recommendation at `until` when nobody answers it before. The store
-/// refuses it on a question at the gate: a judgement, an approval card, a matching of people's accounts.
+/// refuses it on a question at the gate: an approval card or a matching of people's accounts.
 pub async fn todo_wait(
     tx: &Transaction<'_>,
     todo: TodoId,
@@ -552,6 +560,7 @@ pub async fn todo_default(
     let (what, recommend): (&str, &str) = (row.get(1), row.get(2));
     if let Some(once_key) = row.get::<_, Option<&str>>(3) {
         crate::permissions::ask::todo::answered(tx, once_key, row.get(4), recommend).await?;
+        crate::permissions::ask::todo::show_next(tx, once_key).await?;
     }
     let goal = row.get::<_, Option<Uuid>>(0).map(GoalId);
     if let Some(goal) = goal {
@@ -646,7 +655,8 @@ pub async fn todo_answer(
             Answered::Unknown
         });
     };
-    if row.get::<_, &str>(0) != "open" {
+    let defaulted: bool = row.get(5);
+    if row.get::<_, &str>(0) != "open" && !(defaulted && !matches!(answer, Answer::Rest)) {
         return Ok(Answered::NotOpen);
     }
     let answer = match answer {
@@ -670,7 +680,15 @@ pub async fn todo_answer(
     };
     let rest = matches!(answer, Answer::Rest);
     let mut ended = Vec::new();
+    if defaulted {
+        exec(tx, UNDEFAULT, &[&todo.0]).await?;
+    }
     person_close(tx, todo, closing, rest, &mut ended).await?;
+    // On a goal the decision rows record the correction (crate::goals::todo_close); elsewhere the to-do does.
+    if defaulted && closing != recommend {
+        let note = format!("corrects the default: {recommend}");
+        exec(tx, CORRECTED, &[&todo.0, &note]).await?;
+    }
     if let (true, Some(goal)) = (rest, row.get::<_, Option<Uuid>>(3)) {
         for other in tx.query(RECOMMENDED, &[&goal, &todo.0]).await? {
             person_close(tx, TodoId(other.get(0)), other.get(1), rest, &mut ended).await?;

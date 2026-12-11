@@ -1576,7 +1576,7 @@ async fn a_held_judgement_asked_again_to_be_shown_at_once_is_and_leaves_the_days
     let uq = "UPDATE goals.goals SET wakes = 1 WHERE goal_id = $1";
     exec(&s, uq, &[&goal.0]).await;
     let same = json!({"what": "Which top, then?", "why": "The order waits on it.", "judgement": true,
-        "options": options, "same_as": top.0.to_string(), "due": day.to_string()});
+        "options": options, "recommend": options[0], "same_as": top.0.to_string(), "due": day.to_string()});
     let (a0, a1) = (
         asks(0, "Pay the deposit?", true, None),
         asks(1, "Pay the deposit?", true, Some(day)),
@@ -1984,11 +1984,9 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
 }
 
 #[tokio::test]
-async fn an_agents_judgement_with_choices_and_no_recommendation_opens_holds_its_twin_and_is_told_when_answered()
- {
+async fn an_agents_judgement_with_choices_opens_holds_its_twin_and_is_told_when_answered() {
     let (db, s) = store("todo_twin_no_recommendation").await;
-    // Only a judgement may leave the recommendation out (lina#112).
-    let open = json!({"what": WHAT, "why": WAIT, "options": [EARLIER, LATER], "judgement": true});
+    let open = json!({"what": WHAT, "why": WAIT, "options": [EARLIER, LATER], "recommend": EARLIER, "judgement": true});
     let r0 = next_call("todo_open", open.clone());
     let mut replies = VecDeque::from([r0, next_call("todo_open", open), text("Left.")]);
     let m = Magpie::answering(move |_| replies.pop_front().unwrap_or_else(|| text("Noted.")));
@@ -1999,7 +1997,7 @@ async fn an_agents_judgement_with_choices_and_no_recommendation_opens_holds_its_
     let held_msg = twin_held(todo, "your conversation");
     assert!(todos(&s).await.len() == 1 && result_of(&m, "app", 2)["held"] == held_msg);
     let read = read_item(&c, todo).await;
-    assert!(read["todo"]["opened_by"] == "agent" && read["todo"].get("recommend").is_none());
+    assert!(read["todo"]["opened_by"] == "agent" && read["todo"]["recommend"] == EARLIER);
     assert!(read["todo"]["options"] == json!([EARLIER, LATER]));
 
     answer(&c, todo, json!({"option": LATER})).await;
@@ -2074,7 +2072,7 @@ async fn a_question_nobody_answers_goes_ahead_once_on_its_recommendation_and_the
         )]
     );
 
-    // The gate waits for the person: the store takes no time on a judgement, an approval card or a matching of accounts.
+    // The gate waits for the person: the store takes no time on an approval card or a matching of accounts.
     let waits = |new: NewTodo<'static>, approval: bool| {
         let s = s.clone();
         async move {
@@ -2107,8 +2105,8 @@ async fn a_question_nobody_answers_goes_ahead_once_on_its_recommendation_and_the
         ..new_todo(None, None, "Same person?", &OPTS)
     };
     assert!(
-        waits(judgement, false).await.is_err(),
-        "a judgement took a time"
+        waits(judgement, false).await.is_ok(),
+        "a judgement goes ahead like any other question"
     );
     assert!(
         waits(approval, true).await.is_err(),

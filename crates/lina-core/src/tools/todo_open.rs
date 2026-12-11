@@ -51,7 +51,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     let mut parameters = obj!({
         "what": {"type": "string", "description": "What the person must do or decide, as one short line"},
         "why": {"type": "string", "description": "Why it is needed: what waits on it"},
-        "recommend": {"type": "string", "description": "One of the options when options are given, when there is real ground for it. Leave it out otherwise."},
+        "recommend": {"type": "string", "description": "The option the work goes on with when nobody answers; needed whenever options are given"},
         "options": {"type": "array", "items": {"type": "string"}, "description": "The answers you offer, for a decision; leave out for a plain to-do"},
         "due": {"type": "string", "description": "The date it is due, YYYY-MM-DD"},
         "material": {"type": "string", "description": "What the person needs at hand to answer: the facts, links, drafts"},
@@ -71,7 +71,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     let ctx = Ctx::new(needs);
     tools.add(
         "todo_open",
-        "Put a to-do on the person: a decision, an answer or an action only they can give. It is the only way to ask the person something that outlives this turn. Always give the reason. Give your recommendation when you have real ground for one, and leave `recommend` out when you do not. A decision you already keep open with the same choices is not opened again until you say which it is. The same what as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell the person the recommendation as your own, with its reason, or not at all, never as something this tool asked for. A decision a goal of yours needs is asked here, on that goal, as one card the goal session sees, never with clarify; from your conversation, name the goal with `goal`. When the person asked for this on their list, set own true and leave out the reason, the choices, the recommendation and judgement; a due day they said as tomorrow is taken from the day line of the prompt.",
+        "Put a to-do on the person: a decision, an answer or an action only they can give. It is the only way to ask the person something that outlives this turn. Always give the reason. A decision with options always carries `recommend`, the option the work goes on with when nobody answers: in a goal's session at once, from your conversation after a short wait; the to-do stays open for a later answer. A decision you already keep open with the same choices is not opened again until you say which it is. The same what as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell the person the recommendation as your own, with its reason, or not at all, never as something this tool asked for. A decision a goal of yours needs is asked here, on that goal, as one card the goal session sees, never with clarify; from your conversation, name the goal with `goal`. When the person asked for this on their list, set own true and leave out the reason, the choices, the recommendation and judgement; a due day they said as tomorrow is taken from the day line of the prompt.",
         parameters,
         Step::TodoList,
         Some(BUDGET),
@@ -123,8 +123,8 @@ fn checked(a: &Arguments, with_person: bool) -> Result<Option<NaiveDate>, Value>
         );
     } else {
         ensure!(
-            a.options.is_empty() || a.judgement,
-            "a decision with options needs recommend, the option the work goes on with when nobody answers; only a judgement may leave it out"
+            a.options.is_empty(),
+            "a decision with options needs recommend, the option the work goes on with when nobody answers"
         );
     }
     let bad = |d: &str| err(format!("due '{d}' is not a date of the form YYYY-MM-DD"));
@@ -239,7 +239,7 @@ async fn open(
     };
     // Outside the gate a question goes ahead on its recommendation (lina#112): at once in a goal's session, which
     // stays open for the person, and from a conversation when nobody answers before the wait is over.
-    let go_on_with = (!args.judgement && !new.recommend.is_empty()).then_some(new.recommend);
+    let go_on_with = (!new.recommend.is_empty()).then_some(new.recommend);
     if let Some(recommend) = go_on_with {
         match &conv_goal {
             Some(g) => goals::went_ahead(tx, g.id, todo, &args.what, recommend).await?,
