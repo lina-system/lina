@@ -281,5 +281,3 @@ Under Principle 6, owners attach optional extensions as needed, and LINA runs no
 - **Connectors (external services and MCP servers).** Integration bridges to external services such as mail, calendars, external GitHub, document or note tools, and local MCP servers. Once the owner approves connection via OAuth or tokens, `permissions` stores credentials out of model sight and restricts visibility per agent allowlist. Outbound writes or external mutations pass through `permissions` first, and every response enters strictly as untrusted external data under Principle 8.
 - **Third-party plugins.** External work-kit packages installed with owner approval and pinned versions, restricted strictly to isolated container-slot nodes rather than whole-device nodes.
 - **Owner custom skills.** Custom procedures registered and approved directly by the owner for personal workflows. They live in owner storage separate from the code-released built-in library, cannot be created or edited autonomously by models, and always yield to Base rules on conflict.
-
-<!-- deliberate negative test for CI #637 -->

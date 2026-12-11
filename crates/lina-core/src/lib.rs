@@ -24,12 +24,3 @@ pub mod talk;
 mod tools;
 pub mod wire;
 pub mod world;
-
-
-#[cfg(test)]
-mod deliberate_ci_negative_tests {
-    #[test]
-    fn deliberate_failure_for_ci_verification() {
-        assert_eq!(1, 2);
-    }
-}

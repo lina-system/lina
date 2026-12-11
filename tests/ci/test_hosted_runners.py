@@ -64,7 +64,3 @@ def test_check_names_do_not_expose_external_tool_names():
         lowered = name.lower()
         for tool in FORBIDDEN_CHECK_TOOLS:
             assert tool not in lowered, f"check name {name!r} exposes external tool {tool!r}"
-
-
-def test_deliberate_ci_negative_failure():
-    assert False, "deliberate negative test for #637"
