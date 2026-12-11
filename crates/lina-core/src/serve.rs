@@ -54,7 +54,7 @@ use crate::{
     removal,
     services::{AppTools, Services},
     store::{self, AgentId, OwnerStore, Store, StoreError, Transaction},
-    talk::{run::Engine, shells::Shells, steer::Steers},
+    talk::{run::Engine, running::Running, shells::Shells, steer::Steers},
 };
 
 /// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
@@ -238,6 +238,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             home: core.home,
             model: core.model.recording(core.store.clone()),
             refine: Notify::new(),
+            running: Running::default(),
             secrets: core.secrets,
             shells: Shells::default(),
             steers: Steers::default(),

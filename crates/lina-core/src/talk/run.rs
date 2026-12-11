@@ -31,6 +31,7 @@ use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
+use crate::talk::running::Running;
 use crate::talk::split::{Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
 use crate::wire::before;
@@ -243,6 +244,7 @@ struct Setup {
 
 struct Stream<'a> {
     frames: &'a UnboundedSender<Frame>,
+    running: &'a Running,
     turn: &'a Turn,
     talk: bool,
     scope: Option<Uuid>,
@@ -276,9 +278,10 @@ pub(crate) fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
 }
 
 impl<'a> Stream<'a> {
-    fn new(frames: &'a UnboundedSender<Frame>, turn: &'a Turn) -> Self {
+    fn new(frames: &'a UnboundedSender<Frame>, running: &'a Running, turn: &'a Turn) -> Self {
         Self {
             frames,
+            running,
             turn,
             talk: false,
             scope: None,
@@ -351,6 +354,7 @@ impl<'a> Stream<'a> {
                 } => {
                     if self.late.is_none() {
                         self.said.remove(id);
+                        self.running.stored(self.turn.conversation, id);
                     }
                     answer = true;
                     calls.extend(made);
@@ -390,17 +394,23 @@ impl<'a> Stream<'a> {
                     let id = lines::uid(&self.turn.agent, self.turn.conversation, answer, *bubbles);
                     *bubbles += 1;
                     self.started.insert(id.clone());
+                    if self.scope.is_none() {
+                        self.running
+                            .start(self.turn.conversation, answer, id.clone());
+                    }
                     msg_started(id)
                 }
-                Piece::Text(delta) => Frame::AssistantDelta {
-                    message_id: lines::uid(
+                Piece::Text(delta) => {
+                    let message_id = lines::uid(
                         &self.turn.agent,
                         self.turn.conversation,
                         answer,
                         bubbles.saturating_sub(1),
-                    ),
-                    delta,
-                },
+                    );
+                    self.running
+                        .add(self.turn.conversation, &message_id, &delta);
+                    Frame::AssistantDelta { message_id, delta }
+                }
             };
             send(self.frames, frame);
         }
@@ -423,7 +433,7 @@ pub async fn run(
             start(services, engine, &turn, &frames).await
         } => Some(started),
     };
-    let mut stream = Stream::new(&frames, &turn);
+    let mut stream = Stream::new(&frames, &services.running, &turn);
     let (mut usage, mut stderr, mut said, mut kept) = (None, String::new(), None, None);
     let ended = match started {
         None => Ended::Stopped,
@@ -533,6 +543,7 @@ pub async fn run(
             end_frames(&frames, Frame::RunCancelled { message_id: last });
         }
     }
+    services.running.ended(turn.conversation);
 }
 
 async fn start(
