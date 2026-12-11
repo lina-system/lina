@@ -1,5 +1,6 @@
 import { useEffect } from "preact/hooks";
 import type { Item } from "../api/client";
+import { Glass } from "../kit/glass";
 import { cardOf, type Card } from "../model/card";
 import { SEP, W } from "../words";
 import { useActions } from "./actions";
@@ -42,9 +43,10 @@ export function ItemCard({ id, docked = false }: { id: string; docked?: boolean 
   const card = cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(id) });
   const { file } = card;
   const busy = actions.cardBusy(id);
-  const look = [card.folded && "is-folded", card.struck && "is-struck", card.mark.kind === "question" && "is-question", card.approval && "is-approval", docked && "is-docked"].filter(Boolean).join(" ");
+  const look = [card.folded && "is-folded", card.struck && "is-struck", card.mark.kind === "question" && "is-question", card.approval && "is-approval", docked && "is-docked glass"].filter(Boolean).join(" ");
   return (
     <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id} role={card.folded ? "group" : undefined} aria-label={card.folded ? (card.status ? `${card.title}${SEP}${card.status}` : card.title) : undefined}>
+      {docked ? <Glass radius={20} /> : null}
       <div class="item-card-row">
         <CardMark card={card} />
         <span class="item-card-text">

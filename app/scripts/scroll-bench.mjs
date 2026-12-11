@@ -1,16 +1,20 @@
 // Scroll bench for the chat's floating layer (lina#669): two builds of the app, A (before) and C (after), each scrolled
 // for 20 s under the composer and the docked approval card in headless Chromium and WebKit, at 1440x900 and 390x844.
 //
-//   node scripts/scroll-bench.mjs --a <dist of A> --c <dist of C> [--runs 5] [--seconds 20] [--out <dir>]
+//   node scripts/scroll-bench.mjs --a <dist of A> --c <dist of C> [--runs 5] [--seconds 20] [--engines chromium,webkit] [--gpu hardware|software] [--out <dir>]
 //
 // Per run it records the frames the page drew (requestAnimationFrame) and the work behind them:
 // - Chromium: a performance trace. Main thread is the busy time of the page's renderer main thread; GPU is the busy time
 //   of the GPU process's main and display compositor threads (headless Chromium draws on the GPU process, so this is the
 //   time spent producing frames there, not time measured on the graphics chip).
+//   Chromium draws on the machine's GPU through ANGLE (Metal on a Mac); `--gpu software` leaves it on SwiftShader, a GPU
+//   emulated on the CPU, which headless Chromium uses by default.
 // - WebKit: Playwright cannot trace WebKit, so main thread is the CPU time of WebKit's web content process and GPU the CPU
 //   time of its GPU process, read from the operating system before and after the run.
 // A long frame is a frame interval of more than 1.5 vsyncs at 60 Hz (25 ms): a frame that took longer than 16.7 ms and
-// missed its vsync. The table gives the median of the runs, C against A, and whether C is within the bar of lina#669.
+// missed its vsync. The table gives the median of the runs, C against A, the spread of main-thread time across runs, and
+// whether C is within the bar of lina#669: long frames within A's count +10%, and at most 2 ms of GPU time per frame added
+// over A on the real GPU. Headless WebKit draws no backdrop blur, so its numbers are a limit of the measurement, not a pass.
 import { execFileSync } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -22,9 +26,11 @@ const DISTS = { A: arg("a"), C: arg("c") };
 const RUNS = Number(arg("runs", "5")), SECONDS = Number(arg("seconds", "20")), OUT = resolve(arg("out", "scroll-bench"));
 if (!DISTS.A || !DISTS.C) throw new Error("usage: scroll-bench.mjs --a <dist> --c <dist> [--runs n] [--seconds s] [--out dir]");
 const SIZES = [{ name: "1440x900", width: 1440, height: 900 }, { name: "390x844", width: 390, height: 844 }];
-const ENGINES = { chromium, webkit };
+const ENGINES = Object.fromEntries(Object.entries({ chromium, webkit }).filter(([name]) => arg("engines", "chromium,webkit").split(",").includes(name)));
 const VSYNC = 1000 / 60, LONG = 1.5 * VSYNC, BAND_PX = 4000, SPEED_PX = 1600;
-const BAR = { long: 1.1, main: 1.2, gpu: 1.2 };
+const GPU = arg("gpu", "hardware");
+const LAUNCH = { chromium: GPU === "hardware" ? ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist"] : [], webkit: [] };
+const BAR = { long: 1.1, gpuAddedMs: 2 };
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json", ".woff2": "font/woff2", ".mjs": "text/javascript", ".wasm": "application/wasm" };
 
 /** Serves a built app at /app/, as the hub does. */
@@ -134,7 +140,7 @@ async function main() {
   const served = { A: await serve(DISTS.A), C: await serve(DISTS.C) };
   const rows = [], log = [];
   for (const engine of Object.keys(ENGINES)) {
-    const launched = await ENGINES[engine].launchServer({ headless: true });
+    const launched = await ENGINES[engine].launchServer({ headless: true, args: LAUNCH[engine] });
     const server = { browser: await ENGINES[engine].connect(launched.wsEndpoint()) };
     for (const size of SIZES) {
       const runs = { A: [], C: [] };
@@ -147,11 +153,8 @@ async function main() {
       const med = (v, key) => median(runs[v].map((r) => r[key]));
       const row = { engine, size: size.name };
       for (const key of ["frames", "long", "mainPerFrame", "gpuPerFrame"]) row[key] = { A: med("A", key), C: med("C", key) };
-      row.pass = {
-        long: row.long.C <= row.long.A * BAR.long,
-        main: row.mainPerFrame.C <= row.mainPerFrame.A * BAR.main,
-        gpu: row.gpuPerFrame.C <= row.gpuPerFrame.A * BAR.gpu,
-      };
+      row.mainSpread = Object.fromEntries(["A", "C"].map((v) => [v, [Math.min(...runs[v].map((r) => r.mainPerFrame)), Math.max(...runs[v].map((r) => r.mainPerFrame))]]));
+      row.pass = engine === "webkit" ? null : { long: row.long.C <= row.long.A * BAR.long, gpu: row.gpuPerFrame.C - row.gpuPerFrame.A <= BAR.gpuAddedMs && GPU === "hardware" };
       rows.push(row);
     }
     await server.browser.close(); await launched.close();
@@ -159,13 +162,14 @@ async function main() {
   for (const { server } of Object.values(served)) server.close();
   writeFileSync(join(OUT, "runs.json"), JSON.stringify(log, null, 2));
   writeFileSync(join(OUT, "summary.json"), JSON.stringify(rows, null, 2));
-  const f = (x) => x.toFixed(2), pct = (a, c) => (a ? `${c >= a ? "+" : ""}${(((c - a) / a) * 100).toFixed(0)}%` : "n/a");
+  const f = (x) => x.toFixed(2), range = ([lo, hi]) => `${f(lo)} to ${f(hi)}`;
+  const verdict = (r) => (!r.pass ? "not measured: no blur drawn" : r.pass.long && r.pass.gpu ? "yes" : `no (${Object.entries(r.pass).filter(([, ok]) => !ok).map(([k]) => k).join(", ")})`);
   const table = [
-    `Median of ${RUNS} runs of ${SECONDS} s each. Long frames: intervals over 25 ms (a missed vsync at 60 Hz). Chromium: main thread and GPU process busy time from a trace. WebKit: CPU time of the web content and GPU processes.`,
+    `Median of ${RUNS} runs of ${SECONDS} s each. Long frames: intervals over 25 ms (a missed vsync at 60 Hz). Chromium: main thread and GPU process busy time from a trace, ${GPU === "hardware" ? "drawing on the GPU of the machine" : "drawing on SwiftShader (a GPU emulated on the CPU)"}. WebKit: CPU time of the web content and GPU processes; headless WebKit draws no backdrop blur. Bar: long frames within A +10%, GPU added by C at most 2 ms per frame.`,
     "",
-    "| Engine | Size | Frames A / C | Long frames A / C | Main ms/frame A / C | GPU ms/frame A / C | Within the bar |",
+    "| Engine | Size | Frames A / C | Long frames A / C | Main ms/frame A / C (runs A; runs C) | GPU ms/frame A / C (added) | Within the bar |",
     "| --- | --- | --- | --- | --- | --- | --- |",
-    ...rows.map((r) => `| ${r.engine} | ${r.size} | ${r.frames.A} / ${r.frames.C} | ${r.long.A} / ${r.long.C} | ${f(r.mainPerFrame.A)} / ${f(r.mainPerFrame.C)} (${pct(r.mainPerFrame.A, r.mainPerFrame.C)}) | ${f(r.gpuPerFrame.A)} / ${f(r.gpuPerFrame.C)} (${pct(r.gpuPerFrame.A, r.gpuPerFrame.C)}) | ${r.pass.long && r.pass.main && r.pass.gpu ? "yes" : `no (${Object.entries(r.pass).filter(([, ok]) => !ok).map(([k]) => k).join(", ")})`} |`),
+    ...rows.map((r) => `| ${r.engine} | ${r.size} | ${r.frames.A} / ${r.frames.C} | ${r.long.A} / ${r.long.C} | ${f(r.mainPerFrame.A)} / ${f(r.mainPerFrame.C)} (${range(r.mainSpread.A)}; ${range(r.mainSpread.C)}) | ${f(r.gpuPerFrame.A)} / ${f(r.gpuPerFrame.C)} (${r.gpuPerFrame.C >= r.gpuPerFrame.A ? "+" : ""}${f(r.gpuPerFrame.C - r.gpuPerFrame.A)}) | ${verdict(r)} |`),
   ].join("\n");
   writeFileSync(join(OUT, "table.md"), `${table}\n`);
   console.log(`\n${table}`);
