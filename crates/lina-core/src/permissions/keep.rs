@@ -352,6 +352,7 @@ fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Un
     let mut found: Vec<Root> = Vec::new();
     let named = scope::named(command)
         .into_iter()
+        .chain(scope::relative(command))
         .filter_map(|w| resolve(&w, &workdir, place))
         // A named symlink is kept as itself, which `rm` removes, and its target, which a write through it changes.
         .flat_map(|p| {
@@ -974,6 +975,10 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<RepoState>,
     pub files: Vec<File>,
+    /// The files of the work tree's own `.git` the snapshot holds that were missing once the command ended: an undo
+    /// puts each back (lina#693).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1026,7 +1031,11 @@ fn state(root: &Root, own: Option<&Path>) -> Option<State> {
         Ok(())
     })
     .ok()?;
-    Some(State { repo, files })
+    Some(State {
+        repo,
+        files,
+        gone: Vec::new(),
+    })
 }
 
 fn after_path(kept: &Path, id: Uuid) -> PathBuf {
@@ -1036,10 +1045,24 @@ fn after_path(kept: &Path, id: Uuid) -> PathBuf {
 /// Records how each root looks once the command ended, which an undo compares with, and gives a digest per root
 /// for the decision row; `None` for a root that could not be read whole.
 pub fn prints(kept: &Path, handle: &Handle) -> Vec<Option<String>> {
+    let snapshot = read_snapshot(kept, handle.id);
     let states: Vec<Option<State>> = handle
         .roots
         .iter()
-        .map(|r| state(r, kept.parent()))
+        .enumerate()
+        .map(|(n, r)| {
+            let mut state = state(r, kept.parent())?;
+            if let Some(scope) = snapshot.as_ref().and_then(|s| s.scopes.get(n)) {
+                state.gone = scope
+                    .git_dir
+                    .iter()
+                    .filter(|f| f.kind != Kind::Dir)
+                    .filter(|f| at(&scope.root, &f.path).symlink_metadata().is_err())
+                    .map(|f| f.path.clone())
+                    .collect();
+            }
+            Some(state)
+        })
         .collect();
     if let Err(e) = write_json(&after_path(kept, handle.id), &states) {
         eprintln!(
@@ -1110,6 +1133,18 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
             by_path(&after.files),
             by_path(&now.files),
         );
+        // A file of `.git` the command removed goes back, unless something stands there now.
+        let gone: Vec<&File> = scope
+            .git_dir
+            .iter()
+            .filter(|f| after.gone.contains(&f.path))
+            .collect();
+        for f in &gone {
+            let path = at(&scope.root, &f.path);
+            if path.symlink_metadata().is_ok() {
+                changed.push(path);
+            }
+        }
         let paths: HashSet<&Path> = was.keys().chain(left.keys()).copied().collect();
         // A file the command began or stopped tracking (`git add`, `git rm --cached`) is git's to rewrite, though its
         // bytes did not move.
@@ -1237,14 +1272,20 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
             })
             .collect();
         files.sort_by(|a, b| a.0.cmp(&b.0));
-        plans.push((scope, by_git, files));
+        plans.push((scope, by_git, files, gone));
     }
     if !changed.is_empty() {
         changed.sort();
         changed.dedup();
         return Err(Unrestored::Changed(changed));
     }
-    for (scope, by_git, files) in plans {
+    for (scope, by_git, files, gone) in plans {
+        for file in gone {
+            let path = at(&scope.root, &file.path);
+            logged(&format!("put back {}", path.display()), || {
+                put_back(kept, file, &path)
+            })?;
+        }
         if let (true, Some(repo)) = (by_git, &scope.repo) {
             regit(kept, scope, repo)?;
             let switch = match &repo.branch {
@@ -1372,7 +1413,7 @@ fn regit(kept: &Path, scope: &Scope, repo: &Repo) -> Result<(), Unrestored> {
     {
         return Ok(());
     }
-    // Git that cannot open the repository (`HEAD` or `config` gone) needs what it misses, not only objects.
+    // Git that cannot open the repository (`HEAD` gone) needs what it misses, not only objects.
     let broken = whole || git(&scope.root, &["rev-parse", "--git-dir"]).is_none();
     for file in &scope.git_dir {
         let path = at(&scope.root, &file.path);

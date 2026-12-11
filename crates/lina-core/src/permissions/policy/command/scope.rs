@@ -126,6 +126,12 @@ static PATHS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the path pattern compiles")
 });
 
+/// A word that starts as a path under the folder the command runs in would: no `/`, `~`, `$` or `-` first.
+static RELATIVE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:^|[\s'"=:(])([^\s'"`;|&<>()=/$~-][^\s'"`;|&<>()=]*)"#)
+        .expect("the relative pattern compiles")
+});
+
 /// A quoted word, whose spaces are part of it.
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#""((?:[^"\\]|\\.)*)"|'([^']*)'"#).expect("the quoted pattern compiles")
@@ -182,6 +188,30 @@ pub fn named(text: &str) -> Vec<String> {
         };
         if !path.is_empty() && !found.contains(&path) {
             found.push(path);
+        }
+    }
+    found
+}
+
+/// The words of `text` that may be paths under the folder it runs in, as written, such as `build/notes.txt` or
+/// `notes.txt`; most are not paths at all, so the caller keeps those that exist. A glob or a variable ends the word as
+/// in [`named`], and a URL is no path.
+pub fn relative(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for word in RELATIVE
+        .captures_iter(text)
+        .filter_map(|c| c.get(1))
+        .map(|m| m.as_str())
+        .filter(|w| !w.contains("://"))
+    {
+        let cut = word.find(['*', '?', '[', '{', '$']).unwrap_or(word.len());
+        let path = match word[..cut].rfind('/') {
+            Some(at) if cut < word.len() => &word[..at],
+            None if cut < word.len() => "",
+            _ => &word[..cut],
+        };
+        if !path.is_empty() && !found.iter().any(|f| f == path) {
+            found.push(path.to_owned());
         }
     }
     found
