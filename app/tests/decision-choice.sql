@@ -1,6 +1,6 @@
 -- lina-app#508: the goal tests/decision-choice.spec.ts reads, for the agent `mock` that scripts/mock-core.sh adds. The
 -- goal is done, and its end opened the to-do the way the core does (goal_set.rs ground): one to-do for the agent's
--- tier-3 decision, once_key `decision:<id>`, options keep and change, a judgement, the decision's why as its reason, and
+-- decision on the person's ground, once_key `decision:<id>`, options keep and change, a judgement, the decision's why as its reason, and
 -- its card in the agent's app conversation.
 WITH c AS (
   INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)

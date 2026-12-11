@@ -44,13 +44,26 @@ RULES = [
     Rule("field", re.compile(r"\b(no_machine|MachinesView|RecordMachine|byMachine)\b"),
          "the API names a node: no_node, NodesView, RecordNode, byNode"),
     Rule("file", re.compile(r"\bwork-client\.yaml\b|\bapi/runner\.yaml\b|\bcore/runner\.md\b|\bcore/work\.md\b|\bcore/brain\.md\b|\bwork-machines\.md\b"),
-         "the files are goals-client.yaml, api/nodes.yaml, core/nodes.md, core/goals.md, core/pages.md and design/nodes.md"),
+         "the files are goals-client.yaml, api/nodes.yaml, core/nodes.md, core/goals.md and core/pages.md"),
     Rule("settings key", re.compile(r"devices\??\.workers\b"), "the settings key is devices.nodes"),
     Rule("module", re.compile(r"\b(crate|lina_core)::(work|brain|refine|policy|ask|keep|roster)\b"),
          "the module is under its domain: talk, goals, memory, world or permissions", ("engine/",)),
     Rule("engine", re.compile(r"(?i)\b(world|cognition|context|memory|brain|refine|refiner|goal|work|policy|dream) engine\b"
                               r"|(?i:\b(lachesis|clotho|atropos|moirai)\b)"),
          "the only engine is lina-engine; name the domain or the module", ("engine/",)),
+    Rule("placeholder", re.compile(r"HERMES_SKILL_DIR|HERMES_SESSION_ID"),
+         "a skill's placeholders are ${LINA_SKILL_DIR} and ${LINA_SESSION_ID}"),
+    Rule("home", re.compile(r"\bHERMES_[A-Z]|\$\{?hermes_home\b|~/\.hermes\b|(?<![\w.])\.hermes/"),
+         "the home is LINA_HOME (~/.lina)", ("engine/",)),
+    Rule("agent folder", re.compile(r"\bprofiles/<|\bprofiles/\{|join\(\"profiles\"\)|\bprofile_roots\b|LINA_HOME/profiles\b"),
+         "an agent's state is in LINA_HOME/agents/<agent>", ("engine/",)),
+    Rule("events source", re.compile(r"VALUES \('work',|\bsource = 'work'|source === \"work\"|source: \"work\"|\"source\": \"work\""),
+         "the goals domain's events carry source 'goals'"),
+    Rule("tool field", re.compile(r"\b(invalid_runner|unknown_runner|NoRunner|MachineRunner)\b|machine-runner|of this runner\b|no runner of this name"),
+         "a node's coding tool is a tool: the field tool, the list tools, invalid_tool and unknown_tool"),
+    Rule("tier", re.compile(r"\btier-[23]\b"),
+         "say proxy judgment for tier 2 and the person's ground (the approval floor and what a thing is) for tier 3",
+         ("engine/",)),
 ]
 STORE_USE = "the store name is the one in the third column of " + MAP
 
@@ -72,10 +85,17 @@ ALLOWED = {
     "crates/lina-core/tests/goals_suite/cors.rs": {"header"},
     # `migrate` moves its ledger from the old schema, and the tests write stores and reports of before the move.
     "crates/lina-core/src/main.rs": {"store"},
-    "crates/lina-core/tests/memory_suite/migrate.rs": {"store", "settings key"},
+    "crates/lina-core/tests/memory_suite/migrate.rs": {"store", "settings key", "events source"},
     "crates/lina-core/tests/memory_suite/data_report.rs": {"store"},
+    # The core moves each agent's folder once, and the notes say where it was.
+    "crates/lina-core/src/world/folders.rs": {"agent folder"},
+    "crates/lina-core/src/serve.rs": {"agent folder"},
+    "docs/core/README.md": {"agent folder"},
+    # The migration renames the events' source, and its test seeds the old one.
+    "services/store/migrations/0211_events_source_goals.sql": {"events source"},
     # The upgrade notes name what an installed server still holds and what its clients still send.
-    "docs/upgrade-domain-names.md": {"program", "settings key", "header", "route"},
+    "docs/upgrade-domain-names.md": {"program", "settings key", "header", "route", "agent folder", "events source", "tool field",
+                                      "placeholder", "home"},
 }
 
 

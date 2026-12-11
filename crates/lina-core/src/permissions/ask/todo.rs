@@ -1,4 +1,4 @@
-//! To-dos opened from unanswered questions (`question:<conv>:<kind>:<version>[:<secret>]`) and tier-3 decisions.
+//! To-dos opened from unanswered questions (`question:<conv>:<kind>:<version>[:<secret>]`) and decisions on the person's ground.
 
 use std::time::SystemTime;
 
