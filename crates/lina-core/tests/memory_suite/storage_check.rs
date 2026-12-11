@@ -314,7 +314,7 @@ async fn a_message_pointer_whose_object_the_store_lacks_is_listed_and_the_check_
     let want = [
         "rows whose commit the forge lacks".into(),
         "pointers whose object the store lacks".into(),
-        format!("talk\talpha:film\t{gone}"),
+        format!("talk\t{gone}"),
         "objects no pointer names".into(),
         format!("files\t{stray}\t5\t{UPLOADED_AT}Z\t-"),
     ];

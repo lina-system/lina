@@ -58,29 +58,22 @@ async fn the_core_reads_the_pointers_of_every_agents_messages_and_nothing_else_o
 
     let core = connect(&db.app_dsn()).await;
     check! { count_of(&core, "SELECT count(*) FROM talk.messages", &[]).await => 0; }
-    let mut found: Vec<(String, String, i64)> = q3(
-        &core,
-        "SELECT uid, sha256, size FROM talk.stored_files()",
-        &[],
-    )
-    .await;
+    let mut found: Vec<(String, i64)> =
+        q2(&core, "SELECT sha256, size FROM talk.stored_files()", &[]).await;
     found.sort();
-    let mut want: Vec<(String, String, i64)> = [
-        ("a:one", A, 9_000_000),
-        ("b:two", A, 9_000_000),
-        ("b:two", B, 10_000_000),
-    ]
-    .map(|(u, s, n)| (u.to_owned(), s.to_owned(), n))
-    .to_vec();
+    let mut want: Vec<(String, i64)> = [(A, 9_000_000), (B, 10_000_000)]
+        .map(|(s, n)| (s.to_owned(), n))
+        .to_vec();
     want.sort();
+    // A pointer two messages name is one pointer, and which messages and agents name it is not said.
     check! { found => want; }
     let columns = core
         .query("SELECT * FROM talk.stored_files() LIMIT 1", &[])
         .await
         .unwrap();
     let names: Vec<&str> = columns[0].columns().iter().map(|c| c.name()).collect();
-    check! { names => ["uid", "sha256", "size"]; }
+    check! { names => ["sha256", "size"]; }
 
     let agent_a = agent(&db, "a").await;
-    check! { count_of(&agent_a, "SELECT count(*) FROM talk.stored_files()", &[]).await => 3; }
+    check! { count_of(&agent_a, "SELECT count(*) FROM talk.stored_files()", &[]).await => 2; }
 }

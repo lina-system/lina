@@ -26,7 +26,7 @@ const ROWS: &str = "SELECT a.run_id, a.name, a.repo, a.commit, a.sha256, a.bytes
 
 /// The pointers in talk messages, as the store's function gives them: row-level security hides the messages from this
 /// role, and the function lets nothing else of a message out. A store without the function fails the check.
-const STORED: &str = "SELECT uid, sha256, size FROM talk.stored_files() ORDER BY uid, sha256";
+const STORED: &str = "SELECT sha256, size FROM talk.stored_files() ORDER BY sha256, size";
 
 struct Row {
     run: Uuid,
@@ -262,11 +262,11 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
         })
         .collect();
 
-    let messages: Vec<(String, String, u64)> = client
+    let messages: Vec<(String, u64)> = client
         .query(STORED, &[])
         .await?
         .into_iter()
-        .map(|r| (r.get(0), r.get(1), r.get::<_, i64>(2).cast_unsigned()))
+        .map(|r| (r.get(0), r.get::<_, i64>(1).cast_unsigned()))
         .collect();
 
     let repos = clone_forge(forge, &areas, &current, &home).await?;
@@ -312,9 +312,9 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
     }
 
     let files = keys(&held[0]);
-    for (uid, sha256, size) in &messages {
+    for (sha256, size) in &messages {
         if !files.contains(&(sha256.as_str(), *size)) {
-            lost_pointers.push(format!("talk\t{uid}\t{sha256}"));
+            lost_pointers.push(format!("talk\t{sha256}"));
         }
     }
 
@@ -335,7 +335,7 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
             .map(|(ptr, ..)| ptr.sha256.to_string())
             .collect();
         if bucket == Bucket::Files {
-            named.extend(messages.iter().map(|(_, sha256, _)| sha256.clone()));
+            named.extend(messages.iter().map(|(sha256, _)| sha256.clone()));
         }
         for o in &held[usize::from(bucket == Bucket::Brain)] {
             if named.contains(&o.key) {
