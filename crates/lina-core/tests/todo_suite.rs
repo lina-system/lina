@@ -2428,3 +2428,35 @@ async fn a_goal_question_answered_and_reopened_holds_its_task_again() {
         "the task started on a default the person replaced"
     );
 }
+
+#[tokio::test]
+async fn a_question_revised_without_its_recommendation_holds_its_goal_again() {
+    let (_db, s) = store("todo_default_revised").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut new = new_todo(Some(goal), None, "Which wood?", &opts);
+    (new.why, new.recommend) = ("The cut waits on it.", "Oak");
+    let todo = insert_todo(&s, new).await;
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak", false).await
+    })
+    .await;
+    let reading = async || {
+        shared(&s, async |tx| goals::stand(tx, goal).await)
+            .await
+            .unwrap()
+            .reading
+    };
+    assert!(reading().await == Reading::Running);
+    let mut plain = new_todo(Some(goal), None, "Which wood?", &[]);
+    plain.why = "Only the person knows the wood.";
+    let again = shared(&s, async |tx| {
+        goals::todo_ask_again(tx, &AgentId::new(AGENT), plain).await
+    })
+    .await;
+    assert_eq!(again, Some(todo));
+    assert!(
+        reading().await == Reading::Waiting,
+        "a question revised without its recommendation still counts as gone ahead"
+    );
+}

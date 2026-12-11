@@ -13,11 +13,12 @@ ALTER TABLE goals.todos ADD CONSTRAINT todos_gated_wait
     CHECK (auto_at IS NULL
         OR approval IS NULL AND once_key IS DISTINCT FROM 'linking' AND once_key NOT LIKE 'question:%:approval:%');
 
--- A default row that no later answer replaced: an answer or a reopen writes a person or agent row after it.
+-- A default row that no later answer replaced, on a to-do that still carries a recommendation: an answer or a reopen
+-- writes a person or agent row after it, and a revision that drops the recommendation leaves nothing to go ahead on.
 CREATE FUNCTION goals.went_ahead(todo uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT EXISTS (
-        SELECT FROM goals.decisions d
-        WHERE d.todo_id = todo AND d.origin = 'default'
+        SELECT FROM goals.decisions d JOIN goals.todos w USING (todo_id)
+        WHERE d.todo_id = todo AND d.origin = 'default' AND w.recommend <> ''
           AND NOT EXISTS (SELECT FROM goals.decisions p
                           WHERE p.todo_id = todo AND p.origin <> 'default' AND p.decision_id > d.decision_id))
 $$;
