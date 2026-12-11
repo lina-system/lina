@@ -64,3 +64,12 @@ test.each([["a negative limit", -1], ["a part of a second", 1.5], ["a limit that
 		expect(() => parseCoreFrame(open({ tool_limit }))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"tool_limit"') }));
 	},
 );
+
+test("the result bound is read in whole bytes, and an open without one is malformed", () => {
+	expect((parseCoreFrame(open({ result_max: 32_000 })) as OpenFrame).result_max).toBe(32_000);
+	expect(() => parseCoreFrame(open())).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"result_max"') }));
+});
+
+test.each([["0", 0], ["negative", -1], ["fractional", 1.5], ["not a number", "32000"]])("a result bound that is %s is malformed", (_name, result_max) => {
+	expect(() => parseCoreFrame(open({ result_max }))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"result_max"') }));
+});

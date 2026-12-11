@@ -402,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn results_over_budget_or_round_cap_are_saved_and_shortened() {
+    fn results_over_budget_or_the_bound_are_saved_and_shortened() {
         let mut tools = Tools::new(tmp(), LIMIT);
         let b: Body = Box::new(|a, _| Box::pin(future::ready(a)));
         tools.register("big", Entry::plain("", json!({"type": "object"}), Step::Other, Some(1_000), |_| String::new(), b));
@@ -411,11 +411,12 @@ mod tests {
         assert!(fitted.starts_with("<persisted-output>\nThis tool result was too large (2100 characters)."));
         assert!(fitted.contains("Read that file to see specific sections") && fitted.chars().count() < 2_000);
         assert_eq!(saved(&fitted), text);
-        let small = "x".repeat(60_000);
+        let small = "x".repeat(32_000);
         assert_eq!(tools.fit("search", small.clone()), small);
-        let huge = "x".repeat(205_000);
-        let capped = tools.fit("search", huge.clone());
-        assert!(capped.starts_with("<persisted-output>") && saved(&capped) == huge);
+        // 33,000 bytes in 11,000 characters: the bound counts bytes, as the route's own swap cannot count fewer.
+        let wide = "가".repeat(11_000);
+        let capped = tools.fit("search", wide.clone());
+        assert!(capped.starts_with("<persisted-output>") && saved(&capped) == wide);
     }
 
     fn openapi_nullable(node: &mut Value) {

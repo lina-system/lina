@@ -60,6 +60,8 @@ mod references;
 mod refine;
 #[path = "talk/remember.rs"]
 mod remember;
+#[path = "talk/result_bound.rs"]
+mod result_bound;
 #[path = "talk/round.rs"]
 mod round;
 #[path = "talk/secrets.rs"]
