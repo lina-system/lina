@@ -5,6 +5,7 @@ import type { Source } from "./data/source";
 import { SyntheticSource } from "./data/synthetic-source";
 import { approvalOf } from "./fixtures/approvals";
 import { Lens, type LensBridge } from "./glasses/lens";
+import { ownTitle } from "./model";
 import { openApp } from "./test/helpers";
 
 afterEach(cleanup);
@@ -29,6 +30,10 @@ describe("one approval, one line on every surface", () => {
     const screen = await waitFor(() => detail.getByTestId("screen-item"));
     expect(within(screen).getByRole("heading", { level: 1 }).textContent).toBe(text);
     expect(screen.textContent).not.toContain("secret_share");
+  });
+
+  test("under its goal, the item detail's head names it after the goal in the same words", () => {
+    expect(ownTitle(row("ap-2", "g-1"))).toBe(text);
   });
 
   test("the glasses draw it as the question they can answer", async () => {
