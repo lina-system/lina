@@ -302,6 +302,36 @@ fn a_work_tree_removed_with_its_repository_comes_back_whole() {
 }
 
 #[test]
+fn a_file_the_command_began_to_track_comes_back_after_git_resets_the_index() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[("new.txt", "mine")]);
+    let [before, ran, undone] = room.round("git add new.txt");
+    assert_eq!(before, ran);
+    assert_eq!(before, undone);
+    assert_eq!(
+        git(&room.work, &["ls-files", "new.txt"]).as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn an_undo_never_writes_over_a_tracked_file_made_again_that_was_missing_before() {
+    let room = Room::new();
+    room.repo();
+    room.sh("git commit -qm staged && rm g");
+    let mut handle = room.kept("echo three > f");
+    room.sh("echo three > f");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("echo newer > g");
+    let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else {
+        panic!("wrote over a newer file git tracks")
+    };
+    assert!(paths.contains(&room.work.join("g")), "{paths:?}");
+    assert_eq!(fs::read_to_string(room.work.join("g")).unwrap(), "newer\n");
+}
+
+#[test]
 fn a_write_that_keeps_the_modification_time_is_seen_and_undone() {
     let room = Room::new();
     room.put(&[("notes.txt", "old")]);

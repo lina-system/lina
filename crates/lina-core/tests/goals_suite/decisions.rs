@@ -34,6 +34,19 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
+/// A folder of its own for the files a test changes: an empty repository, so the scope a command gets is this folder
+/// and not a checkout the test happens to run in.
+fn work(name: &str) -> PathBuf {
+    let dir = tmp_dir(name);
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    dir
+}
+
 /// Keeps what `command` changes in `work`, writes its row for alpha, and gives the row and its handle.
 async fn kept(s: &Store, core: &Core, work: &Path, command: &str) -> (i64, Handle) {
     let kept = core.home.join(keep::FOLDER);
@@ -87,7 +100,7 @@ async fn a_kept_delete_is_undone_from_its_row_byte_for_byte_and_never_over_a_new
     let magpie = Magpie::start(Vec::new());
     let (core, _) = start_gated(&db, &magpie, "decisions_undo");
     let s = store(&db, 2).await;
-    let work = tmp_dir("decisions_undo_work");
+    let work = work("decisions_undo_work");
     fs::create_dir_all(work.join("data/deep")).unwrap();
     fs::write(work.join("data/a.txt"), "alpha").unwrap();
     fs::write(
@@ -199,7 +212,7 @@ async fn a_kept_copy_s_rows_and_undo_answers_name_paths_never_what_the_files_hol
     let magpie = Magpie::start(Vec::new());
     let (core, _) = start_gated(&db, &magpie, "decisions_contents");
     let s = store(&db, 2).await;
-    let work = tmp_dir("decisions_contents_work");
+    let work = work("decisions_contents_work");
     let secrets = [
         "API_KEY=sk-kept-never-shown-4417",
         "the owner's private note 9182",
@@ -241,7 +254,7 @@ async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_r
     let magpie = Magpie::start(Vec::new());
     let (core, _) = start_gated(&db, &magpie, "decisions_sweep");
     let s = store(&db, 2).await;
-    let work = tmp_dir("decisions_sweep_work");
+    let work = work("decisions_sweep_work");
     let mut rows = Vec::new();
     for n in 0..3 {
         fs::write(work.join("notes.txt"), vec![b'x'; 1000 + n]).unwrap();

@@ -1010,9 +1010,15 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
             by_path(&now.files),
         );
         let paths: HashSet<&Path> = was.keys().chain(left.keys()).copied().collect();
+        // A file the command began or stopped tracking (`git add`, `git rm --cached`) is git's to rewrite, though its
+        // bytes did not move.
+        let moved = |p: &Path| {
+            let (w, l) = (was.get(p), left.get(p));
+            !alike(w.copied(), l.copied()) || w.map(|f| f.tracked) != l.map(|f| f.tracked)
+        };
         let mut undone: Vec<PathBuf> = paths
             .into_iter()
-            .filter(|p| !alike(was.get(p).copied(), left.get(p).copied()))
+            .filter(|p| moved(p))
             .map(Path::to_owned)
             .collect();
         undone.sort();
@@ -1027,12 +1033,22 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
             was.get(p).is_some_and(|f| f.tracked) || left.get(p).is_some_and(|f| f.tracked)
         };
         let by_git = scope.repo.is_some() && (repo_moved || undone.iter().any(|p| is_tracked(p)));
-        // Git writes every tracked file and the index, so all of them must still be as the command left them.
+        // Git writes every file it tracks, in HEAD, in the kept changes or now, also one missing on disk both before
+        // and after the command, so all of them must still be as the command left them.
+        let written: HashSet<PathBuf> = if by_git {
+            scope
+                .repo
+                .iter()
+                .flat_map(|r| tracked_by(&scope.root, r))
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let watched: Vec<&Path> = if by_git {
             left.keys()
                 .chain(is.keys())
                 .copied()
-                .filter(|p| is_tracked(p) || undone.iter().any(|u| u == p))
+                .filter(|p| is_tracked(p) || written.contains(*p) || undone.iter().any(|u| u == p))
                 .collect()
         } else {
             undone.iter().map(PathBuf::as_path).collect()
@@ -1132,6 +1148,27 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
     }
     discard(kept, handle);
     Ok(())
+}
+
+/// Every path git tracks in the commit HEAD was on, in the kept changes (work tree and index), and in the index now.
+fn tracked_by(root: &Path, repo: &Repo) -> Vec<PathBuf> {
+    let mut trees = vec![repo.head.clone()];
+    if let Some(stash) = &repo.stash {
+        trees.push(stash.clone());
+        trees.push(format!("{stash}^2"));
+    }
+    let listed = trees
+        .iter()
+        .filter_map(|t| git(root, &["ls-tree", "-r", "-z", "--name-only", t]))
+        .chain(git(root, &["ls-files", "-z"]));
+    listed
+        .flat_map(|l| {
+            l.split('\0')
+                .filter(|n| !n.is_empty())
+                .map(PathBuf::from)
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Puts back from the store what an undo needs of a work tree's `.git` and the command removed: all of it when the
