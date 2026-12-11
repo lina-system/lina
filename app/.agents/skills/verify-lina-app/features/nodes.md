@@ -50,7 +50,7 @@ Preconditions:
 - The synthetic join takes 2.5 seconds after the invite; a step that reads the joined state waits for `data-step` `joined` instead of a fixed time.
 - A page load starts the scene again: the invited node is gone after a reload.
 - On a phone the sheet rises from the bottom; on a wide window it stands in the middle of the screen. Its open animation is still running for a moment, so a screenshot taken at once can show it half drawn.
-- The core lists the node with `joined: false` the moment the invite is made, so the sheet turns joined on that field, not on the node appearing.
+- The core lists the node with `joined: false` the moment the invite is made and `joined: true` when the node takes its token. The sheet turns joined on the node's first report after that (`seenAt`), which carries what it measured.
 
 ## Not goals
 
