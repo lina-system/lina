@@ -341,6 +341,57 @@ async fn a_name_or_target_cannot_forge_a_section_of_the_words() {
     assert_eq!(parts[3]["target"], want.as_str());
 }
 
+fn utf16le(text: &str) -> Vec<u8> {
+    let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+    [0xff, 0xfe].into_iter().chain(units).collect()
+}
+
+#[tokio::test]
+async fn a_text_file_in_utf16_or_with_a_nul_is_read_and_masked_like_any_text() {
+    let key = fake("sk-", 30);
+    let text = format!("plan: ok\nAPI_KEY={key}\n");
+    let nul = format!("plan: ok\0\nAPI_KEY={key}\n").into_bytes();
+    let wide = utf16le(&text);
+    let files = [("wide.env", wide), ("nul.env", nul)];
+    let parts: Vec<Value> = files
+        .iter()
+        .map(|(name, bytes)| json!({"type": "file", "name": name, "media_type": "text/plain", "data": STANDARD.encode(bytes)}))
+        .collect();
+    let (db, m) = steered_with("input_wide_text", json!(parts)).await;
+
+    let said = last_said(m.requests().last().unwrap());
+    assert!(!said.contains("--- Attached files ---"), "{said}");
+    for name in ["wide.env", "nul.env"] {
+        let read = format!("{name}\n```\nplan: ok\n");
+        assert!(said.contains(&read), "{read:?} is not in {said:?}");
+    }
+    let mut secrets = vec![key.clone()];
+    secrets.extend(files.iter().map(|(_, bytes)| STANDARD.encode(bytes)));
+    for secret in &secrets {
+        assert_eq!(holders(&db, &m, secret).await, (0, 0), "{secret}");
+    }
+    let kept = kept_input(&db).await;
+    for part in kept[0]["parts"].as_array().unwrap() {
+        let bytes = STANDARD.decode(part["data"].as_str().unwrap()).unwrap();
+        let kept =
+            String::from_utf8(bytes).expect("a text file is kept as the text that was masked");
+        assert!(
+            kept.starts_with("plan: ok\n") && !kept.contains(&key) && !kept.contains('\0'),
+            "{kept:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_typed_text_with_a_nul_is_admitted_and_stored_without_it() {
+    let (db, m, core) = start_alpha("input_typed_nul", rs! { says("Noted.") });
+    say_ok(&core, "Plan\0 the week.").await;
+    let content: String =
+        db_one(&db, "SELECT content FROM talk.messages WHERE role = 'user'").await;
+    assert_eq!(content.split_once("\n\n").unwrap().1, "Plan the week.");
+    assert!(!last_said(m.requests().last().unwrap()).contains('\0'));
+}
+
 #[tokio::test]
 async fn text_without_a_secret_is_stored_as_it_was_typed() {
     let typed = "한국어 문장도 그대로.\nlet x = 1;\nPATH=/usr/bin\nSee https://example.com/a?lang=en at 12:30.";

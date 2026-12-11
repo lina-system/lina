@@ -483,10 +483,11 @@ pub fn url_credentials(text: &str) -> String {
     URL_USERINFO.replace_all(&text, "//***:***@").into_owned()
 }
 
-/// The rule for text that is stored or sent to a model: key blocks, secret names and known key shapes, then URL
-/// credentials. The owner's input and the memory spool both mask with it, so there is one rule.
+/// The rule for text that is stored or sent to a model: NUL bytes, which Postgres text columns reject, are dropped
+/// first so none can split a secret; then key blocks, secret names and known key shapes, then URL credentials. The
+/// owner's input and the memory spool both mask with it, so there is one rule.
 pub fn stored(text: &str) -> String {
-    url_credentials(&file_content(&key_blocks(text), true))
+    url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true))
 }
 
 fn canonical_url_param_name(name: &str) -> String {
@@ -598,6 +599,14 @@ mod tests {
         let key = format!("sk-{}", "a".repeat(30));
         let masked = stored(&format!("use {key} on https://user:pw@example.com/x?token=abc"));
         assert!(!masked.contains(&key) && !masked.contains("user:pw") && !masked.contains("token=abc"), "{masked}");
+    }
+
+    #[test]
+    fn stored_drops_a_nul_before_it_can_split_a_secret() {
+        let (head, tail) = ("a".repeat(15), "a".repeat(15));
+        let masked = stored(&format!("use sk-{head}\0{tail} now\0"));
+        assert!(!masked.contains('\0') && !masked.contains(&head) && masked.starts_with("use ") && masked.ends_with(" now"), "{masked:?}");
+        assert_eq!(stored("Plan\0 the week."), "Plan the week.");
     }
 
     #[test]

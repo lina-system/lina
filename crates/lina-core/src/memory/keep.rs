@@ -231,9 +231,9 @@ fn kept(message: Message, event_id: &str) -> Result<Kept, &'static str> {
     let mut native = masked(Value::Object(native));
     native["platform"] = Value::from(message.source.as_str());
     let (content, author, conversation_id, ts) = (
-        mask(&message.text),
-        mask(&format!("{}:{}", message.source, message.author_id)),
-        mask(&format!("messages:{}:{}", message.source, message.room_id)),
+        redact::stored(&message.text),
+        redact::stored(&format!("{}:{}", message.source, message.author_id)),
+        redact::stored(&format!("messages:{}:{}", message.source, message.room_id)),
         isoformat(&ts),
     );
     let digest = digest(&content, &author, &conversation_id, &ts, &native);
@@ -251,20 +251,15 @@ fn kept(message: Message, event_id: &str) -> Result<Kept, &'static str> {
     })
 }
 
-/// Strips NUL bytes because Postgres text columns reject them.
-pub(super) fn mask(text: &str) -> String {
-    redact::stored(text).replace('\0', "")
-}
-
 /// Masks every string and key; drops `raw` at every depth (platform's whole payload).
 fn masked(value: Value) -> Value {
     match value {
-        Value::String(text) => Value::String(mask(&text)),
+        Value::String(text) => Value::String(redact::stored(&text)),
         Value::Array(items) => Value::Array(items.into_iter().map(masked).collect()),
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .filter(|(k, _)| k != "raw")
-                .map(|(k, v)| (mask(&k), masked(v)))
+                .map(|(k, v)| (redact::stored(&k), masked(v)))
                 .collect(),
         ),
         other => other,

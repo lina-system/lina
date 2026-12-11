@@ -330,10 +330,7 @@ impl Taken {
     }
 
     fn inline(&mut self, name: &str, media_type: &str, bytes: Vec<u8>) {
-        // A NUL is no text: Postgres text columns reject it.
-        let text = String::from_utf8(bytes.clone())
-            .ok()
-            .filter(|text| !text.contains('\0'));
+        let text = text_of(&bytes);
         let kept = match &text {
             Some(text) => redact::stored(text).into_bytes(),
             None => bytes.clone(),
@@ -409,6 +406,25 @@ impl Taken {
             }
         }
         Ok(words)
+    }
+}
+
+/// What a file's bytes say when they are text: UTF-8, or UTF-16 that starts with its byte order mark. Anything else
+/// is a file that is not read. A NUL stays in the text, and [`redact::stored`] drops it.
+fn text_of(bytes: &[u8]) -> Option<String> {
+    fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
+        let (pairs, rest) = bytes.as_chunks::<2>();
+        if !rest.is_empty() {
+            return None;
+        }
+        char::decode_utf16(pairs.iter().map(|pair| unit(*pair)))
+            .collect::<Result<_, _>>()
+            .ok()
+    }
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => std::str::from_utf8(bytes).ok().map(str::to_owned),
     }
 }
 

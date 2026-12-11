@@ -89,7 +89,7 @@ Every client sends the owner's input in one shape, and the core turns it into th
 | --- | --- | --- |
 | `text` | The words. | The words in `say.text`. An `@file:<path>` or `@url:<address>` inside them is read as a `reference` part. |
 | `image`, `screen_capture` | A data URL, `data:image/<type>;base64,<data>`. | One entry of `say.images`, in the order sent. |
-| `file`, sent in the message | Name, media type and the bytes in base64, at most 8 MiB. | A UTF-8 text file: its content under `--- Attached Context ---`. Any other file: one line with its name, media type and size under `--- Attached files ---`. |
+| `file`, sent in the message | Name, media type and the bytes in base64, at most 8 MiB. | A text file, UTF-8 or UTF-16 with a byte order mark: its content under `--- Attached Context ---`. Any other file: one line with its name, media type and size under `--- Attached files ---`. |
 | `file`, in the large-file store | Name, media type, sha256 and size, after `POST /talk/files` took the bytes ([storage.md](storage.md)). | One line under `--- Attached files ---`. The core never reads the file. |
 | `reference` | `kind` (`file` or `url`) and `target`. | The file from the agent's work folder or the fetched page under `--- Attached Context ---`. A reference that cannot be read is listed with the reason under `--- References not expanded ---`. |
 
