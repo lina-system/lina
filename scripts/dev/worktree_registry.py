@@ -278,10 +278,24 @@ def allocate(
             if not is_lease_stale(lease):
                 reserved_ports.update(lease.ports.values())
 
+        # Renewing a lease starts a new service generation: drop records whose
+        # process is gone or recycled, or the renewed lease is stale on arrival
+        # and its ports get handed to the next worktree.
+        live_processes = (
+            tuple(rec for rec in existing.processes if inspect_process(rec) == "live")
+            if existing is not None
+            else ()
+        )
+        running = {rec.name for rec in live_processes}
+
         ports: dict[str, int] = {}
         if existing is not None:
             for svc, port in existing.ports.items():
-                if port not in reserved_ports:
+                if port in reserved_ports:
+                    continue
+                # A running service holds its own port; for an exited one another
+                # program may have bound the port since the lease was written.
+                if svc in running or _port_is_bindable(port):
                     ports[svc] = port
                     reserved_ports.add(port)
 
@@ -291,15 +305,6 @@ def allocate(
             chosen = _pick_free_port(reserved_ports, start_port, end_port)
             ports[svc] = chosen
             reserved_ports.add(chosen)
-
-        # Renewing a lease starts a new service generation: drop records whose
-        # process is gone or recycled, or the renewed lease is stale on arrival
-        # and its ports get handed to the next worktree.
-        live_processes = (
-            tuple(rec for rec in existing.processes if inspect_process(rec) == "live")
-            if existing is not None
-            else ()
-        )
 
         state_dir.mkdir(parents=True, exist_ok=True)
         lease = WorktreeLease(

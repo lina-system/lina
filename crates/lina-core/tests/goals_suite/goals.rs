@@ -146,7 +146,7 @@ fn strs(xs: &[&str]) -> Vec<String> {
     xs.iter().map(|s| (*s).to_owned()).collect()
 }
 fn ev(k: &str, id: Uuid) -> (String, String, String) {
-    ("work".into(), k.into(), id.to_string())
+    ("goals".into(), k.into(), id.to_string())
 }
 
 struct Walk<'a> {
@@ -332,7 +332,7 @@ async fn an_interrupted_hand_off_resumes_without_a_second_run() {
         agent: AgentId::new("alpha"),
     };
     eq! { (r.q(task, None).await, r.c(m, "codex").await.run), (None, run) };
-    eq! { (r.one(runs, task.0).await, r.one("SELECT count(*)::text FROM public.events WHERE source = 'work' AND id = $1::uuid::text", run.0).await), ("1".into(), "2".into()) };
+    eq! { (r.one(runs, task.0).await, r.one("SELECT count(*)::text FROM public.events WHERE source = 'goals' AND id = $1::uuid::text", run.0).await), ("1".into(), "2".into()) };
 }
 
 #[tokio::test]
@@ -685,13 +685,14 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
         .await
         .expect("one claims untyped");
     eq! { (cl.run, cl.tool.as_deref(), cl.gpu), (run, Some("claude"), Some(0)) };
-    let until = SystemTime::now() + Duration::from_millis(150);
+    // The wait ends far ahead, so the first claim cannot pass it; the test then moves its end into the past.
+    let until = SystemTime::now() + Duration::from_secs(3600);
     ok! { sh! { &r.s, |tx| goals::run_waits(tx, run, cl.claim, until, "usage limit").await } };
     let item = r.item(ts[0].0, LEASE).await;
     let row = r.one("SELECT coalesce(tool, '<null>') || ' ' || coalesce(node_id::text, '<null>') || ' ' || coalesce(gpu::text, '<null>') FROM goals.runs WHERE run_id = $1", run.0).await;
     eq! { (&item["task"]["runs"][0]["state"], &item["task"]["runs"][0]["node"], row.as_str()), (&json!("queued"), &Value::Null, "<null> <null> <null>") };
     eq! { r.c_opt(two, "codex", &[1], LEASE).await, None, "not_before not passed" };
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    ex! { &r.s, "UPDATE goals.runs SET not_before = now() - interval '1 second' WHERE run_id = $1", run.0 };
     let fo = r
         .c_opt(two, "codex", &[1], LEASE)
         .await

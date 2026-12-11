@@ -89,7 +89,7 @@ export class Lens {
     this.source.changes(this.cursor, {
       message: (m) => {
         this.attempt = 0; const fresh = first || "resync" in m; first = false; this.cursor = m.cursor;
-        if (fresh || ("events" in m && m.events.some((e) => e.source === "talk" || e.source === "work"))) void this.load();
+        if (fresh || ("events" in m && m.events.some((e) => e.source === "talk" || e.source === "goals"))) void this.load();
       },
       closed: (refused) => { if (refused) return this.set({ status: W.lensTokenRefused }); this.host.setTimeout(() => this.connect(), backoffMs(this.attempt++, this.host.random)); },
     });

@@ -129,8 +129,8 @@ impl View {
         );
         let content = skill
             .text
-            .replace("${HERMES_SKILL_DIR}", &path)
-            .replace("${HERMES_SESSION_ID}", &sid);
+            .replace("${LINA_SKILL_DIR}", &path)
+            .replace("${LINA_SESSION_ID}", &sid);
         let mut linked_files = Vec::new();
         files(&skill.dir, Path::new(""), &mut linked_files);
         linked_files.retain(|f| f != "SKILL.md");
@@ -204,4 +204,39 @@ fn linked(skill: &Skill, file_path: &str) -> Result<Value, Value> {
     let bad = |_| err(format!("File '{file_path}' is not text."));
     let content = String::from_utf8(bytes).map_err(bad)?;
     Ok(json!({"name": skill.name, "file": file_path, "content": content}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skill_reads_its_own_folder_and_conversation_through_lina_placeholders() {
+        let home =
+            std::env::temp_dir().join(format!("lina-skill-view-{}", Uuid::new_v4().simple()));
+        let folder = home.join("skills/notes");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("SKILL.md"),
+            "---\nname: notes\ndescription: Writes notes.\n---\nRead ${LINA_SKILL_DIR}/t.md in ${LINA_SESSION_ID}.\n",
+        )
+        .unwrap();
+        let conversation = Uuid::new_v4();
+        let view = View {
+            agent: AgentId::new("alpha"),
+            asked: Arc::default(),
+            conversation,
+            home: home.clone(),
+            role: "chat".to_owned(),
+            shells: Shells::default(),
+        };
+        let viewed = view.view(&json!({"name": "notes"})).unwrap();
+        let content = viewed["content"].as_str().unwrap();
+        let dir = viewed["path"].as_str().unwrap();
+        fs::remove_dir_all(&home).unwrap();
+        assert!(
+            content.contains(&format!("Read {dir}/t.md in {conversation}.")),
+            "{content}"
+        );
+    }
 }

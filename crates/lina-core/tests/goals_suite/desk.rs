@@ -30,20 +30,33 @@ struct Desk {
 
 impl Desk {
     async fn open(name: &str, repos: &[&str], area: Option<&str>) -> Self {
+        Self::start(name, area, |forge| {
+            fs::create_dir_all(forge).unwrap();
+            for n in repos {
+                let repo = format!("{n}.git");
+                git_cmd(forge, &["init", "--quiet", "--bare", &repo]);
+                git_cmd(
+                    &forge.join(&repo),
+                    &["config", "uploadpack.allowFilter", "true"],
+                );
+            }
+        })
+        .await
+    }
+    /// A forge whose folder is a regular file: git finds no repository there and cannot make one.
+    async fn blocked(name: &str, area: Option<&str>) -> Self {
+        Self::start(name, area, |forge| {
+            fs::write(forge, b"not a folder").unwrap()
+        })
+        .await
+    }
+    async fn start(name: &str, area: Option<&str>, prepare: impl FnOnce(&PathBuf)) -> Self {
         let db = db_init(name, &["alpha"]);
         let s = store(&db, 2).await;
         let goal = open_goal(&s, "alpha", "write", area).await;
         let root = tmp_dir(&format!("desk-{name}"));
         let forge = root.join("forge");
-        fs::create_dir_all(&forge).unwrap();
-        for n in repos {
-            let repo = format!("{n}.git");
-            git_cmd(&forge, &["init", "--quiet", "--bare", &repo]);
-            git_cmd(
-                &forge.join(&repo),
-                &["config", "uploadpack.allowFilter", "true"],
-            );
-        }
+        prepare(&forge);
         let m = Magpie::start(Vec::new());
         let mut args = vec![
             "--forge".into(),
@@ -488,4 +501,49 @@ async fn the_brain_repository_is_listed_read_and_saved_and_the_index_takes_the_s
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     eq! { compiled.as_deref(), Some(ripe) };
+}
+
+#[tokio::test]
+async fn a_core_on_an_empty_forge_makes_the_repositories_the_desk_writes_to() {
+    let d = Desk::open("desk_empty_forge", &[], Some("album")).await;
+    // The core makes the inbox as it starts, after it already accepts requests.
+    let mut tree = api_get(&d.core, "/desk/tree").await;
+    for _ in 0..50 {
+        if tree.status() == StatusCode::OK {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tree = api_get(&d.core, "/desk/tree").await;
+    }
+    let tree = ok_json(tree).await;
+    eq! { &tree["inbox"]["repo"], "inbox", "{tree}" };
+
+    let hello = furl("inbox", "hello.md", None);
+    let commit = d.put(&hello, "hello").await;
+    d.assert_save("inbox", &commit, "Save hello.md", "hello.md", "hello");
+    eq! { d.bytes(&hello).await.0, b"hello" };
+
+    let notes = format!("{}/notes.md", d.goal.0);
+    let path = furl("album", &notes, None);
+    let commit = d.put(&path, "the notes").await;
+    d.assert_save(
+        "album",
+        &commit,
+        &format!("Save {notes}"),
+        &notes,
+        "the notes",
+    );
+    eq! { (d.log("album", "%H"), d.bytes(&path).await.0), (vec![commit], b"the notes".to_vec()) };
+}
+
+#[tokio::test]
+async fn a_save_where_the_core_cannot_make_the_repository_names_it() {
+    let d = Desk::blocked("desk_blocked_forge", Some("album")).await;
+    let path = furl("album", &format!("{}/notes.md", d.goal.0), None);
+    let saved = d.raw(Method::PUT, &path, b"the notes".to_vec()).await;
+    let (status, body) = (saved.status(), saved.text().await.unwrap());
+    let body: Value = serde_json::from_str(&body).unwrap();
+    let message = body["error"]["message"].as_str().unwrap();
+    eq! { (status, &body["error"]["code"]), (StatusCode::BAD_GATEWAY, &json!("missing_repository")), "{body}" };
+    ok! { message.contains("album") && !message.contains("cannot be reached"), "{body}" };
 }

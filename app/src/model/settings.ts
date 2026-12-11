@@ -1,4 +1,4 @@
-import type { AgentCard, MachineRunner, NodesView, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
+import type { AgentCard, MachineTool, NodesView, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
 import { ago } from "../time";
 import { serviceName, SEP, W } from "../words";
 
@@ -41,21 +41,21 @@ export const defaultRunner = (settings: Settings) => settings.worker?.default_ru
 export const runnerOn = (runner: SettingsRunner | undefined) => runner?.on !== false;
 
 export type DeviceRole = "work" | "files" | "person";
-export interface DeviceRow { readonly name: string; readonly device: SettingsDevice; readonly role: DeviceRole; readonly connected: boolean | null; readonly runners: readonly MachineRunner[]; }
+export interface DeviceRow { readonly name: string; readonly device: SettingsDevice; readonly role: DeviceRole; readonly connected: boolean | null; readonly tools: readonly MachineTool[]; }
 
 export function devicesOf(settings: Settings, machines: NodesView | undefined): DeviceRow[] {
   const listed = settings.devices?.nodes ?? {}, read = machines?.nodes ?? [], at = machines?.at ?? 0;
-  const seen = (name: string): Pick<DeviceRow, "connected" | "runners"> => {
+  const seen = (name: string): Pick<DeviceRow, "connected" | "tools"> => {
     const m = read.find((e) => e.name === name);
-    return m ? { connected: m.seenAt !== null && at - m.seenAt <= CONNECTED_WITHIN, runners: m.runners } : { connected: null, runners: [] };
+    return m ? { connected: m.seenAt !== null && at - m.seenAt <= CONNECTED_WITHIN, tools: m.tools } : { connected: null, tools: [] };
   };
   const work = read.filter((m) => m.joined).map((m) => m.name).filter((n) => (listed[n]?.role ?? "work") === "work").map((name): DeviceRow => ({ name, device: listed[name] ?? {}, role: "work", ...seen(name) }));
   const rest = Object.entries(listed).filter(([, d]) => d.role === "files" || d.role === "person").map(([name, d]): DeviceRow => ({ name, device: d, role: d.role === "person" ? "person" : "files", ...seen(name) }));
   return [...work, ...rest];
 }
 
-export const machineRunnerLine = ({ state, failure }: MachineRunner, now: number) =>
-  failure ? [W.failureWord[failure.kind], ago(Math.max(0, now - failure.since))].join(SEP) : W.runnerState[state];
+export const machineToolLine = ({ state, failure }: MachineTool, now: number) =>
+  failure ? [W.failureWord[failure.kind], ago(Math.max(0, now - failure.since))].join(SEP) : W.toolState[state];
 export const capField = (role: DeviceRole): "cap" | "named_cap" => (role === "work" ? "cap" : "named_cap");
 export const capOf = (row: DeviceRow) => (row.role === "work" ? row.device.cap : (row.device.named_cap ?? row.device.cap)) ?? CAP_MIN;
 

@@ -472,7 +472,7 @@ async fn auto_changes(store: &Store, cursor: i64) -> (Vec<Uuid>, i64) {
     let next = evs.last().map_or(cursor, |e| e.seq);
     let ids = evs
         .iter()
-        .filter(|e| e.source == "work" && e.kind == "routine");
+        .filter(|e| e.source == "goals" && e.kind == "routine");
     (ids.map(|e| e.id.parse().unwrap()).collect(), next)
 }
 async fn set_routine(store: &Store, agent: &str, name: &str, at: &str) -> RoutineId {
