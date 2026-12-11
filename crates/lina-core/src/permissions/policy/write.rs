@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::read::{is_device, normalize, profile_roots, resolve};
+use super::read::{agent_roots, is_device, normalize, resolve};
 use crate::permissions::redact;
 
 /// `.ssh/config` holds no key, so it is allowed here and gated by `asks` instead.
@@ -23,7 +23,7 @@ const SYSTEM_PATHS: &[&str] = &[
     "/private/etc", "/private/var/db", "/private/var/root",
 ];
 
-/// Credential stores and session history in LINA home and `profiles/<name>`.
+/// Credential stores and session history in LINA home and `agents/<name>`.
 /// `auth.json` and webhooks stay writable so the person may ask for edits there.
 #[rustfmt::skip]
 const HOME_STORES: &[&str] = &[
@@ -134,7 +134,7 @@ fn is_credential(path: &Path, home: &Path) -> bool {
     let homes = person
         .iter()
         .flat_map(|p| HOME_CREDENTIALS.iter().map(|e| p.join(e)));
-    let stores = profile_roots(home).flat_map(|r| {
+    let stores = agent_roots(home).flat_map(|r| {
         HOME_STORES
             .iter()
             .map(move |e| r.join(e))
@@ -171,7 +171,7 @@ mod tests {
     fn denied_paths_symlinks_and_special_files() {
         let tmp = TempDir::new();
         let (root, home, work) = (&tmp.0, tmp.0.join("home"), tmp.0.join("work"));
-        for d in ["home/profiles/work", "home/vault/sub", "work/a", "dir"] {
+        for d in ["home/agents/work", "home/vault/sub", "work/a", "dir"] {
             fs::create_dir_all(root.join(d)).unwrap();
         }
         symlink(home.join("vault"), work.join("link")).unwrap();
@@ -181,7 +181,7 @@ mod tests {
         let err = |raw: &str, dir: Option<&Path>| {
             authorize(raw, dir, &home).expect_err("refused")["error"].as_str().unwrap().to_owned()
         };
-        for denied in ["vault/secret.txt", ".env", "profiles/work/mcp-tokens/t.json"] {
+        for denied in ["vault/secret.txt", ".env", "agents/work/mcp-tokens/t.json"] {
             let p = home.join(denied);
             assert!(err(p.to_str().unwrap(), None).contains("protected system/credential file") && !p.exists());
         }

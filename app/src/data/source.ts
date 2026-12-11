@@ -40,7 +40,7 @@ export interface Source {
   removePushSubscription(body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>>;
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;
-  signInDevice(name: string, runner: string): Promise<WriteResult<DeviceAsk>>;
+  signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>>;
   inviteNode(name: string): Promise<WriteResult<NodeInvite>>;
   reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;

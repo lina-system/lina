@@ -22,7 +22,7 @@ paths:
     post:
       operationId: startDeviceSignIn
       parameters: [{name: name, in: path, required: true, schema: {type: string}}]
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [runner], properties: {runner: {type: string}}}}}}
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [tool], properties: {tool: {type: string}}}}}}
       responses: {'202': {content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAsk'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /quota:
     get: {operationId: getQuota, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/QuotaView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
@@ -71,7 +71,7 @@ components:
     RecordNode:
       type: object
       additionalProperties: false
-      required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus]
+      required: [name, keeper, joined, seenAt, cap, running, tools, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus]
       properties:
         name: {type: string}
         keeper: {type: string}
@@ -79,7 +79,7 @@ components:
         seenAt: {type: integer, nullable: true}
         cap: {type: integer, minimum: 0}
         running: {type: integer, minimum: 0}
-        runners: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true}, signingIn: {type: boolean}}}}
+        tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true}, signingIn: {type: boolean}}}}
         os: {type: string, nullable: true, enum: [linux, macos, null]}
         arch: {type: string, nullable: true}
         cpus: {type: integer, minimum: 0, nullable: true}
@@ -147,7 +147,7 @@ components:
       type: object
       additionalProperties: false
       required: [source, kind, id, at]
-      properties: {source: {type: string, enum: [work, worker, kanban, settings, talk, notices, reports, agents], description: Change stream event source.}, kind: {type: string}, id: {type: string}, message_id: {type: string}, at: {type: integer, nullable: true}}
+      properties: {source: {type: string, enum: [goals, worker, kanban, settings, talk, notices, reports, agents], description: Change stream event source.}, kind: {type: string}, id: {type: string}, message_id: {type: string}, at: {type: integer, nullable: true}}
     ChangeBatch: {type: object, additionalProperties: false, required: [cursor, events], properties: {cursor: {type: string}, events: {type: array, items: {$ref: '#/components/schemas/ChangeEvent'}}}}
     ChangeResync: {type: object, additionalProperties: false, required: [cursor, resync], properties: {cursor: {type: string}, resync: {type: boolean, enum: [true]}}}
     ChangeMessage: {oneOf: [{$ref: '#/components/schemas/ChangeBatch'}, {$ref: '#/components/schemas/ChangeResync'}]}

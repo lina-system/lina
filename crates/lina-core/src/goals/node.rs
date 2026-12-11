@@ -140,14 +140,14 @@ impl Os {
 #[derive(Clone, Copy, Debug)]
 pub enum Ask<'a> {
     Restart { service: &'a str },
-    SignIn { runner: &'a str },
+    SignIn { tool: &'a str },
 }
 
 impl<'a> Ask<'a> {
     fn row(self) -> (&'static str, &'a str) {
         match self {
             Ask::Restart { service } => ("restart", service),
-            Ask::SignIn { runner } => ("sign-in", runner),
+            Ask::SignIn { tool } => ("sign-in", tool),
         }
     }
 }
@@ -158,7 +158,7 @@ pub enum Asked {
     Open,
     NoMachine,
     RunActive,
-    NoRunner,
+    NoTool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -313,7 +313,7 @@ pub async fn machine_ask(
     let (machine, running, reported): (Uuid, bool, bool) = (row.get(0), row.get(1), row.get(2));
     match ask {
         Ask::Restart { .. } if running => return Ok(Asked::RunActive),
-        Ask::SignIn { .. } if !reported => return Ok(Asked::NoRunner),
+        Ask::SignIn { .. } if !reported => return Ok(Asked::NoTool),
         _ => {}
     }
     if !exec_hit(tx, ASK, &[&Uuid::new_v4(), &machine, &action, &target]).await? {

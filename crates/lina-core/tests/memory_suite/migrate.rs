@@ -252,6 +252,22 @@ async fn the_migration_marks_the_to_dos_an_agent_or_the_core_opened() {
 }
 
 #[tokio::test]
+async fn the_events_migration_renames_the_source_work_to_goals_and_leaves_other_sources_and_the_order_alone()
+ {
+    let rows = "INSERT INTO public.events (source, kind, id) VALUES ('work', 'goal', 'g1'), ('talk', 'message', 'ada'), ('work', 'notice', 'n1'), ('settings', 'revised', '3')";
+    let (_store, c) = migrated_from_below("0212", rows, false).await;
+    let events: Vec<(String, String, String)> = rows! { c, "SELECT source, kind, id FROM public.events ORDER BY seq" => |r| (r.get(0), r.get(1), r.get(2)) };
+    let want = [
+        ("goals", "goal", "g1"),
+        ("talk", "message", "ada"),
+        ("goals", "notice", "n1"),
+        ("settings", "revised", "3"),
+    ]
+    .map(|(source, kind, id)| (source.to_owned(), kind.to_owned(), id.to_owned()));
+    eq! { events, want };
+}
+
+#[tokio::test]
 async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_dropped_objects() {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;

@@ -1,5 +1,5 @@
 //! The one goals record: goals, tasks, runs, to-dos, nodes, and routines. Every writer takes the caller's
-//! transaction so changes and messages commit atomically, and appends an event with source `work`.
+//! transaction so changes and messages commit atomically, and appends an event with source `goals`.
 
 macro_rules! str_enum {
     ($vis:vis enum $name:ident $([$($der:ident),+])? { $($var:ident => $s:literal),+ $(,)? }) => {
@@ -104,7 +104,7 @@ str_enum!(enum Kind [Clone, Copy] {
 
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 
-const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('work', $1, $2)";
+const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', $1, $2)";
 const TOUCH: &str = "UPDATE goals.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
 
 /// Writers queue here before any row write so they never deadlock on lock order and `seq` order is commit order.

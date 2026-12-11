@@ -35,8 +35,8 @@ export const REFUSALS: readonly (readonly [RegExp, string | ((detail: string) =>
   [/^the to-do is open, or an answer or the core ended it$/, W.errNotReopenable],
   [/written only from the owner's devices/, W.settingsReadOnly],
   [/^no goal or to-do |^no to-do has this id$/, W.notFound],
-  [/^a sign-in of this runner on this machine is already running$/, W.errSignInRunning],
-  [/^no work machine has this name$|^the machine reports no runner of this name$/, W.notFound],
+  [/^a sign-in of this tool on this machine is already running$/, W.errSignInRunning],
+  [/^no work machine has this name$|^the machine reports no tool of this name$/, W.notFound],
 ];
 
 const CONFLICT: Partial<Record<WriteKind, string>> = {

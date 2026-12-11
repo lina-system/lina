@@ -98,10 +98,10 @@ async fn tool_todos(store: &Store) -> i64 {
     .await
 }
 
-async fn runner_entry(store: &Store, name: &str) -> Option<Value> {
+async fn tool_entry(store: &Store, name: &str) -> Option<Value> {
     let machines = shared(store, async |tx| goals::machines(tx).await).await;
-    let runners = serde_json::to_value(&machines[0]).unwrap()["runners"].clone();
-    runners
+    let tools = serde_json::to_value(&machines[0]).unwrap()["tools"].clone();
+    tools
         .as_array()
         .unwrap()
         .iter()
@@ -243,7 +243,7 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_opens_no_
 
     fs::write(bin.join("release"), "").unwrap();
     let failing = eventually("claude did not fail", async || {
-        let r = runner_entry(&h.store, "claude").await?;
+        let r = tool_entry(&h.store, "claude").await?;
         let o = tools_map(&h.store, machine).await;
         (r["state"] == "failing" && o.get("claude").is_none()).then_some(r)
     })
@@ -268,7 +268,7 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_opens_no_
     h.polls(machine, 2).await;
     assert_eq!(h.run_state(held).await, "queued");
     assert_eq!(
-        runner_entry(&h.store, "claude").await.unwrap()["failure"]["since"],
+        tool_entry(&h.store, "claude").await.unwrap()["failure"]["since"],
         since
     );
     assert_eq!(tool_todos(&h.store).await, 0);
@@ -276,7 +276,7 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_opens_no_
     fs::remove_file(bin.join("broken")).unwrap();
     reaches_checking(&h.store, held).await;
     let passing = eventually("claude did not pass", async || {
-        let r = runner_entry(&h.store, "claude").await?;
+        let r = tool_entry(&h.store, "claude").await?;
         (r["state"] == "passing").then_some(r)
     })
     .await;
@@ -302,24 +302,27 @@ async fn a_tool_that_breaks_while_a_run_is_on_it_lets_the_run_end_and_shows_in_t
     )
     .await;
     fs::write(bin.join("version"), "1\n").unwrap();
-    let finish = bin.join("finish");
+    let (started, finish) = (bin.join("started"), bin.join("finish"));
     let brief = format!(
-        "until [ -e {} ]; do sleep 0.2; done\nprintf 'result: done\\nstands: The work is done.\\nnext: Nothing.\\n' > RESULT.md\n",
+        "touch {}\nuntil [ -e {} ]; do sleep 0.2; done\nprintf 'result: done\\nstands: The work is done.\\nnext: Nothing.\\n' > RESULT.md\n",
+        started.display(),
         finish.display()
     );
 
+    // The run is on the tool once the tool reads the brief; a run the node has only taken would start on the broken one.
     let running = queued_with(&h.store, "claude", &brief).await;
     eventually("the run never started", async || {
-        (run_state(&h.store, running).await == "running").then_some(())
+        started.exists().then_some(())
     })
     .await;
+    assert_eq!(run_state(&h.store, running).await, "running");
     assert_eq!(on_the_screen(&h, "upkeep").await["running"], 1);
 
     fs::write(bin.join("version"), "2\n").unwrap();
     fs::write(bin.join("broken"), "").unwrap();
     let shown = eventually("the screen never showed the failure", async || {
         let node = on_the_screen(&h, "upkeep").await;
-        let claude = node["runners"]
+        let claude = node["tools"]
             .as_array()?
             .iter()
             .find(|r| r["name"] == "claude" && r["state"] == "failing")?
@@ -353,7 +356,7 @@ async fn a_tool_that_breaks_while_a_run_is_on_it_lets_the_run_end_and_shows_in_t
     );
     h.polls(machine, 2).await;
     assert_eq!(h.run_state(held).await, "queued");
-    let claude = on_the_screen(&h, "upkeep").await["runners"]
+    let claude = on_the_screen(&h, "upkeep").await["tools"]
         .as_array()
         .unwrap()
         .iter()
@@ -412,18 +415,18 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
         (serde_json::from_str::<Value>(&failing).unwrap(), raised),
         (json!({}), 0)
     );
-    let runners = h
+    let tools = h
         .shared(async |tx| {
-            Ok(serde_json::to_value(&goals::machines(tx).await?[0]).unwrap()["runners"].clone())
+            Ok(serde_json::to_value(&goals::machines(tx).await?[0]).unwrap()["tools"].clone())
         })
         .await;
     assert!(
-        runners
+        tools
             .as_array()
             .unwrap()
             .iter()
             .all(|r| r["name"] != "claude" && r["name"] != "cursor"),
-        "{runners}"
+        "{tools}"
     );
 }
 
@@ -442,7 +445,7 @@ async fn a_tool_whose_sandbox_cannot_start_fails_its_proof_for_that_reason_and_t
     .await;
 
     let failing = eventually("cursor did not fail", async || {
-        let r = runner_entry(&h.store, "cursor").await?;
+        let r = tool_entry(&h.store, "cursor").await?;
         let o = tools_map(&h.store, machine).await;
         (o.get("claude").is_some() && r["state"] == "failing").then_some(r)
     })
@@ -498,7 +501,7 @@ async fn a_machine_joined_unconfined_runs_such_a_tool_without_its_sandbox_and_sa
     assert_eq!(unconfined, json!(["cursor"]));
     assert_eq!(shown_unconfined(&h.store, "unconfined").await, ["cursor"]);
     assert_eq!(
-        runner_entry(&h.store, "cursor").await.unwrap()["state"],
+        tool_entry(&h.store, "cursor").await.unwrap()["state"],
         "passing"
     );
 }
