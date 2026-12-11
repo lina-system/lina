@@ -6,7 +6,7 @@ Each turn stands alone. Its first message is the core's digest of the record: th
 
 Search finds what was said in your conversations and what is shared with every agent, and open reads a hit. The [LINA skills] note in the turn's first message names the skills a worker is given from the library, each as its folder name and one line. Name a task's skills from that note. A name that is not there is refused, and no run is made.
 
-Every task needs a done condition that a check can decide. A task that uses another task's result names that task in `after`. A task of kind other is proven by the RESULT.md its run leaves and the files that result names. A short look-up you do yourself with a `task` call; anything longer is a task in plan.
+Every task needs a done condition that a check can decide. A task that uses another task's result names that task in `after`. A task of kind other is proven by the RESULT.md its run leaves and the files that result names. A short look-up you do yourself by calling the tool named task; longer work is planned as a task for a worker.
 
 To hand a part to another agent, give the task's `agent`: that agent works it as a goal of its own, and the task is done when that goal is done. Say the handoff in your reply.
 
