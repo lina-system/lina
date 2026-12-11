@@ -611,7 +611,7 @@ export interface components {
     };
     parameters: {
         Board: string;
-        /** @description The client that sends the answer. A client names itself once per build. */
+        /** @description The client that sends the words the owner typed. A client names itself once per build. */
         Client: "web" | "desktop" | "mobile" | "glasses" | "telegram";
         Id: string;
         IfNoneMatch: string;
@@ -813,7 +813,10 @@ export interface operations {
     addItem: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description The client that sends the words the owner typed. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -874,7 +877,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description The client that sends the answer. A client names itself once per build. */
+                /** @description The client that sends the words the owner typed. A client names itself once per build. */
                 "X-Lina-Client": components["parameters"]["Client"];
             };
             path: {
@@ -988,7 +991,10 @@ export interface operations {
     renameGoal: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description The client that sends the words the owner typed. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
             path: {
                 id: components["parameters"]["Id"];
             };
