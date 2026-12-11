@@ -175,7 +175,8 @@ async fn stop_and_kill_preserve_stored_results_and_cut_running_commands() {
         let r = rs! { call1("call_list", "work_list", json!({})), ran("call_run", "log"), Reply::Hold(vec!["Half of ".into(), "an answer".into()]), says("A whole answer.") };
         let (db, m, core) = start_alpha(db_name, r);
         let (mut first, mut body) = (send(&core, "alpha", "First.").await, String::new());
-        read(&mut first, &mut body, Some("event: assistant.delta")).await;
+        // The stop keeps only what the stream sent (lina#286), so it comes once the whole held answer was sent.
+        read(&mut first, &mut body, Some("an answer")).await;
         let log = written(&core.home, "log").await;
         let core = if kill {
             drop(core);
