@@ -80,7 +80,7 @@ All spacing is on an 8 px scale.
 
 ## Parts
 
-The parts below are adapted from open-source kits (`app/src/kit/`, licences in [../licenses.md](../licenses.md)).
+The code of these parts is in `app/src/kit/`; where it comes from is recorded in [../licenses.md](../licenses.md).
 
 - **Tool steps.** The tools an agent used before a reply sit above that reply. The core keeps them in the conversation
   history (`tools` on a history message: step, input, done or failed, time), so a reopened chat draws them as the live
