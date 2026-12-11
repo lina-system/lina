@@ -23,7 +23,7 @@
 //! command made go. It runs only while every scope still looks as the command left it (the handle's `after`
 //! prints), so it never lands on a newer change.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -910,6 +910,9 @@ pub struct RepoState {
     pub head: Option<String>,
     pub branch: Option<String>,
     pub index: String,
+    /// The commit each local branch points at, by name: an undo checks out the branch HEAD was on.
+    #[serde(default)]
+    pub tips: BTreeMap<String, String>,
 }
 
 fn index_digest(repo: &Path) -> String {
@@ -925,6 +928,19 @@ fn state(root: &Root, own: Option<&Path>) -> Option<State> {
         head: git(&root.path, &["rev-parse", "-q", "--verify", "HEAD"]),
         branch: git(&root.path, &["symbolic-ref", "-q", "--short", "HEAD"]),
         index: index_digest(&root.path),
+        tips: git(
+            &root.path,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short) %(objectname)",
+                "refs/heads",
+            ],
+        )
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(b, c)| (b.to_owned(), c.to_owned()))
+        .collect(),
     });
     let most = Caps::from_env().files.saturating_mul(2);
     let mut files = Vec::new();
@@ -1092,7 +1108,19 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
                 }
             }
         }
-        if by_git && now.repo != after.repo {
+        // Git checks out the branch HEAD was on, at the commit it points at now: that must be where the command left it.
+        let (a, n) = (after.repo.as_ref(), now.repo.as_ref());
+        let tip = |r: Option<&RepoState>| {
+            scope
+                .repo
+                .as_ref()
+                .and_then(|k| k.branch.as_ref())
+                .and_then(|b| r?.tips.get(b).cloned())
+        };
+        let moved_since = a.map(|r| (&r.head, &r.branch, &r.index))
+            != n.map(|r| (&r.head, &r.branch, &r.index))
+            || tip(a) != tip(n);
+        if by_git && moved_since {
             changed.push(scope.root.clone());
         }
         // What the store holds at or under a path git writes, the command left as it was, but git may move it: it is
@@ -1188,9 +1216,13 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
     Ok(())
 }
 
-/// Every path git tracks in the commit HEAD was on, in the kept changes (work tree and index), and in the index now.
+/// Every path git tracks in the commit HEAD was on, at the branch it was on as that branch is now, in the kept changes
+/// (work tree and index), and in the index now.
 fn tracked_by(root: &Path, repo: &Repo) -> Vec<PathBuf> {
     let mut trees = vec![repo.head.clone()];
+    if let Some(branch) = &repo.branch {
+        trees.push(format!("refs/heads/{branch}"));
+    }
     if let Some(stash) = &repo.stash {
         trees.push(stash.clone());
         trees.push(format!("{stash}^2"));

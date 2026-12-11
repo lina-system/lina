@@ -420,6 +420,57 @@ fn a_symlink_named_outside_the_folder_is_kept_as_a_link() {
 }
 
 #[test]
+fn an_undo_never_checks_out_a_branch_that_moved_after_the_command() {
+    let room = Room::new();
+    room.repo();
+    let mut handle = room.kept("git checkout -q -b other");
+    room.sh("git checkout -q -b other");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh(
+        "git worktree add -q ../wt master 2>/dev/null || git worktree add -q ../wt main; \
+         cd ../wt && echo e > extra && git add extra && git -c user.name=t -c user.email=t@example.com commit -qm extra && cd - >/dev/null \
+         && git worktree remove --force ../wt && echo newer > extra",
+    );
+    let Err(Unrestored::Changed(_)) = restore(&room.kept, &handle) else {
+        panic!("checked out a branch that moved after the command")
+    };
+    assert_eq!(
+        fs::read_to_string(room.work.join("extra")).unwrap(),
+        "newer\n"
+    );
+}
+
+#[test]
+fn an_undo_never_resets_a_branch_that_moved_after_the_command() {
+    let room = Room::new();
+    room.repo();
+    let mut handle = room.kept("git checkout -q -b other");
+    room.sh("git checkout -q -b other");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh(
+        "git worktree add -q ../wt master 2>/dev/null || git worktree add -q ../wt main; \
+         cd ../wt && echo h > h && git add h && git -c user.name=t -c user.email=t@example.com commit -qm h && cd - >/dev/null \
+         && git worktree remove --force ../wt",
+    );
+    let tips = || {
+        git(
+            &room.work,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads",
+            ],
+        )
+    };
+    let moved = tips();
+    assert!(
+        matches!(restore(&room.kept, &handle), Err(Unrestored::Changed(_))),
+        "reset a branch that moved after the command"
+    );
+    assert_eq!(tips(), moved);
+}
+
+#[test]
 fn a_repository_missing_its_head_comes_back() {
     let room = Room::new();
     room.repo();
