@@ -6,6 +6,26 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 
 ## [Unreleased]
 
+## [0.0.1-alpha.1.1] - 2026-12-11
+
+An install of `0.0.1-alpha.1` upgrades once with [docs/upgrade-domain-names.md](docs/upgrade-domain-names.md) and the README's upgrade steps: the server, the web app, the Telegram bridge and every node change names together.
+
+### Changed
+
+- The source tree holds only what LINA builds and ships: earlier code, removed features and vendored copies are gone, and the tree is about 2.58 million lines smaller than `0.0.1-alpha.1` (#589, #603, #617).
+- ARCHITECTURE.md and ARCHITECTURE.ko.md describe the revised architecture and are frozen like the manifesto; rule 3 names the acts that need the owner's approval (#620, #634, #635).
+- The documentation was rewritten to match ARCHITECTURE.md: the README, the library, the core references, the design notes and the code comments; redundant documents were removed (#604, #638, #640, #642, #643).
+- CI runs on GitHub-hosted runners only, and the merge queue no longer runs a check twice (#639).
+- The token header is `X-Lina-Token`; the core no longer reads `X-Hermes-Session-Token`. The routes carry the goal and node names: `/api/lina/node` (was `/api/lina/runner`), `/api/lina/goals/items` (was `/work/items`), `/api/lina/settings` (was `/work/settings`) and `/api/lina/nodes` (was `/devices`), and the API fields `node`, `no_node`, `NodesView`, `RecordNode` and `byNode` replace their `machine` names. No old name is kept as an alias: the server, the web app, the Telegram bridge and the nodes are upgraded together. [docs/upgrade-domain-names.md](docs/upgrade-domain-names.md) has the steps to do once when upgrading from `v0.0.1-alpha.1` (lina#618).
+- CI fails when a name from `services/store/renames.tsv` or an old program, header, route, field or module name comes back (`scripts/ci/check_old_names.py`).
+- The store's schemas carry the five domain names of ARCHITECTURE.md: `talk`, `goals`, `memory`, `world` and `permissions`, with the tables several domains share in `public`. Migration `0206` moves every table with its rows and drops the schemas `brain`, `channel`, `reports`, `roster`, `vec` and `work`; `services/store/renames.tsv` maps each old name to its new one, and `data report --before` compares a report taken before the move table by table. The core's code lives in one folder per domain (lina#626).
+- The work machine and the program on it are the node, as ARCHITECTURE.md names them. The program is `lina-node` (was `lina-runner`), an invite is `lina-core node invite`, and `lina-node run` with no folder uses `~/.lina-node`: on its first start it moves `~/.lina-runner` there whole, so a joined machine keeps its token, task folders and file cache. A service that names the folder keeps working after only the program name changes. Migration `0207` renames the tables `goals.machines` and `goals.machine_asks` to `goals.nodes` and `goals.node_asks`, the column `machine_id` to `node_id`, and the settings key `devices.workers` to `devices.nodes` in every stored revision. `docs/core/runner.md` and `docs/api/runner.yaml` are `nodes.md` and `nodes.yaml` (lina#627).
+
+### Removed
+
+- The store no longer keeps 88 tables that no code reads (the earlier context engine's schema `ctx`, the first work model, and tables of removed features) or the database role `honcho`, which was made with a login and a published default password. `HONCHO_DB_PASSWORD` is gone from `services/store/compose.yaml` and the first-start script. A dump taken before this version needs `CREATE ROLE honcho NOLOGIN` before it is restored into a new cluster (lina#594).
+- The store no longer keeps the 13 tables and 4 views that only tests read (the brain's roots, timeline, dream cycles and proposals; identities; the labeled Korean set; the rule offers; the word list; goal corrections), the five rule offer functions, the column `brain.pages.root_id`, or the database role `lina_refiner`. A dump taken before this version needs `CREATE ROLE lina_refiner NOLOGIN` before it is restored into a new cluster (lina#624).
+
 ## [0.0.1-alpha.1] - 2026-12-09
 
 ### Added
