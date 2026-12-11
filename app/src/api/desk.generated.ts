@@ -274,6 +274,7 @@ export interface components {
                 "application/json": components["schemas"]["DeskCommit"];
             };
         };
+        /** @description A forge failure. On 502 the code is missing_repository when the forge has no repository of that name and the core cannot make one there, and forge_error when the forge cannot be reached. */
         ForgeError: {
             headers: {
                 [name: string]: unknown;

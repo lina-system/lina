@@ -64,6 +64,15 @@ def test_the_new_names_pass(tmp_path: Path):
     ("settings.devices?.workers ?? {}", "settings key"),
     ("use crate::work::RunId;", "module"),
     ("The memory engine keeps the pages.", "engine"),
+    ("Copy ${HERMES_SKILL_DIR}/templates/notes.md.", "placeholder"),
+    ("echo X=1 > $HERMES_HOME/.env", "home"),
+    ("cat ~/.hermes/config.yaml", "home"),
+    ('home.join("profiles").join(agent)', "agent folder"),
+    ("Skills live in `<home>/profiles/<agent>/skills`.", "agent folder"),
+    ("INSERT INTO public.events (source, kind, id) VALUES ('work', $1, $2)", "events source"),
+    ('if (event.source === "work") refresh();', "events source"),
+    ('Refusal::bad_request("invalid_runner", "x")', "tool field"),
+    ("A tier-3 decision needs why.", "tier"),
 ])
 def test_an_old_name_fails_and_the_message_names_the_line(tmp_path: Path, line: str, kind: str):
     proc = _check(tmp_path, {"src/back.txt": f"fine\n{line}\n"})
@@ -92,6 +101,15 @@ def test_a_migration_written_after_the_move_is_checked(tmp_path: Path):
     proc = _check(tmp_path, {"services/store/migrations/0209_next.sql": "ALTER TABLE work.machines ADD COLUMN note text;\n"})
     assert proc.returncode == 1
     assert "services/store/migrations/0209_next.sql:1: old store name 'work.machines'" in proc.stderr
+
+
+def test_the_names_that_replaced_the_old_ones_pass(tmp_path: Path):
+    proc = _check(tmp_path, {
+        "src/a.rs": 'home.join("agents").join(agent); VALUES (\'goals\', $1, $2); Refusal::bad_request("invalid_tool", "x")\n',
+        "src/b.md": "Copy ${LINA_SKILL_DIR}/x. A proxy judgment, the approval floor. `$LINA_HOME/.env`. Tier 3 of the plan.\n",
+        "engine/c.ts": "LLAMA_3_1_8B_HERMES_3 = 176; HERMES = 2; profiles/<name>\n",
+    })
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_a_listed_file_may_hold_only_the_kinds_it_is_listed_for(tmp_path: Path):

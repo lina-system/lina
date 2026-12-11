@@ -8,7 +8,7 @@ use crate::events;
 use crate::store::{StoreError, Transaction};
 
 const PAIRING_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('work', 'pairing', $1)";
+const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', 'pairing', $1)";
 const PAIRING_START: &str =
     "INSERT INTO permissions.pairings (pairing_id, name, code_sha256, code_until)
     VALUES ($1, $2, sha256(convert_to($3, 'UTF8')), now() + make_interval(secs => $4))";
