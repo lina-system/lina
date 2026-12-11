@@ -141,7 +141,7 @@ components:
       type: object
       additionalProperties: false
       required: [source, kind, id, at]
-      properties: {source: {type: string, enum: [work, worker, kanban, settings, talk, notices, reports, agents], description: Change stream event source.}, kind: {type: string}, id: {type: string}, message_id: {type: string}, at: {type: integer, nullable: true}}
+      properties: {source: {type: string, enum: [goals, worker, kanban, settings, talk, notices, reports, agents], description: Change stream event source.}, kind: {type: string}, id: {type: string}, message_id: {type: string}, at: {type: integer, nullable: true}}
     ChangeBatch: {type: object, additionalProperties: false, required: [cursor, events], properties: {cursor: {type: string}, events: {type: array, items: {$ref: '#/components/schemas/ChangeEvent'}}}}
     ChangeResync: {type: object, additionalProperties: false, required: [cursor, resync], properties: {cursor: {type: string}, resync: {type: boolean, enum: [true]}}}
     ChangeMessage: {oneOf: [{$ref: '#/components/schemas/ChangeBatch'}, {$ref: '#/components/schemas/ChangeResync'}]}

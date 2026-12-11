@@ -22,7 +22,7 @@ async fn kept(s: &Store, goal: GoalId) -> (String, Vec<String>, i64) {
     let t_sql = "SELECT title FROM goals.goals WHERE goal_id = $1";
     let h_sql = "SELECT title FROM goals.goal_titles WHERE goal_id = $1 ORDER BY n";
     let e_sql =
-        "SELECT count(*) FROM public.events WHERE source = 'work' AND kind = 'goal' AND id = $1";
+        "SELECT count(*) FROM public.events WHERE source = 'goals' AND kind = 'goal' AND id = $1";
     (
         q1(s, t_sql, &[&goal.0]).await,
         col1(s, h_sql, &[&goal.0]).await,

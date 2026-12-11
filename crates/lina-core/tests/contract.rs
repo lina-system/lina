@@ -472,7 +472,7 @@ fn changes(batch: &Value) -> Vec<Value> {
     })
 }
 fn todo_event(id: impl std::fmt::Display) -> Value {
-    json!({"source": "work", "kind": "todo", "id": id.to_string()})
+    json!({"source": "goals", "kind": "todo", "id": id.to_string()})
 }
 async fn expect_todos(s: &mut Socket, ids: &[&str]) -> Value {
     let batch = next_change(s).await;

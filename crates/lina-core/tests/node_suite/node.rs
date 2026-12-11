@@ -124,7 +124,7 @@ async fn a_poll_stores_the_facts_and_appends_a_machine_event_only_when_they_chan
             .collect();
         assert_eq!(
             events,
-            vec![("work".into(), "machine".into(), id.0.to_string()); appended]
+            vec![("goals".into(), "machine".into(), id.0.to_string()); appended]
         );
     }
 }
@@ -205,7 +205,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
         .into_iter()
         .map(|e| (e.source, e.kind, e.id))
         .collect();
-    assert_eq!(events, [("work".into(), "run".into(), first_run.into())]);
+    assert_eq!(events, [("goals".into(), "run".into(), first_run.into())]);
 
     let before = snapshot(&h.store).await;
     assert_eq!(
