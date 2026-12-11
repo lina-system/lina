@@ -128,10 +128,10 @@ export class HttpSource implements Source {
     catch { return { kind: "failed", offline: false, at }; }
   }
 
-  addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body);
+  addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body, { client: true });
   answer = (id: string, body: Answer) => this.post<Items>(answerPath(id), body, { client: true });
   reopen = (id: string) => this.post<Item>(reopenPath(id), {});
-  rename = (id: string, body: NewTitle) => this.post<Item>(titlePath(id), body);
+  rename = (id: string, body: NewTitle) => this.post<Item>(titlePath(id), body, { client: true });
   markNoticeRead = (id: string) => this.post<Notice>(noticeReadPath(id), undefined);
   markNoticesRead = (through: string) => this.post<NoticeUnread>(NOTICES_READ_PATH, { through });
   talk = (id: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(talkPath(id), body, signal);

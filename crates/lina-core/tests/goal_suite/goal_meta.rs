@@ -49,6 +49,44 @@ async fn the_person_renames_a_goal_and_the_earlier_title_stays() {
 }
 
 #[tokio::test]
+async fn a_new_title_with_a_secret_is_stored_and_returned_masked() {
+    let (_db, s, core, _m, goal) = open("goal_title_secret").await;
+    let key = "sk-aB3dE5gH7jK9mN1pQaB3dE5gH7jK9m";
+    let typed = format!("Pay the vendor with {key}");
+    let masked = lina_core::permissions::redact::stored(&typed);
+    assert!(masked.starts_with("Pay the vendor with ") && !masked.contains(key));
+    let path = format!("/goals/items/{}/title", goal.0);
+    let (status, resp) = post_json(&core, &path, Some(&json!({"title": typed})), true).await;
+    assert_eq!(status, 200, "{resp}");
+    assert_eq!(resp["title"], masked.as_str());
+    let (title, history, _) = kept(&s, goal).await;
+    assert_eq!((title, history), (masked, vec![EARLIER.into()]));
+}
+
+#[tokio::test]
+async fn a_title_with_no_known_client_is_refused_and_nothing_is_written() {
+    let (_db, s, core, _m, goal) = open("goal_title_client").await;
+    let before = kept(&s, goal).await;
+    let path = format!("{}/goals/items/{}/title", api(&core), goal.0);
+    let bare = reqwest::Client::builder().no_proxy().build().unwrap();
+    for client in [None, Some("toaster")] {
+        let mut q = bare
+            .post(&path)
+            .header("x-lina-token", TOKEN)
+            .header("x-forwarded-for", OWNER_ADDRESS)
+            .json(&json!({"title": LATER}));
+        if let Some(client) = client {
+            q = q.header("x-lina-client", client);
+        }
+        let r = q.send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 400, "{client:?}");
+        let body: Value = r.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "unknown_client", "{client:?} {body}");
+    }
+    assert_eq!(kept(&s, goal).await, before);
+}
+
+#[tokio::test]
 async fn an_empty_title_is_refused_and_nothing_is_written() {
     let (_db, s, core, _m, goal) = open("goal_title_empty").await;
     let before = kept(&s, goal).await;
