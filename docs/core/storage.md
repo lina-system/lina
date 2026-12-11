@@ -1,12 +1,12 @@
 # Storage, backups, and consistency checks
 
-`lina-core` owns placement across three stores ([ARCHITECTURE.md](../../ARCHITECTURE.md#storage-layout)): the PostgreSQL database ([docs/store.md](../store.md)), the Forge, and the large-file store. Local `LINA_HOME` folders (`artifacts/`, `desk/inbox/`, `forge/`, `scratch/`, `tool-results/`) are caches and staging only, never source of truth.
+`lina-core` owns placement across three stores ([ARCHITECTURE.md](../../ARCHITECTURE.md#storage-layout)): the PostgreSQL database ([docs/store.md](../store.md)), the Forge, and the large-file store. Local `LINA_HOME` folders (`artifacts/`, `desk/inbox/`, `forge/`, `scratch/`, `tool-results/`, `work/`) are caches and staging only, never source of truth.
 
 ## Current storage layout
 
 - **Forge (`--forge <git url with {repo}>`).** Today, the Forge is a set of bare Git repositories: one per Desk area, `inbox` (unsorted Desk intake), and `brain` (Brain markdown knowledge). Files up to 8 MiB store directly as Git blobs (up to 64 MiB when `--large-files` is unset). A self-hosted Forge with branches, PRs, and check hooks is the [ARCHITECTURE.md](../../ARCHITECTURE.md#storage-layout) target.
 - **Large-file store (`--large-files <S3 endpoint>/<bucket>`).** Today, large-file storage is an optional S3-compatible backend (`--large-files-app`, `--large-files-region`, `LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`). Payloads above 8 MiB (up to 5 GiB) store by SHA-256 content hash in `<bucket>` (Desk) and `<bucket>-brain` (Brain); Git commits hold a 3-line `lina-large-file 1` pointer instead of the payload. Uploads use a two-step core-verified presigned `PUT` (`202` -> `204`, 1-hour URL) so pointers are never committed for unverified objects. A built-in server-local default backend for installs without external S3 is not built yet.
-- **Staging and garbage collection (`crates/lina-core/src/removal.rs`).** Staging under `LINA_HOME/artifacts/` caps at 4 GiB (`507 staging_full`). A daily sweep prunes unreferenced S3 objects and rejected staging files after 7 days (failing closed whenever Forge reference enumeration is incomplete) and prunes `scratch/` and `tool-results/` after 30 days.
+- **Staging and garbage collection (`crates/lina-core/src/removal.rs`).** Staging under `LINA_HOME/artifacts/` caps at 4 GiB (`507 staging_full`). A daily sweep prunes unreferenced S3 objects and rejected staging files after 7 days (failing closed whenever Forge reference enumeration is incomplete) and prunes `scratch/`, `tool-results/` and `work/` after 30 days.
 
 ## `lina-core storage backup`
 
