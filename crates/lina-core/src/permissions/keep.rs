@@ -686,10 +686,18 @@ impl Leave {
         } else {
             Vec::new()
         };
-        // A file marked assume-unchanged or skip-worktree keeps edits a stash leaves out: the store keeps its bytes.
+        // A file marked assume-unchanged or skip-worktree keeps edits a stash leaves out, and git, running no filter,
+        // would put back the bytes it holds of a filtered file, not the file's own: the store keeps the bytes of both.
+        let filtered = if listed.is_empty() {
+            HashSet::new()
+        } else {
+            filtered(root)
+        };
         let tracked: HashSet<PathBuf> = listed
             .iter()
-            .filter(|(tag, _)| tag.chars().all(|c| c.is_ascii_uppercase() && c != 'S'))
+            .filter(|(tag, n)| {
+                tag.chars().all(|c| c.is_ascii_uppercase() && c != 'S') && !filtered.contains(n)
+            })
             .map(|(_, n)| n.clone())
             .collect();
         let every: HashSet<PathBuf> = listed.into_iter().map(|(_, n)| n).collect();
@@ -946,10 +954,80 @@ fn logged<R>(what: &str, step: impl FnOnce() -> R) -> R {
 /// What a git probe keeps of the core's environment: what an agent's terminal gets, and none of the core's keys.
 const GIT_ENV: [&str; 5] = ["PATH", "HOME", "USER", "LANG", "TMPDIR"];
 
-/// Runs git in a repository the agent may have configured, so with none of the core's keys in its environment, and
-/// with no fsmonitor or hook, the config that runs a program on every call.
+/// The settings the keeper's git runs with whatever the repository's or the user's config says: no config of the user
+/// or the system, and no hook, fsmonitor, external diff or submodule, each of which runs a program.
+const GIT_SETTINGS: [&str; 8] = [
+    "core.fsmonitor=false",
+    "core.hooksPath=/dev/null",
+    "diff.external=",
+    "submodule.recurse=false",
+    "core.sshCommand=",
+    "core.askPass=",
+    "credential.helper=",
+    "gpg.program=",
+];
+
+/// The settings of any config the keeper's git takes on: each only shapes the bytes git writes for a tracked file, and
+/// names no program, so an undo puts back the bytes the user's own git wrote.
+const GIT_BYTES: [&str; 4] = [
+    "core.autocrlf",
+    "core.eol",
+    "core.symlinks",
+    "core.attributesfile",
+];
+
+/// Runs git in a repository the agent may have configured, so with none of the core's keys in its environment, with
+/// no program the repository's, the user's or the system's config names (every filter runs nothing, and every merge
+/// driver is git's own text merge), and of the user's and the system's config only [`GIT_BYTES`].
 fn git_run(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let mut settings: Vec<String> = GIT_SETTINGS.iter().map(|s| (*s).to_owned()).collect();
+    let pattern = format!(
+        r"^(filter|merge)\.|^({})$",
+        GIT_BYTES.join("|").replace('.', r"\.")
+    );
+    // Reading config runs nothing, so this one call may read the user's and the system's.
+    let config = git_once(
+        dir,
+        &settings,
+        &["config", "-z", "--get-regexp", &pattern],
+        true,
+    )
+    .unwrap_or_default();
+    // Each entry is `key NL value`, or the key alone for a boolean set with no value.
+    let entries: Vec<(&str, Option<&str>)> = config
+        .split('\0')
+        .filter(|e| !e.is_empty())
+        .map(|e| e.split_once('\n').map_or((e, None), |(k, v)| (k, Some(v))))
+        .collect();
+    let mut drivers: Vec<(&str, &str)> = entries
+        .iter()
+        .filter_map(|(key, _)| {
+            let (section, rest) = key.split_once('.')?;
+            Some((section, rest.rsplit_once('.')?.0))
+        })
+        .filter(|(section, _)| matches!(*section, "filter" | "merge"))
+        .collect();
+    drivers.sort_unstable();
+    drivers.dedup();
+    for (section, name) in drivers {
+        settings.extend(match section {
+            "filter" => ["clean=", "smudge=", "process=", "required=false"]
+                .map(|s| format!("filter.{name}.{s}"))
+                .to_vec(),
+            _ => vec![format!("merge.{name}.driver=git merge-file -q %A %O %B")],
+        });
+    }
+    // The last value read is the one git uses.
+    for (key, value) in entries.iter().filter(|(k, _)| GIT_BYTES.contains(k)) {
+        settings.push(value.map_or_else(|| (*key).to_owned(), |v| format!("{key}={v}")));
+    }
+    git_once(dir, &settings, args, false)
+}
+
+/// Runs git with `settings`, reading the user's and the system's config only when `user_config`.
+fn git_once(dir: &Path, settings: &[String], args: &[&str], user_config: bool) -> Option<String> {
+    let mut command = Command::new("git");
+    command
         .env_clear()
         .envs(
             GIT_ENV
@@ -957,14 +1035,15 @@ fn git_run(dir: &Path, args: &[&str]) -> Option<String> {
                 .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
         )
         .env("LC_ALL", "C")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-C",
-        ])
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if !user_config {
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+    let out = command
+        .args(settings.iter().flat_map(|s| ["-c", s.as_str()]))
+        .arg("-C")
         .arg(dir)
         .args(args)
         .output()
@@ -1402,6 +1481,20 @@ fn clear_for_stash(root: &Path, stash: &str, head: &str) {
             let _ = fs::remove_file(root.join(name));
         }
     }
+}
+
+/// The tracked files a filter applies to, whichever config sets it up. Git only reads the attributes.
+fn filtered(root: &Path) -> HashSet<PathBuf> {
+    let excluded = [":(exclude,attr:!filter)", ":(exclude,attr:-filter)"];
+    git(
+        root,
+        &[&["ls-files", "-z", "--", "."], &excluded[..]].concat(),
+    )
+    .unwrap_or_default()
+    .split('\0')
+    .filter(|n| !n.is_empty())
+    .map(PathBuf::from)
+    .collect()
 }
 
 /// Every path git tracks in the commit HEAD was on, at the branch it was on as that branch is now, in the kept changes
