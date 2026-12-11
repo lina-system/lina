@@ -839,8 +839,16 @@ async fn approval_gate_approves_or_rejects_and_rechecks_next_call() {
 #[tokio::test]
 async fn a_call_that_becomes_a_card_or_is_blocked_does_not_show_as_a_tool() {
     let calls = Reply::Calls(vec![
-        ("call_card".into(), "bash".into(), json!({"command": asking()})),
-        ("call_blocked".into(), "bash".into(), json!({"command": "cat $LINA_HOME/kept/objects/ab/cd"})),
+        (
+            "call_card".into(),
+            "bash".into(),
+            json!({"command": asking()}),
+        ),
+        (
+            "call_blocked".into(),
+            "bash".into(),
+            json!({"command": "cat $LINA_HOME/kept/objects/ab/cd"}),
+        ),
     ]);
     let e = Env::alpha("questions_not_started", vec![calls, says("I asked.")], &[]);
 
@@ -851,8 +859,19 @@ async fn a_call_that_becomes_a_card_or_is_blocked_does_not_show_as_a_tool() {
 
     e.completed(1).await;
     let sent = e.m.requests();
-    let results: Vec<_> = sent[1].body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool").collect();
-    let said = |id: &str| results.iter().find(|m| m["tool_call_id"] == id).map(|m| text_of(m)).unwrap();
+    let results: Vec<_> = sent[1].body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .collect();
+    let said = |id: &str| {
+        results
+            .iter()
+            .find(|m| m["tool_call_id"] == id)
+            .map(|m| text_of(m))
+            .unwrap()
+    };
     assert!(said("call_card").contains(CARD) && said("call_blocked").contains("LINA_HOME/kept"));
 }
 
