@@ -4,7 +4,7 @@ mod storage_backup;
 mod storage_check;
 
 use std::error::Error as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -47,6 +47,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep channels failed <channel> <machine> <at> <code>
        lina-core keep channels held <channel> <machine>
        lina-core keep channels lift <channel> <machine>
+       lina-core person show
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
@@ -56,7 +57,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core secrets check --secrets <vault>
        lina-core turn failure <turn-id>
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
-                       [--forge <git url with {repo}>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
+                       [--app <web app folder>] [--forge <git url with {repo}>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-agents <a,b>]
                        [--owner-devices <a,b>] [--owner-login <login>]
@@ -79,6 +80,8 @@ enum Error {
     OwnerDsn,
     #[error("could not connect to the store")]
     Connect,
+    #[error("--app {0} has no index.html")]
+    NoApp(String),
     #[error("no agent has the id {0}")]
     NoAgent(String),
     #[error("no failed turn has the id {0}")]
@@ -295,6 +298,7 @@ async fn end_engines() -> Result<(), Error> {
 
 async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut cors, mut engine, mut forge, mut lf_addr, mut lf_app) = (None, None, None, None, None);
+    let mut app = None;
     let (mut listen, mut secrets, mut spool) = (None, None, None);
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
@@ -308,6 +312,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
     parse_pairs(flags, |flag, value| {
         match flag {
+            "--app" => app = Some(value),
             "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
             "--engine" => engine = Some(value),
             "--forge" => forge = Some(value),
@@ -338,6 +343,12 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
+    // A wrong path would otherwise show as a 404 on every request.
+    if let Some(folder) = app
+        && !Path::new(folder).join("index.html").is_file()
+    {
+        return Err(Error::NoApp(folder.to_owned()));
+    }
     let dsn = required("LINA_STORE_DSN")?;
     let large_files = large_files(lf_addr, lf_app, region)?;
     for (absent, msg) in [
@@ -376,6 +387,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     );
     println!("lina-core: listening on {}", listener.local_addr()?);
     let core = Core {
+        app: app.map(PathBuf::from),
         cors,
         engine: PathBuf::from(engine),
         forge: forge.map(|u| Git::new(u, &home)),
@@ -490,6 +502,16 @@ async fn migrate_run(client: &mut Client) -> Result<(), Error> {
         // Reset session state such as search_path so migrations match separate psql runs.
         client.batch_execute("RESET ALL").await?;
         println!("Applied store migration {name}.");
+    }
+    Ok(())
+}
+
+/// One line, `<LINA agent>\t<watch agent>\t<name>` with an unset one empty, or nothing before the person is set.
+async fn person_show(client: &Client) -> Result<(), Error> {
+    let sql = "SELECT coalesce(lina_agent, ''), coalesce(watch_agent, ''), coalesce(name, '') FROM world.person";
+    if let Some(row) = client.query_opt(sql, &[]).await? {
+        let (lina, watch, name): (String, String, String) = (row.get(0), row.get(1), row.get(2));
+        println!("{lina}\t{watch}\t{name}");
     }
     Ok(())
 }
@@ -697,6 +719,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(people::propose(&mut owner).await?)
         }
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
+        ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
         ["roster", "answer", pair, answer] => {
             let pair = pair.parse().map_err(|_| Error::Usage)?;

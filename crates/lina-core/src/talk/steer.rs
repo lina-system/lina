@@ -173,6 +173,7 @@ mod tests {
     use crate::store::{AgentId, Store};
     use crate::talk::failure::Cause;
     use crate::talk::frames::Frame;
+    use crate::talk::running::Running;
     use crate::talk::shells::Shells;
     use crate::talk::{Target, Turn, opening};
 
@@ -185,6 +186,7 @@ mod tests {
             home: PathBuf::new(),
             model: magpie,
             refine: Notify::new(),
+            running: Running::default(),
             secrets: None,
             shells: Shells::default(),
             steers: Steers::default(),

@@ -335,6 +335,12 @@ impl Tools {
             .collect()
     }
 
+    /// Whether the core runs this tool itself. Every other tool is the engine's, and the engine asks the core before it
+    /// runs one.
+    pub fn hosts(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+
     pub fn step(&self, name: &str) -> Step {
         self.entries.get(name).map_or(Step::Other, |e| e.step)
     }
@@ -440,7 +446,7 @@ mod tests {
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
             app_tools: AppTools::All, embed: m().embedding(), forge: None, home, model: m(),
-            refine: tokio::sync::Notify::new(), secrets: None, shells: Shells::default(),
+            refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(), tool_limit: LIMIT,
         };
         let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());

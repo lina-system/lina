@@ -43,7 +43,7 @@ const PYTHON_CURSOR: &str = "c6.MC4wLjAuMC4wLjAuMC4wLi0uLS4tLi0uLS4tLi0uLQ";
 const CARD: &str = "This call did not run: it needs the person's yes.";
 const WHY: &str = "world/other-writable permissions";
 fn asked_once() -> Vec<&'static str> {
-    "talk.started run.started tool.started tool.failed message.started assistant.delta assistant.completed run.completed done".split(' ').collect()
+    "talk.started run.started message.started assistant.delta assistant.completed run.completed done".split(' ').collect()
 }
 
 fn client() -> reqwest::Client {
@@ -836,6 +836,45 @@ async fn approval_gate_approves_or_rejects_and_rechecks_next_call() {
     }
 }
 
+#[tokio::test]
+async fn a_call_that_becomes_a_card_or_is_blocked_does_not_show_as_a_tool() {
+    let calls = Reply::Calls(vec![
+        (
+            "call_card".into(),
+            "bash".into(),
+            json!({"command": asking()}),
+        ),
+        (
+            "call_blocked".into(),
+            "bash".into(),
+            json!({"command": "cat $LINA_HOME/kept/objects/ab/cd"}),
+        ),
+    ]);
+    let e = Env::alpha("questions_not_started", vec![calls, says("I asked.")], &[]);
+
+    let stream = e.post("Send the report.").await;
+    assert!(events(&stream) == asked_once());
+    let waiting = e.card().await;
+    assert!(waiting["title"] == WHY && runs(&e.core.home) == 0);
+
+    e.completed(1).await;
+    let sent = e.m.requests();
+    let results: Vec<_> = sent[1].body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .collect();
+    let said = |id: &str| {
+        results
+            .iter()
+            .find(|m| m["tool_call_id"] == id)
+            .map(|m| text_of(m))
+            .unwrap()
+    };
+    assert!(said("call_card").contains(CARD) && said("call_blocked").contains("LINA_HOME/kept"));
+}
+
 fn entries(history: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for e in history["messages"].as_array().unwrap() {
@@ -963,6 +1002,7 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
         tailscale: "tailscale".into(),
     };
     let core = lina_core::serve::Core {
+        app: None,
         cors: None,
         engine: server::engine(),
         forge: None,
@@ -1014,7 +1054,7 @@ async fn a_stop_leaves_the_call_unrun_and_ends_its_card() {
     let (st, _) = req_raw(Method::POST, &stop_u, Some(TOKEN), None, None).await;
     assert!(st == 204);
     let frames = read_frames(&mut stream, &mut body, None).await;
-    let mut ended = asked_once()[..6].to_vec();
+    let mut ended = asked_once()[..4].to_vec();
     ended.extend(["run.cancelled", "done"]);
     assert!(events(&frames) == ended && db_turns(&e.db).await == ["interrupted"]);
 

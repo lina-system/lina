@@ -47,8 +47,8 @@ fn work(name: &str) -> PathBuf {
     dir
 }
 
-/// Keeps what `command` changes in `work`, writes its row for alpha, and gives the row and its handle.
-async fn kept(s: &Store, core: &Core, work: &Path, command: &str) -> (i64, Handle) {
+/// Keeps what `command` changes in `work`, writes its row for alpha naming `rule`, and gives the row and its handle.
+async fn kept(s: &Store, core: &Core, work: &Path, command: &str, rule: &str) -> (i64, Handle) {
     let kept = core.home.join(keep::FOLDER);
     let place = Place {
         workdir: work,
@@ -56,7 +56,9 @@ async fn kept(s: &Store, core: &Core, work: &Path, command: &str) -> (i64, Handl
         scratch: None,
         kept: &kept,
     };
-    let handle = keep::command(command, &place).unwrap().unwrap();
+    let handle = keep::command(command, &place)
+        .unwrap()
+        .unwrap_or_else(|| panic!("nothing kept for {command}"));
     let id = s
         .scoped(&AgentId::new("alpha"), async |tx| {
             decision::kept(
@@ -64,7 +66,7 @@ async fn kept(s: &Store, core: &Core, work: &Path, command: &str) -> (i64, Handl
                 &AgentId::new("alpha"),
                 Uuid::new_v4(),
                 command,
-                &["recursive_delete"],
+                &[rule],
                 &handle,
             )
             .await
@@ -110,7 +112,7 @@ async fn a_kept_delete_is_undone_from_its_row_byte_for_byte_and_never_over_a_new
     .unwrap();
     let before = files(&work);
 
-    let (id, handle) = kept(&s, &core, &work, "rm -r data").await;
+    let (id, handle) = kept(&s, &core, &work, "rm -r data", "recursive_delete").await;
     fs::remove_dir_all(work.join("data")).unwrap();
     let (st, body) = undo(&core, id).await;
     assert!(
@@ -188,6 +190,64 @@ async fn a_kept_delete_is_undone_from_its_row_byte_for_byte_and_never_over_a_new
     assert_eq!(st, 403);
 }
 
+/// Each rule of a recursive delete (lina#612) runs on a kept copy: the command deletes for real, its row names the rule
+/// and the kept copy, and the undo from that row puts every file back byte for byte.
+#[tokio::test]
+async fn each_recursive_delete_rule_is_undone_from_its_row() {
+    let db = db_init("decisions_rules", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "decisions_rules");
+    let s = store(&db, 2).await;
+    let work = work("decisions_rules_work");
+    for (text, rule) in [
+        ("rm -rf build".to_owned(), "recursive_delete"),
+        (format!("rm {}/notes.txt", work.display()), "delete_in_root"),
+        ("find build -name '*.o' -delete".to_owned(), "find_delete"),
+        (
+            "find build -name '*.o' -exec rm {} +".to_owned(),
+            "find_exec_rm",
+        ),
+        (
+            "ls build/*.o build/sub/*.o | xargs rm -f".to_owned(),
+            "xargs_rm",
+        ),
+        (
+            "find build -name '*.o' -{delete,print}".to_owned(),
+            "find_dynamic",
+        ),
+    ] {
+        fs::create_dir_all(work.join("build/sub")).unwrap();
+        fs::write(work.join("build/a.o"), "a").unwrap();
+        fs::write(work.join("build/sub/b.o"), [0u8, 159, 255]).unwrap();
+        fs::write(work.join("notes.txt"), "notes").unwrap();
+        let before = files(&work);
+        let (id, handle) = kept(&s, &core, &work, &text, rule).await;
+        let ran = std::process::Command::new("bash")
+            .args(["-c", &text])
+            .current_dir(&work)
+            .status()
+            .unwrap();
+        assert!(ran.success() && files(&work) != before, "{text}");
+        settle(&s, &core, id, &handle).await;
+        let evidence: Value = s
+            .shared(async |tx| {
+                let r = tx
+                    .query_one(
+                        "SELECT evidence FROM permissions.decisions WHERE decision_id = $1",
+                        &[&id],
+                    )
+                    .await?;
+                Ok(r.get(0))
+            })
+            .await
+            .unwrap();
+        assert_eq!(evidence["rules"], serde_json::json!([rule]), "{text}");
+        let (st, body) = undo(&core, id).await;
+        assert_eq!(st, 200, "{text}: {body}");
+        assert_eq!(files(&work), before, "{text}");
+    }
+}
+
 /// Every decision row, whole, as text.
 async fn rows(s: &Store) -> String {
     s.shared(async |tx| {
@@ -226,7 +286,7 @@ async fn a_kept_copy_s_rows_and_undo_answers_name_paths_never_what_the_files_hol
             .any(|x| text.contains(x))
     };
 
-    let (id, handle) = kept(&s, &core, &work, "rm -f .env notes.txt").await;
+    let (id, handle) = kept(&s, &core, &work, "rm -f .env notes.txt", "recursive_delete").await;
     fs::remove_file(work.join(".env")).unwrap();
     fs::remove_file(work.join("notes.txt")).unwrap();
     settle(&s, &core, id, &handle).await;
@@ -258,7 +318,7 @@ async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_r
     let mut rows = Vec::new();
     for n in 0..3 {
         fs::write(work.join("notes.txt"), vec![b'x'; 1000 + n]).unwrap();
-        let (id, handle) = kept(&s, &core, &work, "echo new > notes.txt").await;
+        let (id, handle) = kept(&s, &core, &work, "echo new > notes.txt", "recursive_delete").await;
         rows.push((id, handle));
     }
     let kept = core.home.join(keep::FOLDER);

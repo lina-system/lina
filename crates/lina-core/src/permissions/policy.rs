@@ -586,6 +586,23 @@ mod tests {
     }
 
     #[test]
+    fn each_recursive_delete_rule_runs_on_a_kept_copy_and_the_hard_line_still_refuses() {
+        let p = Place::new("deletes");
+        let cmd = |t: &str| p.ruled(&asked("bash", json!({"command": t}), Tier::Exec, None));
+        for (text, code) in [
+            ("rm -rf build", "recursive_delete"), ("rm /srv/app/notes.txt", "delete_in_root"),
+            ("find build -name '*.o' -delete", "find_delete"), ("find build -name '*.o' -exec rm {} +", "find_exec_rm"),
+            ("ls build/*.o | xargs rm -f", "xargs_rm"), ("find build -name '*.o' -{delete,print}", "find_dynamic"),
+        ] {
+            assert_eq!(command::asked_codes(text), [code], "{text}");
+            assert!(matches!(cmd(text), Rule::Keep(_)), "{text}");
+        }
+        for text in ["rm -rf /", "rm -rf ~", "rm -rf $HOME", "rm -rf /etc", "rm -rf /usr/*", "sudo rm -rf /home"] {
+            blocked(cmd(text));
+        }
+    }
+
+    #[test]
     fn read_write_and_untargeted_rules() {
         let p = Place::new("rw");
         let (store, src) = (p.home.join("vault"), p.workdir.join("src"));
