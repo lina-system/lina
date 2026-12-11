@@ -32,6 +32,9 @@ outputs:
   contract:
     description: Run the Engine contract job (any change outside app/).
     value: ${{ steps.classify.outputs.contract }}
+  engine:
+    description: Run the Engine build, check, and test jobs (engine/ or lina-mock-magpie/ changes).
+    value: ${{ steps.classify.outputs.engine }}
   library:
     description: Run the library script tests (library/ changes).
     value: ${{ steps.classify.outputs.library }}
@@ -51,17 +54,14 @@ runs:
         GH_TOKEN: ${{ inputs.github-token || github.token }}
         REPO: ${{ github.repository }}
         EVENT_NAME: ${{ github.event_name }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || '') }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || (github.event_name == 'push' && github.sha || '') }}
       run: |
         set -euo pipefail
 
-        # Only pull_request events are gated. Other events (push, release,
-        # dispatch) leave CHANGED empty, so the classifier fails open and every
-        # lane runs. Post-merge / on-demand validation is never weakened.
-        # A merge-queue entry (merge_group) compares its base and head the same way, and its
-        # lanes follow that diff.
-        if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
+        # pull_request, merge_group, and non-initial push events compare base..head so unaffected
+        # lanes skip. workflow_dispatch and initial/force pushes leave CHANGED empty and fail open.
+        if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ] || { [ "$EVENT_NAME" = "push" ] && [ -n "$BASE_SHA" ]; }; then
           # Use the compare endpoint with the pinned base/head SHAs from the
           # event payload instead of the "current PR files" endpoint. The SHAs
           # are frozen at trigger time, so the file list is deterministic even
