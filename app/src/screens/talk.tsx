@@ -273,7 +273,7 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
     seen.current = { lines, lastMine };
     if (!lines.length) return;
     if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
-    else if (atEnd.current && smoothly() && wordsCame(before.lines, lines)) {
+    else if (atEnd.current && smoothly() && last && fresh(last) && wordsCame(before.lines, lines)) {
       springing.current = true; setUnseen(0);
       void Promise.resolve(follow.scrollToBottom("smooth")).finally(() => { springing.current = false; });
     }
@@ -348,9 +348,11 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
   );
 }
 
-// The same lines as before, only the last one has more words: a reply's words showing at the end.
+// The same lines as before, only the last one has more words that arrived while the window was open: a reply's words
+// showing at the end. What the window draws as it opens is not one of them.
 const wordsCame = (before: readonly ThreadLine[], lines: readonly ThreadLine[]) =>
-  before.length === lines.length && before.at(-1)?.key === lines.at(-1)?.key && !lines.at(-1)?.mine && (lines.at(-1)?.text.length ?? 0) > (before.at(-1)?.text.length ?? 0);
+  before.length === lines.length && before.at(-1)?.key === lines.at(-1)?.key && !lines.at(-1)?.mine &&
+  (lines.at(-1)?.text.length ?? 0) > (before.at(-1)?.text.length ?? 0);
 // The spring needs animation frames and a real layout; jsdom has neither, and there the window pins at once.
 const smoothly = () => typeof ResizeObserver === "function" && typeof matchMedia === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
 

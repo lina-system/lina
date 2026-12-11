@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 // Ported from use-stick-to-bottom (stackblitz-labs/use-stick-to-bottom, MIT, LICENSES/use-stick-to-bottom-MIT.txt) to
-// Preact: "react" imports replaced by preact/hooks, React types by local aliases, and a `followResize` option so that
-// the caller can decide when to follow while the content still gives the target (docs/licenses.md).
+// Preact: "react" imports replaced by preact/hooks, React types by local aliases, a `followResize` option so that
+// the caller can decide when to follow while the content still gives the target, and ref callbacks that let go of the
+// old element before taking the new one (docs/licenses.md).
 import { useCallback, useMemo, useRef, useState } from "preact/hooks";
 
 type DependencyList = readonly unknown[];
@@ -624,9 +625,12 @@ function useRefCallback<T extends (ref: HTMLElement | null) => any>(
 	deps: DependencyList,
 ) {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: not needed
+	// LINA: the callback runs while `current` is still the old element, so it can let go of it first (a scroller
+	// that outlives its chat keeps no listener of a chat that left).
 	const result = useCallback((ref: HTMLElement | null) => {
+		const out = callback(ref);
 		result.current = ref;
-		return callback(ref);
+		return out;
 	}, deps) as any as MutableRefObject<HTMLElement | null> &
 		RefCallback<HTMLElement>;
 
