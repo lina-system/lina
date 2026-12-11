@@ -423,7 +423,10 @@ pub async fn heard(
         };
         if let Some(answer) = answer {
             goals::todo_close(tx, todo, Some(&answer), EndedBy::Person, None).await?;
-        } else if goals::todo_default(tx, todo).await?.is_some() {
+        } else if goals::todo_default(tx, todo, goals::Ending::Heard)
+            .await?
+            .is_some()
+        {
             went.push(WentAhead {
                 todo,
                 what: r.get(5),

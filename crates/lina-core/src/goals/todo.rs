@@ -91,10 +91,12 @@ const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
 const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND state = 'open'";
 const DUE_DEFAULT: &str = "SELECT todo_id FROM goals.todos WHERE state = 'open' AND auto_at <= $1
     ORDER BY auto_at, todo_id";
-/// The answer by default: the recommendation, the person's own word nowhere in it.
+/// The answer by default: the recommendation, the person's own word nowhere in it. With a time ($2), only a question
+/// still due then, and never one that already went ahead in its goal's session.
 const DEFAULTED: &str =
     "UPDATE goals.todos SET state = 'done', answer = recommend, ended_by = 'core', state_at = now()
     WHERE todo_id = $1 AND state = 'open' AND recommend <> ''
+        AND ($2::timestamptz IS NULL OR auto_at <= $2) AND NOT goals.went_ahead(todo_id)
     RETURNING goal_id, what, recommend, once_key, created_at, judgement";
 const WENT_AHEAD: &str =
     "SELECT recommend FROM goals.decisions d JOIN goals.todos w USING (todo_id)
@@ -179,6 +181,15 @@ pub enum Answer<'a> {
     Option(&'a str),
     Text(&'a str),
     Rest,
+}
+
+/// Why a question goes ahead on its recommendation (crate::goals::todo_default).
+#[derive(Debug, Clone, Copy)]
+pub enum Ending {
+    /// The person's next message did not answer it.
+    Heard,
+    /// Its wait was over at this time.
+    Due(DateTime<Utc>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -550,12 +561,19 @@ pub async fn todos_default_due(
 
 /// Ends a question nobody answered with its recommendation, and records it on its goal as decided by default
 /// (lina#112). `None` when it is no longer open or carries no recommendation; else the goal it is on, if any.
+/// Ends `todo` with its recommendation: when the person's next message did not answer it (`Ending::Heard`), or when its
+/// wait is over at the time given (`Ending::Due`), which is checked again under the lock (lina#730).
 pub async fn todo_default(
     tx: &Transaction<'_>,
     todo: TodoId,
+    ending: Ending,
 ) -> Result<Option<Option<GoalId>>, StoreError> {
+    let due = match ending {
+        Ending::Heard => None,
+        Ending::Due(at) => Some(SystemTime::from(at)),
+    };
     lock(tx).await?;
-    let Some(row) = tx.query_opt(DEFAULTED, &[&todo.0]).await? else {
+    let Some(row) = tx.query_opt(DEFAULTED, &[&todo.0, &due]).await? else {
         return Ok(None);
     };
     event(tx, Kind::Todo, todo.0).await?;
