@@ -13,13 +13,15 @@ and store migration rules live in [docs/store.md](../../../docs/store.md).
 
 ### 1. Migration immutability and hygiene
 
-Verify no migration shipped in an earlier `v*` release tag was modified, deleted, or renamed, and
-verify new migrations follow numbering, data-preservation, and retired-name checks:
+The baseline is the previous release tag, not `origin/dev`: the candidate is already on `dev`, so
+`origin/dev` compares it with itself and sees no new migrations. `check_release_migrations.py`
+picks the newest `v*` tag that is not on the candidate commit. Against that tag it fails when a
+released migration was modified, deleted, or renamed, and runs the numbering and data-removal
+checks on every migration added in the release interval. Check that the tag it names is the
+previous release; pass `--tag` otherwise:
 
 ```sh
 python3 scripts/ci/check_release_migrations.py
-python3 scripts/ci/check_migration_numbers.py --base origin/dev
-python3 scripts/ci/check_migration_data.py --base origin/dev
 python3 scripts/ci/check_old_names.py
 ```
 

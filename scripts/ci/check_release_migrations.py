@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Fail when a store migration shipped in a release tag was modified, deleted, or renamed.
 
+The baseline is the previous release tag, never a branch: the audit runs on a candidate that is
+already on dev, so origin/dev would compare the candidate with itself. Against that same tag it
+also runs check_migration_numbers.py and check_migration_data.py on the migrations the release
+interval added.
+
     python3 scripts/ci/check_release_migrations.py
     python3 scripts/ci/check_release_migrations.py --tag v0.0.1-alpha.1.1 --head HEAD
 """
@@ -13,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+import check_migration_data
+import check_migration_numbers
 from check_migration_numbers import DIR, GitError, _NAME, _commit, _git
 
 
@@ -108,16 +115,21 @@ def main(argv: list[str] | None = None) -> int:
     except GitError as exc:
         print(f"check_release_migrations: {exc}", file=sys.stderr)
         return 2
+    rc = 0
     if violations := judge(tag, released, current):
         print("\n".join(render(item) for item in violations))
         print(
             f"check_release_migrations: {len(violations)} released migration(s) changed since {tag}",
             file=sys.stderr,
         )
-        return 1
-    added = len(current) - len(released)
-    print(f"check_release_migrations: all {len(released)} migration(s) from {tag} are unchanged ({added} added)")
-    return 0
+        rc = 1
+    else:
+        added = len(current) - len(released)
+        print(f"check_release_migrations: all {len(released)} migration(s) from {tag} are unchanged ({added} added)")
+    interval = ["--base", tag, "--head", head_commit, "--repo", str(repo)]
+    for check in (check_migration_numbers, check_migration_data):
+        rc = max(rc, check.main(interval))
+    return rc
 
 
 if __name__ == "__main__":

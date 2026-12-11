@@ -184,6 +184,34 @@ def test_explicit_tag_override_and_non_migration_files_ignored(repo: Path):
     assert f"::error file={DIR}/0002_second.sql::" in against_second.stdout
 
 
+def test_data_removing_migration_in_release_interval_fails_against_previous_tag(repo: Path):
+    _git(repo, "tag", "v0.0.1-alpha.1")
+    _commit(repo, {f"{DIR}/0002_purge.sql": "DELETE FROM memories;\n"}, "merged on dev")
+    _commit(repo, {"Cargo.toml": "version = 2\n"}, "version bump merged on dev")
+    _git(repo, "branch", "dev")
+
+    same_commit = subprocess.run(
+        [sys.executable, str(SCRIPT.parent / "check_migration_data.py"), "--repo", str(repo), "--base", "dev"],
+        cwd=repo, env=_env(), capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
+    )
+    assert same_commit.returncode == 0, same_commit.stdout + same_commit.stderr
+    assert "0 added migration(s)" in same_commit.stdout
+
+    proc = _run(repo)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"::error file={DIR}/0002_purge.sql,line=1::" in proc.stdout
+    assert "DELETE" in proc.stdout
+
+
+def test_misnumbered_migration_in_release_interval_fails_against_previous_tag(repo: Path):
+    _git(repo, "tag", "v0.0.1-alpha.1")
+    _commit(repo, {f"{DIR}/0001_late.sql": "SELECT 2;\n"}, "merged on dev")
+
+    proc = _run(repo)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"{DIR}/0001_late.sql is numbered 0001, at or below 0001" in proc.stdout
+
+
 def test_real_repository_checkout_passes():
     proc = _run(REPO)
     assert proc.returncode == 0, proc.stdout + proc.stderr
