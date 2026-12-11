@@ -1146,6 +1146,7 @@ async fn a_secret_in_an_approval_is_masked_on_the_stream_and_in_the_list() {
     let db = support::database("questions_redact");
     db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let workdir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("questions_redact");
+    let _ = fs::remove_dir_all(&workdir);
     fs::create_dir_all(workdir.join(".git")).unwrap();
     let w = workdir.to_str().unwrap();
     db.lina_core(&["agent", "set", "alpha", "--workdir", w]);
