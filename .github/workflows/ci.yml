@@ -120,6 +120,9 @@ jobs:
       - name: No old name comes back
         run: python3 scripts/ci/check_old_names.py
 
+      - name: Anti-slop lint checks
+        run: python3 scripts/ci/check_anti_slop.py
+
       - name: Outside actions are pinned to a commit SHA
         run: bash scripts/ci/check_action_pins.sh
 

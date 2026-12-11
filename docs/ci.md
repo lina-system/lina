@@ -15,7 +15,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 
 | Check | Source | Green when |
 | --- | --- | --- |
-| **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_release_migrations.py`, `check_agent_text.sh`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, `ruff check .`, and `check-clean-worktree` (blocking) pass. |
+| **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_release_migrations.py`, `check_agent_text.sh`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py`, `check_anti_slop.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, `ruff check .`, and `check-clean-worktree` (blocking) pass. |
 | **Rust tests (Linux)** | `ci.yml` | `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` via `scripts/ci/cargo_test_parallel.py --jobs 1` (fails on any `#[ignore]`). |
 | **Rust tests (macOS)** | `ci.yml` | `cargo test --locked --package lina-core` on macOS (Homebrew Postgres with pgvector, no locale) when `helper/`, macOS paths, or `rust-toolchain.toml` change, on `dev-red-fix`, or on `dev` push. |
 | **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, or `.github/` change. |
@@ -53,3 +53,10 @@ The `dev` merge queue verifies every merge commit before it lands on `dev`, so `
 - Rust toolchains are pinned per workspace: `rust-toolchain.toml` (`1.100.1`) for the core workspace, `engine/rust-toolchain.toml` (`nightly-2026-11-08`) for the engine, and `app/native/rust-toolchain.toml` (`1.99.1`) for the native app skeleton. `check_rust_toolchain_pin.sh` fails if a workflow or script overrides the toolchain with `cargo +...`, `rustup toolchain install <version>`, or `RUSTUP_TOOLCHAIN=...`.
 - Release notes and public text check: `node app/scripts/check-personal-data.ts --files README.md CHANGELOG.md`.
 - Release archives in `release.yml`: `lina-core-<version>-linux-x86_64.tar.gz` and `lina-core-<version>-linux-arm64.tar.gz` (`lina-core`, `lina-node`, `lina-telegram`, `lina-engine`, `skills/`, `store/initdb`, `licenses/`), `lina-engine-<version>-macos-arm64.tar.gz` (`lina-engine`, `licenses/`), and `lina-app-<version>.tar.gz` (`app/`, `licenses/`), plus `SHA256SUMS` and build provenance attestations.
+
+## Anti-slop lint rules
+
+`scripts/ci/check_anti_slop.py` scans TypeScript tests (`app/src/**/*.test.{ts,tsx}`, `app/tests/**/*.test.{ts,tsx}`, `engine/lina/test/**/*.test.{ts,tsx}`), TypeScript product code (`app/src/**/*.{ts,tsx}` excluding `app/src/api/` and `app/src/kit/`, and `engine/lina/**/*.{ts,tsx}` excluding `engine/lina/test/`), and Rust sources (`crates/**/*.rs`) in the `Lint` job.
+
+- **Two-tier severity:** use `error` only for patterns with zero honest counter-examples (focused `.only` tests, snapshot assertions, `#[ignore]` in Rust); use `warn` for judgment calls (`sleep-in-test`, `unannotated-skip`, `broad-module-mock`, `empty-catch`, `unsafe-any-cast`). Pass `--strict` locally to fail on warnings as well.
+- **Adding a rule:** when a recurring PR review finding warrants automation, add a typed `Rule` entry to `RULES` in `scripts/ci/check_anti_slop.py` and add paired positive (must-catch) and negative (must-allow) fixtures to `RULE_FIXTURES` in `tests/ci/test_check_anti_slop.py`. `pytest tests/ci` enforces that every rule ID in `RULES` carries both fixture kinds.
