@@ -209,11 +209,21 @@ fn is_store(path: &Path, home: &Path) -> bool {
     })
 }
 
-/// The core's store of the copies it keeps before a command (crate::permissions::keep), as written and as it leads.
+/// A folder of the LINA home, as written and as it leads.
+fn own(home: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
+    let folder = home.join(name);
+    let led = fs::canonicalize(&folder).ok();
+    iter::once(folder).chain(led)
+}
+
+/// The core's store of the copies it keeps before a command (crate::permissions::keep).
 fn kept(home: &Path) -> impl Iterator<Item = PathBuf> {
-    let store = home.join(crate::permissions::keep::FOLDER);
-    let led = fs::canonicalize(&store).ok();
-    iter::once(store).chain(led)
+    own(home, crate::permissions::keep::FOLDER)
+}
+
+/// Whether `path` lies in the engine's folder, whose state changes while a command runs (lina#692).
+pub(crate) fn in_engine(path: &Path, home: &Path) -> bool {
+    own(home, super::ENGINE).any(|s| path.starts_with(s))
 }
 
 /// Whether `path` lies in the store of kept copies, which holds the user's files as they were, secrets among them.

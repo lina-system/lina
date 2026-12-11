@@ -43,6 +43,9 @@ pub const FOLDER: &str = "kept";
 const OBJECTS: &str = "objects";
 const SNAPSHOTS: &str = "snapshots";
 const LATEST: &str = "latest";
+/// The folder under the LINA home that holds each conversation's work folder, where its terminal starts when its agent
+/// has none of its own (lina#692). It is the one part of the home a snapshot keeps.
+pub const WORK: &str = "work";
 /// Snapshots older than this are removed, and the oldest go first while the store takes more than [`MOST_ROOM`].
 pub const KEPT_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
 pub const MOST_ROOM: u64 = 20 << 30;
@@ -338,7 +341,7 @@ fn object(kept: &Path, hash: &str) -> PathBuf {
 
 /// The folder the command runs in, each existing path its text names, and the paths in `also`, each widened to the top
 /// of its git work tree, with any root inside another left out. Nothing in the scratch folder or the core's own folder
-/// (the one that holds the store) is kept.
+/// (the one that holds the store) is kept, except the work folders in it ([`WORK`]).
 fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Unkept> {
     let workdir = fs::canonicalize(place.workdir).unwrap_or_else(|_| place.workdir.to_owned());
     let scratch = place
@@ -349,6 +352,7 @@ fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Un
         .map(|h| fs::canonicalize(h).unwrap_or_else(|_| h.to_owned()));
     let kept = fs::canonicalize(place.kept).unwrap_or_else(|_| place.kept.to_owned());
     let own = kept.parent().map(Path::to_owned);
+    let work = own.as_ref().map(|o| o.join(WORK));
     let mut found: Vec<Root> = Vec::new();
     let named = scope::named(command)
         .into_iter()
@@ -371,7 +375,9 @@ fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Un
             return Err(Unkept::Inside(path));
         }
         // The core's own folder holds its state and the engine's, which a command's undo must never roll back.
-        if own.as_ref().is_some_and(|o| path.starts_with(o)) {
+        if own.as_ref().is_some_and(|o| path.starts_with(o))
+            && !work.as_ref().is_some_and(|w| path.starts_with(w))
+        {
             continue;
         }
         let dir = if path.is_dir() && !path.is_symlink() {

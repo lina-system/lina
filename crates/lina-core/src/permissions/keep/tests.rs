@@ -918,6 +918,32 @@ fn reads_the_scratch_folder_the_home_and_the_store_are_not_kept() {
 }
 
 #[test]
+fn a_delete_in_a_conversations_work_folder_is_kept_and_the_engines_folder_is_not() {
+    let room = Room::new();
+    let core = room.kept.parent().unwrap();
+    let (work, engine) = (core.join(WORK).join("c1"), core.join("engine"));
+    for d in [&work, &engine] {
+        fs::create_dir_all(d).unwrap();
+        fs::write(d.join("notes.txt"), "old notes").unwrap();
+    }
+    let at = |workdir| Place {
+        workdir,
+        home: Some(&room.home),
+        scratch: Some(&room.scratch),
+        kept: &room.kept,
+    };
+    assert_eq!(command("rm notes.txt", &at(&engine)), Ok(None));
+    let mut handle = command("rm notes.txt", &at(&work)).unwrap().unwrap();
+    fs::remove_file(work.join("notes.txt")).unwrap();
+    handle.after = Some(prints(&room.kept, &handle));
+    restore(&room.kept, &handle).unwrap();
+    assert_eq!(
+        fs::read_to_string(work.join("notes.txt")).unwrap(),
+        "old notes"
+    );
+}
+
+#[test]
 fn a_work_tree_that_holds_the_cores_folder_is_kept_without_it() {
     let room = Room::new();
     room.repo();
