@@ -189,6 +189,7 @@ async fn a_message_names_its_client_and_the_old_body_is_refused() {
             "/agents/alpha/talk".to_owned(),
             format!("/goals/items/{id}/talk"),
             format!("/goals/items/{id}/answer"),
+            "/goals/items".to_owned(),
         ] {
             let (st, body) = post_as(&core, client, &path, &hello).await;
             assert!(
@@ -485,6 +486,136 @@ async fn an_answered_to_do_starts_a_turn_from_the_client_that_answered() {
     );
     let said = last_said(m.requests().last().unwrap());
     assert!(said.contains("Tomorrow morning"), "{said}");
+}
+
+/// The tables that hold `value` in some column, over every table of the store.
+async fn tables_holding(db: &Database, value: &str) -> Vec<String> {
+    let own = owner(db).await;
+    let tables = own
+        .query(
+            "SELECT schemaname || '.' || tablename FROM pg_tables
+             WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    let mut holding = Vec::new();
+    for table in tables.iter().map(|t| t.get::<_, String>(0)) {
+        let q =
+            format!("SELECT count(*) FROM {table} AS k WHERE strpos(to_jsonb(k)::text, $1) > 0");
+        if own.query_one(&q, &[&value]).await.unwrap().get::<_, i64>(0) > 0 {
+            holding.push(table);
+        }
+    }
+    holding
+}
+
+#[tokio::test]
+async fn a_new_to_do_is_stored_and_returned_with_its_secrets_masked() {
+    let (db, _m, core) = start_alpha("input_new_to_do", vec![]);
+    let key = fake("sk-", 30);
+    let typed = format!("Rotate {key} before Friday");
+    let (st, added) = post_as(
+        &core,
+        Some("web"),
+        "/goals/items",
+        &json!({"agent": "alpha", "text": typed}),
+    )
+    .await;
+    assert_eq!(st, 201, "{added}");
+    let masked = lina_core::permissions::redact::stored(&typed);
+    assert!(masked.starts_with("Rotate ") && masked.ends_with(" before Friday"));
+    assert!(!masked.contains(&key), "{masked}");
+    assert_eq!(added["title"], masked.as_str(), "{added}");
+    let stored: Vec<String> = db_col(&db, "SELECT what FROM goals.todos").await;
+    assert_eq!(stored, [masked]);
+    assert!(tables_holding(&db, &key).await.is_empty());
+
+    let plain = "Call the plumber (2 pm) and 한국어도 그대로; PATH=/usr/bin";
+    let (st, added) = post_as(
+        &core,
+        Some("glasses"),
+        "/goals/items",
+        &json!({"agent": "alpha", "text": plain}),
+    )
+    .await;
+    assert_eq!(st, 201, "{added}");
+    assert_eq!(added["title"], plain);
+    let stored: Vec<String> = db_col(
+        &db,
+        "SELECT what FROM goals.todos WHERE what NOT LIKE 'Rotate%'",
+    )
+    .await;
+    assert_eq!(stored, [plain]);
+}
+
+#[tokio::test]
+async fn an_answer_with_a_secret_is_stored_returned_and_sent_masked() {
+    let db = alpha_db("input_answer_secret");
+    let todo = open_todo_why(&db, "alpha", "Which key?", "The deploy waits.", None, &[]).await;
+    let (m, core) = run(&db, rs! { says("Noted.") });
+    let key = fake("sk-", 30);
+    let typed = format!("Use {key} for it");
+    let (st, body) = post_as(
+        &core,
+        Some("mobile"),
+        &format!("/goals/items/{todo}/answer"),
+        &json!({"text": typed}),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    ended_turns(&db, 1).await;
+    let masked = lina_core::permissions::redact::stored(&typed);
+    assert!(!masked.contains(&key), "{masked}");
+    assert_eq!(
+        body["items"][0]["todo"]["answer"],
+        masked.as_str(),
+        "{body}"
+    );
+    assert!(!body.to_string().contains(&key), "{body}");
+    let stored: Vec<String> = db_col(&db, "SELECT answer FROM goals.todos").await;
+    assert_eq!(stored, std::slice::from_ref(&masked));
+    assert!(tables_holding(&db, &key).await.is_empty());
+    assert_eq!(holders(&db, &m, &key).await, (0, 0));
+    let said = last_said(m.requests().last().unwrap());
+    assert!(said.contains(&masked), "{said}");
+    assert_eq!(
+        kept_input(&db).await,
+        [json!({"client": "mobile", "parts": [{"type": "text"}]})]
+    );
+}
+
+#[tokio::test]
+async fn a_value_typed_for_a_skills_variable_reaches_the_shell_as_typed_and_no_row() {
+    const VAR: &str = "SKILL_TEST_TOKEN";
+    let db = alpha_db("input_secret_variable");
+    let show = format!(r#"printf '%s' "${VAR}" | od -An -tx1 | tr -d ' \n'"#);
+    let m =
+        Magpie::start(rs! { says("Hi."), bash("call_shown", &show), says("The token is set.") });
+    let core = Core::start(&db, &m);
+    say(&core, "Hello.").await;
+    let conversation: uuid::Uuid =
+        db_one(&db, "SELECT conversation_id FROM talk.turns LIMIT 1").await;
+    let once_key = format!("question:{conversation}:clarify:5ec2e7:{VAR}");
+    let what = format!("The skill 'deploy' needs {VAR}. Enter its value.");
+    let todo = open_todo(&db, "alpha", &what, Some(&once_key), &["Skip".into()]).await;
+    // The value has the shape of a key, which is masked wherever the core stores or sends words.
+    let typed = fake("sk-", 30);
+    let (st, body) = post_as(
+        &core,
+        Some("web"),
+        &format!("/goals/items/{todo}/answer"),
+        &json!({"text": typed}),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    settled(&db, &m, 3).await;
+    let hex: String = typed.bytes().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(printed(&m, "call_shown"), hex);
+    assert!(tables_holding(&db, &typed).await.is_empty());
+    assert_eq!(holders(&db, &m, &typed).await, (0, 0));
+    assert!(!core.stderr().join("\n").contains(&typed));
+    assert!(!body.to_string().contains(&typed), "{body}");
 }
 
 #[tokio::test]

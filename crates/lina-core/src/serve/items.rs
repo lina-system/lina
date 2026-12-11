@@ -232,13 +232,23 @@ enum AsRecommended {
     AsRecommended,
 }
 
-async fn add(State(app): AppState, body: Bytes) -> Res {
+/// An answer as the core holds it, built once in [`answer`]. `kept` is what the store and the follow-up turn hold,
+/// with secrets masked. `typed` is the text as the owner sent it, empty unless the answer is text. Only a skill's
+/// variable and the `secret_too_short` check read it, because a value masked as a key is no longer the value.
+#[derive(Clone, Copy)]
+struct Given<'a> {
+    kept: Answer<'a>,
+    typed: &'a str,
+}
+
+async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
     let Json(new) = Json::<NewItem>::from_bytes(&body).unwrap_or_default();
     let text = new.text.unwrap_or_default();
     let text = text.trim();
     if text.is_empty() {
         return Err(Refusal::bad_request("empty_text", "text is empty"));
     }
+    let text = Input::from_words(client, text);
     let due = new
         .due
         .map(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d"))
@@ -265,7 +275,7 @@ async fn add(State(app): AppState, body: Bytes) -> Res {
             let new = NewTodo {
                 goal: None,
                 task: None,
-                what: text,
+                what: text.words(),
                 why: "",
                 recommend: "",
                 material: "",
@@ -300,24 +310,40 @@ async fn answer(
             "the body holds exactly one of option, text and rest: as_recommended",
         )
     })?;
-    let answer = match &body {
-        AnswerBody::Option(b) => Answer::Option(&b.option),
-        AnswerBody::Text(b) if b.text.trim().is_empty() => Answer::Text(""),
-        AnswerBody::Text(b) => Answer::Text(&b.text),
+    let words;
+    let given = match &body {
+        AnswerBody::Option(b) => Given {
+            kept: Answer::Option(&b.option),
+            typed: "",
+        },
+        AnswerBody::Text(b) if b.text.trim().is_empty() => Given {
+            kept: Answer::Text(""),
+            typed: "",
+        },
+        AnswerBody::Text(b) => {
+            words = Input::from_words(client, &b.text);
+            Given {
+                kept: Answer::Text(words.words()),
+                typed: &b.text,
+            }
+        }
         AnswerBody::Rest(RestBody {
             rest: AsRecommended::AsRecommended,
-        }) => Answer::Rest,
+        }) => Given {
+            kept: Answer::Rest,
+            typed: "",
+        },
     };
     let todo = TodoId(id);
     if let Some(keeper) = app
         .shared(async |tx| goals::todo_keeper(tx, todo).await)
         .await?
     {
-        return answer_todo(&app, todo, answer, &keeper, client).await;
+        return answer_todo(&app, todo, given, &keeper, client).await;
     }
     let items = app
         .shared(async |tx| {
-            let todos = match goals::todo_answer(tx, todo, answer).await? {
+            let todos = match goals::todo_answer(tx, todo, given.kept).await? {
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
@@ -364,16 +390,18 @@ async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> 
 async fn title(
     State(app): AppState,
     _device: Device,
+    client: Client,
     Path(id): Path<String>,
     body: Bytes,
 ) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("goal"))?;
     let title = json_trimmed(Ok(body), "title")
         .ok_or_else(|| Refusal::bad_request("empty_title", "the title is empty"))?;
+    let title = Input::from_words(client, &title);
     let item = app
         .shared(async |tx| {
             Ok(
-                match goals::goal_rename_by_person(tx, GoalId(id), &title).await? {
+                match goals::goal_rename_by_person(tx, GoalId(id), title.words()).await? {
                     Renamed::Changed | Renamed::Unchanged => Ok(load_item(tx, id, app.hold).await?),
                     Renamed::Unknown => Err(unknown("goal")),
                 },
@@ -437,18 +465,22 @@ async fn cancel(State(app): AppState, _device: Device, Path(run): Path<String>) 
 async fn answer_todo(
     app: &Arc<App>,
     todo: TodoId,
-    answer: Answer<'_>,
+    given: Given<'_>,
     keeper: &AgentId,
     client: Client,
 ) -> JsonRes {
+    let Given {
+        kept: answer,
+        typed,
+    } = given;
     let mut waiting = app.waiting.lock().await;
     let (items, turns, settings) = app
         .scoped(keeper, async |tx| {
             let row = crate::talk::agent(tx, keeper).await?;
-            if let Answer::Text(words) = answer
+            if let Answer::Text(_) = answer
                 && let Some(told) = goals::todo_told(tx, todo).await?
                 && let Some(once_key) = told.once_key.as_deref()
-                && Setting::of(once_key, words).is_some_and(|s| !s.long_enough())
+                && Setting::of(once_key, typed).is_some_and(|s| !s.long_enough())
             {
                 return Ok(Err(Refusal::bad_request(
                     "secret_too_short",
@@ -504,7 +536,7 @@ async fn answer_todo(
                 };
                 // Secret answers go only to the conversation's shell so the follow-up turn does not quote the value.
                 let setting = match (told.once_key.as_deref(), answer) {
-                    (Some(k), Answer::Text(v)) => Setting::of(k, v),
+                    (Some(k), Answer::Text(_)) => Setting::of(k, typed),
                     (Some(k), Answer::Option(_)) => Setting::declined(k),
                     _ => None,
                 };
