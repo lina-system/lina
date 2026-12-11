@@ -13,6 +13,7 @@ use super::{AGENT, CONVERSATION};
 use crate::model::Call;
 use crate::services::Services;
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::talk::frames::Found;
 use crate::talk::point::Pointer;
 use crate::tools::Tools;
 
@@ -78,7 +79,8 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
 /// order they were stored: a call row is stored when the engine makes the call and its result row when the result
 /// comes back, so the two times give how long the call took.
 const USED: &str = "SELECT messages.message_id, messages.turn_id, messages.role, messages.tool_calls, messages.tool_call_id,
-        coalesce((messages.native ->> 'failed')::boolean, false) AS failed, extract(epoch FROM messages.ts)::float8 AS ts
+        coalesce((messages.native ->> 'failed')::boolean, false) AS failed, messages.native -> 'found' AS found,
+        extract(epoch FROM messages.ts)::float8 AS ts
     FROM talk.messages JOIN talk.turns ON turns.turn_id = messages.turn_id
     WHERE messages.agent_id = $1 AND messages.session_id = $2 AND turns.state IN ('complete', 'interrupted')
         AND ((messages.role = 'assistant' AND messages.tool_calls IS NOT NULL) OR messages.role = 'tool')
@@ -129,6 +131,9 @@ struct Used {
     /// How long the call took, when its result came back.
     #[serde(skip_serializing_if = "Option::is_none")]
     ms: Option<u64>,
+    /// What a web search or a page read found, untrusted (lina#686).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    found: Option<Found>,
 }
 
 #[derive(Serialize)]
@@ -337,6 +342,9 @@ async fn with_tools(
             {
                 used.state = if row.get("failed") { "failed" } else { "done" };
                 used.ms = Some(((at - *started).max(0.0) * 1000.0).round() as u64);
+                used.found = row
+                    .get::<_, Option<Json<Found>>>("found")
+                    .map(|Json(found)| found);
             }
             continue;
         }
@@ -359,6 +367,7 @@ async fn with_tools(
                     preview: named.preview,
                     state: "failed",
                     ms: None,
+                    found: None,
                 },
             ));
         }

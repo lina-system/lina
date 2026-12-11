@@ -6,7 +6,9 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::model::Call;
+use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::talk::frames::{Found, Page};
 use crate::talk::split::{self, Splitter};
 
 #[derive(Clone, Debug)]
@@ -51,7 +53,54 @@ pub enum Derived {
         name: String,
         content: String,
         failed: bool,
+        found: Option<Found>,
     },
+}
+
+/// The most pages a step keeps of what it found, and of each page's title and address.
+const FOUND_PAGES: usize = 3;
+const TITLE_CHARS: usize = 200;
+const URL_CHARS: usize = 500;
+
+/// The pages a web search or a page read found, from its result's details (lina#686), masked like other tool output.
+/// A page read has no title, so it keeps the address it landed on only when that is not the one it asked for.
+/// The full result stays in the line and the core's read of it; the model is sent neither this nor the details.
+fn found(name: &str, details: &Value) -> Option<Found> {
+    let page = |title: Option<&str>, url: &str| {
+        let shown = |text: &str, most: usize| {
+            let text: String = text
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(most)
+                .collect();
+            redact::file_content(
+                &redact::key_blocks(&redact::url_credentials(text.trim())),
+                false,
+            )
+        };
+        let url = shown(url, URL_CHARS);
+        let title = title
+            .map(|t| shown(t, TITLE_CHARS))
+            .filter(|t| !t.is_empty());
+        (!url.is_empty()).then_some(Page { title, url })
+    };
+    let pages: Vec<Page> = match name {
+        "web_search" => details["response"]["sources"]
+            .as_array()?
+            .iter()
+            .filter_map(|s| page(s["title"].as_str(), s["url"].as_str()?))
+            .take(FOUND_PAGES)
+            .collect(),
+        "read" if details["kind"] == "url" => {
+            let (asked, landed) = (details["url"].as_str()?, details["finalUrl"].as_str()?);
+            if asked.trim_end_matches('/') == landed.trim_end_matches('/') {
+                return None;
+            }
+            Vec::from_iter(page(None, landed))
+        }
+        _ => return None,
+    };
+    (!pages.is_empty()).then_some(Found { pages })
 }
 
 /// Derive assistant/tool message rows from one session line. An answer ending in an error emits text only
@@ -106,7 +155,8 @@ pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
         Some("toolResult") if msg["details"]["source"] != "assistant_stop_error" => {
             let (Some(call_id), Some(name)) = (msg["toolCallId"].as_str(), msg["toolName"].as_str()) else { return Vec::new(); };
             let failed = msg["isError"].as_bool().unwrap_or(false);
-            vec![Derived::Tool { id: id.to_owned(), call_id: call_id.to_owned(), name: name.to_owned(), content, failed }]
+            let found = if failed { None } else { found(name, &msg["details"]) };
+            vec![Derived::Tool { id: id.to_owned(), call_id: call_id.to_owned(), name: name.to_owned(), content, failed, found }]
         }
         _ => Vec::new(),
     }
@@ -128,11 +178,11 @@ const ASSISTANT: &str = "INSERT INTO talk.messages (uid, source, agent_id, sessi
         role, scope, content, content_sha256, ts, tool_calls)
     VALUES ($1, 'agent', $2, $3, $3, $6, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5)
     ON CONFLICT (uid) DO NOTHING";
-/// A tool's result; `native.failed` when the engine said the call failed, so the history shows it failed.
+/// A tool's result; `native.failed` when the engine said the call failed, so the history shows it failed, and
+/// `native.found` with what a web search or a page read found (lina#686).
 const TOOL: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
         role, scope, content, content_sha256, ts, tool_call_id, tool_name, native)
-    VALUES ($1, 'agent', $2, $3, $3, $7, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5, $6,
-        CASE WHEN $8 THEN '{\"failed\": true}'::jsonb END)
+    VALUES ($1, 'agent', $2, $3, $3, $7, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5, $6, $8)
     ON CONFLICT (uid) DO NOTHING";
 
 pub fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> String {
@@ -155,9 +205,15 @@ pub(crate) async fn derived(tx: &Transaction<'_>, session: &Conversation, rows: 
                 let (u, calls) = (row_uid(&id, bubble), (!calls.is_empty()).then_some(Json(calls)));
                 tx.execute(ASSISTANT, &[&u, &agent, &conv, &content, &calls, &turn]).await?;
             }
-            Derived::Tool { id, call_id, name, content, failed } => {
+            Derived::Tool { id, call_id, name, content, failed, found } => {
                 let u = row_uid(&id, 0);
-                tx.execute(TOOL, &[&u, &agent, &conv, &content, &call_id, &name, &turn, &failed]).await?;
+                let native = (failed || found.is_some()).then(|| {
+                    let mut native = serde_json::Map::new();
+                    if failed { native.insert("failed".into(), Value::Bool(true)); }
+                    if let Some(found) = found { native.insert("found".into(), serde_json::json!(found)); }
+                    Json(Value::Object(native))
+                });
+                tx.execute(TOOL, &[&u, &agent, &conv, &content, &call_id, &name, &turn, &native]).await?;
             }
         }
     }

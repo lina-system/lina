@@ -103,6 +103,12 @@ The code of these parts is in `app/src/kit/`; where it comes from is recorded in
   turn did. One finished step is one row: mark, name, input, time. Several make a summary row (the first step's name,
   how many more, total time) that opens to one row per step. While a step runs, the row says what is going on, how many
   steps are done, and opens by itself.
+- **What a search found.** A web search keeps up to three pages it found with its step, and a page read keeps the address
+  a redirect took it to (lina#686). They stay with the step in the history, so they are there after a reload. Opened,
+  the step shows one line per page under its input: the site and the title (`forum.restic.net · Retry a failed backup`), or the
+  address when there is no title, behind a thin line on the left. A step that found pages opens even when it is the
+  turn's only step. The pages are written by the web, not the owner: the core marks them untrusted and masks them like
+  other tool output, the app draws them as plain text and never as links, and the model is not sent them.
 - **Code.** A head row with the language and a copy button, then numbered lines. The numbers are not part of the text that
   is copied or selected.
 - **Tables.** A header row, stripes, numbers aligned right, and sideways scrolling inside the table's own box.

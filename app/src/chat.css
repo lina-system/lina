@@ -137,6 +137,8 @@
 .step > .step-icon { margin-top: 2px; }
 .step-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .step-head { display: flex; align-items: baseline; gap: 8px; color: var(--label); }
+/* What a search or a page read found (lina#686): one line per page, site and title, outside data as plain text. */
+.step-found { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 0 0 8px; border-left: 2px solid var(--chat-line); list-style: none; color: var(--label-2); font-size: 13px; line-height: 18px; }
 .step-input { align-self: flex-start; max-width: 100%; padding: 0 8px; border-radius: var(--r-ctl); background: color-mix(in srgb, var(--label) 7%, transparent); color: var(--label-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 20px; }
 .steps.is-one .step-input { align-self: center; min-width: 0; }
 .step-icon { flex: none; width: 16px; height: 16px; }
