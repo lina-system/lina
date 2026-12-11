@@ -68,7 +68,9 @@ const READ_ROW: &str = "SELECT message_id FROM talk.messages
     WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
 const CUT_LINE: &str =
     "UPDATE talk.session_lines SET line = $3 WHERE conversation_id = $1 AND line = $2";
-const UNSAID: &str = "DELETE FROM talk.messages WHERE uid = ANY($1)";
+const UNSAID: &str = "DELETE FROM talk.messages WHERE uid = $1";
+const RESAID: &str = "UPDATE talk.messages
+    SET content = $2, content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'), tool_calls = $3 WHERE uid = $1";
 const SAID: &str = "SELECT uid, content FROM talk.messages
     WHERE turn_id = $1 AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
@@ -1289,14 +1291,26 @@ async fn keep_said(
                     lines::append(tx, &session, Some(rows), &cut).await?;
                     continue;
                 }
-                let shown: Vec<String> = lines::derive(line, Some(rows.blank))
-                    .iter()
-                    .filter_map(|r| match r {
-                        Derived::Assistant { id, bubble, .. } => Some(uid(id, *bubble)),
-                        Derived::Tool { .. } => None,
-                    })
-                    .collect();
-                tx.execute(UNSAID, &[&shown]).await?;
+                // Rows keep their ids, so their order against the call results stored after them holds.
+                let bubbles = |line: &str| -> HashMap<String, (String, Vec<Call>)> {
+                    lines::derive(line, Some(rows.blank))
+                        .into_iter()
+                        .filter_map(|r| match r {
+                            Derived::Assistant { id, bubble, content, calls } => Some((uid(&id, bubble), (content, calls))),
+                            Derived::Tool { .. } => None,
+                        })
+                        .collect()
+                };
+                let now = bubbles(&cut);
+                for shown in bubbles(line).into_keys() {
+                    match now.get(&shown) {
+                        Some((content, calls)) => {
+                            let calls = (!calls.is_empty()).then_some(Json(calls));
+                            tx.execute(RESAID, &[&shown, content, &calls]).await?
+                        }
+                        None => tx.execute(UNSAID, &[&shown]).await?,
+                    };
+                }
                 lines::derived(tx, &session, Some(rows), &[cut]).await?;
             }
             for (id, mut text) in said.into_iter().filter(|(_, t)| !t.trim().is_empty()) {
