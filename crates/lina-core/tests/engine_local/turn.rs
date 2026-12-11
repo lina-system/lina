@@ -1225,7 +1225,8 @@ async fn a_search_and_a_page_read_keep_what_they_found_with_the_step() {
         .map(|i| json!({"title": format!("Keyboard {i}"), "url": format!("https://shop{i}.example/k"), "snippet": "what the page says"}))
         .collect();
     let mut sources = sources;
-    sources[0]["url"] = json!("https://owner:secret@shop1.example/k?access_token=secret");
+    // A parameter after the secret one: the typed words are masked on the way in, and a masked value runs up to the next delimiter.
+    sources[0]["url"] = json!("https://owner:secret@shop1.example/k?access_token=secret&n=1");
     let stream = c
         .post(&sending(&[
             line_frame(calls),
@@ -1254,7 +1255,7 @@ async fn a_search_and_a_page_read_keep_what_they_found_with_the_step() {
     let searched = vec![
         (
             Some("Keyboard 1".to_owned()),
-            "https://***:***@shop1.example/k?access_token=***".to_owned(),
+            "https://***:***@shop1.example/k?access_token=***&n=1".to_owned(),
         ),
         (
             Some("Keyboard 2".to_owned()),
