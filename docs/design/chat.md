@@ -73,9 +73,29 @@ All spacing is on an 8 px scale.
 - Cards appear at their final size.
 - Messages already in the history do not play an arrival animation when a window opens. Only a message that arrives
   while the window is open fades in, in place.
-- The view follows new messages only while the owner is at the bottom.
+- The view follows new messages only while the owner is at the bottom. While a reply grows, it follows smoothly and lets
+  go as soon as the owner scrolls up. Opening a chat, sending, and the button back to the latest move at once.
 - On a phone, a push into a chat or a pop back moves the whole screen sideways only. Reduced motion skips the
   transition.
+
+## Parts
+
+The parts below are adapted from open-source kits (`app/src/kit/`, licences in [../licenses.md](../licenses.md)).
+
+- **Tool steps.** The tools an agent used before a reply sit above that reply. The core keeps them in the conversation
+  history (`tools` on a history message: step, input, done or failed, time), so a reopened chat draws them as the live
+  turn did. One finished step is one row: mark, name, input, time. Several make a summary row (the first step's name,
+  how many more, total time) that opens to one row per step. While a step runs, the row says what is going on, how many
+  steps are done, and opens by itself.
+- **Code.** A head row with the language and a copy button, then numbered lines. The numbers are not part of the text that
+  is copied or selected.
+- **Tables.** A header row, stripes, numbers aligned right, and sideways scrolling inside the table's own box.
+- **Question chips.** The options of a question are round chips. The recommended option is filled and marked with a
+  star.
+- **Approval card.** What it is for in small words, the item in large words, who asks and where, then two buttons.
+- **Kind label.** Where the core attaches one (`kind_label`, see [cards.md](cards.md#kind-label)), a small pill sits
+  8 px above the reply or card it belongs to, at the same left edge, also above a docked approval card. A turn without
+  one draws nothing in its place.
 
 ## Words
 

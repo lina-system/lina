@@ -26,18 +26,24 @@ export function layoutRows(agent: string, other: string | undefined, now: number
   ];
 }
 
+const used = (call_id: string, tool_name: string, step: NonNullable<Msg["tools"]>[number]["step"], preview: string, ms: number, state: "done" | "failed" = "done") => ({ call_id, tool_name, step, preview, state, ms });
+
 export function layoutMessages(agent: string, now: number, user: (id: string, text: string, at: number) => Msg, bot: (id: string, content: string, at: number, ref?: Msg["ref"]) => Msg): Msg[] {
   const card = (id: string, at: number) => bot(`card-${id}`, "", at, { kind: "item", id });
+  const withTools = (message: Msg, tools: NonNullable<Msg["tools"]>): Msg => ({ ...message, tools });
+  const committed = (message: Msg, kind_label: string): Msg => ({ ...message, kind_label });
   return [
     user(`layout-1-${agent}`, "백업 상태 알려 줘요.", now - 60 * MIN),
-    bot(`layout-2-${agent}`, `세 개 중 두 개는 정상이에요.\n\n${TABLE}\n\n메일 백업만 어제 실패해서 다시 돌려야 해요.`, now - 59 * MIN),
+    withTools(bot(`layout-2-${agent}`, `세 개 중 두 개는 정상이에요.\n\n${TABLE}\n\n메일 백업만 어제 실패해서 다시 돌려야 해요.`, now - 59 * MIN), [
+      used("l-c1", "read", "reading_a_file", "backups/status.json", 400), used("l-c2", "bash", "running_a_command", "restic check --read-data-subset 1%", 8200), used("l-c3", "bash", "running_a_command", "restic snapshots --host mail", 1300, "failed"),
+    ]),
     card(LAYOUT_IDS.answered, now - 50 * MIN),
-    bot(`layout-3-${agent}`, `오늘 밤에 다시 돌릴게요. 최근 스냅숏이에요.\n\n${CODE}`, now - 45 * MIN),
+    committed(withTools(bot(`layout-3-${agent}`, `오늘 밤에 다시 돌릴게요. 최근 스냅숏이에요.\n\n${CODE}`, now - 45 * MIN), [used("l-c4", "bash", "running_a_command", "restic snapshots --latest 3", 900)]), "처리하기"),
     card(LAYOUT_IDS.approved, now - 40 * MIN),
     user(`layout-4-${agent}`, "정리 규칙도 정해 줘요.", now - 21 * MIN),
     card(LAYOUT_IDS.ask, now - 20 * MIN),
     bot(`layout-5-${agent}`, "결과는 가족 메일로 보낼게요.", now - 11 * MIN),
-    card(LAYOUT_IDS.waiting, now - 10 * MIN),
+    committed(card(LAYOUT_IDS.waiting, now - 10 * MIN), "처리하기"),
     user(`layout-6-${agent}`, "보내기 전에 받는 사람만 다시 알려 줘요.", now - 5 * MIN),
     bot(`layout-7-${agent}`, "가족 메일 한 곳이에요.", now - 4 * MIN),
   ];

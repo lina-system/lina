@@ -114,3 +114,72 @@
 .stack .talk-jump { width: 44px; height: 44px; margin-top: -44px; transform: none; }
 
 @media (prefers-reduced-motion: reduce) { .talk-typing > span { animation: none; opacity: 0.6; } .talk-turn.is-arrived, .talk-card.is-arrived { animation: none; } }
+
+/* Agent parts (docs/design/chat.md, "Parts"): tool steps, code, tables, question chips, the approval card. */
+.agent-talk { --chat-block: color-mix(in srgb, var(--label) 5%, var(--chat-page)); }
+@keyframes step-shimmer { from { background-position: 100% center; } to { background-position: 0% center; } }
+@keyframes step-turn { to { transform: rotate(360deg); } }
+
+/* Tool steps: a summary row as wide as its content at the turn's left edge; open, one row per step. */
+.steps { align-self: flex-start; box-sizing: border-box; width: fit-content; max-width: 100%; border: 1px solid var(--chat-line); border-radius: var(--r-block); background: var(--chat-block); color: var(--label-2); font-size: 14px; line-height: 20px; }
+.steps.is-open { width: 100%; }
+.steps-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 40px; padding: 0 12px; color: var(--label); text-align: left; }
+.steps-title, .step-name { flex: none; font-weight: 600; }
+.steps-time { flex: none; margin-left: auto; color: var(--label-2); font-variant-numeric: tabular-nums; }
+.steps.is-one .steps-time { margin-left: 0; }
+.steps-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 8px 12px 12px; border-top: 1px solid var(--chat-line); list-style: none; }
+.step { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: start; }
+.step > .step-icon { margin-top: 2px; }
+.step-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.step-head { display: flex; align-items: baseline; gap: 8px; color: var(--label); }
+.step-input { align-self: flex-start; max-width: 100%; padding: 0 8px; border-radius: var(--r-ctl); background: color-mix(in srgb, var(--label) 7%, transparent); color: var(--label-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 20px; }
+.steps.is-one .step-input { align-self: center; min-width: 0; }
+.step-icon { flex: none; width: 16px; height: 16px; }
+.step-icon.is-done { color: #34c759; }
+.step-icon.is-failed { color: var(--red); }
+.step-icon.is-running { color: var(--accent); animation: step-turn 0.9s linear infinite; }
+.step-chevron { width: 14px; height: 14px; color: var(--label-2); transition: transform var(--motion); }
+.step-chevron.is-open { transform: rotate(180deg); }
+.step.is-running .step-name { color: var(--accent); }
+.step-shimmer { min-width: 0; overflow: hidden; background: linear-gradient(to right, var(--label-2) 35%, var(--label) 50%, var(--label-2) 65%); background-size: 200% auto; -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; animation: step-shimmer 2.2s linear infinite; }
+
+/* Code: the language and a copy button on a head row, the lines numbered. */
+.code-block { width: 100%; box-sizing: border-box; overflow: hidden; border: 1px solid var(--chat-line); border-radius: var(--r-block); background: var(--chat-block); }
+.code-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; padding: 0 4px 0 16px; border-bottom: 1px solid var(--chat-line); }
+.code-lang { color: var(--label-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.code-copy { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-ctl); color: var(--label-2); }
+.code-copy:hover { background: var(--fill); color: var(--label); }
+.code-copy svg { width: 16px; height: 16px; }
+.stack .code-copy { width: var(--hit); height: var(--hit); }
+.code-block > .md-code { margin: 0; padding: 8px 0; border-radius: 0; background: none; counter-reset: code-line; font-size: 13px; line-height: 20px; }
+.code-line { display: block; padding-right: 16px; white-space: pre; }
+.code-line::before { content: counter(code-line); counter-increment: code-line; display: inline-block; width: 2.5em; margin-right: 16px; color: var(--label-2); text-align: right; -webkit-user-select: none; user-select: none; }
+
+/* Tables: a header row, stripes, and sideways scrolling inside their own box. */
+.talk-bubble .md-table { border: 1px solid var(--chat-line); border-radius: var(--r-block); overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.talk-bubble .md-table table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.talk-bubble .md-table th, .talk-bubble .md-table td { padding: 8px 16px; border: 0; border-bottom: 1px solid var(--chat-line); line-height: 24px; white-space: nowrap; }
+.talk-bubble .md-table th { background: var(--chat-block); color: var(--label-2); font-size: 13px; font-weight: 600; }
+.talk-bubble .md-table tbody tr:last-child td { border-bottom: 0; }
+.talk-bubble .md-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--label) 3%, transparent); }
+.talk-bubble .md-table :is(th, td).is-number { text-align: right; }
+.stack .talk-bubble .md-table :is(th, td) { padding: 8px 12px; }
+
+/* Questions: the options as round chips, the recommended one first, filled and marked with a star. */
+.item-card-star { display: none; }
+:is(.talk-card, .talk-dock) > .item-card.is-question:not(.is-approval) .item-card-tiles:not(.is-pictures) { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 16px; }
+:is(.talk-card, .talk-dock) > .item-card.is-question:not(.is-approval) .item-card-tiles:not(.is-pictures) .item-card-tile { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: var(--r-pill); }
+:is(.talk-card, .talk-dock) .item-card-tile.is-recommended .item-card-star { display: block; flex: none; width: 14px; height: 14px; fill: currentColor; }
+:is(.talk-card, .talk-dock) > .item-card:is(.is-question, .is-approval):not(.is-folded) .item-card-row { padding: 16px; }
+
+/* Approval: what it is for in small words, the item itself large, who asks and where, two buttons that split the card. */
+:is(.talk-card, .talk-dock) > .item-card.is-approval:not(.is-folded) .item-card-title { color: var(--label-2); font-size: 14px; font-weight: 600; line-height: 20px; }
+:is(.talk-card, .talk-dock) > .item-card.is-approval:not(.is-folded) .item-card-command { margin-top: 4px; color: var(--label); font-size: 17px; font-weight: 600; line-height: 24px; }
+:is(.talk-card, .talk-dock) > .item-card.is-approval:not(.is-folded) .item-card-status { margin-top: 4px; }
+
+@media (prefers-reduced-motion: reduce) { .step-shimmer, .step-icon.is-running { animation: none; } }
+
+/* Kind label: the kind of request the agent took on, 8 px above the reply or card it belongs to; display only. */
+.kind-label { align-self: flex-start; box-sizing: border-box; max-width: 100%; padding: 2px 8px; overflow: hidden; border: 1px solid var(--chat-line); border-radius: var(--r-pill); background: var(--chat-block); color: var(--label-2); font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; text-overflow: ellipsis; }
+.talk-turn.is-agent > .kind-label { margin-bottom: -8px; }
+:is(.talk-card, .talk-dock) > .kind-label { display: block; width: fit-content; margin-bottom: 8px; }

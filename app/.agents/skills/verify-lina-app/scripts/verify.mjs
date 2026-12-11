@@ -1426,7 +1426,7 @@ const drivers = {
       check(marks.chevrons === 0 && marks.timed.length === 0, `chevrons ${marks.chevrons}; faces with a time: ${JSON.stringify(marks.timed)}`);
       return JSON.stringify(marks);
     });
-    await step("read the questions: tiles, the recommended one first and filled, pictures two in a row, the rest control", async () => {
+    await step("read the questions: round chips in a row, the recommended one first, filled and starred, pictures two in a row, the rest control", async () => {
       const asks = await page.evaluate(() => {
         const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
         const style = (node) => getComputedStyle(node);
@@ -1438,7 +1438,8 @@ const drivers = {
         const title = of("c-ask-1").querySelector(".item-card-title");
         return {
           text: tiles("c-ask-1").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")), radius: style(tiles("c-ask-1")[0]).borderTopLeftRadius,
-          textGap: Math.round(text[1].top - text[0].bottom), onePerLine: text.every((each, index) => index === 0 || each.top >= text[index - 1].bottom),
+          chipGap: Math.round(text[1].left - text[0].right), inRow: Math.round(text[0].top) === Math.round(text[1].top),
+          starred: tiles("c-ask-1").map((node) => node.querySelector(".item-card-star") !== null && style(node.querySelector(".item-card-star")).display !== "none"),
           pictures: tiles("c-ask-2").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")), pictureRow: Math.round(pictures[0].top) === Math.round(pictures[1].top), pictureGap: Math.round(pictures[1].left - pictures[0].right),
           pictureAbove: images.every((image, index) => image.bottom <= tiles("c-ask-2")[index].querySelector("span").getBoundingClientRect().top + 1), ratios: images.map((image) => Number((image.width / image.height).toFixed(2))),
           plain: tiles("c-ask-3").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")),
@@ -1448,7 +1449,7 @@ const drivers = {
           fields: document.querySelectorAll("[data-testid=agent-talk] .talk-card input, [data-testid=agent-talk] .talk-card textarea").length,
         };
       });
-      check(JSON.stringify(asks.text) === JSON.stringify(["가족만*", "친구까지", "링크 받은 사람 모두"]) && asks.radius === "7px" && asks.textGap === 10 && asks.onePerLine, "the text tiles read " + JSON.stringify(asks));
+      check(JSON.stringify(asks.text) === JSON.stringify(["가족만*", "친구까지", "링크 받은 사람 모두"]) && asks.radius === "999px" && asks.chipGap === 8 && asks.inRow && JSON.stringify(asks.starred) === JSON.stringify([true, false, false]), "the text chips read " + JSON.stringify(asks));
       check(asks.pictures[0] === "바다*" && asks.pictures[1] === "산" && asks.pictureRow && asks.pictureGap === 10 && asks.pictureAbove && asks.ratios.every((ratio) => Math.abs(ratio - 4 / 3) < 0.02), "the picture tiles read " + JSON.stringify(asks));
       check(JSON.stringify(asks.plain) === JSON.stringify(["화요일 오전", "목요일 오후"]), "with no recommendation the tiles read " + JSON.stringify(asks.plain));
       check(JSON.stringify(asks.rest) === JSON.stringify(["c-ask-1", "c-ask-2"]), "the rest control sits under " + JSON.stringify(asks.rest));

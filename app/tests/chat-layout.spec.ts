@@ -22,7 +22,7 @@ function measure(scrolled: boolean): Measured {
   const mid = (r: DOMRect) => (r.left + r.right) / 2;
   if (Math.abs(mid(c) - mid(p)) > 1) fails.push(`center: column ${mid(c).toFixed(1)} vs pane ${mid(p).toFixed(1)}`);
   const drawn = (el: Element) => el.getClientRects().length > 0 && rect(el).height > 0;
-  const agent = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .talk-group.is-agent .talk-time, .talk-card > *, .talk-dock > *")].filter(drawn);
+  const agent = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .talk-group.is-agent .steps, .talk-group.is-agent .kind-label, .talk-group.is-agent .talk-time, .talk-card > *, .talk-dock > *")].filter(drawn);
   for (const el of agent) if (Math.abs(rect(el).left - c.left) > 1) fails.push(`left: ${label(el)} at ${rect(el).left.toFixed(1)} vs column ${c.left.toFixed(1)}`);
   for (const el of document.querySelectorAll(".talk-group.is-mine .talk-bubble")) {
     const b = rect(el);
@@ -41,8 +41,8 @@ function measure(scrolled: boolean): Measured {
     if (Math.abs(a.width - k.width) > 1) fails.push(`width: approval ${a.width.toFixed(1)} vs composer ${k.width.toFixed(1)}`);
     if (gap < 12 - 0.5 || gap > 16 + 0.5) fails.push(`gap: approval to composer ${gap}`);
   } else fails.push("no docked approval card");
-  const pinned = (el: Element) => el.matches(".agent-talk-form, .item-card.is-docked, .talk-jump");
-  const boxes = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .talk-time, .talk-group.is-mine .talk-bubble, .item-card, .talk-day, .agent-talk-form, .talk-jump, .talk-group.is-agent > .mark, .talk-name")]
+  const pinned = (el: Element) => el.matches(".agent-talk-form, .item-card.is-docked, .talk-dock > .kind-label, .talk-jump");
+  const boxes = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .steps, .kind-label, .talk-time, .talk-group.is-mine .talk-bubble, .item-card, .talk-day, .agent-talk-form, .talk-jump, .talk-group.is-agent > .mark, .talk-name")]
     .filter((el) => drawn(el) && (pinned(el) || (rect(el).bottom > view.top + 1 && rect(el).top < view.bottom - 1)))
     .map((el) => { const b = rect(el), fixed = pinned(el); return { el: label(el), fixed, x: b.left, r: b.right, y: fixed ? b.top : Math.max(b.top, view.top), b: fixed ? b.bottom : Math.min(b.bottom, view.bottom) }; });
   for (let i = 0; i < boxes.length; i += 1) for (let j = i + 1; j < boxes.length; j += 1) {
@@ -147,5 +147,57 @@ test.describe("phone screen change and arrivals (lina#665)", () => {
       await settledAnimations(page);
       expect(await arrivals()).toEqual([]);
     });
+  }
+});
+
+test.describe("agent parts (lina#668)", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const size of [SIZES[1], SIZES[2]]) {
+    for (const colorScheme of ["light", "dark"] as const) {
+      test(`${size.name} ${colorScheme}: steps from the history, a kind label 8 px above what it labels, code and question chips`, async ({ page, browserName }, info) => {
+        await page.setViewportSize(size.viewport);
+        await page.emulateMedia({ colorScheme });
+        await openLayout(page, false);
+        const labelled = page.getByTestId("talk-reply").filter({ has: page.getByTestId("kind-label") });
+        await labelled.scrollIntoViewIfNeeded();
+        const [label, steps] = [labelled.getByTestId("kind-label"), labelled.getByTestId("tool-steps")];
+        await expect(label).toHaveText("처리하기");
+        const gap = await labelled.evaluate((turn) => turn.querySelector("[data-testid=tool-steps]")!.getBoundingClientRect().top - turn.querySelector("[data-testid=kind-label]")!.getBoundingClientRect().bottom);
+        expect(gap).toBeCloseTo(8, 0);
+        // One step stored with the reply: one line, its name, input and time, nothing to open.
+        await expect(steps).toHaveClass(/is-one/);
+        await expect(steps).toContainText("명령 실행");
+        await expect(steps).toContainText("restic snapshots --latest 3");
+        await expect(steps).toContainText("0.9초");
+        // The plain answer above carries no label, and its three steps open to one row each, the failed one marked.
+        const answer = page.getByTestId("talk-reply").filter({ hasText: "세 개 중 두 개는 정상이에요." });
+        await expect(answer.getByTestId("kind-label")).toHaveCount(0);
+        const many = answer.getByTestId("tool-steps");
+        await expect(many.getByRole("button")).toHaveAttribute("aria-expanded", "false");
+        await many.getByRole("button").click();
+        await expect(many.locator(".step")).toHaveCount(3);
+        await expect(many.locator(".step.is-failed")).toHaveCount(1);
+        // The code block: its language, numbered lines, and the numbers are not part of the text.
+        const code = labelled.getByTestId("code-block");
+        await expect(code.locator(".code-lang")).not.toBeEmpty();
+        const lines = await code.locator(".code-line").count();
+        expect(lines).toBeGreaterThan(1);
+        expect(await code.locator("pre").evaluate((pre) => (pre as HTMLElement).innerText.split("\n")[0])).not.toMatch(/^\s*1/);
+        if (browserName === "chromium") {
+          await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+          await code.getByRole("button", { name: "복사" }).click();
+          await expect(code.getByRole("button", { name: "복사됨" })).toBeVisible();
+          expect((await page.evaluate(() => navigator.clipboard.readText())).split("\n")).toHaveLength(lines);
+        }
+        // The question's options are round chips, the recommended one first with its star.
+        const chips = page.locator(".talk-card .item-card.is-question:not(.is-approval) .item-card-tile");
+        await expect(chips.first().locator(".item-card-star")).toBeVisible();
+        await expect(chips.nth(1).locator(".item-card-star")).toBeHidden();
+        // The docked approval keeps its label above it.
+        await expect(page.getByTestId("talk-dock").getByTestId("kind-label")).toHaveText("처리하기");
+        await labelled.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: info.outputPath(`parts-${size.name}-${colorScheme}.png`) });
+      });
+    }
   }
 });
