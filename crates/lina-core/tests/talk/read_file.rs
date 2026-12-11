@@ -120,13 +120,14 @@ async fn read_and_grep_refusals_and_redaction() {
         )
         .unwrap();
         let cs = rcalls! { "call_env" => grep {"pattern": "ENV_MARKER", "path": ".env"}; "call_vault" => grep {"pattern": "vault-marker", "path": h.join("vault")}; "call_rc" => grep {"pattern": "SERVICE_API_KEY", "path": ".bashrc"}; };
-        let m = Magpie::start(rs! { cs, says("Three refused.") });
+        let m = Magpie::start(rs! { cs, says("Two refused, one masked.") });
         let core = core_at(&db, &m, &h);
         let frames = say(&core, "Search these.").await;
+        // Only the rc file is searched: its values are masked by what the file holds (lina#297).
         assert!(
-            data(&frames, "tool.started").is_empty()
+            data(&frames, "tool.started").len() == 1
                 && data(&frames, "tool.failed").is_empty()
-                && data(&frames, "tool.completed").is_empty()
+                && data(&frames, "tool.completed").len() == 1
         );
         let res = results(&m.requests()[1].body);
         assert!(
@@ -143,13 +144,7 @@ async fn read_and_grep_refusals_and_redaction() {
                     h.join("vault").display()
                 )
         );
-        assert!(
-            res[2].1
-                == format!(
-                    "Access denied: {} holds secrets in its assignments, and their values are not shown here.",
-                    wd.join(".bashrc").display()
-                )
-        );
+        has! { &res[2].1; "export SERVICE_API_KEY=«redacted-secret»" };
         for (_, r) in &res {
             lacks! { r; "env-file-marker-5180", "vault-marker-6403", &key };
         }

@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::memory::sources;
+use crate::permissions::redact;
 
 /// Protocol version (both sides build from one tree, so nothing is negotiated).
 pub const VERSION: u32 = 1;
@@ -340,7 +342,16 @@ pub enum FromEngine {
     Rewrite { from: u64, lines: Vec<String>, size: u64 },
     ToolCall(Call),
     Ask(Ask),
-    Mask { id: String, texts: Vec<String> },
+    /// `files` are where the texts came from (a read's file, the files a search shows), which the core reads itself
+    /// into `held` before the session masks the texts (lina#297).
+    Mask {
+        id: String,
+        texts: Vec<String>,
+        #[serde(default)]
+        files: Vec<PathBuf>,
+        #[serde(skip)]
+        held: redact::Held,
+    },
     Piece { answer: String, text: String },
     Usage(Usage),
     Read(Read),

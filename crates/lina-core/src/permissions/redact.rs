@@ -647,6 +647,14 @@ fn prefixed(text: &str) -> String {
 }
 
 fn assigned(name: &str, value: &str) -> String {
+    match hidden(name, value) {
+        Some((quote, _, rest)) => format!("{quote}{SECRET}{rest}"),
+        None => value.to_owned(),
+    }
+}
+
+/// The opening quote, the value and what follows it, of an assignment whose value is a secret.
+fn hidden<'a>(name: &str, value: &'a str) -> Option<(&'a str, &'a str, &'a str)> {
     let parts: Vec<String> = name.split('_').map(str::to_ascii_uppercase).collect();
     let (quote, inner, rest) = match value
         .chars()
@@ -661,10 +669,94 @@ fn assigned(name: &str, value: &str) -> String {
         }
     };
     let password = parts.iter().any(|p| has_part(PASSWORD_PARTS, p));
-    if !masks(label(&parts, true), inner, password) {
-        return value.to_owned();
+    masks(label(&parts, true), inner, password).then_some((quote, inner, rest))
+}
+
+/// What a file holds that a part of it shown alone does not give away (lina#297): the lines of its private key
+/// blocks, which a range between the markers shows as plain base64, and in a shell rc file the values its assignments
+/// hide, which a search shows on lines that [`file_content`] cannot tell are assignments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    key_lines: Vec<String>,
+    values: Vec<String>,
+    /// A shell rc file the core could not read: what it hides is unknown, so nothing of the text is shown.
+    unread: bool,
+}
+
+/// What a text that came from an rc file the core could not read is shown as.
+pub const UNREAD: &str =
+    "This result is not shown: the core could not read the file it came from to hide its secrets.";
+
+impl Held {
+    /// What `text`, a whole file, holds; `secret_file` as for [`file_content`].
+    pub fn of(text: &str, secret_file: bool) -> Self {
+        let masked = key_blocks(text);
+        let key_lines = text
+            .split('\n')
+            .zip(masked.split('\n'))
+            .filter(|(line, mask)| *mask == KEY_MASK && *line != KEY_MASK)
+            .map(|(line, _)| line.trim().to_owned())
+            .filter(|line| !line.is_empty())
+            .collect();
+        let values = if secret_file {
+            ASSIGNMENT
+                .captures_iter(text)
+                .filter_map(|c| {
+                    hidden(&c[2], c.get(3)?.as_str()).map(|(_, inner, _)| inner.to_owned())
+                })
+                .filter(|v| !v.is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            key_lines,
+            values,
+            unread: false,
+        }
     }
-    format!("{quote}{SECRET}{rest}")
+
+    /// An rc file the core could not read.
+    pub fn unread() -> Self {
+        Self {
+            unread: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn join(&mut self, other: Self) {
+        self.key_lines.extend(other.key_lines);
+        self.values.extend(other.values);
+        self.unread |= other.unread;
+        // Longest first, so a line or value that ends another is not masked in its place.
+        for list in [&mut self.key_lines, &mut self.values] {
+            list.sort_by_key(|v| Reverse(v.len()));
+            list.dedup();
+        }
+    }
+
+    /// `text`, shown from these files, with each line ending in a key block's line as [`KEY_MASK`] after its gutter
+    /// (a line number, a file name), and every hidden value as [`SECRET`].
+    pub fn mask(&self, text: &str) -> String {
+        if self.unread {
+            return UNREAD.to_owned();
+        }
+        let lines: Vec<String> = text
+            .split('\n')
+            .map(|line| {
+                let end = line.trim_end();
+                match self.key_lines.iter().find(|k| end.ends_with(k.as_str())) {
+                    Some(k) => format!(
+                        "{}{KEY_MASK}{}",
+                        &end[..end.len() - k.len()],
+                        &line[end.len()..]
+                    ),
+                    None => line.to_owned(),
+                }
+            })
+            .collect();
+        exact(&self.values, &lines.join("\n"))
+    }
 }
 
 fn closing_quote(value: &str, quote: char) -> Option<usize> {
@@ -683,6 +775,21 @@ fn closing_quote(value: &str, quote: char) -> Option<usize> {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_of_a_file_is_masked_by_what_the_whole_file_holds() {
+        let pem = ["-----BEGIN ", "PRIVATE KEY-----\nc3ludGhldGljIGJvZHkgb25l\nQUJD\n-----END ", "PRIVATE KEY-----\nplain\n"].concat();
+        let mut held = Held::default();
+        held.join(Held::of(&pem, false));
+        assert_eq!(held.mask("3|c3ludGhldGljIGJvZHkgb25l\n4|QUJD\n5|plain"), format!("3|{KEY_MASK}\n4|{KEY_MASK}\n5|plain"));
+        let rc = "alias ll='ls -l'\nexport GITHUB_PASSWORD=pass-3318 # mine\nAPI_TOKEN=\"tok-8842\"\nLANG=C\n";
+        held.join(Held::of(rc, true));
+        assert_eq!(held.mask(".bashrc:2:export GITHUB_PASSWORD=pass-3318 # mine\nLANG=C"), format!(".bashrc:2:export GITHUB_PASSWORD={SECRET} # mine\nLANG=C"));
+        assert_eq!(held.mask("API_TOKEN=\"tok-8842\""), format!("API_TOKEN=\"{SECRET}\""));
+        assert_eq!(Held::of(rc, false).mask(rc), rc, "assignments of a file that is no rc file are its own");
+        held.join(Held::unread());
+        assert_eq!(held.mask("plain"), UNREAD);
+    }
 
     #[test]
     fn exact_masks_every_occurrence_of_each_value() {

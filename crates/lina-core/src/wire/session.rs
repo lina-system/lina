@@ -92,8 +92,8 @@ impl Unsettled {
     }
 }
 
-fn masked(given: &[String], text: &str) -> String {
-    let whole = redact::exact(given, text);
+fn masked(given: &[String], held: &redact::Held, text: &str) -> String {
+    let whole = held.mask(&redact::exact(given, text));
     redact::file_content(&redact::cut_key_blocks(&cut_given(given, whole)), false)
 }
 
@@ -160,8 +160,8 @@ impl Session {
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }
             // Masked inside Session so no engine session runs without redaction.
-            FromEngine::Mask { id, texts } => {
-                vec![Act::Send(ToEngine::Masked { id, texts: texts.iter().map(|t| masked(&self.given, t)).collect() })]
+            FromEngine::Mask { id, texts, held, .. } => {
+                vec![Act::Send(ToEngine::Masked { id, texts: texts.iter().map(|t| masked(&self.given, &held, t)).collect() })]
             }
             FromEngine::Settled(Settled { says, outcome }) => {
                 self.calls.clear();
@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn masking_and_column_cut_redaction() {
         let mut s = started(CommandEnv::default());
-        let mask_frame = |s: &mut Session, texts: Vec<String>| s.frame(FromEngine::Mask { id: "m1".into(), texts });
+        let mask_frame = |s: &mut Session, texts: Vec<String>| s.frame(FromEngine::Mask { id: "m1".into(), texts, files: Vec::new(), held: redact::Held::default() });
         let url = "db postgres://reader:synthetic-pass@db.example/app";
         assert_eq!(mask_frame(&mut s, vec!["plain".into(), url.into()]), vec![Act::Send(ToEngine::Masked { id: "m1".into(), texts: vec!["plain".into(), "db postgres://reader:***@db.example/app".into()] })]);
         let mut s = started(CommandEnv([("DEPLOY_TOKEN".into(), "invented-token-77".into())].into()));
@@ -358,14 +358,14 @@ mod tests {
             ("ai\u{2026} an\u{2026}", format!("a{mask} an\u{2026}")),
             ("invented-token-7\u{2026}", mask.clone()),
         ] {
-            assert_eq!(masked(&given, input), exp);
+            assert_eq!(masked(&given, &redact::Held::default(), input), exp);
         }
         for before in ["", "x ", "abc", "123", "x=", "\u{e9}"] {
-            assert_eq!(masked(&given, &format!("{before}invented-to\u{2026}")), format!("{before}{mask}"));
+            assert_eq!(masked(&given, &redact::Held::default(), &format!("{before}invented-to\u{2026}")), format!("{before}{mask}"));
         }
         let utf8 = ["\u{c9}t\u{e9}-secret-\u{4e16}\u{754c}".to_owned()];
         for (input, exp) in [("ab\u{c9}t\u{e9}-secret-\u{4e16}\u{2026}", format!("ab{mask}")), ("xx\u{c9}\u{2026}", format!("xx{mask}"))] {
-            assert_eq!(masked(&utf8, input), exp);
+            assert_eq!(masked(&utf8, &redact::Held::default(), input), exp);
         }
     }
 
