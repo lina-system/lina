@@ -11,15 +11,15 @@ inputs:
     default: ${{ github.token }}
 
 outputs:
-  scan:
-    description: Run the supply-chain critical-pattern scanner.
-    value: ${{ steps.classify.outputs.scan }}
   helper:
     description: Run the LINA Helper macOS job (helper/ changes).
     value: ${{ steps.classify.outputs.helper }}
   macos:
     description: Run the Rust tests on macOS.
     value: ${{ steps.classify.outputs.macos }}
+  dev_red_fix:
+    description: Pull request carries the dev-red-fix label.
+    value: ${{ steps.classify.outputs.dev_red_fix }}
   ci_scripts:
     description: Run CI's own script tests (tests/ci).
     value: ${{ steps.classify.outputs.ci_scripts }}

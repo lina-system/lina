@@ -6,10 +6,7 @@ name: Engine
 # starts for a change to crates/lina-mock-magpie/: that program plays the model in the tests of
 # engine/lina/test, as it does in the core's.
 #
-# Runners: GitHub's. The project's own runners have no bun and no build tools for the add-on
-# (docs/ci.md, "Runners"), and the macOS add-on needs a macOS runner anyway. The Linux arm64 add-on
-# is built natively on GitHub's arm64 runner: bindgen needs libclang, and the project's runners
-# give a job no root.
+# Runners: GitHub-hosted (ubuntu-24.04, ubuntu-24.04-arm, macos-15).
 
 on:
   pull_request:
@@ -144,7 +141,6 @@ jobs:
       - name: Run the tests
         env:
           OMP_TEST_CONCURRENCY: ${{ matrix.concurrency }}
-          OMP_TEST_SHARD: ${{ matrix.shard }}
           # A few upstream tests that fail one run in a few on these runners skip themselves when this is
           # set, each with its reason (docs/core/engine.md). ci-test-ts blanks GITHUB_ACTIONS for its tests.
           LINA_HOSTED_RUNNER: "1"

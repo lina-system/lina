@@ -9,7 +9,6 @@ import sys
 
 _APP, _ENGINE = "app/", "engine/"
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
-_SCAN_EXTS = (".py", ".pth")
 _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
 _LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", ".github/")
 DEV_RED_FIX_LABEL = "dev-red-fix"
@@ -21,7 +20,6 @@ def classify(files: list[str]) -> dict[str, bool]:
     every = not files
     wide = every or any(f.startswith(".github/") for f in files)
     return {
-        "scan": wide or any(not f.startswith(_ENGINE) and (f.endswith(_SCAN_EXTS) or f == "setup.cfg") for f in files),
         "helper": wide or any(f.startswith("helper/") for f in files),
         "macos": wide,
         "ci_scripts": every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files),
@@ -97,8 +95,10 @@ def main() -> int:
     elif not files and (recovered := pull_request_changed_files()):
         print(f"compare API returned no files; recovered {len(recovered)} path(s) from the pull request files endpoint", file=sys.stderr)
         files = recovered
+    red_fix = DEV_RED_FIX_LABEL in pull_request_labels()
     lanes = classify(files)
-    lanes["macos"] = macos_lane(files, red_fix=DEV_RED_FIX_LABEL in pull_request_labels())
+    lanes["macos"] = macos_lane(files, red_fix=red_fix)
+    lanes["dev_red_fix"] = red_fix
     out = "\n".join(f"{key}={str(value).lower()}" for key, value in lanes.items())
     if dest := os.environ.get("GITHUB_OUTPUT"):
         with open(dest, "a", encoding="utf-8") as fh:

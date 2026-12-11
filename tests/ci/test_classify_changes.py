@@ -29,7 +29,7 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("scan", "helper", "macos", "ci_scripts", "core", "app", "contract", "library")
+LANES = ("helper", "macos", "ci_scripts", "core", "app", "contract", "library")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
@@ -41,24 +41,21 @@ def _lanes(*on: str) -> dict[str, bool]:
 
 EVERY = _lanes(*LANES)
 # A .github/ file: its checks and the CI script tests run. macos is main()'s to decide.
-GITHUB = ("scan", "helper", "macos", "ci_scripts", "app", "library")
+GITHUB = ("helper", "macos", "ci_scripts", "app", "library")
 
 CASES = {
     "docs-only → nothing": (["README.md", "docs/guide.md"], _lanes()),
-    "python source → scan": (["scripts/tool.py"], _lanes("scan")),
     "rust core → nothing": (["crates/lina-core/src/lib.rs", "crates/lina-core/tests/engine_wire.rs"], _lanes()),
     "workspace files → nothing": (["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"], _lanes()),
     "mock model → nothing": (["crates/lina-mock-magpie/src/lib.rs"], _lanes()),
     "store migration → nothing": (["services/store/migrations/0001_memory_messages.sql"], _lanes()),
-    ".pth file → scan": (["evil.pth"], _lanes("scan")),
-    "setup.cfg → scan": (["setup.cfg"], _lanes("scan")),
     "LINA Helper source → helper": (["helper/macos/app/Sources/HelperApp/main.swift"], _lanes("helper")),
-    "CI script → scan + ci_scripts": (["scripts/ci/classify_changes.py"], _lanes("scan", "ci_scripts")),
-    "library check → scan + ci_scripts + library": (["scripts/ci/check_library_tests.py"],
-                                                    _lanes("scan", "ci_scripts", "library")),
+    "CI script → ci_scripts": (["scripts/ci/classify_changes.py"], _lanes("ci_scripts")),
+    "library check → ci_scripts + library": (["scripts/ci/check_library_tests.py"],
+                                             _lanes("ci_scripts", "library")),
     "skill script → library": (["library/skills/dedash/scripts/find.mjs"], _lanes("library")),
-    "CI test → scan + ci_scripts": (["tests/ci/test_macos_lane.py"], _lanes("scan", "ci_scripts")),
-    "review gate → scan + ci_scripts": (["scripts/ci/codex_review_gate.py"], _lanes("scan", "ci_scripts")),
+    "CI test → ci_scripts": (["tests/ci/test_macos_lane.py"], _lanes("ci_scripts")),
+    "review gate → ci_scripts": (["scripts/ci/codex_review_gate.py"], _lanes("ci_scripts")),
     "workflow → github lanes": ([".github/workflows/ci.yml"], _lanes(*GITHUB)),
     "composite action → github lanes": ([".github/actions/retry/action.yml"], _lanes(*GITHUB)),
     "other .github data → github lanes": ([".github/blob-size-allowlist.txt"], _lanes(*GITHUB)),
@@ -146,7 +143,8 @@ def test_every_lane_reaches_the_composite_action():
     yaml = YAML(typ="safe")
     action = yaml.load(
         (_REPO / ".github/actions/detect-changes/action.yml").read_text(encoding="utf-8-sig"))
-    assert set(action["outputs"]) == set(LANES) == set(classify(["README.md"]))
+    assert set(action["outputs"]) == set(LANES) | {"dev_red_fix"}
+    assert set(LANES) == set(classify(["README.md"]))
 
 
 def _write_event(tmp_path, number: int | None = 88442) -> Path:

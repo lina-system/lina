@@ -1,25 +1,16 @@
 name: CI
 
-# LINA CI (docs/ci.md). One workflow, one run per pull request or push: `detect` classifies the
-# diff once (scripts/ci/classify_changes.py) and the lanes a change cannot affect do not start a
-# runner. A manual run has no diff, so every lane runs (the classifier fails open). The lanes:
-# Lint and Diff checks on every change; the Rust tests on Linux (any change outside app/), on
-# Linux arm64 and on macOS; the app's jobs (app/ and the schema files under docs/api/ its types
-# come from), with a build and test on Linux arm64; LINA Helper (helper/); and CI's own script
-# tests (tests/ci); the tests of the skills' scripts (library/); and Engine contract and Engine
-# contract (goal) (any change outside app/). A push
-# to dev and a manual run also build the Linux binaries for x86_64 and arm64. A skipped job
-# passes its check.
-# No upstream organisation secrets, runners or apps.
+# LINA CI (docs/ci.md). One workflow, one run per pull request, merge-queue entry or push: `detect`
+# classifies the diff once (scripts/ci/classify_changes.py) and unaffected lanes skip. Pull
+# requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
+# supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
+# tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
+# (simulator), and macOS Rust tests when macOS paths change. A push to dev skips those merge-queue
+# checks on that already-verified commit and runs the post-merge checks and release builds instead:
+# Rust tests (macOS), Rust tests (Linux arm64), and Linux binaries (x64 and arm64). A manual run
+# (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
 #
-# Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
-# (label lina-ci, with x64 or arm64 for the architecture). Their `runs-on` picks those runners
-# only for the project's own runs: a push, a merge queue run, a dispatch on dev, or a pull request
-# from a branch of this repository, by an actor listed in vars.LINA_CI_TRUSTED_ACTORS, and only
-# for a job whose key is listed in vars.LINA_CI_SELF_HOSTED_JOBS. Anything else, and everything
-# when the variables are unset, runs on ubuntu-24.04 (ubuntu-24.04-arm for an arm64 job). The
-# runners themselves refuse any other job before a step runs; the expression only keeps such a job
-# from failing there. The macOS jobs stay on GitHub's runners.
+# Runners: GitHub-hosted (ubuntu-24.04, ubuntu-24.04-arm, macos-latest).
 
 on:
   pull_request:
@@ -47,7 +38,7 @@ concurrency:
 jobs:
   detect:
     name: Detect affected areas
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'detect') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
       contents: read
@@ -55,10 +46,11 @@ jobs:
     outputs:
       # Merge queue: the checks this entry need not run again, a JSON list of check names.
       tested: ${{ steps.tested.outputs.tested }}
-      scan: ${{ steps.classify.outputs.scan }}
       helper: ${{ steps.classify.outputs.helper }}
       # Rust tests (macOS) on a pull request or queue entry.
       macos: ${{ steps.classify.outputs.macos }}
+      # Pull request or queue entry carries the dev-red-fix label.
+      dev_red_fix: ${{ steps.classify.outputs.dev_red_fix }}
       ci_scripts: ${{ steps.classify.outputs.ci_scripts }}
       # Rust tests (Linux): any change outside app/.
       core: ${{ steps.classify.outputs.core }}
@@ -92,10 +84,11 @@ jobs:
         run: python3 scripts/ci/queue_tested.py
 
   lint:
-    # Required check. The migration numbers and kept data, the agent-facing text, the action pins and ruff over
-    # the Python that remains (scripts/ci, tests/ci). Runs on every change: it takes under a minute and a required check never waits on detect.
+    # Required check. Runs on every pull request, merge-queue entry and manual run (never waits on
+    # detect). Skipped on push to dev because merge_group just ran it on the exact same commit.
     name: Lint
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'lint') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    if: ${{ github.event_name != 'push' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -126,9 +119,30 @@ jobs:
       - name: The core's own turn loop stays deleted
         run: bash scripts/ci/check_core_loop_stays_deleted.sh
 
+      - name: Blob size check
+        # Rejects a change that adds or modifies a binary or new file over 500 KiB.
+        # Exceptions: .github/blob-size-allowlist.txt.
+        run: python3 scripts/ci/check_blob_size.py --base HEAD^1
+
+      - name: Only rust-toolchain.toml names the Rust toolchain
+        run: bash scripts/ci/check_rust_toolchain_pin.sh
+
+      - name: Supply chain audit
+        run: |
+          set -euo pipefail
+          DIFF=$(git diff HEAD^1 HEAD -- . ':!*.lock' ':!package-lock.json' ':!yarn.lock' || true)
+          ADDED=$(printf '%s\n' "$DIFF" | grep -n '^+' || true)
+          B64=$(printf '%s\n' "$ADDED" | grep -iE 'base64\.(b64decode|decodebytes|urlsafe_b64decode)' | grep -iE 'exec\(|eval\(' | head -10 || true)
+          PROC=$(printf '%s\n' "$ADDED" | grep -E 'subprocess\.(Popen|call|run)\s*\(' | grep -iE 'base64|\\x[0-9a-f]{2}|chr\(' | head -10 || true)
+          if [ -n "$B64$PROC" ]; then
+            [ -z "$B64" ] || printf '::error::base64 decode passed to exec/eval:\n%s\n' "$B64"
+            [ -z "$PROC" ] || printf '::error::subprocess with an encoded command:\n%s\n' "$PROC"
+            exit 1
+          fi
+          echo "No critical supply chain patterns in HEAD^1..HEAD"
+
       - name: Put the pinned ruff on PATH
-        # A release tarball from the ruff project, checked against the hash below: the project's
-        # runners have no pip or venv, and none is needed.
+        # Release tarball verified by SHA-256.
         env:
           RUFF_VERSION: 0.15.13
           RUFF_SHA256: 66ac0b0582c8d24badc210b8e933e9aa0ad6707414e236409c9b9ad638972fb9
@@ -147,13 +161,13 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   rust:
-    # Required check under this name once the ruleset changes (#1717): format, Clippy and
-    # `cargo test --workspace` on Linux, on the `core` lane (any change outside app/) and when
-    # detect failed (fail open); skipped (which passes) for a change to app/ alone.
+    # Required check: format, Clippy and `cargo test --workspace` on Linux, on the `core` lane
+    # (any change outside app/ and engine/) and when detect failed (fail open); skipped (which
+    # passes) for a change to app/ or engine/ alone.
     name: Rust tests (Linux)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'rust') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       # A CI build starts from scratch and is thrown away: incremental caches are never read, and
@@ -175,21 +189,19 @@ jobs:
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Run Rust tests
-        # Four test binaries at a time on the project's runners: they wait on their own Postgres more than
-        # they compute. One at a time on a GitHub runner, where four made timing-bound tests fail (#219).
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs ${{ runner.environment == 'self-hosted' && 4 || 1 }} --workspace
+        # One test binary at a time on GitHub runners; four made timing-bound tests fail (#219).
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace
 
   engine_contract:
     # The real core pump drives the real lina-engine, built from engine/, through a turn against a
     # scripted model (crates/lina-core/tests/engine_contract.rs, docs/core/engine.md). A required
-    # check, so it lives here, in the workflow that also runs on merge_group; on the
-    # `contract` lane (any change outside app/: a turn of the core runs on the engine), or when
-    # detect failed (fail open), and a skip passes. Always on GitHub's
-    # runner: the project's own runners have no bun (see engine.yml). The 75 minutes cover an add-on
-    # built from scratch; the cache key is engine.yml's, so one build serves both workflows.
+    # check, so it lives here, in the workflow that also runs on merge_group; on the `contract`
+    # lane (any change outside app/: a turn of the core runs on the engine), or when detect failed
+    # (fail open), and a skip passes. The 75 minutes cover an add-on built from scratch; the cache
+    # key is engine.yml's, so one build serves both workflows.
     name: Engine contract
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -239,7 +251,7 @@ jobs:
     # new on the engine. A required check. Same lane, setup and add-on cache as Engine contract.
     name: Engine contract (goal)
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -284,16 +296,14 @@ jobs:
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test goal_suite --test todo_suite --test voice
 
   rust-arm64:
-    # A required check. The `rust` job's Clippy and tests on arm64 Linux, on the `core` lane, so
-    # that every change proves it still builds and passes there. No `cargo fmt`: it does not depend on
-    # the architecture, and `rust` runs it. Runs on GitHub's ubuntu-24.04-arm unless `rust-arm64` is routed
-    # (docs/ci.md, "Runners"); the project's arm64 runner has 4 vCPUs, hence the longer limit.
-    # The core's tests start their Postgres in Docker on GitHub's arm64 runner (the pgvector image is
-    # multi-arch) and from a local initdb with pgvector on the project's runner.
+    # Post-merge Clippy and tests on arm64 Linux (push to dev, workflow_dispatch, or a dev-red-fix
+    # PR). Skipped on ordinary PRs and merge-queue entries where Rust tests (Linux) is the required
+    # Linux gate. No `cargo fmt`: it does not depend on the architecture, and `rust` runs it. The
+    # core's tests start Postgres in Docker (the pgvector image is multi-arch).
     name: Rust tests (Linux arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'rust-arm64') && fromJSON('["self-hosted","linux","arm64","lina-ci"]') || 'ubuntu-24.04-arm' }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
@@ -308,9 +318,8 @@ jobs:
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Run Rust tests
-        # Four test binaries at a time on the project's runners: they wait on their own Postgres more than
-        # they compute. One at a time on a GitHub runner, where four made timing-bound tests fail (#219).
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs ${{ runner.environment == 'self-hosted' && 4 || 1 }} --workspace
+        # One test binary at a time on GitHub runners; four made timing-bound tests fail (#219).
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace
 
   ci-scripts:
     # The tests of CI's own scripts and of the merge gate (tests/ci; scripts/ci is what they test),
@@ -318,8 +327,7 @@ jobs:
     # Runs when those paths or .github/ change, and when detect failed (fail open); skipped otherwise.
     name: CI script tests
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'CI script tests') && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true') }}
-    # Never routed: it builds a venv, and the project's runners have no venv or pip.
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'CI script tests') && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -343,8 +351,7 @@ jobs:
     # detect failed (fail open); skipped otherwise.
     name: Library script tests
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Library script tests') && (needs.detect.result != 'success' || needs.detect.outputs.library == 'true') }}
-    # Never routed: the statechart tests run TLC on the Java of GitHub's runner image.
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Library script tests') && (needs.detect.result != 'success' || needs.detect.outputs.library == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -405,9 +412,8 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   rust-macos:
-    # The Rust tests on macOS: the core and the lina entry.
-    # Required check under this name once the ruleset changes (#1717). Runs on every push to dev and
-    # manual run, and on a pull request or merge-queue entry when the macos lane is on or detect failed.
+    # Required check: the core's Rust tests on macOS. Runs on every push to dev and manual run,
+    # and on a pull request or merge-queue entry when the macos lane is on or detect failed.
     name: Rust tests (macOS)
     needs: detect
     if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
@@ -452,7 +458,7 @@ jobs:
     # otherwise.
     name: LINA Helper (macOS)
     needs: detect
-    if: ${{ !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'LINA Helper (macOS)') && needs.detect.outputs.helper == 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'LINA Helper (macOS)') && (needs.detect.result != 'success' || needs.detect.outputs.helper == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -467,43 +473,6 @@ jobs:
       - name: Build the app (ad-hoc signature)
         run: make -C helper/macos app
 
-  diff-checks:
-    # Upstream blob-size-check.yml and the two critical patterns of supply-chain-audit.yml, in one
-    # job: both read only HEAD^1..HEAD and need no toolchain.
-    name: Diff checks
-    needs: detect
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'diff-checks') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          fetch-depth: 2 # a pull request checks out its merge commit; HEAD^1 is the base tip
-
-      - name: Blob size check
-        # Rejects a change that adds or modifies a binary over 500 KiB.
-        # Exceptions: .github/blob-size-allowlist.txt.
-        run: python3 scripts/ci/check_blob_size.py --base HEAD^1
-
-      - name: Only rust-toolchain.toml names the Rust toolchain
-        run: bash scripts/ci/check_rust_toolchain_pin.sh
-
-      - name: Supply chain audit
-        if: needs.detect.outputs.scan == 'true'
-        run: |
-          set -euo pipefail
-          # Pull request: the merge commit against the base tip. Push to dev: the pushed (merge)
-          # commit against its first parent, which is everything the merged pull request added.
-          DIFF=$(git diff HEAD^1 HEAD -- . ':!*.lock' ':!package-lock.json' ':!yarn.lock' || true)
-          ADDED=$(printf '%s\n' "$DIFF" | grep -n '^+' || true)
-          B64=$(printf '%s\n' "$ADDED" | grep -iE 'base64\.(b64decode|decodebytes|urlsafe_b64decode)' | grep -iE 'exec\(|eval\(' | head -10 || true)
-          PROC=$(printf '%s\n' "$ADDED" | grep -E 'subprocess\.(Popen|call|run)\s*\(' | grep -iE 'base64|\\x[0-9a-f]{2}|chr\(' | head -10 || true)
-          if [ -n "$B64$PROC" ]; then
-            [ -z "$B64" ] || printf '::error::base64 decode passed to exec/eval:\n%s\n' "$B64"
-            [ -z "$PROC" ] || printf '::error::subprocess with an encoded command:\n%s\n' "$PROC"
-            exit 1
-          fi
-          echo "No critical supply chain patterns in HEAD^1..HEAD"
-
   app:
     # The web client in app/: its personal-data check, its API types against docs/api, its tests,
     # its build and the captures at 1280 and 390 on the synthetic fixture (uploaded, never
@@ -511,7 +480,7 @@ jobs:
     # otherwise.
     name: App (build, test and capture)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App (build, test and capture)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App (build, test and capture)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -580,13 +549,11 @@ jobs:
           if-no-files-found: ignore
 
   app-arm64:
-    # A required check. The app's install, tests and build on arm64 Linux, on the `app` lane. No
-    # secrets and no Playwright: its `--with-deps` needs root, which the project's runners do not
-    # have, so the captures stay in the `app` job.
+    # Manual-only until App build (Linux arm64) is removed from the dev ruleset (#637): App
+    # (build, test and capture) already tests and builds the architecture-independent web bundle.
     name: App build (Linux arm64)
-    needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App build (Linux arm64)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'app-arm64') && fromJSON('["self-hosted","linux","arm64","lina-ci"]') || 'ubuntu-24.04-arm' }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     defaults:
       run:
@@ -615,7 +582,7 @@ jobs:
     # The glasses client on the maker's simulator, on the `app` lane. Not a required check.
     name: App glasses lens (simulator)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App glasses lens (simulator)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App glasses lens (simulator)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -653,12 +620,13 @@ jobs:
           if-no-files-found: error
 
   binaries-x64:
-    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev` and manual
-    # run, and kept for 7 days. Not a required check. Not built: `mcp-fixture` (a test fixture) and
-    # `lina-mock-magpie` (a mock model).
+    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev`, manual
+    # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
+    # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (x64)
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'binaries-x64') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    needs: detect
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (x64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
@@ -681,12 +649,13 @@ jobs:
           if-no-files-found: error
 
   binaries-arm64:
-    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev` and manual
-    # run, and kept for 7 days. Not a required check. Not built: `mcp-fixture` (a test fixture) and
-    # `lina-mock-magpie` (a mock model).
+    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev`, manual
+    # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
+    # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (arm64)
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'binaries-arm64') && fromJSON('["self-hosted","linux","arm64","lina-ci"]') || 'ubuntu-24.04-arm' }}
+    needs: detect
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
