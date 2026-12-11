@@ -164,7 +164,7 @@ describe("item and goal details, runs, purpose and rename", () => {
 describe("goal card live updates, todo detail, pane chrome and status reading", () => {
   test("goal card in chat updates line/done state live and opens attached run file in sidebar", async () => {
     class GoalSession extends SyntheticSource {
-      writeLine(id: string, line: string) { this.scene.rows.find((r) => r.id === id)!.line = line; this.changed({ source: "work", kind: "goal", id }); }
+      writeLine(id: string, line: string) { this.scene.rows.find((r) => r.id === id)!.line = line; this.changed({ source: "goals", kind: "goal", id }); }
     }
     const id = CARD_IDS.goals[0];
     const s1 = new GoalSession({ cards: true, now: Math.floor(Date.now() / 1000) });

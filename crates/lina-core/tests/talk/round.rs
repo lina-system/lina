@@ -70,7 +70,9 @@ async fn round_offered_tools_ordering_markers_and_repeated_ids() {
             &json!("Cargo.toml"),
             &json!("reading_a_file"),
         );
-        assert!(tools == [w, r, w, r]);
+        // The engine asks for the read, so it starts once allowed. delete_file does not exist, so nothing asks and it shows
+        // when its result comes.
+        assert!(tools == [r, w, w, r]);
         let reply = &f0(&f, "message.started")["message"]["id"];
         assert!(f0(&f, "run.completed")["message_id"] == *reply);
         let sent = m.requests();

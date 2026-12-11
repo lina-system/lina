@@ -176,11 +176,11 @@ describe("change stream, routesFor, settings events and socket lifecycle", () =>
 
   test("routesFor maps work, settings, notices, talk and report events", () => {
     const empty = { readIds: () => [] };
-    expect(routesFor([{ source: "work", kind: "answered", id: "T4", at: 1 }], { readIds: (n) => (n === "items" ? ["final:50"] : []) })).toEqual([["items"], ["items", "final:50"], ["item", "T4"]]);
+    expect(routesFor([{ source: "goals", kind: "answered", id: "T4", at: 1 }], { readIds: (n) => (n === "items" ? ["final:50"] : []) })).toEqual([["items"], ["items", "final:50"], ["item", "T4"]]);
     expect(routesFor([{ source: "worker", kind: "exec_end", id: "job-1", at: 1 }], empty)).toEqual([]);
     expect(routesFor([{ source: "kanban", kind: "moved", id: "k-102", at: null }], empty)).toEqual([]);
     expect(routesFor([{ source: "settings", kind: "revised", id: "r4", at: 1 }], empty)).toEqual([["settings"], ["settingsHistory", "5"], ["settingsHistory", "500"], ["settingsModels"]]);
-    expect(routesFor([{ source: "work", kind: "notice", id: "n9", at: 1 }], { readIds: (n) => (n === "notices" ? ["before:n1"] : []) })).toEqual([["notices"], ["notices", "before:n1"]]);
+    expect(routesFor([{ source: "goals", kind: "notice", id: "n9", at: 1 }], { readIds: (n) => (n === "notices" ? ["before:n1"] : []) })).toEqual([["notices"], ["notices", "before:n1"]]);
     expect(routesFor([{ source: "notices", kind: "read", id: "owner", at: 1 }], empty)).toEqual([]);
     expect(routesFor([{ source: "talk", kind: "message", id: "alpha", at: 1 }], empty)).toEqual([["agents"]]);
     expect(routesFor([{ source: "reports", kind: "updated", id: "rep_5e1f0a7c2b90", at: 1 }], { readIds: (n) => (n === "reports" ? ["k-101", "k-102"] : []) })).toEqual([["report", "rep_5e1f0a7c2b90"], ["reports", "k-101"], ["reports", "k-102"]]);

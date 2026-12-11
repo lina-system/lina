@@ -62,6 +62,8 @@ button:disabled { cursor: default; }
 .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .sidebar-foot { flex: none; padding-top: 8px; border-top: var(--line) solid var(--separator); }
 .sidebar-foot > .nav-group { margin-bottom: 0; }
+/* A short window keeps its height for the rows: the footer's links share one line. */
+@media (max-height: 420px) { .sidebar-foot > .nav-group { grid-auto-flow: column; justify-content: space-between; } .sidebar-foot > .nav-group a { gap: 4px; padding: 0 4px; } .sidebar-foot > .nav-group .nav-row + .nav-row .nav-label::before { content: none; } }
 .person-face { display: flex; align-items: center; gap: 8px; min-height: var(--row-dense); padding: 0 10px; }
 .stack .person-face { padding: 0 calc(var(--inset) + 12px); }
 .mark { width: 20px; height: 20px; border-radius: var(--r-round); background: var(--dot); color: #ffffff; font-size: 11px; font-weight: 600; line-height: 1; }
@@ -299,6 +301,8 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .settings-sheet-text { padding: 0 4px 6px; font-size: var(--text-small); color: var(--label-2); text-align: center; }
 .settings-sheet-button { min-height: var(--hit, var(--row)); border-radius: var(--r-ctl); background: var(--fill); color: var(--accent); font-size: var(--text-body); font-weight: 600; }
 .settings-sheet-button.is-red { color: var(--red); }
+.node-command, .node-command code { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.node-command { margin: 0; }
 .stack ~ .settings-sheet { left: 0; right: 0; top: auto; bottom: 0; width: auto; padding: 16px calc(var(--inset) + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(var(--inset) + var(--safe-left)); transform: none; border-radius: var(--r-box) var(--r-box) 0 0; animation: sheet-up var(--stack-motion); }
 .stack .settings-switch:active, .stack .stepper button:active:not(:disabled), .stack .settings-remove:active, .stack .settings-move:active:not(:disabled), .stack ~ .settings-sheet .settings-sheet-button:active { opacity: 0.4; transition: none; }
 .stack .settings-choice:active:not(:disabled), .stack .settings-danger:active:not(:disabled) { background: var(--fill); transition: none; }

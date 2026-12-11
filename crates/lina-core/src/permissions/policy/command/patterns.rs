@@ -12,23 +12,23 @@ use regex::{Captures, Regex};
 #[rustfmt::skip]
 const FRAGMENTS: &[(&str, &str)] = &[
     ("SSH_SENSITIVE_PATH", r"(?:~|\$home|\$\{home\})/\.ssh(?:/|$)"),
-    ("HERMES_HOME_SPELLINGS", r"(?:~\/\.hermes/|(?:\$home|\$\{home\})/\.hermes/|(?:\$hermes_home|\$\{hermes_home\}|\$lina_home|\$\{lina_home\})/)"),
-    ("HERMES_ENV_PATH", r"%HERMES_HOME_SPELLINGS%\.env\b"),
-    ("HERMES_CONFIG_PATH", r"%HERMES_HOME_SPELLINGS%config\.yaml\b"),
+    ("LINA_HOME_SPELLINGS", r"(?:(?:~|\$home|\$\{home\})/\.lina/|(?:\$lina_home|\$\{lina_home\})/)"),
+    ("LINA_ENV_PATH", r"%LINA_HOME_SPELLINGS%\.env\b"),
+    ("LINA_CONFIG_PATH", r"%LINA_HOME_SPELLINGS%(?:config\.yaml|mcp\.json)\b"),
     ("PROJECT_ENV_PATH", r#"(?:(?:/|\.{1,2}/)?(?:[^\s/"\'`]+/)*\.env(?:\.[^/\s"\'`]+)*)"#),
     ("PROJECT_CONFIG_PATH", r#"(?:(?:/|\.{1,2}/)?(?:[^\s/"\'`]+/)*config\.yaml)"#),
     ("SHELL_RC_FILES", r"(?:~|\$home|\$\{home\})/\.(?:bashrc|zshrc|profile|bash_profile|zprofile)\b"),
     ("CREDENTIAL_FILES", r"(?:~|\$home|\$\{home\})/\.(?:netrc|pgpass|npmrc|pypirc)\b"),
     ("HOME_PREFIX", r"(?:~|\$home|\$\{home\})/"),
     // Fixed secret paths without the project-env branch, which adds a trailing boundary where used.
-    ("SECRET_FILE_FIXED", r"(?:%SSH_SENSITIVE_PATH%|%HERMES_ENV_PATH%|%CREDENTIAL_FILES%|%HOME_PREFIX%\.(?:aws/credentials|git-credentials|config/gh/hosts\.yml|docker/config\.json|kube/config)\b|/etc/(?:shadow|passwd)\b|\bid_(?:rsa|ed25519|ecdsa|dsa)\b)"),
+    ("SECRET_FILE_FIXED", r"(?:%SSH_SENSITIVE_PATH%|%LINA_ENV_PATH%|%CREDENTIAL_FILES%|%HOME_PREFIX%\.(?:aws/credentials|git-credentials|config/gh/hosts\.yml|docker/config\.json|kube/config)\b|/etc/(?:shadow|passwd)\b|\bid_(?:rsa|ed25519|ecdsa|dsa)\b)"),
     // `(?![\w-])` after the project env path becomes one consumed character or the end; every use sits at the end of a pattern that is only asked whether it matches.
     ("SECRET_FILE", r"(?:%SECRET_FILE_FIXED%|%PROJECT_ENV_PATH%(?:[^\w\-]|$))"),
     ("SECRET_VAR", r"\$\{?\w*(?:key|token|secret|passwd|password|credential)\w*\}?"),
     // Case-sensitive on purpose: curl -D dumps headers and -f fails, only -d/-F/-T upload.
     ("UPLOAD_FLAG", r"(?:(?-i:-[a-zA-Z]*[dFT])|--data(?:-binary|-raw|-urlencode|-ascii)?|--form(?:-string)?|--upload-file|--json|--post-(?:data|file)|--body-(?:data|file))"),
     ("SYSTEM_CONFIG_PATH", r"(?:/etc/|/private/(?:etc|var|tmp|home)/)"),
-    ("SENSITIVE_WRITE_TARGET", r"(?:%SYSTEM_CONFIG_PATH%|/dev/sd|%SSH_SENSITIVE_PATH%|%HERMES_ENV_PATH%|%HERMES_CONFIG_PATH%|%SHELL_RC_FILES%|%CREDENTIAL_FILES%)"),
+    ("SENSITIVE_WRITE_TARGET", r"(?:%SYSTEM_CONFIG_PATH%|/dev/sd|%SSH_SENSITIVE_PATH%|%LINA_ENV_PATH%|%LINA_CONFIG_PATH%|%SHELL_RC_FILES%|%CREDENTIAL_FILES%)"),
     ("USER_SENSITIVE_WRITE_TARGET", r"(?:%SSH_SENSITIVE_PATH%|%SHELL_RC_FILES%|%CREDENTIAL_FILES%)"),
     ("PROJECT_SENSITIVE_WRITE_TARGET", r"(?:%PROJECT_ENV_PATH%|%PROJECT_CONFIG_PATH%)"),
     // cp/mv/install: the sensitive path is a write target only as the last argument.

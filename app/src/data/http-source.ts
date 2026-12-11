@@ -3,7 +3,7 @@ import {
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reopenPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, titlePath,
   type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
-  type Items, type NewItem, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest,
+  type Items, type NewItem, type NewTitle, type NodeInvite, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
   type SettingsPatch, type SettingsWritten, type TalkRequest,
 } from "../api/client";
@@ -138,7 +138,8 @@ export class HttpSource implements Source {
   agentTalk = (agent: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(agentTalkPath(agent), body, signal);
   itemTalkHistory = (id: string) => this.freshGet<AgentTalkHistory>(talkPath(id));
   agentTalkHistory = (agent: string) => this.freshGet<AgentTalkHistory>(agentTalkPath(agent));
-  signInDevice = (name: string, runner: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { runner });
+  signInDevice = (name: string, tool: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { tool });
+  inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });
   private freshGet<T>(url: string): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url); }
 
   async stopAgentTalk(agent: string): Promise<WriteResult<null>> {

@@ -57,7 +57,7 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
     expect(page()).toBeGreaterThan(50);
     expect(finished().more).toBe(false);
     const shown = finished().rows.length;
-    await store.invalidate(routesFor([{ source: "work", kind: "answered", id: "T2", at: 1 }], store));
+    await store.invalidate(routesFor([{ source: "goals", kind: "answered", id: "T2", at: 1 }], store));
     expect(finished().rows).toHaveLength(shown);
     expect(page()).toBeGreaterThan(50);
   });

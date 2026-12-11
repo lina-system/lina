@@ -118,7 +118,7 @@ upgrade command with automated rollback is tracked in #554.
    pass `--forge "file://$HOME/lina-server/forge/{repo}.git"` for the backup above first. Copy the current release
    binaries (`lina-core`, `lina-node`, `lina-telegram`, `lina-engine`), `skills/`, and `www/` aside before unpacking
    so you can switch back. Then move the bare repositories from `~/lina-server/forge/` to `~/lina-server/repos/`, move
-   persistent state (`profiles/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from
+   persistent state (`agents/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from
    `~/lina-server/home/` into `~/lina-server/`, and update `LINA_HOME=~/lina-server` and
    `--forge "file://$HOME/lina-server/repos/{repo}.git"` in your service unit or environment before restarting
    (`lina-core serve` clears `$LINA_HOME/forge` on startup).
@@ -187,7 +187,7 @@ an empty database. Choose one path:
   ```
 
   Move the bare Forge repositories from `~/lina/forge/` into `~/lina-server/repos/`, move persistent state
-  (`profiles/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from `~/lina/home/` into `~/lina-server/`,
+  (`agents/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from `~/lina/home/` into `~/lina-server/`,
   and run Upgrade steps 2 to 4 (`data report`, unpack into `~/lina-server`, `migrate`, `data lines`,
   `data report --before`, `data read-back`, and `storage check`).
 

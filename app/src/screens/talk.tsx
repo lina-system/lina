@@ -19,6 +19,7 @@ import { useOpen, useSideNav } from "../ui/side-nav";
 import { SEP, STATE_WORD, STEP_WORD, W } from "../words";
 import { DoingLine } from "./doing-line";
 import { useStickToBottom } from "../kit/stick-to-bottom";
+import { Glass } from "../kit/glass";
 import { keptStep, type StepView, ToolSteps, withStep } from "../kit/steps";
 
 export interface TalkBubble { readonly id: string | null; readonly text: string; readonly open: boolean; readonly ref?: MessageRef; readonly draft?: DraftReport; readonly call?: string; readonly steps?: readonly StepView[]; readonly label?: string; }
@@ -839,10 +840,11 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
         {lines === null && <p class="empty" data-testid="talk-loading">{W.loading}</p>}
         {shown.length ? <Thread lines={shown} agent={agent} mark={card} /> : historyError ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p> : null}
       </div>
-      <TalkField className="agent-talk-form" text={text} onText={setText} onEnter={() => void send()} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => setAfterThis((on) => !on)} onSend={() => void send()} onStop={stop}>
+      <TalkField className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => setAfterThis((on) => !on)} onSend={() => void send()} onStop={stop}>
         {/* Keep inside field bar: sticky phone bar covers siblings below it (lina-app#158). */}
         <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />
         <ErrorLine line={error ?? undefined} />
+        <Glass radius={20} />
       </TalkField>
     </section>
   );

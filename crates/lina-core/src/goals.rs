@@ -1,5 +1,5 @@
 //! The one goals record: goals, tasks, runs, to-dos, nodes, and routines. Every writer takes the caller's
-//! transaction so changes and messages commit atomically, and appends an event with source `work`.
+//! transaction so changes and messages commit atomically, and appends an event with source `goals`.
 
 macro_rules! str_enum {
     ($vis:vis enum $name:ident $([$($der:ident),+])? { $($var:ident => $s:literal),+ $(,)? }) => {
@@ -56,9 +56,9 @@ pub use goal::{
     goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
 pub use node::{
-    Ask, Asked, Facts, FailingTool, Failure, FailureKind, Gpu, Grant, Os, Permissions, machine_ask,
-    machine_ask_end, machine_by_token, machine_invite, machine_join, machine_remove, machine_seen,
-    machine_tools,
+    Ask, Asked, Facts, FailingTool, Failure, FailureKind, Gpu, Grant, INVITE_LIFE, Os, Permissions,
+    invite_code, machine_ask, machine_ask_end, machine_by_token, machine_invite, machine_join,
+    machine_remove, machine_seen, machine_tools,
 };
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
 pub use read::{
@@ -104,7 +104,7 @@ str_enum!(enum Kind [Clone, Copy] {
 
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 
-const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('work', $1, $2)";
+const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', $1, $2)";
 const TOUCH: &str = "UPDATE goals.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
 
 /// Writers queue here before any row write so they never deadlock on lock order and `seq` order is commit order.

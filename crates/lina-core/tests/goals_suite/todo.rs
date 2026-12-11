@@ -100,7 +100,7 @@ async fn the_person_opens_again_a_to_do_they_ended() {
     let before = cursor(&s).await;
     let (st, item) = post_reopen(&core, todo.0, Some(OWNER_ADDRESS)).await;
     eq! { (st, &item["state"], &item["on_person"], &item["todo"]["answer"], &item["todo"]["answered_by"]), (200, &json!("waiting"), &json!(true), &Value::Null, &Value::Null), "{item}" };
-    eq! { (todo_row(&s, todo).await, events_after(&s, before).await), (("open".into(), None, None), vec![("work".into(), "todo".into(), todo.0.to_string())]) };
+    eq! { (todo_row(&s, todo).await, events_after(&s, before).await), (("open".into(), None, None), vec![("goals".into(), "todo".into(), todo.0.to_string())]) };
     let open: Value = api_get(&core, "/goals/items?on_person=true")
         .await
         .json()

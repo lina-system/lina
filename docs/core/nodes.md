@@ -6,10 +6,13 @@ A **node** is a work machine running the `lina-node` daemon (`crates/lina-core/s
 
 ## Joining and polling
 
-1. On `lina-server`, create a 10-minute single-use invite code:
-   ```sh
-   lina-core node invite <name> --keeper <agent> --core <url>
-   ```
+1. Create a 10-minute single-use invite code, in either of two ways. Both mint the code and open the invite through the same function, and both keep the node under an agent.
+   - The nodes screen's join button calls `POST /api/lina/nodes/invites` with `{"name": "<name>"}` and shows `lina-node join <app origin> <code>` for the person to run on the work machine. Only the owner's device may call it (`403 not_owner_device` otherwise). The node is kept by the person's own agent (`world.person.lina_agent`), so the call answers `409 no_keeper` when none is set. The answer is `{name, code, expires_in}`.
+   - On `lina-server`, run:
+     ```sh
+     lina-core node invite <name> --keeper <agent> --core <url>
+     ```
+   Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name that has joined is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
 2. On the work machine, join and start the daemon:
    ```sh
    lina-node join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
@@ -17,10 +20,16 @@ A **node** is a work machine running the `lina-node` daemon (`crates/lina-core/s
    ```
    `join` writes `state.json` (`0600`) under `~/.lina-node` (an older `~/.lina-runner` folder is moved to `~/.lina-node` on first start). Edit `state.json` and restart to adjust flags without re-joining. `lina-node run` polls every third of the lease (5m timeout on poll, 30s on other requests).
 
+A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease. A run queued just after a poll is given at the next one, 30 s later with the default 90 s lease.
+
 Every `POST /api/lina/node/poll` reports:
 - `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` probed on macOS), `gpus` (`nvidia-smi` or Apple silicon index 0), `gpu_slots`, `unconfined`, `user_setup`. Changes update `goals.nodes.facts` and emit a `machine` event.
 - `free_gpus`: GPU indexes with no active batch run or lingering process group.
 - `failing`: installed tools failing self-proof (`kind`, `exit_code`, `tail`, `since`). Missing binaries or exit `126`/`127` are omitted from both `tools` and `failing`.
+
+## A tool that breaks after an update
+
+A tool that fails its proof (after a vendor update or any other change) moves from `tools` to `failing` on the poll that reports it. The node takes no new run on that tool, and the tool stays out of `tools` until a later proof passes. Runs already going on the tool end as they would, and runs that need other tools go on. The failure shows in `GET /nodes` under the node's `runners` (`state: failing`, with `kind`, `exitCode`, `tail` and `since`), which is what the nodes screen shows. It opens no to-do and no card, and the core asks the person nothing; the only word to the person is one line in the notices when a tool that worked stops working. The core does not roll the tool back: the vendor's updater owns the version.
 
 ## Placement, skills, and secrets
 

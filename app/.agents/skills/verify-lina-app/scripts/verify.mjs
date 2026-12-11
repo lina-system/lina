@@ -838,6 +838,66 @@ const drivers = {
       check(!after.includes("nav-talk-2"), "the dot came back after a reload: " + JSON.stringify(after));
       return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
     });
+    await step("the footer holds the Desk, the nodes and the settings in that order, and the nodes row opens the nodes screen", async () => {
+      await openApp(page, "#/talk");
+      const foot = page.getByTestId("sidebar-foot");
+      const order = await foot.locator("li").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
+      check(JSON.stringify(order) === JSON.stringify(["nav-desk", "nav-nodes", "nav-settings"]), "the footer reads " + JSON.stringify(order));
+      await foot.getByTestId("nav-nodes").getByRole("link").click();
+      await page.getByTestId("screen-nodes").waitFor();
+      check(new URL(page.url()).hash === "#/nodes", "the address is " + new URL(page.url()).hash);
+      if (wide) check((await page.getByTestId("nav-nodes").getAttribute("class")).includes("is-current"), "the nodes row is not current");
+      return order.join(" ") + "; " + new URL(page.url()).hash;
+    });
+  },
+
+  async nodes(page, step) {
+    const COMMAND = /^lina-node join http:\/\/127\.0\.0\.1:\d+ k7m2-p9x4$/;
+    const rows = () => page.getByTestId("node-row");
+    await step("the screen lists the work nodes: a connected one, and the failing tools named with what failed", async () => {
+      await openApp(page, "#/nodes");
+      await rows().first().waitFor();
+      const lines = await rows().allInnerTexts();
+      check(lines.length === 3, "the rows read " + JSON.stringify(lines));
+      check(lines.some((line) => line.includes("연결됨 · 탐색 로그인 필요")) && lines.some((line) => line.includes("연결 끊김 · 글결 시간 초과")), "no row says what failed: " + JSON.stringify(lines));
+      return lines.map((line) => line.replace(/\s+/g, " ")).join(" | ");
+    });
+    await step("a row opens the node's own page", async () => {
+      await rows().first().getByRole("link").click();
+      await page.getByTestId("setting-page").waitFor();
+      check(new URL(page.url()).hash.startsWith("#/settings/device/"), "the address is " + new URL(page.url()).hash);
+      await page.goBack();
+      await page.getByTestId("screen-nodes").waitFor();
+      return "back on #/nodes";
+    });
+    await step("a name a node already has is refused in words, and the sheet stays on the name", async () => {
+      const taken = (await rows().first().locator(".title").innerText()).trim();
+      await page.getByTestId("node-join").click();
+      await page.getByRole("textbox", { name: "노드 이름" }).fill(taken);
+      await page.getByTestId("node-invite").click();
+      await waitCheck(page.getByTestId("write-error").filter({ hasText: "이미 참여한 이름" }).waitFor({ timeout: 3_000 }), "the refusal is not shown");
+      check((await page.getByTestId("node-sheet").getAttribute("data-step")) === "naming" && (await page.getByTestId("node-command").count()) === 0, "the sheet left the name");
+      await page.getByTestId("node-close").click();
+      return "refused: " + taken;
+    });
+    await step("one button joins a node: the command with the code and its time, the node listed as waiting, then joined with what it measured", async () => {
+      await page.getByTestId("node-join").click();
+      await page.getByRole("textbox", { name: "노드 이름" }).fill("새 노드");
+      await page.getByTestId("node-invite").click();
+      await waitCheck(page.getByTestId("node-command").waitFor({ timeout: 3_000 }), "no command after the invite");
+      const command = (await page.getByTestId("node-command").innerText()).trim();
+      check(COMMAND.test(command), "the command reads " + command);
+      check((await page.getByTestId("node-waiting").innerText()) === "참여 대기 · 10분 동안 유효", "the wait line reads " + (await page.getByTestId("node-waiting").innerText()));
+      check((await page.getByTestId("node-copy").innerText()) === "복사", "no copy button");
+      await waitCheck(rows().filter({ hasText: "새 노드" }).filter({ hasText: "참여 대기" }).waitFor({ timeout: 3_000 }), "the invited node is not listed as waiting");
+      await page.getByTestId("node-sheet").and(page.locator("[data-step=joined]")).waitFor({ timeout: 10_000 });
+      const measured = await page.getByTestId("node-measured").innerText();
+      check(measured === "리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개", "the node measured " + measured);
+      await waitCheck(rows().filter({ hasText: "새 노드" }).filter({ hasText: "연결됨" }).waitFor({ timeout: 3_000 }), "the joined node is not listed as connected");
+      const joined = await page.evaluate(() => window.__linaScene.devices.nodes.find((n) => n.name === "새 노드")?.joined);
+      check(joined === true, "the record does not hold the node as joined");
+      return command + "; " + measured;
+    });
   },
 
   async talk(page, step) {

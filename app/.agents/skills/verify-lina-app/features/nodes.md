@@ -1,0 +1,59 @@
+# Nodes
+
+The nodes screen lists the work machines that run LINA's work, each with whether it is connected and each tool that has broken on it. One button joins a new node: it asks for a name, shows the one command to run on the new machine, and tells when the node has joined and what it measured about the machine.
+
+## Platforms
+
+- `web`: shipped.
+- `mac`: planned (M2).
+- `iphone`: planned (M2).
+
+## Intended behavior
+
+- The screen is `#/nodes`. It lists the work nodes, one row each: the node's name, and under it whether it is connected (`연결됨`) or not (`연결 끊김`), then each tool that fails, as the tool's name and what failed (`탐색 로그인 필요`, `글결 시간 초과`). A node that was invited and has not joined shows `참여 대기`. The screen opens no to-do and no card for a failing tool.
+- A node row opens the node's own page, `#/settings/device/<name>`. Back returns to the nodes screen.
+- One button, `노드 추가`, opens a sheet over the screen. The sheet asks for a name. `코드 받기` asks the core for a single-use code and the sheet then shows the command `lina-node join <this origin> <code>`, a copy button (`복사`) and how long the code is good for (`10분 동안 유효`). The node is listed at once as `참여 대기`.
+- When the machine runs the command, the core says so and the sheet turns to the joined state: the node's name, `참여함`, and what the node measured: the operating system, the architecture, the processors, the memory and the GPUs. The node's row now reads as a connected node. No reload is needed.
+- A refusal is shown in words under the name and the sheet stays on the name: `이름이 올바르지 않음` (400), `이미 참여한 이름` (409, a node of that name has joined), `맡을 에이전트 없음` (409, no agent can keep the node), and `이 기기에서는 볼 수만 있습니다` (403, not the owner's device).
+- The sheet closes with `취소` or `닫기`, with Escape, and with a tap on the dimmed screen. Closing it leaves an invited node listed as `참여 대기`.
+- The sidebar's footer holds the nodes row between the Desk and the settings (sidebar.md). The work-only install has no nodes screen.
+
+## Sub-features
+
+- `nodes-list` the work nodes with their connection and each failing tool
+- `nodes-open` a row opens the node's page
+- `nodes-join` the sheet: name, command with code and time, copy
+- `nodes-joined` the joined state with what the node measured
+- `nodes-refused` the route's refusals in words
+
+## How to get to it (user POV)
+
+- The `노드` row in the sidebar's footer, on a wide window and in a phone's chat list.
+- Address `/app/#/nodes`.
+
+## Driving it with verify.mjs
+
+Preconditions:
+
+- `verify.mjs doctor` reports `"healthy": true` for this run.
+- The page is `/app/?source=synthetic`: three work nodes, one connected with no failure, one with a tool that needs a login, one offline with a tool that timed out. The synthetic source lists an invited node at once as not joined and joins it 2.5 seconds later.
+
+- **List.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive nodes`. On `#/nodes` three `node-row` rows read, with their lines, `연결됨`, `연결됨 · 탐색 로그인 필요` and `연결 끊김 · 글결 시간 초과`.
+- **Open.** The first row's link opens `#/settings/device/<name>`; the browser's back returns to `#/nodes`.
+- **Refused.** `노드 추가`, a name a node already has, `코드 받기`: `write-error` reads `이미 참여한 이름`, `node-sheet` keeps `data-step` `naming` and draws no `node-command`.
+- **Join.** `노드 추가`, the name `새 노드`, `코드 받기`: `node-command` reads `lina-node join http://127.0.0.1:<port> k7m2-p9x4`, `node-waiting` reads `참여 대기 · 10분 동안 유효`, and a `node-row` `새 노드` reads `참여 대기`. Within 10 seconds `node-sheet` turns to `data-step` `joined`; `node-measured` reads `리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개` and the row reads `연결됨`. `window.__linaScene.devices.nodes` holds `새 노드` with `joined` true.
+- **Footer.** The sidebar feature's footer step opens the screen from the sidebar's footer.
+- **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/nodes/nodes-1280.{png,aria.yml,json}` and `nodes-390.{png,aria.yml,json}`; the last screenshot shows the joined sheet.
+
+## Gotchas
+
+- The synthetic join takes 2.5 seconds after the invite; a step that reads the joined state waits for `data-step` `joined` instead of a fixed time.
+- A page load starts the scene again: the invited node is gone after a reload.
+- On a phone the sheet rises from the bottom; on a wide window it stands in the middle of the screen. Its open animation is still running for a moment, so a screenshot taken at once can show it half drawn.
+- The core lists the node with `joined: false` the moment the invite is made and `joined: true` when the node takes its token. The sheet turns joined on the node's first report after that (`seenAt`), which carries what it measured.
+
+## Not goals
+
+- No step in the sheet for how the node shares its machine; a later issue adds it.
+- No removing, renaming or turning off a node here; the node's page holds its settings.
+- No file machines or the person's own devices on this screen; the settings screen lists them.
