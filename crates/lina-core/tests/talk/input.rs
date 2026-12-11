@@ -20,6 +20,17 @@ fn plain_request(body: &Value) -> Value {
     let day = Regex::new(r"\d{4}-\d{2}-\d{2}").unwrap();
     let clock = Regex::new(r"\d{2}:\d{2}").unwrap();
     let weekday = Regex::new(r"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)(day|sday|nesday|urday)?\b").unwrap();
+    let roles: Vec<&str> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        roles,
+        ["system", "user"],
+        "the request holds more than the input's message"
+    );
     let text = serde_json::to_string(&body["messages"][1]).unwrap();
     let text = day.replace_all(&text, "DATE");
     let text = clock.replace_all(&text, "TIME");
