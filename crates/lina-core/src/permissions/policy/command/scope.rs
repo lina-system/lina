@@ -189,7 +189,7 @@ pub fn named(text: &str) -> Vec<String> {
 
 /// The words of `text` that may be paths under the folder it runs in, such as `build/notes.txt`, read as the shell
 /// reads them: quotes and escapes removed and the parts of one word joined, so `'build/my 'notes.txt` is
-/// `build/my notes.txt`. A word that holds more words, such as the script of `bash -c`, is read again, and the value
+/// `build/my notes.txt`. A word that holds more words, such as the script of `bash -c` or a `$(...)`, is read again, and the value
 /// after the `=` of a word is one too. Most are not paths at all, so the caller keeps those that exist. A glob or a
 /// variable ends the word as in [`named`]; a word starting with `/`, `~`, `$` or `-` and a URL are no such path.
 pub fn relative(text: &str) -> Vec<String> {
@@ -213,10 +213,13 @@ fn relative_words(text: &str, found: &mut Vec<String>) {
         }
         pos = we;
         let word = strip_word_syntax(&text[ws..we]);
-        if word != text[ws..we]
-            && word.contains(|c: char| c.is_whitespace() || "'\";&|<>()".contains(c))
+        // A quoted script or the command of a `$(...)` or backtick substitution holds words of its own. Each pass
+        // removes quotes or a substitution's opening, so the reading ends.
+        let inner = word.replace("$(", "  ").replace('`', " ");
+        if inner != text[ws..we]
+            && inner.contains(|c: char| c.is_whitespace() || "'\";&|<>()".contains(c))
         {
-            relative_words(&word, found);
+            relative_words(&inner, found);
         }
         let value = word.split_once('=').map(|(_, v)| v);
         for word in std::iter::once(word.as_str()).chain(value) {
@@ -278,6 +281,8 @@ mod tests {
             ("bash -c 'rm \"build/my notes.txt\"'", "build/my notes.txt"),
             ("python3 -c \"import shutil; shutil.rmtree('build/out')\"", "build/out"),
             ("tool --out=build/c", "build/c"),
+            ("echo $(rm build/d)", "build/d"),
+            ("echo \"`rm 'build/my e'`\"", "build/my e"),
             ("rm build/*.o", "build"),
         ] {
             assert!(relative(text).iter().any(|w| w == path), "{text}: {:?}", relative(text));
