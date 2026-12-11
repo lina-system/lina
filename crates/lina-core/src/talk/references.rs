@@ -120,7 +120,15 @@ pub async fn expand(words: &str, scope: &Scope<'_>) -> Result<String, TooLarge> 
         } else {
             match r.kind {
                 Kind::File => file(&r.target, scope, most),
-                Kind::Url => url(&r.target, most).await,
+                // One deadline for the whole fetch: every hop, each name it resolves and the body.
+                Kind::Url => tokio::time::timeout(FETCH_TIMEOUT, url(&r.target, most))
+                    .await
+                    .unwrap_or_else(|_| {
+                        refused(format!(
+                            "the fetch took longer than {} seconds",
+                            FETCH_TIMEOUT.as_secs()
+                        ))
+                    }),
             }
         };
         match read {
@@ -204,9 +212,7 @@ async fn url(target: &str, most: usize) -> Result<String, Missed> {
         if !matches!(address.scheme(), "http" | "https") {
             return refused("only http and https addresses are fetched");
         }
-        let mut client = Client::builder()
-            .timeout(FETCH_TIMEOUT)
-            .redirect(Policy::none());
+        let mut client = Client::builder().redirect(Policy::none());
         if address.host_str() != asked.as_deref() {
             let (domain, at) = public(&address).await?;
             // The connection goes to the addresses judged, so the name cannot lead elsewhere in between.

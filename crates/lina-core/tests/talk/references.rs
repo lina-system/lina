@@ -218,3 +218,44 @@ async fn a_reference_follows_no_private_redirect_and_is_quoted() {
         );
     }
 }
+
+/// A reference's fetch has one deadline across its redirects: slow hops do not each get their own (lina#575).
+#[tokio::test]
+async fn a_reference_whose_redirects_are_slow_stops_at_one_deadline() {
+    let addr = serve(axum::Router::new().route(
+        "/slow/{n}",
+        axum::routing::get(
+            |axum::extract::Path(n): axum::extract::Path<u32>| async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                axum::response::Redirect::temporary(&format!("/slow/{}", n + 1))
+            },
+        ),
+    ))
+    .await;
+    let started = std::time::Instant::now();
+    let (_db, m, _core, f) = ask(
+        "references_slow",
+        rs! { says("It did not load.") },
+        &format!("Read @url:http://{addr}/slow/0"),
+    )
+    .await;
+    assert!(events(&f) == TURN_EVENTS);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(28),
+        "{:?}",
+        started.elapsed()
+    );
+    let text = text_of(
+        m.requests()[0].body["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+    );
+    assert!(
+        text.contains(&format!(
+            "- @url:http://{addr}/slow/0: the fetch took longer than 20 seconds"
+        )),
+        "{text}"
+    );
+}
