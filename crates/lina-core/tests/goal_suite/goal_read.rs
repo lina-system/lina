@@ -230,11 +230,11 @@ async fn a_goal_session_starts_a_subagent_with_task_for_a_short_look_up() {
     ];
     let (_db, _s, m, _core) = boot_talk("goal_task_look_up", r, "Look it up.", "goal", 2).await;
     let started = tool_result_text(&asked(&m, "goal")[1], "call_task");
-    assert!(!started.contains("never does the work itself"), "{started}");
+    assert!(started.contains(r#"status="completed""#), "{started}");
     until("the subagent did not ask the gateway", async || {
         asked(&m, "app")
             .iter()
-            .any(|r| r.body.to_string().contains("one vendor, named"))
+            .any(|r| r.body.to_string().contains("Name one vendor."))
     })
     .await;
 }
