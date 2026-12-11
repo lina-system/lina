@@ -269,8 +269,10 @@ async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_r
             .as_secs(),
     )
     .unwrap();
-    // Room for the newest copy alone: the two older ones go, oldest first.
-    decision::sweep_within(&s, &kept, now, Duration::from_secs(3600), 1500).await;
+    // Room for all but what the two older copies alone hold: they go, oldest first.
+    let room =
+        keep::store_size(&kept) - keep::room(&kept, &rows[0].1) - keep::room(&kept, &rows[1].1);
+    decision::sweep_within(&s, &kept, now, Duration::from_secs(3600), room).await;
     let removed = |s: &Store| {
         let s = s.clone();
         async move {

@@ -546,6 +546,33 @@ fn hidden_edits_to_a_tracked_file_in_a_build_folder_come_back() {
 }
 
 #[test]
+fn a_staged_new_file_the_command_untracked_comes_back_staged() {
+    let room = Room::new();
+    room.repo();
+    let staged = || git(&room.work, &["diff", "--cached", "--name-only"]);
+    let was = staged();
+    let [before, ran, undone] = room.round("git rm -q --cached g");
+    assert_eq!(before, ran);
+    assert_eq!(before, undone);
+    assert_eq!(staged(), was);
+}
+
+#[test]
+fn a_repository_with_no_commit_yet_comes_back_with_what_it_staged() {
+    for text in ["rm -rf .git", "git rm -qf --cached s"] {
+        let room = Room::new();
+        room.sh("git init -q && echo staged > s && git add s && echo work > s");
+        let [before, _, undone] = room.round(text);
+        assert_eq!(before, undone, "{text}");
+        assert_eq!(
+            git(&room.work, &["show", ":s"]).as_deref(),
+            Some("staged"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn a_repository_missing_its_head_comes_back() {
     let room = Room::new();
     room.repo();
@@ -819,6 +846,7 @@ fn reads_the_scratch_folder_the_home_and_the_store_are_not_kept() {
             path: room.work.clone(),
             git: false,
             asked: Vec::new(),
+            unborn: false,
         }]
     );
     assert_eq!(

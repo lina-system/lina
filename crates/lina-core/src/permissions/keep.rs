@@ -124,6 +124,9 @@ pub struct Root {
     /// The folder the command runs in and the paths it names, under the root: never left out as build output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<PathBuf>,
+    /// A work tree with no commit yet: its `.git` is kept as files of the scope, since no stash can hold its index.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unborn: bool,
 }
 
 /// The manifests of one command's scopes, `snapshots/<id>.json`.
@@ -383,16 +386,19 @@ fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Un
                     .ok()
                     .filter(|a| !a.as_os_str().is_empty())
                     .map(Path::to_owned);
+                let unborn = git(&top, &["rev-parse", "-q", "--verify", "HEAD"]).is_none();
                 Root {
                     path: top,
                     git: true,
                     asked: asked.into_iter().collect(),
+                    unborn,
                 }
             }
             _ => Root {
                 path,
                 git: false,
                 asked: Vec::new(),
+                unborn: false,
             },
         };
         let p = &root.path;
@@ -549,7 +555,13 @@ fn snapshot(
         .map(|f| (f.path.clone(), f))
         .collect();
     let mut files = Vec::new();
-    let leave = Leave::of(&root.path, root.git, kept.parent(), &root.asked);
+    let leave = Leave::of(
+        &root.path,
+        root.git,
+        kept.parent(),
+        &root.asked,
+        root.unborn,
+    );
     // Git holds the bytes of a tracked file only where there is a commit to put the tree back on.
     let none = HashSet::new();
     let tracked = if repo.is_some() {
@@ -585,7 +597,7 @@ fn snapshot(
         let dir = root.path.join(".git");
         walk(
             &dir,
-            &Leave::of(&dir, false, None, &[]),
+            &Leave::of(&dir, false, None, &[], false),
             &mut |rel, meta| {
                 budget.entry()?;
                 let mut file = describe(&dir, rel, meta)?;
@@ -643,6 +655,8 @@ fn same(a: &File, b: &File) -> bool {
 /// [`REBUILT`] folder under the paths the command was asked about, unless git tracks it.
 struct Leave {
     git: bool,
+    /// Walk the root's own `.git` as files of the scope.
+    with_git: bool,
     asked: Vec<PathBuf>,
     /// The core's own folder under the root, when the root holds it.
     own: Option<PathBuf>,
@@ -654,7 +668,7 @@ struct Leave {
 }
 
 impl Leave {
-    fn of(root: &Path, git: bool, own: Option<&Path>, asked: &[PathBuf]) -> Self {
+    fn of(root: &Path, git: bool, own: Option<&Path>, asked: &[PathBuf], with_git: bool) -> Self {
         let listed: Vec<(String, PathBuf)> = if git {
             self::git(root, &["ls-files", "-v", "-z"])
                 .unwrap_or_default()
@@ -683,6 +697,7 @@ impl Leave {
             .filter(|o| !o.as_os_str().is_empty());
         Self {
             git,
+            with_git,
             asked: asked.to_vec(),
             own,
             tracked,
@@ -748,7 +763,7 @@ fn walk(
         names.sort();
         for name in names {
             let child = rel.join(&name);
-            if rel.as_os_str().is_empty() && name == ".git" {
+            if rel.as_os_str().is_empty() && name == ".git" && !leave.with_git {
                 continue;
             }
             let path = root.join(&child);
@@ -1000,7 +1015,7 @@ fn state(root: &Root, own: Option<&Path>) -> Option<State> {
     });
     let most = Caps::from_env().files.saturating_mul(2);
     let mut files = Vec::new();
-    let leave = Leave::of(&root.path, root.git, own, &root.asked);
+    let leave = Leave::of(&root.path, root.git, own, &root.asked, root.unborn);
     walk(&root.path, &leave, &mut |rel, meta| {
         if files.len() >= most {
             return Err(Unkept::TooLarge);
@@ -1236,18 +1251,20 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
                 Some(b) => vec!["checkout", "-q", "-f", b.as_str()],
                 None => vec!["checkout", "-q", "-f", "--detach", repo.head.as_str()],
             };
-            let mut steps = vec![switch, vec!["reset", "-q", "--hard", repo.head.as_str()]];
-            if let Some(stash) = &repo.stash {
-                steps.push(vec!["stash", "apply", "-q", "--index", stash.as_str()]);
-            }
-            for args in steps {
-                git(&scope.root, &args).ok_or_else(|| {
+            let run = |args: &[&str]| {
+                git(&scope.root, args).map(drop).ok_or_else(|| {
                     Unrestored::Failed(format!(
                         "git {} in {}",
                         args.join(" "),
                         scope.root.display()
                     ))
-                })?;
+                })
+            };
+            run(&switch)?;
+            run(&["reset", "-q", "--hard", repo.head.as_str()])?;
+            if let Some(stash) = &repo.stash {
+                clear_for_stash(&scope.root, stash, &repo.head);
+                run(&["stash", "apply", "-q", "--index", stash.as_str()])?;
             }
         }
         let mut gone: Vec<&Path> = Vec::new();
@@ -1291,6 +1308,28 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
     }
     discard(kept, handle);
     Ok(())
+}
+
+/// Removes the untracked files where the kept changes add one (a file staged, then untracked by the command): the stash
+/// holds their bytes, and `stash apply` writes over no untracked file. The undo checked they are as the command left
+/// them.
+fn clear_for_stash(root: &Path, stash: &str, head: &str) {
+    let others: HashSet<String> = git(root, &["ls-files", "-z", "--others"])
+        .unwrap_or_default()
+        .split('\0')
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect();
+    for tree in [stash.to_owned(), format!("{stash}^2")] {
+        let added = git(
+            root,
+            &["diff", "--name-only", "-z", "--no-renames", head, &tree],
+        )
+        .unwrap_or_default();
+        for name in added.split('\0').filter(|n| others.contains(*n)) {
+            let _ = fs::remove_file(root.join(name));
+        }
+    }
 }
 
 /// Every path git tracks in the commit HEAD was on, at the branch it was on as that branch is now, in the kept changes
