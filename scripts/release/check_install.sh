@@ -5,7 +5,7 @@
 # user, starts the mock gateway, runs install.sh as that user from the archive for this machine's architecture, and
 # asserts that
 #   - the first run asks nothing, prints the mock's answer and ends with how to register the owner's device, the
-#     unit is active and /app/ answers 200 with HTML;
+#     unit is active, /app/ answers 200 with HTML and the core has made the Desk's inbox repository;
 #   - a second run exits 0 and says nothing changed, and the env file, the store container, the unit's start time
 #     and the number of turns are the same;
 #   - a serve flag the person put in the env file reaches the core and is still there after another run.
@@ -146,6 +146,8 @@ expect "lina-server.service is active"
 page=$(as_user curl -s -o /dev/null -w '%{http_code} %{content_type}' $core/app/)
 [[ $page == "200 text/html"* ]] || fail "/app/ answered '$page'"
 expect "/app/ answers $page"
+as_user test -d /home/lina/lina-server/repos/inbox.git || fail "the core did not make the Desk's inbox repository"
+expect "the core made the Desk's inbox repository"
 
 before=$(state)
 echo "state before the second run:"
