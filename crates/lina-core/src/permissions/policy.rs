@@ -34,8 +34,8 @@ pub enum Rule {
     /// that would change the engine's state.
     Refused(String),
     Card(Question),
-    /// A command that runs once the core has kept a copy of what it deletes (crate::permissions::keep), and asks with
-    /// this card when no copy can be kept.
+    /// A command or a file write that runs once the core has kept a copy of what it deletes or writes over
+    /// (crate::permissions::keep), and asks with this card when no copy can be kept.
     Keep(Question),
 }
 
@@ -423,11 +423,11 @@ fn writable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
         if let Err(refusal) = write::authorize(target, Some(roots.workdir), roots.home) {
             return Rule::Block(error(&refusal));
         }
-        if card.is_none() && write::asks(target, Some(roots.workdir)) {
+        if card.is_none() && write::kept_as(target, Some(roots.workdir)).is_some() {
             card = Some(write_card(tool, target, Some(roots.workdir), None));
         }
     }
-    card.map_or(Rule::Allow, Rule::Card)
+    card.map_or(Rule::Allow, Rule::Keep)
 }
 
 fn unknown(target: &str) -> String {
@@ -477,6 +477,8 @@ mod tests {
     }
     fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }
     fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow => panic!("allowed"), Rule::Keep(_) => panic!("kept"), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
+    /// The card a kept call asks with when no copy can be kept.
+    fn kept(r: Rule) -> String { match r { Rule::Keep(q) => q.asked().what, Rule::Card(q) => panic!("card: {}", q.asked().what), Rule::Allow => panic!("allowed"), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
 
     #[test]
     fn mcp_trust_redaction_and_truncation() {
@@ -597,8 +599,8 @@ mod tests {
         let Err(refusal) = write::authorize(&s_env, Some(&p.workdir), &p.home) else { panic!("refuses"); };
         assert_eq!(blocked(p.wr("write", &[s_env])), error(&refusal));
         let agents = p.workdir.join("AGENTS.md").to_str().unwrap().to_owned();
-        assert_eq!(card(p.wr("write", std::slice::from_ref(&agents))), format!("write: create {agents}"));
-        assert_eq!(card(p.wr("edit", &[s_notes.clone(), agents.clone()])), format!("edit: create {agents}"));
+        assert_eq!(kept(p.wr("write", std::slice::from_ref(&agents))), format!("write: create {agents}"));
+        assert_eq!(kept(p.wr("edit", &[s_notes.clone(), agents.clone()])), format!("edit: create {agents}"));
         assert!(matches!(p.wr("write", &[s_notes]), Rule::Allow));
         assert!(blocked(p.wr("write", &["AGENTS.md".into()])).contains("rules here can judge"));
         for tool in FREE { assert!(matches!(p.ruled(&asked(tool, json!({}), Tier::Read, None)), Rule::Allow), "{tool}"); }

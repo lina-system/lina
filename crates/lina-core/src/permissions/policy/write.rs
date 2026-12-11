@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::read::{agent_roots, is_device, normalize, resolve};
 use crate::permissions::redact;
 
-/// `.ssh/config` holds no key, so it is allowed here and gated by `asks` instead.
+/// `.ssh/config` holds no key, so it is allowed here and kept first by [`kept_as`] instead.
 #[rustfmt::skip]
 const HOME_CREDENTIALS: &[&str] = &[
     ".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".ssh", ".aws", ".gnupg",
@@ -35,7 +35,6 @@ const HOME_STORES: &[&str] = &[
 
 #[rustfmt::skip]
 const INSTRUCTION_FILES: &[&str] = &["agents.md", "claude.md", "soul.md", "soul.overlay.md", ".cursorrules"];
-const ASKING_FOLDERS: &[&str] = &[".git", ".ssh"];
 
 pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(), Value> {
     let display = redact::file_content(raw, false);
@@ -83,17 +82,24 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(), V
     Ok(())
 }
 
-/// Checks both given and settled paths so symlinks to or from protected names ask.
-pub fn asks(raw: &str, workdir: Option<&Path>) -> bool {
-    let Some(path) = resolve(raw, workdir) else {
-        return false;
-    };
-    [normalize(&path), settle(&path)].iter().any(|p| {
-        p.components().any(|c| {
-            ASKING_FOLDERS.contains(&c.as_os_str().to_string_lossy().to_lowercase().as_str())
-        }) || p.file_name().is_some_and(|n| {
-            INSTRUCTION_FILES.contains(&n.to_string_lossy().to_lowercase().as_str())
-        })
+/// Why a write keeps the old file before it runs (lina#613): it is an instruction file, or it lies in a `.git` or `.ssh`
+/// folder; `None` for a write that needs no copy. Both the given and the settled path count, so a symlink to or from
+/// such a name is kept too.
+pub fn kept_as(raw: &str, workdir: Option<&Path>) -> Option<&'static str> {
+    let path = resolve(raw, workdir)?;
+    [normalize(&path), settle(&path)].iter().find_map(|p| {
+        let lower = |s: &std::ffi::OsStr| s.to_string_lossy().to_lowercase();
+        if p.file_name()
+            .is_some_and(|n| INSTRUCTION_FILES.contains(&lower(n).as_str()))
+        {
+            return Some("instruction_file");
+        }
+        p.components()
+            .find_map(|c| match lower(c.as_os_str()).as_str() {
+                ".git" => Some("git_folder"),
+                ".ssh" => Some("ssh_folder"),
+                _ => None,
+            })
     })
 }
 
@@ -208,9 +214,12 @@ mod tests {
         fs::write(root.join("AGENTS.md"), "x").unwrap();
         fs::write(root.join("notes.txt"), "x").unwrap();
         symlink(root.join("AGENTS.md"), root.join("link.txt")).unwrap();
-        for raw in ["AGENTS.md", "sub/Claude.MD", ".cursorrules", "link.txt", "repo/.git/hooks/pre-commit", ".ssh/config"] {
-            assert!(asks(raw, Some(root)), "{raw}");
+        for (raw, why) in [
+            ("AGENTS.md", "instruction_file"), ("sub/Claude.MD", "instruction_file"), (".cursorrules", "instruction_file"),
+            ("link.txt", "instruction_file"), ("repo/.git/hooks/pre-commit", "git_folder"), (".ssh/config", "ssh_folder"),
+        ] {
+            assert_eq!(kept_as(raw, Some(root)), Some(why), "{raw}");
         }
-        assert!(!asks("notes.txt", Some(root)) && !asks("notes.txt", None));
+        assert_eq!((kept_as("notes.txt", Some(root)), kept_as("notes.txt", None)), (None, None));
     }
 }

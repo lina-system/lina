@@ -17,6 +17,10 @@ A Keep command runs once the core has kept a snapshot of what it may change. Whe
 
 Before these answers, a command is refused when it names a path in the store of kept copies ([The store](#snapshots)), and when it may write (it is not read-only, see below) and runs in or names a path in the engine's folder (`LINA_HOME/engine`, with `$LINA_ENGINE_HOME` and `$LINA_HOME` put in), whose database and write-ahead log change while the command runs. A write of the file tools there is refused too. Each refusal of the engine's folder is a `refused` decision row.
 
+## Writes of the file tools
+
+A write or an edit of the file tools to an instruction file (`AGENTS.md`, `CLAUDE.md`, `SOUL.md`, `soul.overlay.md`, `.cursorrules`) or to a file in a `.git` or `.ssh` folder answers Keep (`policy/write.rs`): it runs with no card once the core has kept a snapshot of the file, and asks with its card when none can be kept. The scope is the file itself, widened to the top of its git work tree like a command's path, so a tracked file is kept as the stash commit of its tree as it was; a file not there yet is kept as the folder it goes in, so an undo removes it. Its decision row names the tool and the file, and the reason (`instruction_file`, `git_folder`, `ssh_folder`) as its rule. The engine reads no instruction file into an agent's own instructions (`noContextFiles`), so such a write changes no agent's rules (ARCHITECTURE.md principle 9).
+
 ## Where a terminal starts
 
 A terminal starts in its agent's folder (`agent set --workdir`). With none, it starts in a work folder of the conversation's own, `LINA_HOME/work/<conversation>`, never in the engine's folder. The daily removal pass removes a work folder 30 days after its last write, as it does a scratch folder.

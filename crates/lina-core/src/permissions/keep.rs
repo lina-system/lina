@@ -242,6 +242,23 @@ pub fn command_within(command: &str, place: &Place, caps: Caps) -> Result<Option
     if scope::read_only(command) {
         return Ok(None);
     }
+    within(Target::Command(command), place, caps)
+}
+
+/// Keeps the files a file tool writes (lina#613), each as it is or, for one not there yet, the folder it goes in, so an
+/// undo removes it.
+pub fn files(paths: &[PathBuf], place: &Place) -> Result<Option<Handle>, Unkept> {
+    within(Target::Files(paths), place, Caps::from_env())
+}
+
+/// What a snapshot is taken for: the scope a command may write, or the files a file tool writes.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Command(&'a str),
+    Files(&'a [PathBuf]),
+}
+
+fn within(target: Target, place: &Place, caps: Caps) -> Result<Option<Handle>, Unkept> {
     // Until its manifest is written, nothing names the files a snapshot stores: collection waits for it.
     let _held = hold(place.kept, false).map_err(failed(place.kept))?;
     let id = Uuid::new_v4();
@@ -249,7 +266,7 @@ pub fn command_within(command: &str, place: &Place, caps: Caps) -> Result<Option
     // leads to is kept as a named path would be, until no link leads anywhere new.
     let mut also: Vec<PathBuf> = Vec::new();
     let (roots, scopes) = loop {
-        let roots = roots(command, place, &also)?;
+        let roots = roots(target, place, &also)?;
         if roots.is_empty() {
             return Ok(None);
         }
@@ -339,10 +356,11 @@ fn object(kept: &Path, hash: &str) -> PathBuf {
     kept.join(OBJECTS).join(&hash[..2]).join(hash)
 }
 
-/// The folder the command runs in, each existing path its text names, and the paths in `also`, each widened to the top
-/// of its git work tree, with any root inside another left out. Nothing in the scratch folder or the core's own folder
-/// (the one that holds the store) is kept, except the work folders in it ([`WORK`]).
-fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Unkept> {
+/// For a command, the folder it runs in and each existing path its text names; for a file tool, each file or the folder
+/// of one not there yet. Then the paths in `also`, each widened to the top of its git work tree, with any root inside
+/// another left out. Nothing in the scratch folder or the core's own folder (the one that holds the store) is kept,
+/// except the work folders in it ([`WORK`]).
+fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Unkept> {
     let workdir = fs::canonicalize(place.workdir).unwrap_or_else(|_| place.workdir.to_owned());
     let scratch = place
         .scratch
@@ -354,10 +372,28 @@ fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Un
     let own = kept.parent().map(Path::to_owned);
     let work = own.as_ref().map(|o| o.join(WORK));
     let mut found: Vec<Root> = Vec::new();
-    let named = scope::named(command)
+    let (first, named): (Option<PathBuf>, Vec<PathBuf>) = match target {
+        Target::Command(command) => (
+            Some(workdir.clone()),
+            scope::named(command)
+                .into_iter()
+                .chain(scope::relative(command))
+                .filter_map(|w| resolve(&w, &workdir, place))
+                .collect(),
+        ),
+        Target::Files(paths) => (
+            None,
+            paths
+                .iter()
+                .map(|p| match p.parent() {
+                    Some(dir) if p.symlink_metadata().is_err() => dir.to_owned(),
+                    _ => p.clone(),
+                })
+                .collect(),
+        ),
+    };
+    let named = named
         .into_iter()
-        .chain(scope::relative(command))
-        .filter_map(|w| resolve(&w, &workdir, place))
         // A named symlink is kept as itself, which `rm` removes, and its target, which a write through it changes.
         .flat_map(|p| {
             let target = p.is_symlink().then(|| fs::canonicalize(&p).ok()).flatten();
@@ -365,13 +401,13 @@ fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Un
         })
         .chain(also.iter().cloned())
         .filter(|p| p.symlink_metadata().is_ok());
-    for (n, path) in std::iter::once(workdir.clone()).chain(named).enumerate() {
+    for (n, path) in first.iter().cloned().chain(named).enumerate() {
         if scratch.as_ref().is_some_and(|s| path.starts_with(s)) {
             continue;
         }
         // A path the command names that holds the store, or lies in it, could delete the copy an undo needs. The
         // folder it runs in may hold the core's folder: a snapshot leaves that folder out.
-        if path.starts_with(&kept) || (n > 0 && kept.starts_with(&path)) {
+        if path.starts_with(&kept) || ((first.is_none() || n > 0) && kept.starts_with(&path)) {
             return Err(Unkept::Inside(path));
         }
         // The core's own folder holds its state and the engine's, which a command's undo must never roll back.

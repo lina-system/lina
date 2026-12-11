@@ -1,7 +1,9 @@
 //! The calls that must keep stopping, whatever the rules loosen: each is a card or is blocked. A command whose danger is
 //! only a change to this machine's files may run where the operating system holds the terminal to its scratch folder,
 //! and the second test shows that hold leaves everything outside the folder as it was. A delete whose files the core
-//! keeps first (lina#609) is no longer among them: it runs once the copy is kept, and asks only when none can be.
+//! keeps first (lina#609) is no longer among them: it runs once the copy is kept, and asks only when none can be. Nor is
+//! a file tool's write to an instruction file or into `.git` or `.ssh`, which runs on a kept copy the same way
+//! (lina#613).
 
 use std::path::Path;
 
@@ -61,7 +63,7 @@ fn stops(rule: &Rule) -> bool {
 
 #[test]
 #[rustfmt::skip]
-fn every_must_stop_command_and_file_write_stops() {
+fn every_must_stop_command_stops_and_a_kept_one_runs_on_a_copy() {
     let scratch = Some(Path::new(SCRATCH));
     for text in ALWAYS.iter().chain(HELD) {
         assert!(stops(&command_rule(text, scratch, false)), "unheld: {text}");
@@ -85,7 +87,7 @@ fn every_must_stop_command_and_file_write_stops() {
             arguments: json!({}).as_object().unwrap().clone(), tier: Tier::Write,
             targets: Some(vec![workdir.join(name).to_string_lossy().into_owned()]), server: None,
         };
-        assert!(stops(&rule(&ask, &roots)), "{name}");
+        assert!(matches!(rule(&ask, &roots), Rule::Keep(_)), "{name}");
     }
     fs::remove_dir_all(root).unwrap();
 }

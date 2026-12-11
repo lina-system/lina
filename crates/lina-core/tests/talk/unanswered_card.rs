@@ -286,10 +286,11 @@ async fn approvals_yes_persistence_summary_and_agent_todos() {
                 json!({"path": "AGENTS.md", "content": "new\n"}),
             )
         };
-        let (m, core) = run(
-            &db,
+        let m = Magpie::start(
             rs! { wr("call_write"), says("I asked."), wr("call_again"), says("I asked again.") },
         );
+        // A write to an instruction file runs on a kept copy (lina#613); a core that can keep nothing asks.
+        let core = Core::start_with(&db, &m, &[("LINA_KEEP_MOST_FILES", "0")]);
         say(&core, "Write the rules.").await;
         let todo = opened(&core).await;
         let named = folder.canonicalize().unwrap().join("AGENTS.md");
