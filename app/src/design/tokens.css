@@ -50,6 +50,10 @@
   --r-box: 7px; /* cards, panels, sheets, popovers, menus, the search palette, toasts */
   --r-bubble: 9px; /* chat bubbles, the same on every corner */
   --r-round: 50%; /* faces, count badges, dots, spinners, ring marks */
+  /* The chat (docs/design/chat.md): cards, the composer and the owner's bubble; blocks inside a turn; chips and buttons. */
+  --r-card: 20px;
+  --r-block: 12px;
+  --r-pill: 999px;
   --shadow-float: 0 4px 16px rgb(0 0 0 / 0.12); /* every floating layer */
   --sidebar-width: 240px;
   --list-width: 380px;

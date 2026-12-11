@@ -65,7 +65,7 @@ async function scrollMoves(scroller: Locator): Promise<() => Promise<unknown>> {
 test.describe("core-backed chat window", () => {
   test.use({ serviceWorkers: "block" });
 
-  test("a long reply draws its markdown inside the bubble: the code block and the table scroll sideways inside it, never the page, and no HTML from it runs", async ({ page }, info) => {
+  test("a long reply draws its markdown across the column: the code block and the table scroll sideways inside it, never the page, and no HTML from it runs", async ({ page }, info) => {
     await page.clock.setFixedTime(NOON);
     await openTalkCore(page, false, NOON);
     const [talk, reply] = [page.getByTestId("agent-talk"), page.getByTestId("agent-talk").getByTestId("talk-reply").last()];
@@ -88,7 +88,7 @@ test.describe("core-backed chat window", () => {
     });
     expect(boxes.code).toEqual({ scrolls: true, inside: true, overflow: "auto" });
     expect(boxes.table).toMatchObject({ inside: true, overflow: "auto" });
-    expect(boxes.share).toBeLessThanOrEqual(0.76);
+    expect(boxes.share).toBeGreaterThan(0.99);
     expect(boxes.font).toMatch(/mono/i);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
     if (!phoneViewport(page)) await expect(page.getByTestId("nav-talk-0").getByTestId("talk-preview")).toHaveText("오늘 정리");

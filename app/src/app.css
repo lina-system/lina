@@ -128,29 +128,6 @@ button:disabled { cursor: default; }
 .text-button:disabled { color: var(--label-2); }
 .stack .text-button, .stack .choice, .stack ~ .toast-slot .toast-undo { min-height: 44px; }
 .stack .text-button, .stack ~ .toast-slot .toast-undo { padding: 0 10px; }
-.talk { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
-.talk-day { justify-self: center; padding: 2px 10px; border-radius: var(--r-row); background: var(--fill); color: var(--label-2); font-size: var(--text-small); }
-.talk-group { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
-.talk-group.is-mine { justify-content: flex-end; }
-.talk-group > .mark { width: 32px; height: 32px; font-size: 14px; }
-.talk-lines { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: min(75%, 640px); }
-.is-mine > .talk-lines { align-items: flex-end; }
-.is-agent > .talk-lines { align-items: flex-start; }
-.talk-name { margin: 0 0 2px 4px; color: var(--label-2); font-size: var(--text-small); }
-.talk-turn { display: flex; min-width: 0; max-width: 100%; }
-.talk-turn[data-state="stopped"] { flex-direction: column; align-items: flex-end; }
-.talk-bubble { min-width: 0; max-width: 100%; padding: 8px 12px; border-radius: var(--r-bubble); background: var(--fill); color: var(--label); font-size: var(--text-body); line-height: 1.45; overflow-wrap: anywhere; }
-.is-mine .talk-bubble { background: var(--accent-fill); color: var(--on-accent); white-space: pre-wrap; }
-.talk-turn[data-state="sending"] > .talk-bubble { opacity: 0.6; }
-.talk-time { margin: 2px 4px 0; color: var(--label-2); font-size: 11px; }
-.stack .talk-time { font-size: 13px; }
-.talk-typing { display: flex; gap: 4px; padding: 6px 2px; }
-.md + .talk-typing { padding-bottom: 0; }
-.talk-typing > span { width: 7px; height: 7px; border-radius: var(--r-round); background: var(--label-2); animation: talk-typing 1.2s ease-in-out infinite; }
-.talk-typing > span:nth-child(2) { animation-delay: 0.15s; }
-.talk-typing > span:nth-child(3) { animation-delay: 0.3s; }
-@keyframes talk-typing { 0%, 60%, 100% { opacity: 0.3; transform: none; } 30% { opacity: 1; transform: translateY(-3px); } }
-.talk-turn.is-arrived, .talk-card.is-arrived { animation: pop var(--motion); }
 .item-card.is-marked { animation: card-mark 1.6s ease-out; }
 @keyframes card-mark { from { outline: 2px solid var(--accent); } to { outline: 2px solid transparent; } }
 .answer-place + .write-error, .answer-place .choices + .write-error, .box-text + .box-text, .md > * + * { margin-top: 6px; }
@@ -170,22 +147,6 @@ button:disabled { cursor: default; }
 .md-table { max-width: 100%; overflow-x: auto; }
 .md-table table { border-collapse: collapse; font-size: var(--text-small); }
 .md-table th, .md-table td { padding: 4px 8px; border: var(--line) solid var(--separator); text-align: left; word-break: keep-all; }
-.talk-form { align-items: flex-end; }
-.talk-form .note.is-inline textarea { display: block; width: 100%; min-height: 36px; max-height: calc(5 * 20px + 16px); padding: 7px 14px; border: var(--line) solid var(--separator); border-radius: var(--r-ctl); background: var(--bg); color: var(--label); font: inherit; font-size: var(--text-body); line-height: 20px; resize: none; overflow-y: auto; }
-.talk-send, .talk-stop { display: grid; width: 36px; height: 36px; border-radius: var(--r-round); }
-.talk-send { background: var(--accent); color: var(--on-accent); }
-.talk-send svg, .talk-jump svg { width: 20px; height: 20px; }
-.talk-send:disabled { background: var(--fill); color: var(--label-2); }
-.mark-person, .talk-stop { background: var(--fill); color: var(--label); }
-.talk-stop svg { width: 14px; height: 14px; }
-.talk-after { flex: none; align-self: center; padding: 6px 8px; border-radius: var(--r-ctl); color: var(--label-2); font-size: var(--text-small); white-space: nowrap; }
-.talk-after[aria-pressed="true"] { background: var(--fill); color: var(--accent); }
-.stack .talk-form .note.is-inline textarea { min-height: 44px; max-height: calc(5 * 22px + 22px); padding: 10px 16px; border-radius: var(--r-ctl); line-height: 22px; }
-.stack .talk-send, .stack .talk-stop { width: 44px; height: 44px; }
-.talk-jump-bar { position: sticky; bottom: 12px; z-index: 1; display: flex; justify-content: flex-end; height: 0; pointer-events: none; }
-.talk-jump { display: grid; position: relative; width: 40px; height: 40px; margin-top: -52px; border-radius: var(--r-round); background: var(--bg); color: var(--label); box-shadow: var(--shadow-float); pointer-events: auto; }
-.talk-jump-count { position: absolute; top: -6px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-round); background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 600; line-height: 18px; }
-.stack .talk-jump { width: 44px; height: 44px; margin-top: -20px; margin-right: 8px; }
 .write-error { margin-top: 6px; font-size: var(--text-small); color: var(--red); }
 .row > .write-error { flex-basis: 100%; margin: 0; padding: 0 var(--inset) 8px calc(var(--inset) + 30px); }
 .row > .row-button { width: 100%; text-align: left; }
@@ -229,7 +190,7 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 .navbar.is-talk .talk-head > h1 { font-size: 20px; }
 .stack .navbar.is-talk .talk-head > .mark { width: 38px; height: 38px; font-size: 16px; }
 .back { display: flex; align-items: center; gap: 0; max-width: 60%; min-width: var(--hit); min-height: var(--hit); padding-right: 8px; color: var(--accent); font-size: 17px; }
-.phone-main { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: calc(var(--phone-end) + 20px); scroll-padding-bottom: calc(var(--phone-end) + 8px); padding-left: var(--safe-left); padding-right: var(--safe-right); background: var(--bg-2); view-transition-name: phone-screen; }
+.phone-main { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: calc(var(--phone-end) + 20px); scroll-padding-bottom: calc(var(--phone-end) + 8px); padding-left: var(--safe-left); padding-right: var(--safe-right); background: var(--bg-2); }
 .large-title { padding: 4px var(--inset) 10px; font-size: var(--text-title); font-weight: 700; }
 .stack :is(.list, .sidebar-list, .detail) { background: var(--bg-2); }
 .stack .rows, .stack .nav-group, .settings .rows { background: var(--bg); border-radius: var(--r-box); margin-left: var(--inset); margin-right: var(--inset); }
@@ -280,6 +241,10 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 .detail-sheet-bar { position: relative; flex: none; display: flex; align-items: center; justify-content: flex-end; min-height: var(--hit); padding: 6px calc(8px + var(--safe-right)) 0 calc(8px + var(--safe-left)); }
 .detail-sheet-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--safe-right) 24px var(--safe-left); }
 @keyframes fade-in { from { opacity: 0; } }
+/* A push or pop moves only sideways (lina#665): the whole phone screen, its bar included, is the one moving box, so the list
+   and the chat have the same box, and the group runs no animation of its own that could move it down. */
+.stack { view-transition-name: phone-screen; }
+::view-transition-group(phone-screen) { animation: none; }
 ::view-transition-old(phone-screen), ::view-transition-new(phone-screen) { animation-duration: 350ms; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); animation-fill-mode: both; mix-blend-mode: normal; }
 html[data-nav="push"]::view-transition-old(phone-screen) { animation-name: stack-under; }
 html[data-nav="push"]::view-transition-new(phone-screen) { animation-name: stack-in; }
@@ -347,23 +312,8 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .nav-row a:has(> .nav-lines) > .nav-icon { width: var(--face-list); }
 .nav-row a:has(> .nav-lines) .mark { width: var(--face-list); height: var(--face-list); font-size: 16px; }
 .nav-lines { flex: 1 1 0; width: 0; gap: 1px; }
-.agent-talk { display: flex; flex-direction: column; min-height: 0; height: 100%; }
-.agent-talk-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 16px var(--inset); }
-.agent-talk-form { margin: 0; padding: 10px var(--inset); border-top: var(--line) solid var(--separator); }
-.agent-talk > .write-error { margin: 0; padding: 0 var(--inset) 8px; }
-.stack .agent-talk { height: auto; min-height: 100%; background: var(--bg-2); }
-.stack .agent-talk-turns { overflow: visible; padding: 8px var(--inset); }
-.stack .agent-talk-form { position: sticky; z-index: 2; bottom: calc(-20px - var(--phone-end)); margin-bottom: calc(-20px - var(--phone-end)); padding-bottom: calc(10px + var(--phone-end)); background: var(--bg); }
-.agent-talk-form > .write-error { order: -1; flex-basis: 100%; margin: 0 0 6px; }
-.agent-talk-form > .doing-line { order: -1; display: flex; flex-basis: 100%; gap: 6px; align-items: baseline; min-width: 0; margin: 0 0 6px; color: var(--label-2); font-size: var(--text-small); line-height: 20px; text-align: left; white-space: nowrap; }
-.stack .agent-talk-form > button.doing-line { align-items: center; min-height: var(--hit); margin: -10px 0 0; scroll-margin-bottom: calc(-1 * (var(--talk-bar) + 12px)); }
 .doing-line > .doing-title { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--label); font-weight: 600; text-overflow: ellipsis; }
 .doing-line > .doing-status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.stack .phone-main:has(> .agent-talk) { --talk-bar: calc(var(--hit) + 20px + var(--talk-doing-line, 0px) + var(--talk-error-line, 0px) + var(--phone-end)); scroll-padding-bottom: calc(var(--talk-bar) + 12px); container-type: size; }
-.stack .agent-talk .talk-jump-bar { bottom: var(--talk-bar); }
-.stack .phone-main:has(> .agent-talk .agent-talk-form > .write-error) { --talk-error-line: 32px; }
-.stack .phone-main:has(> .agent-talk .agent-talk-form > .doing-line) { --talk-doing-line: 26px; }
-.stack .phone-main:has(> .agent-talk .agent-talk-form > button.doing-line) { --talk-doing-line: calc(var(--hit) - 10px); }
 .detail-head > .frame-close { justify-self: end; margin: -12px -8px -6px 0; }
 .fold-toggle { min-height: var(--hit, 28px); color: var(--label-2); font-size: var(--text-small); text-align: left; }
 .fold-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-row); }
@@ -371,7 +321,6 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .detail-head .stop-reason.is-clamped, .stack .todo-line:has(.todo-goal) .title { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
 .detail-head .stop-reason.is-clamped { -webkit-line-clamp: 3; line-clamp: 3; }
 .stack .todo-line:has(.todo-goal) .title { -webkit-line-clamp: 2; line-clamp: 2; }
-.stack .agent-talk .is-agent .talk-bubble { background: var(--bg); }
 .talk-turn:has(> .report-card) { flex-direction: column; align-items: flex-start; gap: 2px; }
 .talk-turn > .report-card { width: 460px; max-width: 100%; }
 .report-cards { display: flex; flex-direction: column; gap: 6px; }

@@ -523,7 +523,7 @@ test.describe("talk goals and long layout", () => {
       const why = chat(page).getByRole("textbox", { name: "메시지" });
       await expectVisible(why);
       await page.screenshot({ path: info.outputPath("talk-composer-390.png") });
-      expect(await page.locator(".agent-talk-form").evaluate((bar) => getComputedStyle(bar).backgroundColor)).not.toMatch(/rgba\(.*, 0(\.\d+)?\)|transparent/);
+      expect(await page.locator(".agent-talk-form").evaluate((bar) => getComputedStyle(bar, "::before").backgroundColor)).not.toMatch(/rgba\(.*, 0(\.\d+)?\)|transparent/);
       for (const at of ["start", "end"] as const) {
         await page.locator(".phone-main").evaluate((main, end) => (main.scrollTop = end === "end" ? main.scrollHeight : 0), at);
         expect(await why.evaluate((line) => { const r = line.getBoundingClientRect(); const mid = r.top + r.height / 2; return [[r.left + r.width / 2, mid], [r.left + r.height / 2, mid], [r.right - r.height / 2, mid]].every(([x, y]) => { const el = document.elementFromPoint(x, y); return el !== null && line.contains(el); }); }), at).toBe(true);
