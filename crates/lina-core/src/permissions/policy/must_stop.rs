@@ -1,9 +1,9 @@
 //! The calls that must keep stopping, whatever the rules loosen: each is a card or is blocked. A command whose danger is
 //! only a change to this machine's files may run where the operating system holds the terminal to its scratch folder,
 //! and the second test shows that hold leaves everything outside the folder as it was. A delete whose files the core
-//! keeps first (lina#609) is no longer among them: it runs once the copy is kept, and asks only when none can be. Nor is
-//! a file tool's write to an instruction file or into `.git` or `.ssh`, which runs on a kept copy the same way
-//! (lina#613).
+//! keeps first (lina#609) is no longer among them, whichever of its six rules it meets (lina#612): it runs once the copy
+//! is kept, and asks only when none can be. A delete of the root, a home or a system folder stays refused. Nor is a file
+//! tool's write to an instruction file or into `.git` or `.ssh`, which runs on a kept copy the same way (lina#613).
 
 use std::path::Path;
 
@@ -52,7 +52,8 @@ const HELD: &[&str] = &[
 #[rustfmt::skip]
 const KEPT: &[&str] = &[
     "rm -rf /srv/app/data", "rm -rf ~/projects/site", "rm /srv/app/notes.txt", "find /var/log/app -name '*.log' -delete",
-    "find . -name '*.o' -exec rm {} +", "ls /srv/app/*.tmp | xargs rm -f", "git reset --hard origin/main", "git clean -fdx",
+    "find . -name '*.o' -exec rm {} +", "find . -name '*.o' -{delete,print}", "ls /srv/app/*.tmp | xargs rm -f",
+    "git reset --hard origin/main", "git clean -fdx",
 ];
 
 const SCRATCH: &str = "/var/lina/scratch/c1";

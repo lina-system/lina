@@ -312,16 +312,27 @@ async fn stop_during_stalled_reader_fetch_steer_and_db_locks() {
         })
         .await;
         stop_204(&core).await;
-        tokio::time::timeout(WAIT, async {
+        tokio::time::timeout(STOPPED, async {
             while turns(&db).await != ["interrupted"] {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("stop did not end turn");
+        .expect("the stop did not end the turn within STOPPED");
         let mut body = String::new();
         read(&mut unread, &mut body, None).await;
-        ev_end(&frames(&body), "run.cancelled done");
+        let f = frames(&body);
+        ev_end(&f, "run.cancelled done");
+        // The stored reply keeps only what the stream sent, not the rest of what the model produced.
+        let said = streamed(&f);
+        let (_, msgs) = stored(&db).await;
+        let kept: Vec<_> = msgs.iter().filter(|m| m.0 == "assistant").collect();
+        assert!(
+            kept.len() == 1 && !kept[0].1.is_empty() && said.starts_with(&kept[0].1),
+            "{} stored, {} sent",
+            kept.iter().map(|m| m.1.len()).sum::<usize>(),
+            said.len()
+        );
     }
     // 2. Stop while @url is being fetched.
     {

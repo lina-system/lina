@@ -334,6 +334,12 @@ impl Tools {
             .collect()
     }
 
+    /// Whether the core runs this tool itself. Every other tool is the engine's, and the engine asks the core before it
+    /// runs one.
+    pub fn hosts(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+
     pub fn step(&self, name: &str) -> Step {
         self.entries.get(name).map_or(Step::Other, |e| e.step)
     }
