@@ -1,4 +1,4 @@
-//! Local-engine integration tests: turns, goals, subagents, wire contract, and talk disconnect.
+//! Local-engine integration tests: turns, goals, wire contract, and talk disconnect.
 
 use lina_mock_magpie as magpie;
 #[allow(dead_code)]
@@ -7,8 +7,6 @@ mod support;
 
 #[path = "engine_local/goal.rs"]
 mod goal;
-#[path = "engine_local/subagent.rs"]
-mod subagent;
 #[path = "engine_local/turn.rs"]
 mod turn;
 #[path = "engine_local/wire.rs"]

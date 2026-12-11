@@ -41,7 +41,6 @@ fn claim_sql() -> &'static str {
         SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), goals.nodes f
         WHERE f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND {fit}
-          AND coalesce(q.tool, t.tool) IS DISTINCT FROM 'subagent'
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
           AND ($4::uuid IS NULL OR q.run_id = $4)
           AND ($5 OR cardinality(t.skills) = 0)
@@ -55,18 +54,6 @@ fn claim_sql() -> &'static str {
     SQL.as_str()
 }
 
-const START: &str = "UPDATE goals.runs r SET state = 'running', claim = gen_random_uuid(),
-        lease_until = now() + make_interval(secs => $1), tool = 'subagent', state_at = now()
-    FROM goals.tasks task
-    WHERE r.run_id = (
-        SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id)
-        WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
-          AND coalesce(q.tool, t.tool) = 'subagent'
-        ORDER BY q.state_at FOR UPDATE OF q SKIP LOCKED LIMIT 1)
-      AND task.task_id = r.task_id
-    RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
-        task.skills, task.secrets, r.gpu";
-
 const WITH_SKILLS: &str = "SELECT r.run_id, t.task_id, t.skills, t.needs, t.tool
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.state = 'queued' AND cardinality(t.skills) > 0";
 const NEEDS_SET: &str = "UPDATE goals.tasks t SET needs = $2
@@ -76,10 +63,6 @@ const NEEDS_SET: &str = "UPDATE goals.tasks t SET needs = $2
 const VERSION_SET: &str = "UPDATE goals.tasks SET needs = $2 WHERE task_id = $1";
 const RENEW: &str = "UPDATE goals.runs SET lease_until = now() + make_interval(secs => $3)
     WHERE run_id = $1 AND claim = $2 AND state = 'running'";
-/// Plain subagent runs only: a node's run stays held until another node takes it or the owner cancels it.
-const LAPSED: &str =
-    "SELECT r.run_id, r.task_id, r.brief, t.tool FROM goals.runs r JOIN goals.tasks t USING (task_id)
-    WHERE r.state = 'running' AND r.node_id IS NULL AND r.lease_until < now()";
 
 fn open_sql() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
@@ -467,15 +450,6 @@ fn indexes(gpus: &[u32]) -> Vec<i64> {
     gpus.iter().map(|&g| i64::from(g)).collect()
 }
 
-pub async fn run_start(
-    tx: &Transaction<'_>,
-    lease: Duration,
-) -> Result<Option<Claimed>, StoreError> {
-    lock(tx).await?;
-    let row = tx.query_opt(START, &[&lease.as_secs_f64()]).await?;
-    granted(tx, row).await
-}
-
 async fn granted(tx: &Transaction<'_>, row: Option<Row>) -> Result<Option<Claimed>, StoreError> {
     let Some(row) = row else { return Ok(None) };
     let claimed = Claimed {
@@ -504,10 +478,6 @@ pub async fn run_renew(
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
     exec_hit(tx, RENEW, &[&run.0, &claim.0, &lease.as_secs_f64()]).await
-}
-
-pub async fn runs_lapsed(tx: &Transaction<'_>) -> Result<Vec<Lapsed>, StoreError> {
-    query_map(tx, LAPSED, &[], lapsed).await
 }
 
 fn lapsed(row: &Row) -> Lapsed {

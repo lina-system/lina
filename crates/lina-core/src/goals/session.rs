@@ -59,7 +59,7 @@ const NEEDED: &str = "SELECT DISTINCT ON (m.name, f.key) format('%s on %s: %s, e
         to_char(to_timestamp((f.value->>'since')::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'))
     FROM goals.tasks t JOIN goals.goals g ON g.goal_id = t.goal_id JOIN goals.nodes m ON m.keeper = g.agent AND m.removed_at IS NULL
     CROSS JOIN LATERAL jsonb_each(m.failing) AS f
-    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.tool = f.key AND t.tool <> 'subagent' ORDER BY m.name, f.key";
+    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.tool = f.key ORDER BY m.name, f.key";
 
 macro_rules! undelivered {
     ($states:literal) => {

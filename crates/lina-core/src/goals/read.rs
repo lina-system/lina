@@ -20,7 +20,6 @@ pub(crate) fn no_node() -> &'static str {
             super::run::machine_can_take("able.tools", "able.facts", "r.tool", "t.needs->'joined'");
         format!(
             "r.state = 'queued'
-            AND coalesce(r.tool, t.tool) IS DISTINCT FROM 'subagent'
             AND NOT EXISTS (
                 SELECT 1 FROM goals.nodes able
                 WHERE able.removed_at IS NULL
