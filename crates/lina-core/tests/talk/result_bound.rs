@@ -57,7 +57,7 @@ async fn no_result_passes_the_bound_and_the_block_of_a_larger_one_pages() {
             },
             5 => reads(
                 "call_page",
-                word_after(&results(&req.body), "call_ref", "Full output saved to: "),
+                word_after(&results(&req.body), "call_ref", "LINA saved all of it to: "),
             ),
             6 => {
                 let sent = results(&req.body);
@@ -78,9 +78,14 @@ async fn no_result_passes_the_bound_and_the_block_of_a_larger_one_pages() {
         assert!(text.len() <= BOUND, "{id} sent {} bytes", text.len());
     }
     let of = |id: &str| &first.iter().find(|(c, _)| c == id).unwrap().1;
-    // The core's block of a host result, an error of one included.
+    // The core's block of a host result, an error of one included. It opens with the tag that know-7 of the base text
+    // names as LINA's own, so the agent can tell it from a note the route puts in place of a result, which also names a
+    // saved file and is not the agent's to read.
+    let system = vs(&sent[0].body["messages"][0], "content");
+    has! { &system; "A `<lina-saved-result>` block is LINA's own: its file is yours to read in pages." };
     for id in ["call_ref", "call_long"] {
-        has! { of(id); "<persisted-output>\nThis tool result was too large (", "Full output saved to: ", "Preview (first " };
+        has! { of(id); "<lina-saved-result>\nThis tool result was too large to show whole (", "LINA saved all of it to: ", "Preview (first " };
+        lacks! { of(id); "Full output saved to", "persisted-output" };
     }
     has! { of("call_wide"); "가가가가" };
     let row = "y".repeat(99);
@@ -89,11 +94,11 @@ async fn no_result_passes_the_bound_and_the_block_of_a_larger_one_pages() {
     // The block of the long reference pages: its path reads, in a result that holds lines of it and is no block.
     let page = results(&sent[2].body).pop().unwrap().1;
     has! { &page; "reference line 0000 of the long file" };
-    lacks! { &page; "<persisted-output>" };
+    lacks! { &page; "<lina-saved-result>" };
     assert!(page.len() <= BOUND);
     // The spill of the long output reads through `local://`, which the core's read rules could not judge before.
     let spill = results(&sent[3].body).pop().unwrap().1;
     has! { &spill; "xxxxxxxxxxxxxxxxxxxx" };
-    lacks! { &spill; "<persisted-output>", "not a file path or web address" };
+    lacks! { &spill; "<lina-saved-result>", "not a file path or web address" };
     assert!(spill.len() <= BOUND);
 }

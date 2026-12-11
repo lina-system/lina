@@ -405,7 +405,7 @@ mod tests {
 
     fn tmp() -> PathBuf { std::env::temp_dir().join(format!("lina-core-tools-{}", Uuid::new_v4().simple())) }
     fn saved(note: &str) -> String {
-        std::fs::read_to_string(note.lines().find_map(|s| s.strip_prefix("Full output saved to: ")).unwrap()).unwrap()
+        std::fs::read_to_string(note.lines().find_map(|s| s.strip_prefix("LINA saved all of it to: ")).unwrap()).unwrap()
     }
 
     #[test]
@@ -415,15 +415,15 @@ mod tests {
         tools.register("big", Entry::plain("", json!({"type": "object"}), Step::Other, Some(1_000), |_| String::new(), b));
         let text = "é line\n".repeat(300);
         let fitted = tools.fit("big", text.clone());
-        assert!(fitted.starts_with("<persisted-output>\nThis tool result was too large (2100 characters)."));
-        assert!(fitted.contains("Read that file to see specific sections") && fitted.chars().count() < 2_000);
+        assert!(fitted.starts_with("<lina-saved-result>\nThis tool result was too large to show whole (2100 characters)."));
+        assert!(fitted.contains("That file is yours to read: page through it with `read`") && fitted.chars().count() < 2_000);
         assert_eq!(saved(&fitted), text);
         let small = "x".repeat(32_000);
         assert_eq!(tools.fit("search", small.clone()), small);
         // 33,000 bytes in 11,000 characters: the bound counts bytes, as the route's own swap cannot count fewer.
         let wide = "가".repeat(11_000);
         let capped = tools.fit("search", wide.clone());
-        assert!(capped.starts_with("<persisted-output>") && saved(&capped) == wide);
+        assert!(capped.starts_with("<lina-saved-result>") && saved(&capped) == wide);
     }
 
     fn openapi_nullable(node: &mut Value) {

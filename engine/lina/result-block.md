@@ -1,9 +1,9 @@
-<persisted-output>
-This tool result was too large ({{ total }} characters).
-{% if saved %}Full output saved to: {{ saved }}
-Read that file to see specific sections of this output.{% else %}The full output could not be saved.{% endif %}
+<lina-saved-result>
+This tool result was too large to show whole ({{ total }} characters).
+{% if saved %}LINA saved all of it to: {{ saved }}
+That file is yours to read: page through it with `read` for more than this preview.{% else %}LINA could not save the rest of it.{% endif %}
 
 Preview (first {{ head }} chars):
 {{ preview }}{% if more %}
 ...{% endif %}
-</persisted-output>
+</lina-saved-result>

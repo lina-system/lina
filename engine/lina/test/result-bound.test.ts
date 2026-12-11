@@ -16,8 +16,8 @@ describe("a result over result_max", () => {
 		await engine.driveTurn();
 		const [block] = shown();
 		expect(Buffer.byteLength(block!)).toBeLessThanOrEqual(1000);
-		expect(block).toStartWith("<persisted-output>\nThis tool result was too large (");
-		const file = /Full output saved to: (\S+)/.exec(block!)![1]!;
+		expect(block).toStartWith("<lina-saved-result>\nThis tool result was too large to show whole (");
+		const file = /LINA saved all of it to: (\S+)/.exec(block!)![1]!;
 		expect(path.dirname(file)).toBe(path.join(layout.tmp, "tool-results"));
 		expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
 		const lines = (await Bun.file(file).text()).trimEnd().split("\n");
@@ -32,7 +32,7 @@ describe("a result over result_max", () => {
 		engine.send(say("Search twice."));
 		await engine.driveTurn({ onCall: f => toolResult(f.id, (f.arguments as { query: string }).query === "big" ? "e".repeat(5000) : "three hits", true) });
 		const [big, small] = shown();
-		expect(big).toContain("Full output saved to: ");
+		expect(big).toContain("LINA saved all of it to: ");
 		expect(Buffer.byteLength(big!)).toBeLessThanOrEqual(1000);
 		expect(small).toBe("three hits");
 	});
@@ -43,6 +43,6 @@ describe("a result over result_max", () => {
 		h.recorder.script(call("search", { query: "wide" }), { text: "Done." });
 		engine.send(say("Search."));
 		await engine.driveTurn({ onCall: f => toolResult(f.id, "가".repeat(400)) });
-		expect(shown()[0]).toContain("Full output saved to: ");
+		expect(shown()[0]).toContain("LINA saved all of it to: ");
 	});
 });
