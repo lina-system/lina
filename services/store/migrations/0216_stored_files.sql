@@ -1,6 +1,6 @@
 -- Cross-agent large-file pointer lookup for removal and `storage check` (lina#646).
 -- SECURITY DEFINER bypasses RLS because those core passes run without an agent scope (as in 0036).
--- Returns only (sha256, size) — never uid, content, name, or agent — because `lina_app` can call it from any agent's scope.
+-- Returns only (sha256, size), never uid, content, name, or agent, because `lina_app` can call it from any agent's scope.
 -- Regex filters prevent one malformed row from breaking the `::bigint` cast for every caller.
 -- Rollback: DROP FUNCTION talk.stored_files();
 
