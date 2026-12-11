@@ -1,10 +1,10 @@
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { SETTINGS_HISTORY, type MachineRunner, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsRule, type SettingsRunner } from "../api/client";
+import { SETTINGS_HISTORY, type MachineTool, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsRule, type SettingsRunner } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import {
   ACCESS, agentLine, BUILTIN_RUNNER, capField, capOf, CAP_MAX, CAP_MIN, defaultRunner, devicesOf, EFFORTS, effortOf, effortWord,
-  findModel, historyLine, machineRunnerLine, modelGroups, modelLabel, modelName, modelValue, newRule, parseModel, pickModel,
+  findModel, historyLine, machineToolLine, modelGroups, modelLabel, modelName, modelValue, newRule, parseModel, pickModel,
   quotaWord, RULE_SIZES, ruleLabel, rulesOf, runnerLine, runnerName, runnerOn, runnerTable, warningLines, type DeviceRow, type RuleSize,
 } from "../model/settings";
 import { back, href, type Route } from "../router";
@@ -109,8 +109,8 @@ function RulesGroup() {
 function DeviceRowView({ row }: { row: DeviceRow }) {
   const { edits, locked } = useSettings();
   if (row.role === "person") return <SettingRow title={row.name} sub={W.statusOnly} />;
-  const connection = row.connected === null ? "" : row.connected ? W.connected : W.offline, failing = row.runners.filter((r) => r.state === "failing").map((r) => r.name);
-  const sub = [connection, failing.length ? W.runnerFailing(failing.join(", ")) : ""].filter(Boolean).join(SEP);
+  const connection = row.connected === null ? "" : row.connected ? W.connected : W.offline, failing = row.tools.filter((r) => r.state === "failing").map((r) => r.name);
+  const sub = [connection, failing.length ? W.toolFailing(failing.join(", ")) : ""].filter(Boolean).join(SEP);
   return <SwitchRow to={pageHref(`device/${row.name}`)} title={row.name} label={`${row.name} ${W.turnOn}`} sub={sub} on={row.device.off !== true} disabled={locked} onChange={(on) => edits.change(`device:${row.name}:off`, { devices: { nodes: { [row.name]: { off: on ? null : true } } } })} error={edits.error(`device:${row.name}:off`)} />;
 }
 
@@ -238,10 +238,10 @@ function RunnerPage({ name, field }: { name: string; field?: string }) {
   return <p class="empty">{W.notFound}</p>;
 }
 
-function MachineRunnerRow({ machine, runner }: { machine: string; runner: MachineRunner }) {
+function MachineToolRow({ machine, tool }: { machine: string; tool: MachineTool }) {
   const { store, now, locked } = useSettings(), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
-  const signIn = async () => { setBusy(true); setError(undefined); const result = await store.write((source) => source.signInDevice(machine, runner.name)); if (!result.ok) setError(writeError("signIn", result)); setBusy(false); };
-  return <SettingRow title={runner.name} sub={machineRunnerLine(runner, now)} error={error} testid="machine-runner" control={<button type="button" class="text-button" aria-label={`${runner.name} ${W.signIn}`} disabled={locked || runner.signingIn || busy} onClick={() => void signIn()}>{W.signIn}</button>} />;
+  const signIn = async () => { setBusy(true); setError(undefined); const result = await store.write((source) => source.signInDevice(machine, tool.name)); if (!result.ok) setError(writeError("signIn", result)); setBusy(false); };
+  return <SettingRow title={tool.name} sub={machineToolLine(tool, now)} error={error} testid="machine-tool" control={<button type="button" class="text-button" aria-label={`${tool.name} ${W.signIn}`} disabled={locked || tool.signingIn || busy} onClick={() => void signIn()}>{W.signIn}</button>} />;
 }
 
 function DevicePage({ name }: { name: string }) {
@@ -262,7 +262,7 @@ function DevicePage({ name }: { name: string }) {
         </li>
       </Group>
       <Group label={W.repoWork}>{sw("no_repo", W.repoWork, device.no_repo !== true, (on) => ({ no_repo: on ? null : true }))}{sw("fast", W.fastMachine, device.fast === true, (on) => ({ fast: on ? true : null }))}</Group>
-      {row.runners.length ? <Group>{row.runners.map((runner) => <MachineRunnerRow key={`${name}/${runner.name}`} machine={name} runner={runner} />)}</Group> : null}
+      {row.tools.length ? <Group>{row.tools.map((tool) => <MachineToolRow key={`${name}/${tool.name}`} machine={name} tool={tool} />)}</Group> : null}
     </>
   );
 }

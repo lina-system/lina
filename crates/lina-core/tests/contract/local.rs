@@ -104,7 +104,7 @@ async fn the_status_read_and_version_flag_report_one_version() {
 }
 
 #[tokio::test]
-async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_and_runners() {
+async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_and_tools() {
     let (db, store) = setup_store("contract_devices").await;
     let (alpha, lease) = (AgentId::new("alpha"), Duration::from_secs(60));
     let (box_m, gone) = sh! { store, |tx|
@@ -125,13 +125,13 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
     let listed = arr(&body["nodes"]);
     let by_name = |n: &str| listed.iter().find(|r| r["name"] == n).unwrap();
     let (machine, quiet) = (by_name("box"), by_name("quiet"));
-    let runners = json!([{"name": "claude", "state": "passing", "failure": null, "signIn": null, "signingIn": false}, {"name": "codex", "state": "passing", "failure": null, "signIn": null, "signingIn": false}]);
+    let tools = json!([{"name": "claude", "state": "passing", "failure": null, "signIn": null, "signingIn": false}, {"name": "codex", "state": "passing", "failure": null, "signIn": null, "signingIn": false}]);
     seq! {
         assert_eq!(read.status, 200); assert_eq!(listed.len(), 2, "{body}");
         check!(machine; "keeper" => "alpha", "joined" => true, "cap" => 2, "running" => 1, "os" => "linux", "arch" => "x86_64", "cpus" => 32, "memory" => 128_000, "steady" => false, "fastLink" => false);
         check!(quiet; "joined" => false, "cap" => 0);
         for f in ["os", "arch", "cpus", "memory", "steady", "fastLink"] { assert_eq!(quiet[f], Value::Null, "{f}"); }
-        eq! { machine["runners"] => runners; machine["seenAt"].is_u64() => true; }
+        eq! { machine["tools"] => tools; machine["seenAt"].is_u64() => true; }
         again_is_304(&core, "GET /nodes", "/nodes", etag_of(&read)).await;
     }
 }

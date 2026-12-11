@@ -14,13 +14,13 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::gate::Device;
 use super::{
-    App, AppState, JsonRes, Refusal, Res, etag_hash, json_field, json_trimmed, mint, now,
-    tagged_bytes, tagged_stamped,
+    App, AppState, JsonRes, Refusal, Res, etag_hash, json_body, json_field, json_trimmed, mint,
+    now, tagged_bytes, tagged_stamped,
 };
 use crate::goals::{self, Ask, Asked};
 use crate::permissions::{self, PairingId};
@@ -77,10 +77,19 @@ async fn sign_in(
     Path(name): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
-    let runner = json_field(body, "runner").ok_or_else(|| {
-        Refusal::bad_request("invalid_runner", "runner must be the name of a runner")
-    })?;
-    ask(&app, name, Ask::SignIn { runner: &runner }).await
+    let fields: Map<String, Value> = json_body(body).unwrap_or_default();
+    // The field was `runner` until this release; a client still sending it is told its new name.
+    if fields.contains_key("runner") && !fields.contains_key("tool") {
+        return Err(Refusal::bad_request(
+            "renamed_field",
+            "the field runner is now tool: send {\"tool\": the name of a tool}",
+        ));
+    }
+    let tool = fields
+        .get("tool")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Refusal::bad_request("invalid_tool", "tool must be the name of a tool"))?;
+    ask(&app, name, Ask::SignIn { tool }).await
 }
 
 async fn ask(app: &App, name: String, ask: Ask<'_>) -> Res {
@@ -98,7 +107,7 @@ async fn ask(app: &App, name: String, ask: Ask<'_>) -> Res {
         Asked::Open => {
             return Err(Refusal::conflict(
                 "sign_in_running",
-                "a sign-in of this runner on this machine is already running",
+                "a sign-in of this tool on this machine is already running",
             ));
         }
         Asked::NoMachine => {
@@ -113,10 +122,10 @@ async fn ask(app: &App, name: String, ask: Ask<'_>) -> Res {
                 "a run is active on this machine",
             ));
         }
-        Asked::NoRunner => {
+        Asked::NoTool => {
             return Err(Refusal::bad_request(
-                "unknown_runner",
-                "the machine reports no runner of this name",
+                "unknown_tool",
+                "the machine reports no tool of this name",
             ));
         }
     }
