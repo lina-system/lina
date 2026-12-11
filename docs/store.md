@@ -10,7 +10,7 @@ One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), plus `public` fo
 | --- | --- |
 | `talk` | conversations, turns, `session_lines`, messages, message parts, tool calls, summaries, notices |
 | `goals` | goals, tasks, runs, artifacts, todos, decisions, retros, routines and their fires, reports and their versions, and `nodes` (currently in `goals` while [ARCHITECTURE.md](../ARCHITECTURE.md#core-domain-rules) places the node registry in the shared platform) |
-| `memory` | raw sources and spans, `standing_rules`, Brain pages, aliases, lines, and line sources ([pages.md](core/pages.md)), embeddings (`qwen3-embedding-8b`, 1,024 dims) and chunks, external channel intake (`channel_*`), people and their links, and the search function |
+| `memory` | raw sources and spans, `standing_rules`, `corrections`, Brain pages, aliases, lines, and line sources ([pages.md](core/pages.md)), embeddings (`qwen3-embedding-8b`, 1,024 dims) and chunks, external channel intake (`channel_*`), people and their links, and the search function |
 | `world` | agents, the owner, tastes |
 | `permissions` | call grants, decisions, pairings, secret store connections and uses |
 | `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, and web push (`push_subscriptions`, `pushes`) |
