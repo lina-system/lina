@@ -81,6 +81,23 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"masked","id":"m1","texts":["1:db postgres://reader:***@db.example/app"]}
 ```
 
+## Owner input
+
+Every client sends the owner's input in one shape, and the core turns it into the `say` frame. A client posts `{"parts": [...], "after_this": <bool>}` to `POST /agents/{agent}/talk` or `POST /goals/items/{id}/talk` and names itself in the `X-Lina-Client` header (`web`, `desktop`, `mobile`, `glasses`, `telegram`). A request without the header is refused with `400 unknown_client`. `POST /goals/items/{id}/answer` requires the header too, because an answer starts a turn in the owner's name. The request and its refusals are in [talk-client.yaml](../api/talk-client.yaml). The core builds the input in `crates/lina-core/src/talk/input.rs`, and no other code builds an owner's message.
+
+| Part | What the client sends | What the model gets |
+| --- | --- | --- |
+| `text` | The words. | The words in `say.text`. An `@file:<path>` or `@url:<address>` inside them is read as a `reference` part. |
+| `image`, `screen_capture` | A data URL, `data:image/<type>;base64,<data>`. | One entry of `say.images`, in the order sent. |
+| `file`, sent in the message | Name, media type and the bytes in base64, at most 8 MiB. | A UTF-8 text file: its content under `--- Attached Context ---`. Any other file: one line with its name, media type and size under `--- Attached files ---`. |
+| `file`, in the large-file store | Name, media type, sha256 and size, after `POST /talk/files` took the bytes ([storage.md](storage.md)). | One line under `--- Attached files ---`. The core never reads the file. |
+| `reference` | `kind` (`file` or `url`) and `target`. | The file from the agent's work folder or the fetched page under `--- Attached Context ---`. A reference that cannot be read is listed with the reason under `--- References not expanded ---`. |
+
+- **Masking.** The assembled text passes once through `permissions::redact::stored`, the rule the kept external messages use, before it is stored or sent. A secret in the words, a file name, a text file, a reference target or a fetched page reaches neither the stored row nor the model. Pictures and files that are not text are not read, so they are not masked.
+- **Limits.** The text parts hold at most 4000 characters together, the pictures and the files sent in the message at most 20 MiB as sent, and the text files and references at most half of the model's context window.
+- **What the row keeps.** The owner's row keeps `native.input`: the client and, for each part in the order sent, its kind and what describes it (a file's name, media type, size, sha256 and, when it was sent in the message, its bytes; a reference's kind and target). `native.parts` holds the text and pictures the model request carries.
+- **Steering.** A message that names a file in the large-file store starts a queued turn and is never steered into a running one, so its row is committed while the core holds the file in use.
+
 ## Process isolation and `lina` entry
 
 - **Cleared environment.** `wire::pump` spawns `lina-engine` in its own process group with `env_clear()`, passing only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` (`LINA_HOME/scratch/<conversation>` for app chats), `LINA_ENGINE_HOME` (`LINA_HOME/engine`), and `PI_NATIVES_DIR` (`LINA_ENGINE_HOME/natives`, plus Landlock env when held under Landlock). Core credentials (`LINA_STORE_*`, `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `LINA_LARGE_FILES_*`, `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `OP_*`) never enter the engine environment.
