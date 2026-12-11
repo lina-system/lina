@@ -26,9 +26,13 @@ def _lanes(lines: list[str]) -> dict[str, bool]:
     return {k: v == "true" for k, v in (line.split("=", 1) for line in lines if "=" in line)}
 
 
-def test_a_docs_entry_runs_only_the_rust_tests_on_linux_and_the_engine_contract():
-    lanes = _lanes(_output(["README.md"]))
-    # The Rust tests on Linux and the turns on the real engine run for every change outside app/; nothing else starts.
+def test_a_plain_docs_entry_starts_no_code_lanes():
+    lanes = _lanes(_output(["README.md", "docs/ci.md"]))
+    assert [lane for lane, on in lanes.items() if on] == []
+
+
+def test_an_engine_doc_entry_runs_core_and_contract():
+    lanes = _lanes(_output(["docs/core/engine.md"]))
     assert sorted(lane for lane, on in lanes.items() if on) == ["contract", "core"]
 
 

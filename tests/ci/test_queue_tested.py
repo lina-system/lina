@@ -108,9 +108,4 @@ def test_workflow_dispatch_runs_every_job():
 def test_dev_red_fix_pr_runs_post_merge_jobs():
     started = _started("[]", event="pull_request", lanes={**_ALL_LANES, "dev_red_fix": "true"})
     assert {"rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64"} <= started
-    assert "app-arm64" not in started
-
-
-def test_app_arm64_skips_on_automated_events():
-    for event in ("pull_request", "merge_group", "push"):
-        assert "app-arm64" not in _started("[]", event=event)
+    assert "app-arm64" not in _JOBS

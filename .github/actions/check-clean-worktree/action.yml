@@ -21,7 +21,7 @@ inputs:
   # Any other value fails closed (blocking).
   mode:
     description: 'blocking, warning or off. Set only here; callers do not pass it.'
-    default: warning
+    default: blocking
 
 runs:
   using: composite

@@ -9,23 +9,47 @@ import sys
 
 _APP, _ENGINE = "app/", "engine/"
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
+_WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
 _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
-_LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", ".github/")
+_LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
+_CORE_DOCS = frozenset({"docs/core/engine.md"})
 DEV_RED_FIX_LABEL = "dev-red-fix"
 _MACOS_PREFIXES = ("helper/", ".github/workflows/ci.yml", ".github/actions/", "rust-toolchain.toml")
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 
+
+def _is_plain_doc(path: str) -> bool:
+    """Markdown or changelog text that Rust and engine tests never read."""
+    if path in _CORE_DOCS or (path.startswith("docs/api/") and path.endswith(".yaml")):
+        return False
+    if path.startswith("changelog.d/"):
+        return True
+    if not path.endswith(".md"):
+        return False
+    return "/" not in path or path.startswith(("docs/", ".agents/"))
+
+
+def _is_non_wide_github(path: str) -> bool:
+    return path.startswith(".github/") and not path.startswith(_WIDE_PATHS)
+
+
 def classify(files: list[str]) -> dict[str, bool]:
     files = [f.strip() for f in files if f.strip()]
     every = not files
-    wide = every or any(f.startswith(".github/") for f in files)
+    wide = every or any(f.startswith(_WIDE_PATHS) for f in files)
     return {
         "helper": wide or any(f.startswith("helper/") for f in files),
         "macos": wide,
         "ci_scripts": every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files),
-        "core": every or any(not f.startswith((_APP, _ENGINE)) for f in files),
-        "app": every or any(f.startswith((_APP, ".github/")) or (f.startswith("docs/api/") and f.endswith(".yaml")) for f in files),
-        "contract": every or any(not f.startswith(_APP) for f in files),
+        "core": every or any(
+            not f.startswith((_APP, _ENGINE)) and not _is_plain_doc(f) and not _is_non_wide_github(f)
+            for f in files
+        ),
+        "app": every or any(f.startswith((_APP, *_WIDE_PATHS)) or (f.startswith("docs/api/") and f.endswith(".yaml")) for f in files),
+        "contract": every or any(
+            not f.startswith(_APP) and not _is_plain_doc(f) and not _is_non_wide_github(f)
+            for f in files
+        ),
         "library": every or any(f.startswith(_LIBRARY_PATHS) for f in files),
     }
 

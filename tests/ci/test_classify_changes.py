@@ -39,12 +39,20 @@ def _lanes(*on: str) -> dict[str, bool]:
     return {lane: lane in on or lane in ("core", "contract") for lane in LANES}
 
 
+def _only(*on: str) -> dict[str, bool]:
+    assert set(on) <= set(LANES)
+    return {lane: lane in on for lane in LANES}
+
+
 EVERY = _lanes(*LANES)
-# A .github/ file: its checks and the CI script tests run. macos is main()'s to decide.
+# ci.yml and composite actions fan out to every lane. macos is main()'s to decide.
 GITHUB = ("helper", "macos", "ci_scripts", "app", "library")
 
 CASES = {
-    "docs-only → nothing": (["README.md", "docs/guide.md"], _lanes()),
+    "plain docs → no lane": (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], _only()),
+    "engine wire doc → core + contract": (["docs/core/engine.md"], _lanes()),
+    "embedded base prompt → core + contract + library": (["library/base/how-lina-works.md"], _lanes("library")),
+    "embedded core doc → core + contract": (["crates/lina-core/src/goals/session.md"], _lanes()),
     "rust core → nothing": (["crates/lina-core/src/lib.rs", "crates/lina-core/tests/engine_wire.rs"], _lanes()),
     "workspace files → nothing": (["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"], _lanes()),
     "mock model → nothing": (["crates/lina-mock-magpie/src/lib.rs"], _lanes()),
@@ -56,9 +64,10 @@ CASES = {
     "skill script → library": (["library/skills/dedash/scripts/find.mjs"], _lanes("library")),
     "CI test → ci_scripts": (["tests/ci/test_macos_lane.py"], _lanes("ci_scripts")),
     "review gate → ci_scripts": (["scripts/ci/codex_review_gate.py"], _lanes("ci_scripts")),
-    "workflow → github lanes": ([".github/workflows/ci.yml"], _lanes(*GITHUB)),
+    "ci workflow → github lanes": ([".github/workflows/ci.yml"], _lanes(*GITHUB)),
     "composite action → github lanes": ([".github/actions/retry/action.yml"], _lanes(*GITHUB)),
-    "other .github data → github lanes": ([".github/blob-size-allowlist.txt"], _lanes(*GITHUB)),
+    "other workflow → ci_scripts alone": ([".github/workflows/codex-review-gate.yml"], _only("ci_scripts")),
+    "other .github data → ci_scripts alone": ([".github/blob-size-allowlist.txt"], _only("ci_scripts")),
     # The app is its own: no core lane, whatever a path under it is called.
     "app → app alone": (["app/src/app.tsx", "app/native/app/src/macos.rs"],
                         _lanes("app") | {"core": False, "contract": False}),
@@ -105,12 +114,13 @@ def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
 @pytest.mark.parametrize("paths,core,app", [
     (["app/src/screens/talk.tsx", "app/native/app/src/macos.rs", "app/package-lock.json"], "false", "true"),
     (["crates/lina-core/src/lib.rs"], "true", "false"),
-    (["README.md"], "true", "false"),
+    (["README.md"], "false", "false"),
+    (["docs/core/engine.md"], "true", "false"),
     (["docs/api/goals-client.yaml"], "true", "true"),
     (["docs/api/other.json"], "true", "false"),
     (["crates/lina-core/src/lib.rs", "app/src/api/goals.generated.ts"], "true", "true"),
     ([], "true", "true"),
-], ids=["app-only", "core-only", "docs-only", "api-schema", "other-api-file", "both", "empty-diff"])
+], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "both", "empty-diff"])
 def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app):
     out = _main_output(monkeypatch, capsys, paths)
     assert f"core={core}" in out

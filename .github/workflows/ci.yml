@@ -548,36 +548,6 @@ jobs:
           path: app/test-results/
           if-no-files-found: ignore
 
-  app-arm64:
-    # Manual-only until App build (Linux arm64) is removed from the dev ruleset (#637): App
-    # (build, test and capture) already tests and builds the architecture-independent web bundle.
-    name: App build (Linux arm64)
-    if: ${{ github.event_name == 'workflow_dispatch' }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: app
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-
-      - name: Install
-        run: npm ci
-
-      - name: Test
-        run: npm test
-
-      - name: Build
-        run: npm run build
-
   app-glasses:
     # The glasses client on the maker's simulator, on the `app` lane. Not a required check.
     name: App glasses lens (simulator)
