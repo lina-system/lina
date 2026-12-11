@@ -160,6 +160,9 @@ pub struct Repo {
     /// A digest of the index, to tell whether the command changed it.
     #[serde(default)]
     pub index: String,
+    /// Every path git tracked when the snapshot was made (see [`tracked_by`]), for an undo that cannot ask git.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracked: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,13 +528,16 @@ fn snapshot(
                 ))
             })?;
             let branch = git(&root.path, &["symbolic-ref", "-q", "--short", "HEAD"]);
-            Some(Repo {
+            let mut repo = Repo {
                 head,
                 branch,
                 stash,
                 reference,
                 index: index_digest(&root.path),
-            })
+                tracked: Vec::new(),
+            };
+            repo.tracked = tracked_by(&root.path, &repo);
+            Some(repo)
         }
         None => None,
     };
@@ -1106,18 +1112,27 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
         let by_git = scope.repo.is_some() && (repo_moved || undone.iter().any(|p| is_tracked(p)));
         // Git writes every file it tracks, in HEAD, in the kept changes or now, also one missing on disk both before
         // and after the command, so all of them must still be as the command left them.
-        let written: HashSet<PathBuf> = if by_git {
+        // What git tracks as it can tell now, and as it could when the snapshot was made: a command that removed
+        // `.git` leaves git telling nothing.
+        let blobs: HashSet<PathBuf> = if by_git {
             scope
                 .repo
                 .iter()
-                .flat_map(|r| tracked_by(&scope.root, r))
-                // A file made where git will make a folder stands in its way too.
-                .flat_map(|p| p.ancestors().map(Path::to_owned).collect::<Vec<_>>())
-                .filter(|p| !p.as_os_str().is_empty())
+                .flat_map(|r| {
+                    tracked_by(&scope.root, r)
+                        .into_iter()
+                        .chain(r.tracked.iter().cloned())
+                })
                 .collect()
         } else {
             HashSet::new()
         };
+        // A file made where git will make a folder stands in its way too.
+        let written: HashSet<PathBuf> = blobs
+            .iter()
+            .flat_map(|p| p.ancestors().map(Path::to_owned).collect::<Vec<_>>())
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
         // Git writes a tracked path whole: what stands at it or under it may be moved out of its way.
         let displaced = |p: &Path| p.ancestors().any(|a| written.contains(a));
         let watched: Vec<&Path> = if by_git {
@@ -1161,6 +1176,18 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
         let moved_since = a.map(|r| (&r.head, &r.branch, &r.index))
             != n.map(|r| (&r.head, &r.branch, &r.index))
             || tip(a) != tip(n);
+        // A folder standing where git tracks a file or a link goes whole, build folders the walks leave out too.
+        for p in &blobs {
+            if is.get(p.as_path()).is_some_and(|f| f.kind == Kind::Dir) {
+                for (q, meta) in everything_under(&scope.root, p) {
+                    let ok = describe(&scope.root, &q, &meta)
+                        .is_ok_and(|d| alike(left.get(q.as_path()).copied(), Some(&d)));
+                    if !ok {
+                        changed.push(at(&scope.root, &q));
+                    }
+                }
+            }
+        }
         if by_git && moved_since {
             changed.push(scope.root.clone());
         }

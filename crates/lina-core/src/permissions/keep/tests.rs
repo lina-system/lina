@@ -494,6 +494,44 @@ fn a_write_through_a_link_that_leads_out_of_the_folder_is_undone() {
 }
 
 #[test]
+fn an_undo_after_git_metadata_went_still_guards_what_git_tracks() {
+    let room = Room::new();
+    room.repo();
+    room.sh("git commit -qm staged && rm g");
+    let mut handle = room.kept("rm -rf .git");
+    room.sh("rm -rf .git");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("echo newer > g");
+    let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else {
+        panic!("wrote over a newer file git tracks after .git went")
+    };
+    assert!(paths.contains(&room.work.join("g")), "{paths:?}");
+    assert_eq!(fs::read_to_string(room.work.join("g")).unwrap(), "newer\n");
+}
+
+#[test]
+fn an_undo_never_removes_build_output_under_a_folder_where_git_tracks_a_link() {
+    let room = Room::new();
+    room.repo();
+    room.sh("ln -s f node && git add node && git commit -qm link && rm node && mkdir -p node/build && echo mine > node/personal");
+    let mut handle = room.kept("echo broken > g");
+    room.sh("echo broken > g");
+    handle.after = Some(prints(&room.kept, &handle));
+    room.sh("echo newer > node/build/newer.txt");
+    let Err(Unrestored::Changed(paths)) = restore(&room.kept, &handle) else {
+        panic!("removed newer build output under a folder git displaces")
+    };
+    assert!(
+        paths.contains(&room.work.join("node/build/newer.txt")),
+        "{paths:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(room.work.join("node/build/newer.txt")).unwrap(),
+        "newer\n"
+    );
+}
+
+#[test]
 fn a_repository_missing_its_head_comes_back() {
     let room = Room::new();
     room.repo();
