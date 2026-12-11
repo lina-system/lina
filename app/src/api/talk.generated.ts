@@ -281,7 +281,7 @@ export interface components {
         TalkRequest: {
             /** @default false */
             after_this: boolean;
-            /** @description At least one part has content. The text parts together hold at most 4000 characters, and the images and files together at most 20 MiB as sent. */
+            /** @description At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent. */
             parts: components["schemas"]["TalkPart"][];
         };
         TalkScreenCapture: {
