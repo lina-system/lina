@@ -2,7 +2,7 @@
 
 `engine/` is LINA's agent execution engine: an independent fork of [oh-my-pi](https://github.com/can1357/oh-my-pi) (forked at commit `e8c09171198f8efaff4aefd54c8ce892a529b742`, version `19.4.6`), MIT-licensed (`engine/LICENSE`), maintained directly for LINA with its own bun workspace (`engine/package.json`) and Cargo workspace (`engine/Cargo.toml`).
 
-Today, `lina-core` spawns one `lina-engine` process per conversation turn, goal wake, or plain subagent run on the shared `LINA_ENGINE_HOME` (so the ~130 MB native add-on extracts once), while [ARCHITECTURE.md](../../ARCHITECTURE.md#runtime-layout) targets one process per session and worker runs on nodes (#163, #111).
+Today, `lina-core` spawns one `lina-engine` process per conversation turn or goal wake on the shared `LINA_ENGINE_HOME` (so the ~130 MB native add-on extracts once), while [ARCHITECTURE.md](../../ARCHITECTURE.md#runtime-layout) targets one process per session and worker runs on nodes (#163, #111).
 
 ## Build
 
@@ -87,7 +87,7 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 - **Reaping and errors.** Closing stdin lets a healthy engine exit within stop grace before the core kills its entire process group (`SIGTERM`/`SIGINT` kills all live engines). Protocol/process errors: `malformed`, `unknown_frame`, `version`, `out_of_order`, `no_hello` (60s), `exited`, `unsettled` (5s), `engine`, `size`, `reopened`, `store`.
 - **Working folder.** The engine runs in its agent's folder, or else in `LINA_HOME/work/<conversation>` ([permissions.md](permissions.md#where-a-terminal-starts)), never in `LINA_ENGINE_HOME`.
 - **`lina` entry.** `engine/lina/bin.ts` bypasses the interactive CLI/TUI and requires `LINA_ENGINE_HOME` plus the `lina` subcommand. Every non-read/non-noop tool call emits `ask` before running; shell tools inherit `tool_limit`; relative `file_path` resolves under the working directory or `TMPDIR` without expanding `~`.
-- **Turns, goals, and plain subagents.** Conversation and routine turns replay `talk.session_lines`, support mid-turn `now` steering and queued `after` messages, and retry transient gateway errors (`429`/5xx). Goal wakes open empty sessions with a fresh `[LINA goal]` digest. Plain subagents run on `lina-engine` with the `artifact` tool plus read-only engine tools and renew their run lease until finished.
+- **Turns and goals.** Conversation and routine turns replay `talk.session_lines`, support mid-turn `now` steering and queued `after` messages, and retry transient gateway errors (`429`/5xx). Goal wakes open empty sessions with a fresh `[LINA goal]` digest.
 - **No provider sign-in or silent startup requests.** Models arrive only via `open` pointing at the configured Magpie gateway. `engine/lina/checks/provider-login.ts`, `engine/lina/test/no-provider-login.test.ts`, and `engine/lina/test/startup-requests.test.ts` enforce zero OAuth login paths, zero stored provider tokens, and zero pre-call outbound requests.
 
 ## Cut over a database

@@ -33,7 +33,7 @@ Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/
 - [engine.md](engine.md): `lina-engine` build, wire v1 protocol, process isolation, and DB cut-over runbook
 - [nodes.md](nodes.md): `lina-node` join/poll protocol, worker runs, leases, and current external coding tools
 - [storage.md](storage.md): Forge, large-file store, `storage backup`, and `storage check`
-- [goals.md](goals.md): goal driver loop, limits, `RESULT.md` verification, and plain subagents
+- [goals.md](goals.md): goal driver loop, limits, `RESULT.md` verification
 - [pages.md](pages.md): Brain and raw-memory layers, RLS, frozen briefing layout, and background refiners
 - [permissions.md](permissions.md): terminal command rules, copies kept before a delete or an overwrite, decision rows and undo
 - [secrets.md](secrets.md): `op` vault backend, redaction rules, `secrets check`, and current containment limits
