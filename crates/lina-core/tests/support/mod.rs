@@ -12,6 +12,9 @@ use std::sync::{Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[allow(dead_code, reason = "the test binaries use the parts they need")]
+pub mod s3;
+
 use rustix::io::Errno;
 use rustix::process::{Pid, setpgid, test_kill_process};
 
