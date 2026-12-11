@@ -29,8 +29,7 @@ const STAGED_RUNS: &str = "SELECT u.run_id, r.state, extract(epoch FROM r.state_
         EXISTS (SELECT 1 FROM goals.artifacts a WHERE a.run_id = u.run_id AND a.commit IS NULL)
     FROM unnest($1::uuid[]) AS u(run_id) LEFT JOIN goals.runs r USING (run_id)";
 
-/// The pointers in talk messages. Row-level security hides every agent's messages from this role, so the store's
-/// function answers, and nothing else of a message leaves it.
+/// Row-level security hides every agent's messages from this role, so `talk.stored_files()` reads only the pointers.
 const STORED: &str = "SELECT sha256 FROM talk.stored_files()";
 
 type StagedRun = (String, i64, bool);
@@ -82,8 +81,6 @@ pub async fn pass(
     if let (Some(lf), Some((rows_res, stored))) = (large_files, rows_res) {
         match rows_res {
             Ok(rows) => {
-                // A message's pointer names an object like a Forge pointer does; with the messages unread, the Files
-                // bucket loses nothing.
                 let files = named.files.clone().and_then(|mut files| {
                     files.extend(stored?);
                     Ok(files)

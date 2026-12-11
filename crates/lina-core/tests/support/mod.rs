@@ -397,7 +397,6 @@ fn store() -> &'static Store {
     })
 }
 
-/// The header the talk and answer routes need to know which client sent a message.
 #[allow(dead_code)]
 pub fn client_headers(client: &'static str) -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();

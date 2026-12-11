@@ -270,7 +270,6 @@ async fn a_restore_without_the_inbox_repository_fails_the_check() {
 
 const BIG: i64 = 9_000_000;
 
-/// A message row of the agent alpha in the shape of a talk input that names the file `sha` of `BIG` bytes.
 async fn message_naming(o: &Client, uid: &str, sha: &str) {
     let native = serde_json::json!({"input": {"client": "web", "parts": [
         {"type": "text"},
@@ -329,7 +328,6 @@ async fn a_check_that_cannot_read_the_messages_fails_and_prints_no_result() {
         &["inbox", "brain", "films"],
     )
     .await;
-    // A store from before the function.
     ex! { s.o, "DROP FUNCTION talk.stored_files()" };
     let out = s.check(&fake_store(vec![]).await).await;
     let err = cli_err(&out);

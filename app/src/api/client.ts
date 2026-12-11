@@ -56,7 +56,6 @@ export type EventsTicket = { ticket: string; expires_in: number };
 export type TalkRequest = JsonBody<TalkPaths["/goals/items/{item_id}/talk"]["post"]>;
 export type ClientName = Talk["parameters"]["Client"];
 export const CLIENT_HEADER = "X-Lina-Client";
-/** The text parts of a request, joined by a blank line: the message the core reads from them. */
 export const talkText = (body: TalkRequest): string => body.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
 export type AgentTalkEvent = Talk["schemas"]["AgentTalkEvent"]; export type ToolStep = Talk["schemas"]["ToolStep"]; export type UsedTool = Talk["schemas"]["UsedTool"];
 export type AgentTalkHistory = Talk["schemas"]["AgentTalkHistory"]; export type PushKey = Push["schemas"]["PushKey"];

@@ -483,9 +483,8 @@ pub fn url_credentials(text: &str) -> String {
     URL_USERINFO.replace_all(&text, "//***:***@").into_owned()
 }
 
-/// The rule for text that is stored or sent to a model: NUL bytes, which Postgres text columns reject, are dropped
-/// first so none can split a secret; then key blocks, secret names and known key shapes, then URL credentials. The
-/// owner's input and the memory spool both mask with it, so there is one rule.
+/// Masks text before storing or sending to a model (shared by owner input and the memory spool).
+/// Strips NUL bytes first because Postgres text columns reject them and a NUL must not split a secret.
 pub fn stored(text: &str) -> String {
     url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true))
 }

@@ -64,7 +64,6 @@ fn validator() -> &'static jsonschema::Validator {
     })
 }
 
-/// A client of the web app: its requests say so in the header the talk and answer routes require.
 pub fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
@@ -73,7 +72,6 @@ pub fn client() -> reqwest::Client {
         .unwrap()
 }
 
-/// The body of a talk request: the text, then each image, as parts.
 pub fn typed_with(msg: &str, images: &[String]) -> Value {
     let images = images
         .iter()
@@ -89,7 +87,6 @@ pub fn typed(msg: &str) -> Value {
     typed_with(msg, &[])
 }
 
-/// A message that waits for the turn that runs, instead of steering it.
 pub fn typed_after(msg: &str) -> Value {
     let mut body = typed(msg);
     body["after_this"] = json!(true);

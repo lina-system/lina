@@ -139,7 +139,6 @@ impl FromRequestParts<Arc<App>> for Device {
     }
 }
 
-/// The client of an owner's message, named by the `X-Lina-Client` header its build sets.
 impl FromRequestParts<Arc<App>> for Client {
     type Rejection = Refusal;
 

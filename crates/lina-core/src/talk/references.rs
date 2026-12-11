@@ -104,9 +104,8 @@ fn trimmed(mut value: &str) -> &str {
     value
 }
 
-/// A name or target a client sent, as the one line of the model's words it is written into. A control character,
-/// a line break included, becomes a space and a backtick becomes `'`, so a value cannot open or close a code fence
-/// or start a section of its own.
+/// Neutralizes line breaks and backticks so a client-supplied name or target cannot break a code fence or forge a
+/// section header.
 pub fn plain(value: &str) -> String {
     value
         .chars()
@@ -120,7 +119,6 @@ pub fn plain(value: &str) -> String {
 }
 
 impl Reference {
-    /// A reference a client sent as a part, labelled as it would be typed.
     pub fn sent(kind: Kind, target: &str) -> Self {
         let name = match kind {
             Kind::File => "file",
@@ -141,8 +139,6 @@ impl Reference {
     }
 }
 
-/// `words`, then the references that were not expanded, then what is attached: each reference's content and each text
-/// file's `(name, text)`, in that order.
 pub async fn expand(
     words: &str,
     refs: &[Reference],
@@ -197,8 +193,6 @@ pub async fn expand(
     Ok(msg)
 }
 
-/// The fence of one attachment: one backtick more than the longest run in its text, and at least three, so the
-/// text ends where its closing fence does.
 fn fence(text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     "`".repeat((longest + 1).max(3))

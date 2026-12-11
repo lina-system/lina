@@ -29,13 +29,10 @@ const MAX_MESSAGE_UTF16: usize = 4096;
 const RECEIPT_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 const POLL_SECONDS: u64 = 30;
 const RETRY: Duration = Duration::from_secs(1);
-/// How long Telegram may stay silent before the bridge gives up on a download. A big file has no fixed time, so only a
-/// stall ends it.
+/// A big file has no fixed transfer time, so only a stall ends a download.
 const STALL: Duration = Duration::from_secs(60);
-/// How long the large-file store has to take a file: the signed address the core gives is good for an hour.
+/// Matches the one-hour expiry of the signed upload URL from the core.
 const UPLOAD_LIFE: Duration = Duration::from_secs(60 * 60);
-/// The largest file the bridge sends to the core inline. A file above it is spooled to disk and goes to the large-file
-/// store.
 const INLINE_LIMIT: u64 = POINTER_LIMIT;
 const SPOOL_CHUNK: usize = 64 * 1024;
 
@@ -77,13 +74,11 @@ impl Error {
     }
 }
 
-/// What the bridge takes from a Telegram message. Everything else in it is dropped.
 #[derive(Deserialize)]
 struct Message {
     chat: Chat,
     text: Option<String>,
     caption: Option<String>,
-    /// The sizes of one picture.
     #[serde(default)]
     photo: Vec<PhotoSize>,
     document: Option<Document>,
@@ -110,7 +105,6 @@ struct Document {
     mime_type: Option<String>,
 }
 
-/// A message the bridge sends on: the words, then at most one picture or file.
 struct Inbound {
     chat: i64,
     words: Option<String>,
@@ -128,7 +122,6 @@ enum Shape {
 }
 
 impl Inbound {
-    /// `None` for a message with nothing to send, such as a sticker or a location.
     fn from_message(message: &Value) -> Option<Self> {
         let Message {
             chat,
@@ -165,8 +158,6 @@ impl Inbound {
 }
 
 impl Attachment {
-    /// The part for a file of at most [`INLINE_LIMIT`], as the talk route takes it: a picture is an image, anything
-    /// else a file with its bytes.
     fn inline_part(&self, path: &str, bytes: &[u8]) -> Value {
         let data = STANDARD.encode(bytes);
         let image = |media_type: &str| json!({"type": "image", "url": format!("data:{media_type};base64,{data}")});
@@ -181,8 +172,6 @@ impl Attachment {
         }
     }
 
-    /// The part for a file above [`INLINE_LIMIT`]: the store holds its bytes and the model is told its name, so a
-    /// picture this big is a file too and the model does not see it.
     fn stored_part(&self, path: &str, spool: &Spool) -> Value {
         let (name, media_type) = match &self.shape {
             Shape::Photo => (path.rsplit('/').next().unwrap_or(path), picture_type(path)),
@@ -209,20 +198,18 @@ fn picture_type(path: &str) -> &'static str {
     }
 }
 
-/// A file fetched from Telegram: its path there and where its bytes are.
 struct Fetched {
     path: String,
     body: Body,
 }
 
-/// How a fetched file travels. The bytes that arrive decide, never the size Telegram announced.
+/// Decided from the bytes that arrive, never the size Telegram announced.
 enum Body {
     Inline(Vec<u8>),
     Spooled(Spool),
 }
 
 impl Body {
-    /// Adds a chunk. The chunk that takes the file past [`INLINE_LIMIT`] moves everything so far to disk.
     fn push(&mut self, chunk: &[u8]) -> Result<(), Error> {
         match self {
             Self::Inline(bytes) if (bytes.len() + chunk.len()) as u64 <= INLINE_LIMIT => {
@@ -240,8 +227,6 @@ impl Body {
     }
 }
 
-/// A file above [`INLINE_LIMIT`] on its way to the large-file store, kept in the temp folder while its sha256 and size
-/// are computed from the stream. Dropping it removes the file, so no path leaves one behind.
 struct Spool {
     path: PathBuf,
     file: File,
@@ -292,7 +277,7 @@ impl Drop for Spool {
     }
 }
 
-/// Where the core says to put a file: the signed address is a credential, so nothing prints it.
+/// The signed address is a credential, so nothing prints it.
 #[derive(Deserialize)]
 struct Upload {
     url: String,
@@ -420,8 +405,6 @@ impl Client {
         }
     }
 
-    /// Downloads a file the owner sent. Up to [`INLINE_LIMIT`] it stays in memory; beyond that it goes to a temp
-    /// file as it arrives.
     async fn fetch(&self, file_id: &str) -> Result<Fetched, Error> {
         let info = self
             .bot_api(
@@ -456,7 +439,6 @@ impl Client {
         })
     }
 
-    /// Asks the core whether the large-file store holds the file: `None` when it does, else where to put it.
     async fn ask(&self, spool: &Spool) -> Result<Option<Upload>, Error> {
         let ask = json!({"sha256": spool.sha256(), "size": spool.size});
         let resp = self
@@ -472,7 +454,6 @@ impl Client {
         }
     }
 
-    /// Puts the file in the large-file store unless the store holds it, then asks again to be sure it does.
     async fn store(&self, spool: &Spool) -> Result<(), Error> {
         let Some(upload) = self.ask(spool).await? else {
             return Ok(());
@@ -536,7 +517,6 @@ impl Client {
         self.talk(&self.parts(inbound).await?).await
     }
 
-    /// A request to the core, with the owner's token and the client's name.
     fn core_post(&self, route: &str) -> reqwest::RequestBuilder {
         self.http
             .post(format!("{}/{route}", self.config.core))
@@ -586,7 +566,6 @@ impl Client {
     }
 }
 
-/// What the core's refusal means to the owner.
 async fn refusal(resp: reqwest::Response) -> Error {
     let body: Value = resp.json().await.unwrap_or_default();
     if body["error"]["code"] == "large_files_off" {
@@ -598,7 +577,6 @@ async fn refusal(resp: reqwest::Response) -> Error {
     Error::Core(msg.to_owned())
 }
 
-/// Runs a step of a transfer, which fails when `who` takes longer than `limit`.
 async fn within<T>(
     limit: Duration,
     who: &'static str,

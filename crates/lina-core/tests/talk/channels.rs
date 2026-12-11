@@ -117,11 +117,9 @@ const BOT_TOKEN: &str = "123456:synthetic-bot-token";
 const OWNER: i64 = 1001;
 const CHAT: i64 = 3003;
 
-/// A file the fake Bot API hands out, found by the `file_id` the update names.
 struct Hosted {
     path: &'static str,
     bytes: Vec<u8>,
-    /// The download breaks off after a few bytes, as a dropped connection does.
     torn: bool,
 }
 
@@ -131,7 +129,6 @@ struct Bot {
     offsets: Vec<Option<i64>>,
     sent: Vec<(i64, String)>,
     files: BTreeMap<&'static str, Hosted>,
-    /// The `file_id` of each `getFile` and the path of each download the bridge asked for.
     file_calls: Vec<String>,
     downloads: Vec<String>,
 }
@@ -187,7 +184,6 @@ async fn bot_file(
 struct TgClient {
     child: Child,
     log: PathBuf,
-    /// The bridge's own temp folder, which holds nothing once it has answered.
     tmp: PathBuf,
 }
 impl Drop for TgClient {
@@ -240,7 +236,6 @@ fn start_tg(bot_api: &str, core: &Core, dir: &Path) -> TgClient {
     TgClient { child, log, tmp }
 }
 
-/// An update from `from` whose message holds `fields`, such as its text or its photo.
 fn deliver_fields(bot: &Arc<Mutex<Bot>>, id: i64, from: i64, fields: Value) {
     let mut message = json!({"message_id": id, "date": 0, "chat": {"id": CHAT, "type": "private"}, "from": {"id": from, "is_bot": false, "first_name": "Someone"}});
     message
@@ -425,8 +420,8 @@ fn picture_bytes() -> Vec<u8> {
     STANDARD.decode(url().split_once(',').unwrap().1).unwrap()
 }
 
-/// The image blocks the model gets for a picture a client sends as an image part itself. The engine may re-encode a
-/// picture, so the bridge's picture is compared with that, not with the bytes it was given.
+/// The engine may re-encode images, so compare the bridge's image block against a direct upload rather than raw input
+/// bytes.
 async fn seen_when_sent_directly(
     core: &Core,
     m: &Magpie,
@@ -456,7 +451,6 @@ async fn heard_answers(bot: &Arc<Mutex<Bot>>, count: usize) -> Vec<String> {
     .await
 }
 
-/// What the owner's last message made the model read: its words, and its pictures as data URLs.
 fn last_read(m: &Magpie) -> (String, Vec<String>) {
     let last = requests(m).pop().unwrap().pop().unwrap();
     let pictures = images(std::slice::from_ref(&last));
@@ -550,7 +544,6 @@ async fn telegram_tells_the_owner_about_a_failed_file_and_never_the_token() {
     let (url, bot) = start_bot().await;
     let cl = start_tg(&url, &core, &dir);
 
-    // A download that breaks off is told in the chat, without the bot token that is in the file's address.
     host(&bot, "torn", "photos/file_3.jpg", b"never whole", true);
     deliver_fields(
         &bot,
@@ -568,7 +561,6 @@ async fn telegram_tells_the_owner_about_a_failed_file_and_never_the_token() {
     }
     assert!(m.requests().is_empty());
 
-    // The size Telegram announces picks nothing: a file announced above 8 MiB whose bytes are few goes inline.
     host(&bot, "small", "documents/file_4.bin", &[0xff; 12], false);
     deliver_fields(
         &bot,
@@ -581,14 +573,12 @@ async fn telegram_tells_the_owner_about_a_failed_file_and_never_the_token() {
     assert!(bot.lock().unwrap().downloads == ["photos/file_3.jpg", "documents/file_4.bin"]);
 }
 
-/// A little over 8 MiB.
 const FILM: usize = 8 * 1024 * 1024 + 1000;
 
 fn film() -> Vec<u8> {
     (0..FILM).map(|i| (i * 7 % 251) as u8).collect()
 }
 
-/// The owner's document message for [`film`], hosted by the fake Bot API.
 fn deliver_film(bot: &Arc<Mutex<Bot>>, id: i64, bytes: &[u8]) {
     host(bot, "film", "documents/file_5.mp4", bytes, false);
     let document = json!({"file_id": "film", "file_name": "film.mp4", "mime_type": "video/mp4", "file_size": FILM});
@@ -607,7 +597,6 @@ fn left_in(tmp: &Path) -> Vec<String> {
         .collect()
 }
 
-/// A core with a stand-in large-file store at `address`.
 fn start_with_store(name: &str, replies: Vec<Reply>, address: &str) -> (Database, Magpie, Core) {
     let (db, m) = (alpha_db(name), Magpie::start(replies));
     let vars = [
@@ -654,7 +643,6 @@ async fn telegram_sends_a_file_above_8_mib_to_the_large_file_store_once() {
     }
     assert!(left_in(&cl.tmp).is_empty());
 
-    // The store holds it now: the ask answers 204, nothing is put again, and the message is admitted.
     deliver_film(&bot, 2, &bytes);
     assert!(heard_answers(&bot, 2).await[1] == "Seen again.");
     assert!(fake.objects.lock().unwrap()[&key].1 == stamp);
@@ -686,8 +674,6 @@ async fn telegram_tells_the_owner_when_the_core_has_no_large_file_store() {
     assert!(left_in(&cl.tmp).is_empty());
 }
 
-/// A store that holds nothing and refuses every upload with a body that repeats the signed address. It returns the
-/// methods it saw.
 async fn refusing_store() -> (String, Arc<Mutex<Vec<String>>>) {
     async fn refuse(
         State(seen): State<Arc<Mutex<Vec<String>>>>,

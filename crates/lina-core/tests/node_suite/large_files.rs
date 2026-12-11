@@ -818,7 +818,6 @@ async fn the_removal_pass_removes_what_nothing_has_named_for_7_days() {
     assert!(!old_conv.exists() && new_conv.exists());
 }
 
-/// A message row of the agent alpha in the shape of a talk input that names `bytes` as a stored file.
 async fn message_naming(db: &Database, uid: &str, bytes: &[u8]) {
     let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
         .await
@@ -880,7 +879,6 @@ async fn the_removal_pass_removes_nothing_from_the_files_bucket_when_it_cannot_r
     let old = fake.put_ago("files", b"named by a message", 30);
     let brain = fake.put_ago("files-brain", b"a page nothing names", 30);
     message_naming(&db, "alpha:film", b"named by a message").await;
-    // A store from before the function: the pass cannot read the messages.
     let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
         .await
         .unwrap();

@@ -24,8 +24,7 @@ const NEWEST: &str =
 const ROWS: &str = "SELECT a.run_id, a.name, a.repo, a.commit, a.sha256, a.bytes, a.large, \
     r.state IN ('rejected', 'cancelled') FROM goals.artifacts a JOIN goals.runs r USING (run_id) ORDER BY a.run_id, a.name";
 
-/// The pointers in talk messages, as the store's function gives them: row-level security hides the messages from this
-/// role, and the function lets nothing else of a message out. A store without the function fails the check.
+/// Row-level security hides every agent's messages from this role, so `talk.stored_files()` reads only the pointers.
 const STORED: &str = "SELECT sha256, size FROM talk.stored_files() ORDER BY sha256, size";
 
 struct Row {

@@ -1,6 +1,3 @@
-//! A stand-in for the S3-compatible large-file store: PUT, HEAD, GET, DELETE and a paged list, with the signed headers
-//! the core's upload addresses carry.
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;

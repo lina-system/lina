@@ -145,8 +145,6 @@ fn refusal(refused: Refused) -> Refusal {
     }
 }
 
-/// Where a client puts a file above 8 MiB before it names the file in a message: `202` with a signed upload when the
-/// store does not hold the file, `204` when it does. The core never takes the bytes.
 async fn ask_file(State(app): AppState, Json(ask): Json<Ask>) -> Res {
     let large_files = store_for(&app, ask.size)?;
     let _pin = large_files.using(ask.sha256).await;
@@ -275,7 +273,6 @@ async fn enqueue(
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
     let app = Arc::clone(app);
     tokio::spawn(async move {
-        // Dropped when the task ends, after the row is committed and the turn is pushed, or on a refusal.
         let _pin = pin;
         let mut waiting = app.waiting.lock().await;
         let conversation = match target.conversation {

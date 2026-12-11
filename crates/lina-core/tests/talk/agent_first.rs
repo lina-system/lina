@@ -40,8 +40,6 @@ fn answer(req: &Request) -> Reply {
     }
 }
 
-/// The routine fires at once, the agent speaks first, the person answers four times, and an hour later the refiners
-/// have read it all.
 async fn opened(name: &str) -> (Database, Magpie) {
     let db = alpha_db(name);
     let routine = RoutineChange {
@@ -78,7 +76,6 @@ async fn opened(name: &str) -> (Database, Magpie) {
     (db, m)
 }
 
-/// The person and agent texts of each `<message>` a person-refiner request lists.
 fn listed(text: &str) -> Vec<(String, String)> {
     let inside = |block: &str, open: &str, close: &str| {
         let (_, rest) = block.split_once(open).unwrap();
@@ -95,7 +92,6 @@ fn listed(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// What a summary request prints at the start of the line that holds `needle`.
 fn label<'a>(input: &'a str, needle: &str) -> &'a str {
     let at = input
         .find(needle)

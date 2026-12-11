@@ -65,7 +65,6 @@ async fn the_core_reads_the_pointers_of_every_agents_messages_and_nothing_else_o
         .map(|(s, n)| (s.to_owned(), n))
         .to_vec();
     want.sort();
-    // A pointer two messages name is one pointer, and which messages and agents name it is not said.
     check! { found => want; }
     let columns = core
         .query("SELECT * FROM talk.stored_files() LIMIT 1", &[])

@@ -16,13 +16,12 @@ use crate::large_files::{
 };
 use crate::permissions::redact;
 
-/// The text parts of a message together with the names and targets of its other parts: whatever reaches the model as
-/// words the owner did not type as text counts like the text.
+/// Shared budget for text parts, file names/media types, and reference targets, since all enter the model prompt as
+/// words.
 pub const MAX_CHARS: usize = 4000;
 /// The images and files of a message together, as the client sent them (base64 text).
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 
-/// The client that sent an input. It belongs to the sender, so the client names itself once per build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Client {
@@ -57,20 +56,15 @@ impl Client {
     }
 }
 
-/// One part as a client sends it. A file has one of two bodies: `data`, its bytes in base64 (at most
-/// [`POINTER_LIMIT`]), or `sha256` and `size`, the pointer to a file in the large-file store. [`Body::parse`] turns
-/// these members into one body, so a file with both or neither is refused before anything is stored.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Sent {
     Text {
         text: String,
     },
-    /// A data URL, `data:image/<type>;base64,<data>`.
     Image {
         url: String,
     },
-    /// A picture of the client's screen, in the same data URL form.
     ScreenCapture {
         url: String,
     },
@@ -87,29 +81,21 @@ pub enum Sent {
     },
 }
 
-/// Why an input was not taken.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
     Empty,
     TooLong,
     InvalidImage,
     TooLarge,
-    ReferencesTooLarge {
-        limit: usize,
-    },
+    ReferencesTooLarge { limit: usize },
     InvalidFile,
-    /// An inline file above [`POINTER_LIMIT`].
     FileTooLarge,
-    /// A stored file the large-file store does not hold.
     FileNotUploaded,
-    /// A stored file, and the core runs with no large-file store.
     LargeFilesOff,
     SizeMismatch,
     StoreFailed,
 }
 
-/// A validated, expanded and masked input. `words` is what the model reads, `images` are the data URLs of the image
-/// and screen capture parts in order, and `parts` is what the row keeps of each part, without the image bytes.
 #[derive(Clone)]
 pub struct Input {
     client: Client,
@@ -128,18 +114,16 @@ impl Input {
         &self.images
     }
 
-    /// Whether a part is a file in the large-file store. The message holding it is never steered: its row must commit
-    /// under the pin [`Self::take`] returned.
+    /// Messages holding a stored file must not be steered: their row must commit while the pin from [`Self::take`] is
+    /// alive.
     pub fn holds_stored_file(&self) -> bool {
         self.stored
     }
 
-    /// The native member of the row this input is stored in.
     pub fn native(&self) -> Value {
         json!({"input": {"client": self.client.as_str(), "parts": self.parts}})
     }
 
-    /// `members`, the native members the row has already, with [`Self::native`] among them.
     pub fn with_native(&self, members: Option<Value>) -> Option<Value> {
         let mut native = self.native();
         if let Some(Value::Object(members)) = members {
@@ -162,9 +146,8 @@ impl Input {
         }
     }
 
-    /// Validates `sent`, expands its references and files into the words, and masks the words once at the end. A
-    /// stored file must be in `large_files`; the pin returned with the input keeps the store's cleanup from removing
-    /// it until the caller drops the pin, which it does once the message's row is committed.
+    /// Caller must hold the returned pin until the message row commits, so large-file cleanup cannot delete a stored
+    /// file before it is referenced.
     pub async fn take(
         client: Client,
         sent: Vec<Sent>,
@@ -223,10 +206,8 @@ impl Input {
     }
 }
 
-/// The base64 of the most an inline file may hold.
 const INLINE_BASE64: usize = POINTER_LIMIT.div_ceil(3) as usize * 4;
 
-/// What a file part holds, one of the two and nothing else.
 enum Body {
     Inline(Vec<u8>),
     Stored(Pointer),
@@ -263,11 +244,8 @@ struct Taken {
     texts: Vec<String>,
     images: Vec<String>,
     refs: Vec<Reference>,
-    /// Text files, as (name, text).
     read: Vec<(String, String)>,
-    /// Other files, as (name, media type, bytes).
     named: Vec<(String, String, u64)>,
-    /// The files in the large-file store.
     stored: Vec<Pointer>,
     parts: Vec<Value>,
 }
@@ -281,7 +259,6 @@ impl Taken {
                     return Ok(());
                 }
                 self.parts.push(json!({"type": "text"}));
-                // The reference syntax in a text is the same input as a reference part.
                 for found in references::parse(text) {
                     self.keep_reference(&found);
                     self.refs.push(found);
@@ -351,8 +328,6 @@ impl Taken {
         }
     }
 
-    /// The row keeps the pointer and never the bytes, which the core never reads: the file is named to the model and
-    /// masked in no way but its name and media type.
     fn stored(&mut self, name: &str, media_type: &str, pointer: Pointer) {
         self.parts.push(json!({
             "type": "file",
@@ -366,7 +341,6 @@ impl Taken {
         self.stored.push(pointer);
     }
 
-    /// Holds every stored file in use while the store still holds it, or says why not.
     async fn pin(&self, large_files: Option<&LargeFiles>) -> Result<Option<UsingGuard>, Refused> {
         if self.stored.is_empty() {
             return Ok(None);
@@ -389,7 +363,6 @@ impl Taken {
         Ok(Some(pin))
     }
 
-    /// The text parts, then the references and files, each section as `references` writes it.
     async fn words(&self, scope: &Scope<'_>) -> Result<String, Refused> {
         let files: Vec<(&str, &str)> = self
             .read
@@ -409,8 +382,7 @@ impl Taken {
     }
 }
 
-/// What a file's bytes say when they are text: UTF-8, or UTF-16 that starts with its byte order mark. Anything else
-/// is a file that is not read. A NUL stays in the text, and [`redact::stored`] drops it.
+/// Keeps NUL bytes rather than treating them as binary so [`redact::stored`] strips them and masks any secret.
 fn text_of(bytes: &[u8]) -> Option<String> {
     fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
         let (pairs, rest) = bytes.as_chunks::<2>();
@@ -588,7 +560,6 @@ mod tests {
                 Some(Refused::TooLong)
             );
         }
-        // The limit is on the characters of the three together, so a message at it is taken.
         let file = inline("a.txt", "text/plain", b"hi");
         assert!(take(vec![text(&of(MAX_CHARS - 15)), file]).await.is_ok());
         let file = inline("notes.txt", "text/plain", b"hi");
@@ -618,7 +589,6 @@ mod tests {
         ] {
             assert_eq!(take(vec![bad]).await.err(), Some(Refused::InvalidFile));
         }
-        // A stored file with no large-file store to hold it.
         let stored = part(None, Some(SHA), big);
         assert_eq!(take(vec![stored]).await.err(), Some(Refused::LargeFilesOff));
     }
