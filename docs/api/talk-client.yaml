@@ -40,7 +40,7 @@ components:
   responses:
     ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
-    TalkRequest: {type: object, additionalProperties: false, required: [parts], properties: {parts: {type: array, minItems: 1, items: {$ref: '#/components/schemas/TalkPart'}, description: 'At least one part has content. The text parts together hold at most 4000 characters, and the images and files together at most 20 MiB as sent.'}, after_this: {type: boolean, default: false}}}
+    TalkRequest: {type: object, additionalProperties: false, required: [parts], properties: {parts: {type: array, minItems: 1, items: {$ref: '#/components/schemas/TalkPart'}, description: 'At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent.'}, after_this: {type: boolean, default: false}}}
     TalkPart:
       oneOf: [{$ref: '#/components/schemas/TalkText'}, {$ref: '#/components/schemas/TalkImage'}, {$ref: '#/components/schemas/TalkScreenCapture'}, {$ref: '#/components/schemas/TalkFile'}, {$ref: '#/components/schemas/TalkReference'}]
       discriminator: {propertyName: type, mapping: {text: '#/components/schemas/TalkText', image: '#/components/schemas/TalkImage', screen_capture: '#/components/schemas/TalkScreenCapture', file: '#/components/schemas/TalkFile', reference: '#/components/schemas/TalkReference'}}

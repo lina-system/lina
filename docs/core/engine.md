@@ -94,7 +94,7 @@ Every client sends the owner's input in one shape, and the core turns it into th
 | `reference` | `kind` (`file` or `url`) and `target`. | The file from the agent's work folder or the fetched page under `--- Attached Context ---`. A reference that cannot be read is listed with the reason under `--- References not expanded ---`. |
 
 - **Masking.** The assembled text passes once through `permissions::redact::stored`, the rule the kept external messages use, before it is stored or sent. A secret in the words, a file name, a text file, a reference target or a fetched page reaches neither the stored row nor the model. Pictures and files that are not text are not read, so they are not masked.
-- **Limits.** The text parts hold at most 4000 characters together, the pictures and the files sent in the message at most 20 MiB as sent, and the text files and references at most half of the model's context window.
+- **Limits.** The text parts, the file names and media types and the reference targets hold at most 4000 characters together, the pictures and the files sent in the message at most 20 MiB as sent, and the text files and references at most half of the model's context window.
 - **What the row keeps.** The owner's row keeps `native.input`: the client and, for each part in the order sent, its kind and what describes it (a file's name, media type, size, sha256 and, when it was sent in the message, its bytes; a reference's kind and target). `native.parts` holds the text and pictures the model request carries.
 - **Steering.** A message that names a file in the large-file store starts a queued turn and is never steered into a running one, so its row is committed while the core holds the file in use.
 

@@ -211,6 +211,11 @@ async fn a_message_names_its_client_and_the_old_body_is_refused() {
             413,
         ),
         (
+            json!([{"type": "reference", "kind": "url", "target": "a".repeat(4001)}]),
+            "message_too_long",
+            413,
+        ),
+        (
             json!([{"type": "file", "name": "a", "media_type": "b/c", "data": "not base64!"}]),
             "invalid_file",
             400,

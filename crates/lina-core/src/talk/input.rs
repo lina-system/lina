@@ -16,7 +16,8 @@ use crate::large_files::{
 };
 use crate::permissions::redact;
 
-/// The text parts of a message together.
+/// The text parts of a message together with the names and targets of its other parts: whatever reaches the model as
+/// words the owner did not type as text counts like the text.
 pub const MAX_CHARS: usize = 4000;
 /// The images and files of a message together, as the client sent them (base64 text).
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
@@ -183,15 +184,20 @@ impl Input {
                 Sent::Text { text } => typed += text.chars().count(),
                 Sent::Image { url } | Sent::ScreenCapture { url } => bytes += url.len(),
                 Sent::File {
-                    data: Some(data), ..
+                    name,
+                    media_type,
+                    data,
+                    ..
                 } => {
-                    if data.len() > INLINE_BASE64 {
-                        return Err(Refused::FileTooLarge);
+                    typed += name.chars().count() + media_type.chars().count();
+                    if let Some(data) = data {
+                        if data.len() > INLINE_BASE64 {
+                            return Err(Refused::FileTooLarge);
+                        }
+                        bytes += data.len();
                     }
-                    bytes += data.len();
                 }
-                Sent::File { .. } => {}
-                Sent::Reference { .. } => {}
+                Sent::Reference { target, .. } => typed += target.chars().count(),
             }
         }
         if typed > MAX_CHARS {
@@ -519,6 +525,35 @@ mod tests {
             take(vec![inline("f", "x/y", &over)]).await.err(),
             Some(Refused::FileTooLarge)
         );
+    }
+
+    #[tokio::test]
+    async fn names_and_targets_count_toward_the_limit_of_the_text() {
+        let target = |target: String| Sent::Reference {
+            kind: Kind::File,
+            target,
+        };
+        let of = |n: usize| "a".repeat(n);
+        assert_eq!(
+            take(vec![target(of(MAX_CHARS + 1))]).await.err(),
+            Some(Refused::TooLong)
+        );
+        let half = MAX_CHARS / 2;
+        for names in [
+            inline(&of(half), "x/y", b"hi"),
+            inline("n", &of(half), b"hi"),
+            target(of(half + 1)),
+        ] {
+            assert_eq!(
+                take(vec![text(&of(half)), names]).await.err(),
+                Some(Refused::TooLong)
+            );
+        }
+        // The limit is on the characters of the three together, so a message at it is taken.
+        let file = inline("a.txt", "text/plain", b"hi");
+        assert!(take(vec![text(&of(MAX_CHARS - 15)), file]).await.is_ok());
+        let file = inline("notes.txt", "text/plain", b"hi");
+        assert!(take(vec![text("Read this."), file]).await.is_ok());
     }
 
     #[tokio::test]
