@@ -382,12 +382,17 @@ fn absolute(word: &str, base: &Path, place: &Place) -> Option<PathBuf> {
     Some(lexical(&root.join(rest.trim_start_matches('/'))))
 }
 
+/// A path with `.` and `..` folded away; a `..` after a symlink leaves the folder the link points to.
 fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
             Component::CurDir => {}
             Component::ParentDir => {
+                // `link/..` is the parent of where the link points, so a symlink is resolved before it is left.
+                if let Ok(real) = fs::canonicalize(&out) {
+                    out = real;
+                }
                 out.pop();
             }
             other => out.push(other),
@@ -696,7 +701,8 @@ fn put(from: &Path, to: &Path, link: bool, budget: &mut Budget) -> Result<bool, 
     if !kind.is_file() {
         return Ok(false);
     }
-    if link && fs::hard_link(from, to).is_ok() {
+    // A file with another name already shares its bytes with it: an edit there would change a linked copy too.
+    if link && meta.nlink() == 1 && fs::hard_link(from, to).is_ok() {
         return Ok(false);
     }
     budget.copy(meta.len())?;
@@ -1072,6 +1078,30 @@ mod tests {
             assert_ne!(before["data/other.txt"], ran["data/other.txt"]);
             assert_eq!(before, undone);
         }
+    }
+
+    #[test]
+    fn a_deleted_file_with_another_name_is_copied_so_an_edit_there_cannot_change_the_copy() {
+        let room = Room::new();
+        room.put(&[("a.txt", "old")]);
+        room.sh("ln a.txt b.txt");
+        let mut handle = room.kept("rm a.txt");
+        assert!(matches!(&handle.entries[..], [Entry::Path { how: How::Copied, .. }]), "{handle:?}");
+        room.sh("rm a.txt");
+        handle.after = Some(prints(&handle.entries));
+        room.sh("echo newer > b.txt");
+        restore(&room.kept, &handle).unwrap();
+        assert_eq!(fs::read_to_string(room.work.join("a.txt")).unwrap(), "old");
+    }
+
+    #[test]
+    fn a_parent_step_after_a_symlink_names_the_folder_the_link_points_into() {
+        let room = Room::new();
+        fs::create_dir_all(room.root.join("other/sub")).unwrap();
+        fs::write(room.root.join("other/victim"), "far").unwrap();
+        symlink(room.root.join("other/sub"), room.work.join("link")).unwrap();
+        let handle = room.kept("rm link/../victim");
+        assert!(matches!(&handle.entries[..], [Entry::Path { path, .. }] if *path == room.root.join("other/victim")), "{handle:?}");
     }
 
     #[test]

@@ -142,6 +142,14 @@ fn one(words: &[String], producer: Option<&[String]>, reach: &mut Reach) {
 /// What `xargs rm` deletes: the roots of a `find`, or the words an `ls`, `echo` or `printf` prints, split at blanks as
 /// xargs splits them. Any other input, or an xargs that splits its input another way, is unnamed.
 fn xargs_rm(args: &[String], producer: Option<&[String]>, reach: &mut Reach) {
+    // The operands written after `rm` are deleted along with what the input adds.
+    let fixed = args
+        .iter()
+        .position(|a| a.rsplit('/').next() == Some("rm"))
+        .map_or(&[][..], |at| &args[at + 1..]);
+    for w in operands(fixed, &[]) {
+        name(w, &mut reach.removes, &mut reach.unnamed);
+    }
     let Some([program, rest @ ..]) = producer else {
         reach.unnamed = true;
         return;
@@ -433,6 +441,7 @@ mod tests {
             ("find build -name '*.o' -print0 | xargs -0 rm", &["build"]),
             ("cd /srv && bash -c 'rm -rf old'", &["old"]),
             ("echo 'a b' | xargs rm", &["a", "b"]),
+            ("echo a | xargs rm b", &["b", "a"]), ("find build -name '*.o' | xargs rm -f keep.lock", &["keep.lock", "build"]),
             ("printf '%s\\n' a 'b c' | xargs -r rm -f", &["a", "b", "c"]),
             ("ls -d /srv/app/*.tmp | xargs rm", &["/srv/app/*.tmp"]),
         ] {
