@@ -1166,3 +1166,38 @@ async fn a_failed_call_that_already_wrote_text_is_not_asked_again() {
     let (_, retries) = scripted("heard", json!([frames])).await;
     assert_eq!(retries, 0);
 }
+
+#[tokio::test]
+async fn a_call_made_by_the_turns_last_words_stays_with_them() {
+    let c = TurnCtx::new("tool_last_words").await;
+    let said_and_called = json!({"type": "message", "id": "t1", "message": {"role": "assistant", "timestamp": 2, "content": [
+        {"type": "text", "text": "Looking."},
+        {"type": "toolCall", "id": "f-1", "name": "read", "arguments": {"path": "plan.md"}},
+    ]}});
+    c.post(&sending(&[
+        json!({"type": "line", "line": assistant_line("t0", Some(1), "First.")}),
+        line_frame(said_and_called),
+        json!({"type": "line", "line": result_line("r1", "f-1", "read", false)}),
+    ]))
+    .await;
+    c.settled(1).await;
+    let hist = c.history().await;
+    let steps = |text: &str| {
+        hist["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["content"] == text)
+            .unwrap_or_else(|| panic!("{hist}"))
+            .get("tools")
+            .map(|t| {
+                t.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t["call_id"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            })
+    };
+    assert_eq!(steps("Looking."), Some(vec!["f-1".to_owned()]), "{hist}");
+    assert_eq!(steps("First."), None, "{hist}");
+}

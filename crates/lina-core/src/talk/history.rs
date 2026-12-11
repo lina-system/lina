@@ -309,7 +309,7 @@ pub(crate) async fn entries(
 }
 
 /// Puts each call an ended turn made on the first message of that turn after it, else on the turn's last message
-/// before it. A call that asked the person is left out: its question is shown in its place.
+/// up to it, which may be the message that made the call. A call that asked the person is left out: its question is shown in its place.
 async fn with_tools(
     transaction: &Transaction<'_>,
     agent: &AgentId,
@@ -371,7 +371,7 @@ async fn with_tools(
             .or_else(|| {
                 messages
                     .iter()
-                    .rposition(|m| said(m) && m.message_id < message_id)
+                    .rposition(|m| said(m) && m.message_id <= message_id)
             });
         if let Some(at) = at {
             messages[at].tools.get_or_insert_with(Vec::new).push(used);
