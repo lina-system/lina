@@ -245,8 +245,8 @@ pub fn command_within(command: &str, place: &Place, caps: Caps) -> Result<Option
     within(Target::Command(command), place, caps)
 }
 
-/// Keeps the files a file tool writes (lina#613), each as it is or, for one not there yet, the folder it goes in, so an
-/// undo removes it.
+/// Keeps the files a file tool writes (lina#613), each as it is or, for one not there yet, the nearest folder above it
+/// that is, so an undo removes what the write made.
 pub fn files(paths: &[PathBuf], place: &Place) -> Result<Option<Handle>, Unkept> {
     within(Target::Files(paths), place, Caps::from_env())
 }
@@ -356,8 +356,8 @@ fn object(kept: &Path, hash: &str) -> PathBuf {
     kept.join(OBJECTS).join(&hash[..2]).join(hash)
 }
 
-/// For a command, the folder it runs in and each existing path its text names; for a file tool, each file or the folder
-/// of one not there yet. Then the paths in `also`, each widened to the top of its git work tree, with any root inside
+/// For a command, the folder it runs in and each existing path its text names; for a file tool, each file or the
+/// nearest folder above one not there yet. Then the paths in `also`, each widened to the top of its git work tree, with any root inside
 /// another left out. Nothing in the scratch folder or the core's own folder (the one that holds the store) is kept,
 /// except the work folders in it ([`WORK`]).
 fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Unkept> {
@@ -385,10 +385,8 @@ fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, U
             None,
             paths
                 .iter()
-                .map(|p| match p.parent() {
-                    Some(dir) if p.symlink_metadata().is_err() => dir.to_owned(),
-                    _ => p.clone(),
-                })
+                .filter_map(|p| p.ancestors().find(|a| a.symlink_metadata().is_ok()))
+                .map(Path::to_owned)
                 .collect(),
         ),
     };

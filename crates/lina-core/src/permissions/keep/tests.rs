@@ -1044,3 +1044,22 @@ fn discarding_a_snapshot_frees_what_only_it_held() {
 fn room_of(r: &Room, h: &Handle) -> u64 {
     super::room(&r.kept, h)
 }
+
+/// A file a file tool creates in folders not there yet is kept as the nearest folder that is, so the write has a row and
+/// an undo removes what it made (lina#613).
+#[test]
+fn a_file_made_in_new_folders_is_kept_as_the_nearest_folder_there() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[("notes.txt", "old notes")]);
+    let made = room.work.join("docs/new/AGENTS.md");
+    let handle = super::files(std::slice::from_ref(&made), &room.place()).unwrap();
+    let handle = handle.expect("a new file in new folders was not kept");
+    assert_eq!(handle.roots[0].path, room.work);
+    fs::create_dir_all(made.parent().unwrap()).unwrap();
+    fs::write(&made, "rules").unwrap();
+    let mut handle = handle;
+    handle.after = Some(prints(&room.kept, &handle));
+    restore(&room.kept, &handle).unwrap();
+    assert!(!room.work.join("docs").exists());
+}
