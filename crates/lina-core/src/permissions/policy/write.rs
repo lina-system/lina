@@ -87,13 +87,13 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(), V
 pub enum Gate {
     /// It runs once the core has kept the old file; the reason names why it is kept.
     Kept(&'static str),
-    /// It asks. A file of `.git` other than a hook, such as its `config`, can make the core's own git run a program
-    /// (a filter) when it keeps a copy, and that a copy cannot undo. The keeper runs git with no hooks.
+    /// It asks. A file of `.git` other than a hook, such as its `config`, or a git config of the user (`.gitconfig`,
+    /// `.config/git/`) can name a program a later git command runs, which a copy cannot undo.
     Asks,
 }
 
 /// The gate of a write: an instruction file, a hook of `.git` or a file of `.ssh` is kept, any other file of `.git`
-/// asks, and `None` for a write that needs neither. Both the given and the settled path count, the stricter winning,
+/// and a git config of the user asks, and `None` for a write that needs neither. Both the given and the settled path count, the stricter winning,
 /// so a symlink to or from such a name is gated too.
 pub fn gate(raw: &str, workdir: Option<&Path>) -> Option<Gate> {
     let path = resolve(raw, workdir)?;
@@ -107,6 +107,11 @@ pub fn gate(raw: &str, workdir: Option<&Path>) -> Option<Gate> {
                 Some("hooks") if names.len() > at + 2 => Gate::Kept("git_hook"),
                 _ => Gate::Asks,
             });
+        }
+        if names.last().is_some_and(|n| n == ".gitconfig")
+            || names.windows(2).any(|w| w == [".config", "git"])
+        {
+            return Some(Gate::Asks);
         }
         if names
             .last()
@@ -247,7 +252,10 @@ mod tests {
         fs::create_dir_all(root.join("repo/.git")).unwrap();
         fs::write(root.join("repo/.git/config"), "[core]\n").unwrap();
         symlink(root.join("repo/.git/config"), root.join("CLAUDE.md")).unwrap();
-        for raw in ["repo/.git/config", "repo/.git", "repo/.git/hooks", "repo/.git/info/attributes", "CLAUDE.md"] {
+        for raw in [
+            "repo/.git/config", "repo/.git", "repo/.git/hooks", "repo/.git/info/attributes", "CLAUDE.md",
+            "home/.gitconfig", "home/.config/git/config", "home/.config/git/attributes",
+        ] {
             assert_eq!(gate(raw, Some(root)), Some(Gate::Asks), "{raw}");
         }
         assert_eq!((gate("notes.txt", Some(root)), gate("notes.txt", None)), (None, None));
