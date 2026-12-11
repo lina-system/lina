@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 // Ported from use-stick-to-bottom (stackblitz-labs/use-stick-to-bottom, MIT, LICENSES/use-stick-to-bottom-MIT.txt) to
-// Preact: "react" imports replaced by preact/hooks, React types by local aliases (docs/licenses.md).
+// Preact: "react" imports replaced by preact/hooks, React types by local aliases, and a `followResize` option so that
+// the caller can decide when to follow while the content still gives the target (docs/licenses.md).
 import { useCallback, useMemo, useRef, useState } from "preact/hooks";
 
 type DependencyList = readonly unknown[];
@@ -80,6 +81,8 @@ export interface StickToBottomOptions extends SpringAnimation {
 	resize?: Animation;
 	initial?: Animation | boolean;
 	targetScrollTop?: GetTargetScrollTop;
+	/** LINA: when false, a growing content element is not followed by itself; only scrollToBottom moves. */
+	followResize?: boolean;
 }
 
 export type ScrollToBottomOptions =
@@ -517,7 +520,7 @@ export const useStickToBottom = (
 		state.resizeObserver?.disconnect();
 		state.resizeObserver = undefined;
 
-		if (!content) {
+		if (!content || optionsRef.current.followResize === false) {
 			return;
 		}
 

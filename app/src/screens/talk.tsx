@@ -225,13 +225,13 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
   // When new words show at the end while the owner is there, the ported use-stick-to-bottom's spring carries the window
   // down to them; reading up stops it. The window decides when to follow, as before: the kit only moves it. Opening the
   // chat, the owner's own message, a card and the button back to the latest move at once.
-  const follow = useStickToBottom({ initial: "instant", resize: "smooth" });
+  const follow = useStickToBottom({ initial: "instant", resize: "smooth", followResize: false }), springing = useRef(false);
   useLayoutEffect(() => {
     if (!list.current) return;
-    follow.scrollRef(scrollerOf(list.current));
-    return () => { follow.stopScroll(); follow.scrollRef(null); };
+    follow.scrollRef(scrollerOf(list.current)); follow.contentRef(list.current);
+    return () => { follow.stopScroll(); follow.scrollRef(null); follow.contentRef(null); };
   }, []);
-  const toEnd = () => { const scroller = list.current && scrollerOf(list.current); if (scroller) pin(scroller); atEnd.current = true; setAway(false); setUnseen(0); };
+  const toEnd = () => { const scroller = list.current && scrollerOf(list.current); springing.current = false; if (scroller) pin(scroller); atEnd.current = true; setAway(false); setUnseen(0); };
   const noteTop = () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !list.current) return;
@@ -245,7 +245,7 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
       noteTop();
       const up = scroller.scrollTop < lastTop.current, end = atBottom(scroller);
       lastTop.current = scroller.scrollTop;
-      if (up) follow.stopScroll();
+      if (up) { follow.stopScroll(); springing.current = false; }
       if (!end && !up) return;
       atEnd.current = end; setAway(!end); if (end) setUnseen(0);
     };
@@ -258,7 +258,7 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
   }, () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !seen.current.lines.length) return;
-    if (atEnd.current) pin(scroller);
+    if (atEnd.current && !springing.current) pin(scroller);
     else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
   });
   // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
@@ -273,7 +273,10 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
     seen.current = { lines, lastMine };
     if (!lines.length) return;
     if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
-    else if (atEnd.current && smoothly() && wordsCame(before.lines, lines)) { void follow.scrollToBottom("smooth"); setUnseen(0); }
+    else if (atEnd.current && smoothly() && wordsCame(before.lines, lines)) {
+      springing.current = true; setUnseen(0);
+      void Promise.resolve(follow.scrollToBottom("smooth")).finally(() => { springing.current = false; });
+    }
     else if (before.lines.length === 0 || (lastMine !== null && lastMine !== before.lastMine) || atEnd.current) toEnd();
     else { const arrived = arrivedAfter(before.lines, lines); if (arrived) setUnseen((c) => c + arrived); }
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).

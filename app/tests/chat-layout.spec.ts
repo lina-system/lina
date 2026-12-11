@@ -152,6 +152,30 @@ test.describe("phone screen change and arrivals (lina#665)", () => {
 
 test.describe("agent parts (lina#668)", () => {
   test.use({ serviceWorkers: "block" });
+  // On a phone the synthetic reply wraps, so its words are taller than the typing dots they replace and the window moves.
+  for (const size of [SIZES[2]]) {
+    test(`${size.name}: when a reply's words show at the end, the window glides down to them and ends at the bottom`, async ({ page }) => {
+      await page.setViewportSize(size.viewport);
+      await openLayout(page, false);
+      const scroller = size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns";
+      await page.evaluate((selector) => {
+        const el = document.querySelector(selector)!, seen: { at: number; top: number }[] = [], marks: { words?: number } = {};
+        Object.assign(window, { __glide: { seen, marks } });
+        el.addEventListener("scroll", () => seen.push({ at: performance.now(), top: el.scrollTop }));
+        new MutationObserver(() => { if (marks.words === undefined && el.querySelector(".talk")?.textContent?.includes("알려 드릴게요.")) Object.assign(marks, { words: performance.now(), top: el.scrollTop }); }).observe(el, { subtree: true, childList: true, characterData: true });
+      }, scroller);
+      const field = page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" });
+      await field.fill("오늘 밤 결과도 알려 줘요.");
+      await field.press("Enter");
+      await expect(page.getByTestId("talk-reply").last()).toContainText("알려 드릴게요.", { timeout: 10_000 });
+      await expect.poll(() => page.locator(scroller).evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
+      const glide = await page.evaluate(() => { const { seen, marks } = (window as unknown as { __glide: { seen: { at: number; top: number }[]; marks: { words: number } } }).__glide; return { tops: seen.filter((s) => s.at >= marks.words).map((s) => s.top), from: (marks as unknown as { top: number }).top }; });
+      // A pin moves in one step; the spring passes through the frames between.
+      expect((glide.tops.at(-1) ?? glide.from) - glide.from, "the words needed the window to move").toBeGreaterThan(8);
+      expect(glide.tops.length, `scroll steps after the words showed: ${JSON.stringify(glide)}`).toBeGreaterThanOrEqual(3);
+      expect(glide.tops.every((top, i) => i === 0 || top >= glide.tops[i - 1])).toBe(true);
+    });
+  }
   for (const size of [SIZES[1], SIZES[2]]) {
     for (const colorScheme of ["light", "dark"] as const) {
       test(`${size.name} ${colorScheme}: steps from the history, a kind label 8 px above what it labels, code and question chips`, async ({ page, browserName }, info) => {
