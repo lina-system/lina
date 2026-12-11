@@ -189,10 +189,18 @@ pub async fn expand(
     if !attached.is_empty() {
         msg.push_str("\n\n--- Attached Context ---");
         for (raw, text) in attached {
-            let _ = write!(msg, "\n\n{raw}\n```\n{text}\n```");
+            let fence = fence(&text);
+            let _ = write!(msg, "\n\n{raw}\n{fence}\n{text}\n{fence}");
         }
     }
     Ok(msg)
+}
+
+/// The fence of one attachment: one backtick more than the longest run in its text, and at least three, so the
+/// text ends where its closing fence does.
+fn fence(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat((longest + 1).max(3))
 }
 
 fn refused<T>(msg: impl Into<String>) -> Result<T, Missed> {
