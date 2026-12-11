@@ -24,7 +24,7 @@ const MAY_HOLD: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > (now(
     AND NOT EXISTS (SELECT FROM talk.messages
         WHERE agent_id = $4 AND native ->> 'told' = $1::text AND role = 'user' AND speaker = 'owner')";
 const KEPT_ASK: &str =
-    "SELECT coalesce(recommend, ''), judgement FROM goals.todos WHERE todo_id = $1";
+    "SELECT coalesce(recommend, ''), judgement, what FROM goals.todos WHERE todo_id = $1";
 const KEPT: &str = "SELECT state FROM goals.goals WHERE goal_id = $1 AND agent = $2";
 
 #[derive(Deserialize)]
@@ -247,18 +247,18 @@ async fn open(
     };
     // Outside the gate a question goes ahead on its recommendation (lina#112): at once in a goal's session, which
     // stays open for the person, and from a conversation when nobody answers before the wait is over.
-    // A card asked again keeps its recommendation and judgement (crate::goals::todo_same), and goes on with those.
-    let (kept, judgement): (String, bool) = match again {
+    // A card asked again keeps its recommendation, judgement and title (crate::goals::todo_same), and goes on with those.
+    let (kept, judgement, what): (String, bool, String) = match again {
         true => {
             let row = tx.query_one(KEPT_ASK, &[&todo.0]).await?;
-            (row.get(0), row.get(1))
+            (row.get(0), row.get(1), row.get(2))
         }
-        false => (new.recommend.to_owned(), args.judgement),
+        false => (new.recommend.to_owned(), args.judgement, args.what.clone()),
     };
     let go_on_with = (!kept.is_empty()).then_some(kept.as_str());
     if let Some(recommend) = go_on_with {
         match &conv_goal {
-            Some(g) => goals::went_ahead(tx, g.id, todo, &args.what, recommend, judgement).await?,
+            Some(g) => goals::went_ahead(tx, g.id, todo, &what, recommend, judgement).await?,
             None => goals::todo_wait(tx, todo, SystemTime::now() + goals::question_wait()).await?,
         }
     }

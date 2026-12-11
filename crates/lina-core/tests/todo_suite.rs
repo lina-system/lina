@@ -1817,6 +1817,11 @@ async fn a_goal_naming_its_agents_decision_the_same_makes_it_the_goals_one_card(
     let held_msg = twin_held(todo, "your conversation");
     let (r1, r2) = (result_of(&m, "goal", 1), result_of(&m, "goal", 2));
     assert!(r1["held"] == held_msg && r2 == json!({"todo": todo, "go_on_with": EARLIER}));
+    let gone = "SELECT count(*) FROM goals.decisions WHERE todo_id = $1 AND origin = 'default'";
+    until("the merge went ahead", async || {
+        one_id::<i64>(&s, gone, todo).await == 1
+    })
+    .await;
     let tq = "SELECT tier FROM goals.decisions WHERE todo_id = $1 AND origin = 'default'";
     let tier: Option<i16> = one_id(&s, tq, todo).await;
     assert_eq!(
@@ -1826,8 +1831,27 @@ async fn a_goal_naming_its_agents_decision_the_same_makes_it_the_goals_one_card(
     );
     let oid = todo_by_what(&s, other).await;
     answer(&c, oid, json!({"text": "Yes."})).await;
-    wait_goal(&m, 4).await;
-    resolve_decision(&s, &c, &m, goal, task, todo).await;
+    // The goal went on with the card's recommendation at once, so the task starts on it; the person's later answer corrects it.
+    until("the task went on with the default", async || {
+        runs(&s, task).await == 1
+    })
+    .await;
+    let brief: String = one_id(
+        &s,
+        "SELECT brief FROM goals.runs WHERE task_id = $1",
+        task.0,
+    )
+    .await;
+    assert!(brief.contains(&format!("{WHAT} -> {EARLIER}")), "{brief}");
+    answer(&c, todo, json!({"option": LATER})).await;
+    let dq = "SELECT coalesce(string_agg(sentence || ' / ' || coalesce(why, ''), '|'), '') FROM goals.decisions WHERE goal_id = $1";
+    let corrected = format!("{WHAT} -> {LATER} / corrects the default: {EARLIER}");
+    let went = format!("{WHAT} -> {EARLIER} / nobody answered");
+    until("corrected", async || {
+        let d: String = one_id(&s, dq, goal.0).await;
+        d.contains(&corrected) && d.contains(&went)
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -2353,5 +2377,51 @@ async fn a_question_the_person_answered_and_reopened_does_not_go_ahead_on_its_ol
     assert_eq!(
         state, "open",
         "the reopened question went ahead on its old wait"
+    );
+}
+
+#[tokio::test]
+async fn a_goal_whose_question_went_ahead_is_not_waiting_on_it() {
+    let (_db, s) = store("todo_default_stand").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut new = new_todo(Some(goal), None, "Which wood?", &opts);
+    (new.why, new.recommend) = ("The cut waits on it.", "Oak");
+    let todo = insert_todo(&s, new).await;
+    let reading = async || {
+        shared(&s, async |tx| goals::stand(tx, goal).await)
+            .await
+            .unwrap()
+            .reading
+    };
+    assert!(reading().await == Reading::Waiting);
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak", false).await
+    })
+    .await;
+    assert!(
+        reading().await == Reading::Running,
+        "the goal still waits on a question that went ahead"
+    );
+}
+
+#[tokio::test]
+async fn a_goal_question_answered_and_reopened_holds_its_task_again() {
+    let (db, s) = store("todo_default_reopened_task").await;
+    let (goal, _, task) = twin_goal(&s, WHAT).await;
+    let (todo, ..) = decision_row(&s).await;
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, TodoId(todo), WHAT, EARLIER, false).await?;
+        goals::todo_answer(tx, TodoId(todo), goals::Answer::Option(LATER)).await?;
+        goals::todo_reopen(tx, TodoId(todo)).await.map(|_| ())
+    })
+    .await;
+    let m = Magpie::keyed(session, vec![("goal", text("Going on."))]);
+    let _c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(
+        runs(&s, task).await,
+        0,
+        "the task started on a default the person replaced"
     );
 }
