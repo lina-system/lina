@@ -1,70 +1,42 @@
 # Cards in the app
 
-What the app draws around the text an agent writes on a card (lina#1307). What an agent writes in each slot is in
-[the base text](../../library/base/cards-and-questions.md); this page holds the layout, which no agent writes and the
-prompt does not carry (lina#1863).
+Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../../ARCHITECTURE.md#client-core-ux-contract)). What agents write into each card slot lives in [library/base/cards-and-questions.md](../../library/base/cards-and-questions.md); this document covers layout and controls handled by the client.
 
-## The frame
+## Card layout
 
-- A card is a full-width row in the chat column: a mark on the left, a large title, and one status line under the
-  title. The status line carries the agent's small face. A tap anywhere on the row opens the card.
-- The mark is a checkbox, a solid empty circle, on a to-do the person ticks, a dashed circle on a question, a progress
-  ring in the agent's colour on an agent's work, and a green check on a done card, whose title is struck through. A
-  report has a document mark.
-- A question has one mark everywhere, the dashed circle, on its card in the chat and on its row in the list, whether or
-  not it has become a to-do. The dashed circle is not a control, and it fills with the check when the question is
-  answered. Being a to-do only decides whether the question is also listed among the person's to-dos.
-- A task is a step inside its goal's card, not a card in the chat. Where a task shows as a row, its mark has three
-  states and no figure: not started, going, passed.
-- The status line holds the next line, the now line or the result line. On the person's to-do the app may add the due
-  day and the keeper agent.
-- The ring shows one real figure from the goals record: the goal's tasks that passed verification out of its planned
-  tasks. It is empty before a plan exists, and never an estimate. A stuck card keeps its ring where it stands, and no
-  badge is added.
-- A tap on the checkbox ends only a to-do that is the person's own doing. A decision or an approval ends only by one of
-  its options.
-- A done card shows its artifact's name as a strip under a divider, and a tap on the strip opens the artifact.
-- A report's title and state sit on the row, its state on the status line with the agent's face, and the whole row
-  opens the report view.
+- A card is a full-width row in the chat column with a leading mark, a title, and one status line carrying the agent's avatar. Tapping anywhere on the row opens the card detail view.
+- **Marks:**
+  - Owner to-do: solid empty circle (checkbox).
+  - Question or approval: dashed circle (non-interactive; fills with a check once answered).
+  - Active goal: progress ring in the agent's color showing verified tasks over planned tasks from `goals.items` (empty before a plan exists, never an estimate; stuck goals hold their current ring without adding a badge).
+  - Completed card: green check with a struck-through title.
+  - Report: document mark; the whole row opens the report view.
+- Tasks render as rows inside their goal's detail card (not separate chat cards) with three states and no numeric estimate: not started, running, passed.
+- The status line shows the `next`, `now`, or `result` line; owner to-dos may also show the due day and keeper agent.
+- A completed card displays its artifact name as a strip under a divider; tapping the strip opens the artifact.
 
-## Questions
+## Questions and approvals
 
-- A question's status line holds the goal's title with the agent's face, or the agent's name when the question belongs
-  to no goal. "k of n" stands beside it only when two or more questions wait for one goal; n may grow without remark.
-- The options are large tiles the person taps, each with its picture when the options are pictures. The recommended
-  option comes first, in the filled style.
-- The card has no answer field. What the person types next in the chat is sent as an ordinary message, and the core
-  takes it as the open question's free-text answer, so every client behaves the same.
-- The person sees one question at a time; another shows only after that one has an answer. An open question stays the
-  newest item in the chat.
-- While two or more questions remain, a plain "all the rest as recommended" control sits under the options. It settles
-  this card and every later one, each into its own answered line. The final card has no such control, and a card
-  without a recommended option stays open.
+- **Single active question.** A chat shows at most one open question card at a time; the next question appears only after the current one is answered. An open question stays the newest item in the chat.
+- **Status line.** Shows the goal title with the agent's avatar, or the agent's name when the question has no goal. `"k of n"` appears beside it when two or more questions wait for the same goal.
+- **Options.** Rendered as tap tiles (with images when options carry images). The recommended option appears first in the filled style.
+- **Deterministic completion rules:**
+  - Owner to-dos complete by tapping the checkbox.
+  - Clarification questions (`clarify`) complete by tapping an option tile or sending an ordinary chat message (the card has no inline text field; `lina-core` takes the next chat message as the free-text answer).
+  - Approval-floor cards complete **only** via an explicit approve or reject tap on the card itself; ordinary chat messages never count as approval.
+- **Bulk recommendation.** While two or more non-approval questions with recommendations remain, an `"all the rest as recommended"` control appears under the options and settles each remaining recommended question into its own answered line. Cards without a recommendation and approval-floor cards stay open.
+- **Current behavior note.** Auto-proceeding unanswered non-floor questions on recommendation ([ARCHITECTURE.md](../../ARCHITECTURE.md#client-core-ux-contract)) is not wired in `lina-core` yet; open questions currently remain waiting until answered.
 
-## Two examples
+## Examples
 
-A question:
+Question card:
 - Title: Old backups
 - Question: Keep the old backups after the move?
-- Options: Delete after a week (first, filled), Keep them all
+- Options: `Delete after a week` (first, filled), `Keep them all`
 - Reason: The move copies every backup. The old ones fill most of the disk. A week leaves time to check the copies.
 - Answered: Deleting them after a week. The move starts tonight.
 
-A done card:
+Completed card:
 - Title: Invoice import
 - Result: The month's invoices are in the ledger.
 - Artifact: Monthly ledger
-
-## What this replaced
-
-- Relayed text no longer uses one neutral wording for every agent (lina-app#123): a card's sentence is in the agent's
-  own voice.
-- A card's face no longer shows the time since start or the kind of worker (#521): time, worker and model are kept in
-  the history behind the card.
-- A word no longer marks the recommended option: it is shown by being first and filled.
-- A card is no longer a small slip between bubbles: it is a full-width row with a mark, a large title and one status
-  line.
-- A question no longer has a free answer field: what the person types next in the chat is the answer.
-- A report card no longer has a link: the whole row opens the report view.
-- A report card's title is no longer a sentence and its status line no longer tells the person what to do: a short
-  noun phrase and a state.

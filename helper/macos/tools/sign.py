@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Sign LINA Helper.app with the team Developer ID (agent-hub only).
+"""Sign LINA Helper.app with the team Developer ID.
 
 Signs Contents/Helpers/lina-helperctl (identifier app.lina-os.helper.ctl) and then the
 app (identifier app.lina-os.helper), inside-out, with the hardened runtime and a secure
-timestamp, and verifies both against the designated requirement of docs/design.md section 2.
-v0 has no restricted entitlements, so there is no provisioning profile.
+timestamp, and verifies both against their designated requirements.
 """
 import argparse
 import plistlib
