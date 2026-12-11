@@ -16,6 +16,8 @@ mod harness;
 #[allow(unused_imports, reason = "the modules use the helpers they need")]
 use harness::*;
 
+#[path = "talk/act_grant.rs"]
+mod act_grant;
 #[path = "talk/briefing.rs"]
 mod briefing;
 #[path = "talk/call_records.rs"]

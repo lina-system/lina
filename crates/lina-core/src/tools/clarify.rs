@@ -5,7 +5,7 @@ use std::future;
 use serde_json::Value;
 
 use super::{Entry, Step, Tools, arg_str, err};
-use crate::permissions::ask::Question;
+use crate::permissions::ask::{Act, Question};
 
 const MAX_CHOICES: usize = 4;
 const MAX_CHOICE_CHARS: usize = 8000;
@@ -22,14 +22,16 @@ pub fn register(tools: &mut Tools) {
                 "question": {"type": "string", "description": "The question text, options excluded"},
                 "choices": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_CHOICES, "description": "The offered answers; omit for a free-form answer"},
                 "recommend": {"type": "string", "description": "One of the choices, when there is real ground for it. Leave it out otherwise."},
-                "judgement": {"type": "boolean", "description": "True for a decision on the person's ground: money, people outside, anything that cannot be undone, what a thing is"}
+                "judgement": {"type": "boolean", "description": "True for a decision on the person's ground: money, people outside, anything that cannot be undone, what a thing is"},
+                "act": {"type": "object", "description": "When you ask whether to do one act: the command, or the tool and its target. A yes lets that act run once with no second card", "properties": {"command": {"type": "string"}, "tool": {"type": "string"}, "target": {"type": "string"}}},
+                "yes": {"type": "string", "description": "With act: the choice that says yes"}
             }, "question"),
             step: Step::AskingThePerson,
             preview: Box::new(|args| arg_str(args, "question").trim().lines().next().unwrap_or_default().chars().take(PREVIEW_CHARS).collect()),
             budget: None,
             ask: Box::new(|args| {
-                let (question, choices, recommend, judgement) = parse(args).ok()?;
-                Some(Question::Clarify { question, choices, recommend, judgement, secret: None })
+                let (question, choices, recommend, judgement, act) = parse(args).ok()?;
+                Some(Question::Clarify { question, choices, recommend, judgement, secret: None, act })
             }),
             body: Box::new(|args, _| {
                 let res = match parse(&args) {
@@ -42,7 +44,9 @@ pub fn register(tools: &mut Tools) {
     );
 }
 
-fn parse(args: &Value) -> Result<(String, Vec<String>, Option<String>, bool), String> {
+type Parsed = (String, Vec<String>, Option<String>, bool, Option<Act>);
+
+fn parse(args: &Value) -> Result<Parsed, String> {
     let question = arg_str(args, "question").trim();
     if question.is_empty() {
         return Err("question must be non-empty text.".into());
@@ -88,5 +92,26 @@ fn parse(args: &Value) -> Result<(String, Vec<String>, Option<String>, bool), St
         )
     };
     let judge = args["judgement"].as_bool().unwrap_or_default();
-    Ok((question.into(), choices, recommend, judge))
+    let act = act(args, &choices)?;
+    Ok((question.into(), choices, recommend, judge, act))
+}
+
+/// The act a question names, with the choice that approves it.
+fn act(args: &Value, choices: &[String]) -> Result<Option<Act>, String> {
+    let act = &args["act"];
+    if act.is_null() {
+        return Ok(None);
+    }
+    let text = |k: &str| act[k].as_str().map(str::trim).filter(|t| !t.is_empty());
+    let (tool, target) = match (text("command"), text("tool")) {
+        (Some(command), None) => ("bash", command),
+        (None, Some(tool)) => (tool, text("target").unwrap_or_default()),
+        _ => return Err("act takes either command, or tool with an optional target.".into()),
+    };
+    let yes = arg_str(args, "yes").trim();
+    let yes = choices
+        .iter()
+        .find(|c| *c == yes)
+        .ok_or("with act, yes must be the choice that says yes.")?;
+    Ok(Some(Act::new(tool, target, yes.clone())))
 }

@@ -144,6 +144,9 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     (Plain, r"\bgit\s+reset\s+--h(?:a(?:r(?:d)?)?)?\b", "git reset --hard (destroys uncommitted changes)", "git_reset_hard"),
     (Plain, r"\bgit\s+push\b.*--forc[a-z]*\b", "git force push (rewrites remote history)", "git_force_push"),
     (Plain, r"\bgit\s+push\b.*-f\b", "git force push short flag (rewrites remote history)", "git_force_push"),
+    // `--delete`, `-d` or a `:ref` refspec deletes the branch or tag on the remote.
+    (Plain, r"\bgit\s+push\b[^;|&\n]*?\s(?:(?-i:-d)\b|--delete\b|\+?:[^\s:;|&]+)", "git push deleting a remote branch or tag", "git_remote_delete"),
+    (Plain, r"%CMDPOS%gh\s+repo\s+delete\b", "delete a repository", "repo_delete"),
     (Plain, r"\bgit\s+clean\s+-[^\s]*f", "git clean with force (deletes untracked files)", "git_clean"),
     // Only capital -D force-deletes; flag tokens keep their case through lowering.
     (Plain, r"\bgit\s+branch\s+(?-i:-D)\b", "git branch force delete", "git_branch_force"),

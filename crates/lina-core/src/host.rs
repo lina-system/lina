@@ -17,7 +17,8 @@ use tokio_postgres::types::{Json, ToSql};
 use uuid::Uuid;
 
 use crate::permissions::ask::todo::{Todo, content_version};
-use crate::permissions::ask::{Question, grant};
+use crate::permissions::ask::{Question, act_key, grant};
+use crate::permissions::floor;
 use crate::permissions::policy::{self, Roots, Rule};
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::tools::Tools;
@@ -128,7 +129,11 @@ impl Host<'_> {
             Rule::Block(reason) => Verdict::Block { reason },
             Rule::Card(question) => {
                 let args = Value::Object(ask.arguments.clone());
-                match self.granted(&ask.call, &ask.tool, &args, &question).await {
+                let targets = ask.targets.as_deref().unwrap_or_default();
+                match self
+                    .granted(&ask.call, &ask.tool, &args, targets, &question)
+                    .await
+                {
                     Ok(true) => Verdict::Allow,
                     Ok(false) => Verdict::Block {
                         reason: CARD.to_owned(),
@@ -158,7 +163,10 @@ impl Host<'_> {
                 }
             }
             Some(q @ Question::Approval { .. }) => {
-                match self.granted(&call.call, &call.tool, &arguments, &q).await {
+                match self
+                    .granted(&call.call, &call.tool, &arguments, &[], &q)
+                    .await
+                {
                     Ok(true) => self.tools.run(&call.tool, &arguments, &call.call).await,
                     Ok(false) => json!({"error": CARD}),
                     Err(error) => unkept(&error),
@@ -188,23 +196,41 @@ impl Host<'_> {
     }
 
     /// True when stored grants let the call through: one that lasts the conversation for each rule that asks about it
-    /// on its `ssh` machine, or one for this call, which it uses up. Else the call's card is opened, in the same transaction.
+    /// on its `ssh` machine, one for this call, or, off the approval floor, one a yes to a question about this act
+    /// gave (crate::permissions::ask::Act); either of the last two is used up. Else the call's card is opened, in the
+    /// same transaction.
     async fn granted(
         &self,
         call: &str,
         name: &str,
         arguments: &Value,
+        targets: &[String],
         question: &Question,
     ) -> Result<bool, StoreError> {
         let version = content_version(name, arguments);
         let summary = question.asked().what;
         let lasting = policy::lasting_keys(question);
+        let command = (name == "bash")
+            .then(|| arguments["command"].as_str())
+            .flatten();
+        let acts: Vec<(String, String)> = match command {
+            _ if floor::on_floor(question, command) => Vec::new(),
+            Some(text) => vec![act_key("bash", text)],
+            None => std::iter::once(act_key(name, ""))
+                .chain(targets.iter().map(|t| act_key(name, t)))
+                .collect(),
+        };
         self.scoped(async |tx| {
             if !lasting.is_empty() && grant::lasts(tx, self.conversation, &lasting).await? {
                 return Ok(true);
             }
             if grant::take(tx, self.conversation, &version, &summary).await? {
                 return Ok(true);
+            }
+            for (key, what) in &acts {
+                if grant::take(tx, self.conversation, key, what).await? {
+                    return Ok(true);
+                }
             }
             self.card(tx, call, name, arguments, question).await?;
             Ok(false)

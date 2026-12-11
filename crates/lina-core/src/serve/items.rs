@@ -481,6 +481,13 @@ async fn answer_todo(
                         grant::grant(tx, keeper, *conversation, &key, &told.what).await?;
                     }
                 }
+                // A yes to a question that named an act grants that act once (lina#610).
+                if let Some(Key::Question { kind: Kind::Clarify, conversation, content_version, .. }) = &key
+                    && let Some(act) = grant::act_of(tx, *conversation, content_version).await?
+                    && act.approves(&told.answer)
+                {
+                    grant::grant(tx, keeper, *conversation, &act.key, &act.what).await?;
+                }
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
                     Some(Key::Question { conversation, .. }) => *conversation,
