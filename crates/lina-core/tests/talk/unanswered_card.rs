@@ -407,8 +407,9 @@ async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
         let app = &item["todo"]["approval"];
         assert!(
             app["code"] == "world_writable"
-                && app.as_object().unwrap().len() == 2
+                && app.as_object().unwrap().len() == 3
                 && vs(app, "target").starts_with("chmod 777 no-such-file; echo ")
+                && app["words"]["text"] == format!("모두에게 쓰기 권한 · {}", vs(app, "target"))
         );
         lacks! { &item.to_string(); TOKEN_IN_CMD };
     }
