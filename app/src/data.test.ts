@@ -143,7 +143,7 @@ describe("HttpSource, SyntheticSource and Store", () => {
       expect(id).toMatch(/^T\d+$/);
       expect(syn.scene.rows.find((r) => r.id === id)).toEqual(added.ok ? added.data : null);
       vi.advanceTimersByTime(STREAM_TICK_MS);
-      expect(messages.flatMap((m) => ("events" in m ? m.events : []))).toContainEqual(expect.objectContaining({ source: "work", id }));
+      expect(messages.flatMap((m) => ("events" in m ? m.events : []))).toContainEqual(expect.objectContaining({ source: "goals", id }));
       socket.close();
       expect(await syn.addItem({ agent, text: "   ", due: null })).toEqual({ ok: false, status: 400, detail: "text is required" });
       expect(await syn.addItem({ agent, text: "전화하기", due: "12월 1일" })).toMatchObject({ ok: false, status: 400, detail: expect.any(String) });

@@ -146,7 +146,7 @@ fn strs(xs: &[&str]) -> Vec<String> {
     xs.iter().map(|s| (*s).to_owned()).collect()
 }
 fn ev(k: &str, id: Uuid) -> (String, String, String) {
-    ("work".into(), k.into(), id.to_string())
+    ("goals".into(), k.into(), id.to_string())
 }
 
 struct Walk<'a> {
@@ -332,7 +332,7 @@ async fn an_interrupted_hand_off_resumes_without_a_second_run() {
         agent: AgentId::new("alpha"),
     };
     eq! { (r.q(task, None).await, r.c(m, "codex").await.run), (None, run) };
-    eq! { (r.one(runs, task.0).await, r.one("SELECT count(*)::text FROM public.events WHERE source = 'work' AND id = $1::uuid::text", run.0).await), ("1".into(), "2".into()) };
+    eq! { (r.one(runs, task.0).await, r.one("SELECT count(*)::text FROM public.events WHERE source = 'goals' AND id = $1::uuid::text", run.0).await), ("1".into(), "2".into()) };
 }
 
 #[tokio::test]

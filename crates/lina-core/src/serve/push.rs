@@ -192,7 +192,7 @@ pub(super) async fn sender(app: Arc<App>, vapid: Vapid) {
                     if let Some(last) = events.last() {
                         cursor = Some(last.seq);
                     }
-                    events.iter().any(|e| e.source == "work")
+                    events.iter().any(|e| e.source == "goals")
                         || retry_at.is_some_and(|at| Instant::now() >= at)
                 }
                 None => false,

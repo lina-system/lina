@@ -330,7 +330,7 @@ async fn a_skill_that_gains_a_need_while_a_run_waits_is_joined_again_before_the_
         .await
     };
     let events = async || -> i64 {
-        shared(&c.store, async |tx| Ok(tx.query_one("SELECT count(*) FROM public.events WHERE source = 'work' AND kind = 'task' AND id = $1", &[&task.0.to_string()]).await?.get(0))).await
+        shared(&c.store, async |tx| Ok(tx.query_one("SELECT count(*) FROM public.events WHERE source = 'goals' AND kind = 'task' AND id = $1", &[&task.0.to_string()]).await?.get(0))).await
     };
     let planned = events().await;
 

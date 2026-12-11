@@ -104,7 +104,7 @@ impl Served {
         sh! { &self.s, |tx| Ok(tx.query("SELECT action, target, state FROM goals.node_asks ORDER BY asked_at, ask_id", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
     }
     async fn events(&self) -> Vec<String> {
-        sh! { &self.s, |tx| Ok(tx.query("SELECT id FROM public.events WHERE source = 'work' AND kind = 'machine' ORDER BY seq", &[]).await?.iter().map(|r| r.get(0)).collect()) }
+        sh! { &self.s, |tx| Ok(tx.query("SELECT id FROM public.events WHERE source = 'goals' AND kind = 'machine' ORDER BY seq", &[]).await?.iter().map(|r| r.get(0)).collect()) }
     }
 }
 

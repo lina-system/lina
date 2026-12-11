@@ -169,7 +169,7 @@ test.describe("core-backed chat window", () => {
     await page.screenshot({ path: info.outputPath(`talk-refused-${info.project.name}.png`) });
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await page.route("**/api/**", (route) => route.abort());
-    core.socket()?.send(JSON.stringify({ cursor: "c2", events: [{ source: "work", kind: "updated", id: "T1", at: Math.floor(Date.now() / 1000) }] }));
+    core.socket()?.send(JSON.stringify({ cursor: "c2", events: [{ source: "goals", kind: "updated", id: "T1", at: Math.floor(Date.now() / 1000) }] }));
     await expect(page.getByTestId("freshness-line")).toHaveText("연결 끊김", { timeout: 15_000 });
     await expect(page.locator(".bottombar")).toBeVisible({ visible: phoneViewport(page) });
     await page.screenshot({ path: info.outputPath(`talk-offline-${info.project.name}.png`) });

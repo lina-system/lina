@@ -180,7 +180,7 @@ export class SyntheticPushManager implements PushManagerLike {
 }
 export interface SyntheticPush { readonly enabled: boolean; readonly subscriptions: Map<string, PushSubscriptionRequest>; saves: number; removes: number; }
 
-const work = (kind: string, id: string): Omit<ChangeEvent, "at"> => ({ source: "work", kind, id });
+const work = (kind: string, id: string): Omit<ChangeEvent, "at"> => ({ source: "goals", kind, id });
 const okData = <T,>(data: T): WriteResult<T> => ({ ok: true, data: structuredClone(data) });
 const fail = (status: number, detail: string, code?: string): WriteResult<never> => ({ ok: false, status, detail, code });
 
