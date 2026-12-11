@@ -125,18 +125,11 @@ async fn unanswered_cards_and_clarify_flows() {
         );
     }
     // 3. Clarify options, recommend, limits, stop withdrawal, and multi-sentence refusal.
-    for (db, args_str, rec) in [
-        (
-            "talk_clarify",
-            r#"{"question": "Which day?", "choices": ["Monday", "Friday"]}"#,
-            None,
-        ),
-        (
-            "talk_clarify_recommend",
-            r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}"#,
-            Some("Friday"),
-        ),
-    ] {
+    for (db, args_str, rec) in [(
+        "talk_clarify_recommend",
+        r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}"#,
+        Some("Friday"),
+    )] {
         let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", args_str)]), says("I asked."), says("Friday it is.") };
         let (_db, m, core) = start_alpha(db, r);
         let (_, todo) = left_unanswered(&core).await;
@@ -159,7 +152,12 @@ async fn unanswered_cards_and_clarify_flows() {
         (
             "talk_clarify_recommend_refused",
             r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Sunday"}"#,
-            "recommend must be one of the choices, or be left out.",
+            "recommend must be one of the choices.",
+        ),
+        (
+            "talk_clarify_no_recommend",
+            r#"{"question": "Which day?", "choices": ["Monday", "Friday"]}"#,
+            "recommend is needed: the answer the work goes on with when nobody answers.",
         ),
     ] {
         let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", args_str)]), says("I will pick.") };
@@ -171,7 +169,7 @@ async fn unanswered_cards_and_clarify_flows() {
         assert!(on_person(&core).await.is_empty());
     }
     {
-        let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", r#"{"question": "Which day?"}"#)]), Reply::Hold(vec!["I asked.".into()]), says("Noted.") };
+        let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", r#"{"question": "Which day?", "recommend": "Friday"}"#)]), Reply::Hold(vec!["I asked.".into()]), says("Noted.") };
         let (_db, m, core) = start_alpha("talk_clarify_stop", r);
         let (mut stream, mut body) = (
             send(&core, "alpha", "Book the meeting.").await,
@@ -259,7 +257,7 @@ async fn approvals_yes_persistence_summary_and_agent_todos() {
     }
     {
         let cmd = asking();
-        let r = rs! { call1("call_run", "bash", cmd.clone()), says("I asked."), call1("call_clarify", "clarify", json!({"question": "Which day?"})), says("I asked."), call1("call_third", "bash", cmd), says("Sent.") };
+        let r = rs! { call1("call_run", "bash", cmd.clone()), says("I asked."), call1("call_clarify", "clarify", json!({"question": "Which day?", "recommend": "Monday"})), says("I asked."), call1("call_third", "bash", cmd), says("Sent.") };
         let (_db, m, core) = start_alpha("unanswered_card_kept", r);
         say(&core, "Send the report.").await;
         let app = opened(&core).await;
@@ -267,7 +265,7 @@ async fn approvals_yes_persistence_summary_and_agent_todos() {
         until_requests(&m, 4).await;
         let q = opened(&core).await;
         assert!(
-            q["title"] == "Which day?" && q["todo"].get("recommend").is_none() && ran(&core) == 0
+            q["title"] == "Which day?" && q["todo"]["recommend"] == "Monday" && ran(&core) == 0
         );
         ans_ok(&core, vs(&q, "id"), json!({"text": "Friday"})).await;
         let sent = until_requests(&m, 6).await;

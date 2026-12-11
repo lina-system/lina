@@ -232,6 +232,17 @@ impl Todo {
             if let Some(approval) = &self.approval {
                 goals::todo_approval(tx, todo, approval).await?;
             }
+            // Outside the gate the question goes ahead on its recommendation when nobody answers in time (lina#112).
+            let secret = matches!(
+                &self.key,
+                Key::Question {
+                    secret: Some(_),
+                    ..
+                }
+            );
+            if self.approval.is_none() && !self.judgement && !secret && !self.recommend.is_empty() {
+                goals::todo_wait(tx, todo, SystemTime::now() + goals::question_wait()).await?;
+            }
             point::card_asked_in(tx, *conversation, todo.0, asked_in).await?;
         }
         Ok(())

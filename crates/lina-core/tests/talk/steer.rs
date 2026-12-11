@@ -135,7 +135,7 @@ async fn typed_words_during_cards_queuing_and_kill_recovery() {
             (
                 "call_ask",
                 "clarify",
-                json!({"question": "Anything to bring?"}),
+                json!({"question": "Anything to bring?", "recommend": "Nothing"}),
             ),
             rs! { says("Understood.") },
             "The slides.",

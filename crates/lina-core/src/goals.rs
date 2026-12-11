@@ -49,7 +49,7 @@ pub use artifact::{
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after,
 };
-pub use drive::show_held;
+pub use drive::{go_ahead, show_held};
 pub use goal::{
     AreaSet, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add, goal_area,
     goal_area_by_person, goal_done, goal_done_by_person, goal_folders, goal_open, goal_rename,
@@ -77,8 +77,9 @@ pub use run::{
 };
 pub use todo::{
     Answer, Answered, EndedBy, Held, NewTodo, OpenedBy, Reopened, Revision, Same, Source,
-    goal_busy, todo_answer, todo_approval, todo_ask_again, todo_close, todo_held, todo_line,
-    todo_open, todo_release, todo_reopen, todo_revise, todo_same, todo_show, todos_due, todos_idle,
+    goal_busy, question_wait, todo_answer, todo_approval, todo_ask_again, todo_close, todo_default,
+    todo_held, todo_line, todo_open, todo_release, todo_reopen, todo_revise, todo_same, todo_show,
+    todo_wait, todos_default_due, todos_due, todos_idle, went_ahead,
 };
 
 macro_rules! id_types {

@@ -545,7 +545,11 @@ async fn stop_closes_open_cards_and_withdraws_them() {
     {
         let (db, m, core, card) = stopped(
             "talk_stop_question_card",
-            ("call_ask", "clarify", json!({"question": "Which day?"})),
+            (
+                "call_ask",
+                "clarify",
+                json!({"question": "Which day?", "recommend": "Monday"}),
+            ),
             vec![],
         )
         .await;
@@ -557,7 +561,11 @@ async fn stop_closes_open_cards_and_withdraws_them() {
     {
         let (_db, m, core, _card) = stopped(
             "talk_stop_card_withdrawn",
-            ("call_ask", "clarify", json!({"question": "Which day?"})),
+            (
+                "call_ask",
+                "clarify",
+                json!({"question": "Which day?", "recommend": "Monday"}),
+            ),
             rs! { says("Noted."), says("Yes.") },
         )
         .await;

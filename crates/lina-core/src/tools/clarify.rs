@@ -83,15 +83,20 @@ fn parse(args: &Value) -> Result<Parsed, String> {
         None
     } else {
         let t = arg_str(args, "recommend").trim();
+        let open = choices.is_empty() && !t.is_empty();
         Some(
             choices
                 .iter()
                 .find(|c| *c == t)
                 .cloned()
-                .ok_or("recommend must be one of the choices, or be left out.")?,
+                .or_else(|| open.then(|| t.to_owned()))
+                .ok_or("recommend must be one of the choices.")?,
         )
     };
     let judge = args["judgement"].as_bool().unwrap_or_default();
+    if recommend.is_none() && !judge {
+        return Err("recommend is needed: the answer the work goes on with when nobody answers. Only a judgement may leave it out.".into());
+    }
     let act = act(args, &choices)?;
     Ok((question.into(), choices, recommend, judge, act))
 }

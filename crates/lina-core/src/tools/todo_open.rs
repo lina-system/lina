@@ -1,5 +1,7 @@
 //! todo_open: opens or updates a to-do on the person, with optional card streaming or deferred hold.
 
+use std::time::SystemTime;
+
 use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -117,7 +119,12 @@ fn checked(a: &Arguments, with_person: bool) -> Result<Option<NaiveDate>, Value>
     } else if let Some(rec) = &a.recommend {
         ensure!(
             !rec.trim().is_empty() && (a.options.is_empty() || a.options.contains(rec)),
-            "recommend must be one of the options, or be left out"
+            "recommend must be one of the options"
+        );
+    } else {
+        ensure!(
+            a.options.is_empty() || a.judgement,
+            "a decision with options needs recommend, the option the work goes on with when nobody answers; only a judgement may leave it out"
         );
     }
     let bad = |d: &str| err(format!("due '{d}' is not a date of the form YYYY-MM-DD"));
@@ -230,12 +237,24 @@ async fn open(
                 .expect("a to-do with no once key always opens")
         }
     };
-    if held {
-        return Ok(
-            json!({"todo": todo.0, "shown": "at the next set time, or sooner when the goal has no other work"}),
-        );
+    // Outside the gate a question goes ahead on its recommendation (lina#112): at once in a goal's session, which
+    // stays open for the person, and from a conversation when nobody answers before the wait is over.
+    let go_on_with = (!args.judgement && !new.recommend.is_empty()).then_some(new.recommend);
+    if let Some(recommend) = go_on_with {
+        match &conv_goal {
+            Some(g) => goals::went_ahead(tx, g.id, todo, &args.what, recommend).await?,
+            None => goals::todo_wait(tx, todo, SystemTime::now() + goals::question_wait()).await?,
+        }
     }
-    card_res(tx, chat, conversation, todo, None).await
+    let mut out = if held {
+        json!({"todo": todo.0, "shown": "at the next set time, or sooner when the goal has no other work"})
+    } else {
+        card_res(tx, chat, conversation, todo, None).await?
+    };
+    if let (Some(_), Some(recommend)) = (&conv_goal, go_on_with) {
+        out["go_on_with"] = json!(recommend);
+    }
+    Ok(out)
 }
 
 async fn card_res(
