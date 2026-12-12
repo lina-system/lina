@@ -10,9 +10,10 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Days, NaiveDate, Timelike as _, Utc};
 use chrono_tz::Tz;
 use lina_core::goals::{
-    self, Check, EndedBy, Filter, GoalId, MachineId, NewRun, NewTask, NewTodo, OpenedBy, Reading,
-    RunId, Same, StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
+    self, Check, EndedBy, Filter, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, RunId, Same,
+    StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
 };
+use lina_core::nodes::{self, MachineId};
 use lina_core::permissions::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::push;
 use lina_core::settings::{self, SettingsEdit, SettingsWrite};
@@ -777,15 +778,15 @@ async fn plan_refuses_the_tool_subagent_whole_and_names_the_two_ways_left() {
 }
 
 async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
-    let g = |index, memory| goals::Gpu { index, memory };
+    let g = |index, memory| nodes::Gpu { index, memory };
     let gpus = vec![g(0, 4000), g(1, 16_000)];
-    let facts = goals::Facts {
-        os: goals::Os::Linux,
+    let facts = nodes::Facts {
+        os: nodes::Os::Linux,
         arch: "x86_64".into(),
         cpus: 32,
         memory: 128_000,
         gpus,
-        permissions: goals::Permissions::default(),
+        permissions: nodes::Permissions::default(),
         unconfined: vec![],
         user_setup: vec![],
         slots: 1,
@@ -795,10 +796,10 @@ async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
         hostname: String::new(),
     };
     shared(s, async |tx| {
-        goals::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;
+        nodes::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;
         let tok = format!("synthetic-token-{name}");
-        let m = goals::machine_join(tx, name, &tok).await?.unwrap();
-        goals::machine_seen(tx, m, tools, &facts).await?;
+        let m = nodes::machine_join(tx, name, &tok).await?.unwrap();
+        nodes::machine_seen(tx, m, tools, &facts).await?;
         Ok(m)
     })
     .await
@@ -1130,8 +1131,8 @@ async fn secret_queued(s: &Store, secrets: Vec<secrets::Entry>) -> RunId {
 async fn box_machine(s: &Store) -> String {
     let token = "synthetic-token-box".to_owned();
     shared(s, async |tx| {
-        goals::machine_invite(tx, "box", &AgentId::new(AGENT), "box", LEASE).await?;
-        goals::machine_join(tx, "box", &token).await
+        nodes::machine_invite(tx, "box", &AgentId::new(AGENT), "box", LEASE).await?;
+        nodes::machine_join(tx, "box", &token).await
     })
     .await;
     token
@@ -1669,7 +1670,7 @@ async fn a_held_judgement_is_shown_by_the_pass_once_its_goals_other_task_has_end
     let agent = AgentId::new(AGENT);
     let lease = Duration::from_secs(60);
     let cl = shared(&s, async |tx| {
-        let mc = goals::machine_invite(tx, "bench", &agent, "bench", lease)
+        let mc = nodes::machine_invite(tx, "bench", &agent, "bench", lease)
             .await?
             .unwrap();
         goals::run_claim(tx, mc, &["claude".to_owned()], &[], lease).await

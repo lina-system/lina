@@ -43,7 +43,10 @@ ARROWS = {
 }
 # Shared-platform modules under crates/lina-core/src (ARCHITECTURE.md, core domain rules) and the `public` tables each
 # owns. Only modules that hold their own tables are listed: this is table ownership, not new arrows.
-PLATFORM = {"scheduler": {("public", "routines"), ("public", "fires")}}
+PLATFORM = {
+    "scheduler": {("public", "routines"), ("public", "fires")},
+    "nodes": {("public", "nodes"), ("public", "node_asks")},
+}
 SRC = "crates/lina-core/src"
 MIGRATIONS = "services/store/migrations"
 ALLOWLIST = ".github/domain-boundary-allowlist.txt"

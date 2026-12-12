@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{GoalId, Grant, Kind, Os, RunId, TaskId, emit, exec_hit, goal_stop, lock, run};
+use super::{GoalId, Kind, RunId, TaskId, emit, exec_hit, goal_stop, lock, run};
 use crate::goals::node_tools;
+use crate::nodes::{Grant, Os};
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
 

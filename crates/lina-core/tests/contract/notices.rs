@@ -1,6 +1,6 @@
 //! Notices (lina#1655): one line an agent tells the person, never a to-do and never a card.
 
-use lina_core::goals;
+use lina_core::nodes;
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::{self, Notice};
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ async fn start_box(
     replies: Vec<Reply>,
 ) -> (super::support::Database, Store, Magpie, Core) {
     let (db, s) = setup_store(db).await;
-    sh! { s, |tx| goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", Duration::from_secs(600)).await?; goals::machine_join(tx, "box", "box-token").await?; Ok(()) };
+    sh! { s, |tx| nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "box", Duration::from_secs(600)).await?; nodes::machine_join(tx, "box", "box-token").await?; Ok(()) };
     let m = Magpie::start(replies);
     let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
     (db, s, m, c)
