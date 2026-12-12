@@ -130,8 +130,8 @@ describe("@ in the write field", () => {
     await waitFor(() => expect(options()).toHaveLength(SYNTHETIC_WORK_FILES.length));
     expect(asked).toHaveBeenLastCalledWith("ag-1", "", expect.anything());
     typeAt("본 것 @release");
+    await waitFor(() => expect(asked).toHaveBeenLastCalledWith("ag-1", "release", expect.anything()));
     await waitFor(() => expect(named([FIXTURE_REFERENCE])).toBe(true));
-    expect(asked).toHaveBeenLastCalledWith("ag-1", "release", expect.anything());
 
     typeAt("@https://example.com/a");
     await waitFor(() => expect(options().map((each) => each.textContent)).toEqual(["https://example.com/a"]));
@@ -191,6 +191,28 @@ describe("@ in the write field", () => {
     field.setSelectionRange(2, 2);
     fireEvent.compositionEnd(field);
     await waitFor(() => expect(asked).toHaveBeenLastCalledWith("ag-1", "릴", expect.anything()));
+  });
+
+  test("the list of an earlier word is not offered for a new word: Enter right after the change names nothing", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const answers = new Map<string, (files: string[]) => void>();
+    vi.spyOn(source, "talkReferences").mockImplementation((_agent, q) => new Promise<ReadResult<TalkReferences>>((resolve) => {
+      answers.set(q, (files) => resolve({ kind: "data", data: { files: files.map((path) => ({ path })) }, at: 0 }));
+    }));
+    const { field, chips, options, typeAt, named } = await openTalk(source);
+    typeAt("@read");
+    await waitFor(() => expect(answers.has("read")).toBe(true));
+    await act(async () => { answers.get("read")!(["README.md", "docs/read-me-first.md"]); await settle(); });
+    await waitFor(() => expect(named(["README.md", "docs/read-me-first.md"])).toBe(true));
+
+    // One more letter: what still fits the word stays while the core is asked again.
+    typeAt("@readm");
+    expect(named(["README.md"])).toBe(true);
+
+    typeAt("@deploy");
+    expect(options()).toHaveLength(0);
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(chips()).toHaveLength(0);
   });
 
   test("a late answer of an older query does not replace the list of a newer one", async () => {
