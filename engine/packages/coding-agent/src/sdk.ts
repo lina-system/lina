@@ -524,6 +524,12 @@ export interface CreateAgentSessionOptions {
 	spawns?: string;
 	/** Subagents run as this session narrowed, on the host's prompt, tools and limits (see {@link HostedSubagents}). */
 	hostedSubagents?: HostedSubagents;
+	/**
+	 * Applied to every final tool result last, after secret obfuscation: an executed tool's, after the extensions'
+	 * `tool_result` handlers, and the ones the loop makes itself (arguments its schema refused, an unknown tool, an
+	 * abort), which no extension's `tool_result` sees. Not to a streamed update of a running call.
+	 */
+	boundToolResult?: (result: AgentToolResult<unknown>) => AgentToolResult<unknown>;
 	/** User-authorized model agents inherited from the parent session for nested delegation. */
 	inheritedSessionAgents?: readonly AgentDefinition[];
 	/** User-authorized secrets inherited by a child, never loaded from unrelated sessions. */
@@ -4321,9 +4327,11 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		};
 		const prepareToolExecutionArguments = (args: Record<string, unknown>, toolName: string, tool?: AgentTool) =>
 			tool instanceof ExtensionToolWrapper ? args : prepareSecretArguments(secrets.obfuscator, args, toolName);
-		const transformToolResult = (result: AgentToolResult<unknown>) => {
+		const transformToolResult = (result: AgentToolResult<unknown>, _toolName: string, partial?: boolean) => {
 			const obfuscator = secrets.obfuscator;
-			return obfuscator?.obfuscates() ? obfuscateToolResult(obfuscator, result) : result;
+			const safe = obfuscator?.obfuscates() ? obfuscateToolResult(obfuscator, result) : result;
+			// A streamed update of a running call is not yet masked by the extensions and never reaches the model.
+			return options.boundToolResult && !partial ? options.boundToolResult(safe) : safe;
 		};
 		const sanitizeToolText = (text: string) => secrets.obfuscator?.obfuscate(text) ?? text;
 		let mainRequestProvider: string | undefined;
