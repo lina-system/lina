@@ -4,9 +4,10 @@ import type { SideItem } from "./side";
 
 export type ListName = "settings" | "talks" | "todos" | "desk" | "nodes";
 export type TodoPanel = { readonly kind: "chat"; readonly agent: string; readonly card?: string } | { readonly kind: "detail"; readonly id: string };
+export type MessageTarget = { readonly session: string; readonly id: string };
 export type Route =
   | { readonly name: "home" } | { readonly name: Exclude<ListName, "todos"> } | { readonly name: "todos"; readonly panel?: TodoPanel }
-  | { readonly name: "goal" | "item"; readonly id: string } | { readonly name: "talk"; readonly id: string; readonly side?: SideItem; readonly card?: string }
+  | { readonly name: "goal" | "item"; readonly id: string } | { readonly name: "talk"; readonly id: string; readonly side?: SideItem; readonly card?: string; readonly message?: MessageTarget }
   | { readonly name: "setting"; readonly page: string } | { readonly name: "report"; readonly id: string; readonly version?: number }
   | { readonly name: "file"; readonly repo: string; readonly path: string } | { readonly name: "result"; readonly run: string; readonly path: string };
 
@@ -52,6 +53,8 @@ function sideOf(rest: readonly string[], query: URLSearchParams): SideItem | und
 }
 function talkRoute(id: string, rest: readonly string[], query: URLSearchParams): Route {
   const goal = query.get("goal"), card = query.get("card"), side = sideOf(rest, query) ?? (rest.length === 0 && goal ? ({ kind: "item", id: goal } as const) : undefined);
+  const session = query.get("session"), message = query.get("message");
+  if (session && message && !side && !card) return { name: "talk", id, message: { session, id: message } };
   return { name: "talk", id, ...(side ? { side } : {}), ...(card ? { card } : {}) };
 }
 function sidePath(side: SideItem): { path: string; query: Record<string, string> } {
@@ -66,7 +69,7 @@ export function href(route: Route): string {
   switch (route.name) {
     case "home": return "#/";
     case "setting": return `#/settings/${segs(...route.page.split("/"))}`;
-    case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
+    case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}), ...(route.message ? { session: route.message.session, message: route.message.id } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
     case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}`;
     case "result": return `#/runs/${segs(route.run, ...route.path.split("/"))}`;
     case "report": return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;
@@ -133,7 +136,10 @@ const listeners = new Set<(direction?: Direction) => void>();
 export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction } = {}): void {
   const hash = typeof to === "string" ? to : href(to), current = readState();
   window.history.replaceState({ ...current, scroll: readScroll() }, "");
-  if (hash === currentHash() && !options.replace) return;
+  if (hash === currentHash() && !options.replace) {
+    if (typeof to !== "string" && to.name === "talk" && to.message) for (const listener of listeners) listener("none");
+    return;
+  }
   const stack = options.replace ? [...current.stack.slice(0, -1), hash] : [...current.stack, hash];
   window.history[options.replace ? "replaceState" : "pushState"]({ stack, scroll: {} } satisfies NavState, "", hash);
   const direction = options.direction ?? directionOf(current.stack, stack);
@@ -152,7 +158,7 @@ export function useNav(): { route: Route; state: NavState; hash: string } {
   useEffect(() => {
     const update = (direction?: Direction) => {
       const next = read();
-      if (next.hash === shown.current.hash && next.state.stack.length === shown.current.state.stack.length) return;
+      if (next.hash === shown.current.hash && next.state.stack.length === shown.current.state.stack.length && !(next.route.name === "talk" && next.route.message && direction === "none")) return;
       const way = direction ?? directionOf(shown.current.state.stack, next.state.stack);
       shown.current = next;
       motion(way, () => new Promise<void>((resolve) => { if (committed.current === shown.current) return resolve(); settle.current?.(); settle.current = resolve; setNav(shown.current); }));

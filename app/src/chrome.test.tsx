@@ -2,12 +2,12 @@ import { act, cleanup, fireEvent, render, waitFor, within, type RenderResult } f
 import { render as preactRender } from "preact";
 import { useState } from "preact/hooks";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { ITEMS_PATH, routePath, BOARD_BASE } from "./api/client";
+import { ITEMS_PATH, routePath, BOARD_BASE, type TalkSearch } from "./api/client";
 import { App } from "./app";
 import { Boot } from "./boot";
 import { HttpSource, type AppLabel } from "./data/http-source";
 import { LIVE_SETTLE_MS } from "./data/live";
-import type { ReportImage } from "./data/source";
+import type { ReadResult, ReportImage } from "./data/source";
 import { Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
 import { TOKEN_KEY } from "./data/token";
@@ -16,6 +16,7 @@ import { KoreanInput } from "./korean-input";
 import type { CardRow } from "./model";
 import { noticeTag, type OpenRequest, type PushHost } from "./push";
 import { FAKE_TIMERS, setWide } from "./test/helpers";
+import { dateClock } from "./time";
 import { AgentMark, cardTime, Ctx, type AppContext } from "./ui/parts";
 import { W } from "./words";
 
@@ -406,5 +407,185 @@ describe("KoreanInput, cardTime & AgentMark", () => {
     expect(c2.read).toHaveLength(1);
     mEarly.view.unmount();
     await waitFor(() => expect(c2.released).toEqual(["blob:picture-1"]));
+  });
+});
+
+describe("search palette: visible conversations", () => {
+  type Found = ReadResult<TalkSearch>;
+  type Match = TalkSearch["matches"][number];
+  const found = (...matches: Match[]): Found => ({ kind: "data", at: 0, data: { matches } });
+  const match = (agent: string, preview: string, extra: Partial<Match> = {}): Match => ({ agent, session_id: "sess-raw-1", id: "msg-raw-1", timestamp: new Date(2026, 2, 5, 14, 7).getTime() / 1000, preview, ...extra });
+  const deferred = () => { let resolve!: (r: Found) => void; const promise = new Promise<Found>((r) => { resolve = r; }); return { promise, resolve }; };
+
+  const openPalette = async (source: SyntheticSource) => {
+    setWide(false);
+    window.history.replaceState(null, "", "/app/#/talk");
+    const view = render(<App store={new Store(source)} />);
+    await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
+    fireEvent.click(view.getByTestId("chat-search"));
+    const field = await waitFor(() => { const f = document.querySelector<HTMLInputElement>("[data-testid=search-palette] input"); expect(f).not.toBeNull(); return f!; });
+    const type = (value: string) => fireEvent.input(field, { target: { value } });
+    const kinds = () => view.queryAllByTestId("search-row").map((row) => row.getAttribute("data-kind"));
+    return { view, type, kinds };
+  };
+  const newSource = () => new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+
+  test("conversation rows follow local rows with agent, label, date and time, and preview, then open the hit", async () => {
+    const source = newSource(), [a, b] = source.scene.agents.agents;
+    const search = vi.spyOn(source, "searchTalk").mockResolvedValue(found(match(b.id, "preview text one"), match("ag-gone", "preview of an unlisted agent", { id: "msg-raw-2" })));
+    const { view, type, kinds } = await openPalette(source);
+    type(a.name);
+    await waitFor(() => expect(kinds()).toContain("talk"));
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(search).toHaveBeenCalledWith(a.name, expect.any(AbortSignal));
+    const all = kinds(), first = all.indexOf("talk");
+    expect(first).toBeGreaterThan(0);
+    expect(all.slice(0, first)).toContain("agent");
+    expect(all.slice(first)).toEqual(["talk"]);
+    const row = view.getAllByTestId("search-row")[first];
+    expect(row.textContent).toContain(b.name);
+    expect(row.textContent).toContain(W.talk);
+    expect(row.textContent).toContain(dateClock(match(b.id, "").timestamp));
+    expect(row.textContent).toContain("preview text one");
+    for (const raw of ["sess-raw-1", "msg-raw-1", b.id, "ag-gone", "preview of an unlisted agent"]) expect(document.body.textContent).not.toContain(raw);
+    fireEvent.click(row);
+    expect(view.queryByTestId("search-palette")).toBeNull();
+    expect(window.location.hash).toBe(`#/talk/${b.id}?session=sess-raw-1&message=msg-raw-1`);
+    await waitFor(() => expect(view.getByTestId("no-turns").textContent).toBe(W.historyFailed));
+    expect(view.queryByText("preview text one")).toBeNull();
+  });
+
+  test("a repeated selection checks the open chat again and clears the message when access ends", async () => {
+    const source = newSource(), agent = source.scene.agents.agents[0];
+    const history = vi.spyOn(source, "agentTalkHistory");
+    const open = async () => {
+      fireEvent.click(view.getByTestId("chat-search"));
+      const field = within(view.getByTestId("search-palette")).getByRole("textbox");
+      fireEvent.input(field, { target: { value: "phrase" } });
+      fireEvent.click(await view.findByText("preview phrase"));
+    };
+    vi.spyOn(source, "searchTalk").mockResolvedValue(found(match(agent.id, "preview phrase")));
+    history.mockResolvedValue({ kind: "data", at: 0, data: { agent: agent.id, session_id: "sess-raw-1", messages: [
+      { role: "assistant", content: "first phrase", id: "msg-raw-1", timestamp: 123 },
+      { role: "assistant", content: "second phrase", id: "msg-raw-2", timestamp: 124 },
+    ] } });
+    setWide(true);
+    window.history.replaceState(null, "", `/app/#/talk/${agent.id}`);
+    const view = render(<App store={new Store(source)} />);
+    await within(view.getByTestId("agent-talk")).findByText("second phrase");
+    await open();
+    await waitFor(() => expect(view.container.querySelector("[data-search-hit]")?.textContent).toBe("first phrase"));
+    history.mockResolvedValue({ kind: "failed", at: 0, denied: true, offline: false });
+    await open();
+    await waitFor(() => expect(view.getByTestId("no-turns").textContent).toBe(W.historyFailed));
+    expect(view.container.querySelector("[data-search-hit]")).toBeNull();
+    expect(view.queryByText("first phrase")).toBeNull();
+    expect(view.queryByText("second phrase")).toBeNull();
+  });
+
+  test.each(["before leaving", "on arrival"])("a chat that disappears %s leaves the other chat's draft intact", async (when) => {
+    const source = newSource(), [a, b] = source.scene.agents.agents;
+    vi.spyOn(source, "searchTalk").mockResolvedValue(found(match(b.id, "other preview")));
+    const history = source.agentTalkHistory.bind(source);
+    let allowOnce = false;
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(async (id) => {
+      if (id !== b.id) return history(id);
+      if (!allowOnce) return { kind: "missing", at: 0 };
+      allowOnce = false;
+      return { kind: "data", at: 0, data: { agent: b.id, session_id: "sess-raw-1", messages: [{ role: "assistant", id: "msg-raw-1", content: "other private message", timestamp: 123 }] } };
+    });
+    setWide(true);
+    window.history.replaceState(null, "", `/app/#/talk/${a.id}`);
+    const store = new Store(source), view = render(<App store={store} />);
+    const chat = within(view.getByTestId("agent-talk"));
+    await chat.findByTestId("talk-reply");
+    fireEvent.input(chat.getByRole("textbox"), { target: { value: "unsent words" } });
+    fireEvent.click(view.getByTestId("chat-search"));
+    fireEvent.input(within(view.getByTestId("search-palette")).getByRole("textbox"), { target: { value: "other" } });
+    const row = await view.findByText("other preview");
+    allowOnce = when === "on arrival";
+    fireEvent.click(row);
+    if (when === "on arrival") {
+      await view.findByTestId("no-turns");
+      expect(view.queryByText("other private message")).toBeNull();
+      expect(view.queryByDisplayValue("unsent words")).toBeNull();
+      window.history.back();
+      await view.findByDisplayValue("unsent words");
+    } else {
+      await view.findByTestId("search-failed");
+      fireEvent.click(view.getByTestId("search-close"));
+    }
+    expect(view.queryByText("other preview")).toBeNull();
+    expect(window.location.hash).toBe(`#/talk/${a.id}`);
+    expect(store.denied).toBe(false);
+    expect(view.getByDisplayValue("unsent words")).toBeTruthy();
+    expect(view.getByTestId("talk-reply")).toBeTruthy();
+  });
+
+  test("waits for a pause in typing, aborts the older query, and never shows an older answer", async () => {
+    const source = newSource(), b = source.scene.agents.agents[1];
+    const answers = new Map<string, ReturnType<typeof deferred>>(["zzq", "zzqq", "zzqqq"].map((q) => [q, deferred()]));
+    const search = vi.spyOn(source, "searchTalk").mockImplementation((q) => answers.get(q)!.promise);
+    const { view, type, kinds } = await openPalette(source);
+    type("zzq");
+    expect(search).not.toHaveBeenCalled();
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
+    answers.get("zzq")!.resolve(found(match(b.id, "first preview")));
+    await view.findByText("first preview");
+
+    type("zzqq");
+    await waitFor(() => expect(view.queryByText("first preview")).toBeNull());
+    expect(view.queryByTestId("search-none")).toBeNull();
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+    const signal = search.mock.calls[1][1]!;
+    expect(signal.aborted).toBe(false);
+
+    type("zzqqq");
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(3));
+    expect(signal.aborted).toBe(true);
+    await act(async () => answers.get("zzqqq")!.resolve(found(match(b.id, "newest preview"))));
+    await view.findByText("newest preview");
+    await act(async () => answers.get("zzqq")!.resolve(found(match(b.id, "stale preview"))));
+    expect(view.queryByText("stale preview")).toBeNull();
+    expect(kinds()).toEqual(["talk"]);
+  });
+
+  test("a failed search shows its own line, keeps local rows, hides the error and clears on the next query", async () => {
+    const source = newSource(), a = source.scene.agents.agents[0];
+    const offline = deferred();
+    const search = vi.spyOn(source, "searchTalk").mockImplementation(async (q) => {
+      if (q === a.name || q === "zzfail") return { kind: "failed", offline: false, at: 0 };
+      if (q === "zzoffline") return offline.promise;
+      if (q === "zzthrow") throw new Error("secret-detail-xyz");
+      return q === "zzmissing" ? { kind: "missing", at: 0 } : found();
+    });
+    const { view, type, kinds } = await openPalette(source);
+    type(a.name);
+    await waitFor(() => expect(view.getByTestId("search-failed").textContent).toBe(W.readFailed()));
+    expect(kinds()).toContain("agent");
+    expect(view.queryByTestId("search-none")).toBeNull();
+
+    type("zzfail");
+    await waitFor(() => expect(view.getByTestId("search-failed").textContent).toBe(W.readFailed()));
+    expect(kinds()).toEqual([]);
+    expect(view.queryByTestId("search-none")).toBeNull();
+
+    type("zzoffline");
+    await waitFor(() => expect(view.queryByTestId("search-failed")).toBeNull());
+    await waitFor(() => expect(search).toHaveBeenCalledWith("zzoffline", expect.any(AbortSignal)));
+    await act(async () => offline.resolve({ kind: "failed", offline: true, at: 0 }));
+    await waitFor(() => expect(view.getByTestId("search-failed").textContent).toBe(W.offline));
+
+    type("zzthrow");
+    await waitFor(() => expect(view.getByTestId("search-failed").textContent).toBe(W.readFailed()));
+    expect(document.body.textContent).not.toContain("secret-detail-xyz");
+
+    for (const q of ["zzmissing", "zzempty"]) {
+      type(q);
+      await waitFor(() => expect(view.getByTestId("search-none").textContent).toBe(W.searchNone));
+      expect(view.queryByTestId("search-failed")).toBeNull();
+      type(`${q}-next`);
+      await waitFor(() => expect(view.queryByTestId("search-none")).toBeNull());
+    }
   });
 });

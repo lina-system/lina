@@ -1,6 +1,8 @@
 //! What the history of a conversation shows: its stored messages in the order they were said, the questions its calls
 //! put to the person, and the messages of its running turn that those do not show yet.
 
+pub(crate) mod search;
+
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};

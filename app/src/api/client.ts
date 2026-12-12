@@ -52,6 +52,7 @@ export const finalItems = (limit: number = FINAL_LIMIT) => `final:${limit}`, con
 export const noticeReadPath = (id: string) => `${BOARD_BASE}/notices/${encodeURIComponent(id)}/read`, noticesBefore = (id: string) => `before:${id}`;
 export const answerPath = (id: string) => itemAction(id, "answer"), reopenPath = (id: string) => itemAction(id, "reopen"), titlePath = (id: string) => itemAction(id, "title");
 export type EventsTicket = { ticket: string; expires_in: number };
+export type TalkSearch = Talk["schemas"]["TalkSearch"];
 export type TalkRequest = JsonBody<TalkPaths["/goals/items/{item_id}/talk"]["post"]>;
 export type ClientName = Talk["parameters"]["Client"];
 export const CLIENT_HEADER = "X-Lina-Client";

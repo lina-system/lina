@@ -1,6 +1,7 @@
 import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
+import type { TalkSearch } from "../api/client";
 import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
@@ -539,6 +540,19 @@ export class SyntheticSource implements Source {
     const card = this.scene.agents.agents.find((e) => e.id === agent);
     if (card) card.last_message_at = nowSeconds();
     this.changed({ source: "talk", kind: "message", id: agent });
+  }
+
+  async searchTalk(query: string, _signal?: AbortSignal): Promise<ReadResult<TalkSearch>> {
+    const matches: TalkSearch["matches"] = [], needle = query.trim().toLowerCase();
+    for (const { id: agent } of this.scene.agents.agents) {
+      for (const message of this.agentHistory(agent)) {
+        if (!message.id || message.timestamp === null || message.answers || message.ref || (message.role !== "user" && message.role !== "assistant")) continue;
+        const preview = message.forwarded?.map((part) => part.text).join("\n") ?? message.text ?? message.content.replace(`${APP_FIRST_LINE}\n`, "");
+        if (needle && preview.toLowerCase().includes(needle)) matches.push({ agent, session_id: `app-${agent}`, id: message.id, timestamp: message.timestamp, preview });
+      }
+    }
+    matches.sort((a, b) => b.timestamp - a.timestamp);
+    return { kind: "data", data: { matches: matches.slice(0, 50) }, at: nowSeconds() };
   }
 
   async agentTalkHistory(agent: string): Promise<ReadResult<AgentTalkHistory>> {

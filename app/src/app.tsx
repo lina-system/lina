@@ -21,7 +21,7 @@ import { ItemScreen } from "./screens/details";
 import { NodesScreen } from "./screens/nodes";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
 import { SidePanel } from "./screens/side-panel";
-import { AgentTalk, TalkHead, TalkPanelButton } from "./screens/talk";
+import { AgentTalk, clearPreviews, TalkHead, TalkPanelButton } from "./screens/talk";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
@@ -81,7 +81,7 @@ function Screen({ route }: { route: Route }) {
     case "talks": return <NoChat />;
     case "desk": return <DeskScreen />;
     case "nodes": return <NodesScreen />;
-    case "talk": return <AgentTalk key={route.id} agent={route.id} card={route.card} />;
+    case "talk": return <AgentTalk key={route.id} agent={route.id} card={route.card} message={route.message} />;
     case "settings": return <SettingsScreen />;
     case "setting": return <SettingPage page={route.page} />;
     case "goal": case "item": return <ItemScreen id={route.id} />;
@@ -209,12 +209,18 @@ function WideFrame({ route, tab, title, titleNode, tools, panesRef, panesClass, 
   );
 }
 
-function TalkShell({ route }: { route: Route }) {
+function TalkShell({ route, drawn }: { route: Route; drawn: boolean }) {
   const { model, store } = useApp(), side = useSideNav(), agent = route.name === "talk" ? route.id : null, panes = useRef<HTMLDivElement>(null), inspector = useInspectorWidth(panes);
+  const previous = useRef(route), target = route.name === "talk" ? route.message : undefined;
+  const held = target && !drawn && previous.current.name === "talk" && previous.current.id !== agent ? previous.current : null;
+  useLayoutEffect(() => { if (!target || drawn) previous.current = route; }, [route, target, drawn]);
   const open = agent !== null && side.stackOf(agent).length > 0, drag = useSheetDrag(() => agent !== null && side.close(agent), open && !inspector.fits && agent ? agent : ""), title = titleOf(route, model, store);
   return (
     <WideFrame route={route} tab="talk" titleNode={agent ? <TalkHead agent={agent} /> : <ToolbarName title={title} />} tools={agent ? <TalkPanelButton agent={agent} /> : null} panesRef={panes} panesClass="talk-panes" panesStyle={open && inspector.fits ? { "--inspector": `${inspector.width}px` } : undefined} after={agent && open && !inspector.fits ? <SidePanel agent={agent} form="sheet" drag={drag} /> : null}>
-      <section class="pane talk-pane" aria-label={title}>{agent ? <AgentTalk key={agent} agent={agent} card={route.name === "talk" ? route.card : undefined} /> : <NoChat />}</section>
+      <section class="pane talk-pane" aria-label={title}>
+        {held && <AgentTalk key={held.id} agent={held.id} card={held.card} message={held.message} suspended />}
+        {agent ? <AgentTalk key={agent} agent={agent} card={route.name === "talk" ? route.card : undefined} message={target} /> : <NoChat />}
+      </section>
       {agent && open && inspector.fits ? <SidePanel agent={agent} form="aside" handle={inspector.handle} /> : null}
     </WideFrame>
   );
@@ -310,7 +316,10 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req))), notices = store.get("notices")?.notices;
   useEffect(() => push.tell(notices), [notices]);
   const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
-  useLayoutEffect(() => (entry ? undefined : startLive(store)), [store, entry]);
+  useLayoutEffect(() => {
+    if (entry) clearPreviews(store.source);
+    else return startLive(store);
+  }, [store, entry]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
   useEffect(() => { if (nav.route.name !== "settings" && nav.route.name !== "setting") settingsEdits.editRules(false); }, [nav.route.name]);
   useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
@@ -332,7 +341,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   if (entry) return <TokenEntry store={store} onKept={setKept} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}>
-      {wide && !WORK_ONLY && tabOf(base) === "talk" && !isFrame(nav.route) ? <TalkShell route={nav.route} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
+      {wide && !WORK_ONLY && tabOf(base) === "talk" && !isFrame(nav.route) ? <TalkShell route={nav.route} drawn={drawn === shown} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
     </SeenCtx.Provider></SideNavCtx.Provider><Toast />{WORK_ONLY ? null : <RollbackSheet />}</SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
   );
 }
