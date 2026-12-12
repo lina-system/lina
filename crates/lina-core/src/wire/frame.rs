@@ -182,9 +182,6 @@ pub struct Open {
     /// Skill variables passed on top of the cleared command environment.
     #[serde(skip_serializing_if = "CommandEnv::is_empty")]
     pub env: CommandEnv,
-    /// Prefix count of stored lines belonging to ended turns (deterministically truncated).
-    #[serde(skip_serializing_if = "is_zero")]
-    pub ended_lines: usize,
     /// What the subagents of a turn may spend (crate::talk::subagent).
     pub subagents: Subagents,
     /// The agents `task` offers beside the engine's own.
@@ -210,10 +207,6 @@ pub struct Agent {
     pub name: String,
     pub description: String,
     pub prompt: String,
-}
-
-fn is_zero(count: &usize) -> bool {
-    *count == 0
 }
 
 /// Command environment variables; values are secrets, so Debug prints only keys.

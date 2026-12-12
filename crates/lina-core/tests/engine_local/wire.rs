@@ -88,7 +88,6 @@ fn core_frame(kind: &str) -> ToEngine {
                     "DEPLOY_TOKEN".into(),
                     "invented-token".into(),
                 )])),
-                ended_lines: 12,
                 subagents: Subagents {
                     depth: 1,
                     at_once: 4,

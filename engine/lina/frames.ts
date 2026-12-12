@@ -32,7 +32,7 @@ export interface AgentSpec { name: string; description: string; prompt: string }
 export interface OpenFrame {
 	type: "open"; version: number; system_prompt: string; tools: HostToolSpec[]; models: ModelSpec[];
 	model: string; effort: Effort; session: string; mcp_servers: McpServerSpec[]; tool_limit: number; result_max: number;
-	env: Record<string, string>; ended_lines: number; subagents: SubagentLimits; agents: AgentSpec[];
+	env: Record<string, string>; subagents: SubagentLimits; agents: AgentSpec[];
 }
 
 export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[]; may_end_empty?: boolean }
@@ -188,7 +188,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		type: "open", version, system_prompt: str(frame, "system_prompt"), tools, models,
 		model: str(frame, "model"), effort: effort as Effort, session: req(frame, "session", isFolderName, "a name of letters, digits and hyphens that starts with a letter or digit"),
 		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"), result_max: resultMax(frame),
-		env: { ...opt(frame, "env", isStringMap, "an object of strings") }, ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
+		env: { ...opt(frame, "env", isStringMap, "an object of strings") },
 		subagents: parseSubagents(frame), agents: parseAgents(frame),
 	};
 }

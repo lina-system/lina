@@ -24,7 +24,6 @@ import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
-import { createEndedResultsExtension, endedResults } from "./ended";
 import {
 	type CoreFrame, type Effort, type EngineFrame, FrameError, type MaskedFrame, nonNegativeMs, type OpenFrame,
 	type ReadFrame, retryAfterMs, type RetryFrame, type SayFrame, sendFrame, type SettledError, type ToolResultFrame, type VerdictFrame,
@@ -162,7 +161,6 @@ export class Engine {
 					createTurnBudgetExtension(() => gate.spent, open.subagents.turn_requests),
 					createAskExtension(hostToolNames, verdicts, gate), createDepthExtension(open.subagents.depth), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched),
-					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
 				sessionManager, ...DISKLESS_SESSION_OPTIONS, ...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
 				hasUI: false, autoTitle: false, cacheWarming: "off", noDateCwdReminder: true,

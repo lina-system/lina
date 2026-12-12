@@ -740,7 +740,6 @@ async fn launch(
         tool_limit: services.tool_limit.as_secs(),
         result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
-        ended_lines: base,
         subagents: subagent::LIMITS,
         agents: Vec::new(),
     };
