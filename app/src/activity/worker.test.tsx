@@ -91,6 +91,7 @@ test("run changes abort stale reads and drop previous text, missing and refused 
   const reads = vi.spyOn(source, "runActivity").mockReturnValueOnce(pending.promise).mockResolvedValueOnce(batch(text(1, "new run")))
     .mockResolvedValueOnce({ kind: "missing", at }).mockResolvedValueOnce({ kind: "failed", denied: true, offline: false, at });
   const view = render(<WorkerActivity task={task} store={store} />);
+  expect(view.queryByRole("button")).toBeNull();
   task.task.runs = [{ ...run, run: "second" }];
   view.rerender(<WorkerActivity task={task} store={store} />);
   await view.findByText("new run");
@@ -100,6 +101,8 @@ test("run changes abort stale reads and drop previous text, missing and refused 
   expect(view.queryByText("old run")).toBeNull();
   await act(async () => store.runsChanged());
   await view.findByText(W.notFound);
+  expect(view.getByRole("status").textContent).toContain(run.line);
+  expect(view.queryByRole("button")).toBeNull();
   expect(view.queryByText("new run")).toBeNull();
   await act(async () => store.runsChanged());
   await view.findByText(W.appTokenRefused);
@@ -129,7 +132,7 @@ test("empty runs show just progress and a single stop while running, and no cont
   const view = await openApp(`#/items/${task.id}`, { source });
   const activity = view.getByRole("region", { name: W.runs });
   const region = within(activity);
-  expect(region.queryAllByRole("button")).toHaveLength(1);
+  expect(await region.findAllByRole("button")).toHaveLength(1);
   expect(activity.querySelector("details, ul")).toBeNull();
   fireEvent.click(region.getByRole("button", { name: W.talkStop }));
   await waitFor(() => expect(region.queryByRole("button")).toBeNull());
@@ -149,7 +152,14 @@ test("activity reads and stop use the app token, a fresh cursor request and the 
   const signal = new AbortController().signal;
   expect(await source.runActivity("a/b", 10, signal)).toMatchObject({ kind: "data", data: [text(12, "done")] });
   expect(await source.runActivity("a/b", 10, signal)).toMatchObject({ kind: "failed", denied: true });
-  expect(await source.cancelRun("a/b")).toEqual({ ok: true, data: null });
+  const fixture = scene();
+  const transport = vi.spyOn(fixture.source, "cancelRun").mockImplementation(source.cancelRun);
+  fixture.run.run = "a/b";
+  const view = render(<WorkerActivity store={fixture.store} task={fixture.task} />);
+  fireEvent.click(await view.findByRole("button", { name: W.talkStop }));
+  await waitFor(() => expect(transport).toHaveBeenCalledExactlyOnceWith("a/b"));
+  expect(requests[2].body).toBeNull();
+  expect(new URL(requests[2].url).searchParams.has("retry_silent")).toBe(false);
   expect(requests.map((r) => [r.method, r.url.replace("https://example.org", "")])).toEqual([
     ["GET", "/api/lina/runs/a%2Fb/activity?after=10"], ["GET", "/api/lina/runs/a%2Fb/activity?after=10"], ["POST", "/api/lina/runs/a%2Fb/cancel"],
   ]);
@@ -177,25 +187,29 @@ test("the last usage per model, sources and proof are visible with raw output fo
   for (const value of ["topic", "result.txt", "proof.png", "totals"]) expect(view.getByText(value)).toBeTruthy();
 });
 
-test("older retries still render and new retries name the right agent and reason", () => {
+test("retries require an agent ID and show each reason with the requested model ID", () => {
   const { run } = scene();
-  const agent = (seq: number, id: string, state: string): ActivityLine => ({ seq, at, kind: "subagent", data: { id, agent: `editor ${id}`, model: `model ${id}`, state, tokens: 1 } });
+  const agent = (seq: number, id: string, state: "start" | "failed"): ActivityLine => ({ seq, at, kind: "subagent", data: { id, agent: `editor ${id}`, model: `model ${id}`, state, tokens: 1 } });
   const lines: ActivityLine[] = [
-    { seq: 1, at, kind: "retry", data: { from: "a", to: "b", reason: "timeout" } },
-    agent(2, "1", "start"), agent(3, "2", "start"), agent(4, "3", "start"),
-    { seq: 5, at, kind: "retry", data: { id: "1", from: "b", to: "c", reason: "unreachable" } },
+    agent(1, "1", "start"), agent(2, "2", "start"), agent(3, "3", "start"),
+    { seq: 4, at, kind: "retry", data: { id: "1", from: "a", to: "b", reason: "check_failed" } },
+    { seq: 5, at, kind: "retry", data: { id: "1", from: "b", to: "c", reason: "unavailable" } },
     { seq: 6, at, kind: "retry", data: { id: "2", from: "c", to: "d", reason: "check_failed" } },
     { seq: 7, at, kind: "retry", data: { id: "3", from: "b", to: "d", reason: "low_confidence" } },
-    agent(8, "2", "end"), agent(9, "3", "failed"), agent(10, "4", "running"), agent(11, "5", "done"),
+    { seq: 8, at, kind: "subagent", data: { id: "2", agent: "editor 2", state: "end", model: "requested-id", tokens: 34 } },
+    agent(9, "3", "failed"),
   ];
   expect(activityBatch(lines, 0)).toBe(true);
-  expect(activityBatch([{ seq: 1, at, kind: "retry", data: { id: 1, from: "a", to: "b", reason: "timeout" } }], 0)).toBe(false);
+  const retry = { from: "a", to: "b", reason: "unavailable" };
+  for (const data of [retry, { ...retry, id: 1 }, { ...retry, id: "1", reason: "timeout" }]) {
+    expect(activityBatch([{ seq: 1, at, kind: "retry", data }], 0)).toBe(false);
+  }
   const view = render(<ActivityDetails run={run} lines={lines} />);
-  for (const value of ["a → b · timeout", "editor 1 · b → c · 모델에 연결 안 됨", "editor 2 · c → d · 검사 실패", "editor 3 · b → d · 확신 부족"]) {
+  for (const value of ["editor 1 · a → b · 검사 실패", "editor 1 · b → c · 모델 사용 불가", "editor 2 · c → d · 검사 실패", "editor 3 · b → d · 확신 부족"]) {
     expect(view.container.textContent).toContain(value);
   }
-  for (const value of ["진행 중 · model 1", "완료 · model 2", "실패 · model 3", "진행 중 · model 4", "완료 · model 5"]) expect(view.getByText(value)).toBeTruthy();
-  expect(view.queryByText("진행 중 · model 2")).toBeNull();
+  for (const value of ["진행 중 · 요청 모델 model 1", "완료 · 요청 모델 requested-id", "실패 · 요청 모델 model 3"]) expect(view.getByText(value)).toBeTruthy();
+  expect(view.queryByText(/model 2/)).toBeNull();
 });
 
 test("activity corners use shared radius tokens", () => {

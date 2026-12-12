@@ -13,10 +13,10 @@ export function WorkerActivity({ store, task }: { store: Store; task: TaskItem }
   return run && !store.denied ? <Session key={run.run} store={store} taskId={task.id} run={run} /> : null;
 }
 
-type Activity = { lines: ActivityLine[]; error?: "missing" | "failed" | "denied" };
+type Activity = { lines: ActivityLine[]; state: "loading" | "ready" | "missing" | "failed" | "denied" };
 
 function useActivity(store: Store, taskId: string, run: string) {
-  const [activity, show] = useState<Activity>({ lines: [] });
+  const [activity, show] = useState<Activity>({ lines: [], state: "loading" });
   useLayoutEffect(() => {
     const controller = new AbortController();
     let lines: ActivityLine[] = [], reading = false, again = false, attempt = 0;
@@ -29,20 +29,20 @@ function useActivity(store: Store, taskId: string, run: string) {
       if (controller.signal.aborted) return;
       reading = false;
       if (result.kind === "failed" && result.denied) {
-        show({ lines: [], error: "denied" });
+        show({ lines: [], state: "denied" });
         store.credentialRefused();
         return;
       }
       if (result.kind === "missing") {
         lines = [];
-        show({ lines, error: "missing" });
+        show({ lines, state: "missing" });
       } else if (result.kind === "failed") {
-        show({ lines, error: "failed" });
+        show({ lines, state: "failed" });
         retry = window.setTimeout(read, backoffMs(attempt++, Math.random));
       } else {
         attempt = 0;
         if (result.kind === "data" && result.data.length) lines = appendActivity(lines, result.data);
-        show({ lines });
+        show({ lines, state: "ready" });
       }
       if (again) { again = false; void read(); }
     }
@@ -57,7 +57,7 @@ function useActivity(store: Store, taskId: string, run: string) {
 }
 
 function Session({ store, taskId, run }: { store: Store; taskId: string; run: Run }) {
-  const { lines, error } = useActivity(store, taskId, run.run);
+  const { lines, state } = useActivity(store, taskId, run.run);
   const [stop, setStop] = useState<"ready" | "pending" | "failed">("ready");
   async function cancel() {
     if (stop === "pending") return;
@@ -69,15 +69,15 @@ function Session({ store, taskId, run }: { store: Store; taskId: string; run: Ru
       setStop("failed");
     }
   }
-  if (error === "denied" || store.denied) return <p role="alert">{W.appTokenRefused}</p>;
-  if (error === "missing") return <p role="alert">{W.notFound}</p>;
+  if (state === "denied" || store.denied) return <p role="alert">{W.appTokenRefused}</p>;
   return (
     <section class="worker-activity" aria-label={W.runs}>
       <div class="act-status">
         <span role="status">{[RUN_STATE_WORD[run.state], run.line].filter(Boolean).join(SEP)}</span>
-        {run.state === "running" && <button type="button" class="text-button" disabled={stop === "pending"} onClick={cancel}>{W.talkStop}</button>}
+        {state === "ready" && run.state === "running" && <button type="button" class="text-button" disabled={stop === "pending"} onClick={cancel}>{W.talkStop}</button>}
       </div>
-      {error && <p role="alert">{W.readFailed()}</p>}
+      {state === "failed" && <p role="alert">{W.readFailed()}</p>}
+      {state === "missing" && <p role="alert">{W.notFound}</p>}
       {stop === "failed" && run.state === "running" && <p role="alert">{W.writeFailed}</p>}
       {lines.length > 0 && <ActivityDetails lines={lines} run={run} />}
     </section>

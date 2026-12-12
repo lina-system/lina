@@ -157,8 +157,9 @@ function TodoBody({ item }: { item: Item }) {
   return (
     <article class="detail" data-testid="screen-item">
       <Header title={title}><DoneHead item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}{parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}</Header>
+      <StoryBoxes id={item.id} />
       {!WORK_ONLY && item.kind === "task" && <WorkerActivity store={store} task={item} />}
-      <StoryBoxes id={item.id} />{WORK_ONLY ? <ItemDecision key={item.id} item={item} /> : <CardReports id={item.id} />}
+      {WORK_ONLY ? <ItemDecision key={item.id} item={item} /> : <CardReports id={item.id} />}
     </article>
   );
 }

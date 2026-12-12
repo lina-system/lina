@@ -47,7 +47,7 @@ export function ActivityDetails({ lines, run }: { lines: readonly ActivityLine[]
   const files = latest(only(lines, "file"), (l) => l.data.path).reverse();
   const commands = only(lines, "command");
   const test = only(lines, "test").at(-1)?.data;
-  const retries = latest(only(lines, "retry"), (l) => l.data.id ?? "");
+  const retries = only(lines, "retry");
   const sources = only(lines, "source").reverse();
   const exit = (code: number | null) => code === null && !live ? A.unknownExit : A.exit(code);
   return (
