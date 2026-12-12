@@ -166,7 +166,7 @@ test("the write field holds no model control", async ({ page }) => {
   await expectCounts([[form.locator("select, [role=combobox], [aria-haspopup=listbox], [aria-haspopup=menu]"), 0]]);
   expect(await form.innerText()).not.toMatch(/model|모델/i);
   const buttons = await form.locator("button:not([data-testid=doing-line])").evaluateAll((all) => all.map((e) => e.getAttribute("aria-label") ?? e.textContent?.trim()));
-  expect(buttons.every((name) => name === "보내기" || name === "멈추기" || name === "중단"), JSON.stringify(buttons)).toBe(true);
+  expect(buttons.every((name) => name === "보내기" || name === "멈추기" || name === "중단" || name === "사진 붙이기"), JSON.stringify(buttons)).toBe(true);
 });
 
 test.describe("the sidebar's stack", () => {

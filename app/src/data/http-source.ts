@@ -1,11 +1,11 @@
 import {
   agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, deskFilePath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reopenPath, reportImagePath,
-  routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, titlePath,
+  routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, titlePath,
   type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
   type Items, type NewItem, type NewTitle, type NodeInvite, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
-  type SettingsPatch, type SettingsWritten, type TalkRequest,
+  type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
 } from "../api/client";
 import { pointerSize } from "../model/desk";
 import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
@@ -89,6 +89,7 @@ export class HttpSource implements Source {
   }
 
   reportImage = (id: string, position: number, signal?: AbortSignal) => this.loadImage(reportImagePath(id, position), signal);
+  talkImage = (agent: string, message: string, position: number, signal?: AbortSignal) => this.loadImage(talkImagePath(agent, message, position), signal);
   picture = (path: string, signal?: AbortSignal) => this.loadImage(path, signal);
   deskFile = (repo: string, path: string) => this.file(deskFilePath(repo, path));
   runFile = (run: string, name: string) => this.file(runFilePath(run, name));
@@ -112,19 +113,19 @@ export class HttpSource implements Source {
   savePushSubscription = (body: PushSubscriptionRequest) => this.post<PushSubscriptionResult>(PUSH_SUBSCRIPTIONS_PATH, body);
   removePushSubscription = (body: PushRemoveRequest) => this.post<PushRemoveResult>(PUSH_REMOVE_PATH, body);
 
-  private async get<T>(url: string): Promise<ReadResult<T>> {
+  private async get<T>(url: string, signal?: AbortSignal, tagged = true): Promise<ReadResult<T>> {
     const headers = this.withToken({ Accept: "application/json" });
     if (!headers) return { kind: "failed", offline: false, at: nowSeconds(), denied: true };
-    const etag = this.etags.get(url);
+    const etag = tagged ? this.etags.get(url) : undefined;
     if (etag) headers["If-None-Match"] = etag;
     let response: Response;
-    try { response = await this.fetchImpl(url, { headers, credentials: "same-origin" }); } catch { return { kind: "failed", offline: true, at: nowSeconds() }; }
+    try { response = await this.fetchImpl(url, { headers, credentials: "same-origin", signal }); } catch { return { kind: "failed", offline: true, at: nowSeconds() }; }
     const at = nowSeconds();
     if (response.status === 304) return { kind: "unchanged", at };
     if (response.status === 404 || response.status === 405) return { kind: "missing", at };
     if (response.status === 401 || response.status === 403) return { kind: "failed", offline: false, at, denied: true };
     if (!response.ok) return { kind: "failed", offline: false, at };
-    try { const data = (await response.json()) as T, tag = response.headers.get("ETag"); if (tag) this.etags.set(url, tag); return { kind: "data", data, at }; }
+    try { const data = (await response.json()) as T, tag = response.headers.get("ETag"); if (tag && tagged) this.etags.set(url, tag); return { kind: "data", data, at }; }
     catch { return { kind: "failed", offline: false, at }; }
   }
 
@@ -138,6 +139,8 @@ export class HttpSource implements Source {
   agentTalk = (agent: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(agentTalkPath(agent), body, signal);
   itemTalkHistory = (id: string) => this.freshGet<AgentTalkHistory>(talkPath(id));
   agentTalkHistory = (agent: string) => this.freshGet<AgentTalkHistory>(agentTalkPath(agent));
+  // Each @ query is its own address and is never cached: a 304 would carry no list.
+  talkReferences = (agent: string, q: string, signal?: AbortSignal) => this.get<TalkReferences>(talkReferencesPath(agent, q), signal, false);
   signInDevice = (name: string, tool: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { tool });
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });
   private freshGet<T>(url: string): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url); }
