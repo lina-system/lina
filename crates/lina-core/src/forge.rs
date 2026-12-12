@@ -881,8 +881,8 @@ const UNCOMMITTED: &str = concat!(
     " GROUP BY r.run_id, g.goal_id, g.area, t.title, g.agent, r.state_at ORDER BY r.state_at"
 );
 
-const COMMITTED: &str =
-    "UPDATE goals.artifacts SET repo = $2, commit = $3 WHERE run_id = $1 AND commit IS NULL";
+const COMMITTED: &str = "UPDATE goals.artifacts SET repo = $2, commit = $3, committed_at = now()
+    WHERE run_id = $1 AND commit IS NULL";
 
 /// Failed passes in a row before the person is told: one pass alone can lose to a save that moved the branch.
 const TOLD_AFTER: i64 = 3;
@@ -1199,10 +1199,12 @@ async fn commit(
         .await?;
     store
         .shared(async |tx| {
-            tx.execute(COMMITTED, &[&run.0, &repo, &commit]).await?;
+            // The lock of the events comes before the rows of the files, the order every writer of those rows
+            // keeps (`goals::lock`): the other way round deadlocks with a person accepting a file.
             if tx.execute(SAVED, &[&run.0]).await? > 0 {
                 talk::notice_desk_saved(tx, run.0).await?;
             }
+            tx.execute(COMMITTED, &[&run.0, &repo, &commit]).await?;
             Ok(())
         })
         .await?;

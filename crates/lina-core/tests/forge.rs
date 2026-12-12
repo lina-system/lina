@@ -1133,3 +1133,68 @@ async fn a_served_core_whose_forge_refuses_the_push_holds_the_goals_end_until_it
     );
     assert!(c.failures(r).await.last().unwrap().2);
 }
+
+#[tokio::test]
+async fn an_end_held_while_no_commit_was_tried_is_told_after_the_first_commit() {
+    let (c, g, r) = Ctx::setup("held_down", &["inbox"], None).await;
+    c.end(g).await;
+    assert!(c.ends_told(g).await.is_empty());
+    // The core is down for two days before its first commit pass, which goes through at once.
+    let later = "UPDATE goals.goals SET state_at = state_at - interval '2 days' WHERE goal_id = $1";
+    c.shared(async |tx| Ok(tx.execute(later, &[&g.0]).await?))
+        .await;
+    c.passes(vec![], 1).await;
+    assert!(c.failures(r).await.is_empty());
+    assert_eq!(
+        c.ends_told(g).await.len(),
+        1,
+        "told once the files are saved"
+    );
+    assert_eq!(c.ends_told(g).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_commit_that_saves_after_a_failure_does_not_block_the_person_marking_the_goal_done() {
+    let (c, g, r) = Ctx::setup("failing_lock", &["inbox"], None).await;
+    c.passes(vec![full()], 1).await;
+    // The person's transaction holds the lock of the events and then writes the rows of the goal's files, the order
+    // every writer of those rows keeps.
+    let other = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let (held, is_held) = tokio::sync::oneshot::channel();
+    let (go, gone) = tokio::sync::oneshot::channel::<()>();
+    let lock = "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+    let person = tokio::spawn(async move {
+        other
+            .shared(async |tx| {
+                tx.execute(lock, &[]).await?;
+                held.send(()).unwrap();
+                gone.await.unwrap();
+                goals::goal_done_by_person(tx, g).await
+            })
+            .await
+    });
+    is_held.await.unwrap();
+    let waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+    let release = async {
+        until("the saving commit never reached the store", async || {
+            c.shared(async |tx| Ok(tx.query_one(waiting, &[]).await?.get::<_, i64>(0)))
+                .await
+                > 0
+        })
+        .await;
+        go.send(()).unwrap();
+    };
+    tokio::join!(c.passes(vec![], 1), release);
+    person
+        .await
+        .unwrap()
+        .expect("the person's mark was aborted by a deadlock");
+    assert!(
+        c.rows(r)
+            .await
+            .iter()
+            .all(|(_, _, commit)| commit.is_some()),
+        "the record of the commit was aborted by a deadlock"
+    );
+    assert_eq!(c.failures(r).await.last().map(|f| f.2), Some(true));
+}

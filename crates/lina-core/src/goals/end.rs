@@ -12,14 +12,16 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::{self, Opener, Said, Turn};
 
 /// `$desk` is the parameter that says the core commits to a forge. With one, an end is not told while the commit pass
-/// still owes the Desk a file of the goal (lina#581), and an end held past its day is told within a day of the save.
+/// still owes the Desk a file of the goal (lina#581), and an end held past its day is told within a day of the commit
+/// that saved its last file.
 macro_rules! endable {
     ($desk:literal) => {
         concat!(
             "g.state IN ('done', 'stopped') AND g.task_id IS NULL AND NOT (g.state = 'done' AND g.state_why = 'person')
             AND (g.state_at > now() - interval '1 day' OR EXISTS (
-                SELECT FROM goals.commit_failures f JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
-                WHERE t.goal_id = g.goal_id AND f.saved_at > now() - interval '1 day'))
+                SELECT FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
+                WHERE t.goal_id = g.goal_id AND a.committed_at > g.state_at
+                  AND a.committed_at > now() - interval '1 day'))
             AND NOT (",
             $desk,
             " AND EXISTS (
