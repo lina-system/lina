@@ -31,7 +31,7 @@ The Release workflow fails a tag (`scripts/release/milestone_closed.py`):
   open issue but no such row fails.
 - `v0.0.1-alpha.2`, `v0.0.1-alpha.3` and any `v0.0.1-alpha.2.K` or `v0.0.1-alpha.3.K`, always.
 - `v0.0.1-alpha.4.K` while `v0.0.1-alpha.4` is not tagged.
-- Any `v0.0.1-alpha.N` when the milestones cannot be read.
+- Any release tag when the milestones cannot be read or are not a list of milestones.
 
 The owner decides when the alpha ends and what version follows it.
 

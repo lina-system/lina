@@ -11,6 +11,7 @@ milestones.json is the GitHub milestones API (state=all), --tags a file with the
   `## Exit criteria` table whose state is `Done: <evidence>`.
 - `0.0.1-alpha.2` and `0.0.1-alpha.3` are never made, nor any `0.0.1-alpha.2.K` or `0.0.1-alpha.3.K`.
 - `0.0.1-alpha.4.K` needs the tag `v0.0.1-alpha.4`. Any other `0.0.1-alpha.N.K` passes, as does a `+dev` build.
+- A release whose milestones read is not a list of milestones fails.
 """
 
 from __future__ import annotations
@@ -82,14 +83,14 @@ def problem(version: str, milestones: object, tags: set[str], notes: str | None)
     if not found:
         return None
     n, k = int(found.group(1)), found.group(2)
+    if not is_milestones(milestones, with_state=n == ALPHA_4):
+        return "the milestones read from GitHub are not a list of milestones"
     if n in NEVER:
         return f"{version}: there is no 0.0.1-alpha.{n} release; 0.0.1-alpha.4 closes M2, M3 and M4 together"
     if k:
         if n == ALPHA_4 and "v0.0.1-alpha.4" not in tags:
             return f"{version} follows v0.0.1-alpha.4, which is not tagged"
         return None
-    if not is_milestones(milestones, with_state=n == ALPHA_4):
-        return "the milestones read from GitHub are not a list of milestones"
     if n != ALPHA_4:
         return milestone_problem(version, n, milestones)
     rows = exit_rows(notes)

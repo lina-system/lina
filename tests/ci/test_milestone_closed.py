@@ -75,6 +75,7 @@ def test_alpha_2_and_alpha_3_are_never_released_in_any_form() -> None:
 def test_alpha_4_k_needs_the_alpha_4_tag_so_it_cannot_come_first() -> None:
     assert "v0.0.1-alpha.4, which is not tagged" in problem("0.0.1-alpha.4.1", alpha4(), TAGS, DONE)
     assert problem("0.0.1-alpha.4.1", [], TAGS | {"v0.0.1-alpha.4"}, None) is None
+    assert problem("0.0.1-alpha.4.1", alpha4({2: milestone("M2 Conversation", 5, "open")}), TAGS | {"v0.0.1-alpha.4"}, None) is None
 
 
 def old_rule(version: str, milestones: list[dict]) -> str | None:
@@ -105,9 +106,9 @@ def test_every_release_outside_alpha_2_3_and_4_is_judged_as_before() -> None:
 
 
 def test_a_bad_milestone_read_fails() -> None:
-    for version in ("0.0.1-alpha.4", "0.0.1-alpha.5", "0.0.1-alpha.1"):
+    for version in ("0.0.1-alpha.4", "0.0.1-alpha.5", "0.0.1-alpha.1", "0.0.1-alpha.1.2", "0.0.1-alpha.4.1"):
         for bad in ({"message": "Not Found"}, [{"title": "M4 Memory"}], "x"):
-            assert "not a list of milestones" in problem(version, bad, TAGS, DONE)
+            assert "not a list of milestones" in problem(version, bad, TAGS | {"v0.0.1-alpha.4"}, DONE)
 
 
 def test_builds_that_are_not_releases_pass() -> None:
