@@ -71,8 +71,8 @@ enum Kind {
     /// An `scp` or `rsync` call whose destination is another machine ([`copy::destination_host`]), on the text with
     /// its shell comments taken out, unless the command is a trial run. The pattern finds the program's name.
     RemoteCopy,
-    /// A cloud command line tool that deletes ([`deletes_on_cloud`]), on the text with its shell comments taken out.
-    /// The pattern finds the program's name.
+    /// A cloud command line tool that deletes ([`deletes_on_cloud`]), on the text with its shell comments taken out,
+    /// unless the command is a trial run. The pattern finds the program's name.
     CloudDelete,
 }
 
@@ -240,6 +240,32 @@ const PACKAGE_OPTION_FLAGS: &[&str] = &[
 /// upload`, `gem push`, `docker push` or `docker image push`. The subcommand is the first word after the tool's own
 /// options, so `npm --silent test publish` runs a script and `npm --registry <url> publish` publishes. After an option
 /// neither list knows, the next word may be its value, so the word after that is read too.
+/// Whether a package tool's option `word` takes the next word as its value: `Some(true)` for one that does,
+/// `Some(false)` for a flag or an option with its value after `=`, `None` when neither list knows it. A cluster of
+/// one-letter flags (`-vv`, `-sg`) is a flag, and takes a value when its last letter does (`-rC dir`).
+fn package_option_takes_value(word: &str) -> Option<bool> {
+    let name = word.trim_start_matches('-');
+    if name.contains('=') {
+        return Some(false);
+    }
+    let known = |n: &str| {
+        if PACKAGE_OPTION_VALUES.contains(&n) {
+            Some(true)
+        } else {
+            PACKAGE_OPTION_FLAGS.contains(&n).then_some(false)
+        }
+    };
+    if word.starts_with("--") || name.chars().count() < 2 {
+        return known(name);
+    }
+    let letters: Vec<String> = name.chars().map(String::from).collect();
+    let (last, head) = letters.split_last()?;
+    head.iter()
+        .all(|c| known(c) == Some(false))
+        .then(|| known(last))
+        .flatten()
+}
+
 fn publishes(program: &str, args: &str) -> bool {
     let (verb, group) = match program {
         "twine" => ("upload", None),
@@ -259,10 +285,10 @@ fn publishes(program: &str, args: &str) -> bool {
         if std::mem::take(&mut value_next) {
             continue;
         }
-        if let Some(name) = word.strip_prefix('-').map(|o| o.trim_start_matches('-')) {
-            value_next = !name.contains('=') && PACKAGE_OPTION_VALUES.contains(&name);
-            maybe_value =
-                !name.contains('=') && !value_next && !PACKAGE_OPTION_FLAGS.contains(&name);
+        if word.starts_with('-') {
+            let takes = package_option_takes_value(&word);
+            value_next = takes == Some(true);
+            maybe_value = takes.is_none();
             continue;
         }
         if word == verb {
@@ -291,13 +317,13 @@ fn trial_run(text: &str, m: &regex::Match) -> bool {
 }
 
 static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
-/// `--dry-run`, rsync's `-n` in a cluster of short options, cargo's `-n` (alone or with `-v` and `-q`, its other
+/// `--dry-run` (aws: `--dryrun`), rsync's `-n` in a cluster of short options, cargo's `-n` (alone or with `-v` and `-q`, its other
 /// short options that take no value), rsync's `--list-only`, which lists the files instead of copying them, or
 /// `--help`, which prints usage and does nothing else. Not `-h`: rsync reads it
 /// as `--human-readable` beside other options.
 static DRY_RUN: LazyLock<Regex> = LazyLock::new(|| {
     compile(
-        r"(?:^|\s)--dry-run(?:\s|$|=true\b)|(?:^|\s)--help(?:\s|$)|\brsync\b.*\s--list-only(?:\s|$)|\brsync\b.*\s(?-i:-[a-zA-Z]*n[a-zA-Z]*)(?:\s|$)|\bcargo\b.*\s(?-i:-[vq]*n[vq]*)(?:\s|$)",
+        r"(?:^|\s)--dry-?run(?:\s|$|=true\b)|(?:^|\s)--help(?:\s|$)|\brsync\b.*\s--list-only(?:\s|$)|\brsync\b.*\s(?-i:-[a-zA-Z]*n[a-zA-Z]*)(?:\s|$)|\bcargo\b.*\s(?-i:-[vq]*n[vq]*)(?:\s|$)",
     )
 });
 static UPLOAD_FLAG_AT: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|\s)%UPLOAD_FLAG%"));
@@ -383,7 +409,8 @@ impl Rule {
     fn hits_exact(&self, text: &str, values: &str) -> bool {
         match self.kind {
             Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
-            CloudDelete => self.regex.find_iter(text).any(|m| deletes_on_cloud(&text[m.end()..])),
+            CloudDelete => self.regex.find_iter(text)
+                .any(|m| !trial_run(text, &m) && deletes_on_cloud(&text[m.end()..])),
             Sends => self.regex.captures_iter(values).any(|c| {
                 let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
                 send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
