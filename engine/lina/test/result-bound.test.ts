@@ -37,6 +37,21 @@ describe("a result over result_max", () => {
 		expect(small).toBe("three hits");
 	});
 
+	test("is a block when the loop refused the call's arguments itself, which quote what the model sent", async () => {
+		const layout = await makeLayout();
+		const engine = await h.open(layout, { tools: [HOST_SEARCH], result_max: 1000 });
+		// No `query`, which `search` requires: the call fails its schema, and the error quotes every field it was sent.
+		const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`field_${i}`, i]));
+		h.recorder.script(call("search", many), { text: "Done." });
+		engine.send(say("Search."));
+		await engine.driveTurn({ onCall: () => { throw new Error("a call that failed its schema reached the core"); } });
+		const [refused] = shown();
+		expect(refused).toStartWith("<lina-saved-result>\n");
+		expect(Buffer.byteLength(refused!)).toBeLessThanOrEqual(1000);
+		const file = /LINA saved all of it to: (\S+)/.exec(refused!)![1]!;
+		expect(await Bun.file(file).text()).toContain("field_299");
+	});
+
 	test("counts bytes: 400 three-byte characters are 1,200 bytes", async () => {
 		const layout = await makeLayout();
 		const engine = await h.open(layout, { tools: [HOST_SEARCH], result_max: 1000 });

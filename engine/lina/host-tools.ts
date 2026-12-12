@@ -8,6 +8,7 @@ import { isEnoent, prompt } from "@oh-my-pi/pi-utils";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
 import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
+import { resolveLocalRoot } from "../packages/coding-agent/src/internal-urls/local-root";
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";

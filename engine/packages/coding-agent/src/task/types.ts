@@ -4,7 +4,7 @@ export type { SubagentProgressPayload, SubagentLifecyclePayload, SubagentRunEnd 
 import { type BaseType, type FluentType, type } from "@oh-my-pi/omptype";
 import { $env, isRecord } from "@oh-my-pi/pi-utils";
 
-import type { Agent, AgentPreModelCallStop } from "@oh-my-pi/pi-agent-core";
+import type { Agent, AgentPreModelCallStop, AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import type { ServiceTierInheritSettingValue } from "../config/service-tier";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { AgentSessionEvent } from "../session/agent-session";
@@ -299,6 +299,8 @@ export interface HostedSubagents {
 	readonly customTools: readonly CustomTool[];
 	/** Asked before each model request of subagent `id`; a stop ends its run with the stop's reason as its result. */
 	beforeRequest(id: string, agent: Agent): AgentPreModelCallStop | undefined;
+	/** The session's last word on each tool result, a subagent's too (`CreateAgentSessionOptions.boundToolResult`). */
+	boundToolResult?(result: AgentToolResult<unknown>): AgentToolResult<unknown>;
 }
 
 /** The agents `task` offers: the host's first, then each bundled or discovered one the host's do not replace. */

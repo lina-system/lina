@@ -524,6 +524,11 @@ export interface CreateAgentSessionOptions {
 	spawns?: string;
 	/** Subagents run as this session narrowed, on the host's prompt, tools and limits (see {@link HostedSubagents}). */
 	hostedSubagents?: HostedSubagents;
+	/**
+	 * Applied to every tool result last, after secret obfuscation: an executed tool's, and the ones the loop makes
+	 * itself (arguments its schema refused, an unknown tool, an abort), which no extension's `tool_result` sees.
+	 */
+	boundToolResult?: (result: AgentToolResult<unknown>) => AgentToolResult<unknown>;
 	/** User-authorized model agents inherited from the parent session for nested delegation. */
 	inheritedSessionAgents?: readonly AgentDefinition[];
 	/** User-authorized secrets inherited by a child, never loaded from unrelated sessions. */
@@ -4323,7 +4328,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			tool instanceof ExtensionToolWrapper ? args : prepareSecretArguments(secrets.obfuscator, args, toolName);
 		const transformToolResult = (result: AgentToolResult<unknown>) => {
 			const obfuscator = secrets.obfuscator;
-			return obfuscator?.obfuscates() ? obfuscateToolResult(obfuscator, result) : result;
+			const safe = obfuscator?.obfuscates() ? obfuscateToolResult(obfuscator, result) : result;
+			return options.boundToolResult ? options.boundToolResult(safe) : safe;
 		};
 		const sanitizeToolText = (text: string) => secrets.obfuscator?.obfuscate(text) ?? text;
 		let mainRequestProvider: string | undefined;

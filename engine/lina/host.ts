@@ -34,7 +34,7 @@ import {
 	Replies,
 } from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
-import { createResultBoundExtension } from "./result-bound";
+import { resultBound } from "./result-bound";
 import { FrameSessionStorage } from "./session-lines";
 import subagentBlock from "./subagent-block.md" with { type: "text" };
 import { SubagentGate } from "./subagents";
@@ -142,22 +142,23 @@ export class Engine {
 		setHostCommandEnv(open.env, SECRET_MASK);
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		let session: AgentSession;
-		const subagentEvents = new EventBus(), gate = new SubagentGate(open.subagents);
+		const subagentEvents = new EventBus(), gate = new SubagentGate(open.subagents), boundToolResult = resultBound(open.result_max);
 		const hostedSubagents: HostedSubagents = {
 			agents: open.agents.map(agent => ({ name: agent.name, description: agent.description, systemPrompt: agent.prompt, source: "bundled" })),
 			systemPrompt: (role, context) => [open.system_prompt, prompt.render(subagentBlock, { role: role.trim(), context }).trim()],
 			customTools: createHostTools(open.tools, results, true),
 			beforeRequest: (id, agent) => gate.before(id, agent),
+			boundToolResult,
 		};
 		try {
 			({ session } = await createAgentSession({
 				cwd, agentDir, settings, authStorage, modelRegistry, model, subagentEventBus: subagentEvents,
 				systemPrompt: open.system_prompt, thinkingLevel: THINKING[open.effort], customTools: createHostTools(open.tools, results),
-				hostedSubagents,
+				hostedSubagents, boundToolResult,
 				extensions: [
 					createTurnBudgetExtension(() => gate.spent, open.subagents.turn_requests),
 					createAskExtension(hostToolNames, verdicts), createDepthExtension(open.subagents.depth), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
-					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched), createResultBoundExtension(open.result_max),
+					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
 				sessionManager, ...DISKLESS_SESSION_OPTIONS, ...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
