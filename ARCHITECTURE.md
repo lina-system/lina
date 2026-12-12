@@ -35,7 +35,7 @@ All code, comments, docs, issues, and the roadmap follow this baseline. When imp
 
 ## Work, knowledge, and client contract
 
-LINA's primary product loop centers on **goal-driven task management**, cycling deliverables (Desk) into durable knowledge (Brain) that informs future work.
+People can talk freely or choose a **Scenario** for everyday life or work. Goals coordinate the work, tools perform it, and the Desk is where the person opens materials and tools. Knowledge drawn from deliverables returns to the Brain for future conversations and goals.
 
 ```mermaid
 flowchart LR
@@ -57,6 +57,24 @@ flowchart LR
 - **Agent world and internal feed.** Conversation and experience accumulate per-agent relationships, closeness, mood, and tastes, driving inner reflection and voluntary posts or owner interactions in the internal feed (SNS). Emotional state never overrides task-completion rules or permission boundaries.
 
 > Detailed docs: [docs/README.md#work-knowledge-and-client-contract](docs/README.md#work-knowledge-and-client-contract)
+
+### Scenarios
+
+A **Scenario** describes what a person wants to accomplish, the inputs for this run, the actions LINA supports, and the result the person can verify. The name expresses the intent. Before a run, show which steps LINA can perform, which connections it needs, and where the person takes over.
+
+| Example | Inputs for this run | Supported steps and evidence in this example |
+|---|---|---|
+| Book a train on Korail | Stations, date, departure window | Show scheduled KTX trains and the timetable's effective dates. After the person picks a train, offer to open Korail's official booking page. Opening it confirms only the handoff. Check live service, seats, fare, and booking on Korail. |
+| Check pickup stock | Store and product | Show the pickup quantity and when it was checked. The lookup places no order and reserves no stock. |
+| Compare contract revisions | Two documents and the clauses to review | Return differences with references to both originals. Leave both intact and send nothing. |
+
+LINA ships **official scenarios** with the built-in library. The owner can build a **personal scenario** by combining capabilities LINA has reviewed, such as checking subway arrivals before comparing trains. Natural language, the app, and the SDK produce the same declarative definition. It lives in owner storage and specifies which supported actions to use and how their inputs and outputs connect. It cannot introduce code, arbitrary skills, routing keys, or broader permissions.
+
+People can choose a scenario in Talk or the Desk and enter only the values for this run. The core routes the request as usual. A short lookup can stay in the conversation. Work that needs a node or work kit goes through a goal, even for one task. News items provide sources for discussion. Reading or quoting one neither starts a scenario nor answers an approval card. Ordinary conversation requires no scenario or classification call.
+
+The core checks each action against the agent's access to the service and the approval floor, including on scheduled runs. Selecting a scenario, connecting an account, or approving a previous action grants no further authority. Report only the last verified step. A booking requires a verified integration and confirmation from the service. Payment and ticket issuance each need their own evidence.
+
+> Detailed docs: [docs/README.md#scenarios](docs/README.md#scenarios)
 
 ### Client-core UX contract
 
@@ -179,7 +197,7 @@ flowchart LR
 
 | Domain | Code and schema | Owned data and responsibilities | Connection to engine and model calls |
 |---|---|---|---|
-| Talk | `talk` | Turns, session lifecycle, two-axis request classification and routing, steering (stop and redirect), context compression | Opens conversation sessions on `lina-engine` and relays user input, turn records, and streaming replies. Classifies each request along two axes (`what`: work target or type, and `how`: execution method) to answer under base rules alone, compose and attach the matching playbook parts to the turn, or hand off to a goal. Runs long-conversation compression as one-shot core calls |
+| Talk | `talk` | Turns, session lifecycle, two-axis request classification and routing, steering (stop and redirect), context compression | Opens conversation sessions on `lina-engine` and relays user input, turn records, and streaming replies. Answers directly under base rules or selects a method (`how`) and a target (`what`) when one is known. Composes the matching playbook parts for the turn or hands work to a goal. Runs long-conversation compression as one-shot core calls |
 | Goals | `goals` | Goals, task breakdown, run tracking, completion verification, to-dos | Wakes goal sessions on `lina-engine` for planning and review, and dispatches tasks to node workers (`lina-engine`). Preserves verified deliverables, code, and docs in Desk on the Forge and runs mechanical verification directly in the core |
 | Memory | `memory` | Raw-memory layer (conversation and external channel sources, agent-private memories) and Brain layer (Forge markdown knowledge index, compiled truths, source-linked lines, briefings, semantic search, preference and rule learning) | Injects the fixed briefing (behavioral rules, person and relationship cards) at session start and provides search, open, and remember tools to the engine. Runs Forge Brain indexing, embeddings, and background refinement directly in the core |
 | World | `world` | Agent identity and personas, relationships and closeness, mood, tastes, inner reflection, internal feed (SNS) | Injects the agent's persona and relationship or mood state into the session bundle. Runs inner reflection, state updates, and internal feed activity as background one-shot calls or jobs |
@@ -292,6 +310,8 @@ The built-in library stores only **certified assets** admitted through repositor
 | Playbooks | Composable two-axis parts: per-target criteria, deliverables, and constraints (`what`) paired with reasoning steps, in-chat scope, and goal-handoff criteria (`how`) instead of fixed per-combination files | Only on conversation turns routed by `talk`, composed from the matched two-axis parts and attached as a turn record so the leading fixed prompt stays intact | Shared across all agents. Holds target criteria, reasoning, and procedure only, never execution scripts or secrets |
 | Work kits | Skill docs, execution scripts, mechanical verification checks, small tools, plus declarations for allowed outbound targets, pay-per-use calls, and secret names | Only for worker sessions using that work kit | Runs only inside node execution space. Undeclared outbound transfers and billed calls are blocked |
 
+- **Official scenarios reuse the three layers.** The core looks up each official definition by stable ID in the deployed release. The definition describes the name, input constraints, supported actions, and example results. It references existing playbook parts and any required kits. There is no fourth layer or procedure file per combination. The app shows the task in the person's language and keeps routing keys internal.
+- **Changes follow the release process.** Official definitions, new execution capabilities, and permission rules require a pull request, checks, review, merge, and release. Personal scenarios, custom skills, and installed plugins cannot change the official catalog. The core rechecks the selected definition and inputs at submission. Once a run starts, it keeps the selected definition and records the library release and the exact engine, kit, and node versions used. Access checks still apply at each step.
 - **Billed calls and outbound targets are declared in advance in work kits.** Pay-per-use API calls and outbound destinations must be declared in the work kit manifest, and at runtime route through `permissions` to enforce the approval floor (Principle 7) and execution limits.
 - **Mechanical work-kit checks run in the core.** Under Principle 3, the core executes verification checks directly to judge completion, recording mechanical verification results separately from model reviews.
 

@@ -1,6 +1,6 @@
 # Built-in library
 
-> Architecture: [Built-in library](../ARCHITECTURE.md#built-in-library)
+> Architecture: [Built-in library](../ARCHITECTURE.md#built-in-library), [Scenarios](../ARCHITECTURE.md#scenarios)
 
 `library/` holds LINA's certified built-in assets admitted through repository review and checks ([ARCHITECTURE.md](../ARCHITECTURE.md#built-in-library)). Nothing in `library/` is created or modified at runtime; owner settings and custom skills live in core storage.
 
@@ -9,6 +9,46 @@
 | [`base/`](base/) | Base rules prepended to conversation and goal sessions. Overrides any conflicting playbook or work kit. |
 | [`skills/`](skills/) | Flat skill folders (`SKILL.md`, `scripts/`, `references/`) currently packaging both playbooks and work kits; sibling links use `../<name>/SKILL.md`. |
 | [`NOTICES.md`](NOTICES.md) | Pinned upstream commits and full MIT notices (mirrored in `LICENSES/`). |
+
+## Scenario review
+
+The [official catalog design](https://github.com/lina-system/lina/issues/851) describes what a release offers. The examples below are candidates for review. They do not indicate installed integrations.
+
+A scenario names an outcome and refers to capabilities the core can resolve. Keep the definition separate from run inputs, credentials, schedules, approvals, and results. Personal combinations belong in owner storage. Natural language, the app, and the SDK use the same definition. Validate each step against the available actions and their input and output constraints. Reject unknown actions, incompatible inputs, and attempts to supply executable instructions. If access is revoked, stop the affected step even on a pinned run.
+
+An official entry needs a stable ID, a name in the person's language, input constraints, required connections, supported effects, and a result example. Resolve the target and method through [the existing router](../docs/core/talk.md#two-axis-request-routing-and-kind-labels). The target supplies completion criteria and the method supplies the procedure. A method can stand alone when no target applies. Only a goal can dispatch a worker with a kit. Reuse the same parts across scenarios.
+
+### Evidence for each service
+
+Review one action at a time. Include the following evidence in the pull request that adds or changes it.
+
+1. Pin the source, revision, skill path, and dependency versions. Check the license, required notices, service terms, and permitted access. Record which steps LINA will maintain. Never install or update upstream skills at runtime.
+2. List each recipient, including any proxy, and the fields it receives. Check retention, redaction, agent access, allowed destinations, charges, and the approval floor. Treat service responses as external data. Keep credentials outside the definition. Refuse undeclared transfers.
+3. Test with synthetic inputs and controlled responses. Cover success, empty results, expired data, revoked access, timeouts, and changed response formats. Show what was sent and prove that no extra action ran. Keep the action disabled until the permitted service path and its results are verified.
+4. Compare the previous release with the proposed one. Reject broken references or effects beyond the reviewed capability. Check that an active run keeps its definition and versions across an upgrade. Recheck a pending submission if its definition changed.
+
+### Everyday examples from K-Skill
+
+The following links pin each candidate to [one source revision](https://github.com/NomaDamas/k-skill/tree/4e3bb066c8bce18d88e414d8606b8b24077e172d). The repository defaults to [MIT](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/LICENSE). The [proxy](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/packages/k-skill-proxy/LICENSE) and [dashboard](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/infra/k-skill-proxy-dashboard/LICENSE) use AGPL-3.0-only. Review those components separately from the client procedures. A service can use a different approved connection.
+
+| Intent and source | Candidate step | Limit to test |
+|---|---|---|
+| [Book a train on Korail](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/docs/features/railway-timetable.md) | Filter Korail's published KTX workbook by stations, date, and time. | Scheduled service only. The app owns the separate [handoff to Korail](https://github.com/lina-system/lina/issues/853). |
+| [Check subway arrivals](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/docs/features/seoul-subway-arrival.md) | Show direction, estimated arrival, and observation time. | The default hosted proxy receives the station name. Verify the recipient before sending it. Never show a stale estimate as live. |
+| [Compare express buses](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/docs/features/express-bus-booking.md) | Compare departures and quoted fares between terminals. | Exclude the upstream seat hold and payment flow. |
+| [Check Daiso pickup stock](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/docs/features/daiso-product-search.md) | Check one product at one store. | Keep online stock separate. Do not place an order or reserve pickup. |
+| [Track a parcel](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/docs/features/delivery-tracking.md) | Send a valid tracking number only to the selected carrier and return its latest event. | Keep the number out of examples and logs. Distinguish an unknown parcel from a carrier outage. |
+| [Compare flights](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/docs/features/flight-ticket-search.md) | Compare observed fares by date and link to search results. | A search link guarantees neither a fare nor a ticket. |
+
+### Korail acceptance example
+
+The [timetable lookup](https://github.com/lina-system/lina/issues/873) and [booking integration](https://github.com/lina-system/lina/issues/874) have separate acceptance criteria.
+
+Use a synthetic workbook with two Seoul to Busan trains departing at 08:10 and 10:20 on a covered date. A request for departures between 08:00 and 09:00 returns only the first train, with the source and effective dates. A valid empty window, an uncovered date, and an unreadable workbook produce three distinct results. None establishes a cancellation, delay, fare, or seat count.
+
+After the person chooses the train, open the verified official booking page only on request. If it cannot accept the selection, show what to re-enter. A blocked launch keeps the inputs. Returning from the page leaves the booking status unknown. Assert zero logins, holds, waitlist requests, reservations, payments, cancellations, and automatic repeat searches by LINA.
+
+Before requesting approval to book, verify that the integration permits reservations and confirm the train, passengers, seats, fare, and payment deadline. If the fare or train changes, present the new terms for a fresh decision. If a response is lost, check the original transaction before any retry. Keep an unknown result unresolved. Require distinct service evidence for reservation, payment, issuance, cancellation, and refund.
 
 ## How assets load today
 
