@@ -470,7 +470,15 @@ async fn a_turn_from_before_plan_changes_named_their_turn_is_not_told_as_a_turn_
         &[],
     )
     .await;
-    exec(&p.s, "UPDATE talk.turns SET changes_named = false", &[]).await;
+    let unnamed = "UPDATE talk.turns SET changes_named = false";
+    let marked = scoped(&p.s, "alpha", async |tx| {
+        Ok(tx.execute(unnamed, &[]).await?)
+    })
+    .await;
+    assert!(
+        marked >= 2,
+        "the turns so far are from before 0231: {marked}"
+    );
 
     let path = format!("/goals/items/{}/talk", p.goal.0);
     let o = outcome(&p, &path, SAID).await;
