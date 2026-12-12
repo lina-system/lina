@@ -27,6 +27,7 @@ export type Shown =
   | { readonly kind: "sent-picture"; readonly url: string }
   | { readonly kind: "kept-picture"; readonly message: string; readonly position: number }
   | { readonly kind: "reference"; readonly reference: "file" | "url"; readonly target: string }
+  | { readonly kind: "view"; readonly id: string }
   | { readonly kind: "file"; readonly name: string };
 
 export const shownOfSent = (attached: Attached): Shown[] => [
@@ -38,7 +39,9 @@ export function shownOfHistory(message: AgentTalkHistory["messages"][number]): S
   let position = 0;
   return (message.parts ?? []).map((part): Shown => {
     if (part.type === "image" || part.type === "screen_capture") return { kind: "kept-picture", message: message.id, position: position++ };
-    return part.type === "file" ? { kind: "file", name: part.name } : { kind: "reference", reference: part.kind, target: part.target };
+    if (part.type === "file") return { kind: "file", name: part.name };
+    // A view is named by its id (lina#26), which is never shown: the chip says only that the message is about a view.
+    return part.kind === "view" ? { kind: "view", id: part.target } : { kind: "reference", reference: part.kind, target: part.target };
   });
 }
 
@@ -183,7 +186,7 @@ function KeptPicture({ agent, message, position, number }: { agent: string; mess
 
 /** The pictures and the references of a sent message, under its words. */
 export function SentAttachments({ agent, shown }: { agent: string | null; shown: readonly Shown[] }) {
-  const pictures = shown.filter((each) => each.kind === "sent-picture" || each.kind === "kept-picture"), chips = shown.filter((each) => each.kind === "reference" || each.kind === "file");
+  const pictures = shown.filter((each) => each.kind === "sent-picture" || each.kind === "kept-picture"), chips = shown.filter((each) => each.kind === "reference" || each.kind === "file" || each.kind === "view");
   return (
     <div class="talk-sent" data-testid="talk-sent">
       {pictures.length ? (
@@ -195,7 +198,7 @@ export function SentAttachments({ agent, shown }: { agent: string | null; shown:
       ) : null}
       {chips.length ? (
         <div class="talk-chips">
-          {chips.map((each, index) => each.kind === "file" ? <Chip key={index} kind={null} label={each.name} testid="talk-chip" /> : each.kind === "reference" ? <Chip key={index} kind={each.reference} label={each.target} testid="talk-chip" /> : null)}
+          {chips.map((each, index) => each.kind === "file" ? <Chip key={index} kind={null} label={each.name} testid="talk-chip" /> : each.kind === "reference" ? <Chip key={index} kind={each.reference} label={each.target} testid="talk-chip" /> : each.kind === "view" ? <Chip key={index} kind={null} label={W.talkViewReference} testid="talk-chip" /> : null)}
         </div>
       ) : null}
     </div>
