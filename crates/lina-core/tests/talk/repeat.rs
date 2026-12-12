@@ -77,6 +77,31 @@ async fn a_host_tool_called_the_same_way_five_times_ends_the_turn() {
     has! { &rows[3]; REFUSED };
 }
 
+/// Arguments its schema takes but the tool refuses: every call fails inside the host tool with the same error.
+#[tokio::test]
+async fn a_host_tool_that_fails_the_same_way_five_times_ends_the_turn() {
+    const FAILED: &str = "closed_days must be a whole number of days, at least 1";
+    let db = alpha_db("talk_repeat_host_failing");
+    let mut replies = same("work_list", &json!({"closed_days": 0}), 6);
+    replies.push(says("Done."));
+    let (m, core) = run(&db, replies);
+    let frames = say(&core, "What did I close?").await;
+    ended_as_repeated(&db, &frames, "work_list").await;
+    let sent = m.requests();
+    assert!(sent.len() == 5, "the model is asked {} times", sent.len());
+    let shown = results(&sent[4].body);
+    for (_, failed) in &shown[..2] {
+        has! { failed; FAILED };
+        lacks! { failed; NOTE };
+    }
+    has! { &shown[2].1; FAILED, NOTE };
+    has! { &shown[3].1; REFUSED };
+    lacks! { &shown[3].1; FAILED };
+    let rows = tool_rows(&db).await;
+    has! { &rows[2]; FAILED, NOTE };
+    has! { &rows[3]; REFUSED };
+}
+
 #[tokio::test]
 async fn calls_that_cycle_through_a_few_tools_end_the_turn_at_the_fifth_round() {
     for (name, files) in [
