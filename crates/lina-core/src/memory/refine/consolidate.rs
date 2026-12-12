@@ -8,7 +8,7 @@ const MOST: usize = 6_000;
 const LINES: i64 = 150;
 /// Unconfirmed external lines are excluded so they cannot be repeated into compiled truth.
 const SHOWN: &str =
-    "(l.grade <> 'external' OR l.confirmed_by IS NOT NULL) AND l.state IN ('current', 'contested')";
+    "(l.grade <> 'external' OR l.confirmed) AND l.state IN ('current', 'contested')";
 const SET: &str = "SELECT memory.set_compiled($1, $2)";
 
 const SYSTEM: &str = "You keep a personal knowledge base. The numbered items below are the dated lines of one page. \

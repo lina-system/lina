@@ -113,6 +113,12 @@ async fn a_channel_confirmation_requires_readable_live_evidence_on_the_page() {
         .await,
         0
     );
+    for room in ["a", "b"] {
+        let exclude = "UPDATE memory.channel_rooms SET left_out = $1 WHERE key = $2";
+        run(&o, exclude, &[&true, &room]).await;
+        assert_refused(&a, &confirm(3), SqlState::INSUFFICIENT_PRIVILEGE).await;
+        run(&o, exclude, &[&false, &room]).await;
+    }
     exec(&a, &confirm(3)).await;
     let proof = "SELECT confirmed_by, confirmed_by_channel FROM memory.lines WHERE line_id=$1";
     assert_eq!(r2::<Option<i64>, i64>(&a, proof, &[&line]).await, (None, 3));
