@@ -32,8 +32,8 @@ Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/
 
 ## Shared core platform
 
-- **Exclusive core lock.** `Store::connect` acquires a PostgreSQL session advisory lock (`lina.core`) so only one `lina-core` instance attaches to a store at a time (`crates/lina-core/src/store.rs`).
-- **Event stream (`public.events`).** Committed state changes append under a transaction advisory lock (`public.events`) with monotonically increasing `seq` values (`crates/lina-core/src/events.rs`), streamed to clients over `/api/lina/events`.
+- **Exclusive core lock.** Before `Store::connect` opens the pool, `CoreLock::take` acquires the PostgreSQL session advisory lock `lina.core` and [recovers interrupted turns](talk.md#turn-lifecycle-steering-compaction-and-crash-recovery). Only one core can hold this lock per store.
+- **Event stream (`public.events`).** Committed state changes append under a transaction advisory lock (`public.events`) with monotonically increasing `seq` values (`crates/lina-core/src/events.rs`), streamed to app clients over the `/api/lina/events` WebSocket. Lightweight and messaging clients consume the updates their interfaces support.
 - **Settings and model ledger.** Versioned settings (`public.settings`, `docs/api/settings-client.yaml`) enforce `ETag` / `If-Match` checks and keep revision history with rollback (`crates/lina-core/src/settings.rs`). Every engine and core model call lands in `public.model_calls`.
 - **Push notifications and pairings.** Web push subscriptions and deliveries live in `public.push_subscriptions` and `public.pushes` (`crates/lina-core/src/push.rs`, `docs/api/push-client.yaml`); paired device tokens live in `permissions.pairings`.
 

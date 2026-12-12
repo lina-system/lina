@@ -16,6 +16,12 @@ def _write(base: Path, rel: str, text: str) -> None:
 
 
 def _make_valid_repo(tmp: Path) -> None:
+    components = []
+    for folder in ("app", "app/native", "engine", "helper/macos", "library"):
+        doc = f"{folder}/README.md"
+        root = "../" * len(Path(folder).parts)
+        _write(tmp, doc, f"# Component\n\n> Architecture: [Core domains]({root}ARCHITECTURE.md#core-domains)\n")
+        components.append(f"[{doc}](../{doc})")
     _write(tmp, "MANIFESTO.md", "# Manifesto\n")
     _write(tmp, "MANIFESTO.ko.md", "# 선언문\n")
     _write(
@@ -86,7 +92,7 @@ def _make_valid_repo(tmp: Path) -> None:
             "",
             "## Core domains",
             "",
-            "- **Primary:** [docs/core/talk.md](core/talk.md)",
+            "- **Primary:** [docs/core/talk.md](core/talk.md), " + ", ".join(components),
             "",
             "## Development and evaluation tools",
             "",
@@ -169,3 +175,54 @@ def test_tool_doc_in_non_arch_cannot_declare_header(tmp_path: Path) -> None:
     )
     errors = mod.check_repo(tmp_path)
     assert any("NON_ARCH_DOCS" in e for e in errors)
+
+
+def test_pointer_must_end_each_section(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    names = ("ARCHITECTURE.md", "ARCHITECTURE.ko.md")
+    for name in names:
+        file = tmp_path / name
+        file.write_text(file.read_text() + "\nMore text.\n")
+    errors = mod.check_repo(tmp_path)
+    for name in names:
+        assert any(name in e and "core-domains" in e and "end" in e for e in errors)
+
+
+def test_translation_must_keep_line_count(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    ko = tmp_path / "ARCHITECTURE.ko.md"
+    ko.write_text(ko.read_text().replace("원칙.", "원칙.\n추가 내용."))
+    assert any("line count" in e for e in mod.check_repo(tmp_path))
+
+
+def test_translation_must_keep_heading_positions(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    ko = tmp_path / "ARCHITECTURE.ko.md"
+    ko.write_text(ko.read_text().replace("\n\n## 코어 도메인\n", "\n## 코어 도메인\n\n"))
+    assert any("heading" in e for e in mod.check_repo(tmp_path))
+
+
+def test_unlisted_component_cannot_disappear_from_the_map(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    index = tmp_path / "docs/README.md"
+    index.write_text(index.read_text().replace(", [app/native/README.md](../app/native/README.md)", ""))
+    assert any("app/native/README.md" in e and "Primary" in e for e in mod.check_repo(tmp_path))
+
+
+def test_mapped_doc_body_links_resolve(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    doc = tmp_path / "docs/core/talk.md"
+    doc.write_text(doc.read_text() + "\n[`Missing`](absent.md) [Section](../store.md#gone) [Local](#wrong)\n")
+    errors = mod.check_repo(tmp_path)
+    for target in ("absent.md", "#gone", "#wrong"):
+        assert any("docs/core/talk.md" in e and target in e for e in errors)
+
+
+def test_doc_examples_and_external_urls_are_not_files(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    doc = tmp_path / "docs/core/talk.md"
+    doc.write_text(
+        doc.read_text() + "\n[Here](#talk) [Web](https://example.org) `[Example](demo.md)`\n"
+        "\n```md\n[Example](missing.md)\n```\n"
+    )
+    assert mod.check_repo(tmp_path) == []

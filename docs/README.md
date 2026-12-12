@@ -2,7 +2,7 @@
 
 This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국어](../ARCHITECTURE.ko.md)) to the detailed implementation and design docs in this repository, and lists development tools and operational runbooks. Implementation docs are maintained in English; only `MANIFESTO*.md` and `ARCHITECTURE*.md` carry Korean counterparts.
 
-`scripts/ci/check_arch_doc_links.py` verifies every section anchor, file path, and bidirectional `Primary` <-> `> Architecture:` link in CI. `Design principles` (`Structure and execution`, `Data and memory`, `Safety and boundaries`) and the `Library and extensions` container heading are cross-cutting axioms and intentionally have no single implementing doc.
+`scripts/ci/check_arch_doc_links.py` checks that both architecture files share line counts and heading positions, and that each mapped section ends with its index link. It checks relative Markdown links in the index and reference docs and matches each `Primary` entry to its `> Architecture:` header in both directions. `Design principles` (`Structure and execution`, `Data and memory`, `Safety and boundaries`) and the `Library and extensions` container heading are cross-cutting axioms and intentionally have no single implementing doc.
 
 ## Work, knowledge, and client contract
 
@@ -55,7 +55,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 - **Primary:** [docs/core/engine.md](core/engine.md)
 - **Supplementary:** [engine/README.md](../engine/README.md), [docs/core/goals.md](core/goals.md), [docs/core/talk.md](core/talk.md), [docs/core/mock.md](core/mock.md)
-- `lina-engine` wire v1 protocol, `env_clear` process isolation, session files, and database cut-over runbook.
+- `lina-engine` wire v1 protocol, [subagents](core/engine.md#subagents), `env_clear` process isolation, session files, and database cut-over runbook.
 
 ## Nodes and workers
 

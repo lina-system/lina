@@ -29,10 +29,10 @@ Every client sends the owner's input in one shape, and the core turns it into th
 
 ## Turn lifecycle, steering, compaction, and crash recovery
 
-- **Single active turn per conversation.** `crates/lina-core/src/talk/running.rs` and `crates/lina-core/src/serve/talk.rs` serialize turns per conversation. Mid-turn input either steers the running turn immediately (`when: "now"`, `talk/steer.rs`) or queues for the next turn (`after_this: true`, or when the message carries a large-file pointer).
+- **Single active turn per conversation.** `serve/talk.rs` serializes turns through a queue for each conversation. Mid-turn input steers the active turn through `talk/steer.rs` unless `after_this` is true or the message carries a large-file pointer. In those cases the core queues a new turn. `talk/running.rs` keeps streamed text available to history readers until the store has it.
 - **Stop semantics.** Stopping a turn sends `stop` to `lina-engine`, stops streaming further text immediately, and truncates stored reply lines to only what was already streamed (`crates/lina-core/src/talk/run.rs`, [engine.md](engine.md#frames-the-core-sends)).
 - **Compaction.** Long conversations compact via one-shot core summarization (`crates/lina-core/src/talk/compact.rs`), storing the summary in `talk.conversations.summary`, emitting a `compaction` session line, and refreshing `talk.conversations.system_prompt` ([pages.md](pages.md#frozen-session-briefing)).
-- **Startup crash recovery.** On startup under the exclusive core lock, `crates/lina-core/src/store.rs` executes `SELECT talk.recover_turns()` to settle turns interrupted by an unexpected core exit cleanly. Recording unfinished mutating tool calls as `outcome_unknown` so they never re-run automatically is tracked in #653.
+- **Startup crash recovery.** At startup, `CoreLock::take` in `crates/lina-core/src/store.rs` runs `SELECT talk.recover_turns()` under the [exclusive core lock](README.md#shared-core-platform) to settle interrupted turns. Recording unfinished mutating tool calls as `outcome_unknown` so they never re-run automatically is tracked in #653.
 
 ## Two-axis request routing and kind labels
 
