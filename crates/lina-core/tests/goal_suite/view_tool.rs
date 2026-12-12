@@ -63,6 +63,7 @@ async fn an_agent_makes_a_view_in_its_conversation_and_it_and_the_person_change_
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let line = "Add what you want reviewed.";
     let m = Magpie::start(vec![
+        call_id("call_lookup", "tool_search", json!({"query": "view"})),
         view("call_guide", json!({"do": "guide"})),
         view(
             "call_make",
@@ -73,6 +74,23 @@ async fn an_agent_makes_a_view_in_its_conversation_and_it_and_the_person_change_
     let core = Core::start_with_args(&db, &m, &args);
     talk(&core, "Make me a list of what to review.").await;
     let last = m.requests().pop().unwrap();
+    // The tool is not among those every request carries: the agent finds it by its name, and then calls it.
+    let carried: Vec<&str> = last.body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert!(
+        carried.contains(&"tool_search") && !carried.contains(&"view"),
+        "{carried:?}"
+    );
+    let found = tool_result(&last, "call_lookup");
+    assert_eq!(found["name"], "view", "{found}");
+    assert!(
+        found["parameters"]["properties"]["do"].is_object(),
+        "{found}"
+    );
     assert!(
         tool_result(&last, "call_guide")["guide"]
             .as_str()
@@ -314,6 +332,7 @@ async fn a_view_over_files_that_exist_keeps_its_choice_and_its_access_rules_acro
     // view has the behaviour and none of the files, the choice or the notes.
     let pick = json!({"do": "edit", "id": id, "source": "pick", "base": made["sources"]["pick"]["version"], "change": {"set": {"record": "one", "values": {"chosen": "mix_1"}}}});
     let (core, m) = start(vec![
+        call_id("call_lookup", "tool_search", json!({"query": "view"})),
         view("call_pick", pick),
         view(
             "call_reuse",
@@ -342,6 +361,19 @@ async fn a_view_over_files_that_exist_keeps_its_choice_and_its_access_rules_acro
     assert_eq!(reused["sources"]["mixes"]["files"], json!([]));
     assert_eq!(reused["sources"]["pick"]["records"], json!([{"id": "one"}]));
     assert_eq!(reused["sources"]["notes"]["records"], json!([]));
+    assert_eq!(tool_result(&results(&m), "call_lookup")["name"], "view");
+    // The conversation holds a card that opens the new view, with the agent's sentence for it.
+    let card = json!({"kind": "view", "id": reused["definition"]["id"], "title": "Mix comparison"});
+    let pointing: Vec<Value> = history(&core, "/agents/alpha/talk")
+        .await
+        .into_iter()
+        .filter(|message| message["ref"] == card)
+        .collect();
+    assert_eq!(pointing.len(), 1);
+    assert_eq!(
+        pointing[0]["content"],
+        "The same comparison for the single."
+    );
     // What the person reads of the two calls: what was done, and for the new view the agent's own sentence. Never
     // the id of a view or the place of a file.
     assert_eq!(
