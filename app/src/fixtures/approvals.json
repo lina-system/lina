@@ -55,45 +55,23 @@
   "ssh-delete": {
     "target": "ssh build-host 'rm -rf ~/work/tmp/x'",
     "code": "recursive_delete",
-    "data": {
-      "host": "build-host",
-      "lasts": "conversation",
-      "codes": [
-        "recursive_delete"
-      ]
-    },
     "words": {
       "action": "폴더째 삭제",
       "about": "ssh build-host 'rm -rf ~/work/tmp/x'",
       "command": true,
-      "beside": [
-        "build-host",
-        "이 대화 동안"
-      ],
-      "text": "폴더째 삭제 · ssh build-host 'rm -rf ~/work/tmp/x' · build-host · 이 대화 동안"
+      "beside": [],
+      "text": "폴더째 삭제 · ssh build-host 'rm -rf ~/work/tmp/x'"
     }
   },
   "ssh-delete-restart": {
     "target": "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'",
     "code": "recursive_delete",
-    "data": {
-      "host": "build-host",
-      "lasts": "conversation",
-      "codes": [
-        "recursive_delete",
-        "system_service"
-      ]
-    },
     "words": {
       "action": "폴더째 삭제",
       "about": "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'",
       "command": true,
-      "beside": [
-        "서비스 중지",
-        "build-host",
-        "이 대화 동안"
-      ],
-      "text": "폴더째 삭제 · ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web' · 서비스 중지 · build-host · 이 대화 동안"
+      "beside": [],
+      "text": "폴더째 삭제 · ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'"
     }
   },
   "old-key": {

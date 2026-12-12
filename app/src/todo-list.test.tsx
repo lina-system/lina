@@ -329,8 +329,8 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       ["secret_delete", DEL, "비밀 정보 삭제", "mail", / · test-vault$/],
       ["secret_share", approvalOf("secret-share"), "비밀 정보 공유", "mail", / · test-vault · mira\.ops · 7일 유효 · 한 번만 열림$/],
       ["find -delete", approvalOf("find-delete"), "찾은 파일 삭제", COMMAND, /^[^·]+$/],
-      ["recursive delete", approvalOf("ssh-delete"), "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x'", / · build-host · 이 대화 동안$/],
-      ["recursive+service", approvalOf("ssh-delete-restart"), "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'", / · 서비스 중지 · build-host · 이 대화 동안$/],
+      ["recursive delete", approvalOf("ssh-delete"), "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x'", /^[^·]+$/],
+      ["recursive+service", approvalOf("ssh-delete-restart"), "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'", /^[^·]+$/],
     ];
     for (const [title, approval, label, line, status] of cases) {
       const row: TodoItem = { id: `ap-${title}`, kind: "todo", title, state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval } };

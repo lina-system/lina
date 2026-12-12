@@ -516,11 +516,6 @@ async fn answer_todo(
                 ) = (ended == todo, &key, answer)
                 {
                     grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
-                    // `ssh` cards also grant lasting keys for the conversation.
-                    let lasting = told.approval.as_ref().map(|a| crate::permissions::policy::lasting_keys_of(&a["data"])).unwrap_or_default();
-                    for key in lasting {
-                        grant::grant(tx, keeper, *conversation, &key, &told.what).await?;
-                    }
                 }
                 // A yes to a question that named an act grants that act once (lina#610).
                 if let Some(Key::Question { kind: Kind::Clarify, conversation, content_version, .. }) = &key

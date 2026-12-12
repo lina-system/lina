@@ -58,7 +58,7 @@ pub use goal::{
 pub use node::{
     Ask, Asked, Facts, FailingTool, Failure, FailureKind, Gpu, Grant, INVITE_LIFE, Os, Permissions,
     invite_code, machine_ask, machine_ask_end, machine_by_token, machine_invite, machine_join,
-    machine_remove, machine_seen, machine_tools,
+    machine_remove, machine_seen, machine_tools, own_hosts,
 };
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
 pub use read::{

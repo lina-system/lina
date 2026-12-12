@@ -123,7 +123,18 @@ fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool) -> Fact
         gpu_slots,
         steady,
         fast_link,
+        hostname: hostname(),
     }
+}
+
+fn hostname() -> String {
+    let mut name = [0u8; 256];
+    // SAFETY: gethostname writes at most the buffer's length into the buffer we own.
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+        return String::new();
+    }
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    String::from_utf8_lossy(&name[..end]).into_owned()
 }
 
 /// Keeps a stopped batch drive's GPU reserved until its process group exits.

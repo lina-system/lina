@@ -279,11 +279,28 @@ impl Host<'_> {
     /// The verdict on a call of the engine's own tools, by the rule table (crate::permissions::policy::rule), or on a call of an MCP
     /// server's tool, by the server's trust (crate::permissions::policy::served).
     pub async fn ask(&self, ask: &Ask) -> Verdict {
+        // Only a command over `ssh` needs to know the person's own machines (lina#614).
+        let over_ssh = (ask.server.is_none() && ask.tool == "bash")
+            .then(|| ask.arguments.get("command").and_then(Value::as_str))
+            .flatten()
+            .and_then(command::ssh_host);
+        let own = match over_ssh {
+            Some(_) => self
+                .store
+                .shared(async |tx| crate::goals::own_hosts(tx).await)
+                .await
+                .unwrap_or_else(|error| {
+                    report(&error);
+                    Vec::new()
+                }),
+            None => Vec::new(),
+        };
         let roots = Roots {
             workdir: &self.workdir,
             home: &self.home,
             scratch: self.scratch.as_deref(),
             role: &self.role,
+            own: &own,
         };
         let rule = match &ask.server {
             Some(server) => policy::served(ask, server, &self.servers),
@@ -432,7 +449,6 @@ impl Host<'_> {
     ) -> Result<bool, StoreError> {
         let version = content_version(name, arguments);
         let summary = question.asked().what;
-        let lasting = policy::lasting_keys(question);
         let command = (name == "bash")
             .then(|| arguments["command"].as_str())
             .flatten();
@@ -444,9 +460,6 @@ impl Host<'_> {
                 .collect(),
         };
         self.scoped(async |tx| {
-            if !lasting.is_empty() && grant::lasts(tx, self.conversation, &lasting).await? {
-                return Ok(true);
-            }
             if grant::take(tx, self.conversation, &version, &summary).await? {
                 return Ok(true);
             }
