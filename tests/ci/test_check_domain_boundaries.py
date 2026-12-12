@@ -134,11 +134,11 @@ def test_unqualified_tables_follow_the_migrations_search_path(tmp_path: Path) ->
             "CREATE FUNCTION goals.f() RETURNS int LANGUAGE sql SET search_path = pg_catalog AS $$ SELECT 1 $$;\n"
             "CREATE TABLE fires (id bigint);"
         ),
-        "0002_b.sql": "CREATE TABLE nodes (id bigint);",
+        "0002_b.sql": "CREATE TABLE nodes (id bigint); SET LOCAL search_path TO goals, public; CREATE TABLE routines (id bigint);",
     })
     out = run(repo)[1]
     assert [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")] == [
-        "services/store/migrations table goals.fires"]
+        "services/store/migrations table goals.fires", "services/store/migrations table goals.routines"]
 
 
 def test_ddl_inside_a_function_body_is_not_replayed_but_a_do_block_is(tmp_path: Path) -> None:

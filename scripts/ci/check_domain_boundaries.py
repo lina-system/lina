@@ -66,8 +66,9 @@ DDL = re.compile(
     rf"(?:SET\s+SCHEMA\s+(?P<schema>{IDENT})|RENAME\s+TO\s+(?P<rename>{IDENT}))"
     rf"|\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?P<dropped>{NAME}(?:\s*,\s*{NAME})*)"
     rf"|\bDROP\s+SCHEMA\s+(?:IF\s+EXISTS\s+)?(?P<dschema>{IDENT})"
-    # A statement of its own, not a function's `SET search_path` clause.
-    r"|(?:\A|;)\s*SET\s+(?:SESSION\s+)?search_path\s*(?:TO|=)\s*(?P<path>[^;]+)",
+    # A statement of its own, not a function's `SET search_path` clause. The runner runs each file in one
+    # transaction, so `SET LOCAL` lasts as long as `SET` does.
+    r"|(?:\A|;)\s*SET\s+(?:(?:SESSION|LOCAL)\s+)?search_path\s*(?:TO|=)\s*(?P<path>[^;]+)",
     re.I,
 )
 
