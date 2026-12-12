@@ -40,7 +40,7 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.n, t.title, i.state, t.done_when, t.after, r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END, coalesce(({}), false), r.run_id,
-        CASE WHEN r.state IN ('proven', 'accepted') THEN ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name) END, m.name, t.state_why
+        CASE WHEN r.state IN ('proven', 'accepted') THEN ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name) END, m.name
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN goals.nodes m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1 ORDER BY t.n, r.attempt",
@@ -613,11 +613,6 @@ fn plan(rows: &[Row]) -> Vec<String> {
             last = Some(n);
             let (title, state, done_when, after): (&str, &str, &str, Vec<i32>) =
                 (row.get(1), row.get(2), row.get(3), row.get(4));
-            let why: &str = row.get(17);
-            let state = match state {
-                "dropped" if !why.is_empty() => format!("dropped: {}", one_line(why)),
-                other => other.to_owned(),
-            };
             let mut line = format!("{n}. {title} [{state}] done when: {done_when}");
             if let Some(doer) = row.get::<_, Option<&str>>(10) {
                 let _ = write!(line, "; handed to {doer}");
