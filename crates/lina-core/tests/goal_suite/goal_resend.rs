@@ -470,8 +470,7 @@ async fn a_turn_from_before_plan_changes_named_their_turn_is_not_told_as_a_turn_
         &[],
     )
     .await;
-    let upgraded = "UPDATE public.schema_migrations SET applied_at = now() WHERE version = '0231'";
-    assert_eq!(exec(&p.s, upgraded, &[]).await, 1);
+    exec(&p.s, "UPDATE talk.turns SET changes_named = false", &[]).await;
 
     let path = format!("/goals/items/{}/talk", p.goal.0);
     let o = outcome(&p, &path, SAID).await;

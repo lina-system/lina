@@ -74,11 +74,9 @@ const CALLS: &str = "SELECT c.tool_name, c.state,
     FROM talk.tool_calls c
     WHERE c.turn_id = $1 AND (c.tool_name <> ALL($2) OR (c.tool_name = 'plan' AND $3))
     ORDER BY c.call_id";
-/// Whether the turn began before migration 0231, when a plan change did not yet name its turn: what its plan calls
-/// saved is not recorded.
-const UNRECORDED: &str = "SELECT t.created_at < coalesce(
-        (SELECT applied_at FROM public.schema_migrations WHERE version = '0231'), '-infinity'::timestamptz)
-    FROM talk.turns t WHERE t.turn_id = $1";
+/// Whether the turn was stored before migration 0231, when a plan change did not yet name its turn: what its plan
+/// calls saved is not recorded.
+const UNRECORDED: &str = "SELECT NOT changes_named FROM talk.turns WHERE turn_id = $1";
 const NOTED: &str =
     "SELECT EXISTS (SELECT FROM talk.messages WHERE turn_id = $1 AND native ? 'attempts')";
 /// Tools that change nothing, and plan, whose changes name their turn.
