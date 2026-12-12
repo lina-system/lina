@@ -16,37 +16,61 @@ const RSYNC_LONG_VALUES: &[&str] = &[
 const RSYNC_SHORT_VALUES: &str = "BefMT@";
 const SCP_SHORT_VALUES: &str = "cDFiJloPSX";
 
-/// The host a call of `program` (`scp` or `rsync`) whose arguments start `args` copies to: its last operand, after a
-/// source, is `[user@]host:path`, `host::module` or `rsync://host/...`.
-pub(super) fn destination_host(program: &str, args: &str) -> Option<String> {
+/// A call of `scp` or `rsync`: its options, each without its value, and its operands.
+#[derive(Default)]
+struct Call {
+    options: Vec<String>,
+    operands: Vec<String>,
+}
+
+fn read(program: &str, args: &str) -> Call {
     let rsync = program == "rsync";
     let short_values = if rsync {
         RSYNC_SHORT_VALUES
     } else {
         SCP_SHORT_VALUES
     };
-    let words = words(args);
-    let (mut operands, mut options_end) = (Vec::new(), false);
-    let mut it = words.iter().map(|w| w.plain.as_str());
+    let (mut call, mut options_end) = (Call::default(), false);
+    let mut it = words(args).into_iter().map(|w| w.plain);
     while let Some(word) = it.next() {
         if options_end || !word.starts_with('-') || word == "-" {
-            operands.push(word);
-        } else if word == "--" {
+            call.operands.push(word);
+            continue;
+        }
+        if word == "--" {
             options_end = true;
-        } else if match word.strip_prefix("--") {
+            continue;
+        }
+        let takes_value = match word.strip_prefix("--") {
             Some(long) => rsync && RSYNC_LONG_VALUES.contains(&long),
             None => word[1..]
                 .char_indices()
                 .find(|(_, c)| short_values.contains(*c))
                 .is_some_and(|(i, c)| i + c.len_utf8() == word.len() - 1),
-        } {
+        };
+        if takes_value {
             it.next();
         }
+        call.options.push(word);
     }
-    match operands[..] {
+    call
+}
+
+/// The host a call of `program` (`scp` or `rsync`) whose arguments start `args` copies to: its last operand, after a
+/// source, is `[user@]host:path`, `host::module` or `rsync://host/...`.
+pub(super) fn destination_host(program: &str, args: &str) -> Option<String> {
+    match &read(program, args).operands[..] {
         [_, .., last] => host_of(last),
         _ => None,
     }
+}
+
+/// Whether the call removes files on the side it copies to: rsync's `--delete` and its kind, and `--del`.
+pub(super) fn deletes_there(program: &str, args: &str) -> bool {
+    read(program, args)
+        .options
+        .iter()
+        .any(|o| o == "--del" || o.starts_with("--delete"))
 }
 
 fn host_of(operand: &str) -> Option<String> {

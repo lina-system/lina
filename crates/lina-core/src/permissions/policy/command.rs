@@ -147,23 +147,23 @@ pub fn keepable(command: &str) -> bool {
 /// The host one plain `scp` or `rsync` call copies to ([`copy::destination_host`]), when the whole command is that
 /// call. Any other form is not read as a copy to one host (lina#574).
 pub fn copy_host(command: &str) -> Option<String> {
+    plain_copy(command).and_then(|(program, args)| copy::destination_host(program, args))
+}
+
+/// The program and arguments of `command` when it is one plain `scp` or `rsync` call.
+fn plain_copy(command: &str) -> Option<(&str, &str)> {
     let text = command.trim();
     if text.contains(['\n', ';', '|', '&', '`', '<', '>']) || text.contains("$(") {
         return None;
     }
     let (program, args) = text.split_once(char::is_whitespace)?;
     let program = program.rsplit('/').next()?;
-    if !matches!(program, "scp" | "rsync") {
-        return None;
-    }
-    copy::destination_host(program, args)
+    matches!(program, "scp" | "rsync").then_some((program, args))
 }
 
-/// Whether a copy removes files on the side it copies to (`rsync --delete` and its kind).
+/// Whether one plain `scp` or `rsync` call removes files on the side it copies to ([`copy::deletes_there`]).
 pub fn deletes_there(command: &str) -> bool {
-    command
-        .split_whitespace()
-        .any(|w| w.starts_with("--delete"))
+    plain_copy(command).is_some_and(|(program, args)| copy::deletes_there(program, args))
 }
 
 /// Whether a kept copy answers the rule `code`: a delete or a drop of uncommitted changes.

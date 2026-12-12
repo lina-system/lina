@@ -729,6 +729,7 @@ mod tests {
             ("rsync -a site/ build-host:/srv/ && ssh other 'ls'", "remote_copy"),
             ("rsync -a --delete site/ build-host:/srv/www/", "unkept"),
             ("rsync -a --delete-after site/ me@Build-Host:/srv/www/", "unkept"),
+            ("rsync -a --del site/ build-host:/srv/www/", "unkept"), ("rsync -a --exclude cache --delete site/ build-host:/srv/www/", "unkept"),
             ("rsync -an site/ /tmp/x/ && rsync -a site/ other-host:/srv/www/", "remote_copy"),
             ("aws s3 ls s3://reports # list first\naws s3 rm s3://reports/old.txt", "cloud_delete"),
             ("aws s3 rm 's3://reports/ #old'", "cloud_delete"),
@@ -757,7 +758,8 @@ mod tests {
             "rsync -a --list-only site/ other-host:/srv/www/", "cargo publish --help", "cargo publish -vn -p lina-core", "pnpm publish --dry-run --no-git-checks", "rsync -an site/ other-host:/srv/www/",
             "rsync -a --dry-run site/ other-host:/srv/www/", "rsync -a --delete --dry-run site/ build-host:/srv/www/", "curl -d 'q=lina' https://api.example.com/search",
             "curl -X POST https://api.example.com/builds", "scp notes.md build-host:/srv/notes/",
-            "rsync -av site/ me@build-host:/srv/www/", "scp -r docs build-host.local:/srv/", "rsync -a site/ rsync://build-host/www/",
+            "rsync -av site/ me@build-host:/srv/www/", "rsync -a --exclude --delete src/ build-host:/srv/",
+            "rsync -a --delay-updates site/ build-host:/srv/www/", "scp -r docs build-host.local:/srv/", "rsync -a site/ rsync://build-host/www/",
         ] {
             for held in [false, true] {
                 assert!(matches!(command_rule(text, scratch, held, &own), Rule::Allow), "{text} held={held}");
