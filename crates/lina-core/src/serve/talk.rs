@@ -27,10 +27,10 @@ use uuid::Uuid;
 use super::gate::Device;
 use super::large_files::{self, Ask, check_or_upload, store_for};
 use super::{App, AppState, JsonRes, Refusal, Res, etag_hash, items, query, tagged_bytes};
+use crate::goals;
 use crate::goals::drive;
-use crate::goals::tick;
-use crate::goals::{self, Automation, Job, Move, RoutineId};
 use crate::large_files::{Bucket, For, POINTER_LIMIT, UsingGuard};
+use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Delivery, Envelope, Frame};
@@ -507,7 +507,7 @@ pub(super) async fn goals(app: Arc<App>) {
         }
         passed = last;
         let mut waiting = app.waiting.lock().await;
-        let (turns, says) = drive::pass(store).await;
+        let (turns, says) = drive::pass(store, app.services.forge.is_some()).await;
         for turn in turns {
             push_quiet(&app, &mut waiting, turn);
         }
@@ -720,7 +720,7 @@ async fn automations(State(app): AppState, Path(agent): Path<String>) -> JsonRes
             if !goals::agent_served(tx, &agent).await? {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             }
-            Ok(Ok(goals::automations(tx, &agent).await?))
+            Ok(Ok(scheduler::automations(tx, &agent).await?))
         })
         .await??;
     Ok(Json(json!({"automations": automations})))
@@ -733,11 +733,11 @@ async fn move_automation(app: &App, agent: String, id: &str, change: Move) -> Js
             if !goals::agent_served(tx, &agent).await? {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             }
-            if goals::automation(tx, &agent, id).await?.is_none() {
+            if scheduler::automation(tx, &agent, id).await?.is_none() {
                 return Ok(Err(unknown_automation()));
             }
-            goals::routine_move(tx, &agent, id, change, SystemTime::now().into()).await?;
-            Ok(goals::automation(tx, &agent, id)
+            scheduler::routine_move(tx, &agent, id, change, SystemTime::now().into()).await?;
+            Ok(scheduler::automation(tx, &agent, id)
                 .await?
                 .ok_or_else(unknown_automation))
         })
@@ -772,7 +772,7 @@ async fn automation_remove(
             return Ok(Err(Refusal::unknown_agent(&agent)));
         }
         let moved =
-            goals::routine_move(tx, &agent, id, Move::Remove, SystemTime::now().into()).await?;
+            scheduler::routine_move(tx, &agent, id, Move::Remove, SystemTime::now().into()).await?;
         Ok(moved.then_some(()).ok_or_else(unknown_automation))
     })
     .await??;
@@ -792,11 +792,11 @@ async fn automation_run(
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             };
             let Some((conversation, prompt)) =
-                goals::routine_run(tx, &agent, id, turn_id, SystemTime::now().into()).await?
+                scheduler::routine_run(tx, &agent, id, turn_id, SystemTime::now().into()).await?
             else {
                 return Ok(Err(unknown_automation()));
             };
-            let line = goals::automation(tx, &agent, id)
+            let line = scheduler::automation(tx, &agent, id)
                 .await?
                 .expect("a routine that fired is listed");
             let turn = crate::talk::queue(

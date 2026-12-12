@@ -217,7 +217,7 @@ async fn ended_results_cut_shutdown_and_model_calls() {
         let (db, _m, _core, _) = ask("talk_calls_rounds", r, "찾아봐 주세요.").await;
         let turn = db_row(&db, "SELECT turn_id, usage FROM talk.turns").await;
         let (tid, stored_u): (uuid::Uuid, Value) = (turn.get(0), turn.get(1));
-        let rows = db_rows(&db, "SELECT purpose, agent_id, turn_id, run_id, usage, failed, model FROM public.model_calls ORDER BY call_id").await;
+        let rows = db_rows(&db, "SELECT purpose, agent_id, turn_id, run_id, usage, failed, model FROM public.model_calls WHERE texts IS NULL ORDER BY call_id").await;
         assert!(rows.len() == 3);
         for r in &rows {
             assert!(
@@ -248,7 +248,7 @@ async fn ended_results_cut_shutdown_and_model_calls() {
         )
         .await;
         assert!(turns(&db).await == ["complete"]);
-        let rows = db_rows(&db, "SELECT failed, first_token_ms, usage, duration_ms >= coalesce(first_token_ms, 0) FROM public.model_calls ORDER BY call_id").await;
+        let rows = db_rows(&db, "SELECT failed, first_token_ms, usage, duration_ms >= coalesce(first_token_ms, 0) FROM public.model_calls WHERE texts IS NULL ORDER BY call_id").await;
         let shown: Vec<(bool, Option<i32>, Option<Value>, bool)> = rows
             .iter()
             .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))

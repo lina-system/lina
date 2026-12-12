@@ -297,7 +297,7 @@ impl Host<'_> {
         let own = match over_ssh {
             Some(_) => self
                 .store
-                .shared(async |tx| crate::goals::own_hosts(tx).await)
+                .shared(async |tx| crate::nodes::own_hosts(tx).await)
                 .await
                 .unwrap_or_else(|error| {
                     report(&error);
