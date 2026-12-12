@@ -46,10 +46,14 @@ export interface Source {
   inviteNode(name: string): Promise<WriteResult<NodeInvite>>;
   reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
+  readonly deskVersions?: import("./desk-versions").VersionSource;
   deskFile(repo: string, path: string): Promise<DeskFile>;
   runFile(run: string, name: string): Promise<DeskFile>;
 }
 
-export type DeskFile = { readonly ok: true; readonly kind: "bytes"; readonly size: number; readonly blob: Blob } | { readonly ok: true; readonly kind: "large"; readonly size: number; readonly url: string | null } | { readonly ok: false; readonly status: number };
+export type DeskFile =
+  | { readonly ok: true; readonly etag?: string; readonly kind: "bytes"; readonly size: number; readonly blob: Blob }
+  | { readonly ok: true; readonly etag?: string; readonly kind: "large"; readonly size: number; readonly url: string | null }
+  | { readonly ok: false; readonly status: number };
 export type ReportImage = { readonly ok: true; readonly url: string; release(): void } | { readonly ok: false; readonly status: number };
 export const nowSeconds = () => Date.now() / 1000;

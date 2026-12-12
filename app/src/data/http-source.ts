@@ -9,6 +9,7 @@ import {
 } from "../api/client";
 import { pointerSize } from "../model/desk";
 import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
+import { versionSource } from "./desk-versions";
 import { readSse } from "./sse";
 import { headerToken, readToken } from "./token";
 
@@ -37,6 +38,7 @@ export function eventsUrl(href: string, ticket: string, since: string | null): s
 const REFUSED_CODES: ReadonlySet<number> = new Set([1008, 4401, 4403]), NOT_THE_READ: WriteResult<never> = { ok: false, status: 412, detail: null };
 
 export class HttpSource implements Source {
+  readonly deskVersions;
   private readonly etags = new Map<string, string>();
   private readonly fetchImpl: typeof fetch;
   private readonly token: () => string | null;
@@ -47,6 +49,7 @@ export class HttpSource implements Source {
   constructor(private readonly client: ClientName, options: HttpOptions = {}) {
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
     this.token = options.token ?? (() => readToken());
+    this.deskVersions = versionSource((url) => this.get(url, undefined, false), (url, body, opt) => this.post(url, body, opt), this.fetchImpl, (headers) => this.withToken(headers));
     const Socket = options.webSocket;
     this.webSocket = Socket ? (url) => new Socket(url) : (url) => new WebSocket(url);
     this.href = () => (options.location ?? window.location).href;
@@ -100,12 +103,13 @@ export class HttpSource implements Source {
     try {
       const response = await this.fetchImpl(address, { headers, credentials: "same-origin" });
       if (!response.ok) return { ok: false, status: response.status };
+      const etag = response.headers.get("ETag") ?? undefined;
       if ((response.headers.get("Content-Type") ?? "").startsWith("application/vnd.lina.large-file+json")) {
         const { size, url } = (await response.json()) as { size: number; url: string };
-        return { ok: true, kind: "large", size, url };
+        return { ok: true, kind: "large", size, url, etag };
       }
       const blob = await response.blob(), size = pointerSize(new Uint8Array(await blob.slice(0, 129).arrayBuffer()));
-      return size === null ? { ok: true, kind: "bytes", size: blob.size, blob } : { ok: true, kind: "large", size, url: null };
+      return size === null ? { ok: true, kind: "bytes", size: blob.size, blob, etag } : { ok: true, kind: "large", size, url: null, etag };
     } catch { return { ok: false, status: 0 }; }
   }
 
