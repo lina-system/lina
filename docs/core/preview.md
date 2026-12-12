@@ -34,7 +34,7 @@ Only a run whose task asked for it. The goal session sets `needs.preview: true` 
 ## Limits
 
 - A request body is at most 1 MiB, an answer at most 8 MiB, and an answer comes within 30 seconds. A WebSocket or a streamed answer does not pass.
-- A module script (`<script type="module">`), and any other request the page makes in CORS mode, does not load. The page's origin is opaque, so the browser sends such a request without the address's cookie, and the core refuses it like any other request without one. Pages, classic scripts, styles, images and inline module code load.
+- A module script (`<script type="module">`), and any other request the page makes in CORS mode, does not load. The page's origin is opaque, so the browser sends such a request without the address's cookie, and the core refuses it like any other request without one. Requests the browser makes without CORS, such as the page itself and its images, carry the cookie and load.
 - The run's server gets each request with its whole path, `/preview/<run>/` included, so it serves under `LINA_PREVIEW_BASE`, as the notice says. Links under that base and relative links work. A link from the server's root (`/assets/app.js`) leaves the address and is not found.
 - The run serves on the node's own `127.0.0.1`, in the same environment as the run itself. Runs are host processes today (#163, #111); in a container slot the same port is the slot's own, and the node's gate (#619) holds the rest of the run's traffic. Tests check a host-process run only.
 - Offers live in the core's memory. After a restart of the core, nodes offer again, and earlier addresses are gone.
