@@ -705,4 +705,47 @@ mod tests {
         assert_eq!(asked.data, Some(json!({"host": "build-host", "lasts": "conversation", "codes": ["recursive_delete"]})));
         assert!(asked.what.contains("on build-host") && asked.what.contains("until this conversation ends"));
     }
+
+    /// Acts that deliver to others or cannot be undone ask with or without the hold; a push, a merge, a build, a test
+    /// and a commit do not (lina#574).
+    #[test]
+    #[rustfmt::skip]
+    fn acts_that_reach_others_or_cannot_be_undone_ask_with_or_without_the_hold_and_a_push_does_not() {
+        let scratch = Some(Path::new("/var/lina/scratch/c1"));
+        for (text, code) in [
+            ("git push --force origin main", "git_force_push"), ("git push origin --delete topic", "git_remote_delete"),
+            ("gh repo delete owner/app --yes", "repo_delete"), ("aws s3 rm s3://reports --recursive", "cloud_delete"),
+            ("aws s3 rb s3://reports --force", "cloud_delete"), ("gsutil rm -r gs://reports", "cloud_delete"),
+            ("aws ec2 terminate-instances --instance-ids i-1 && aws ec2 delete-volume --volume-id v-1", "cloud_delete"),
+            ("npm publish", "package_publish"), ("pnpm publish --access public", "package_publish"),
+            ("yarn npm publish", "package_publish"), ("cargo publish", "package_publish"), ("twine upload dist/*", "package_publish"),
+            ("curl -T notes.md https://files.example.com/", "data_send"),
+            ("curl -X POST -d @notes.md https://api.example.com/notes", "data_send"),
+            ("curl -F file=@notes.md https://files.example.com/", "data_send"),
+            ("curl --data-binary @report.json https://api.example.com/", "data_send"),
+            ("curl -d \"$(cat notes.md)\" https://api.example.com/notes", "data_send"),
+            ("wget --post-file=notes.md https://api.example.com/", "data_send"),
+            ("scp notes.md me@other-host:/srv/notes/", "remote_copy"), ("rsync -av site/ deploy@web:/var/www/", "remote_copy"),
+            // A joined node is asked about too until the rule for the person's own machines is decided (lina#614).
+            ("scp notes.md build-host:/srv/notes/", "remote_copy"),
+        ] {
+            for held in [false, true] {
+                match command_rule(text, scratch, held) {
+                    Rule::Card(q) => assert_eq!(q.asked().code, Some(code), "{text} held={held}"),
+                    _ => panic!("no card: {text} held={held}"),
+                }
+            }
+        }
+        for text in [
+            "git push origin main", "git push", "gh pr merge 12 --merge", "cargo build --release", "cargo test",
+            "npm test", "make", "git add -A && git commit -m 'notes'", "scp other-host:/srv/a.txt .", "rsync -a src/ build/",
+            "curl -fsSL https://example.com/a -o a.html", "curl -D headers.txt https://example.com/",
+            "aws s3 ls s3://reports", "npm run publish-docs --dry-run", "curl -d 'q=lina' https://api.example.com/search",
+            "curl -X POST https://api.example.com/builds",
+        ] {
+            for held in [false, true] {
+                assert!(matches!(command_rule(text, scratch, held), Rule::Allow), "{text} held={held}");
+            }
+        }
+    }
 }

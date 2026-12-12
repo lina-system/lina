@@ -37,8 +37,8 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
   | Ground | Card codes |
   | --- | --- |
   | Direct billed spending | none today |
-  | Delivery to other people or public channels | `mail_send`, `secret_upload`, `secret_share` |
-  | Acts a backup cannot undo | `git_force_push`, `git_remote_delete`, `repo_delete`, `secret_delete`, `sql_drop`, `sql_truncate`, `sql_delete`, `format_filesystem`, `block_device` |
+  | Delivery to other people or public channels | `mail_send`, `secret_upload`, `secret_share`, `data_send` (content of this machine sent to an address: a file, or what the shell puts in the data), `package_publish` (`npm publish` and its kind, `cargo publish`, `twine upload`, `gem push`, `docker push`), `remote_copy` (`scp` or `rsync` to another machine) |
+  | Acts a backup cannot undo | `git_force_push`, `git_remote_delete`, `repo_delete`, `cloud_delete` (`aws`, `gcloud`, `gsutil`, `az` or `doctl` deleting), `secret_delete`, `sql_drop`, `sql_truncate`, `sql_delete`, `format_filesystem`, `block_device` |
 - **Bulk recommendation.** While two or more non-approval questions with recommendations remain, an `"all the rest as recommended"` control appears under the options and settles each remaining recommended question into its own answered line. Cards without a recommendation and approval-floor cards stay open.
 - **Nobody answers.** Every question outside the approval floor and the matching of people's accounts carries a recommendation, and goes ahead on it when nobody answers: in a chat after five minutes from when its card is shown (`LINA_QUESTION_WAIT_SECS`) or at the next message that does not answer it; in a goal's session at once. The card then shows the recommendation as answered and stays answerable: a different option tapped later is taken as a correction. Approval-floor cards and account matching wait for the person. The rule table is in [docs/core/goals.md](../core/goals.md#questions-nobody-answers).
 
