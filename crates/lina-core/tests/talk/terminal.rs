@@ -174,7 +174,9 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
         assert!(started.elapsed() < limit * 2);
         has! { failure.downcast_ref::<String>().unwrap(); "the end of the stream", "event: tool.started", "sleep 300" };
     }
-    // 5. SSH grant covers same rule on same host for conversation only.
+    // 5. Over `ssh`, one of the person's own machines is judged as here (lina#614): a delete there cannot be kept, so it
+    //    asks as an act that cannot be undone; another host or another rule asks on its rule's card; a yes covers that
+    //    one call; a command no rule asks about runs.
     {
         const HOST: &str = "build.invalid";
         const OTHER: &str = "other.invalid";
@@ -182,21 +184,34 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
         let first = ssh(HOST, "rm -rf ~/work/tmp/a");
         let cs = rcalls! {
             "call_again" => bash {"command": first};
-            "call_same" => bash {"command": ssh(HOST, "rm -rf ~/work/tmp/b")};
+            "call_same" => bash {"command": ssh(&format!("me@{HOST}"), "rm -rf ~/work/tmp/b")};
             "call_machine" => bash {"command": ssh(OTHER, "rm -rf ~/work/tmp/a")};
             "call_rule" => bash {"command": ssh(HOST, "systemctl restart web")};
-            "call_both" => bash {"command": ssh(HOST, "rm -rf ~/work/tmp/c && systemctl restart web")};
+            "call_list" => bash {"command": ssh(HOST, "ls ~/work")};
         };
-        let r = rs! { bash("call_first", &first), says("I asked."), cs, says("Done."), bash("call_elsewhere", &ssh(HOST, "rm -rf ~/work/tmp/b")), says("I asked.") };
-        let (db, m, core) = start_agents("talk_ssh_grant", &["alpha", "beta"], r);
+        let r = rs! { bash("call_first", &first), says("I asked."), cs, says("Done.") };
+        let (db, m, core) = start_agents("talk_ssh_own", &["alpha"], r);
+        store(&db)
+            .await
+            .shared(async |tx| {
+                let keeper = AgentId::new("alpha");
+                let code = "join-build";
+                lina_core::goals::machine_invite(tx, HOST, &keeper, code, Duration::from_secs(600))
+                    .await?;
+                lina_core::goals::machine_join(tx, code, "synthetic-token-build").await
+            })
+            .await
+            .unwrap()
+            .expect("the build machine joined");
         say(&core, "Clean up on the build machine.").await;
         let asked = on_person(&core).await;
-        assert!(asked.len() == 1);
+        assert!(asked.len() == 1, "{asked:?}");
         let app = &asked[0]["todo"]["approval"];
         assert!(
-            app["code"] == "recursive_delete"
-                && app["data"]
-                    == json!({"host": HOST, "lasts": "conversation", "codes": ["recursive_delete"]})
+            app["code"] == "unkept"
+                && app["data"].is_null()
+                && vs(&asked[0], "title").contains("could not be undone"),
+            "{asked:?}"
         );
         ans_ok(&core, vs(&asked[0], "id"), json!({"option": "approve"})).await;
         ended_turns(&db, 2).await;
@@ -211,18 +226,17 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
         };
         assert!(
             !is_carded("call_again")
-                && !is_carded("call_same")
+                && is_carded("call_same")
                 && is_carded("call_machine")
                 && is_carded("call_rule")
-                && is_carded("call_both")
+                && !is_carded("call_list")
         );
-        post(&core, "beta", "Clean up on the build machine.").await;
-        let waiting = on_person(&core).await;
-        assert!(
-            waiting.len() == 4
-                && waiting
-                    .iter()
-                    .any(|c| c["todo"]["approval"]["target"] == ssh(HOST, "rm -rf ~/work/tmp/b"))
-        );
+        let mut codes: Vec<String> = on_person(&core)
+            .await
+            .iter()
+            .map(|c| vs(&c["todo"]["approval"], "code").to_owned())
+            .collect();
+        codes.sort();
+        assert_eq!(codes, ["recursive_delete", "system_service", "unkept"]);
     }
 }

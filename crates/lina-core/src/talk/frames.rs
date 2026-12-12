@@ -65,6 +65,8 @@ pub struct ToolCall {
 pub enum Delivery {
     Steered,
     Queued,
+    /// The core already took this message; the request posted nothing.
+    Duplicate,
 }
 
 pub enum Frame {
@@ -129,6 +131,7 @@ impl Frame {
                 let del = delivery.map(|d| match d {
                     Delivery::Steered => "steered",
                     Delivery::Queued => "queued",
+                    Delivery::Duplicate => "duplicate",
                 });
                 opt(&mut d, "message_id", message_id);
                 opt(&mut d, "delivery", del);

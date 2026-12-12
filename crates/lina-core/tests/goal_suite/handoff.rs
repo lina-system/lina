@@ -10,9 +10,7 @@ fn session(req: &Request) -> &'static str {
             .as_array()
             .is_some_and(|t| t.iter().any(|x| x["function"]["name"] == n))
     };
-    if offered("artifact") {
-        "worker"
-    } else if !offered("plan") {
+    if !offered("plan") {
         "app"
     } else if content(&req.body["messages"][0]).contains("You are alpha, a LINA agent.") {
         "alpha"
@@ -57,7 +55,7 @@ async fn start_handoff(
 
 #[tokio::test]
 async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() {
-    let own = json!({"add": [{"title": "Read the vendor sites", "purpose": "Read what the vendors publish", "done_when": "RESULT.md names vendors.md", "kind": "other", "brief": "Write vendors.md.", "tool": "subagent"}]});
+    let own = json!({"add": [{"title": "Read the vendor sites", "purpose": "Read what the vendors publish", "done_when": "RESULT.md names vendors.md", "kind": "other", "brief": "Write vendors.md.", "tool": "claude"}]});
     let (beta_plan, gate) = held("plan", own);
     let line = "Five vendors are in vendors.md.";
     let res = "result: done\nstands: Five vendors are listed.\nnext: Pick one.\nartifacts: vendors.md\n\nSee the file.";
@@ -66,20 +64,15 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
         ("alpha", text("I handed the vendor look-up to beta.")),
         ("beta", beta_plan),
         ("beta", text("One look-up is planned.")),
-        (
-            "worker",
-            call(
-                "artifact",
-                json!({"name": "vendors.md", "text": "Five vendors."}),
-            ),
-        ),
-        ("worker", text(res)),
         ("beta", done(line)),
         ("beta", text("My part is done.")),
         ("alpha", done("The vendors are listed.")),
         ("alpha", text("The goal is done.")),
     ];
     let (_db, s, m, core) = start_handoff("handoff_done", replies).await;
+    let (_, token) = invite_join(&s, "box").await;
+    let runner = Runner::new(&core, &token);
+    assert!(runner.poll().await.is_none());
 
     let woken = async || {
         asked_of(&m, "beta").len() == 1
@@ -122,6 +115,9 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     assert!(talked.iter().any(|x| content(x) == handed), "{talked:?}");
 
     gate.send(()).unwrap();
+    let given = runner.take().await;
+    runner.upload(&given, "vendors.md", b"Five vendors.").await;
+    runner.exit(&given, res).await;
     let s_sql = "SELECT state FROM goals.goals WHERE agent = 'alpha'";
     until("alpha did not end its goal", async || {
         sq1::<String>(&s, "alpha", s_sql, &[]).await == "done"
@@ -138,7 +134,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     let rsql = "SELECT concat_ws(' ', r.tool, r.state, r.verified_by) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.agent = 'beta'";
     assert_eq!(
         scol1::<String>(&s, "beta", rsql, &[]).await,
-        ["subagent proven core"]
+        ["claude proven core"]
     );
     let d_alpha = content(&asked_of(&m, "alpha")[2].body["messages"][1]);
     let w0 = format!("[done] done when: vendors.md lists five vendors; handed to beta: {line}");

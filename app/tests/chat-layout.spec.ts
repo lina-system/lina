@@ -112,6 +112,41 @@ test.describe("chat layout", () => {
   }
 });
 
+test.describe("reading up while the thread changes size (lina#745)", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const size of [SIZES[0], SIZES[2]]) {
+    test(`${size.name}: a size change that lands before the scroll event does not pull the owner back to the bottom`, async ({ page }) => {
+      await page.setViewportSize(size.viewport);
+      await openLayout(page, false);
+      const scroller = size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns";
+      const after = await page.locator(scroller).evaluate(async (el) => {
+        const frame = () => new Promise((done) => requestAnimationFrame(() => done(null)));
+        // Hold the scroll events back: a capture listener on the window runs before the chat's own on the document.
+        let held = 0;
+        const hold = (event: Event) => { held += 1; event.stopImmediatePropagation(); };
+        window.addEventListener("scroll", hold, true);
+        el.scrollTo({ top: 0, behavior: "instant" });
+        // A size change of the thread (a font that loads, an image) is handled first.
+        const thread = document.querySelector<HTMLElement>("ol.talk")!;
+        thread.style.minHeight = `${thread.getBoundingClientRect().height + 24}px`;
+        await frame(); await frame(); await frame();
+        const sized = el.scrollTop;
+        // Then the scroll event comes.
+        window.removeEventListener("scroll", hold, true);
+        el.dispatchEvent(new Event("scroll"));
+        await frame();
+        thread.style.minHeight = "";
+        await frame(); await frame();
+        return { held, sized, top: el.scrollTop };
+      });
+      expect(after.held, "the scroll event was held back").toBeGreaterThan(0);
+      expect(after.sized, JSON.stringify(after)).toBeLessThanOrEqual(30);
+      expect(after.top, JSON.stringify(after)).toBeLessThanOrEqual(30);
+      await expect(page.getByTestId("talk-jump")).toBeVisible();
+    });
+  }
+});
+
 test.describe("phone screen change and arrivals (lina#665)", () => {
   test.use({ serviceWorkers: "block" });
 

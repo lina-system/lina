@@ -88,15 +88,7 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
     let title = text("title");
     let about = rule.map(|_| title.unwrap_or(target).to_owned());
     let command = about.is_some() && title.is_none();
-    let mut beside: Vec<String> = data["codes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|c| Some(*c) != code)
-        .map(|c| self::rule(c).unwrap_or(c).to_owned())
-        .collect();
-    beside.extend(text("vault").map(str::to_owned));
+    let mut beside: Vec<String> = text("vault").map(str::to_owned).into_iter().collect();
     let addresses: Vec<&str> = data["addresses"]
         .as_array()
         .into_iter()
@@ -111,10 +103,6 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
     }
     if data["once"] == true {
         beside.push("한 번만 열림".to_owned());
-    }
-    beside.extend(text("host").map(str::to_owned));
-    if data["lasts"] == "conversation" {
-        beside.push("이 대화 동안".to_owned());
     }
     let action = rule.unwrap_or(target).to_owned();
     let text = [Some(action.as_str()), about.as_deref()]
@@ -168,18 +156,17 @@ mod tests {
     }
 
     #[test]
-    fn a_command_names_the_rule_and_the_command_and_an_ssh_grant_its_host_and_the_rest_it_grants() {
+    fn a_command_names_the_rule_and_the_command() {
         let w =
             of_approval(&json!({"target": "rm -rf build/", "code": "recursive_delete"})).unwrap();
         assert_eq!(
             (w.text.as_str(), w.command),
             ("폴더째 삭제 · rm -rf build/", true)
         );
-        let ssh = json!({"target": "ssh box 'rm -rf /srv/old'", "code": "recursive_delete",
-            "data": {"host": "box", "lasts": "conversation", "codes": ["recursive_delete", "force_kill", "made_up"]}});
+        let ssh = json!({"target": "ssh box 'rm -rf /srv/old'", "code": "recursive_delete"});
         assert_eq!(
             of_approval(&ssh).unwrap().text,
-            "폴더째 삭제 · ssh box 'rm -rf /srv/old' · 프로세스 강제 종료 · made_up · box · 이 대화 동안"
+            "폴더째 삭제 · ssh box 'rm -rf /srv/old'"
         );
     }
 

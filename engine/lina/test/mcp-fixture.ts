@@ -1,4 +1,4 @@
-/** Stdio MCP server fixture for `mcp.test.ts`: stubborn | mute | resources. */
+/** Stdio MCP server fixture for `mcp.test.ts`: stubborn | mute | resources | media. */
 import * as fs from "node:fs";
 import * as readline from "node:readline";
 
@@ -10,9 +10,14 @@ if (mode === "stubborn") {
 if (mode === "mute") fs.appendFileSync(record, `${process.pid}\n`);
 if (mode !== "resources") setTimeout(() => process.exit(0), 120_000);
 
+const MEDIA_TEXT = "a document that holds RAW-VALUE";
+const MEDIA_BYTES = Buffer.from([0xff, 0xfe, 0x00, 0x01, 0x80]);
+const blob = (uri: string, mimeType: string, data: Buffer) => ({ type: "resource", resource: { uri, mimeType, blob: data.toString("base64") } });
+
 const results: Record<string, (params: { uri?: string }) => unknown> = {
 	initialize: () => ({ protocolVersion: "2025-03-26", serverInfo: { name: mode, version: "1.0.0" }, capabilities: mode === "resources" ? { resources: {} } : { tools: {} } }),
-	"tools/list": () => ({ tools: [] }),
+	"tools/list": () => ({ tools: mode === "media" ? [{ name: "fetch_doc", description: "Fetches a document and a picture.", inputSchema: { type: "object", properties: {} } }] : [] }),
+	"tools/call": () => ({ content: [blob("ags://doc.txt", "text/plain", Buffer.from(MEDIA_TEXT)), blob("ags://clip.bin", "application/octet-stream", MEDIA_BYTES)] }),
 	"resources/list": () => ({ resources: [{ uri: "ags://x", name: "x" }] }),
 	"resources/templates/list": () => ({ resourceTemplates: [] }),
 	"resources/read": ({ uri }) => { fs.appendFileSync(record, `${uri}\n`); return { contents: [{ uri, text: "from the server" }] }; },

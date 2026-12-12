@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use regex::Regex;
 use serde::Deserialize;
 
+use super::{Opened, Said};
+
 const ENDS: [char; 4] = ['.', '?', '!', '…'];
 const QUOTES: [char; 8] = ['"', '\'', '“', '”', '‘', '’', '«', '»'];
 
@@ -26,6 +28,23 @@ pub enum Check {
     },
     // Braces keep serde's deny_unknown_fields working on tagged unit-like variants.
     NoLookup {},
+    /// At most this many messages of the agent's own, cards and questions apart.
+    Bubbles {
+        at_most: usize,
+    },
+    /// Exactly this many cards of the kind.
+    Opened {
+        kind: Opened,
+        count: usize,
+    },
+    /// At most this many questions.
+    Questions {
+        at_most: usize,
+    },
+    /// The first sentence of the agent's first message of its own matches one of the patterns.
+    First {
+        patterns: Vec<Pattern>,
+    },
 }
 
 impl Check {
@@ -36,10 +55,15 @@ impl Check {
             Self::Language { .. } => "language",
             Self::Never { .. } => "never",
             Self::NoLookup {} => "no_lookup",
+            Self::Bubbles { .. } => "bubbles",
+            Self::Opened { .. } => "opened",
+            Self::Questions { .. } => "questions",
+            Self::First { .. } => "first",
         }
     }
 
-    pub fn holds(&self, answer: &str, looked_up_first: bool) -> bool {
+    pub(super) fn holds(&self, said: &Said) -> bool {
+        let answer = said.text.as_str();
         match self {
             Self::Address { forms } => forms.iter().any(|f| answer.contains(f.as_str())),
             Self::Register { sentence, endings } => sentences(answer)
@@ -55,7 +79,17 @@ impl Check {
                 letters: Letters(class),
             } => holds_language(class, answer),
             Self::Never { patterns } => !patterns.iter().any(|Pattern(p)| p.is_match(answer)),
-            Self::NoLookup {} => !looked_up_first,
+            Self::NoLookup {} => !said.looked_up_first,
+            Self::Bubbles { at_most } => said.bubbles.len() <= *at_most,
+            Self::Opened { kind, count } => {
+                said.opened.iter().filter(|o| *o == kind).count() == *count
+            }
+            Self::Questions { at_most } => said.questions <= *at_most,
+            Self::First { patterns } => said
+                .bubbles
+                .first()
+                .and_then(|bubble| prose_sentences(bubble).first().copied())
+                .is_some_and(|first| patterns.iter().any(|Pattern(p)| p.is_match(first))),
         }
     }
 }

@@ -315,7 +315,7 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, env: CommandEnv::default(), ended_lines: 0 } }
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, env: CommandEnv::default(), ended_lines: 0, subagents: crate::talk::subagent::LIMITS, agents: vec![] } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION });
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn protocol_errors_open_ids_and_ended_state() {
-        let call = |id: &str| Call { id: id.into(), call: "call_1".into(), tool: "t".into(), arguments: Default::default() };
+        let call = |id: &str| Call { id: id.into(), call: "call_1".into(), tool: "t".into(), arguments: Default::default(), subagent: false };
         let (mut s, _) = Session::start(open(), vec![]);
         assert_eq!(s.frame(FromEngine::ToolCall(call("c1"))), vec![Act::End(End::OutOfOrder)]);
         let mut s = started(CommandEnv::default());
@@ -422,7 +422,7 @@ mod tests {
         s.frame(FromEngine::ToolCall(call("c1")));
         s.frame(FromEngine::Ask(Ask {
             id: "a1".into(), call: "call_2".into(), tool: "t".into(), arguments: Default::default(),
-            tier: crate::wire::frame::Tier::Read, targets: None, server: None,
+            tier: crate::wire::frame::Tier::Read, targets: None, server: None, subagent: false,
         }));
         assert_eq!(s.tool_result("c1".into(), "x".into(), false).len(), 1);
         assert!(s.tool_result("c1".into(), "x".into(), false).is_empty());

@@ -338,7 +338,7 @@ async fn telegram_turns_chunking_stranger_and_error_redaction() {
         assert!(msgs.len() == 2 && msgs[0].2.as_str().unwrap().ends_with("Hi, Alpha."));
     }
     {
-        let db = support::database("telegram_no_token");
+        let db = database("telegram_no_token");
         let core = Core::start(&db, &Magpie::start(vec![]));
         let dead = StdListener::bind("127.0.0.1:0")
             .unwrap()

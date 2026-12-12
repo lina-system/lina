@@ -292,8 +292,6 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
-    tokio::spawn(node::leases(Arc::clone(&app)));
-    tokio::spawn(node::verifying(Arc::clone(&app)));
     if goal_driver {
         tokio::spawn(talk::goals(Arc::clone(&app)));
     } else {

@@ -92,7 +92,7 @@ async fn compress_trigger_clipped_round_and_refusal() {
     };
     // 1. Trigger summary opens back to old messages via search + open.
     {
-        let db = support::database("talk_compress_trigger");
+        let db = database("talk_compress_trigger");
         let (ts, _, req) = crossed(&db, says(SUMMARY)).await;
         let sid: i64 = db_one(&db, "SELECT summary_id FROM talk.summaries").await;
         let reference = format!("sum:{sid}");
@@ -122,7 +122,7 @@ async fn compress_trigger_clipped_round_and_refusal() {
     }
     // 2. Failed summary call preserves clipped head/tail in block.
     {
-        let db = support::database("talk_compress_clipped");
+        let db = database("talk_compress_clipped");
         let (ts, refine, req) = crossed(
             &db,
             Reply::Status(500, r#"{"error":{"message":"magpie fell over"}}"#.into()),
@@ -146,7 +146,7 @@ async fn compress_trigger_clipped_round_and_refusal() {
         ("talk_compress_round", asked_r, true),
         ("talk_compress_refused", too_long_reply(), false),
     ] {
-        let db = support::database(db_name);
+        let db = database(db_name);
         small(&db).await;
         let r = rs! { ans(&old_answer(), UNDER), ans("두 번째 답이에요.", UNDER), mid_reply, says(SUMMARY), ans("끝.", UNDER) };
         let (m, core) = run(&db, r);
@@ -205,7 +205,7 @@ async fn compress_order_old_prompt_and_kill_recovery() {
     };
     // 1. Only compression changes request prefix; refiner never sees persona or prompt.
     {
-        let db = support::database("talk_compress_order");
+        let db = database("talk_compress_order");
         small(&db).await;
         let up = Reply::Status(
             400,
@@ -267,7 +267,7 @@ async fn compress_order_old_prompt_and_kill_recovery() {
     // 2. Old prompt kept until next compression, which upgrades it to base+who+persona.
     {
         const OLD: &str = "You are Alpha, a LINA agent, from an older build.";
-        let db = support::database("talk_compress_old_prompt");
+        let db = database("talk_compress_old_prompt");
         small(&db).await;
         let r = rs! { t_ans(1, 100), t_ans(2, 100), t_ans(3, 100), t_ans(4, 3_500), says("Summary."), t_ans(5, 100) };
         let (m, core) = run(&db, r);
@@ -297,7 +297,7 @@ async fn compress_order_old_prompt_and_kill_recovery() {
     }
     // 3. Killed while compressing leaves row intact; next start completes compression cleanly.
     {
-        let db = support::database("talk_compress_killed");
+        let db = database("talk_compress_killed");
         small(&db).await;
         let r = rs! { t_ans(1, 100), t_ans(2, 100), t_ans(3, 100), t_ans(4, 3_500), Reply::Hold(vec![]) };
         let (m, core) = run(&db, r);

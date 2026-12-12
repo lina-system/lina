@@ -45,13 +45,13 @@ pub struct Roots<'a> {
     pub scratch: Option<&'a Path>,
     /// The role of the agent whose turn this is: a skill another role has is not its to read.
     pub role: &'a str,
+    /// The names an `ssh` target may give one of the person's own machines (`goals::own_hosts`, lina#614).
+    pub own: &'a [String],
 }
 
 /// The engine's folder under the LINA home (`LINA_ENGINE_HOME`), which holds its database and write-ahead log while a
 /// command runs: no command or file tool of an agent writes there (lina#692).
 pub const ENGINE: &str = "engine";
-
-pub const SCRATCH_ONLY: &str = "This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.";
 
 const FREE: [&str; 4] = ["task", "wait", "todo", "web_search"];
 /// Prefix the engine puts before a folder a search reads recursively (`approvalTreeSearchKey`).
@@ -73,7 +73,7 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
         return match ask.arguments.get("command").and_then(Value::as_str) {
             Some(text) if reaches_kept(text, roots) => Rule::Block(KEPT.to_owned()),
             Some(text) if changes_engine(text, roots) => Rule::Refused(ENGINE_STATE.to_owned()),
-            Some(text) => command_rule(text, roots.scratch, landlock::available()),
+            Some(text) => command_rule(text, roots.scratch, landlock::available(), roots.own),
             None => Rule::Block("bash needs the command as the string `command`.".to_owned()),
         };
     }
@@ -123,7 +123,7 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
     )
 }
 
-fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
+fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) -> Rule {
     let verdict = if held && scratch.is_some() {
         command::held_verdict(text, &[])
     } else {
@@ -132,19 +132,29 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
     match verdict {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
         command::Verdict::Asks(hit) => {
-            let card = command_card(text, hit, LASTING);
-            match scratch {
-                Some(s) if !held && command::leaves_scratch(text, s) => Rule::Card(card),
-                _ if command::keepable(text) => Rule::Keep(card),
-                _ => Rule::Card(card),
+            // On one of the person's own machines a delete or an overwrite is what a kept copy answers here, but the
+            // core keeps no copy on another machine: it asks as an act that cannot be undone (lina#614, until #720).
+            let remote = command::ssh_host(text).filter(|h| command::own_host(h, own));
+            if let Some(host) = remote
+                && command::asked_codes(text)
+                    .iter()
+                    .any(|c| command::kept(c) || command::changes_files(c))
+            {
+                return Rule::Card(unkept_card(
+                    text,
+                    &format!("{} on {host}, where no copy can be kept", hit.why),
+                ));
+            }
+            let card = command_card(text, hit);
+            if command::keepable(text) {
+                Rule::Keep(card)
+            } else {
+                Rule::Card(card)
             }
         }
-        command::Verdict::Runs => match scratch {
-            Some(s) if !held && command::leaves_scratch(text, s) => {
-                card_of(text.to_owned(), SCRATCH_ONLY.to_owned())
-            }
-            _ => Rule::Allow,
-        },
+        // With no hold, a write outside the scratch folder runs once the host has kept a copy of what it may change,
+        // and asks with the unkept card when none can be kept (lina#611).
+        command::Verdict::Runs => Rule::Allow,
     }
 }
 
@@ -235,16 +245,6 @@ fn named_paths(text: &str, roots: &Roots) -> Vec<PathBuf> {
         .collect()
 }
 
-#[derive(Clone, Copy)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the owner's switch to the narrower grant (lina#428): set LASTING to it")
-)]
-#[rustfmt::skip]
-pub(crate) enum Lasting { EveryRule, FileChanges }
-
-pub(crate) const LASTING: Lasting = Lasting::EveryRule;
-
 /// The card of a command the core could keep no snapshot for (lina#609): a backup cannot undo it, so it is on the
 /// approval floor.
 pub(crate) fn unkept_card(command: &str, why: &str) -> Question {
@@ -256,54 +256,15 @@ pub(crate) fn unkept_card(command: &str, why: &str) -> Question {
     }
 }
 
-/// Card for a command the danger rules ask about; single-host `ssh` calls grant `codes` for the conversation.
-pub(crate) fn command_card(command: &str, hit: command::Hit, lasting: Lasting) -> Question {
-    let codes = command::asked_codes(command);
-    let host = command::ssh_host(command).filter(|_| match lasting {
-        Lasting::EveryRule => true,
-        Lasting::FileChanges => codes.iter().all(|c| command::changes_files(c)),
-    });
-    let (summary, data) = match host {
-        Some(host) => {
-            let whys: Vec<_> = codes.iter().map(|c| command::why(c).unwrap_or(c)).collect();
-            (
-                format!(
-                    "{} on {host}, until this conversation ends",
-                    whys.join(", ")
-                ),
-                Some(serde_json::json!({ "host": host, "lasts": "conversation", "codes": codes })),
-            )
-        }
-        None => (hit.why.to_owned(), None),
-    };
+/// Card for a command the danger rules ask about. A yes lets this call run once (lina#614 removed the grant over `ssh`
+/// that lasted the conversation).
+pub(crate) fn command_card(command: &str, hit: command::Hit) -> Question {
     Question::Approval {
         target: command.to_owned(),
-        summary,
+        summary: hit.why.to_owned(),
         code: Some(hit.code),
-        data,
+        data: None,
     }
-}
-
-pub(crate) fn lasting_keys(question: &Question) -> Vec<String> {
-    match question {
-        Question::Approval {
-            data: Some(data), ..
-        } => lasting_keys_of(data),
-        _ => Vec::new(),
-    }
-}
-
-pub(crate) fn lasting_keys_of(data: &Value) -> Vec<String> {
-    let host = data["host"]
-        .as_str()
-        .filter(|_| data["lasts"] == "conversation");
-    let codes = data["codes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str);
-    host.map(|h| codes.map(|c| format!("lasting:{c}@{h}")).collect())
-        .unwrap_or_default()
 }
 
 pub(crate) fn write_card(
@@ -482,7 +443,7 @@ mod tests {
             Self { workdir: fs::canonicalize(workdir).unwrap(), home: fs::canonicalize(home).unwrap(), root }
         }
         fn ruled(&self, ask: &Ask) -> Rule {
-            rule(ask, &Roots { workdir: &self.workdir, home: &self.home, scratch: None, role: "planner" })
+            rule(ask, &Roots { workdir: &self.workdir, home: &self.home, scratch: None, role: "planner", own: &[] })
         }
         fn rd(&self, t: &[String]) -> Rule { self.ruled(&asked("read", json!({}), Tier::Read, Some(t))) }
         fn wr(&self, tool: &str, t: &[String]) -> Rule { self.ruled(&asked(tool, json!({}), Tier::Write, Some(t))) }
@@ -492,7 +453,7 @@ mod tests {
     fn asked(tool: &str, args: Value, tier: Tier, targets: Option<&[String]>) -> Ask {
         Ask {
             id: "a1".into(), call: "call_1".into(), tool: tool.into(),
-            arguments: args.as_object().unwrap().clone(), tier, targets: targets.map(<[String]>::to_vec), server: None,
+            arguments: args.as_object().unwrap().clone(), tier, targets: targets.map(<[String]>::to_vec), server: None, subagent: false,
         }
     }
     fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }
@@ -526,7 +487,7 @@ mod tests {
         fs::create_dir_all(&engine).unwrap();
         let (file, home) = (shelf.join("cd").display().to_string(), p.home.display().to_string());
         let bash = |t: &str, workdir: &Path| {
-            rule(&asked("bash", json!({"command": t}), Tier::Exec, None), &Roots { workdir, home: &p.home, scratch: None, role: "planner" })
+            rule(&asked("bash", json!({"command": t}), Tier::Exec, None), &Roots { workdir, home: &p.home, scratch: None, role: "planner", own: &[] })
         };
         let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Block(w) if w.contains("LINA_HOME/kept")), "{t}");
         for t in [
@@ -557,7 +518,7 @@ mod tests {
         let (engine, work) = (p.home.join(ENGINE), p.home.join("work/c1"));
         fs::create_dir_all(&engine).unwrap(); fs::create_dir_all(&work).unwrap();
         let bash = |t: &str, workdir: &Path| {
-            rule(&asked("bash", json!({"command": t}), Tier::Exec, None), &Roots { workdir, home: &p.home, scratch: None, role: "planner" })
+            rule(&asked("bash", json!({"command": t}), Tier::Exec, None), &Roots { workdir, home: &p.home, scratch: None, role: "planner", own: &[] })
         };
         let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Refused(w) if w.contains("LINA_HOME/engine")), "{t}");
         for t in [
@@ -585,15 +546,16 @@ mod tests {
         assert_eq!(card(cmd("git push --force origin main")), hit.why);
         assert!(matches!(cmd("ls -la"), Rule::Allow));
         blocked(p.ruled(&asked("bash", json!({"cmd": "ls"}), Tier::Exec, None)));
+        // A write outside the scratch folder runs with or without the hold: with none, on a copy the host keeps (lina#611).
         let outside = "echo x > /srv/elsewhere/note";
         let under_home = std::env::home_dir().unwrap().join(".lina/scratch/c1");
         for scratch in [under_home.as_path(), Path::new("/var/lina/scratch/c1")] {
             let inside = format!("echo x > {}/note", scratch.display());
-            assert_eq!(card(command_rule(outside, Some(scratch), false)), SCRATCH_ONLY);
-            assert!(matches!(command_rule(&inside, Some(scratch), false), Rule::Allow));
-            assert!(matches!(command_rule(outside, Some(scratch), true), Rule::Allow));
+            for (text, held) in [(outside, false), (&inside, false), (outside, true)] {
+                assert!(matches!(command_rule(text, Some(scratch), held, &[]), Rule::Allow), "{text} {held}");
+            }
         }
-        assert!(matches!(command_rule(outside, None, false), Rule::Allow));
+        assert!(matches!(command_rule(outside, None, false, &[]), Rule::Allow));
     }
 
     #[test]
@@ -669,44 +631,33 @@ mod tests {
     }
 
     #[test]
-    fn ssh_lasting_grants_and_card() {
-        let lasting = |text: &str, mode: Lasting| {
-            let command::Verdict::Asks(hit) = command::verdict(text, &[]) else { panic!("{text}"); };
-            let keys = lasting_keys(&command_card(text, hit, mode));
-            (!keys.is_empty()).then(|| keys.join(" "))
-        };
-        assert_eq!(lasting("ssh build-host 'rm -rf ~/work/tmp/x'", Lasting::EveryRule).as_deref(), Some("lasting:recursive_delete@build-host"));
-        assert_eq!(
-            lasting("timeout --kill-after=5 -s9 30 ssh -o BatchMode=yes -i ~/.ssh/key me@build-host 'rm -rf /srv/tmp/x'", Lasting::EveryRule).as_deref(),
-            Some("lasting:delete_in_root@me@build-host lasting:recursive_delete@me@build-host")
-        );
-        for cmd in [
-            "rm -rf ~/work/tmp/x", "git push --force origin main", "ssh build-host 'ls' && rm -rf ~/work/tmp/x",
-            "rm -rf ~/work/tmp/x; ssh build-host true", "ssh build-host 'rm -rf ~/work/tmp/x'; systemctl restart web",
-            "ssh build-host cat backup > ~/.bashrc", "ssh build-host \"echo $(systemctl restart web)\"",
-            "ssh build-host \"rm -rf ~/work/tmp/x\"", "ssh build-host rm -rf ~/work/tmp/x",
-            "ssh -o ProxyCommand=$(cmd) build-host 'rm -rf ~/x'", "ssh -o ProxyCommand=evil build-host 'rm -rf ~/x'",
-            "ssh -F ./made-up-config build-host 'rm -rf ~/x'", "ssh -p 2201 build-host 'rm -rf ~/x'",
-            "ssh -o Port=2202 build-host 'rm -rf ~/x'", "ssh -l other build-host 'rm -rf ~/x'",
-            "ssh -J hop build-host 'rm -rf ~/x'", "timeout -k1>~/.bashrc 30 ssh build-host 'rm -rf ~/x'",
-            "timeout -k$(rm -rf ~/y) 30 ssh build-host 'rm -rf ~/x'", "ssh\neval 'rm -rf ~/work/tmp/x'",
-            "ssh build-host echo `rm -rf ~/work/tmp/x`", "for h in a b; do ssh $h 'rm -rf ~/work/tmp/x'; done",
-            "ssh one 'rm -rf ~/x' && ssh two 'rm -rf ~/x'",
-        ] { assert_eq!(lasting(cmd, Lasting::EveryRule), None, "{cmd}"); }
-        let restart = "ssh build-host 'systemctl restart web'";
-        assert_eq!(lasting(restart, Lasting::EveryRule).as_deref(), Some("lasting:system_service@build-host"));
-        assert_eq!(lasting(restart, Lasting::FileChanges), None);
-        assert!(lasting("ssh build-host 'rm -rf ~/x'", Lasting::FileChanges).is_some());
-        let both = "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'";
-        let command::Verdict::Asks(hit) = command::verdict(both, &[]) else { panic!("asks"); };
-        let what = command_card(both, hit, Lasting::EveryRule).asked().what;
-        assert!(what.contains("recursive delete") && what.contains("stop/restart system service"), "{what}");
-        assert_eq!(lasting(both, Lasting::EveryRule).as_deref(), Some("lasting:recursive_delete@build-host lasting:system_service@build-host"));
-        let text = "ssh build-host 'rm -rf ~/work/tmp/x'";
-        let command::Verdict::Asks(hit) = command::verdict(text, &[]) else { panic!("asks"); };
-        let asked = command_card(text, hit, LASTING).asked();
-        assert_eq!(asked.code, Some("recursive_delete"));
-        assert_eq!(asked.data, Some(json!({"host": "build-host", "lasts": "conversation", "codes": ["recursive_delete"]})));
-        assert!(asked.what.contains("on build-host") && asked.what.contains("until this conversation ends"));
+    fn an_ssh_command_to_an_own_machine_is_judged_as_here_and_a_change_there_cannot_be_undone() {
+        let own = ["build-host".to_owned()];
+        let at = |text: &str| command_rule(text, None, false, &own);
+        let asked = |text: &str| match at(text) { Rule::Card(q) => q.asked(), _ => panic!("no card: {text}") };
+        for text in [
+            "ssh build-host 'rm -rf ~/work/tmp/x'", "ssh me@Build-Host 'git reset --hard'",
+            "timeout --kill-after=5 -s9 30 ssh -o BatchMode=yes -i ~/.ssh/key me@build-host 'rm -rf /srv/tmp/x'",
+            "ssh build-host 'echo x > /etc/hosts'", "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'",
+        ] {
+            let a = asked(text);
+            assert!(a.code == Some("unkept") && a.data.is_none() && a.what.contains("on ") && a.what.contains("could not be undone"), "{text}: {a:?}");
+        }
+        // Any other rule asks on its own card, each time; the approval floor too.
+        for text in ["ssh build-host 'systemctl restart web'", "ssh build-host 'git push --force origin main'"] {
+            let command::Verdict::Asks(hit) = command::verdict(text, &[]) else { panic!("{text}") };
+            let a = asked(text);
+            assert!(a.code == Some(hit.code) && a.data.is_none() && a.what == hit.why, "{text}: {a:?}");
+        }
+        assert!(matches!(at("ssh build-host 'ls ~/work'"), Rule::Allow));
+        // Another host, or a form that is not one plain `ssh` call to one host: its rule's card, as before.
+        for text in [
+            "ssh other 'rm -rf ~/x'", "ssh build-host.example.com 'rm -rf ~/x'", "ssh -p 2201 build-host 'rm -rf ~/x'",
+            "ssh -J hop build-host 'rm -rf ~/x'", "ssh build-host rm -rf ~/x", "for h in build-host b; do ssh $h 'rm -rf ~/x'; done",
+            "ssh build-host 'ls' && rm -rf ~/work/tmp/x",
+        ] {
+            let a = asked(text);
+            assert!(a.code != Some("unkept") && a.data.is_none(), "{text}: {a:?}");
+        }
     }
 }

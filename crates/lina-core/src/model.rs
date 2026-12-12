@@ -124,11 +124,6 @@ pub enum Purpose<'a> {
     Sentence {
         agent: &'a AgentId,
     },
-    /// A run of the plain subagent; `run` is the claimed run's id.
-    Subagent {
-        agent: &'a AgentId,
-        run: Uuid,
-    },
     /// The voice check's comparing model, which belongs to no agent.
     Comparison,
 }
@@ -144,7 +139,6 @@ impl Purpose<'_> {
             Self::Consolidation { .. } => "consolidation",
             Self::Person { .. } => "person",
             Self::Sentence { .. } => "sentence",
-            Self::Subagent { .. } => "subagent",
             Self::Comparison => "comparison",
         }
     }
@@ -158,8 +152,7 @@ impl Purpose<'_> {
             | Self::Promotion { agent }
             | Self::Consolidation { agent }
             | Self::Person { agent }
-            | Self::Sentence { agent }
-            | Self::Subagent { agent, .. } => Some(agent),
+            | Self::Sentence { agent } => Some(agent),
             Self::Comparison => None,
         }
     }
@@ -167,13 +160,6 @@ impl Purpose<'_> {
     pub fn turn(&self) -> Option<Uuid> {
         match self {
             Self::Turn { turn, .. } | Self::GoalTurn { turn, .. } => Some(*turn),
-            _ => None,
-        }
-    }
-
-    pub fn run(&self) -> Option<Uuid> {
-        match self {
-            Self::Subagent { run, .. } => Some(*run),
             _ => None,
         }
     }

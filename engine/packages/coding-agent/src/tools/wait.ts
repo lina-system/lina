@@ -345,7 +345,8 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 		if (idleTimeout !== this.#descriptionFor) {
 			this.#description = prompt.render(waitDescription, {
 				endTurn: this.#endTurn,
-				subagent: (this.session.taskDepth ?? 0) > 0,
+				// A hosted subagent's tools read as its parent's, whose next message it never waits for.
+				subagent: (this.session.taskDepth ?? 0) > 0 && !this.session.hostedSubagents,
 				ladder: idleTimeout === "ladder",
 				untilNews: idleTimeout === "none",
 				longest: formatDuration(typeof idleTimeout === "number" ? idleTimeout : WAIT_LADDER_MS[WAIT_TOP_RUNG]),

@@ -133,7 +133,7 @@ async fn compaction_triggers_and_refusals() {
     }
     // 2. Round crossing trigger compacts mid-turn while preserving prompt and tool state.
     {
-        let db = support::database("talk_compact_round");
+        let db = database("talk_compact_round");
         let m = Magpie::start(
             rs! { answer(&oldest_answer(), UNDER), answer("Second answer.", UNDER), over_round(), says(SUMMARY), answer("I looked.", UNDER) },
         );
@@ -185,7 +185,7 @@ async fn compaction_triggers_and_refusals() {
         ("talk_compact_refused", true),
         ("talk_compact_refused_twice", false),
     ] {
-        let db = support::database(db_name);
+        let db = database(db_name);
         let tail = if has_second {
             answer("Third answer.", UNDER)
         } else {
@@ -250,7 +250,7 @@ async fn compaction_triggers_and_refusals() {
 async fn compaction_steers_stops_and_image_refusal() {
     // 1. Steer after compaction joins turn.
     {
-        let db = support::database("talk_compact_steer");
+        let db = database("talk_compact_steer");
         let (release, gate) = mpsc::channel();
         let r = rs! { answer(&oldest_answer(), UNDER), answer("Second answer.", UNDER), over_round(), says(SUMMARY), Reply::Gated(vec!["Working on it.".into()], gate), answer("Steered.", UNDER) };
         let m = Magpie::start(r);
@@ -285,7 +285,7 @@ async fn compaction_steers_stops_and_image_refusal() {
         ("talk_compact_steer_image", true),
     ] {
         const STEER: &str = "Use the blue folder.";
-        let db = support::database(db_name);
+        let db = database(db_name);
         let m = steer_answering(with_image);
         let core = two_turns(&db, &m).await;
         let own = owner(&db).await;
@@ -375,7 +375,7 @@ async fn compaction_steers_stops_and_image_refusal() {
     }
     // 4. Stop after turn was shortened ends as interrupted.
     {
-        let db = support::database("talk_compact_stop");
+        let db = database("talk_compact_stop");
         let r = rs! { answer(&oldest_answer(), UNDER), answer("Second answer.", UNDER), over_round(), says(SUMMARY), Reply::Hold(vec!["Working".into()]) };
         let m = Magpie::start(r);
         let core = two_turns(&db, &m).await;
@@ -396,7 +396,7 @@ async fn compaction_steers_stops_and_image_refusal() {
     }
     // 5. Turn shortened after image refusal goes on without image.
     {
-        let db = support::database("talk_compact_image_refused");
+        let db = database("talk_compact_image_refused");
         let (mut chats, mut searched) = (0, false);
         let m = Magpie::answering(move |req| {
             if sys(req).starts_with(SUMMARISING) {

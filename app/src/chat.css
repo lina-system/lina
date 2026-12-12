@@ -46,6 +46,9 @@
 @media (prefers-color-scheme: dark) { .is-mine .talk-bubble { background: #3a3a3c; } }
 .talk-turn[data-state="stopped"] { flex-direction: column; align-items: flex-end; }
 .talk-turn[data-state="sending"] > .talk-bubble { opacity: 0.6; }
+.talk-turn[data-state="unsent"] { flex-direction: column; align-items: flex-end; }
+.talk-unsent { display: flex; align-items: center; gap: 8px; }
+.talk-unsent .text-button { min-height: 44px; }
 .talk-time { margin: 0; color: var(--label-2); font-size: 12px; line-height: 16px; }
 .stack .talk-time { font-size: 13px; }
 

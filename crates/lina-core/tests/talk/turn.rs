@@ -278,7 +278,7 @@ async fn turn_prompts_session_header_and_retries() {
         sent_ok(&m, 2, "medium");
     }
     {
-        let db = support::database("talk_retry_spent");
+        let db = database("talk_retry_spent");
         db.lina_core(&[
             "agent",
             "set",

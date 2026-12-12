@@ -276,6 +276,47 @@ describe("HttpSource, SyntheticSource and Store", () => {
     ]);
   });
 
+  test("a talk body keeps its message id on both routes, and a request that gets no answer reads as status 0", async () => {
+    const id = "0b9d1f8e-6a52-4c1e-9d3b-7f2a4c5e8b10", body = { parts: [{ type: "text" as const, text: "하나" }], after_this: false, id };
+    const sent = recordingFetch(() => new Response(new ReadableStream<Uint8Array>({ start(c) { c.close(); } }), { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+    const http = new HttpSource("web", { fetch: sent.fetchImpl, token: () => "token-a" });
+    await http.agentTalk("ag-1", body);
+    await http.talk("T1", body);
+    expect(sent.calls.map((c) => [c.url, (c.body as { id?: string }).id])).toEqual([["/api/lina/agents/ag-1/talk", id], ["/api/lina/goals/items/T1/talk", id]]);
+
+    const dropped = new HttpSource("web", { fetch: (async () => { throw new TypeError("network"); }) as typeof fetch, token: () => "token-a" });
+    expect(await dropped.agentTalk("ag-1", body)).toEqual({ ok: false, status: 0, code: null });
+    const taken = new HttpSource("web", { fetch: (async () => new Response(JSON.stringify({ error: { code: "id_in_use", message: "x" } }), { status: 409 })) as typeof fetch, token: () => "token-a" });
+    expect(await taken.agentTalk("ag-1", body)).toMatchObject({ ok: false, status: 409, code: "id_in_use" });
+  });
+
+  test("the synthetic core posts nothing for an id it already took: it answers duplicate with the first message id, and refuses an id of another agent or a bad one", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const source = new SyntheticSource(), id = "0b9d1f8e-6a52-4c1e-9d3b-7f2a4c5e8b10", body = { parts: [{ type: "text" as const, text: "한 번만" }], after_this: false, id };
+      const frames = async (result: Awaited<ReturnType<SyntheticSource["agentTalk"]>>) => {
+        if (!result.ok) throw new Error("refused");
+        const seen: AgentTalkEvent[] = [];
+        const reading = (async () => { for await (const event of result.events) seen.push(event); })();
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 20);
+        await reading;
+        return seen;
+      };
+      const first = await frames(await source.agentTalk("ag-1", body));
+      const firstId = first[0].event === "talk.started" ? first[0].data.message_id : undefined;
+      const again = await frames(await source.agentTalk("ag-1", body));
+      expect(again.map((event) => event.event)).toEqual(["talk.started", "done"]);
+      expect(again[0]).toMatchObject({ data: { agent: "ag-1", message_id: firstId, delivery: "duplicate" } });
+      const kept = (await source.agentTalkHistory("ag-1"));
+      expect(kept.kind === "data" && kept.data.messages.filter((m) => m.role === "user" && m.text === "한 번만").map((m) => m.id)).toEqual([firstId]);
+
+      expect(await source.agentTalk("ag-2", body)).toMatchObject({ ok: false, status: 409, code: "id_in_use" });
+      expect(await source.agentTalk("ag-1", { ...body, id: "not-a-uuid" })).toMatchObject({ ok: false, status: 400, code: "invalid_talk_body" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("the synthetic core reads a message's text parts joined by a blank line", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     try {

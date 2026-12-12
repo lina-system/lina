@@ -42,5 +42,16 @@ export default defineConfig({
       testIgnore: /chat-layout\.spec\.ts/,
       use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: "light", hasTouch: true, isMobile: true },
     },
+    // The chat itself, sending and switching agents included, also runs in WebKit, the engine of the owner's phone (lina#753).
+    {
+      name: "wide-webkit",
+      testMatch: /talk-chat\.spec\.ts/,
+      use: { browserName: "webkit", viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: "light" },
+    },
+    {
+      name: "phone-webkit",
+      testMatch: /talk-chat\.spec\.ts/,
+      use: { browserName: "webkit", viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: "light", hasTouch: true, isMobile: true },
+    },
   ],
 });

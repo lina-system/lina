@@ -11,7 +11,7 @@ use crate::talk::Kind;
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let goal = needs.kind == Kind::Goal;
     let description = if goal {
-        "List the skills a worker is given from the library, each as its folder name and one line. Name them on a task in plan. A name that is not here is refused, and no run is made. A subagent task names none."
+        "List the skills a worker is given from the library, each as its folder name and one line. Name them on a task in plan. A name that is not here is refused, and no run is made."
     } else {
         "List the skills you can load (name and description). Load one with skill_view(name)."
     };

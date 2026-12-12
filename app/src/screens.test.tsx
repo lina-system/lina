@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { render as renderPreact } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { talkText, type AgentTalkEvent, type RouteName, type Routes } from "./api/client";
+import { sentMessageId, talkText, type AgentTalkEvent, type RouteName, type Routes } from "./api/client";
 import { App } from "./app";
 import { BACKOFF_MAX_MS, LIVE_SETTLE_MS } from "./data/live";
 import type { ReadResult, Source } from "./data/source";
@@ -552,15 +552,15 @@ describe("agent talk", () => {
     vH2.unmount();
 
     const sSnap = new SyntheticSource(), rSnap = sSnap.agentTalkHistory.bind(sSnap), tSnap = sSnap.agentTalk.bind(sSnap);
-    let took: string | null = null;
+    let took: string | null = null, tookId: string | undefined;
     (sSnap as unknown as { talked: () => void }).talked = () => undefined;
-    sSnap.agentTalk = async (a, b, sig) => { const r = await tSnap(a, b, sig); if (r.ok) took = talkText(b); return r; };
+    sSnap.agentTalk = async (a, b, sig) => { const r = await tSnap(a, b, sig); if (r.ok) { took = talkText(b); tookId = b.id; } return r; };
     sSnap.agentTalkHistory = async (a) => {
       const r = await rSnap(a);
       if (r.kind === "data") {
         const now = Date.now() / 1000;
         r.data.messages.forEach((m, i) => (m.timestamp = now - 60 + i));
-        if (took) r.data.messages.push({ id: `user-${a}-${now}`, role: "user", content: `${APP_FIRST_LINE}\n${took}`, timestamp: now });
+        if (took) r.data.messages.push({ id: tookId ? sentMessageId(a, tookId) : `user-${a}-${now}`, role: "user", content: `${APP_FIRST_LINE}\n${took}`, timestamp: now });
       }
       await new Promise((res) => setTimeout(res, 30_000));
       return r;

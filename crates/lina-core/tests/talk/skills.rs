@@ -199,7 +199,7 @@ async fn skills_notes_incremental_adds_and_machine_isolation() {
 async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
     // 1. Each role lists only its skills; role arg ignored; role notes match.
     {
-        let db = support::database("talk_roles_listed");
+        let db = database("talk_roles_listed");
         let r: Vec<_> = OFFERED
             .iter()
             .flat_map(|_| [rcall!("call_list", skills_list {}), says("Listed.")])
@@ -215,7 +215,7 @@ async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
         }
     }
     {
-        let db = support::database("talk_roles_viewed");
+        let db = database("talk_roles_viewed");
         let r: Vec<_> = OFFERED
             .iter()
             .flat_map(|_| {
@@ -249,7 +249,7 @@ async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
         }
     }
     {
-        let db = support::database("talk_roles_arguments");
+        let db = database("talk_roles_arguments");
         let m = Magpie::start(
             rs! { rcall!("call_list", skills_list {"role": "checker"}), says("Listed.") },
         );
@@ -258,7 +258,7 @@ async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
         assert!(listed(&parsed(&m, "call_list")) == OFFERED[0].2.iter().copied().collect());
     }
     {
-        let db = support::database("talk_roles_told");
+        let db = database("talk_roles_told");
         let m = Magpie::start(OFFERED.iter().map(|_| says("Hello.")).collect());
         let core = start_roles(&db, &m);
         for (role, agent, offered) in OFFERED {
@@ -290,7 +290,7 @@ async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
     }
     // 2. Engine read and grep respect role on skill files.
     {
-        let db = support::database("engine_skills");
+        let db = database("engine_skills");
         db.lina_core(&[
             "agent",
             "set",
@@ -335,4 +335,43 @@ async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
             lacks! { &r.body.to_string(); "builder-marker-8842" };
         }
     }
+}
+
+/// A skill is the owner's. A model's write to a skill of the home or of its own agent is refused, whether the skill
+/// is there or not, and the skill that was there stays as the owner wrote it.
+#[tokio::test]
+async fn a_model_writes_no_skill_of_the_home_or_of_its_agent() {
+    let db = alpha_db("talk_skills_not_written");
+    let (_workdir, home) = folders(&db, "talk_skills_not_written");
+    let home = fs::canonicalize(home).unwrap();
+    write_skill(
+        &home.join("skills/triage"),
+        "name: triage\ndescription: Sorts new issues.",
+        "# Triage\n",
+    );
+    let there = home.join("skills/triage/SKILL.md");
+    let (shared, own) = (
+        home.join("skills/mine/SKILL.md"),
+        home.join("agents/alpha/skills/mine/SKILL.md"),
+    );
+    let owners = fs::read_to_string(&there).unwrap();
+    let text = "---\nname: mine\ndescription: Written by the model.\n---\n# Mine\n";
+    let m = Magpie::start(rs! {
+        calls(&[
+            ("call_there", "write", json!({"path": there, "content": text})),
+            ("call_shared", "write", json!({"path": shared, "content": text})),
+            ("call_own", "write", json!({"path": own, "content": text})),
+        ]),
+        says("Done.")
+    });
+    let core = core_at(&db, &m, &home);
+    say(&core, "Keep this as a skill.").await;
+    let sent = m.requests();
+    let answers = results(&sent[1].body);
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    for (call, answer) in &answers {
+        assert!(answer.starts_with("Write denied:"), "{call}: {answer}");
+    }
+    assert_eq!(fs::read_to_string(&there).unwrap(), owners);
+    assert!(!shared.exists() && !own.exists());
 }

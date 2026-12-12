@@ -35,9 +35,16 @@ pub fn other() -> TaskKind {
     TaskKind::Other { doer: None }
 }
 
+/// Which session sent the request: a subagent carries its session's prompt and tools, and the subagent block after
+/// the prompt (engine/lina/subagent-block.md).
 pub fn session(req: &Request) -> &'static str {
     let ts = req.body["tools"].as_array();
-    if ts.is_some_and(|t| t.iter().any(|x| x["function"]["name"] == "plan")) {
+    if req.body["messages"][0]["content"]
+        .as_str()
+        .is_some_and(|c| c.contains("You are a subagent. The session whose instructions are above"))
+    {
+        "sub"
+    } else if ts.is_some_and(|t| t.iter().any(|x| x["function"]["name"] == "plan")) {
         "goal"
     } else {
         "app"

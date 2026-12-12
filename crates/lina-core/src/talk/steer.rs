@@ -48,6 +48,13 @@ impl Steers {
         self.pushed.send_modify(|n| *n += 1);
     }
 
+    /// The agent whose message with this id still waits for its turn's next step.
+    pub fn holder(&self, id: Uuid) -> Option<AgentId> {
+        let waiting = self.waiting();
+        let steer = waiting.values().flatten().find(|steer| steer.id == id);
+        steer.map(|steer| steer.agent.clone())
+    }
+
     pub fn pushes(&self) -> watch::Receiver<u64> {
         self.pushed.subscribe()
     }
