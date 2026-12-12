@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::goals::drive::{PENDING, scoped_or, shared_or};
-use crate::goals::session::{bullets, section, section_bullets, texts};
+use crate::goals::session::{bullets, run_line, section, section_bullets, texts};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::{self, Opener, Said, Turn};
 
@@ -44,7 +44,14 @@ const END: &str = concat!(
     endable!("$2")
 );
 const TOLD: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE turn_id = $1)";
-const FILES: &str = "SELECT a.name || ': open file:' || a.run_id || '/' || a.name FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('proven', 'accepted') ORDER BY t.n, r.attempt, a.name";
+const RUNS: &str = concat!(
+    "SELECT t.n, t.title, r.attempt, r.state, m.name, coalesce(r.tool, t.tool), r.run_id,
+            CASE WHEN r.state IN ('proven', 'accepted') THEN ",
+    super::artifact::output_names!(),
+    " END FROM goals.tasks t JOIN goals.runs r USING (task_id)
+     LEFT JOIN public.nodes m ON m.node_id = r.node_id
+     WHERE t.goal_id = $1 ORDER BY t.n, r.attempt"
+);
 const REPORTS: &str = "SELECT v.title || ' (report ' || r.report_id || '): ' || v.summary, v.body FROM goals.reports r JOIN goals.report_versions v ON v.report_id = r.report_id AND v.version = r.version WHERE r.goal = $1 ORDER BY r.created_at, r.report_id";
 const FINISH: &str = "SELECT content FROM talk.messages WHERE turn_id = (SELECT turn_id FROM talk.turns WHERE conversation_id = $1 AND state = 'complete' ORDER BY seq DESC LIMIT 1) AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
@@ -116,11 +123,20 @@ async fn material(tx: &Transaction<'_>, end: &Row) -> Result<String, StoreError>
     if !line.is_empty() {
         lines.push(format!("Line: {line}"));
     }
-    section_bullets(
-        &mut lines,
-        "Files:",
-        &texts(&tx.query(FILES, &[&goal]).await?),
-    );
+    let mut runs = Vec::new();
+    let mut files = Vec::new();
+    for row in tx.query(RUNS, &[&goal]).await? {
+        let (n, title, id): (i32, &str, Uuid) = (row.get(0), row.get(1), row.get(6));
+        let fact = run_line(row.get(2), row.get(3), row.get(4), row.get(5));
+        runs.push(format!("{n}. {title}, {fact}"));
+        if let Some(names) = row.get::<_, Option<Vec<String>>>(7) {
+            for name in names {
+                files.push(format!("{name}: open file:{id}/{name}"));
+            }
+        }
+    }
+    section_bullets(&mut lines, "Runs:", &runs);
+    section_bullets(&mut lines, "Files:", &files);
     let mut reports = Vec::new();
     for r in tx.query(REPORTS, &[&goal.to_string()]).await? {
         reports.extend(bullets(&[r.get(0)]));
