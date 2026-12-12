@@ -299,7 +299,7 @@ const ASK_AGAIN: Duration = Duration::from_secs(1);
 /// Pushes only while the core answers that the run holds its branch (lina#600): not after the person took it over,
 /// and not while the core cannot be asked. The core is told each commit before it is pushed, so it knows what origin
 /// may hold when the person takes the branch before the node reported the push, and the commit origin is at after it.
-async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File, secrets: &[Handed]) -> Option<Leak> {
+async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
     let before = checkout.pushed();
     let may = async |commit: &str| match gate
         .core
@@ -319,7 +319,7 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File, secrets: &[Handed
             false
         }
     };
-    let leak = checkout.push(log, secrets, may).await;
+    let leak = checkout.push(log, gate.secrets, may).await;
     let after = checkout.pushed();
     if after != before
         && let Err(e) = gate.core.may_push(gate.held, after.as_deref(), None).await
@@ -332,19 +332,16 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File, secrets: &[Handed
     leak
 }
 
+/// What a run's pushes need: the core that lets each one through, the claim it asks with, and the secrets every pushed
+/// commit is scanned for.
 #[derive(Clone, Copy)]
 struct Gate<'a> {
     core: &'a Core,
     held: Held,
+    secrets: &'a [Handed],
 }
 
-async fn pushes(
-    gate: Gate<'_>,
-    checkout: Option<&Checkout>,
-    log: &File,
-    every: Duration,
-    secrets: &[Handed],
-) -> Leak {
+async fn pushes(gate: Gate<'_>, checkout: Option<&Checkout>, log: &File, every: Duration) -> Leak {
     let Some(checkout) = checkout else {
         return future::pending().await;
     };
@@ -352,7 +349,7 @@ async fn pushes(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        if let Some(leak) = push(gate, checkout, log, secrets).await {
+        if let Some(leak) = push(gate, checkout, log).await {
             return leak;
         }
     }
@@ -742,24 +739,23 @@ async fn watch(
     folder: &Folder,
     mut tool: Process,
     checkout: Option<Checkout>,
-    secrets: &[Handed],
     limits: Limits,
     wall: Instant,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
-    let before = checkout.as_ref().and_then(Checkout::pushed);
+    let (before, secrets) = (checkout.as_ref().and_then(Checkout::pushed), gate.secrets);
     let ending = tokio::select! {
         status = tool.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
         () = time::sleep_until(wall) => Ending::Wall,
         _ = &mut *stop => Ending::Stop,
-        leak = pushes(gate, checkout.as_ref(), &folder.log, limits.push_every, secrets) => Ending::Leak(leak),
+        leak = pushes(gate, checkout.as_ref(), &folder.log, limits.push_every) => Ending::Leak(leak),
     };
     let mut report = ended(folder, tool, ending, secrets).await?;
     report.line = report.line.map(|l| secrets::masked(secrets, &l));
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
             tokio::select! {
-                leak = push(gate, checkout, &folder.log, secrets) => report.leak = leak,
+                leak = push(gate, checkout, &folder.log) => report.leak = leak,
                 () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
                 _ = &mut *stop => return None,
             }
@@ -826,18 +822,12 @@ pub async fn drive(
         run: given.run,
         claim: given.claim,
     };
-    let gate = Gate { core, held };
-    let mut report = watch(
-        gate,
-        &folder,
-        started.0,
-        started.1,
-        &given.secrets,
-        limits,
-        wall,
-        stop,
-    )
-    .await?;
+    let gate = Gate {
+        core,
+        held,
+        secrets: &given.secrets,
+    };
+    let mut report = watch(gate, &folder, started.0, started.1, limits, wall, stop).await?;
     if report.limit_until.is_none()
         && let Some(text) = &report.result
     {
