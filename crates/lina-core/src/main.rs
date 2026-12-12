@@ -63,7 +63,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--owner-devices <a,b>] [--owner-login <login>]
                        [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>]
-       lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
+       lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
        lina-core voice check --engine <lina-engine> [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
