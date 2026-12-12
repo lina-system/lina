@@ -501,12 +501,11 @@ pub async fn answer_item(core: &Core, id: Uuid, words: &str) {
     assert_eq!(r.status(), StatusCode::OK);
 }
 pub async fn talk_agent(core: &Core, agent: &str, msg: &str) -> Vec<(String, Value)> {
+    talk_parts(core, agent, json!([{"type": "text", "text": msg}])).await
+}
+pub async fn talk_parts(core: &Core, agent: &str, parts: Value) -> Vec<(String, Value)> {
     let url = format!("{}/{agent}/talk", core.agents);
-    let r = send(
-        req_api(reqwest::Method::POST, url)
-            .json(&json!({"parts": [{"type": "text", "text": msg}]})),
-    )
-    .await;
+    let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.text().await.unwrap();
     assert!(body.contains("event: run.completed"), "{body}");
