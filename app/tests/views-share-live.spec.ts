@@ -72,6 +72,8 @@ test("the owner lets beta edit the notes alone, beta works on them alone, and af
   for (const hidden of ["pick", "mix-", "view.json", "alpha", "\"owner\"", "\"definition\""]) expect(told, `beta was told ${hidden}`).not.toContain(hidden);
   // The contract: no name of a source beta was not allowed. A field of the notes says which source its items are of.
   expect.soft(told, "beta was told the name of the mixes source").not.toContain("mixes");
+  // Nor where the view sits in the Desk: its goal's folder, its own folder, the path of a source file.
+  for (const place of ["0f3b6c1e-5a7d-4c2b-9e10-2b7c4d5e6f70", "view_3f9a1c20b7de/", "data/notes.json", "\"path\"", "\"repo\""]) expect.soft(told, `beta was told the place ${place}`).not.toContain(place);
   expect(r[`b1_edit_${tag}`].record.note).toBe(`beta ${tag}`);
   expect(r[`b1_pick_${tag}`].error).toBeTruthy();
   expect(r[`b1_revise_${tag}`].error).toBeTruthy();
