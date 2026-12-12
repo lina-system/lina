@@ -25,7 +25,7 @@ Each key has one Markdown part file beside the table: [`library/workflows/how/`]
 
 The agent's own model sorts the request inside its turn with the `kind` tool (`crates/lina-core/src/tools/kind.rs`). There is no separate sorter and no model call before the turn's first one.
 
-- **Offered to.** Every conversation turn. Goal sessions do not have `kind`.
+- **Offered to.** Every conversation turn. Goal sessions do not have `kind`. It is one of the conversation's essential tools ([engine.md](engine.md#tool-discovery)): its schema is in every request, because the agent sorts a message by reading the tool's description before its first step.
 - **Arguments.** `how` (required, enum of the ten method keys), `what` (optional, enum of the eight target keys), `reading` (optional one-line statement when the request has two readings that lead to different work and the agent takes the likelier one without asking), and `corrects` (optional boolean, true when the message corrects how the previous request was sorted or handled). Any key outside the table is refused by name.
 - **Stored pair.** Stored on the person's newest message of the turn as `talk.messages.native.kind`: `{"how": "<key>", "what": "<key or null>"}`, plus `"reading": "<line>"` when `reading` is non-empty. A second `kind` call in the same turn replaces the first.
 - **Playbook.** `kind` returns `{"playbook": "[LINA playbook]\n\n<target part>\n\n<method part>"}` when `what` is given, or `{"playbook": "[LINA playbook]\n\n<method part>"}` when `what` is omitted. Front matter is stripped and each part begins with its own heading (`# Target: <key>`, `# Method: <key>`). The tool result budget is 4,000 characters.

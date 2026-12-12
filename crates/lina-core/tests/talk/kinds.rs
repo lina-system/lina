@@ -1,8 +1,8 @@
 use super::*;
 
 use chrono::{DateTime, Utc};
-use lina_core::goals::RoutineChange;
-use lina_core::goals::cron;
+use lina_core::scheduler::RoutineChange;
+use lina_core::scheduler::cron;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
@@ -213,6 +213,63 @@ async fn naming_a_pair_gives_its_playbook_and_is_stored_on_the_message_of_the_tu
     assert_eq!(kind_of(&db, "Thanks.").await, None);
     let before = sys(&sent[0]);
     assert!(sent.iter().all(|r| sys(r) == before));
+}
+
+/// One turn of the person, sent the way `client` sends it.
+async fn say_as(core: &Core, client: &str, text: &str) -> Vec<Frame> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("x-lina-token", crate::server::TOKEN.parse().unwrap());
+    headers.insert("x-lina-client", client.parse().unwrap());
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    let body = json!({"parts": [{"type": "text", "text": text}]});
+    let url = format!("{}/alpha/talk", core.agents);
+    let sent = http.post(url).json(&body).send().await.unwrap();
+    assert_eq!(sent.status(), 200);
+    frames(&whole(sent).await)
+}
+
+#[tokio::test]
+async fn a_request_from_any_client_is_sorted_by_the_same_tool_and_keeps_its_pair() {
+    let (h, w) = (keys("how"), keys("what"));
+    // Every client the core takes a person's message from.
+    let clients = [
+        "web", "desktop", "mobile", "glasses", "telegram", "terminal",
+    ];
+    let replies = (0..clients.len())
+        .flat_map(|i| {
+            [
+                named(&format!("call_{i}"), &h[i], Some(&w[i])),
+                says("Done."),
+            ]
+        })
+        .collect();
+    let (db, m, core) = start_alpha("talk_kind_clients", replies);
+    for (i, client) in clients.iter().enumerate() {
+        let said = format!("Request number {i}.");
+        done(&say_as(&core, client, &said).await);
+        assert_eq!(
+            kind_of(&db, &said).await,
+            Some(json!({"how": h[i], "what": w[i]})),
+            "{client}"
+        );
+    }
+    let sent = m.requests();
+    for (i, client) in clients.iter().enumerate() {
+        assert_eq!(
+            tool(&sent[2 * i].body, "kind"),
+            tool(&sent[0].body, "kind"),
+            "{client}"
+        );
+        assert_eq!(
+            result_of(&sent[2 * i + 1].body, &format!("call_{i}")),
+            json!({"playbook": playbook(&h[i], Some(&w[i]))}),
+            "{client}"
+        );
+    }
 }
 
 #[tokio::test]
