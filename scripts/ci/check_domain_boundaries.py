@@ -12,6 +12,8 @@ and the arrows of its diagram the only directions one domain may use another. Tw
          world -> permissions, since every risky call passes permissions first).
 - read / write / call: an SQL string in a domain's production code names only its own schema's tables, views and
          functions, and `public`. Even along an arrow it goes through the owning domain's code.
+- platform: a shared-platform module that left a domain (PLATFORM) is bound by no arrow and may call any domain's
+         code, but it names no domain's tables, and only it names the `public` tables it owns (schema-qualified).
 
 Where tables end up once every migration has run is held by a test on a migrated store, not here: only Postgres knows
 which statements of a migration ran.
@@ -39,6 +41,9 @@ ARROWS = {
     "world": {"permissions"},
     "permissions": set(),
 }
+# Shared-platform modules under crates/lina-core/src (ARCHITECTURE.md, core domain rules) and the `public` tables each
+# owns. Only modules that hold their own tables are listed: this is table ownership, not new arrows.
+PLATFORM = {"scheduler": {("public", "routines"), ("public", "fires")}}
 SRC = "crates/lina-core/src"
 MIGRATIONS = "services/store/migrations"
 ALLOWLIST = ".github/domain-boundary-allowlist.txt"
@@ -301,11 +306,13 @@ def use_paths(code: str) -> list[tuple[int, str]]:
 def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
     found: Counter = Counter()
     root = repo / SRC
+    owned = set().union(*PLATFORM.values())
     for path in sorted(root.rglob("*.rs")):
         rel_src = path.relative_to(root)
         owner = rel_src.parts[0].removesuffix(".rs")
-        if owner not in DOMAINS or path.name == "tests.rs" or "tests" in rel_src.parts[:-1]:
+        if (owner not in DOMAINS and owner not in PLATFORM) or path.name == "tests.rs" or "tests" in rel_src.parts[:-1]:
             continue
+        foreign = objects | (owned - PLATFORM.get(owner, set()))
         rel = path.relative_to(repo).as_posix()
         code, literals = lex(path.read_text(encoding="utf-8"))
         tests = test_items(code)
@@ -315,11 +322,12 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
 
         for offset, target in use_paths(code):
             domain = target.split("::")[0]
-            if domain in DOMAINS and domain != owner and domain not in ARROWS[owner] and not in_test(offset):
+            if owner in DOMAINS and domain in DOMAINS and domain != owner and domain not in ARROWS[owner] \
+                    and not in_test(offset):
                 found[(rel, "use", "crate::" + target)] = 1
         for offset, text in literals:
             if not in_test(offset):
-                found.update({(rel, rule, target) for rule, target in sql_references(text, owner, objects)})
+                found.update({(rel, rule, target) for rule, target in sql_references(text, owner, foreign)})
     return found
 
 

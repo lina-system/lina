@@ -1,4 +1,4 @@
-//! The one goals record: goals, tasks, runs, to-dos, nodes, and routines. Every writer takes the caller's
+//! The one goals record: goals, tasks, runs, to-dos, and nodes. Every writer takes the caller's
 //! transaction so changes and messages commit atomically, and appends an event with source `goals`.
 
 macro_rules! str_enum {
@@ -15,7 +15,6 @@ macro_rules! str_enum {
 
 mod artifact;
 pub(crate) mod attempts;
-pub mod cron;
 pub(crate) mod drive;
 pub(crate) mod end;
 mod goal;
@@ -24,13 +23,11 @@ mod node;
 pub mod node_tools;
 mod plan;
 mod read;
-mod routine;
 mod run;
 pub mod run_after;
 pub mod run_result;
 pub mod run_skills;
 pub(crate) mod session;
-pub mod tick;
 mod todo;
 pub mod verify;
 
@@ -66,10 +63,6 @@ pub use read::{
     Agent, Filter, Item, Machine, Person, Reading, Stand, Told, agent_served, agents, item, items,
     machines, person, stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
-pub use routine::{
-    Automation, Due, Fire, Fired, Job, JobDue, Move, RoutineChange, automation, automations,
-    job_fire, jobs_due, routine_fire, routine_move, routine_run, routine_set, routines_due,
-};
 pub use run::{
     Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel_silent,
     run_check, run_claim, run_claim_without_skills, run_end, run_lost, run_note, run_notes_hand,
@@ -90,7 +83,7 @@ macro_rules! id_types {
     };
 }
 
-id_types!(GoalId, TaskId, RunId(Hash), TodoId, MachineId, RoutineId);
+id_types!(GoalId, TaskId, RunId(Hash), TodoId, MachineId);
 
 /// The token of one claim of a run; only its holder may end the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +95,6 @@ str_enum!(enum Kind [Clone, Copy] {
     Run => "run",
     Todo => "todo",
     Machine => "machine",
-    Routine => "routine",
 });
 
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
