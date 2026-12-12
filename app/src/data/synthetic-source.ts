@@ -378,7 +378,8 @@ export class SyntheticSource implements Source {
     return this.startTalk(agent, body, signal, refusal, "", async (message) => {
       if (!this.cardsDemo || body.parts.some((part) => part.type !== "text")) return;
       const carded = new Set(this.agentHistory(agent).flatMap((m) => (m.ref?.kind === "item" ? [m.ref.id] : [])));
-      const q = this.scene.rows.filter((r): r is TodoItem => r.kind === "todo" && r.state === "waiting" && r.todo.options.length > 0 && carded.has(r.id)).sort((a, b) => b.since - a.since)[0];
+      // An approval card ends only on its own approve or reject, never on a chat message (lina#772).
+      const q = this.scene.rows.filter((r): r is TodoItem => r.kind === "todo" && r.state === "waiting" && r.todo.options.length > 0 && !r.todo.approval && carded.has(r.id)).sort((a, b) => b.since - a.since)[0];
       if (q) await this.answer(q.id, { text: message });
     }, true);
   }
