@@ -195,7 +195,9 @@ function Fields({ part, source, slot, readOnly, ctx, extra }: { part: LayoutPart
     e.preventDefault();
     const typed: Record<string, unknown> = {};
     for (const { key } of fields) { const f = fieldOf(ctx.def, source, key), v = values[key]; if (v === undefined || v === "") continue; typed[key] = f?.type === "number" ? Number(v) : f?.type === "bool" ? v === "true" : v; }
-    if (await ctx.edit(part, slot, source, { add: { values: { ...extra, ...typed } } }, ctx.view.sources[source])) ctx.setDraft(slot, null);
+    // What was typed while the save was on its way was not sent: only the values sent are cleared once saved.
+    const sent = ctx.draft(slot);
+    if (await ctx.edit(part, slot, source, { add: { values: { ...extra, ...typed } } }, ctx.view.sources[source]) && ctx.draft(slot) === sent) ctx.setDraft(slot, null);
   };
   return (
     <form class="view-input" onSubmit={(e) => void submit(e)}>

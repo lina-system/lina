@@ -100,3 +100,16 @@ test("a goal's result reads as such for its agent, and is not taken back", async
   await waitFor(() => expect(within(panel).getByTestId("share-summary").textContent).toBe(VIEW_WORD.shareAll));
   expect([rows(panel)[0], access.writes.length]).toEqual([`1:${VIEW_WORD.goalResult}`, 0]);
 });
+
+test("a chosen file whose access could not be read is never counted as done: taking back reports none, and nothing is sent for it", async () => {
+  const access = new SyntheticAccess(files, [{ at: notes, agent: "beta", can: "edit", by: "owner" }]);
+  const read = access.access.bind(access);
+  access.access = async (at) => (at.path === notes.path ? { ok: false, code: "failed" } : read(at));
+  const panel = await opened(access);
+  await waitFor(() => expect(rows(panel)).toEqual(["1:", "2:", "pick.json:", `notes.json:${VIEW_WORD.unchecked}`]));
+  tick(panel, "notes.json");
+  fireEvent.click(within(panel).getByRole("button", { name: VIEW_WORD.revoke }));
+  await waitFor(() => expect(within(panel).getByTestId("share-summary").textContent).toBe(VIEW_WORD.shareNone));
+  expect(rows(panel)[3]).toBe(`notes.json:${VIEW_WORD.unchecked}!${VIEW_WORD.unchecked}`);
+  expect([access.writes.length, access.now(notes, "beta")]).toEqual([0, "edit"]);
+});

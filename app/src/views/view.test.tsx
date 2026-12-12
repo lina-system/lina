@@ -105,6 +105,22 @@ describe("views from the #26 examples", () => {
     expect(within(part("queue")).queryByText("Invoice")).toBeNull();
   });
 
+  test("text typed while a save is on its way stays after the save, and only what was sent shows as saved", async () => {
+    const core = queueCore();
+    let release!: () => void;
+    core.hold = new Promise((r) => { release = r; });
+    await opened(core, QUEUE);
+    const form = within(part("new_item")), input = () => form.getByLabelText("What to review") as HTMLInputElement;
+    fireEvent.input(input(), { target: { value: "Invoice" } });
+    fireEvent.click(form.getByRole("button", { name: VIEW_WORD.add }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    fireEvent.input(input(), { target: { value: "Invoice and receipt" } });
+    await act(async () => { core.hold = null; release(); });
+    await waitFor(() => expect(within(part("queue")).getByText("Invoice")).toBeTruthy());
+    expect(input().value).toBe("Invoice and receipt");
+    expect(records(core, QUEUE.id, "items").map((r) => r.title)).toEqual(["Invoice"]);
+  });
+
   test("a save whose answer was lost is sent again with the same request id and written once", async () => {
     const core = queueCore();
     core.lose = 1;

@@ -63,5 +63,5 @@ export async function applyAccess(io: AccessIO, files: readonly Shown[], want: W
 /** All of it, part of it, or none of it: never "done" while one chosen file does not hold what was asked. */
 export function summary(results: readonly FileResult[]): "all" | "some" | "none" {
   const held = results.filter((r) => r.outcome.kind === "applied" || r.outcome.kind === "already").length;
-  return held === results.length ? "all" : held === 0 ? "none" : "some";
+  return held === 0 ? "none" : held === results.length ? "all" : "some";
 }

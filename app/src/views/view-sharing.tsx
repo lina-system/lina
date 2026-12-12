@@ -39,9 +39,11 @@ export function Sharing({ def, view, hidden, io, agents }: { def: ViewDefinition
   const label = (s: (typeof files)[number]) => (s.item === null ? s.file.path.slice(s.file.path.lastIndexOf("/") + 1) : itemLabel(def, hidden, s.source, s.item, view.sources[s.source]));
   const apply = async (can: AccessCan | null) => {
     setBusy(true);
-    // Each chosen file as this screen showed it; one it could not read is not sent.
-    const picked = files.flatMap((s) => { const r = reads[fileKey(s.file)]; return chosen.has(fileKey(s.file)) && r?.ok ? [{ at: s.file, file: r.file }] : []; });
-    const done = await applyAccess(io, picked, { agent, can });
+    // Each chosen file as this screen showed it. One it could not read is not sent, and counts as not known to hold it.
+    const mine = files.filter((s) => chosen.has(fileKey(s.file)));
+    const picked = mine.flatMap((s) => { const r = reads[fileKey(s.file)]; return r?.ok ? [{ at: s.file, file: r.file }] : []; });
+    const unread = mine.flatMap((s): FileResult[] => (reads[fileKey(s.file)]?.ok ? [] : [{ at: s.file, sent: false, read: null, outcome: { kind: "unknown" } }]));
+    const done = [...(await applyAccess(io, picked, { agent, can })), ...unread];
     setReads((n) => ({ ...n, ...Object.fromEntries(done.flatMap((r) => (r.read ? [[fileKey(r.at), r.read]] : []))) }));
     setResults(done);
     setBusy(false);
