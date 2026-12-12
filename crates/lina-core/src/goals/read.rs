@@ -82,7 +82,15 @@ macro_rules! item_select {
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
                           'material', w.material, 'answer', w.answer, 'note', w.note,
                           'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by,
-                          'judgement', w.judgement, 'endable',
+                          'judgement', w.judgement,
+                          -- It went ahead on its recommendation and no answer of the person's replaced that yet: in its
+                          -- goal's session (open), or ended by the core in a conversation (lina#709). The gate (an
+                          -- approval, a matching of accounts) never goes ahead: todos_gated_wait's own terms.
+                          'went_ahead', w.approval IS NULL AND w.once_key IS DISTINCT FROM 'linking'
+                              AND coalesce(w.once_key, '') NOT LIKE 'question:%:approval:%'
+                              AND (goals.went_ahead(w.todo_id)
+                                   OR (w.ended_by = 'core' AND w.recommend <> '' AND w.answer = w.recommend)),
+                          'endable',
                           (w.opened_by = 'person'
                            OR (cardinality(w.options) = 0 AND NOT w.judgement
                                AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
