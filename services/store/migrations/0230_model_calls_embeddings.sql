@@ -1,4 +1,4 @@
--- Every embedding request the core sends leaves a row in the usage ledger too (lina#596): `index` for a batch of
+-- Every embedding request the core sends leaves a row in the usage ledger too (lina#825, part of lina#596): `index` for a batch of
 -- memory rows, `search` for a search's query (on the turn that searched), `probe` for the check of the model at
 -- startup (of no agent). `texts` is how many texts the request sent; a chat call sent none and leaves it NULL.
 -- `usage` stays what the gateway sent: NULL for a reply that carried none, which is not a failure and is not zero.
