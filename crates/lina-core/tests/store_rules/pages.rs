@@ -90,6 +90,52 @@ async fn an_imported_alias_names_its_page() {
 }
 
 #[tokio::test]
+async fn agent_pages_use_the_exact_id_in_both_views() {
+    let write =
+        "SELECT memory.add_line(memory.page_of($1, $2), NULL, current_date, $3, ARRAY[$4::bigint])";
+    let search =
+        "SELECT l.page_slug, l.line_id, l.text FROM memory.search(ARRAY[$1], NULL, NULL, 50) AS hit
+        JOIN memory.lines AS l ON hit.ref = 'line:' || l.line_id";
+    let lower = ("agent:b", "repairs", "workshop");
+    let upper = ("agent:B", "laundry", "tailoring");
+    for (name, order) in [
+        ("lower_first", [lower, upper]),
+        ("upper_first", [upper, lower]),
+    ] {
+        let (db, owner) = open_owner(name).await;
+        let a = agent(&db, "a").await;
+        let c = agent(&db, "c").await;
+        let source: i64 = one(&owner, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256)
+            VALUES ('a:jobs', 'agent', 'a', 'user', 'owner', 'agent', 'b handles repairs in the workshop. B handles laundry and tailoring.', 'x') RETURNING message_id", &[]).await;
+        let mut saved = Vec::new();
+        for own in [false, true] {
+            for (subject, shared, private) in order {
+                let text = if own { private } else { shared };
+                let id: i64 = one(&a, write, &[&subject, &own, &text, &source]).await;
+                saved.push((subject, own, text, id));
+            }
+        }
+        for (subject, own, text, id) in saved {
+            assert_eq!(
+                one::<Option<i64>>(&a, write, &[&subject, &own, &text, &source]).await,
+                None
+            );
+            let slug = if own {
+                format!("{subject}@a")
+            } else {
+                subject.to_owned()
+            };
+            let hits = q3::<String, i64, String>(&a, search, &[&text]).await;
+            assert_eq!(hits, [(slug, id, text.to_owned())]);
+            let other = q3::<String, i64, String>(&c, search, &[&text]).await;
+            assert_eq!(other, if own { vec![] } else { hits });
+        }
+        assert_eq!(count(&owner).await, 4);
+        assert_eq!(count(&c).await, 2);
+    }
+}
+
+#[tokio::test]
 async fn a_page_titled_as_the_person_is_not_the_persons() {
     let (db, owner) = open_owner("page_person_title").await;
     let alpha = agent(&db, "alpha").await;

@@ -1,10 +1,51 @@
 -- Rollback after exporting any agent pages: restore the page type check from 0014, the person
--- page function from 0191 and write_line from 0206 in memory, then drop memory.page_of(text, boolean).
+-- page function and matching_pages from 0191 and write_line from 0206 in memory, then drop memory.page_of(text, boolean).
 ALTER TABLE memory.pages DROP CONSTRAINT pages_type_check,
     ADD CONSTRAINT pages_type_check CHECK (
         type IN ('person', 'organization', 'project', 'program', 'concept', 'idea', 'source', 'meeting', 'writing')
         OR (type = 'agent' AND path IS NULL AND person IS NULL)
     );
+
+CREATE OR REPLACE FUNCTION memory.matching_pages(kind text, name text, codes text[], owner text) RETURNS SETOF text
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    WITH given AS (
+        SELECT coalesce(array_agg(DISTINCT memory.name_key(c)), '{}') AS codes
+        FROM unnest(matching_pages.codes) AS c
+    ), wanted AS (
+        SELECT memory.name_key(matching_pages.name) AS key
+    ), open AS (
+        SELECT p.slug, p.title, memory.all_codes(p.codes, p.person) AS codes
+        FROM memory.pages AS p, given
+        WHERE p.type = matching_pages.kind AND p.agent_id = matching_pages.owner
+            AND (p.type <> 'agent' OR p.title COLLATE "C" = matching_pages.name)
+            AND NOT EXISTS (
+                SELECT 1 FROM unnest(memory.all_codes(p.codes, p.person)) AS held(code)
+                WHERE EXISTS (SELECT 1 FROM unnest(given.codes) AS g(code)
+                              WHERE split_part(g.code, ':', 1) = split_part(held.code, ':', 1))
+                    AND NOT EXISTS (SELECT 1 FROM unnest(given.codes) AS g(code)
+                                    WHERE g.code = ANY (memory.all_codes(p.codes, p.person))
+                                        AND split_part(g.code, ':', 1) = split_part(held.code, ':', 1)))
+    ), by_code AS (
+        SELECT open.slug FROM open, given WHERE open.codes && given.codes
+    ), wanted_name AS (
+        SELECT wanted.key FROM wanted, given
+        WHERE wanted.key <> ''
+            AND NOT EXISTS (SELECT 1 FROM unnest(given.codes) AS g(code) WHERE g.code LIKE 'person:%')
+    ), by_title AS (
+        SELECT open.slug FROM open, wanted_name AS wanted
+        WHERE memory.name_key(open.title) = wanted.key
+    ), by_alias AS (
+        SELECT open.slug FROM open, wanted_name AS wanted
+        WHERE EXISTS (SELECT 1 FROM memory.aliases AS a
+                      WHERE a.slug = open.slug AND memory.name_key(a.alias) = wanted.key)
+    )
+    SELECT slug FROM by_code
+    UNION ALL
+    SELECT slug FROM by_title WHERE NOT EXISTS (SELECT 1 FROM by_code)
+    UNION ALL
+    SELECT slug FROM by_alias WHERE NOT EXISTS (SELECT 1 FROM by_code) AND NOT EXISTS (SELECT 1 FROM by_title);
+END;
 
 DROP FUNCTION memory.person_page(text, boolean);
 CREATE FUNCTION memory.page_of(subject text, own boolean) RETURNS text

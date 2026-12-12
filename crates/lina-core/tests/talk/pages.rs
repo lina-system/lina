@@ -312,20 +312,22 @@ async fn a_remark_about_agent_b_lands_on_its_shared_page_and_is_found_by_agent_c
 }
 
 #[tokio::test]
-async fn agents_named_person_and_us_have_their_own_subjects() {
+async fn agent_ids_are_exact_even_when_they_match_a_label_or_differ_only_in_case() {
     let extraction = json!({"conclusions": [
         {"text": "Agent person handles travel", "messages": [1], "about": {"agent": "person"}},
         {"text": "Agent us handles parcels", "messages": [1], "about": {"agent": "us"}},
         {"text": "The owner likes apples", "messages": [1], "about": "person"},
         {"text": "The owner calls this agent Finch", "messages": [1], "about": "us"},
-        {"text": "The owner prefers short replies", "messages": [1], "about": {"agent": "unknown"}}
+        {"text": "The owner prefers short replies", "messages": [1], "about": {"agent": "unknown"}},
+        {"text": "Agent B handles laundry", "messages": [1], "about": "B"},
+        {"text": "Agent b handles repairs", "messages": [1], "about": "b"}
     ]});
     let (db, m, c) = start_agents(
         "talk_agent_subjects",
-        &["a", "person", "us"],
-        rs! { says("Thanks."), says(&extraction.to_string()), sup(&[1, 2, 3, 4, 5]) },
+        &["a", "person", "us", "B", "b"],
+        rs! { says("Thanks."), says(&extraction.to_string()), sup(&[1, 2, 3, 4, 5, 6, 7]) },
     );
-    let fact = "Agent person handles travel. Agent us handles parcels. I like apples. I call you Finch and prefer short replies.";
+    let fact = "Agent person handles travel. Agent us handles parcels. I like apples. I call you Finch and prefer short replies. Agent B handles laundry and agent b handles repairs.";
     post(&c, "a", &told_in(fact, " That is all for today.", 1_600)).await;
     refined(&db).await;
     let stored = lines(&db).await;
@@ -337,7 +339,9 @@ async fn agents_named_person_and_us_have_their_own_subjects() {
             "agent:us",
             "person:owner",
             "person:owner@a",
-            "person:owner@a"
+            "person:owner@a",
+            "agent:B",
+            "agent:b"
         ]
     );
     let requests = m.requests();
