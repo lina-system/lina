@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use serde_json::json;
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 use tokio::sync::{Mutex, MutexGuard};
@@ -20,7 +21,8 @@ use uuid::Uuid;
 use crate::artifacts;
 use crate::goals::RunId;
 use crate::large_files::{Pointer, Sha256};
-use crate::store::{self, Store, StoreError};
+use crate::store::{self, AgentId, Store, StoreError};
+use crate::talk::{self, Notice};
 
 pub const INBOX: &str = "inbox";
 pub const BRAIN: &str = "brain";
@@ -859,16 +861,48 @@ impl Forge for Git {
     }
 }
 
-const UNCOMMITTED: &str = "SELECT r.run_id, g.goal_id, g.area, t.title,
+/// The files the commit pass still owes the Desk, over `goals.artifacts a`, `goals.runs r` and `goals.tasks t`:
+/// the pass commits them and a goal's end is not told while one is left (`crate::goals::end`).
+macro_rules! owed {
+    () => {
+        "a.commit IS NULL AND r.state IN ('proven', 'accepted') AND t.kind <> 'code'"
+    };
+}
+pub(crate) use owed;
+
+const UNCOMMITTED: &str = concat!(
+    "SELECT r.run_id, g.goal_id, g.area, t.title,
         array_agg(a.name ORDER BY a.name), array_agg(a.sha256 ORDER BY a.name),
-        array_agg(CASE WHEN a.large THEN a.bytes END ORDER BY a.name)
+        array_agg(CASE WHEN a.large THEN a.bytes END ORDER BY a.name), g.agent
     FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
     JOIN goals.goals g USING (goal_id)
-    WHERE a.commit IS NULL AND r.state IN ('proven', 'accepted') AND t.kind <> 'code'
-    GROUP BY r.run_id, g.goal_id, g.area, t.title, r.state_at ORDER BY r.state_at";
+    WHERE ",
+    owed!(),
+    " GROUP BY r.run_id, g.goal_id, g.area, t.title, g.agent, r.state_at ORDER BY r.state_at"
+);
 
 const COMMITTED: &str =
     "UPDATE goals.artifacts SET repo = $2, commit = $3 WHERE run_id = $1 AND commit IS NULL";
+
+/// Failed passes in a row before the person is told: one pass alone can lose to a save that moved the branch.
+const TOLD_AFTER: i64 = 3;
+
+/// Adds one failed pass to the run's record and returns how many it has had. A run's files are committed once, so
+/// all its failed passes are in a row.
+const FAILED: &str = "WITH last AS (
+        SELECT n, cause FROM goals.commit_failures WHERE run_id = $1 ORDER BY n DESC LIMIT 1
+    ), same AS (
+        UPDATE goals.commit_failures f SET passes = f.passes + 1, last_at = clock_timestamp()
+        FROM last WHERE f.run_id = $1 AND f.n = last.n AND last.cause = $2 RETURNING 1
+    ), other AS (
+        INSERT INTO goals.commit_failures (run_id, n, cause)
+        SELECT $1, coalesce((SELECT n FROM last), 0) + 1, $2 WHERE NOT EXISTS (SELECT FROM same) RETURNING 1
+    )
+    SELECT (SELECT coalesce(sum(passes), 0) FROM goals.commit_failures WHERE run_id = $1) + 1
+    FROM (SELECT FROM same UNION ALL SELECT FROM other) written";
+
+const SAVED: &str = "UPDATE goals.commit_failures f SET saved_at = clock_timestamp()
+    WHERE f.run_id = $1 AND f.n = (SELECT max(n) FROM goals.commit_failures WHERE run_id = $1)";
 
 const MOVING: &str = "SELECT goal_id, area FROM goals.goals WHERE goal_id = ANY($1) AND area IS NOT NULL ORDER BY goal_id";
 
@@ -949,6 +983,7 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
         if let Err(error) = commit(store, home, forge, row).await {
             let run_id: Uuid = row.get(0);
             eprintln!("lina-core: run {run_id}: the commit to the forge: {error}");
+            report_store(failed(store, row, &cause(&error)).await);
         }
     }
     let folders = match forge.tree(INBOX).await {
@@ -1077,6 +1112,62 @@ enum CommitError {
     Store(#[from] StoreError),
 }
 
+/// What git says of a failed commit, in the core's own words. The first that fits is taken.
+const GIT_CAUSES: &[(&str, &str)] = &[
+    ("no space left", "no space left on device"),
+    ("disk quota", "disk quota exceeded"),
+    ("read-only file system", "read-only file system"),
+    ("authentication failed", "sign-in refused"),
+    ("could not read username", "sign-in refused"),
+    ("permission denied", "permission denied"),
+    ("access denied", "permission denied"),
+    ("could not resolve host", "forge not reached"),
+    ("unable to connect", "forge not reached"),
+    ("connection refused", "forge not reached"),
+    ("hook declined", "push refused"),
+    ("non-fast-forward", "the branch moved"),
+    ("fetch first", "the branch moved"),
+];
+
+/// The cause the record and the notice hold: the core's own words, never git's output, which can name a URL with
+/// its sign-in. The whole error stays on standard error.
+fn cause(error: &CommitError) -> String {
+    match error {
+        CommitError::Forge(git @ ForgeError::Git(name, detail)) => {
+            let said = detail.to_ascii_lowercase();
+            let known = GIT_CAUSES.iter().find(|(part, _)| said.contains(part));
+            let why = match known {
+                Some((_, why)) => why,
+                None if repository_absent(git) => "repository missing",
+                None => "failed",
+            };
+            format!("git {name}: {why}")
+        }
+        CommitError::Forge(ForgeError::Timeout(name)) => format!("git {name}: timed out"),
+        CommitError::Forge(ForgeError::Io(error)) => format!("git did not run: {}", error.kind()),
+        CommitError::Forge(ForgeError::Missing) => "the repository has no such version".to_owned(),
+        CommitError::Forge(ForgeError::NoRepository(_)) => "repository missing".to_owned(),
+        CommitError::Staged(error) => format!("a staged file cannot be read: {}", error.kind()),
+        CommitError::Store(_) => "the store did not take the commit".to_owned(),
+    }
+}
+
+/// Records the failed pass, and on the pass that makes `TOLD_AFTER` opens the one notice the run has.
+async fn failed(store: &Store, row: &Row, cause: &str) -> Result<(), StoreError> {
+    let (run, goal): (Uuid, Uuid) = (row.get(0), row.get(1));
+    store
+        .shared(async |tx| {
+            let passes: i64 = tx.query_one(FAILED, &[&run, &cause]).await?.get(0);
+            if passes == TOLD_AFTER {
+                let data = json!({"run": run, "task": row.get::<_, String>(3), "cause": cause});
+                let agent = AgentId::new(row.get::<_, String>(7));
+                talk::notice_add(tx, &agent, Notice::DeskFailing(&data), Some(goal)).await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
 async fn commit(
     store: &Store,
     home: &Path,
@@ -1106,7 +1197,15 @@ async fn commit(
     let commit = forge
         .commit(repo, Change::Write(&files), &Author::core(), &message)
         .await?;
-    exec(store, COMMITTED, &[&run.0, &repo, &commit]).await?;
+    store
+        .shared(async |tx| {
+            tx.execute(COMMITTED, &[&run.0, &repo, &commit]).await?;
+            if tx.execute(SAVED, &[&run.0]).await? > 0 {
+                talk::notice_desk_saved(tx, run.0).await?;
+            }
+            Ok(())
+        })
+        .await?;
     let staged = home.join("artifacts").join(run.0.to_string());
     if let Err(error) = tokio::fs::remove_dir_all(&staged).await
         && error.kind() != io::ErrorKind::NotFound
