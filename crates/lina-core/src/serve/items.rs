@@ -6,7 +6,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::IntoResponse,
     routing::{get, post},
 };
@@ -96,6 +96,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/runs/{run}/cancel", post(cancel))
         .route("/reports", get(reports))
         .route("/reports/{id}", get(report))
+        .route("/reports/{id}/images/{position}", get(report_image))
         .route("/notices", get(notices))
         .route("/notices/read", post(notices_read_through))
         .route("/notices/{id}/read", post(notice_read))
@@ -576,8 +577,8 @@ async fn reports(State(app): AppState, uri: Uri) -> JsonRes {
     ))
 }
 
-async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonRes {
-    let version = query(&uri, "version")
+fn report_version(uri: &Uri) -> Result<Option<i64>, Refusal> {
+    query(uri, "version")
         .map(|t| match t.parse::<i64>() {
             Ok(v) if v >= 1 => Ok(v),
             _ => Err(Refusal::bad_request(
@@ -585,7 +586,43 @@ async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonR
                 "version must be a whole number from 1",
             )),
         })
-        .transpose()?;
+        .transpose()
+}
+
+async fn report_image(
+    State(app): AppState,
+    Path((id, position)): Path<(String, String)>,
+    uri: Uri,
+) -> Res {
+    let missing = || Refusal::not_found("unknown_image", "no such picture in this report version");
+    let position = position.parse::<i32>().map_err(|_| missing())?;
+    let version = report_version(&uri)?;
+    let (media, bytes): (String, Vec<u8>) = app
+        .shared(async |tx| {
+            Ok(tx
+                .query_opt(
+                    "SELECT media, bytes FROM goals.report_item_images
+                 WHERE report_id = $1 AND version = coalesce($2::bigint, newest) AND position = $3",
+                    &[&id, &version, &position],
+                )
+                .await?
+                .map(|row| (row.get(0), row.get(1))))
+        })
+        .await?
+        .ok_or_else(missing)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, media),
+            (header::CACHE_CONTROL, "private, no-store".into()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonRes {
+    let version = report_version(&uri)?;
     let report: Option<Value> = app
         .shared(async |tx| {
             Ok(tx

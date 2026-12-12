@@ -79,7 +79,7 @@ export const talkImagePath = (agent: string, message: string, position: number) 
 export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;
 export const agentTalkStopPath = (agent: string) => `${agentTalkPath(agent)}/stop`;
 export const reportKey = (id: string, version?: number) => (version === undefined ? id : `${id}@${version}`);
-export const reportImagePath = (id: string, position: number) => `/reports/${encodeURIComponent(id)}/images/${position}`;
+export const reportImagePath = (id: string, position: number, version: number) => `${BOARD_BASE}/reports/${encodeURIComponent(id)}/images/${position}?version=${version}`;
 
 export function routePath(name: RouteName, id?: string): string {
   const enc = id === undefined ? "" : encodeURIComponent(id);

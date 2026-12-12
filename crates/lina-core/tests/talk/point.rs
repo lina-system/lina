@@ -278,3 +278,81 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
             && db_err.constraint() == Some("messages_one_card")
     );
 }
+
+#[tokio::test]
+async fn report_pictures_are_saved_together_from_the_working_folder() {
+    let db = alpha_db("talk_report_pictures");
+    let (folder, outside) = folders(&db, "report_pictures");
+    fs::create_dir_all(&outside).unwrap();
+    let pixel = image::RgbImage::from_pixel(2, 1, image::Rgb([32, 64, 128]));
+    let formats = [
+        ("png", "png"),
+        ("jpg", "jpeg"),
+        ("gif", "gif"),
+        ("webp", "webp"),
+    ];
+    let mut originals = Vec::new();
+    for (suffix, _) in formats {
+        let path = folder.join(format!("map.{suffix}"));
+        image::DynamicImage::ImageRgb8(pixel.clone())
+            .save(&path)
+            .unwrap();
+        originals.push(fs::read(&path).unwrap());
+    }
+    fs::write(outside.join("other.png"), &originals[0]).unwrap();
+    std::os::unix::fs::symlink(outside.join("other.png"), folder.join("link.png")).unwrap();
+    fs::write(folder.join("bad.png"), b"<svg/>").unwrap();
+    fs::write(folder.join("wrong.jpg"), &originals[0]).unwrap();
+    fs::write(folder.join("other.svg"), &originals[0]).unwrap();
+    fs::File::create(folder.join("large.png"))
+        .unwrap()
+        .set_len(21 * 1024 * 1024)
+        .unwrap();
+    let report = |id: &str, body: &str| {
+        call(
+            id,
+            "report",
+            json!({"title":"Map", "summary":"Routes", "line":"Read it.", "body":body}),
+        )
+    };
+    let invalid = [
+        "link.png",
+        "../report_pictures_home/other.png",
+        "bad.png",
+        "wrong.jpg",
+        "other.svg",
+        "large.png",
+    ];
+    let mut calls = invalid
+        .iter()
+        .enumerate()
+        .map(|(i, target)| {
+            report(
+                &format!("bad_{i}"),
+                &format!("![ok](map.png) ![bad]({target})"),
+            )
+        })
+        .collect::<Vec<_>>();
+    calls.push(report("maps", "![A](map.png \"Start\") ![B](map.jpg) ![C](map.gif) ![D](map.webp)\n\n`![example](missing.png)`"));
+    let (_model, core) = run(&db, vec![Reply::Calls(calls), says("Done.")]);
+    say_ok(&core, "Prepare the map.").await;
+    let listed = get_json(&core, "/reports").await;
+    let reports = listed["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 1);
+    let path = format!("/reports/{}", vs(&reports[0], "id"));
+    assert_eq!(
+        get_json(&core, &path).await["body"],
+        "![A](images/0 \"Start\") ![B](images/1) ![C](images/2) ![D](images/3)\n\n`![example](missing.png)`"
+    );
+    for (i, (suffix, mime)) in formats.iter().enumerate() {
+        fs::remove_file(folder.join(format!("map.{suffix}"))).unwrap();
+        let response = client()
+            .get(format!("{}{path}/images/{i}", api(&core)))
+            .header("x-lina-token", TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.headers()["content-type"], format!("image/{mime}"));
+        assert_eq!(response.bytes().await.unwrap().as_ref(), originals[i]);
+    }
+}

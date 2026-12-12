@@ -62,6 +62,23 @@ paths:
       operationId: getReport
       parameters: [{$ref: '#/components/parameters/Id'}, {name: version, in: query, required: false, schema: {type: integer, minimum: 1}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreReport'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /reports/{id}/images/{position}:
+    servers: [{url: /api/lina}]
+    get:
+      operationId: getReportImage
+      description: The picture at a zero-based position in this version, or the newest version when omitted.
+      parameters: [{$ref: '#/components/parameters/Id'}, {name: position, in: path, required: true, schema: {type: integer, minimum: 0}}, {name: version, in: query, required: false, schema: {type: integer, minimum: 1}}]
+      responses:
+        '200':
+          content:
+            image/png: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/gif: {schema: {type: string, format: binary}}
+            image/webp: {schema: {type: string, format: binary}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '404': {description: 'Code unknown_image: no visible report, version or image at this position.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /runs/{run}/artifacts/{name}:
     servers: [{url: /api/lina}]
     get:

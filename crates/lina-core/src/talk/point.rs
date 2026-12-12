@@ -6,6 +6,7 @@ use serde_json::json;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::picture::Picture;
 use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -15,6 +16,7 @@ const MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session
     VALUES ($1, 'core', $2, $3, $3, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5) ON CONFLICT DO NOTHING";
 const REPORT: &str = "INSERT INTO goals.reports (report_id, agent_id, title, summary, goal) VALUES ($1, $2, $3, $4, $5)";
 const VERSION: &str = "INSERT INTO goals.report_versions (report_id, version, agent_id, title, summary, body, session_id) VALUES ($1, 1, $2, $3, $4, $5, $6)";
+const IMAGE: &str = "INSERT INTO goals.report_images (report_id, version, position, agent_id, media, bytes) VALUES ($1, 1, $2, $3, $4, $5)";
 const CREATED: &str =
     "INSERT INTO public.events (source, kind, id) VALUES ('reports', 'created', $1)";
 
@@ -35,6 +37,7 @@ pub struct NewReport<'a> {
     pub title: &'a str,
     pub summary: &'a str,
     pub body: &'a str,
+    pub images: &'a [Picture],
     pub line: &'a str,
     pub item: Option<Uuid>,
 }
@@ -95,6 +98,10 @@ pub async fn report_save(
         &[&id, &a, &report.title, &report.summary, &report.body, &conv],
     )
     .await?;
+    for (position, image) in (0_i32..).zip(report.images) {
+        tx.execute(IMAGE, &[&id, &position, &a, &image.media, &image.bytes])
+            .await?;
+    }
     tx.execute(CREATED, &[&id]).await?;
     let ptr = Pointer {
         kind: PointerKind::Report,

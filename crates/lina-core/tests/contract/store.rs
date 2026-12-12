@@ -96,6 +96,65 @@ async fn a_report_and_a_private_one_are_served_with_their_versions_and_only_to_t
     }
 }
 
+pub(super) async fn picture(store: &Store, id: &str, version: i32, bytes: &[u8]) {
+    store.scoped(&AgentId::new("alpha"), async |tx| {
+        tx.execute("INSERT INTO goals.report_images (report_id, version, agent_id, position, media, bytes) VALUES ($1, $2, 'alpha', 0, 'image/png', $3)", &[&id, &version, &bytes]).await?;
+        Ok(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn report_images_follow_the_visible_version_and_require_the_report_token() {
+    const OP: &str = "GET /reports/{id}/images/{position}";
+    let (db, store, _m, core) = setup_core("contract_report_images", vec![]).await;
+    let id = "rep_000000000001";
+    let path = "/reports/rep_000000000001/images/0";
+    report(
+        &store,
+        "alpha",
+        id,
+        None,
+        true,
+        &[
+            ("Draft", "First", "![map](images/0)"),
+            ("Map", "Second", "![map](images/0)"),
+        ],
+    )
+    .await;
+    picture(&store, id, 1, b"first").await;
+    assert_err(&get(&core, OP, path).await, 404, "unknown_image");
+    picture(&store, id, 2, b"second").await;
+    let newest = get(&core, OP, path).await;
+    assert_eq!(newest.status, 200);
+    assert_eq!(newest.headers["content-type"], "image/png");
+    assert_eq!(newest.body, "second");
+    assert_eq!(
+        get(&core, OP, &format!("{path}?version=1")).await.body,
+        "first"
+    );
+    assert_eq!(refused(&core, path, "another-token").await, 401);
+    assert_eq!(send(client().get(url(&core, path))).await.status, 401);
+    for missing in [
+        "/reports/rep_0000000000ff/images/0",
+        "/reports/rep_000000000001/images/1",
+        "/reports/rep_000000000001/images/bad",
+        "/reports/rep_000000000001/images/0?version=3",
+    ] {
+        assert_err(&get(&core, OP, missing).await, 404, "unknown_image");
+    }
+    assert_err(
+        &get(&core, OP, &format!("{path}?version=0")).await,
+        400,
+        "invalid_version",
+    );
+    let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    owner.execute("UPDATE goals.reports SET desk_file_id = 'map', desk_path = 'map.md', desk_state = 'denied' WHERE report_id = $1", &[&id]).await.unwrap();
+    assert_err(&get(&core, OP, path).await, 404, "unknown_image");
+}
+
 #[tokio::test]
 async fn the_settings_start_at_r0_and_then_read_as_their_newest_revision() {
     let (db, _s, _m, core) = setup_core("contract_settings", vec![]).await;
