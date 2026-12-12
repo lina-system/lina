@@ -236,7 +236,7 @@ class Writers {
 	}
 }
 
-export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>, given: boolean, searched: Map<string, Set<string>>, kept = new Set<string>()): ExtensionFactory {
+export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>, given: boolean, searched: Map<string, Set<string>>, kept: Set<string>): ExtensionFactory {
 	const writers = new Writers(masks, kept);
 	return pi => {
 		pi.on("tool_call", async (event, ctx) => {
