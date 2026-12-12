@@ -17,6 +17,7 @@ import { Bell } from "./screens/bell";
 import { AppSidebar, Sidebar } from "./screens/chat-list";
 import { DeskScreen } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
+import { ResultScreen } from "./screens/results";
 import { ItemScreen } from "./screens/details";
 import { NodesScreen } from "./screens/nodes";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
@@ -56,7 +57,7 @@ export function titleOf(route: Route, model: Model, store: Store): string {
 
 function itemWants(id: string, store: Store): Want {
   const item = store.get("item", id);
-  return [["item", id], ...(item?.conversation_id ? ([["items", conversationItems(item.conversation_id)]] as const) : []), ...(!WORK_ONLY && item?.kind === "task" ? ([["reports", id]] as const) : [])];
+  return [["item", id], ...(item?.kind === "todo" && item.task_id ? ([["item", item.task_id]] as const) : []), ...(item?.conversation_id ? ([["items", conversationItems(item.conversation_id)]] as const) : []), ...(!WORK_ONLY && item?.kind === "task" ? ([["reports", id]] as const) : [])];
 }
 
 function wantsFor(route: Route, store: Store): Want {
@@ -87,7 +88,7 @@ function Screen({ route }: { route: Route }) {
     case "goal": case "item": return <ItemScreen id={route.id} />;
     case "report": return <PanelReport id={route.id} version={route.version} />;
     case "file": return <DeskFileScreen key={href(route)} path={route.path} read={(s) => s.deskFile(route.repo, route.path)} />;
-    case "result": return <DeskFileScreen key={href(route)} path={route.path} read={(s) => s.runFile(route.run, route.path)} />;
+    case "result": return <ResultScreen run={route.run} path={route.path} />;
   }
 }
 

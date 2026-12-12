@@ -1,4 +1,5 @@
 import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { runFixture } from "../fixtures/run-files";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
@@ -290,7 +291,7 @@ export class SyntheticSource implements Source {
 
   async runFile(run: string, name: string): Promise<DeskFile> {
     const known = this.scene.rows.some((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
-    return known ? { ok: true, kind: "large", size: 245760, url: null } : { ok: false, status: 404 };
+    return known ? runFixture(name, syntheticPdf) : { ok: false, status: 404 };
   }
 
   async picture(path: string): Promise<ReportImage> {

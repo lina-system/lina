@@ -444,6 +444,10 @@ describe("todos, cards, goals, and agents", () => {
     expect(resultFile(g1, [g1, doneNoArt])).toBeNull();
     const doneArt = rf([makeRun({ run: "r1", attempt: 1, state: "rejected", artifacts: ["RESULT.md"], at: NOW + 1 }), makeRun({ run: "r2", attempt: 2, state: "proven", artifacts: ["notes.md"], at: NOW + 2 })]);
     expect(resultFile(doneArt, [doneArt])).toEqual({ run: "r2", name: "notes.md" });
+    const context = { rows: [doneArt], names: new Map<string, string>(), today: "", ticked: false };
+    expect(cardOf({ ...doneArt, state: "done" }, context).file).toEqual({ run: "r2", name: "notes.md" });
+    expect(cardOf({ ...doneArt, state: "running" }, context).file).toBeNull();
+    expect(cardOf(makeTodo({ task_id: doneArt.id, state: "done" }), context).file).toEqual({ run: "r2", name: "notes.md" });
   });
 
   test("a stored title names the card, a stopped child stops the goal, and a retry keeps the goal's start", () => {

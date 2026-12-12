@@ -370,6 +370,10 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-box); outli
 .item-card-tile.is-recommended { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
 .item-card-tile:disabled, .item-card-rest:disabled { opacity: 0.6; cursor: default; }
 .item-card-rest { display: block; margin: 0 14px 14px; color: var(--accent); font-size: 15px; font-weight: 600; }
+.result-group + .result-group { margin-top: 12px; }
+.result-thumb { width: 84px; height: 56px; object-fit: contain; border-radius: var(--r-row); background: var(--bg); flex: none; }
+.result-gallery { touch-action: pan-y pinch-zoom; }
+.result-steps { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--inset); }
 .item-card-file { display: block; width: 100%; padding: 11px 14px; border-top: 1px solid var(--separator); color: var(--accent); font-size: 15px; font-weight: 600; text-align: left; }
 .item-card > .write-error { margin: 0 14px 12px; }
 .report { --report-text: 16px; container-type: inline-size; padding: 0 var(--inset) 40px; font-size: var(--report-text); line-height: 1.7; color: var(--label); }

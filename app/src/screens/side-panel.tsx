@@ -6,7 +6,7 @@ import { BackIcon } from "../ui/icons";
 import { AgentMark, agentName, useApp, useDismiss } from "../ui/parts";
 import { FromPanel, useOpen, useSideNav } from "../ui/side-nav";
 import { REPORT_WORD, W } from "../words";
-import { DeskFileScreen } from "./desk-file";
+import { ResultScreen } from "./results";
 import { ItemScreen } from "./details";
 import { useTurnWord } from "./talk";
 
@@ -50,7 +50,7 @@ function Body({ agent, top }: { agent: string; top: SideItem }) {
     case "activity": return <Activity agent={agent} />;
     case "item": return <ItemScreen id={top.id} />;
     case "report": return <ReportView id={top.id} version={top.version} />;
-    case "result": return <DeskFileScreen path={top.path} read={(s) => s.runFile(top.run, top.path)} />;
+    case "result": return <ResultScreen run={top.run} path={top.path} />;
   }
 }
 
