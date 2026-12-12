@@ -1,5 +1,7 @@
 # Core database
 
+> Architecture: [Storage layout](../ARCHITECTURE.md#storage-layout)
+
 All structured persistent state lives in PostgreSQL with `pgvector` under `services/store/` (Docker Compose project `lina-server`, service `db`, volume `lina-server-pgdata`, init script `services/store/initdb/10-lina-store.sh`). Applied migrations in `services/store/migrations/` are immutable.
 
 ## Schemas

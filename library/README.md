@@ -1,5 +1,7 @@
 # Built-in library
 
+> Architecture: [Built-in library](../ARCHITECTURE.md#built-in-library)
+
 `library/` holds LINA's certified built-in assets admitted through repository review and checks ([ARCHITECTURE.md](../ARCHITECTURE.md#built-in-library)). Nothing in `library/` is created or modified at runtime; owner settings and custom skills live in core storage.
 
 | Path | Contents |

@@ -1,5 +1,7 @@
 # The chat window
 
+> Architecture: [Client-core UX contract](../../ARCHITECTURE.md#client-core-ux-contract)
+
 Layout and rendering rules for an agent's chat in `lina-app`, at every window size. Card contents and controls are in
 [cards.md](cards.md). The styles are in `app/src/chat.css`; `app/tests/chat-layout.spec.ts` checks the rules on the
 drawn page.

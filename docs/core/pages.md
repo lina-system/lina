@@ -1,5 +1,7 @@
 # Memory, Brain, briefing, and refiners
 
+> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains), [Work, knowledge, and client contract](../../ARCHITECTURE.md#work-knowledge-and-client-contract)
+
 The `memory` domain stores two layers ([ARCHITECTURE.md](../../ARCHITECTURE.md#work-knowledge-and-client-contract)):
 - **Raw-memory layer:** conversation turns, external channel intake (`channel_*`), raw sources/spans, and agent-private memories in PostgreSQL.
 - **Brain layer:** shared knowledge and compiled truths (`memory.pages`, `memory.lines`, `memory.line_sources`, `memory.aliases`) synced between the `brain` Forge Git repository (`*.md`) and database indexes, plus database-only person/relationship pages.
@@ -33,6 +35,6 @@ A single background task spawned by `lina-core serve` runs six one-shot refiners
 1. **Summary (`talk.summaries`):** keeps up to `72,000` chars of newest tail turns (at least one turn), summarizes older ended turn backlogs (`>= 72,000` chars on the regular pass, or any older backlog nightly) into leaf summaries, and merges 4 child summaries per parent depth. Inputs `< 1,500` chars store verbatim.
 2. **Person (`crates/lina-core/src/memory/refine/person.rs`):** extracts and verifies explicit owner/relationship facts in the owner's script once ended owner text reaches `1,500` chars or `>= 4` chars sit quiet for 60 minutes (or nightly backlog), deduplicating against `remember` lines.
 3. **Extract (`crates/lina-core/src/memory/refine/extract.rs`):** extracts `external`-grade facts from kept external messages in `talk.messages` (`source = 'messages'`) and live external channel rooms (`memory.channel_extract_next`) into `memory.add_line` / `memory.add_channel_line`.
-4. **Promote (`crates/lina-core/src/memory/refine/promote.rs`, nightly):** promotes corroborated `external` lines via `memory.confirm_repeated` and model verification against owner messages and external lines from other rooms (`memory.confirm_line`).
+4. **Promote (`crates/lina-core/src/memory/refine/promote.rs`, nightly):** promotes corroborated `external` lines via `memory.confirm_repeated` (requiring agreement across at least two distinct rooms/sources while rejecting copied or forwarded spans of 40+ identical characters) and model verification against owner messages and external lines from other rooms (`memory.confirm_line`).
 5. **Consolidate (`crates/lina-core/src/memory/refine/consolidate.rs`, nightly):** synthesizes `<= 6,000`-char `compiled_truth` (`memory.set_compiled`) for database-only pages without Brain markdown files. Nightly promote and consolidate each cap at 20 calls / 100k chars.
 6. **Embed (`memory.embeddings`):** batches up to 32 unembedded rows (`<= 100k` chars, `24k` per row) to `LINA_EMBEDDING_MODEL` (`qwen3-embedding-8b` default, 1,024 dims, L2-normalized), verified by MD5 hash in `memory.put_vector`.

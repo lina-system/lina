@@ -1,5 +1,7 @@
 # Cards in the app
 
+> Architecture: [Client-core UX contract](../../ARCHITECTURE.md#client-core-ux-contract)
+
 Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../../ARCHITECTURE.md#client-core-ux-contract)). What agents write into each card slot lives in [library/base/cards-and-questions.md](../../library/base/cards-and-questions.md); this document covers layout and controls handled by the client.
 
 ## Card layout
