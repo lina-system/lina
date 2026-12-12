@@ -1,0 +1,28 @@
+# The research kit's manifest, in the kit format of #524.
+kind: research
+skills:
+  entry: [research-report]
+  listed: [sourcechk, factchk]
+  on_request: []
+  never: []
+tools: [web_search, read]
+machine: {}
+# Reads are open. With the sample config the kit sends nothing beyond the core and the model gateway.
+outbound: []
+secrets: []
+spend_limit: none
+paid_tools: []
+ask_first: [sign_in_to_a_source, paid_source_call]
+checks:
+  proof:
+    - artifacts: [report.md, sources.json]
+    # Run as `node <path> sources.json`; exit 0 is a pass.
+    - rerun: library/skills/sourcechk/scripts/check.mjs
+  judged: []
+result:
+  artifacts: [report.md, sources.json]
+origin:
+  source: lina
+  commit: lina
+  approval: merge
+  sandbox: true

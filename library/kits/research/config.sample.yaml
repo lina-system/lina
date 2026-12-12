@@ -1,0 +1,7 @@
+# A sample owner config for the research kit. The owner's own config is owner data in core storage.
+sources:
+  # Documents or sites to search first, such as https://stats.example.org/.
+  preferred: []
+  # Signed-in or paid sources, each {name, url, secret, estimate}: the secret is a vault name, the
+  # estimate the cost of one call. Empty here, so a run with this config signs in nowhere and spends nothing.
+  paid: []

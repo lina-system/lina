@@ -1,0 +1,24 @@
+---
+name: sourcechk
+disable-model-invocation: true
+description: "The research kit's mechanical check: from a report's sources file, each source opens, each quoted value is found in its source, and each computed value matches its recomputation. A claim with no evidence is unverified."
+---
+Check a research report against its sources without judging it: the same file gives the same result, so the core can rerun it.
+
+## Sources file
+
+One JSON object with two lists.
+
+- `sources`: each has `id`; `title`, the name of the document (never the site address); `url` (http or https); `published_on`, a date `YYYY-MM-DD` as the document gives it, or `null` when unknown (never the day it was read); `period_start` and `period_end`, the dates the figures cover with both ends included, or both `null`; and `read_at`, the time it was read with its offset.
+- `claims`: each has `id` and `evidence`, a list of `{source, quote, value}`: the passage as the source has it and the part of it the claim rests on. A computed claim adds `value`, the number it states, and `calc: {expr, digits}`: arithmetic (`+ - * /` and parentheses) over the evidence values it names with `name`, matched to `digits` decimal places.
+
+## Workflow
+
+1. Write the sources file beside the report, one claim per fact the report states.
+2. Run `node scripts/check.mjs <sources.json>` from this skill's folder. It prints one JSON result.
+3. Exit `0`: every claim is `verified`. Exit `1`: a claim is `failed` (its source did not open, its quote is not in the source, or its computed value differs) or `unverified` (no evidence). Exit `2`: the file cannot be checked as written; fix each listed problem and rerun.
+
+## Rules
+
+- A source opens when it answers with a success status as HTML or text. Quotes are matched after tags are dropped and spaces are collapsed; the text inside scripts and styles is not the page.
+- Say in the report that a fact is unconfirmed instead of listing it as a claim without evidence.
