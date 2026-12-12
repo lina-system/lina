@@ -213,8 +213,15 @@ export interface AgentToolCallingOptions {
 		toolName: string,
 		tool?: AgentTool,
 	) => Record<string, unknown>;
-	/** Sanitize partial and final results before they reach hooks, events, telemetry or history. */
-	transformToolResult?: (result: AgentToolResult<unknown>, toolName: string) => AgentToolResult<unknown>;
+	/**
+	 * Sanitize partial and final results before they reach hooks, events, telemetry or history. `partial` marks a
+	 * streamed update of a running call, which never reaches the model.
+	 */
+	transformToolResult?: (
+		result: AgentToolResult<unknown>,
+		toolName: string,
+		partial?: boolean,
+	) => AgentToolResult<unknown>;
 	/** Sanitize free-form tool context and telemetry exception fields. */
 	sanitizeToolText?: (text: string) => string;
 	/**

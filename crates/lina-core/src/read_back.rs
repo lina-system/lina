@@ -200,6 +200,7 @@ async fn opened(
         session: conv.to_string(),
         mcp_servers: Vec::new(),
         tool_limit: 0,
+        result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
         ended_lines: 0,
         subagents: lina_core::talk::subagent::LIMITS,

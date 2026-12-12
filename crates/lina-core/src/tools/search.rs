@@ -44,7 +44,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("Most hits to return (default {DEFAULT_LIMIT}).")}
         }, "query"),
         Step::Memory,
-        Some(100_000),
+        None,
         |args| arg_str(args, "query").to_owned(),
         ctx,
         |(agent, store, embed), args, _| async move { search(&store, &embed, &agent, &args).await },

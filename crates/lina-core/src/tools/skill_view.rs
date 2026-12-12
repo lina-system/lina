@@ -44,7 +44,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 let name = arg_str(args, "name").trim();
                 args["file_path"].as_str().map_or_else(|| name.to_owned(), |fp| format!("{name} {fp}"))
             }),
-            budget: Some(100_000),
+            budget: None,
             ask: Box::new(move |args| asker.question(args)),
             body: Box::new(move |args, _| {
                 let view = view.clone();
