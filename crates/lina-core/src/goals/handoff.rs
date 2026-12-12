@@ -439,7 +439,11 @@ mod tests {
             "passed 1, failed 0, by <command>",
             "14 passed",
         ] {
-            assert_eq!(with(1, evidence), [shape.clone()], "{evidence}");
+            assert_eq!(
+                with(1, evidence),
+                std::slice::from_ref(&shape),
+                "{evidence}"
+            );
         }
         assert_eq!(
             with(1, "passed 0, failed 0, by make test"),
@@ -461,7 +465,11 @@ mod tests {
             "read 1-2-3, at https://example.com",
             "read 2026-12-12, at ",
         ] {
-            assert_eq!(with(2, evidence), [shape.clone()], "{evidence}");
+            assert_eq!(
+                with(2, evidence),
+                std::slice::from_ref(&shape),
+                "{evidence}"
+            );
         }
         for address in ["example", "ftp://example.com/prices", "out/missing.md"] {
             assert_eq!(
