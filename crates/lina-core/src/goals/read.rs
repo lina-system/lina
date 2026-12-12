@@ -155,6 +155,19 @@ const OPEN_RAISED: &str = "SELECT todo_id FROM goals.todos WHERE state = 'open' 
 pub struct Item(serde_json::Value);
 
 impl Item {
+    pub(crate) fn goal_mut(&mut self) -> Option<(String, Uuid, &mut Value)> {
+        if self.0["kind"] != "goal" {
+            return None;
+        }
+        let agent = self.0["agent"].as_str().expect("goal agent").to_owned();
+        let id = self.0["id"]
+            .as_str()
+            .expect("goal id")
+            .parse()
+            .expect("goal UUID");
+        Some((agent, id, &mut self.0["goal"]))
+    }
+
     fn endable(&self) -> bool {
         self.0
             .pointer("/todo/endable")

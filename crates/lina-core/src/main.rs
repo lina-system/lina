@@ -56,6 +56,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core roster split <channel> <account>
        lina-core node invite <name> --keeper <agent> --core <url>
        lina-core secrets check --secrets <vault>
+       lina-core goal receipt <goal-id>
        lina-core turn failure <turn-id>
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
                        [--app <web app folder>] [--forge <git url with {repo}>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
@@ -84,6 +85,8 @@ enum Error {
     NoApp(String),
     #[error("no agent has the id {0}")]
     NoAgent(String),
+    #[error("no goal has the id {0}")]
+    NoGoal(Uuid),
     #[error("no failed turn has the id {0}")]
     NoFailedTurn(String),
     #[error("a node named {0} has already joined")]
@@ -736,6 +739,15 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["serve", flags @ ..] => serve(flags).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
+        ["goal", "receipt", id] => {
+            let id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
+            let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+            let receipt = lina_core::serve::goal_receipt(&store, lina_core::goals::GoalId(id))
+                .await?
+                .ok_or(Error::NoGoal(id))?;
+            println!("{receipt}");
+            Ok(())
+        }
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
         ["voice", "check", args @ ..] => voice_check(args).await,
         _ => Err(Error::Usage),
