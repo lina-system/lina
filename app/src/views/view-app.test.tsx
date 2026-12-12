@@ -76,11 +76,12 @@ test("a card in the agent's chat opens the view by its id, titled as it was when
     const read = await history(agent);
     if (read.kind !== "data" || agent !== "ag-1") return read;
     const at = Math.max(0, ...read.data.messages.map((m) => m.timestamp ?? 0)) + 1;
-    return { ...read, data: { ...read.data, messages: [...read.data.messages, { id: "m-view", role: "assistant", content: "", timestamp: at, ref: { kind: "view", id: "view_3f9a1c20b7de", title: "Mix comparison" } }] } };
+    return { ...read, data: { ...read.data, messages: [...read.data.messages, { id: "m-view", role: "assistant", content: "Pick the mix you like.", timestamp: at, ref: { kind: "view", id: "view_3f9a1c20b7de", title: "Mix comparison" } }] } };
   };
   const app = await openApp("#/talk/ag-1", { source });
   const card = await waitFor(() => app.getByTestId("view-card"));
-  expect(card.textContent).toBe("Mix comparison");
+  expect(within(card).getByTestId("view-card-title").textContent).toBe("Mix comparison");
+  expect(card.textContent).toBe("Mix comparisonPick the mix you like.");
   expect(card.getAttribute("href")).toBe("#/views/view_3f9a1c20b7de");
   expect(app.container.querySelector("[data-testid=talk-group]")?.closest("ol")?.textContent).not.toContain("view_");
   fireEvent.click(card);

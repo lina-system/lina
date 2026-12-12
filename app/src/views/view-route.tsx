@@ -38,7 +38,13 @@ export function GoalViews({ goal }: { goal: string }) {
   return mine.length ? <Box title={VIEW_WORD.views} testid="goal-views"><ViewRows views={mine} /></Box> : null;
 }
 
-/** A view's card in its agent's chat (MessageRef kind `view`): the title it had when the card was written; it opens the newest view. */
-export function ViewCard({ id, title }: { id: string; title?: string }) {
-  return <a class="item-card view-card" href={href({ name: "view", id })} onClick={linkClick} data-testid="view-card" data-view={id}><span class="view-card-mark" aria-hidden="true" /><span class="title one-line">{title || VIEW_WORD.view}</span></a>;
+/** A view's card in its agent's chat (MessageRef kind `view`): the title it had when the card was written and the agent's
+ *  one line on what it is for; it opens the newest view. */
+export function ViewCard({ id, title, line }: { id: string; title?: string; line?: string }) {
+  return (
+    <a class="item-card view-card" href={href({ name: "view", id })} onClick={linkClick} data-testid="view-card" data-view={id}>
+      <span class="view-card-mark" aria-hidden="true" />
+      <span class="view-card-text"><span class="title one-line" data-testid="view-card-title">{title || VIEW_WORD.view}</span>{line ? <span class="sub one-line">{line}</span> : null}</span>
+    </a>
+  );
 }
