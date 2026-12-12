@@ -50,6 +50,8 @@ mod kept;
 mod mcp_servers;
 #[path = "talk/memory.rs"]
 mod memory;
+#[path = "talk/narration.rs"]
+mod narration;
 #[path = "talk/nightly.rs"]
 mod nightly;
 #[path = "talk/pages.rs"]
