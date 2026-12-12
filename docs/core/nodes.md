@@ -115,6 +115,18 @@ Every `POST /api/lina/node/poll` reports:
 - `free_gpus`: GPU indexes with no active batch run or lingering process group.
 - `failing`: installed tools failing self-proof (`kind`, `exit_code`, `tail`, `since`). Missing binaries or exit `126`/`127` are omitted from both `tools` and `failing`.
 
+## Sending run activity
+
+The [node API](../api/platform-node.yaml) accepts `POST /api/lina/node/runs/{run}/activity` with the node token, the run's `claim` and an array of `lines`. Start at `activity_after + 1` in the poll response. A new run starts at 1. On resume, start each model's count at its last `activity_usage` total. Count input, output, cache reads and cache writes. Keep the same sequence numbers when resending a batch. The core accepts a repeated prefix and appends the rest in order.
+
+| Response | Node action |
+| --- | --- |
+| 204 | Remove the sent rows from the queue. |
+| 400 `invalid_activity` | Check the row shape and the sequence numbers. The batch added no rows. |
+| 409 `stale_claim` | Stop sending rows for this claim. |
+
+The node combines text changes for each message over one second. Other rows wait at most 300 ms for a batch. The node masks values before it sends a row. Raw frames stay out of this request. The [app reads the stored activity](goals.md#run-activity) with its own token.
+
 ## A tool that breaks after an update
 
 A tool that fails its proof (after a vendor update or any other change) moves from `tools` to `failing` on the poll that reports it. The node takes no new run on that tool, and the tool stays out of `tools` until a later proof passes. Runs already going on the tool end as they would, and runs that need other tools go on. The failure shows in `GET /nodes` under the node's `runners` (`state: failing`, with `kind`, `exitCode`, `tail` and `since`), which is what the nodes screen shows. It opens no to-do and no card, and the core asks the person nothing; the only word to the person is one line in the notices when a tool that worked stops working. The core does not roll the tool back: the vendor's updater owns the version.

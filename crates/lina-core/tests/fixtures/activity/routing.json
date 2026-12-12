@@ -1,0 +1,8 @@
+[
+  {"seq":1,"at":1700000000,"kind":"subagent","data":{"id":"part1","agent":"review","state":"start","model":"first","tokens":0}},
+  {"seq":2,"at":1700000000,"kind":"retry","data":{"id":"part1","from":"first","to":"second","reason":"unavailable"}},
+  {"seq":3,"at":1700000000,"kind":"subagent","data":{"id":"part1","agent":"review","state":"end","model":"second","tokens":123}},
+  {"seq":4,"at":1700000000,"kind":"retry","data":{"id":"part2","from":"first","to":"third","reason":"check_failed"}},
+  {"seq":5,"at":1700000000,"kind":"subagent","data":{"id":"part2","agent":"review","state":"start","model":"third","tokens":0}},
+  {"seq":6,"at":1700000000,"kind":"subagent","data":{"id":"part2","agent":"review","state":"failed","model":"third","tokens":47}}
+]

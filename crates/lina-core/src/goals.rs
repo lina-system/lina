@@ -13,6 +13,7 @@ macro_rules! str_enum {
     };
 }
 
+pub mod activity;
 mod artifact;
 pub mod drift;
 pub(crate) mod drive;

@@ -1,0 +1,19 @@
+[
+  {"seq": 1, "kind": "step", "data": {"id": "step-1", "name": "Fix the parser", "phase": "start", "intent": "Make an empty input parse to an empty list", "failed": null}, "at": 1767225600},
+  {"seq": 2, "kind": "text", "data": {"message": "msg-1", "text": "Checking the parser first."}, "at": 1767225610},
+  {"seq": 3, "kind": "command", "data": {"command": "sh check.sh parser", "exit_code": 1, "tail": ["running 3 checks", "check empty_input ... failed"]}, "at": 1767225620},
+  {"seq": 4, "kind": "file", "data": {"path": "src/parse.txt", "added": 12, "removed": 3}, "at": 1767225630},
+  {"seq": 5, "kind": "subagent", "data": {"id": "helper-1", "agent": "reviewer", "state": "start", "model": "model-a", "tokens": 0}, "at": 1767225640},
+  {"seq": 6, "kind": "retry", "data": {"id": "helper-1", "from": "model-a", "to": "model-b", "reason": "unavailable"}, "at": 1767225650},
+  {"seq": 7, "kind": "test", "data": {"passed": 14, "failed": 1}, "at": 1767225660},
+  {"seq": 8, "kind": "usage", "data": {"model": "generic-model", "tokens": 5400}, "at": 1767225670},
+  {"seq": 9, "kind": "step", "data": {"id": "step-2", "name": "Update the notes", "phase": "start", "intent": "Describe the change", "failed": null}, "at": 1767225680},
+  {"seq": 10, "kind": "command", "data": {"command": "sh check.sh all", "exit_code": null, "tail": []}, "at": 1767225690},
+  {"seq": 11, "kind": "text", "data": {"message": "msg-1", "text": "The parser check found one empty input case."}, "at": 1767225700},
+  {"seq": 12, "kind": "subagent", "data": {"id": "helper-1", "agent": "reviewer", "state": "end", "model": "model-b", "tokens": 2100}, "at": 1767225710},
+  {"seq": 13, "kind": "test", "data": {"passed": 15, "failed": 0}, "at": 1767225720},
+  {"seq": 14, "kind": "usage", "data": {"model": "generic-model", "tokens": 9800}, "at": 1767225730},
+  {"seq": 15, "kind": "step", "data": {"id": "step-1", "name": "Fix the parser", "phase": "end", "intent": null, "failed": false}, "at": 1767225740},
+  {"seq": 16, "kind": "step", "data": {"id": "step-2", "name": "Update the notes", "phase": "end", "intent": "Describe the change", "failed": true}, "at": 1767225750},
+  {"seq": 17, "kind": "end", "data": {"pull_request": "https://example.org/pulls/1", "branch": "fix/empty-input", "files": ["src/parse.txt", "docs/notes.md"], "pictures": ["https://example.org/pictures/result.png"], "numbers": [{"value": "15", "source": "checks passed"}]}, "at": 1767225760}
+]

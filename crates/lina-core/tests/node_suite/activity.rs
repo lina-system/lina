@@ -1,0 +1,267 @@
+use super::{Harness, ScriptedRunner, StatusCode, Uuid, Value, json, lina_node, server};
+
+async fn append(node: &ScriptedRunner, run: Uuid, claim: &str, lines: &Value) -> reqwest::Response {
+    node.client
+        .post(format!("{}/runs/{run}/activity", node.base))
+        .bearer_auth(&node.token)
+        .json(&json!({"claim":claim,"lines":lines}))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn activity_follows_the_claim_and_cursor() {
+    let h = Harness::new("activity").await;
+    let (_, _, run) = h.queue_one("Review", Default::default()).await;
+    let node = h.scripted(&h.join("reader").await.1);
+    let other = h.scripted(&h.join("other").await.1);
+    let given = node.poll(1, &[]).await;
+    let claim = given["run"]["claim"].as_str().unwrap();
+    let url = format!(
+        "{}/api/lina/runs/{}/activity",
+        lina_node::base(&h.core),
+        run.0
+    );
+    let get = |suffix: &str| {
+        node.client
+            .get(format!("{url}{suffix}"))
+            .header("x-lina-token", server::TOKEN)
+    };
+    assert_eq!(get("").send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        get("").send().await.unwrap().json::<Value>().await.unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        node.client.get(&url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        get("?after=-1").send().await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let first =
+        json!({"seq":1,"at":1800000000,"kind":"text","data":{"message":"a","text":"Reading"}});
+    let second = json!({"seq":2,"at":1800000000,"kind":"test","data":{"passed":4,"failed":0}});
+    let third = json!({"seq":3,"at":1800000001,"kind":"text","data":{"message":"a","text":"Reading the results."}});
+    let batch = json!([first, second]);
+    assert_eq!(given["run"]["activity_after"], 0);
+    assert!(given["run"].get("activity_usage").is_none());
+    for invalid in [
+        json!([first, third]),
+        json!([second]),
+        json!([{"seq":1,"at":1,"kind":"log","data":{}}]),
+    ] {
+        let response = append(&node, run.0, claim, &invalid).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"]["code"],
+            "invalid_activity"
+        );
+    }
+    for (sender, key) in [(&other, claim), (&node, &Uuid::new_v4().to_string())] {
+        let response = append(sender, run.0, key, &batch).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"]["code"],
+            "stale_claim"
+        );
+    }
+    let before = h.store.last_event().await.unwrap();
+    let (a, b) = tokio::join!(
+        append(&node, run.0, claim, &batch),
+        append(&node, run.0, claim, &batch)
+    );
+    assert_eq!(a.status(), StatusCode::NO_CONTENT);
+    assert_eq!(b.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        get("").send().await.unwrap().json::<Value>().await.unwrap(),
+        batch
+    );
+    let first_event = next_event(&h, before, run.0).await;
+    assert_eq!(
+        append(&node, run.0, claim, &json!([second, third]))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        append(&node, run.0, claim, &batch).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        get("?after=2")
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap(),
+        json!([third])
+    );
+    assert_eq!(
+        get("").send().await.unwrap().json::<Value>().await.unwrap(),
+        json!([second, third])
+    );
+    let second_event = next_event(&h, first_event.seq, run.0).await;
+    assert!(second_event.at > first_event.at);
+    let progress: String = h.shared(async |tx| {
+        Ok(tx.query_one("UPDATE goals.runs SET activity_at = now() - interval '6 minutes', state_at = now() - interval '7 minutes' WHERE run_id = $1 RETURNING line", &[&run.0]).await?.get(0))
+    }).await;
+    assert_eq!(progress, "4 tests passed and 0 failed.");
+    next_event(&h, second_event.seq, run.0).await;
+    let stalled: String = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one("SELECT line FROM goals.runs WHERE run_id = $1", &[&run.0])
+                .await?
+                .get(0))
+        })
+        .await;
+    assert_eq!(stalled, "No activity for five minutes.");
+    let usage = json!([
+        {"seq":4,"at":1800000002,"kind":"usage","data":{"model":"a","tokens":900}},
+        {"seq":5,"at":1800000003,"kind":"usage","data":{"model":"a","tokens":1200}},
+        {"seq":6,"at":1800000004,"kind":"usage","data":{"model":"b","tokens":0}}
+    ]);
+    assert_eq!(
+        append(&node, run.0, claim, &usage).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        h.shared(async |tx| super::goals::run_waits(
+            tx,
+            run,
+            super::goals::Claim(claim.parse().unwrap()),
+            std::time::SystemTime::now(),
+            "retry"
+        )
+        .await)
+            .await
+    );
+    let resumed = node.poll(1, &[]).await;
+    assert_eq!(resumed["run"]["activity_after"], 6);
+    let progress: String = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one("SELECT line FROM goals.runs WHERE run_id=$1", &[&run.0])
+                .await?
+                .get(0))
+        })
+        .await;
+    assert_eq!(progress, "Working.");
+    assert_eq!(resumed["run"]["activity_usage"], json!({"a":1200,"b":0}));
+    assert_eq!(
+        append(&node, run.0, claim, &batch).await.status(),
+        StatusCode::CONFLICT
+    );
+    let command = json!({"seq":7,"at":1800000005,"kind":"command","data":{"command":"check","exit_code":0,"tail":["https://example.org/?access_token=synthetic-private-token"]}});
+    let active = resumed["run"]["claim"].as_str().unwrap();
+    assert_eq!(
+        append(&node, run.0, active, &json!([usage[2]]))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        get("?after=6")
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        append(&node, run.0, active, &json!([command]))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let body = get("?after=6").send().await.unwrap().text().await.unwrap();
+    assert!(body.contains("example.org") && !body.contains("synthetic-private-token"));
+}
+
+async fn next_event(h: &Harness, after: i64, run: Uuid) -> lina_core::store::EventRow {
+    super::eventually("run activity did not reach the app", async || {
+        h.store
+            .events_after(after)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.source == "goals" && row.kind == "run" && row.id == run.to_string())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn runs_keep_separate_cursors_and_proof() {
+    let h = Harness::new("activity_examples").await;
+    let node = h.scripted(&h.join("reader").await.1);
+    let mut results = Vec::new();
+    for (title, example) in [
+        ("Code", include_str!("../fixtures/activity/code.json")),
+        ("Routing", include_str!("../fixtures/activity/routing.json")),
+        (
+            "Research",
+            include_str!("../fixtures/activity/research.json"),
+        ),
+    ] {
+        let (_, _, run) = h.queue_one(title, Default::default()).await;
+        let given = node.poll(1, &[]).await;
+        let claim = given["run"]["claim"].as_str().unwrap();
+        let mut lines: Value = serde_json::from_str(example).unwrap();
+        if title == "Routing" {
+            let rows = lines.as_array().unwrap();
+            let before_start = json!(&rows[..4]);
+            assert_eq!(
+                append(&node, run.0, claim, &before_start).await.status(),
+                StatusCode::NO_CONTENT
+            );
+            let url = format!(
+                "{}/api/lina/runs/{}/activity?after=3",
+                lina_node::base(&h.core),
+                run.0
+            );
+            let visible = node
+                .client
+                .get(url)
+                .header("x-lina-token", server::TOKEN)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(visible, json!([rows[3]]));
+        }
+        assert_eq!(
+            append(&node, run.0, claim, &lines).await.status(),
+            StatusCode::NO_CONTENT
+        );
+        if title == "Code" {
+            lines.as_array_mut().unwrap().remove(1);
+        }
+        results.push((run, lines));
+    }
+    for (run, expected) in results {
+        let url = format!(
+            "{}/api/lina/runs/{}/activity",
+            lina_node::base(&h.core),
+            run.0
+        );
+        let rows = node
+            .client
+            .get(url)
+            .header("x-lina-token", server::TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(rows, expected);
+    }
+}

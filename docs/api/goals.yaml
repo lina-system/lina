@@ -92,6 +92,12 @@ paths:
       description: 'One change to one records source of a view, written only while the source is still at `base`. `400 invalid_edit` is a value its field does not take or a record the source does not hold. `403` is `not_owner_device`, or `not_allowed` when the caller may not edit that source now. `409` is `conflict` (the source changed: `current` holds it as it is now and `attempted` the change, both untouched) or `source_missing` (the file of the source is gone, and nothing is written until the owning agent binds it again). `422 unsupported` is a source or an action the definition does not offer. The same `request_id` sent again returns the first answer and writes nothing more.'
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeskViewEdit'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskViewSaved'}}}}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/UnknownView'}, '409': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskViewConflict'}}}}, '422': {$ref: '#/components/responses/UnsupportedInView'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
+  /runs/{run}/activity:
+    get:
+      operationId: getRunActivity
+      description: The rows of a run's activity with a seq above after, in seq order. A run with no rows answers an empty array.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: after, in: query, required: false, schema: {type: integer, format: int64, minimum: 0, default: 0}}]
+      responses: {'200': {content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/ActivityLine'}}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /desk/tree:
     get: {operationId: getDeskTree, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskTree'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}}
   /desk/file:
@@ -314,6 +320,57 @@ components:
         source: {type: string}
         current: {type: object, additionalProperties: false, required: [version, records], properties: {version: {type: string}, records: {type: array, items: {$ref: '#/components/schemas/ViewRecord'}}}}
         attempted: {$ref: '#/components/schemas/ViewChange'}
+    ActivityLine:
+      description: One row of a run's activity. The kind says which shape data has.
+      oneOf:
+        - {$ref: '#/components/schemas/ActivityStepLine'}
+        - {$ref: '#/components/schemas/ActivityFileLine'}
+        - {$ref: '#/components/schemas/ActivityCommandLine'}
+        - {$ref: '#/components/schemas/ActivityTestLine'}
+        - {$ref: '#/components/schemas/ActivitySourceLine'}
+        - {$ref: '#/components/schemas/ActivitySubagentLine'}
+        - {$ref: '#/components/schemas/ActivityRetryLine'}
+        - {$ref: '#/components/schemas/ActivityTextLine'}
+        - {$ref: '#/components/schemas/ActivityUsageLine'}
+        - {$ref: '#/components/schemas/ActivityEndLine'}
+      discriminator:
+        propertyName: kind
+        mapping:
+          step: '#/components/schemas/ActivityStepLine'
+          file: '#/components/schemas/ActivityFileLine'
+          command: '#/components/schemas/ActivityCommandLine'
+          test: '#/components/schemas/ActivityTestLine'
+          source: '#/components/schemas/ActivitySourceLine'
+          subagent: '#/components/schemas/ActivitySubagentLine'
+          retry: '#/components/schemas/ActivityRetryLine'
+          text: '#/components/schemas/ActivityTextLine'
+          usage: '#/components/schemas/ActivityUsageLine'
+          end: '#/components/schemas/ActivityEndLine'
+    ActivityStepLine: {type: object, additionalProperties: false, required: [seq, kind, data, at], properties: {seq: {$ref: '#/components/schemas/ActivitySeq'}, kind: {type: string, enum: [step]}, data: {$ref: '#/components/schemas/ActivityStep'}, at: {$ref: '#/components/schemas/ActivityAt'}}}
+    ActivityFileLine: {type: object, additionalProperties: false, required: [seq, kind, data, at], properties: {seq: {$ref: '#/components/schemas/ActivitySeq'}, kind: {type: string, enum: [file]}, data: {$ref: '#/components/schemas/ActivityFile'}, at: {$ref: '#/components/schemas/ActivityAt'}}}
+    ActivityCommandLine: {type: object, additionalProperties: false, required: [seq, kind, data, at], properties: {seq: {$ref: '#/components/schemas/ActivitySeq'}, kind: {type: string, enum: [command]}, data: {$ref: '#/components/schemas/ActivityCommand'}, at: {$ref: '#/components/schemas/ActivityAt'}}}
+    ActivityTestLine: {type: object, additionalProperties: false, required: [seq, kind, data, at], properties: {seq: {$ref: '#/components/schemas/ActivitySeq'}, kind: {type: string, enum: [test]}, data: {$ref: '#/components/schemas/ActivityTest'}, at: {$ref: '#/components/schemas/ActivityAt'}}}
+    ActivitySourceLine: {type: object, additionalProperties: false, required: [seq, kind, data, at], properties: {seq: {$ref: '#/components/schemas/ActivitySeq'}, kind: {type: string, enum: [source]}, data: {$ref: '#/components/schemas/ActivitySource'}, at: {$ref: '#/components/schemas/ActivityAt'}}}
+    ActivitySubagentLine: {type: object, additionalProperties: false, required: [seq, kind, data, at], properties: {seq: {$ref: '#/components/schemas/ActivitySeq'}, kind: {type: string, enum: [subagent]}, data: {$ref: '#/components/schemas/ActivitySubagent'}, at: {$ref: '#/components/schemas/ActivityAt'}}}
+    ActivityRetryLine: {type: object, additionalProperties: false, required: [seq, kind, data, at], properties: {seq: {$ref: '#/components/schemas/ActivitySeq'}, kind: {type: string, enum: [retry]}, data: {$ref: '#/components/schemas/ActivityRetry'}, at: {$ref: '#/components/schemas/ActivityAt'}}}
+    ActivityTextLine: {type: object, additionalProperties: false, required: [seq, kind, data, at], properties: {seq: {$ref: '#/components/schemas/ActivitySeq'}, kind: {type: string, enum: [text]}, data: {$ref: '#/components/schemas/ActivityText'}, at: {$ref: '#/components/schemas/ActivityAt'}}}
+    ActivityUsageLine: {type: object, additionalProperties: false, required: [seq, kind, data, at], properties: {seq: {$ref: '#/components/schemas/ActivitySeq'}, kind: {type: string, enum: [usage]}, data: {$ref: '#/components/schemas/ActivityUsage'}, at: {$ref: '#/components/schemas/ActivityAt'}}}
+    ActivityEndLine: {type: object, additionalProperties: false, required: [seq, kind, data, at], properties: {seq: {$ref: '#/components/schemas/ActivitySeq'}, kind: {type: string, enum: [end]}, data: {$ref: '#/components/schemas/ActivityEnd'}, at: {$ref: '#/components/schemas/ActivityAt'}}}
+    ActivitySeq: {type: integer, format: int64, minimum: 1, description: 'The place of the row in its run. The first row is 1. Numbers can skip, because a text row replaces the earlier row of the same message.'}
+    ActivityAt: {type: integer, format: int64, description: Unix seconds.}
+    ActivityCount: {type: integer, format: int64, minimum: 0}
+    ActivityPhase: {type: string, enum: [start, end]}
+    ActivityStep: {type: object, additionalProperties: false, required: [id, name, phase, intent, failed], properties: {id: {type: string}, name: {type: string}, phase: {$ref: '#/components/schemas/ActivityPhase'}, intent: {type: string, nullable: true}, failed: {type: boolean, nullable: true, description: 'Null until the step ends.'}}}
+    ActivityFile: {type: object, additionalProperties: false, required: [path, added, removed], properties: {path: {type: string}, added: {$ref: '#/components/schemas/ActivityCount'}, removed: {$ref: '#/components/schemas/ActivityCount'}}}
+    ActivityCommand: {type: object, additionalProperties: false, required: [command, exit_code, tail], properties: {command: {type: string}, exit_code: {type: integer, format: int32, nullable: true, description: 'Null while the command still runs.'}, tail: {type: array, items: {type: string}, description: 'The last lines the command printed.'}}}
+    ActivityTest: {type: object, additionalProperties: false, required: [passed, failed], properties: {passed: {$ref: '#/components/schemas/ActivityCount'}, failed: {$ref: '#/components/schemas/ActivityCount'}}}
+    ActivitySource: {type: object, additionalProperties: false, required: [title, address, read_at], properties: {title: {type: string}, address: {type: string}, read_at: {type: integer, format: int64, description: Unix seconds.}}}
+    ActivitySubagent: {type: object, additionalProperties: false, required: [id, agent, state, model, tokens], properties: {id: {type: string}, agent: {type: string}, state: {type: string, enum: [start, end, failed]}, model: {type: string, description: The requested model ID. It does not identify the model that served the request.}, tokens: {$ref: '#/components/schemas/ActivityCount'}}}
+    ActivityRetry: {type: object, additionalProperties: false, required: [id, from, to, reason], properties: {id: {type: string, description: The subagent whose model changed.}, from: {type: string}, to: {type: string}, reason: {type: string, enum: [unavailable, check_failed, low_confidence]}}}
+    ActivityText: {type: object, additionalProperties: false, required: [message, text], properties: {message: {type: string, description: 'The message this text belongs to. Newer text of the same message replaces the older row.'}, text: {type: string}}}
+    ActivityUsage: {type: object, additionalProperties: false, description: 'The tokens are the total for this model so far in the run, not the part since the last row.', required: [model, tokens], properties: {model: {type: string}, tokens: {$ref: '#/components/schemas/ActivityCount'}}}
+    ActivityNumber: {type: object, additionalProperties: false, required: [value, source], properties: {value: {type: string}, source: {type: string}}}
+    ActivityEnd: {type: object, additionalProperties: false, required: [pull_request, branch, files, pictures, numbers], properties: {pull_request: {type: string, nullable: true}, branch: {type: string, nullable: true}, files: {type: array, items: {type: string}}, pictures: {type: array, items: {type: string}}, numbers: {type: array, items: {$ref: '#/components/schemas/ActivityNumber'}}}}
     LargeFile: {type: object, additionalProperties: false, required: [sha256, size, url, expires_at], properties: {sha256: {type: string}, size: {type: integer}, url: {type: string}, expires_at: {type: integer}}}
     CoreReportSummary:
       type: object
