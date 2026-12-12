@@ -238,6 +238,118 @@ async fn shared_page_discovery_and_indexed_file_search() {
 }
 
 #[tokio::test]
+async fn a_remark_about_agent_b_lands_on_its_shared_page_and_is_found_by_agent_c() {
+    const FACT: &str = "By the way, agent b keeps my calendar, my cousin B lives in Lisbon, and I like short answers.";
+    const CALENDAR: &str = "Agent b keeps the owner's calendar";
+    const COUSIN: &str = "The owner's cousin B lives in Lisbon";
+    const SHORT: &str = "The owner likes short answers";
+    const ROSTER: &str = "Other agents (id to name): {\"b\":\"b\",\"c\":\"c\"}";
+    let c1 = conc(&[
+        (CALENDAR, 1, "b"),
+        (SHORT, 1, "nobody-by-this-id"),
+        (COUSIN, 1, "person"),
+    ]);
+    let (db, m, c) = start_agents(
+        "talk_brain_about_agent",
+        &["a", "b", "c"],
+        rs! { says("Noted."), c1, sup(&[1, 2, 3]) },
+    );
+    post(
+        &c,
+        "a",
+        &told_in(FACT, " I will write the rest of the day slowly.", 1_600),
+    )
+    .await;
+    refined(&db).await;
+    drop(c);
+    let sent = m.requests();
+    let ex = sent
+        .iter()
+        .find(|r| is_extract(r))
+        .expect("extract request");
+    has! { &user_text(ex); ROSTER };
+    has! { sys(ex); "exact id", "A name alone does not identify an agent" };
+
+    let [fact] = &told_to_a(&db).await[..] else {
+        panic!("expected 1 message")
+    };
+    let stored = lines(&db).await;
+    let kept: Vec<_> = stored
+        .iter()
+        .map(|(_, p, g, t, s)| (p.as_str(), g.as_str(), t.as_str(), s.as_slice()))
+        .collect();
+    let src = std::slice::from_ref(fact);
+    assert!(
+        kept == [
+            ("agent:b", "agent", CALENDAR, src),
+            ("person:owner@a", "agent", SHORT, src),
+            ("person:owner", "agent", COUSIN, src),
+        ],
+        "{stored:?}"
+    );
+
+    let line = format!("line:{}", stored[0].0);
+    let cs = rcalls! { "call_search" => search {"query": "calendar"}; "call_line" => open {"ref": line}; "call_message" => open {"ref": format!("msg:{fact}")}; };
+    let (m2, c2) = run(&db, rs! { cs, says("Found it.") });
+    post(&c2, "c", "Who takes care of my appointments?").await;
+    let res = results_parsed(&m2.requests()[1].body);
+    let [(_, found), (_, opened), (_, msg)] = &res[..] else {
+        panic!("{res:?}")
+    };
+    let [hit] = arr(&found["hits"]) else {
+        panic!("{found:?}")
+    };
+    assert_eq!(hit["ref"], line);
+    assert_eq!(hit["page"], "page:agent:b");
+    assert_eq!(hit["whose"], "shared");
+    assert_eq!(hit["excerpt"], CALENDAR);
+    assert!(
+        opened["page"] == "page:agent:b"
+            && opened["text"] == CALENDAR
+            && opened["sources"] == json!([])
+    );
+    has! { vs(msg, "error"); "not readable" };
+}
+
+#[tokio::test]
+async fn agent_ids_are_exact_even_when_they_match_a_label_or_differ_only_in_case() {
+    let extraction = json!({"conclusions": [
+        {"text": "Agent person handles travel", "messages": [1], "about": {"agent": "person"}},
+        {"text": "Agent us handles parcels", "messages": [1], "about": {"agent": "us"}},
+        {"text": "The owner likes apples", "messages": [1], "about": "person"},
+        {"text": "The owner calls this agent Finch", "messages": [1], "about": "us"},
+        {"text": "The owner prefers short replies", "messages": [1], "about": {"agent": "unknown"}},
+        {"text": "Agent B handles laundry", "messages": [1], "about": "B"},
+        {"text": "Agent b handles repairs", "messages": [1], "about": "b"}
+    ]});
+    let (db, m, c) = start_agents(
+        "talk_agent_subjects",
+        &["a", "person", "us", "B", "b"],
+        rs! { says("Thanks."), says(&extraction.to_string()), sup(&[1, 2, 3, 4, 5, 6, 7]) },
+    );
+    let fact = "Agent person handles travel. Agent us handles parcels. I like apples. I call you Finch and prefer short replies. Agent B handles laundry and agent b handles repairs.";
+    post(&c, "a", &told_in(fact, " That is all for today.", 1_600)).await;
+    refined(&db).await;
+    let stored = lines(&db).await;
+    let pages: Vec<_> = stored.iter().map(|line| line.1.as_str()).collect();
+    assert_eq!(
+        pages,
+        [
+            "agent:person",
+            "agent:us",
+            "person:owner",
+            "person:owner@a",
+            "person:owner@a",
+            "agent:B",
+            "agent:b"
+        ]
+    );
+    let requests = m.requests();
+    let extract = requests.iter().find(|r| is_extract(r)).unwrap();
+    has! { sys(extract); r#"{"agent":"person"}"#, r#"{"agent":"us"}"# };
+}
+
+#[tokio::test]
 async fn person_refiner_filtering_routing_and_already_kept() {
     // 1. Token conclusion dropped, valid kept.
     {

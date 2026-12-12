@@ -16,7 +16,7 @@ const SOURCE: &str = "SELECT m.message_id,
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\")'))
         AND a.agent_id = $2
     ORDER BY m.message_id DESC LIMIT 1";
-const PAGE: &str = "SELECT memory.person_page('owner', $1)";
+const PAGE: &str = "SELECT memory.page_of('person:owner', $1)";
 const REMEMBER: &str =
     "SELECT outcome, line_id FROM memory.remember_line($1, $2::text::date, $3, $4, $5, $6)";
 const LINE: &str =

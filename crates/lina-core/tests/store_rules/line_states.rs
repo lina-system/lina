@@ -31,6 +31,53 @@ async fn said(o: &Client, uid: &str) -> i64 {
     id
 }
 
+#[tokio::test]
+async fn shared_agent_lines_need_the_persons_own_words_for_every_source() {
+    let (db, owner) = open_owner("agent_line_sources").await;
+    let alpha = agent(&db, "alpha").await;
+    let beta = agent(&db, "beta").await;
+    let page = "SELECT memory.page_of($1, $2)";
+    for (subject, own, slug) in [
+        ("person:beta", false, "person:beta"),
+        ("agent:beta", false, "agent:beta"),
+        ("agent:beta", true, "agent:beta@alpha"),
+    ] {
+        assert_eq!(one::<String>(&alpha, page, &[&subject, &own]).await, slug);
+    }
+    assert_eq!(
+        q1::<String>(
+            &beta,
+            "SELECT slug FROM memory.pages WHERE type = 'agent'",
+            &[]
+        )
+        .await,
+        ["agent:beta"]
+    );
+    let user = said(&owner, "alpha:user").await;
+    let message = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256)
+        VALUES ($1, 'agent', 'alpha', 'agent', $2, $3, 'a reply', 'x') RETURNING message_id";
+    let reply: i64 = one(&owner, message, &[&"alpha:reply", &"assistant", &"agent"]).await;
+    let core: i64 = one(&owner, message, &[&"alpha:core", &"user", &"gateway"]).await;
+    let add =
+        "SELECT memory.add_line('agent:beta', NULL, current_date, 'Beta handles deliveries.', $1)";
+    let id: i64 = one(&alpha, add, &[&vec![user]]).await;
+    for sources in [vec![], vec![reply], vec![core], vec![user, reply]] {
+        assert_eq!(
+            err_code(alpha.query_one(add, &[&sources]).await),
+            SqlState::INSUFFICIENT_PRIVILEGE
+        );
+    }
+    assert_eq!(
+        q1::<i64>(
+            &beta,
+            "SELECT message_id FROM memory.line_sources WHERE line_id = $1",
+            &[&id]
+        )
+        .await,
+        [user]
+    );
+}
+
 async fn outside(o: &Client, uid: &str) -> i64 {
     let q = "INSERT INTO talk.messages (uid, source, scope, role, content, content_sha256, conversation_id) VALUES ($1, 'messages', 'agents', 'user', 'said outside', 'x', 'messages:discord:room') RETURNING message_id, grade";
     let (id, g): (i64, String) = r2(o, q, &[&uid]).await;
@@ -49,7 +96,7 @@ impl Ctx {
     async fn open(name: &str) -> Self {
         let (_db, o) = open_owner(name).await;
         let a = agent(&_db, "alpha").await;
-        let p = one(&a, "SELECT memory.person_page('owner', false)", &[]).await;
+        let p = one(&a, "SELECT memory.page_of('person:owner', false)", &[]).await;
         Self { _db, o, a, p }
     }
     async fn rem(&self, t: &str, s: i64, r: Option<i64>, k: Option<i64>) -> (String, i64) {
@@ -195,7 +242,7 @@ async fn replacing_or_ending_a_line_empties_the_compiled_truth_of_its_page_of_ro
 async fn the_persons_message_replaces_a_line_of_their_marked_file_from_the_shared_page_only() {
     let c = Ctx::open("line_states_marked_file").await;
     let person = said(&c.o, "alpha:person").await;
-    let own: String = one(&c.a, "SELECT memory.person_page('owner', true)", &[]).await;
+    let own: String = one(&c.a, "SELECT memory.page_of('person:owner', true)", &[]).await;
     let harbour: i64 = one(&c.o, "WITH file AS (INSERT INTO memory.pages (slug, page_id, path, type, title, compiled_truth, content_sha256, marked_person)
                  VALUES ('people/keeper', 7, 'people/keeper.md', 'person', 'Keeper', '', 'x', 'owner') RETURNING slug)
         INSERT INTO memory.lines (page_slug, at, grade, in_file, text) SELECT slug, current_date, 'owner', true, 'the boat lies in the north harbour' FROM file RETURNING line_id", &[]).await;

@@ -49,6 +49,57 @@ async fn seeded(name: &str) -> (support::Database, PathBuf) {
 }
 
 #[tokio::test]
+async fn agent_pages_preserve_person_pages_sources_and_search_scope_on_upgrade() {
+    let (store, c) = crate::migrate::store_below("0232").await;
+    batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public" };
+    ex! { c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256)
+    VALUES ('a:peach', 'agent', 'a', 'user', 'owner', 'agent', 'I grow peaches. We picked peaches together.', 'x')" };
+    batch! { c, "SET ROLE lina_app; SET lina.agent_id = 'a'" };
+    for (own, text) in [
+        (false, "The owner grows peaches"),
+        (true, "We picked peaches together"),
+    ] {
+        ex! { c, "SELECT memory.add_line(memory.page_for('person', 'owner', ARRAY['person:owner'], $1, true),
+        NULL, current_date, $2, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:peach'))", own, text };
+    }
+    let hits = async |agent: &str| {
+        ex! { c, "SELECT set_config('lina.agent_id', $1, false)", agent };
+        rows! { c, "SELECT p.slug, p.page_id, l.line_id, l.text, s.message_id
+            FROM memory.search(ARRAY['peaches'], NULL, NULL, 50) AS hit
+            JOIN memory.lines AS l ON hit.ref = 'line:' || l.line_id
+            JOIN memory.pages AS p ON p.slug = l.page_slug
+            JOIN memory.line_sources AS s ON s.line_id = l.line_id ORDER BY p.slug COLLATE \"C\""
+        => |r| (r.get::<_, String>(0), r.get::<_, i64>(1), r.get::<_, i64>(2), r.get::<_, String>(3), r.get::<_, i64>(4)) }
+    };
+    let before = hits("a").await;
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0].0, "person:owner");
+    assert_eq!(before[1].0, "person:owner@a");
+    assert_eq!(hits("b").await, &before[..1]);
+    batch! { c, "RESET ROLE" };
+    let dsn = store.owner_dsn("lina");
+    let (taken, after) = (file("agent_pages_before"), file("agent_pages_after"));
+    cli_ok(&report(&dsn, &taken, None));
+    store.migrate("lina");
+    cli_ok(&report(&dsn, &after, Some(&taken)));
+    let compared = &read_json(&after)["compared"];
+    assert_eq!(compared["changed"], json!([]));
+    assert_eq!(compared["missing"], json!([]));
+    batch! { c, "SET ROLE lina_app; SET lina.agent_id = 'a'" };
+    for (own, expected) in [(false, "person:owner"), (true, "person:owner@a")] {
+        let slug: String = q1! { c, "SELECT memory.page_of('person:owner', $1)", own };
+        assert_eq!(slug, expected);
+    }
+    assert_eq!(cnt!(c, "memory.pages"), 2);
+    assert_eq!(hits("a").await, before);
+    let source: String =
+        q1! { c, "SELECT content FROM talk.messages WHERE message_id = $1", before[0].4 };
+    assert_eq!(source, "I grow peaches. We picked peaches together.");
+    assert_eq!(hits("b").await, &before[..1]);
+    assert_eq!(cnt!(c, "talk.messages WHERE uid = 'a:peach'"), 0);
+}
+
+#[tokio::test]
 async fn new_tables_columns_and_rows_are_only_additions() {
     let (db, before) = seeded("data_report_add").await;
     let rec = read_json(&before);
