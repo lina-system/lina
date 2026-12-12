@@ -705,6 +705,7 @@ mod tests {
             ("rsync -a site/ build-host:/srv/ && ssh other 'ls'", "remote_copy"),
             ("rsync -a --delete site/ build-host:/srv/www/", "unkept"),
             ("rsync -a --delete-after site/ me@Build-Host:/srv/www/", "unkept"),
+            ("rsync -an site/ /tmp/x/ && rsync -a site/ other-host:/srv/www/", "remote_copy"),
         ] {
             for held in [false, true] {
                 match command_rule(text, scratch, held, &own) {
@@ -718,7 +719,8 @@ mod tests {
             "npm test", "make", "git add -A && git commit -m 'notes'", "scp other-host:/srv/a.txt .", "rsync -a src/ build/",
             "curl -fsSL https://example.com/a -o a.html", "curl -D headers.txt https://example.com/",
             "aws s3 ls s3://reports", "npm run publish-docs --dry-run", "npm publish --dry-run", "npm --dry-run publish",
-            "cargo publish --dry-run", "pnpm publish --dry-run --no-git-checks", "curl -d 'q=lina' https://api.example.com/search",
+            "cargo publish --dry-run", "pnpm publish --dry-run --no-git-checks", "rsync -an site/ other-host:/srv/www/",
+            "rsync -a --dry-run site/ other-host:/srv/www/", "rsync -a --delete --dry-run site/ build-host:/srv/www/", "curl -d 'q=lina' https://api.example.com/search",
             "curl -X POST https://api.example.com/builds", "scp notes.md build-host:/srv/notes/",
             "rsync -av site/ me@build-host:/srv/www/", "scp -r docs build-host.local:/srv/", "rsync -a site/ rsync://build-host/www/",
         ] {

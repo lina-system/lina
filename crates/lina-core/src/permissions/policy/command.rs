@@ -7,6 +7,7 @@ mod normalize;
 mod patterns;
 mod scan;
 pub mod scope;
+mod send;
 mod words;
 
 use normalize::{drop_git_global_options, lower_preserving_flags, normalize};
@@ -335,7 +336,8 @@ mod tests {
             format!("curl --data-urlencode 'email=me@example.com' {url}"), format!("curl --data-raw '@hello' {url}"),
             format!("curl --data-raw=@hello {url}"), format!("curl --form-string 'message=@hello' {url}"),
             format!("curl -d 'message=@hello' {url}"), format!("curl --data-binary 'message=<hello' {url}"),
-            format!("curl --variable 'name=a@b' {url}"), "wget -T 30 https://example.com/archive.tar.gz".to_owned(),
+            format!("curl --variable 'name=a@b' {url}"), format!("curl -d 'message=use -T notes.md' {url}"),
+            format!("curl -H 'X-Note: -K x' -d \"q=lina\" {url}"), format!("curl -o out.json -X POST {url}"), "wget -T 30 https://example.com/archive.tar.gz".to_owned(),
             "wget -K -k https://example.com/".to_owned(),
             format!("git commit -m 'Document curl -T notes.md {url}'"), format!("echo \"curl -d @notes.md {url}\""),
             format!("curl -sS -d \"token=$SERVICE_TOKEN\" {url}"),

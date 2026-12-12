@@ -9,6 +9,8 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use super::send::{self, Program};
+
 #[rustfmt::skip]
 const FRAGMENTS: &[(&str, &str)] = &[
     ("SSH_SENSITIVE_PATH", r"(?:~|\$home|\$\{home\})/\.ssh(?:/|$)"),
@@ -58,14 +60,15 @@ enum Kind {
     DeleteWithoutWhere,
     /// An upload flag whose value carries a secret; the row's pattern is the value.
     UploadSecret,
-    /// As `Plain`, on the text with each declared secret hidden, so a declared secret is not what the shell brings in.
-    DeclaredHidden,
-    /// As `Plain`, unless the command the match is in (up to its separators) carries `--dry-run`.
+    /// A `curl` or `wget` call that sends content of this machine ([`send::sends`]), on the text with each declared
+    /// secret hidden, so a declared secret is not what the shell brings in. The pattern finds the program's name.
+    Sends,
+    /// As `Plain`, unless the command the match is in (up to its separators) is a dry run.
     UnlessDryRun,
 }
 
 use Kind::{
-    DeclaredHidden, DeleteWithoutWhere, Plain, ProseMasked, QuoteMasked, UnlessDryRun, UploadSecret,
+    DeleteWithoutWhere, Plain, ProseMasked, QuoteMasked, Sends, UnlessDryRun, UploadSecret,
 };
 
 #[rustfmt::skip]
@@ -125,17 +128,13 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     (UploadSecret, r#"^(?:"[^"]*(?:%SECRET_VAR%|%SECRET_FILE%)|'[^']*%SECRET_FILE%|\$\([^)]*%SECRET_FILE%|\S*?(?:%SECRET_VAR%|%SECRET_FILE%))"#, "upload a secret or credential file via curl/wget (possible exfiltration)", "secret_upload"),
     (Plain, r"(?:%SECRET_FILE_FIXED%[^|;&\n]*|%PROJECT_ENV_PATH%(?:[^\w\-|;&\n][^|;&\n]*)?)\|[^;&|\n]*\b(?:curl|wget)\b[^;&|\n]*[^\S\n]%UPLOAD_FLAG%", "pipe a credential file into a curl/wget upload (possible exfiltration)", "secret_upload"),
     // Delivery to an address or another machine (lina#574), after the secret rows so a secret sent keeps its own card.
-    // Content of this machine sent out (lina#574): a file (`-T`, `@file`, `@-` from a pipe or a redirect, `name=<file`,
-    // `--data-urlencode name@file`, `-H @file`, a `-K` config), or anything the shell puts in the data: `$(...)`, a
-    // backtick or a variable. A declared secret is hidden before the rules run, so a sign-in with one passes; data
-    // written in the command itself passes too, as do `--data-raw` and `--form-string`, which curl sends as written. A
-    // data option reads a file only when its value starts with `@`; only a form option reads `name=@file` and `name=<file`.
-    // Single quotes expand nothing. wget has options of its own: its `-T` is a timeout and `-K` keeps a backup.
-    (DeclaredHidden, r#"%CMDPOS%(?:\S*/)?(?:wget\b[^;|&\n]*[^\S\n](?:--post-file\b|--body-file\b|--(?:post|body)-data[\s=]*(?:"[^"]*[$`]|[^\s"']*[$`]))|curl\b[^;|&\n]*[^\S\n](?:(?-i:-[a-zA-Z]*[TK])(?:\s|$)|--upload-file\b|--config\b|--variable[\s=]+["']?(?:\x25|[^\s"'=]*@)|--data-urlencode[\s=]+["']?[^\s"'=]*@|(?:(?-i:-H)|--header)[\s=]*["']?@|(?:(?-i:-[a-zA-Z]*d)[\s=]*|(?:--data(?:-binary|-ascii)?|--json)[\s=]+)["']?@|(?:(?-i:-[a-zA-Z]*F)[\s=]*|--form[\s=]+)["']?(?:@|[^\s"'=]*=[@<])|%UPLOAD_FLAG%[\s=]*(?:"[^"]*[$`]|[^\s"']*[$`])))"#, "send content of this machine to an address", "data_send"),
+    // Content of this machine sent out (lina#574): `send::sends` reads the call's arguments as the shell splits them, on
+    // the text with each declared secret hidden, so a sign-in with one passes.
+    (Sends, r"%CMDPOS%(?:\S*/)?(curl|wget)(?:\s|$)", "send content of this machine to an address", "data_send"),
     // A dry run in the same command only reports what it would publish.
     (UnlessDryRun, r"%CMDPOS%(?:\S*/)?(?:npm|pnpm|yarn|bun)\s+%PKG_OPTS%(?:npm\s+)?publish\b|%CMDPOS%(?:cargo|poetry|flit|hatch)\s+%PKG_OPTS%publish\b|%CMDPOS%twine\s+upload\b|%CMDPOS%gem\s+push\b|%CMDPOS%(?:docker|podman)\s+%PKG_OPTS%(?:image\s+)?push\b", "publish a package", "package_publish"),
     // The last operand is on another machine (`host:path`, `rsync://`): a copy there, not a copy from there.
-    (Plain, r"%CMDPOS%(?:\S*/)?(?:scp|rsync)\b[^;|&\n]*\s(?:[\w.-]+@)?(?:[\w.-]+:[^\s;|&]*|rsync://\S+)[^\S\n]*(?:$|[;|&\n)])", "copy files to another machine", "remote_copy"),
+    (UnlessDryRun, r"%CMDPOS%(?:\S*/)?(?:scp|rsync)\b[^;|&\n]*\s(?:[\w.-]+@)?(?:[\w.-]+:[^\s;|&]*|rsync://\S+)[^\S\n]*(?:$|[;|&\n)])", "copy files to another machine", "remote_copy"),
     (Plain, r"%CMDPOS%(?:\S*/)?(?:sendmail|msmtp|swaks|mutt)\b|%CMDPOS%(?:\S*/)?mailx?(?:\s+(?:-[fu]\s+\S+|-[fu]\S+|-[^\sfu]\S*))*\s+[^\s<>|;&\-]", "send mail", "mail_send"),
     // The approval card must show what runs. A zero-width joiner between emoji is ordinary text.
     (Plain, r"[\x{200b}\x{200c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2060}-\x{2064}\x{2066}-\x{2069}\x{feff}\x{180e}\x{e0000}-\x{e007f}]|(?:^|[^\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{fe0f}])\x{200d}|\x{200d}(?:[^\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}]|$)", "invisible or bidirectional Unicode control character (possible obfuscation)", "hidden_unicode"),
@@ -183,7 +182,10 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
 ];
 
 static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
-static DRY_RUN: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|\s)--dry-run(?:\s|$|=true\b)"));
+/// `--dry-run`, or rsync's `-n` in a cluster of short options.
+static DRY_RUN: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"(?:^|\s)--dry-run(?:\s|$|=true\b)|\brsync\b.*\s(?-i:-[a-zA-Z]*n[a-zA-Z]*)(?:\s|$)")
+});
 static UPLOAD_FLAG_AT: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|\s)%UPLOAD_FLAG%"));
 static UPLOAD_LEAD: LazyLock<Regex> = LazyLock::new(|| compile(r"^[\s=]+"));
 static SECRET_VAR: LazyLock<Regex> = LazyLock::new(|| compile("%SECRET_VAR%"));
@@ -247,7 +249,7 @@ impl Rule {
         match self.kind {
             QuoteMasked => Masking::Quotes,
             ProseMasked => Masking::QuotesUnlessShellCarrier,
-            Plain | DeleteWithoutWhere | UploadSecret | DeclaredHidden | UnlessDryRun => Masking::None,
+            Plain | DeleteWithoutWhere | UploadSecret | Sends | UnlessDryRun => Masking::None,
         }
     }
 
@@ -260,7 +262,10 @@ impl Rule {
     fn hits_exact(&self, text: &str, values: &str) -> bool {
         match self.kind {
             Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
-            DeclaredHidden => self.regex.is_match(values),
+            Sends => self.regex.captures_iter(values).any(|c| {
+                let program = if &c[1] == "wget" { Program::Wget } else { Program::Curl };
+                send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
+            }),
             UnlessDryRun => self.regex.find_iter(text).any(|m| {
                 let start = text[..m.start()].rfind([';', '|', '&', '\n']).map_or(0, |i| i + 1);
                 let end = text[m.end()..].find([';', '|', '&', '\n']).map_or(text.len(), |i| m.end() + i);
