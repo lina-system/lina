@@ -1,0 +1,820 @@
+//! Views (lina#26): made, opened, revised, edited, reused and removed through the core on a real forge.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Mutex;
+
+use lina_core::forge::{Author, Change, Forge, Git};
+use lina_core::views::{
+    self, Access, Actor, Can, Edit, FileRef, Opened, Place, Refused, Shown, Write,
+};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+const REPOS: [&str; 2] = ["inbox", "album"];
+
+/// What the owner allowed, as Permissions would answer it at the time of a call.
+#[derive(Default)]
+struct Allowed(Mutex<HashSet<(String, FileRef2, bool)>>);
+type FileRef2 = (String, String);
+
+impl Allowed {
+    fn allow(&self, agent: &str, file: &FileRef, can: Can) {
+        let key = (file.repo.clone(), file.path.clone());
+        self.0
+            .lock()
+            .unwrap()
+            .insert((agent.to_owned(), key, can == Can::Edit));
+    }
+    fn revoke(&self, agent: &str, file: &FileRef) {
+        self.0.lock().unwrap().retain(|(a, (repo, path), _)| {
+            !(a == agent && *repo == file.repo && *path == file.path)
+        });
+    }
+    fn count(&self, agent: &str) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(a, _, _)| a == agent)
+            .count()
+    }
+}
+
+impl Access for Allowed {
+    async fn may(&self, agent: &str, file: &FileRef, can: Can) -> bool {
+        let key = (file.repo.clone(), file.path.clone());
+        let held = self.0.lock().unwrap();
+        held.contains(&(agent.to_owned(), key.clone(), true))
+            || (can == Can::Read && held.contains(&(agent.to_owned(), key, false)))
+    }
+    async fn made(&self, agent: &str, file: &FileRef) {
+        self.allow(agent, file, Can::Edit);
+    }
+}
+
+struct Desk {
+    forge: Git,
+    dir: PathBuf,
+    allowed: Allowed,
+}
+
+fn git(dir: &PathBuf, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+impl Desk {
+    fn new(name: &str) -> Self {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("views-{name}"));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("forge");
+        fs::create_dir_all(&dir).unwrap();
+        for repo in REPOS {
+            git(&dir, &["init", "--quiet", "--bare", &format!("{repo}.git")]);
+        }
+        let url = format!("file://{}/{{repo}}.git", dir.display());
+        Self {
+            forge: Git::new(&url, &root.join("home")),
+            dir,
+            allowed: Allowed::default(),
+        }
+    }
+    /// The commits that touched a file, newest first.
+    fn commits(&self, file: &FileRef) -> Vec<String> {
+        let repo = self.dir.join(format!("{}.git", file.repo));
+        git(&repo, &["log", "--format=%H", "--", &file.path])
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+    fn bytes(&self, file: &FileRef) -> Option<String> {
+        let repo = self.dir.join(format!("{}.git", file.repo));
+        let out = Command::new("git")
+            .current_dir(repo)
+            .args(["show", &format!("HEAD:{}", file.path)])
+            .output()
+            .unwrap();
+        out.status
+            .success()
+            .then(|| String::from_utf8(out.stdout).unwrap())
+    }
+    async fn save(&self, repo: &str, path: &str, bytes: &[u8]) -> FileRef {
+        let owner = Author {
+            name: "owner".into(),
+            email: "owner@example.com".into(),
+        };
+        let files = [(path.to_owned(), bytes.to_vec())];
+        self.forge
+            .commit(repo, Change::Write(&files), &owner, "Save")
+            .await
+            .unwrap();
+        file(repo, path)
+    }
+    async fn delete(&self, at: &FileRef) {
+        let owner = Author {
+            name: "owner".into(),
+            email: "owner@example.com".into(),
+        };
+        let files = [(at.path.clone(), self.bytes(at).unwrap().into_bytes())];
+        self.forge
+            .commit(&at.repo, Change::Remove(&files), &owner, "Remove")
+            .await
+            .unwrap();
+    }
+    async fn make(
+        &self,
+        agent: &str,
+        place: &Place<'_>,
+        definition: &Value,
+    ) -> Result<Opened, Refused> {
+        views::make(&self.forge, &self.allowed, agent, place, definition).await
+    }
+    async fn open(&self, actor: Actor<'_>, id: &str) -> Result<Opened, Refused> {
+        views::open(&self.forge, &self.allowed, actor, &REPOS, id).await
+    }
+    async fn revise(
+        &self,
+        actor: Actor<'_>,
+        view: &Opened,
+        definition: &Value,
+    ) -> Result<Opened, Refused> {
+        let id = id_of(view);
+        views::revise(
+            &self.forge,
+            &self.allowed,
+            actor,
+            &REPOS,
+            &id,
+            &view.version,
+            definition,
+        )
+        .await
+    }
+    async fn edit(
+        &self,
+        actor: Actor<'_>,
+        id: &str,
+        source: &str,
+        base: &str,
+        request: &str,
+        edit: Edit,
+    ) -> Result<views::Saved, Refused> {
+        let by = Author {
+            name: "owner".into(),
+            email: "owner@example.com".into(),
+        };
+        let write = Write {
+            source,
+            base,
+            request,
+            edit,
+        };
+        views::edit(&self.forge, &self.allowed, actor, &by, &REPOS, id, write).await
+    }
+}
+
+fn file(repo: &str, path: &str) -> FileRef {
+    FileRef {
+        repo: repo.to_owned(),
+        path: path.to_owned(),
+    }
+}
+fn id_of(view: &Opened) -> String {
+    view.definition["id"].as_str().unwrap().to_owned()
+}
+fn values(v: Value) -> Map<String, Value> {
+    v.as_object().unwrap().clone()
+}
+fn add(v: Value) -> Edit {
+    Edit::Add { values: values(v) }
+}
+/// The records of a source and its version, as an open returned them.
+fn records(view: &Opened, source: &str) -> (String, Vec<Value>) {
+    match &view.sources[source] {
+        Shown::Records { version, records } => (version.clone(), records.clone()),
+        other => panic!("{source} is {other:?}"),
+    }
+}
+/// The file a definition binds a records source to.
+fn bound(view: &Opened, source: &str) -> FileRef {
+    serde_json::from_value(view.definition["sources"][source]["file"].clone()).unwrap()
+}
+fn without_ids(records: &[Value]) -> Vec<Value> {
+    records
+        .iter()
+        .map(|r| {
+            let mut r = r.as_object().unwrap().clone();
+            r.remove("id");
+            Value::Object(r)
+        })
+        .collect()
+}
+
+/// A request that starts with nothing: a queue of things to review.
+fn queue() -> Value {
+    json!({
+        "title": "Review queue",
+        "sources": {"items": {"kind": "records", "fields": {
+            "title": {"type": "text"},
+            "state": {"type": "choice", "options": [
+                {"value": "waiting", "label": "Waiting"}, {"value": "reviewed", "label": "Reviewed"}]},
+            "note": {"type": "text"}}}},
+        "layout": [
+            {"id": "new_item", "kind": "input", "source": "items",
+             "fields": [{"key": "title", "label": "What to review"}, {"key": "note", "label": "Note"}]},
+            {"id": "queue", "kind": "collection", "source": "items",
+             "fields": [{"key": "title", "label": "Item"}, {"key": "state", "label": "State"}, {"key": "note", "label": "Note"}]}],
+        "actions": {"items": ["add", "set", "remove"]}
+    })
+}
+
+/// A request over files the Desk already holds: three mixes to compare, pick from and comment on.
+fn compare(mixes: &[FileRef]) -> Value {
+    let files: Vec<Value> = mixes
+        .iter()
+        .enumerate()
+        .map(|(n, f)| json!({"id": format!("mix_{n}"), "repo": f.repo, "path": f.path}))
+        .collect();
+    json!({
+        "title": "Mix comparison",
+        "sources": {
+            "mixes": {"kind": "files", "files": files},
+            "pick": {"kind": "records", "single": true, "fields": {"chosen": {"type": "item", "of": "mixes"}}},
+            "notes": {"kind": "records", "fields": {"item": {"type": "item", "of": "mixes"}, "note": {"type": "text"}}}},
+        "layout": [
+            {"id": "listen", "kind": "preview", "of": "mixes"},
+            {"id": "pick", "kind": "choice", "of": "mixes", "one": true, "source": "pick", "key": "chosen"},
+            {"id": "memo", "kind": "memo", "of": "mixes", "source": "notes", "fields": [{"key": "note", "label": "Comment"}]}],
+        "actions": {"notes": ["add", "set"], "pick": ["set"]}
+    })
+}
+
+const INBOX: Place<'static> = Place {
+    repo: "inbox",
+    goal: None,
+};
+
+#[tokio::test]
+async fn a_definition_is_refused_for_what_the_toolkit_lacks_and_nothing_is_saved() {
+    let desk = Desk::new("unsupported");
+    let mut calendar = queue();
+    calendar["layout"][1] = json!({"id": "queue", "kind": "calendar", "source": "items"});
+    let mut send = queue();
+    send["actions"]["items"] = json!(["add", "send"]);
+    let mut script = queue();
+    script["layout"][0]["script"] = json!("fetch('https://example.com')");
+    let mut unbound = queue();
+    unbound["layout"][1]["fields"][0]["key"] = json!("owner");
+    for (definition, names) in [(calendar, "calendar"), (send, "send"), (script, "script")] {
+        match desk.make("alpha", &INBOX, &definition).await {
+            Err(Refused::Unsupported(what)) => assert!(what.contains(names), "{what}"),
+            other => panic!("{names}: {other:?}"),
+        }
+    }
+    // A field no source declares is a mistake in the definition, not something the toolkit lacks.
+    match desk.make("alpha", &INBOX, &unbound).await {
+        Err(Refused::Invalid(what)) => assert!(what.contains("owner"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+    let head = Command::new("git")
+        .current_dir(desk.dir.join("inbox.git"))
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(!head.status.success(), "a refused definition left a commit");
+}
+
+#[tokio::test]
+async fn a_view_made_empty_takes_entries_and_a_revised_layout_keeps_every_one() {
+    let desk = Desk::new("revise");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let id = id_of(&made);
+    assert!(id.starts_with("view_"), "{id}");
+    assert_eq!(made.definition["owner"], "alpha");
+    let (empty, none) = records(&made, "items");
+    assert!(none.is_empty());
+
+    let first = desk
+        .edit(
+            Actor::Owner,
+            &id,
+            "items",
+            &empty,
+            "req-1",
+            add(json!({"title": "Contract draft", "state": "waiting", "note": "clause 4"})),
+        )
+        .await
+        .unwrap();
+    let second = desk
+        .edit(
+            Actor::Owner,
+            &id,
+            "items",
+            &first.version,
+            "req-2",
+            add(json!({"title": "Cover art", "state": "waiting", "note": "two options"})),
+        )
+        .await
+        .unwrap();
+    let data = bound(&made, "items");
+    let before = (desk.commits(&data), desk.bytes(&data));
+
+    // The agent hides the note, renames a choice and adds a filter: layout and labels only.
+    let mut revised = made.definition.clone();
+    revised["layout"][1]["fields"] =
+        json!([{"key": "title", "label": "Item"}, {"key": "state", "label": "Where it stands"}]);
+    revised["sources"]["items"]["fields"]["state"]["options"][0]["label"] = json!("Not looked at");
+    revised["layout"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "by_state", "kind": "status", "of": "queue", "source": "items", "key": "state", "filter": true}));
+    let after = desk
+        .revise(Actor::Agent("alpha"), &made, &revised)
+        .await
+        .unwrap();
+    assert_ne!(after.version, made.version);
+    assert_eq!(id_of(&after), id, "the id outlives a revision");
+    assert_eq!(
+        (desk.commits(&data), desk.bytes(&data)),
+        before,
+        "a revision wrote to the entries"
+    );
+
+    // A restart holds nothing in memory: a new forge over the same repositories reads it all back.
+    let again = Desk {
+        forge: Git::new(&desk.forge.url, &desk.dir.join("home-2")),
+        dir: desk.dir.clone(),
+        allowed: Allowed::default(),
+    };
+    let reopened = again.open(Actor::Owner, &id).await.unwrap();
+    let (version, kept) = records(&reopened, "items");
+    assert_eq!(version, second.version);
+    assert_eq!(
+        without_ids(&kept),
+        [
+            json!({"title": "Contract draft", "state": "waiting", "note": "clause 4"}),
+            json!({"title": "Cover art", "state": "waiting", "note": "two options"})
+        ]
+    );
+    assert_eq!(reopened.definition, after.definition);
+}
+
+#[tokio::test]
+async fn an_edit_from_a_screen_that_is_behind_is_a_conflict_that_keeps_both_and_a_resent_edit_writes_once()
+ {
+    let desk = Desk::new("conflict");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let (id, data) = (id_of(&made), bound(&made, "items"));
+    let (empty, _) = records(&made, "items");
+    let first = add(json!({"title": "Contract draft", "state": "waiting"}));
+    let saved = desk
+        .edit(Actor::Owner, &id, "items", &empty, "req-1", first.clone())
+        .await
+        .unwrap();
+    let written = desk.commits(&data).len();
+
+    // The answer was lost on the way and the client sends the edit again.
+    let resent = desk
+        .edit(Actor::Owner, &id, "items", &empty, "req-1", first)
+        .await
+        .unwrap();
+    assert_eq!(resent, saved);
+    assert_eq!(
+        desk.commits(&data).len(),
+        written,
+        "the resent edit wrote again"
+    );
+
+    // Another screen still shows the empty queue and saves from it.
+    let late = add(json!({"title": "Cover art", "state": "waiting"}));
+    let stored = desk.bytes(&data);
+    match desk
+        .edit(Actor::Owner, &id, "items", &empty, "req-2", late.clone())
+        .await
+    {
+        Err(Refused::Conflict(c)) => {
+            assert_eq!(
+                (c.source.as_str(), &c.version, &c.attempted),
+                ("items", &saved.version, &late)
+            );
+            assert_eq!(
+                without_ids(&c.records),
+                [json!({"title": "Contract draft", "state": "waiting"})]
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(desk.bytes(&data), stored, "a conflict wrote");
+    let retried = desk
+        .edit(Actor::Owner, &id, "items", &saved.version, "req-2", late)
+        .await
+        .unwrap();
+    let (version, both) = records(&desk.open(Actor::Owner, &id).await.unwrap(), "items");
+    assert_eq!((version, both.len()), (retried.version, 2));
+}
+
+#[tokio::test]
+async fn an_edit_is_checked_against_the_source_and_only_offered_actions_are_taken() {
+    let desk = Desk::new("checked");
+    let mixes = [
+        desk.save("album", "song/mix-a.wav", b"a").await,
+        desk.save("album", "song/mix-b.wav", b"b").await,
+        desk.save("album", "song/mix-c.wav", b"c").await,
+    ];
+    for mix in &mixes {
+        desk.allowed.allow("alpha", mix, Can::Read);
+    }
+    let place = Place {
+        repo: "album",
+        goal: Some(Uuid::from_u128(7)),
+    };
+    let made = desk.make("alpha", &place, &compare(&mixes)).await.unwrap();
+    let id = id_of(&made);
+    assert!(
+        bound(&made, "notes")
+            .path
+            .starts_with(&format!("{}/{id}/", Uuid::from_u128(7)))
+    );
+    let (base, _) = records(&made, "notes");
+    let ok = add(json!({"item": "mix_1", "note": "the vocal sits better"}));
+    let saved = desk
+        .edit(Actor::Owner, &id, "notes", &base, "req-1", ok)
+        .await
+        .unwrap();
+    let record = saved.record.clone().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let unknown_field = add(json!({"item": "mix_0", "rating": 5}));
+    let wrong_type = add(json!({"item": "mix_0", "note": 5}));
+    let no_such_item = add(json!({"item": "mix_9"}));
+    for (edit, names) in [
+        (unknown_field, "rating"),
+        (wrong_type, "note"),
+        (no_such_item, "mix_9"),
+    ] {
+        match desk
+            .edit(Actor::Owner, &id, "notes", &saved.version, "req-x", edit)
+            .await
+        {
+            Err(Refused::Invalid(what)) => assert!(what.contains(names), "{what}"),
+            other => panic!("{names}: {other:?}"),
+        }
+    }
+    // The definition offers add and set on the notes, and nothing on the mixes.
+    let removal = Edit::Remove { record };
+    assert!(matches!(
+        desk.edit(Actor::Owner, &id, "notes", &saved.version, "req-3", removal)
+            .await,
+        Err(Refused::Unsupported(_))
+    ));
+    assert!(matches!(
+        desk.edit(
+            Actor::Owner,
+            &id,
+            "mixes",
+            &saved.version,
+            "req-4",
+            add(json!({}))
+        )
+        .await,
+        Err(Refused::Unsupported(_))
+    ));
+    for (mix, bytes) in mixes.iter().zip(["a", "b", "c"]) {
+        assert_eq!(desk.bytes(mix).as_deref(), Some(bytes));
+    }
+}
+
+#[tokio::test]
+async fn a_single_choice_is_one_value_replaced_in_one_write() {
+    let desk = Desk::new("choice");
+    let mixes = [
+        desk.save("album", "song/mix-a.wav", b"a").await,
+        desk.save("album", "song/mix-b.wav", b"b").await,
+    ];
+    for mix in &mixes {
+        desk.allowed.allow("alpha", mix, Can::Read);
+    }
+    let place = Place {
+        repo: "album",
+        goal: None,
+    };
+    let made = desk.make("alpha", &place, &compare(&mixes)).await.unwrap();
+    let (id, pick) = (id_of(&made), bound(&made, "pick"));
+    let (base, one) = records(&made, "pick");
+    assert_eq!(
+        one,
+        [json!({"id": "one"})],
+        "the one record is there from the start"
+    );
+    let choose = |mix: &str| Edit::Set {
+        record: "one".into(),
+        values: values(json!({"chosen": mix})),
+    };
+    let first = desk
+        .edit(Actor::Owner, &id, "pick", &base, "req-1", choose("mix_0"))
+        .await
+        .unwrap();
+    assert_eq!(first.record, Some(json!({"id": "one", "chosen": "mix_0"})));
+    let written = desk.commits(&pick).len();
+
+    // Another screen, still showing no choice, picks the other mix: the first choice stays whole.
+    match desk
+        .edit(Actor::Owner, &id, "pick", &base, "req-2", choose("mix_1"))
+        .await
+    {
+        Err(Refused::Conflict(c)) => {
+            assert_eq!(c.records, [json!({"id": "one", "chosen": "mix_0"})])
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(desk.commits(&pick).len(), written);
+    let second = desk
+        .edit(
+            Actor::Owner,
+            &id,
+            "pick",
+            &first.version,
+            "req-2",
+            choose("mix_1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        desk.commits(&pick).len(),
+        written + 1,
+        "the old choice went and the new one came in one commit"
+    );
+    let now = records(&desk.open(Actor::Owner, &id).await.unwrap(), "pick");
+    assert_eq!(
+        now,
+        (
+            second.version,
+            vec![json!({"id": "one", "chosen": "mix_1"})]
+        )
+    );
+    let more = add(json!({"chosen": "mix_0"}));
+    assert!(matches!(
+        desk.edit(Actor::Owner, &id, "pick", &now.0, "req-3", more)
+            .await,
+        Err(Refused::Unsupported(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_collaborator_edits_only_the_source_it_was_allowed_until_that_is_taken_back() {
+    let desk = Desk::new("access");
+    let mixes = [desk.save("album", "song/mix-a.wav", b"a").await];
+    desk.allowed.allow("alpha", &mixes[0], Can::Read);
+    let place = Place {
+        repo: "album",
+        goal: None,
+    };
+    let made = desk.make("alpha", &place, &compare(&mixes)).await.unwrap();
+    let (id, notes) = (id_of(&made), bound(&made, "notes"));
+    assert!(made.may_revise);
+    assert_eq!(made.can["notes"], ["read", "add", "set"]);
+    assert_eq!(made.can["mixes"], ["read"]);
+
+    // beta knows nothing of the view until the owner allows it the definition and the notes.
+    assert!(matches!(
+        desk.open(Actor::Agent("beta"), &id).await,
+        Err(Refused::UnknownView)
+    ));
+    desk.allowed.allow("beta", &made.at, Can::Read);
+    desk.allowed.allow("beta", &notes, Can::Edit);
+    let seen = desk.open(Actor::Agent("beta"), &id).await.unwrap();
+    assert!(!seen.may_revise);
+    assert_eq!(
+        seen.sources["mixes"],
+        Shown::Denied,
+        "the view let beta read a file it was not allowed"
+    );
+    assert!(!seen.can.contains_key("mixes"));
+    let (base, _) = records(&seen, "notes");
+    let saved = desk
+        .edit(
+            Actor::Agent("beta"),
+            &id,
+            "notes",
+            &base,
+            "req-1",
+            add(json!({"item": "mix_0", "note": "from beta"})),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        desk.revise(Actor::Agent("beta"), &seen, &seen.definition)
+            .await,
+        Err(Refused::NotAllowed { .. })
+    ));
+    assert!(matches!(
+        desk.revise(Actor::Owner, &seen, &seen.definition).await,
+        Err(Refused::NotAllowed { .. })
+    ));
+
+    desk.allowed.revoke("beta", &notes);
+    let stored = desk.bytes(&notes);
+    let late = add(json!({"item": "mix_0", "note": "after the revocation"}));
+    match desk
+        .edit(
+            Actor::Agent("beta"),
+            &id,
+            "notes",
+            &saved.version,
+            "req-2",
+            late,
+        )
+        .await
+    {
+        Err(Refused::NotAllowed { of }) => assert_eq!(of.as_deref(), Some("notes")),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(desk.bytes(&notes), stored);
+    assert_eq!(
+        desk.open(Actor::Agent("beta"), &id).await.unwrap().sources["notes"],
+        Shown::Denied
+    );
+
+    // An earlier definition put back gives nothing back: access was never in the file.
+    let mut renamed = made.definition.clone();
+    renamed["title"] = json!("Mixes");
+    let newer = desk
+        .revise(Actor::Agent("alpha"), &made, &renamed)
+        .await
+        .unwrap();
+    assert!(matches!(
+        desk.revise(Actor::Agent("alpha"), &made, &made.definition)
+            .await,
+        Err(Refused::Stale { .. })
+    ));
+    desk.revise(Actor::Agent("alpha"), &newer, &made.definition)
+        .await
+        .unwrap();
+    assert_eq!(
+        desk.open(Actor::Agent("beta"), &id).await.unwrap().sources["notes"],
+        Shown::Denied
+    );
+}
+
+#[tokio::test]
+async fn a_revision_that_binds_a_source_elsewhere_refuses_the_edit_of_the_old_screen() {
+    let desk = Desk::new("rebound");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let (id, old) = (id_of(&made), bound(&made, "items"));
+    let (base, _) = records(&made, "items");
+    let other = desk.save("inbox", "lists/other.json", b"[]\n").await;
+    desk.allowed.allow("alpha", &other, Can::Edit);
+    let mut rebound = made.definition.clone();
+    rebound["sources"]["items"]["file"] = json!({"repo": "inbox", "path": "lists/other.json"});
+    desk.revise(Actor::Agent("alpha"), &made, &rebound)
+        .await
+        .unwrap();
+
+    // Both files hold the same bytes, an empty list, yet the old screen's version names the old file.
+    let late = add(json!({"title": "Contract draft", "state": "waiting"}));
+    assert!(matches!(
+        desk.edit(Actor::Owner, &id, "items", &base, "req-1", late)
+            .await,
+        Err(Refused::Conflict(_))
+    ));
+    assert_eq!(desk.bytes(&other).as_deref(), Some("[]\n"));
+    assert_eq!(
+        desk.bytes(&old).as_deref(),
+        Some("[]\n"),
+        "the unbound file was written or removed"
+    );
+}
+
+#[tokio::test]
+async fn a_source_whose_file_is_gone_takes_no_write_until_a_revision_binds_it_again() {
+    let desk = Desk::new("missing");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let (id, data) = (id_of(&made), bound(&made, "items"));
+    let (base, _) = records(&made, "items");
+    desk.delete(&data).await;
+    let opened = desk.open(Actor::Owner, &id).await.unwrap();
+    assert_eq!(opened.sources["items"], Shown::Missing);
+    let edit = add(json!({"title": "Contract draft", "state": "waiting"}));
+    match desk
+        .edit(Actor::Owner, &id, "items", &base, "req-1", edit)
+        .await
+    {
+        Err(Refused::SourceMissing(source)) => assert_eq!(source, "items"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        desk.bytes(&data),
+        None,
+        "the core made the file again by itself"
+    );
+}
+
+#[tokio::test]
+async fn a_reused_view_starts_with_the_behaviour_alone_and_a_removed_one_leaves_its_sources() {
+    let desk = Desk::new("reuse");
+    let mixes = [desk.save("album", "song/mix-a.wav", b"a").await];
+    desk.allowed.allow("alpha", &mixes[0], Can::Read);
+    let first_goal = Place {
+        repo: "album",
+        goal: Some(Uuid::from_u128(1)),
+    };
+    let made = desk
+        .make("alpha", &first_goal, &compare(&mixes))
+        .await
+        .unwrap();
+    let (id, notes) = (id_of(&made), bound(&made, "notes"));
+    let (base, _) = records(&made, "notes");
+    desk.edit(
+        Actor::Owner,
+        &id,
+        "notes",
+        &base,
+        "req-1",
+        add(json!({"item": "mix_0", "note": "keep this"})),
+    )
+    .await
+    .unwrap();
+    desk.allowed.allow("beta", &notes, Can::Edit);
+    let held = (desk.allowed.count("alpha"), desk.allowed.count("beta"));
+
+    let next_goal = Place {
+        repo: "album",
+        goal: Some(Uuid::from_u128(2)),
+    };
+    let reused = views::reuse(&desk.forge, &desk.allowed, "alpha", &REPOS, &id, &next_goal)
+        .await
+        .unwrap();
+    assert_ne!(id_of(&reused), id);
+    assert_eq!(reused.definition["layout"], made.definition["layout"]);
+    assert_eq!(reused.definition["actions"], made.definition["actions"]);
+    assert_eq!(reused.definition["goal"], json!(Uuid::from_u128(2)));
+    assert_eq!(
+        reused.definition["sources"]["mixes"]["files"],
+        json!([]),
+        "the old files came along"
+    );
+    let fresh = bound(&reused, "notes");
+    assert_ne!(fresh, notes);
+    assert!(
+        records(&reused, "notes").1.is_empty(),
+        "the old notes came along"
+    );
+    assert_eq!(
+        desk.allowed.count("beta"),
+        held.1,
+        "beta's access came along"
+    );
+    assert_eq!(
+        desk.allowed.count("alpha"),
+        held.0 + 3,
+        "alpha holds the new definition and its two new sources"
+    );
+    assert!(!desk.allowed.may("beta", &fresh, Can::Read).await);
+
+    let now = desk.open(Actor::Agent("alpha"), &id).await.unwrap();
+    let beta = Actor::Agent("beta");
+    assert!(matches!(
+        views::remove(&desk.forge, &desk.allowed, beta, &REPOS, &id, &now.version).await,
+        Err(Refused::UnknownView)
+    ));
+    assert!(matches!(
+        views::remove(
+            &desk.forge,
+            &desk.allowed,
+            Actor::Owner,
+            &REPOS,
+            &id,
+            &now.version
+        )
+        .await,
+        Err(Refused::NotAllowed { .. })
+    ));
+    views::remove(
+        &desk.forge,
+        &desk.allowed,
+        Actor::Agent("alpha"),
+        &REPOS,
+        &id,
+        &now.version,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        desk.open(Actor::Owner, &id).await,
+        Err(Refused::UnknownView)
+    ));
+    assert!(desk.bytes(&notes).unwrap().contains("keep this"));
+    assert_eq!(desk.bytes(&mixes[0]).as_deref(), Some("a"));
+    assert!(desk.open(Actor::Owner, &id_of(&reused)).await.is_ok());
+}
