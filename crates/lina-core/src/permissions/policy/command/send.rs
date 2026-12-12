@@ -49,6 +49,10 @@ pub(super) fn sends(program: Program, args: &str) -> bool {
         if NO_REQUEST.contains(&raw) && !may_be_value {
             return false;
         }
+        // After `--` every word is an operand.
+        if raw == "--" && !may_be_value {
+            break;
+        }
         may_be_value = false;
         if !raw.starts_with('-') || raw.len() < 2 || raw == "--" {
             continue;
