@@ -11,7 +11,7 @@ use crate::talk::kinds::{self, Route, Table};
 
 const BUDGET: usize = 2_000;
 
-const INTRO: &str = "Name the kind of what the person asks. Call it in your first step, in the same step as any lookup you start, whenever the request is one of the kinds marked \"steps\", and whenever you are about to start work, open a goal or ask before an act. Its result holds the steps of that kind: read them before you answer or act. Leave it out only for plain talk: a status, a catch-up, a simple explanation or fact, a chat, or a decision that starts nothing. The kinds:";
+const INTRO: &str = "Name the kind of what the person asks. Call it in your first step, in the same step as any lookup you start, whenever the request is one of the kinds marked \"steps\", and whenever you are about to start work, open a goal or ask before an act. Its result holds the steps of that kind: read them before you answer or act. When it is already clear what to ask the person, you may call it in the same step as the question. Leave it out only for plain talk: a status, a catch-up, a simple explanation or fact, a chat, or a decision that starts nothing. The kinds:";
 const TWO_READINGS: &str = "When the request can be read in two ways that lead to different work, take the likelier one without asking and give reading: one line that says how you read it.";
 
 const LOAD: &str = "Load each of these that fits with skill_view and follow it; where one differs from the base rules, the base rules hold.";
