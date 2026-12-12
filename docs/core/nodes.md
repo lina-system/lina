@@ -1,5 +1,7 @@
 # Nodes and worker runs (`lina-node`)
 
+> Architecture: [Nodes and workers](../../ARCHITECTURE.md#nodes-and-workers)
+
 A **node** is a work machine running the `lina-node` daemon (`crates/lina-core/src/bin/lina-node/`). A **worker** is an ephemeral task run executed on a node, not a machine or separate binary ([ARCHITECTURE.md](../../ARCHITECTURE.md#nodes-and-workers)). Nodes always initiate connections outbound to `lina-core` under `/api/lina/node` ([docs/api/nodes.yaml](../api/nodes.yaml)), authenticating with `Authorization: Bearer <token>` (SHA-256 hashed node token).
 
 > **Current implementation vs ARCHITECTURE.** Today, worker runs on `lina-node` execute external coding tools (`claude`, `codex`, `cursor`, `antigravity`) and GPU tools (`transcribe`) directly on the host rather than `lina-engine` worker bundles inside isolated container slots with an outbound network gate. Migrating worker runs to `lina-engine` bundles and container slots is tracked in #163 and #111.
@@ -36,7 +38,7 @@ A tool that fails its proof (after a vendor update or any other change) moves fr
 - **Placement.** `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task needs (`goals.node_has`) and `free_gpus` (smallest fitting GPU for `gpu_memory` runs, requiring at least one free slot and deducting `gpu_slots`).
 - **Work-kit skills.** Missing skills or a changed `LINA_HOME/skills` digest re-sync on poll. Skills render into `.lina-node`-marked `lina-<name>` folders inside the tool's skills directory; conflicts with tracked directories abort setup.
 - **Upstream artifacts.** `after` task files mount read-only under `work/after/<task>/<name>`.
-- **Secrets and pre-egress scan.** Task `secrets` resolve at claim (20s timeout outside DB lock), write `permissions.secret_uses`, arrive base64-encoded in `Given.secrets`, and inject as env vars or `0600` files under `tasks/<id>/secrets/` (cleaned on startup and exit). `lina-node` masks `log.txt` as `[secret <ENV>]` and scans outgoing `git rev-list` commits/trees/blobs (`core.hooksPath=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged uploads before transfer. Any match aborts the run as `unverified` (`cause: secrets: ...`) with zero data sent ([secrets.md](secrets.md#current-limits)).
+- **Secrets and pre-egress scan.** Task `secrets` resolve at claim (20s timeout outside DB lock), write `permissions.secret_uses`, arrive base64-encoded in `Given.secrets`, and inject as env vars or `0600` files under `tasks/<id>/secrets/` (cleaned on startup and exit). `lina-node` masks `log.txt` as `[secret <ENV>]` and scans outgoing `git rev-list` commits/trees/blobs (`core.hooksPath=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged uploads before transfer. Any match aborts the run as `unverified` (`cause: secrets: ...`) with zero data sent ([secrets.md](secrets.md#worker-runs-and-current-limits)).
 
 ## Current worker tools, confinement, leases, and files
 
