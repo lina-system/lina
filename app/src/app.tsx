@@ -88,7 +88,7 @@ function Screen({ route }: { route: Route }) {
     case "setting": return <SettingPage page={route.page} />;
     case "goal": case "item": return <ItemScreen id={route.id} />;
     case "report": return <PanelReport id={route.id} version={route.version} />;
-    case "file": return <DeskFileScreen key={href(route)} path={route.path} read={(s) => s.deskFile(route.repo, route.path)} />;
+    case "file": return <DeskFileScreen key={href(route)} repo={route.repo} path={route.path} read={(s) => s.deskFile(route.repo, route.path)} />;
     case "result": return <DeskFileScreen key={href(route)} path={route.path} read={(s) => s.runFile(route.run, route.path)} />;
     case "view": return <ViewRoute key={route.id} id={route.id} />;
   }
