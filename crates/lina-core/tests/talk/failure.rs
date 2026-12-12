@@ -106,6 +106,54 @@ async fn failure_causes_and_error_isolation() {
     }
 }
 
+/// A provider can repeat what the request held in the message of its refusal. The core keeps the status and
+/// the cause of such a refusal, and the repeated text nowhere: not on the turn, not in its log.
+#[tokio::test]
+async fn a_refusal_that_repeats_the_request_keeps_its_status_and_not_its_text() {
+    const SAID: &str = "MADE-UP-REPEATED-VALUE";
+    for status in [400u16, 413] {
+        let db = alpha_db(&format!("talk_failure_repeats_{status}"));
+        let body = json!({"error": {"message": format!("Refused the value {SAID}")}}).to_string();
+        let (_m, core) = run(&db, vec![Reply::Status(status, body)]);
+        let f = say(&core, &format!("Check {SAID}.")).await;
+        let row = db_row(&db, "SELECT state, error, cause FROM talk.turns").await;
+        let (state, kept, cause): (&str, String, &str) = (row.get(0), row.get(1), row.get(2));
+        assert!(state == "failed" && cause == "refused", "{state} {cause}");
+        assert!(
+            kept.contains(&format!("HTTP {status}")) && !kept.contains(SAID),
+            "{kept}"
+        );
+        core.logged("failed on the engine (refused)").await;
+        let logged: Vec<String> = core
+            .stderr()
+            .into_iter()
+            .filter(|line| line.contains("failed on the engine"))
+            .collect();
+        assert!(
+            logged.len() == 1
+                && logged[0].contains(&format!("HTTP {status}"))
+                && core.stderr().iter().all(|line| !line.contains(SAID)),
+            "{} log line(s) of the failure",
+            logged.len()
+        );
+        for frame in f.iter().filter(|f| f.event == "error") {
+            assert!(frame.data["cause"] == "refused");
+            lacks(&frame.data.to_string(), &[SAID]);
+        }
+        // The history shows the person's own message, and the repeated value nowhere else.
+        let h = hist(&core).await;
+        for message in h["messages"].as_array().unwrap() {
+            let mut rest = message.clone();
+            let own = rest.as_object_mut().unwrap();
+            if message["role"] == "user" {
+                own.remove("content");
+                own.remove("text");
+            }
+            lacks(&rest.to_string(), &[SAID]);
+        }
+    }
+}
+
 #[tokio::test]
 async fn ended_results_cut_shutdown_and_model_calls() {
     let carried = |msgs: &[Value]| -> Vec<String> {
