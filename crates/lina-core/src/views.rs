@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::artifacts;
-use crate::forge::{self, Author, Change, Forge, ForgeError};
+use crate::forge::{Author, Change, Forge, ForgeError, Git, Kept};
 
 /// The file of a definition inside the view's folder.
 pub const FILE: &str = "view.json";
@@ -35,9 +35,16 @@ pub enum Can {
     Edit,
 }
 
-/// What Permissions allows an agent on one Desk file, asked at the time of each call.
+/// What Permissions allows an agent on one Desk file, asked at the time of each call. `born` is the commit that put
+/// the file at its path: the answer is for that file, not for whatever is at the path.
 pub trait Access: Sync {
-    fn may(&self, agent: &str, file: &FileRef, can: Can) -> impl Future<Output = bool> + Send;
+    fn may(
+        &self,
+        agent: &str,
+        file: &FileRef,
+        born: &str,
+        can: Can,
+    ) -> impl Future<Output = bool> + Send;
     /// The core made this file for a view of this agent, which may read and edit it from now on.
     fn made(&self, agent: &str, file: &FileRef) -> impl Future<Output = ()> + Send;
 }
@@ -185,6 +192,16 @@ struct Item {
     id: String,
     repo: String,
     path: String,
+}
+
+impl Actor<'_> {
+    /// The person, or the agent the view belongs to.
+    fn holds(self, d: &Definition) -> bool {
+        match self {
+            Actor::Owner => true,
+            Actor::Agent(agent) => agent == d.owner,
+        }
+    }
 }
 
 impl Item {
@@ -618,11 +635,24 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A file's version names the file as well as its bytes, so the version of one file never passes for another's.
-fn version(file: &FileRef, bytes: &[u8]) -> String {
-    let mut named = format!("{}\0{}\0", file.repo, file.path).into_bytes();
-    named.extend_from_slice(bytes);
-    hex(&artifacts::sha256(&named)[..16])
+/// A version names the file, by its path and the commit that put it there, and then its content, by the forge's
+/// version of the bytes. So the version of one file never passes for another's: not for a file elsewhere with the
+/// same bytes, and not for one that later took its path with the same bytes.
+fn version_of(file: &FileRef, born: &str, content: &str) -> String {
+    let named = format!("{}\0{}\0{born}", file.repo, file.path);
+    format!(
+        "{}.{content}",
+        hex(&artifacts::sha256(named.as_bytes())[..8])
+    )
+}
+
+fn version(file: &FileRef, now: &Kept) -> String {
+    version_of(file, &now.born, &now.version)
+}
+
+/// The file a version names, whatever its content.
+fn file_of(version: &str) -> Option<&str> {
+    version.split_once('.').map(|(file, _)| file)
 }
 
 fn pretty(value: &impl Serialize) -> Vec<u8> {
@@ -639,19 +669,8 @@ fn agent_author(agent: &str) -> Author {
     }
 }
 
-/// The file's bytes at the head of its repository, `None` when it is not there.
-async fn current(forge: &impl Forge, file: &FileRef) -> Result<Option<Vec<u8>>, ForgeError> {
-    match forge.head(&file.repo).await {
-        Ok(None) => return Ok(None),
-        Err(error) if forge::repository_absent(&error) => return Ok(None),
-        Err(error) => return Err(error),
-        Ok(Some(_)) => {}
-    }
-    match forge.read(&file.repo, None, &file.path).await {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(ForgeError::Missing) => Ok(None),
-        Err(error) => Err(error),
-    }
+async fn current(forge: &Git, file: &FileRef) -> Result<Option<Kept>, ForgeError> {
+    forge.kept(&file.repo, &file.path).await
 }
 
 fn valid_id(id: &str) -> bool {
@@ -661,40 +680,34 @@ fn valid_id(id: &str) -> bool {
 
 struct Held {
     at: FileRef,
-    bytes: Vec<u8>,
+    now: Kept,
     definition: Definition,
 }
 
 impl Held {
     fn version(&self) -> String {
-        version(&self.at, &self.bytes)
+        version(&self.at, &self.now)
     }
 }
 
 /// Finds a view by its id in the repositories of the Desk: the id stays when the folder moves between them.
-async fn load(forge: &impl Forge, repos: &[&str], id: &str) -> Result<Held, Refused> {
+async fn load(forge: &Git, repos: &[&str], id: &str) -> Result<Held, Refused> {
     if !valid_id(id) {
         return Err(Refused::UnknownView);
     }
     let suffix = format!("/{id}/{FILE}");
     for repo in repos {
-        let head = match forge.head(repo).await {
-            Ok(Some(head)) => head,
-            Ok(None) => continue,
-            Err(error) if forge::repository_absent(&error) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        if let Some((path, bytes)) = forge.files(repo, &head, &suffix).await?.into_iter().next() {
-            let value =
-                serde_json::from_slice(&bytes).map_err(|e| invalid(format!("{path}: {e}")))?;
+        if let Some(now) = forge.kept_ending(repo, &suffix).await?.into_iter().next() {
+            let value = serde_json::from_slice(&now.bytes)
+                .map_err(|e| invalid(format!("{}: {e}", now.path)))?;
             let at = FileRef {
                 repo: (*repo).to_owned(),
-                path,
+                path: now.path.clone(),
             };
             return Ok(Held {
                 definition: parse(&value, true)?,
                 at,
-                bytes,
+                now,
             });
         }
     }
@@ -714,29 +727,23 @@ pub struct Listed {
 }
 
 /// Every view the repositories hold, for an owner device. A definition this core cannot read is left out.
-pub async fn list(forge: &impl Forge, repos: &[&str]) -> Result<Vec<Listed>, ForgeError> {
+pub async fn list(forge: &Git, repos: &[&str]) -> Result<Vec<Listed>, ForgeError> {
     let suffix = format!("/{FILE}");
     let mut views = Vec::new();
     for repo in repos {
-        let head = match forge.head(repo).await {
-            Ok(Some(head)) => head,
-            Ok(None) => continue,
-            Err(error) if forge::repository_absent(&error) => continue,
-            Err(error) => return Err(error),
-        };
-        for (path, bytes) in forge.files(repo, &head, &suffix).await? {
-            let read = serde_json::from_slice(&bytes)
+        for now in forge.kept_ending(repo, &suffix).await? {
+            let read = serde_json::from_slice(&now.bytes)
                 .ok()
                 .and_then(|v| parse(&v, true).ok());
-            let Some(d) = read.filter(|d| path.ends_with(&format!("/{}/{FILE}", d.id))) else {
+            let Some(d) = read.filter(|d| now.path.ends_with(&format!("/{}/{FILE}", d.id))) else {
                 continue;
             };
             let at = FileRef {
                 repo: (*repo).to_owned(),
-                path,
+                path: now.path.clone(),
             };
             views.push(Listed {
-                version: version(&at, &bytes),
+                version: version(&at, &now),
                 id: d.id,
                 title: d.title,
                 owner: d.owner,
@@ -761,36 +768,42 @@ fn records_of(source: &str, bytes: &[u8]) -> Result<Vec<Value>, Refused> {
     Ok(records)
 }
 
-async fn may(access: &impl Access, actor: Actor<'_>, file: &FileRef, can: Can) -> bool {
+async fn may(access: &impl Access, actor: Actor<'_>, file: &FileRef, born: &str, can: Can) -> bool {
     match actor {
         Actor::Owner => true,
-        Actor::Agent(agent) => access.may(agent, file, can).await,
+        Actor::Agent(agent) => access.may(agent, file, born, can).await,
     }
 }
 
 async fn show(
-    forge: &impl Forge,
+    forge: &Git,
     access: &impl Access,
     actor: Actor<'_>,
     held: Held,
 ) -> Result<Opened, Refused> {
     let (mut sources, mut can) = (BTreeMap::new(), BTreeMap::new());
+    // Only who the view belongs to learns that a file is gone: to anyone else it is as any file it may not read.
+    let gone = if actor.holds(&held.definition) {
+        Shown::Missing
+    } else {
+        Shown::Denied
+    };
     for (name, source) in &held.definition.sources {
         match source {
             Source::Records { file, .. } => {
                 let file = file
                     .as_ref()
                     .expect("a stored records source names its file");
-                if !may(access, actor, file, Can::Read).await {
+                let Some(now) = current(forge, file).await? else {
+                    sources.insert(name.clone(), gone.clone());
+                    continue;
+                };
+                if !may(access, actor, file, &now.born, Can::Read).await {
                     sources.insert(name.clone(), Shown::Denied);
                     continue;
                 }
-                let Some(bytes) = current(forge, file).await? else {
-                    sources.insert(name.clone(), Shown::Missing);
-                    continue;
-                };
                 let mut allowed = vec!["read".to_owned()];
-                if may(access, actor, file, Can::Edit).await {
+                if may(access, actor, file, &now.born, Can::Edit).await {
                     let offered = held.definition.actions.get(name).into_iter().flatten();
                     allowed.extend(offered.map(|a| a.word().to_owned()));
                 }
@@ -798,8 +811,8 @@ async fn show(
                 sources.insert(
                     name.clone(),
                     Shown::Records {
-                        version: version(file, &bytes),
-                        records: records_of(name, &bytes)?,
+                        version: version(file, &now),
+                        records: records_of(name, &now.bytes)?,
                     },
                 );
             }
@@ -807,17 +820,16 @@ async fn show(
                 let mut shown = Vec::new();
                 for item in files {
                     let file = item.file();
-                    let read = may(access, actor, &file, Can::Read).await;
-                    let bytes = if read {
-                        current(forge, &file).await?
-                    } else {
-                        None
+                    let now = current(forge, &file).await?;
+                    let read = match &now {
+                        Some(now) => may(access, actor, &file, &now.born, Can::Read).await,
+                        None => gone == Shown::Missing,
                     };
                     shown.push((
                         read,
                         ShownFile {
                             id: item.id.clone(),
-                            version: bytes.map(|b| version(&file, &b)),
+                            version: now.filter(|_| read).map(|now| version(&file, &now)),
                             file,
                         },
                     ));
@@ -845,10 +857,10 @@ async fn show(
 }
 
 /// Gives each new records source a file of its own, and checks every file the agent binds anew: the agent may read
-/// it, and it is there. Returns the files to write with the definition. The core never guesses a binding: a path
+/// it, and a file that is not there is one it may not read. Returns the files to write with the definition. The core never guesses a binding: a path
 /// that is taken is refused, and a source that lost its file stays unbound until a definition names one.
 async fn bind(
-    forge: &impl Forge,
+    forge: &Git,
     access: &impl Access,
     agent: &str,
     repo: &str,
@@ -894,13 +906,13 @@ async fn bind(
                 if matches!(was, Some(Source::Records { file: Some(f), .. }) if f == file) {
                     continue;
                 }
-                if !access.may(agent, file, Can::Read).await {
+                let Some(now) = current(forge, file).await? else {
+                    return Err(denied());
+                };
+                if !access.may(agent, file, &now.born, Can::Read).await {
                     return Err(denied());
                 }
-                let bytes = current(forge, file)
-                    .await?
-                    .ok_or_else(|| Refused::SourceMissing(name.clone()))?;
-                let records = records_of(name, &bytes)?;
+                let records = records_of(name, &now.bytes)?;
                 if *single && !(records.len() == 1 && records[0]["id"] == ONE) {
                     return Err(invalid(format!(
                         "{name}: a single source holds the one record {ONE:?}"
@@ -914,11 +926,11 @@ async fn bind(
                     {
                         continue;
                     }
-                    if !access.may(agent, &file, Can::Read).await {
+                    let Some(now) = current(forge, &file).await? else {
                         return Err(denied());
-                    }
-                    if current(forge, &file).await?.is_none() {
-                        return Err(Refused::SourceMissing(name.clone()));
+                    };
+                    if !access.may(agent, &file, &now.born, Can::Read).await {
+                        return Err(denied());
                     }
                 }
             }
@@ -929,7 +941,7 @@ async fn bind(
 
 /// Writes a new view: its definition and the files of its new sources in one commit.
 async fn create(
-    forge: &impl Forge,
+    forge: &Git,
     access: &impl Access,
     agent: &str,
     repo: &str,
@@ -940,8 +952,7 @@ async fn create(
         repo: repo.to_owned(),
         path: format!("{}/{FILE}", definition.folder()),
     };
-    let bytes = pretty(&definition);
-    let mut files = vec![(at.path.clone(), bytes.clone())];
+    let mut files = vec![(at.path.clone(), pretty(&definition))];
     files.extend(
         new.iter()
             .map(|(file, bytes)| (file.path.clone(), bytes.clone())),
@@ -954,9 +965,10 @@ async fn create(
     for (file, _) in &new {
         access.made(agent, file).await;
     }
+    let now = current(forge, &at).await?.ok_or(Refused::UnknownView)?;
     let held = Held {
         at,
-        bytes,
+        now,
         definition,
     };
     show(forge, access, Actor::Agent(agent), held).await
@@ -968,7 +980,7 @@ fn new_id() -> String {
 
 /// An agent makes a view from a definition that names components, sources and actions of the toolkit alone.
 pub async fn make(
-    forge: &impl Forge,
+    forge: &Git,
     access: &impl Access,
     agent: &str,
     place: &Place<'_>,
@@ -983,14 +995,14 @@ pub async fn make(
 
 /// The view as this caller may see it now. A caller that may not read the definition learns nothing of it.
 pub async fn open(
-    forge: &impl Forge,
+    forge: &Git,
     access: &impl Access,
     actor: Actor<'_>,
     repos: &[&str],
     id: &str,
 ) -> Result<Opened, Refused> {
     let held = load(forge, repos, id).await?;
-    if !may(access, actor, &held.at, Can::Read).await {
+    if !may(access, actor, &held.at, &held.now.born, Can::Read).await {
         return Err(Refused::UnknownView);
     }
     show(forge, access, actor, held).await
@@ -1002,7 +1014,7 @@ async fn owned<'a>(
     actor: Actor<'a>,
     held: &Held,
 ) -> Result<&'a str, Refused> {
-    if !may(access, actor, &held.at, Can::Read).await {
+    if !may(access, actor, &held.at, &held.now.born, Can::Read).await {
         return Err(Refused::UnknownView);
     }
     match actor {
@@ -1014,7 +1026,7 @@ async fn owned<'a>(
 /// The owning agent replaces the definition. No file of a source is written: what was entered stays as it is, also
 /// under a field the new definition no longer shows.
 pub async fn revise(
-    forge: &impl Forge,
+    forge: &Git,
     access: &impl Access,
     actor: Actor<'_>,
     repos: &[&str],
@@ -1030,8 +1042,7 @@ pub async fn revise(
         return Err(invalid("id, owner and goal are set by the core"));
     }
     let new = bind(forge, access, agent, &held.at.repo, &mut next, Some(was)).await?;
-    let bytes = pretty(&next);
-    let mut files = vec![(held.at.path.clone(), bytes.clone())];
+    let mut files = vec![(held.at.path.clone(), pretty(&next))];
     files.extend(
         new.iter()
             .map(|(file, bytes)| (file.path.clone(), bytes.clone())),
@@ -1054,13 +1065,16 @@ pub async fn revise(
             &message,
         )
         .await?;
+    let now = current(forge, &held.at)
+        .await?
+        .ok_or(Refused::UnknownView)?;
     drop(writes);
     for (file, _) in &new {
         access.made(agent, file).await;
     }
     let held = Held {
         at: held.at,
-        bytes,
+        now,
         definition: next,
     };
     show(forge, access, actor, held).await
@@ -1103,10 +1117,11 @@ fn record_id(request: &str) -> String {
     format!("r_{}", hex(&artifacts::sha256(request.as_bytes())[..6]))
 }
 
-/// One change to one records source, written only when the source is still the one the caller read. The check and
-/// the write are under the forge's one lock for writes, so nothing gets between them.
+/// One change to one records source, written only when the source is still the file and the content the caller
+/// read. The file is read, its access asked and the change written under the forge's one lock for writes, so the
+/// file that is allowed is the file that is compared and written.
 pub async fn edit(
-    forge: &impl Forge,
+    forge: &Git,
     access: &impl Access,
     actor: Actor<'_>,
     by: &Author,
@@ -1115,7 +1130,7 @@ pub async fn edit(
     write: Write<'_>,
 ) -> Result<Saved, Refused> {
     let held = load(forge, repos, id).await?;
-    if !may(access, actor, &held.at, Can::Read).await {
+    if !may(access, actor, &held.at, &held.now.born, Can::Read).await {
         return Err(Refused::UnknownView);
     }
     let (d, name) = (&held.definition, write.source);
@@ -1150,17 +1165,30 @@ pub async fn edit(
     }
 
     let writes = forge.lock().await;
-    // Asked under the lock: the file that is allowed is the file that is written, with no write in between.
-    if !may(access, actor, file, Can::Edit).await {
-        return Err(Refused::NotAllowed {
-            of: Some(name.to_owned()),
+    let denied = || Refused::NotAllowed {
+        of: Some(name.to_owned()),
+    };
+    let Some(read) = current(forge, file).await? else {
+        return Err(if actor.holds(d) {
+            Refused::SourceMissing(name.to_owned())
+        } else {
+            denied()
         });
+    };
+    if !may(access, actor, file, &read.born, Can::Edit).await {
+        return Err(denied());
     }
-    let bytes = current(forge, file)
-        .await?
-        .ok_or_else(|| Refused::SourceMissing(name.to_owned()))?;
-    let mut records = records_of(name, &bytes)?;
-    let now = version(file, &bytes);
+    let mut records = records_of(name, &read.bytes)?;
+    let now = version(file, &read);
+    // Another file took the path: nothing an old screen sends is for it, neither a new edit nor one sent again.
+    if file_of(write.base) != file_of(&now) {
+        return Err(Refused::Conflict(Box::new(Conflict {
+            source: name.to_owned(),
+            version: now,
+            records,
+            attempted: write.edit,
+        })));
+    }
     let at = |records: &[Value], id: &str| records.iter().position(|r| r["id"] == id);
     let applied = |values: &Map<String, Value>, record: &Value| {
         values.iter().all(|(k, v)| record.get(k) == Some(v))
@@ -1215,14 +1243,13 @@ pub async fn edit(
         }
     };
     debug_assert!(!*single || records.len() == 1);
-    let bytes = pretty(&records);
-    let files = [(file.path.clone(), bytes.clone())];
     let message = format!("{}: {} {name}", d.title, action.word());
-    forge
-        .commit_held(&writes, &file.repo, Change::Write(&files), by, &message)
+    let (repo, path, was) = (&file.repo, &file.path, Some(read.version.as_str()));
+    let (_, content) = forge
+        .replace_held(&writes, repo, path, pretty(&records), was, by, &message)
         .await?;
     Ok(Saved {
-        version: version(file, &bytes),
+        version: version_of(file, &read.born, &content),
         record,
     })
 }
@@ -1230,7 +1257,7 @@ pub async fn edit(
 /// A new view with the behaviour of another: its layout, fields and actions. Its records sources start as new empty
 /// files, its files sources start empty, and nothing the old view could reach comes along.
 pub async fn reuse(
-    forge: &impl Forge,
+    forge: &Git,
     access: &impl Access,
     agent: &str,
     repos: &[&str],
@@ -1238,7 +1265,7 @@ pub async fn reuse(
     place: &Place<'_>,
 ) -> Result<Opened, Refused> {
     let held = load(forge, repos, id).await?;
-    if !access.may(agent, &held.at, Can::Read).await {
+    if !access.may(agent, &held.at, &held.now.born, Can::Read).await {
         return Err(Refused::UnknownView);
     }
     let mut definition = held.definition;
@@ -1256,7 +1283,7 @@ pub async fn reuse(
 
 /// The owning agent removes the definition. Its sources stay where they are.
 pub async fn remove(
-    forge: &impl Forge,
+    forge: &Git,
     access: &impl Access,
     actor: Actor<'_>,
     repos: &[&str],
@@ -1270,7 +1297,7 @@ pub async fn remove(
         return Err(Refused::Stale { version });
     }
     // The forge removes the file only while it still holds these bytes.
-    let files = [(held.at.path.clone(), held.bytes)];
+    let files = [(held.at.path.clone(), held.now.bytes)];
     let message = format!("Remove the view {}", held.definition.title);
     forge
         .commit(

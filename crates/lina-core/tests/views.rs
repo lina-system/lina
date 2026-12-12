@@ -44,7 +44,7 @@ impl Allowed {
 }
 
 impl Access for Allowed {
-    async fn may(&self, agent: &str, file: &FileRef, can: Can) -> bool {
+    async fn may(&self, agent: &str, file: &FileRef, _born: &str, can: Can) -> bool {
         let key = (file.repo.clone(), file.path.clone());
         let held = self.0.lock().unwrap();
         held.contains(&(agent.to_owned(), key.clone(), true))
@@ -780,7 +780,7 @@ async fn a_reused_view_starts_with_the_behaviour_alone_and_a_removed_one_leaves_
         held.0 + 3,
         "alpha holds the new definition and its two new sources"
     );
-    assert!(!desk.allowed.may("beta", &fresh, Can::Read).await);
+    assert!(!desk.allowed.may("beta", &fresh, "", Can::Read).await);
 
     let now = desk.open(Actor::Agent("alpha"), &id).await.unwrap();
     let beta = Actor::Agent("beta");
@@ -826,7 +826,7 @@ struct AskedInLock<'a> {
 }
 
 impl Access for AskedInLock<'_> {
-    async fn may(&self, agent: &str, file: &FileRef, can: Can) -> bool {
+    async fn may(&self, agent: &str, file: &FileRef, born: &str, can: Can) -> bool {
         if can == Can::Edit {
             let wait = std::time::Duration::from_millis(200);
             let free = tokio::time::timeout(wait, self.desk.forge.lock())
@@ -834,7 +834,7 @@ impl Access for AskedInLock<'_> {
                 .is_ok();
             self.held.store(!free, std::sync::atomic::Ordering::SeqCst);
         }
-        self.desk.allowed.may(agent, file, can).await
+        self.desk.allowed.may(agent, file, born, can).await
     }
     async fn made(&self, agent: &str, file: &FileRef) {
         self.desk.allowed.made(agent, file).await;
@@ -876,4 +876,195 @@ async fn an_edits_access_is_asked_while_no_other_write_can_replace_the_source() 
         access.held.load(std::sync::atomic::Ordering::SeqCst),
         "between the check and the write another write could put a different file at the source's path"
     );
+}
+
+#[tokio::test]
+async fn another_file_with_the_same_bytes_at_a_sources_path_takes_neither_an_old_screens_edit_nor_its_resend()
+ {
+    let desk = Desk::new("replaced");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let (id, data) = (id_of(&made), bound(&made, "items"));
+    let (empty, _) = records(&made, "items");
+    let first = add(json!({"title": "Contract draft", "state": "waiting"}));
+    let saved = desk
+        .edit(Actor::Owner, &id, "items", &empty, "req-1", first.clone())
+        .await
+        .unwrap();
+
+    // The file is removed, and another one is saved at its path with the very bytes it had.
+    let bytes = desk.bytes(&data).unwrap();
+    desk.delete(&data).await;
+    desk.save(&data.repo, &data.path, bytes.as_bytes()).await;
+    let written = desk.commits(&data).len();
+
+    let late = add(json!({"title": "Cover art", "state": "waiting"}));
+    match desk
+        .edit(
+            Actor::Owner,
+            &id,
+            "items",
+            &saved.version,
+            "req-2",
+            late.clone(),
+        )
+        .await
+    {
+        Err(Refused::Conflict(c)) => {
+            assert_ne!(c.version, saved.version, "two files passed for one");
+            assert_eq!((c.records.len(), &c.attempted), (1, &late));
+        }
+        other => panic!("the old screen's edit went to another file: {other:?}"),
+    }
+    // The first edit sent again finds a record of its id, in a file it was never saved to.
+    assert!(
+        matches!(
+            desk.edit(Actor::Owner, &id, "items", &empty, "req-1", first)
+                .await,
+            Err(Refused::Conflict(_))
+        ),
+        "the resent edit was answered as saved to the other file"
+    );
+    assert_eq!(desk.commits(&data).len(), written);
+
+    // A screen that opened the file that is there now edits it.
+    let (now, _) = records(&desk.open(Actor::Owner, &id).await.unwrap(), "items");
+    desk.edit(Actor::Owner, &id, "items", &now, "req-3", late)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_edit_sent_again_after_its_answer_was_lost_writes_nothing_and_answers_the_source_as_it_is_now()
+ {
+    let desk = Desk::new("resent");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let (id, data) = (id_of(&made), bound(&made, "items"));
+    let (empty, _) = records(&made, "items");
+    let first = add(json!({"title": "Contract draft", "state": "waiting"}));
+    let added = desk
+        .edit(Actor::Owner, &id, "items", &empty, "req-1", first.clone())
+        .await
+        .unwrap();
+    let record = added.record.as_ref().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let set = Edit::Set {
+        record: record.clone(),
+        values: values(json!({"state": "reviewed"})),
+    };
+    let reviewed = desk
+        .edit(
+            Actor::Owner,
+            &id,
+            "items",
+            &added.version,
+            "req-2",
+            set.clone(),
+        )
+        .await
+        .unwrap();
+    // Another screen saves after it, so the source has moved on when the answers are asked again.
+    let other = add(json!({"title": "Cover art", "state": "waiting"}));
+    let moved = desk
+        .edit(
+            Actor::Owner,
+            &id,
+            "items",
+            &reviewed.version,
+            "req-3",
+            other,
+        )
+        .await
+        .unwrap();
+    let written = desk.commits(&data).len();
+
+    let again = desk
+        .edit(Actor::Owner, &id, "items", &added.version, "req-2", set)
+        .await
+        .unwrap();
+    assert_eq!(
+        (&again.version, &again.record),
+        (&moved.version, &reviewed.record)
+    );
+    let again = desk
+        .edit(Actor::Owner, &id, "items", &empty, "req-1", first)
+        .await
+        .unwrap();
+    assert_eq!(
+        (&again.version, &again.record),
+        (&moved.version, &reviewed.record),
+        "the answer was the record as first saved, not as it is now"
+    );
+
+    let remove = Edit::Remove { record };
+    let removed = desk
+        .edit(
+            Actor::Owner,
+            &id,
+            "items",
+            &moved.version,
+            "req-4",
+            remove.clone(),
+        )
+        .await
+        .unwrap();
+    let again = desk
+        .edit(Actor::Owner, &id, "items", &moved.version, "req-4", remove)
+        .await
+        .unwrap();
+    assert_eq!(again, removed);
+    assert_eq!(
+        desk.commits(&data).len(),
+        written + 1,
+        "an edit that was sent again wrote again"
+    );
+}
+
+#[tokio::test]
+async fn a_saved_edit_sent_again_after_its_access_was_taken_back_answers_nothing_of_the_source() {
+    let desk = Desk::new("revoked");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let (id, data) = (id_of(&made), bound(&made, "items"));
+    desk.allowed.allow("beta", &made.at, Can::Read);
+    desk.allowed.allow("beta", &data, Can::Edit);
+    let (empty, _) = records(&made, "items");
+    let first = add(json!({"title": "Contract draft", "state": "waiting"}));
+    let beta = Actor::Agent("beta");
+    desk.edit(beta, &id, "items", &empty, "req-1", first.clone())
+        .await
+        .unwrap();
+    let written = desk.commits(&data).len();
+
+    // Only reading is left: the saved edit is answered as any edit of a reader, with no record in it.
+    desk.allowed.revoke("beta", &data);
+    desk.allowed.allow("beta", &data, Can::Read);
+    let answer = desk
+        .edit(beta, &id, "items", &empty, "req-1", first.clone())
+        .await;
+    assert!(matches!(&answer, Err(Refused::NotAllowed { of }) if of.as_deref() == Some("items")));
+    assert!(!format!("{answer:?}").contains("Contract draft"));
+    let seen = desk.open(beta, &id).await.unwrap();
+    assert_eq!(
+        (records(&seen, "items").1.len(), &seen.can["items"]),
+        (1, &vec!["read".to_owned()])
+    );
+
+    // Nothing is left: neither the saved edit sent again nor one from a stale screen says what the source holds.
+    desk.allowed.revoke("beta", &data);
+    for (base, request) in [(&empty, "req-1"), (&empty, "req-2")] {
+        let answer = desk
+            .edit(beta, &id, "items", base, request, first.clone())
+            .await;
+        assert!(
+            matches!(&answer, Err(Refused::NotAllowed { .. })),
+            "{answer:?}"
+        );
+        assert!(!format!("{answer:?}").contains("Contract draft"));
+    }
+    assert_eq!(
+        desk.open(beta, &id).await.unwrap().sources["items"],
+        Shown::Denied
+    );
+    assert_eq!(desk.commits(&data).len(), written);
 }

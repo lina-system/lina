@@ -73,10 +73,13 @@ impl DeskAccess<'_> {
             .await
     }
 
-    async fn asked(&self, agent: &str, file: &FileRef, can: Can) -> Result<bool, StoreError> {
-        let Ok(Some(born)) = self.forge.born(&file.repo, &file.path).await else {
-            return Ok(false);
-        };
+    async fn asked(
+        &self,
+        agent: &str,
+        file: &FileRef,
+        born: &str,
+        can: Can,
+    ) -> Result<bool, StoreError> {
         let kept = file
             .path
             .split_once('/')
@@ -104,12 +107,14 @@ impl DeskAccess<'_> {
 }
 
 impl Access for DeskAccess<'_> {
-    /// Anything that cannot be read, the store or the forge, is a no.
-    async fn may(&self, agent: &str, file: &FileRef, can: Can) -> bool {
-        self.asked(agent, file, can).await.unwrap_or_else(|error| {
-            store::report(&error);
-            false
-        })
+    /// A store that cannot be read is a no.
+    async fn may(&self, agent: &str, file: &FileRef, born: &str, can: Can) -> bool {
+        self.asked(agent, file, born, can)
+            .await
+            .unwrap_or_else(|error| {
+                store::report(&error);
+                false
+            })
     }
 
     async fn made(&self, agent: &str, file: &FileRef) {

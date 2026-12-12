@@ -44,7 +44,7 @@ fn answer(refused_as: Refused) -> Response {
         Refused::Unsupported(what) => Refusal::unprocessable("unsupported", what).into_response(),
         Refused::Invalid(what) => Refusal::bad_request("invalid_edit", what).into_response(),
         Refused::NotAllowed { of } => {
-            let what = of.map_or_else(|| "the definition".to_owned(), |source| source);
+            let what = of.unwrap_or_else(|| "the definition".to_owned());
             let message = format!("this caller may not change {what}");
             Refusal::new(StatusCode::FORBIDDEN, "not_allowed", message).into_response()
         }
