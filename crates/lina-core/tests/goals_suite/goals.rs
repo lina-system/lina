@@ -348,15 +348,15 @@ async fn reading_the_record_changes_no_row() {
         .await
         .unwrap();
     let tables = [
-        "goals.nodes",
+        "public.nodes",
         "goals.goals",
         "goals.tasks",
         "goals.runs",
         "goals.artifacts",
         "goals.todos",
         "goals.retros",
-        "goals.routines",
-        "goals.fires",
+        "public.routines",
+        "public.fires",
         "public.events",
     ];
     let fp = async || {
@@ -612,7 +612,7 @@ async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
     let ss = async |h: Duration| r.item(task.0, h).await["task"]["runs"][0]["silent_since"].clone();
     let cancel = async |h: Duration| sh! { &r.s, |tx| goals::run_cancel_silent(tx, run, h).await };
     eq! { (ss(HOLD).await, cancel(HOLD).await, r.rst(run).await), (Value::Null, false, "running".into()) };
-    let seen = r.one("SELECT floor(extract(epoch FROM seen_at))::bigint::text FROM goals.nodes WHERE node_id = $1", m.0).await;
+    let seen = r.one("SELECT floor(extract(epoch FROM seen_at))::bigint::text FROM public.nodes WHERE node_id = $1", m.0).await;
     eq! { ss(Duration::ZERO).await.to_string(), seen };
     ok! { cancel(Duration::ZERO).await };
     eq! { r.one("SELECT state || ' ' || cause FROM goals.runs WHERE run_id = $1", run.0).await, "cancelled lost" };

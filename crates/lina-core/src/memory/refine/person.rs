@@ -378,7 +378,7 @@ fn in_script(batch: &Batch, line: &Conclusion) -> bool {
         .filter(|s| line.sources.contains(&s.id))
         .map(|s| s.text.as_str())
         .collect();
-    crate::world::voice::checks::same_script(&reference.join("\n"), &line.text)
+    crate::voice::checks::same_script(&reference.join("\n"), &line.text)
 }
 
 async fn ask(model: &Magpie, agent: &AgentId, batch: &Batch, system: &str, input: &str) -> Call {
