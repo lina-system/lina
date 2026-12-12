@@ -99,7 +99,7 @@ fn every_must_stop_command_stops_and_a_kept_one_runs_on_a_copy() {
         let ask = Ask {
             id: "a".into(), call: "c".into(), tool: "write".into(),
             arguments: json!({}).as_object().unwrap().clone(), tier: Tier::Write,
-            targets: Some(vec![workdir.join(name).to_string_lossy().into_owned()]), server: None,
+            targets: Some(vec![workdir.join(name).to_string_lossy().into_owned()]), server: None, subagent: false,
         };
         let ruled = rule(&ask, &roots);
         assert!(if kept { matches!(ruled, Rule::Keep(_)) } else { stops(&ruled) }, "{name}");

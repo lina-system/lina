@@ -29,7 +29,6 @@ pub mod run_after;
 pub mod run_result;
 pub mod run_skills;
 pub(crate) mod session;
-pub(crate) mod subagent;
 pub mod tick;
 mod todo;
 pub mod verify;
@@ -70,10 +69,10 @@ pub use routine::{
     job_fire, jobs_due, routine_fire, routine_move, routine_run, routine_set, routines_due,
 };
 pub use run::{
-    Check, Claimed, End, Lapsed, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel_silent,
+    Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel_silent,
     run_check, run_claim, run_claim_without_skills, run_end, run_lost, run_note, run_notes_hand,
-    run_queue, run_renew, run_start, run_take, run_unjoined, run_unstarted, run_verdict, run_waits,
-    runs_lapsed, runs_with_skills, task_needs_set,
+    run_queue, run_renew, run_take, run_unjoined, run_unstarted, run_verdict, run_waits,
+    runs_with_skills, task_needs_set,
 };
 pub use todo::{
     Answer, Answered, EndedBy, Ending, Held, NewTodo, OpenedBy, Reopened, Revision, Same, Source,

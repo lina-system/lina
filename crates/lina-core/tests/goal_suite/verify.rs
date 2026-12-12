@@ -195,45 +195,6 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
     assert_eq!(runs[1]["artifacts"], json!(["notes.md"]), "{runs}");
 }
 
-#[tokio::test]
-async fn a_plain_subagent_run_is_started_by_the_core_saves_its_file_and_is_verified() {
-    let (db, s) = store("verify_w8").await;
-    let (machine, _) = invite_join(&s, "box").await;
-    let (goal, _, run) = queued_with(&s, Some("subagent")).await;
-    assert!(try_claim(&s, machine, "subagent").await.is_none());
-
-    let res = "result: done\nstands: Looked up.\nnext: Read the notes.\nartifacts: notes.md\n\nThe look-up is in the file.";
-    let args = json!({"name": "notes.md", "text": "the look-up"});
-    let m = Magpie::start(vec![call_id("call-1", "artifact", args), text(res)]);
-    let home = temp_dir("verify-w8");
-    let core = Core::start_with(&db, &m, &[("LINA_HOME", home.to_str().unwrap())]);
-    wait_run_state(&s, run, "proven").await;
-    assert_eq!(states(&s, run).await, ("proven".into(), "done".into()));
-    let read = get_art(&core, run, "notes.md").await;
-    assert_eq!(read.status(), StatusCode::OK);
-    assert_eq!(read.bytes().await.unwrap().as_ref(), b"the look-up");
-    assert_eq!(pointing(&s, goal.0).await, 0);
-}
-
-#[tokio::test]
-async fn a_subagent_reply_slower_than_the_lease_keeps_its_run() {
-    let (db, s) = store("verify_slow_reply").await;
-    let (_, task, run) = queued_with(&s, Some("subagent")).await;
-    let (gate, held) = std::sync::mpsc::channel();
-    let res = "result: done\nstands: Looked up.\nnext: Read the notes.\n\nSlowly.".into();
-    let m = Magpie::start(vec![Reply::Gated(vec![res], held)]);
-    let home = temp_dir("verify-slow-reply");
-    let env = [("LINA_HOME", home.to_str().unwrap())];
-    let _core = Core::launch(&db, &m, &env, &["--lease", "3"]);
-    wait_run_state(&s, run, "running").await;
-    tokio::time::sleep(Duration::from_secs(15)).await;
-    gate.send(()).unwrap();
-    wait_run_state(&s, run, "proven").await;
-    assert_eq!(states(&s, run).await, ("proven".into(), "done".into()));
-    let csql = "SELECT count(*) FROM goals.runs WHERE task_id = $1";
-    assert_eq!(q1::<i64>(&s, csql, &[&task.0]).await, 1);
-}
-
 async fn run_verify_with_end(name: &str, cause: &str, exit_code: Option<i32>) -> (String, String) {
     let (db, s) = store(name).await;
     let (machine, _) = invite_join(&s, "box").await;

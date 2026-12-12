@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lina_core::wire::frame::{
-    CommandEnv, Effort, FromEngine, McpServer, Model, Open, Outcome, Tier, ToEngine, Tool,
-    Transport, Verdict, When, decode,
+    Agent, CommandEnv, Effort, FromEngine, McpServer, Model, Open, Outcome, Subagents, Tier,
+    ToEngine, Tool, Transport, Verdict, When, decode,
 };
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
@@ -83,6 +83,17 @@ fn core_frame(kind: &str) -> ToEngine {
                     "invented-token".into(),
                 )])),
                 ended_lines: 12,
+                subagents: Subagents {
+                    depth: 1,
+                    at_once: 4,
+                    answers: 30,
+                    turn_requests: 120,
+                },
+                agents: vec![Agent {
+                    name: "checker".into(),
+                    description: "Checks one claim against the notes.".into(),
+                    prompt: "You check one claim.".into(),
+                }],
             },
         },
         "say" => ToEngine::Say {
