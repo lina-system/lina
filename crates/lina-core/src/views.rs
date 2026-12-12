@@ -701,6 +701,54 @@ async fn load(forge: &impl Forge, repos: &[&str], id: &str) -> Result<Held, Refu
     Err(Refused::UnknownView)
 }
 
+/// One view in a listing of the Desk's views.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Listed {
+    pub id: String,
+    pub title: String,
+    pub owner: String,
+    pub goal: Option<Uuid>,
+    pub repo: String,
+    pub path: String,
+    pub version: String,
+}
+
+/// Every view the repositories hold, for an owner device. A definition this core cannot read is left out.
+pub async fn list(forge: &impl Forge, repos: &[&str]) -> Result<Vec<Listed>, ForgeError> {
+    let suffix = format!("/{FILE}");
+    let mut views = Vec::new();
+    for repo in repos {
+        let head = match forge.head(repo).await {
+            Ok(Some(head)) => head,
+            Ok(None) => continue,
+            Err(error) if forge::repository_absent(&error) => continue,
+            Err(error) => return Err(error),
+        };
+        for (path, bytes) in forge.files(repo, &head, &suffix).await? {
+            let read = serde_json::from_slice(&bytes)
+                .ok()
+                .and_then(|v| parse(&v, true).ok());
+            let Some(d) = read.filter(|d| path.ends_with(&format!("/{}/{FILE}", d.id))) else {
+                continue;
+            };
+            let at = FileRef {
+                repo: (*repo).to_owned(),
+                path,
+            };
+            views.push(Listed {
+                version: version(&at, &bytes),
+                id: d.id,
+                title: d.title,
+                owner: d.owner,
+                goal: d.goal,
+                repo: at.repo,
+                path: at.path,
+            });
+        }
+    }
+    Ok(views)
+}
+
 fn records_of(source: &str, bytes: &[u8]) -> Result<Vec<Value>, Refused> {
     let records: Vec<Value> = serde_json::from_slice(bytes)
         .map_err(|_| invalid(format!("the file of {source} is not a list of records")))?;

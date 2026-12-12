@@ -13,6 +13,7 @@ mod node;
 mod push;
 mod settings;
 mod talk;
+mod views;
 
 use std::{
     collections::HashMap,
@@ -260,6 +261,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let mut api = Router::new()
         .merge(decisions::routes())
         .merge(desk::routes(large_files::file_limit(&app)))
+        .merge(views::routes())
         .merge(devices::routes())
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))
