@@ -111,7 +111,11 @@ async fn the_app_folder_is_served_under_app_without_a_token() {
         ("worker.mjs", "text/javascript; charset=utf-8"),
     ] {
         let asset = request(&core, "GET", &format!("/app/assets/{name}")).await;
-        assert_eq!((asset.status, asset.body.as_slice()), (200, BUNDLE), "{name}");
+        assert_eq!(
+            (asset.status, asset.body.as_slice()),
+            (200, BUNDLE),
+            "{name}"
+        );
         assert_eq!(asset.header("content-type"), Some(mime), "{name}");
     }
 
