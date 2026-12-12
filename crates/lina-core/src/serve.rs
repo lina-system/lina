@@ -5,6 +5,7 @@ mod app;
 mod decisions;
 mod desk;
 mod devices;
+mod forge;
 mod gate;
 mod items;
 mod large_files;
@@ -262,6 +263,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .merge(decisions::routes())
         .merge(desk::routes(large_files::file_limit(&app)))
         .merge(devices::routes())
+        .merge(forge::routes())
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))
         .merge(items::routes())
