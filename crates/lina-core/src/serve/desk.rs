@@ -23,6 +23,7 @@ use super::large_files::{
 use super::node::TICK;
 use super::{App, AppState, JsonRes, Refusal, Res, query};
 use crate::artifacts::{self, Unread};
+use crate::forge::sync::OutsideSync;
 use crate::forge::{self, Author, Forge as _, ForgeError, Git, Listed, ListedKind};
 use crate::goals::{self, GoalFolder, RunId};
 use crate::large_files::{Bucket, For, Pointer};
@@ -613,7 +614,7 @@ async fn artifact(State(app): AppState, Path((run, name)): Path<(Uuid, String)>)
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
 
-pub(super) async fn committing(app: Arc<App>) {
+pub(super) async fn committing(app: Arc<App>, mut sync: Option<OutsideSync>) {
     let forge = app
         .services
         .forge
@@ -628,6 +629,9 @@ pub(super) async fn committing(app: Arc<App>) {
         interval.tick().await;
         forge::drive(&app.services.store, &app.services.home, forge).await;
         forge::pulls::drive(&app.services.store, forge, &mut pulls_failed).await;
+        if let Some(sync) = &mut sync {
+            sync.drive(forge).await;
+        }
     }
 }
 

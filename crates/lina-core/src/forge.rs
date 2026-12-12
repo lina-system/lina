@@ -25,6 +25,7 @@ use crate::store::{self, AgentId, Store, StoreError};
 use crate::talk::{self, Notice};
 
 pub mod pulls;
+pub mod sync;
 
 pub const INBOX: &str = "inbox";
 pub const BRAIN: &str = "brain";

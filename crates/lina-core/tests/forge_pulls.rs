@@ -1,4 +1,5 @@
-//! The pull request the core opens for a code run's pushed branch, with the core's checks of the pushed head (lina#649).
+//! The pull request the core opens for a code run's pushed branch, with the core's checks of the pushed head, and
+//! the copy of a repository's branches to an outside host (lina#649).
 
 use lina_mock_magpie as magpie;
 #[allow(dead_code)]
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use lina_core::forge::sync::OutsideSync;
 use lina_core::forge::{Git, pulls};
 use lina_core::goals::{
     self, Check, Checked, End, GoalId, NewRun, NewTask, Opened, PullRequest, Reviewer, RunId,
@@ -810,4 +812,114 @@ async fn the_core_opens_the_pull_request_by_itself_and_serves_it_and_the_branche
         let (status, _) = get(&base, path, false).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
     }
+}
+
+fn bare(dir: &Path, repo: &str) {
+    fs::create_dir_all(dir).unwrap();
+    let name = format!("{repo}.git");
+    git(dir, &["init", "--quiet", "--bare", "--initial-branch=main", &name]);
+}
+
+/// A clone of `host`'s repository under `root`, to push to it from.
+fn clone_of(root: &Path, host: &Path, repo: &str, into: &str) -> PathBuf {
+    let from = host.join(format!("{repo}.git")).display().to_string();
+    git(root, &["clone", "--quiet", &from, into]);
+    let work = root.join(into);
+    git(&work, &["checkout", "--quiet", "-B", "main"]);
+    work
+}
+
+fn push(work: &Path, branch: &str, file: &str, text: &str) -> String {
+    fs::write(work.join(file), text).unwrap();
+    git(work, &["add", "--all"]);
+    git(work, &["commit", "--quiet", "--message", "Work"]);
+    let refspec = format!("HEAD:refs/heads/{branch}");
+    git(work, &["push", "--quiet", "origin", &refspec]);
+    git(work, &["rev-parse", "HEAD"])
+}
+
+fn tip(host: &Path, repo: &str, branch: &str) -> Option<String> {
+    let name = format!("refs/heads/{branch}");
+    let out = Command::new("git")
+        .current_dir(host.join(format!("{repo}.git")))
+        .args(["rev-parse", "--quiet", "--verify", &name])
+        .output()
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+#[test]
+fn the_forge_is_copied_nowhere_unless_the_address_and_the_repositories_are_both_named() {
+    let url = "file:///outside/{repo}.git";
+    let album = || vec!["album".to_owned()];
+    assert!(matches!(OutsideSync::new(None, Vec::new(), true), Ok(None)));
+    assert!(matches!(
+        OutsideSync::new(Some(url), album(), true),
+        Ok(Some(_))
+    ));
+    for (url, repos, forge) in [
+        (Some(url), Vec::new(), true),
+        (None, album(), true),
+        (Some(url), album(), false),
+        (Some("file:///outside/album.git"), album(), true),
+    ] {
+        assert!(OutsideSync::new(url, repos, forge).is_err(), "{url:?}");
+    }
+}
+
+#[test]
+fn serve_refuses_an_outside_address_with_no_repositories_and_does_not_repeat_it() {
+    let address = "https://someone:synthetic-sign-in@git.example.com/{repo}.git";
+    let out = Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .args(["serve", "--listen", "127.0.0.1:0", "--engine", "lina-engine"])
+        .args(["--forge", "file:///nowhere/{repo}.git", "--forge-sync", address])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("--forge-sync and --forge-sync-repos go together"),
+        "{said}"
+    );
+    assert!(!said.contains("synthetic-sign-in"), "{said}");
+}
+
+#[tokio::test]
+async fn the_branches_of_a_named_repository_go_outside_and_a_branch_moved_there_stays() {
+    let root = folder("sync");
+    let (forge_dir, outside) = (root.join("forge"), root.join("outside"));
+    for host in [&forge_dir, &outside] {
+        bare(host, "album");
+        bare(host, "notes");
+    }
+    let album = clone_of(&root, &forge_dir, "album", "album");
+    let notes = clone_of(&root, &forge_dir, "notes", "notes");
+    let main = push(&album, "main", "a.txt", "one\n");
+    let branch = push(&album, "lina/work", "b.txt", "two\n");
+    push(&notes, "main", "n.txt", "kept inside\n");
+    let forge = Git::new(&forge_url(&forge_dir), &root.join("home"));
+    let address = forge_url(&outside);
+    let mut sync = OutsideSync::new(Some(&address), vec!["album".to_owned()], true)
+        .unwrap()
+        .unwrap();
+
+    sync.drive(&forge).await;
+
+    assert_eq!(tip(&outside, "album", "main"), Some(main));
+    assert_eq!(tip(&outside, "album", "lina/work"), Some(branch));
+    assert_eq!(tip(&outside, "notes", "main"), None);
+
+    let moved = push(&album, "lina/work", "c.txt", "three\n");
+    sync.drive(&forge).await;
+    assert_eq!(tip(&outside, "album", "lina/work"), Some(moved));
+
+    let theirs = clone_of(&root, &outside, "album", "theirs");
+    git(&theirs, &["reset", "--quiet", "--hard", "origin/main"]);
+    let outside_main = push(&theirs, "main", "d.txt", "made outside\n");
+    git(&album, &["checkout", "--quiet", "-B", "main", "origin/main"]);
+    push(&album, "main", "e.txt", "made inside\n");
+    sync.drive(&forge).await;
+    assert_eq!(tip(&outside, "album", "main"), Some(outside_main));
 }
