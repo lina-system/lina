@@ -1,0 +1,92 @@
+# What a request is sorted by (lina#522): the method the person wants (how) and the target it applies to (what). The
+# two are chosen on their own, so any method goes with any target and a new pairing needs no entry here. This file is
+# the only place a part's key, its wording for the agent and its label pieces are defined; the core reads it and the
+# part files beside it at build time, so a change here is a pull request like any other.
+#   key    the name the agent gives the part, and the file name of its text: how/<key>.md, what/<key>.md (lina#537)
+#   when   what the person asks for
+#   label  the pieces a client shows as the kind label, by language. A method gives the phrase with a target, where
+#          {what} stands for the target's piece, and the phrase alone. A language not listed here reads as en.
+how:
+  - key: write
+    when: "Compose text that does not exist yet: a new draft, a document, an entry to keep."
+    label:
+      en: {with: "Write {what}", alone: "Write"}
+      ko: {with: "{what} 쓰기", alone: "쓰기"}
+  - key: work-on
+    when: "Build, fix, change or make the target: change code, edit an existing text, make or change an image, music or a video."
+    label:
+      en: {with: "Work on {what}", alone: "Work on it"}
+      ko: {with: "{what} 작업하기", alone: "작업하기"}
+  - key: proceed
+    when: "Carry out an action or go ahead with something decided: run, install, deploy, move, switch on, send; a go-ahead or a choice among offered options that starts the work."
+    label:
+      en: {with: "Proceed with {what}", alone: "Proceed"}
+      ko: {with: "{what} 진행하기", alone: "진행하기"}
+  - key: investigate
+    when: "Find something out from sources or by tracing how something works. The result is what was learned."
+    label:
+      en: {with: "Investigate {what}", alone: "Investigate"}
+      ko: {with: "{what} 조사하기", alone: "조사하기"}
+  - key: find-cause
+    when: "Something is broken, odd or not as expected, and the person wants to know why."
+    label:
+      en: {with: "Find the cause in {what}", alone: "Find the cause"}
+      ko: {with: "{what} 원인 찾기", alone: "원인 찾기"}
+  - key: organize
+    when: "Sort, clean up, merge duplicates, remove what is dead, restructure, without changing what the thing does or says."
+    label:
+      en: {with: "Organize {what}", alone: "Organize"}
+      ko: {with: "{what} 정리하기", alone: "정리하기"}
+  - key: review
+    when: "Read and judge without changing: what is wrong, what could break, whether it is needed or worth it, why it was done this way. The result is findings or a view with reasons."
+    label:
+      en: {with: "Review {what}", alone: "Review"}
+      ko: {with: "{what} 검토하기", alone: "검토하기"}
+  - key: verify
+    when: "Check whether something claimed is really so, against the real thing: done, on, applied, working."
+    label:
+      en: {with: "Verify {what}", alone: "Verify"}
+      ko: {with: "{what} 검증하기", alone: "검증하기"}
+  - key: sharpen
+    when: "Restate what the person wants so the goal, what done looks like and the open points are clear."
+    label:
+      en: {with: "Sharpen {what}", alone: "Sharpen the request"}
+      ko: {with: "{what} 다듬기", alone: "요청 다듬기"}
+  - key: watch
+    when: "Keep an eye on something and tell the person when it changes, stalls or finishes; a reminder at a time."
+    label:
+      en: {with: "Watch {what}", alone: "Watch"}
+      ko: {with: "{what} 지켜보기", alone: "지켜보기"}
+what:
+  - key: code
+    when: "A program, a repository, an app, a site's code, or agent instructions, skills and routing kept in a repository."
+    label: {en: "code", ko: "코드"}
+  - key: draft
+    when: "A text being written for someone to read: a mail, a post, a message, a report, an announcement."
+    label: {en: "a draft", ko: "초안"}
+  - key: document
+    when: "A document, page, note, guideline or spec that already exists (not code)."
+    label: {en: "a document", ko: "문서"}
+  - key: operations
+    when: "A machine, a service, an account, a setting, an install or a deployment."
+    label: {en: "operations", ko: "운영"}
+  - key: record
+    when: "What LINA keeps for the person: remembered facts and preferences, notes, the list of goals and to-dos."
+    label: {en: "a record", ko: "기록"}
+  - key: media
+    when: "An image, music or a video."
+    label: {en: "media", ko: "미디어"}
+  - key: plan
+    when: "A plan, a design, a decision, or the request itself: what to do and why, apart from the thing it produces."
+    label: {en: "a plan", ko: "계획"}
+  - key: topic
+    when: "An outside subject to learn about: products, models, prices, cases, papers, what exists."
+    label: {en: "a topic", ko: "자료"}
+rules:
+  - "Choose the method by what the person wants done, not by the words. \"Why is the build red?\" is `find-cause`. \"Why did we pick Postgres?\" is `review` of a `plan`."
+  - "A request to review something and change nothing is `review`. A request to review it and fix what is wrong is `work-on`: the change is the larger part."
+  - "\"Did it really apply? Check.\" is `verify`. \"Is it done?\" is plain talk."
+  - "A bare yes, a number that picks an option, \"go ahead\": `proceed` when it starts or continues work, with the target of that work. A preference or an answer that starts nothing is plain talk."
+  - "\"Remember this\", \"write this down\" is `write` with `record`."
+  - "A message with two asks takes the method and target of the larger one."
+  - "A correction of how you just read or did the previous request (\"no, not that, I meant X\") takes the method and target the person actually wants, and is marked as a correction."
