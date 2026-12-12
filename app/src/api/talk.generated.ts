@@ -165,6 +165,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/talk/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Read visible chat messages. The search text stays out of the URL. Returns up to 50 matches, newest first. */
+        post: operations["searchTalk"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -494,6 +511,17 @@ export interface components {
             type: "screen_capture";
             /** @description A data URL of the client's screen, data:image/<type>;base64,<data>. */
             url: string;
+        };
+        TalkSearch: {
+            matches: {
+                agent: string;
+                id: components["schemas"]["SentMessageId"];
+                preview: string;
+                /** Format: uuid */
+                session_id: string;
+                /** @description Unix time in seconds. */
+                timestamp: number;
+            }[];
         };
         TalkText: {
             text: string;
@@ -912,6 +940,33 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+        };
+    };
+    searchTalk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    query: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TalkSearch"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
         };
     };
 }

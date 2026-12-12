@@ -18,6 +18,23 @@ paths:
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TalkRequest'}}}}
       responses: {'200': {content: {text/event-stream: {schema: {$ref: '#/components/schemas/AgentTalkEvent'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '413': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '502': {$ref: '#/components/responses/ErrorResponse'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
     get: {operationId: agentTalkHistory, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/AgentTalkHistory'}}}}, '404': {$ref: '#/components/responses/ErrorResponse'}}}
+  /talk/search:
+    post:
+      operationId: searchTalk
+      description: Read visible chat messages. The search text stays out of the URL. Returns up to 50 matches, newest first.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: {type: string, minLength: 1, maxLength: 256}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/TalkSearch'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
   /talk/files:
     post:
       operationId: askTalkFileUpload
@@ -95,6 +112,22 @@ components:
       type: object
       required: [event, data]
       properties: {event: {type: string, enum: [talk.started]}, data: {type: object, required: [agent, session_id], additionalProperties: false, properties: {agent: {type: string}, session_id: {type: string}, message_id: {$ref: '#/components/schemas/SentMessageId'}, delivery: {type: string, enum: [steered, queued, duplicate]}}}}
+    TalkSearch:
+      type: object
+      required: [matches]
+      properties:
+        matches:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [agent, session_id, id, timestamp, preview]
+            properties:
+              agent: {type: string}
+              session_id: {type: string, format: uuid}
+              id: {$ref: '#/components/schemas/SentMessageId'}
+              timestamp: {type: number, description: Unix time in seconds.}
+              preview: {type: string}
     AgentTalkHistory:
       type: object
       required: [agent, session_id, messages]

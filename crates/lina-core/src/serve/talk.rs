@@ -81,6 +81,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
             "/agents/{agent}/talk/messages/{message}/images/{position}",
             get(picture),
         )
+        .route("/talk/search", post(search))
         .route("/talk/files", post(ask_file))
         .route(
             "/goals/items/{id}/talk",
@@ -691,13 +692,32 @@ async fn references(State(app): AppState, Path(agent): Path<String>, uri: Uri) -
     ))
 }
 
-async fn history(State(app): AppState, Path(agent): Path<String>) -> JsonRes<History> {
+async fn search(State(app): AppState, body: Result<Bytes, BytesRejection>) -> Res {
+    let invalid = || Refusal::bad_request("invalid_search", "Enter 1 to 256 characters.");
+    let text = super::json_field(body, "query")
+        .filter(|text| !text.trim().is_empty() && text.chars().count() <= 256)
+        .ok_or_else(invalid)?;
+    let query = regex::RegexBuilder::new(&regex::escape(text.trim()))
+        .case_insensitive(true)
+        .build()
+        .map_err(|_| invalid())?;
+    let matches = talk::history::search::search(&app.services.store, &query)
+        .await
+        .map_err(Refusal::store)?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(json!({"matches": matches})),
+    )
+        .into_response())
+}
+
+async fn history(State(app): AppState, Path(agent): Path<String>) -> Res {
     let agent = AgentId::new(agent);
-    talk::history::history(&app.services, &agent)
+    let history = talk::history::history(&app.services, &agent)
         .await
         .map_err(Refusal::store)?
-        .map(Json)
-        .ok_or_else(|| Refusal::unknown_agent(&agent))
+        .ok_or_else(|| Refusal::unknown_agent(&agent))?;
+    Ok(([("cache-control", "no-store")], Json(history.for_client())).into_response())
 }
 
 fn unknown_automation() -> Refusal {

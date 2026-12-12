@@ -14,6 +14,8 @@ use lina_mock_magpie as magpie;
 mod magpie_reads;
 #[path = "contract/notices.rs"]
 mod notices;
+#[path = "contract/search.rs"]
+mod search;
 #[path = "contract/secrets.rs"]
 mod secrets;
 #[path = "contract/seed.rs"]
