@@ -87,6 +87,23 @@ pub(crate) async fn stopped(tx: &Transaction<'_>, turn: &Turn) -> Result<(), Sto
     Ok(())
 }
 
+/// Whether `ended`, the last turn of `conversation`, completed and left a message awaiting: a read only, so the caller
+/// may run it with the message queue open.
+pub(crate) async fn owed(store: &Store, agent: &AgentId, conversation: Uuid, ended: Uuid) -> bool {
+    store
+        .scoped(agent, async |tx| {
+            Ok(tx
+                .query_one(OWED, &[&conversation, &ended])
+                .await?
+                .get::<_, bool>(0))
+        })
+        .await
+        .unwrap_or_else(|error: StoreError| {
+            report(&error);
+            false
+        })
+}
+
 /// The turn that follows `ended`, the last turn of `conversation`, when it completed and a message still awaits.
 pub(crate) async fn extra(
     store: &Store,

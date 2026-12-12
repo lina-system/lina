@@ -525,7 +525,7 @@ pub(super) async fn goals(app: Arc<App>) {
 }
 
 async fn work(app: Arc<App>, conversation: Uuid) {
-    let mut last = None;
+    let (mut last, mut owed) = (None, None);
     loop {
         let mut waiting = app.waiting.lock().await;
         let next = match waiting.get_mut(&conversation).and_then(VecDeque::pop_front) {
@@ -535,22 +535,36 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                     Some(next) => next,
                     None => continue,
                 },
-                None => {
-                    let Some(ended) = last.take() else {
-                        waiting.remove(&conversation);
-                        return;
-                    };
-                    // The check reads the store, so every conversation's queue stays open meanwhile: this one's entry
-                    // stays, and a message that comes in steers the extra turn or, with none, is the next turn.
-                    drop(waiting);
-                    if let Some(next) = more(&app, conversation, ended).await {
-                        last = Some(turn(&app, next).await);
+                // Nothing came in since the check: the extra turn is queued under the lock, so no message the person
+                // sends meanwhile is stored before it and left unseen by it (lina#599).
+                None => match owed.take() {
+                    Some(ended) => match more(&app, conversation, ended).await {
+                        Some(next) => next,
+                        None => {
+                            waiting.remove(&conversation);
+                            return;
+                        }
+                    },
+                    None => {
+                        let Some((agent, ended)) = last.take() else {
+                            waiting.remove(&conversation);
+                            return;
+                        };
+                        // The check reads the store with every conversation's queue open; this one's entry stays, so a
+                        // message that comes in meanwhile is the next turn and carries what awaits.
+                        drop(waiting);
+                        if talk::awaiting::owed(&app.services.store, &agent, conversation, ended)
+                            .await
+                        {
+                            owed = Some((agent, ended));
+                        }
+                        continue;
                     }
-                    continue;
-                }
+                },
             },
         };
         drop(waiting);
+        owed = None;
         last = Some(turn(&app, next).await);
     }
 }
