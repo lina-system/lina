@@ -162,6 +162,29 @@ describe("item and goal details, runs, purpose and rename", () => {
 });
 
 describe("goal card live updates, todo detail, pane chrome and status reading", () => {
+  test.each(["G9", "c-ask-1"])("image navigation survives opening an older task via %s", async (id) => {
+    vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
+    const source = new SyntheticSource({ cards: true, manyFinished: true });
+    const task = source.scene.rows.find((item) => item.id === "k-204");
+    const card = source.scene.rows.find((item) => item.id === id);
+    if (task?.kind !== "task" || !card) throw new Error("missing work");
+    task.since = 1;
+    if (card.kind === "todo") {
+      card.task_id = task.id;
+      card.conversation_id = null;
+    } else card.conversation_id = task.conversation_id = "past";
+    const run = task.task.runs[0];
+    run.artifacts = ["photo1.png", "photo2.png"];
+    const view = await openApp(`#/talk/ag-1/items/${id}`, { source, wide: false });
+    const results = within(await view.findByTestId("item-results"));
+    expect(view.store.listed().some((row) => row.id === task.id)).toBe(false);
+    results.getByRole("link", { name: "photo1.png" }).click();
+    (await view.findByRole("button", { name: "다음 그림" })).click();
+    await waitFor(() => expect(window.location.hash).toBe(`#/talk/ag-1/runs/${run.run}/photo2.png`));
+    view.getByTestId("side-back").click();
+    await view.findByTestId("item-results");
+  });
+
   test("a to-do opens only its own task's run, with no site for an absent link", async () => {
     const source = new SyntheticSource({ cards: true });
     const todo = source.scene.rows.find((item) => item.id === "c-ask-1");

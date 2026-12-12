@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { conversationItems, type Item, type Run } from "../api/client";
 import type { DeskFile } from "../data/source";
+import type { Store } from "../data/store";
 import { resultTasks } from "../model/card";
 import { previewOf } from "../model/desk";
 import { href } from "../router";
@@ -73,12 +74,26 @@ export function CardResults({ item }: { item: Item }) {
   return results.length ? <Box title={W.results} testid="item-results"><ul class="rows">{results}</ul></Box> : null;
 }
 
+function galleryRun(store: Store, run: string) {
+  const from = (item?: Item) => item?.kind === "task" ? item.task.runs.find((record) => record.run === run) : undefined;
+  for (const id of store.readIds("item")) {
+    const match = from(store.get("item", id));
+    if (match) return match;
+  }
+  for (const id of [undefined, ...store.readIds("items")]) {
+    for (const item of store.get("items", id)?.items ?? []) {
+      const match = from(item);
+      if (match) return match;
+    }
+  }
+}
+
 export function ResultScreen(result: { run: string; path: string }) {
   const { run, path } = result;
   const { store } = useApp(), open = useOpen(), start = useRef<Touch | null>(null);
   const file = <DeskFileScreen key={href({ name: "result", run, path })} {...result} read={(source) => source.runFile(run, path)} />;
   if (previewOf(path) !== "image") return file;
-  const record = store.listed().flatMap((row) => row.kind === "task" ? row.task.runs : []).find((entry) => entry.run === run);
+  const record = galleryRun(store, run);
   const images = record?.artifacts.filter((name) => previewOf(name) === "image") ?? [], index = images.indexOf(path);
   if (index < 0 || images.length < 2) return file;
   const move = (offset: number) => {
