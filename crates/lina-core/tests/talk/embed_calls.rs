@@ -144,6 +144,36 @@ async fn an_index_batch_a_search_and_the_startup_check_each_leave_a_row_with_the
 }
 
 #[tokio::test]
+async fn a_search_the_tool_limit_ends_still_leaves_the_row_of_its_request() {
+    let db = alpha_db("talk_embed_calls_tool_limit");
+    let m = Magpie::start(rs! {
+        rcall!("call_search", search {"query": QUERY}),
+        says("찾지 못했어요."),
+    });
+    // The query's vector comes after the search's tool limit has ended the search.
+    m.embeddings(|text| {
+        if text == QUERY {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        vector(text)
+    });
+    m.embedding_usage(USAGE());
+    let core = Core::start_with_args(&db, &m, &["--tool-limit", "1"]);
+    say(&core, "찾아줘").await;
+    let asked = turn_of(&db, "찾아줘").await;
+    let (rows, _) = one_row_each(&db, &m, |rows| rows.iter().any(|r| r.purpose == "search")).await;
+    let search: Vec<&Call> = rows.iter().filter(|r| r.purpose == "search").collect();
+    let [r] = &search[..] else {
+        panic!("{} search rows", search.len())
+    };
+    assert!(
+        r.turn == Some(asked) && !r.failed && r.usage == Some(USAGE()) && r.ms >= 3000,
+        "{:?}",
+        (r.turn, r.failed, &r.usage, r.ms)
+    );
+}
+
+#[tokio::test]
 async fn a_reply_without_usage_leaves_the_usage_out_and_is_not_a_failure() {
     let db = alpha_db("talk_embed_calls_unmeasured");
     let m = Magpie::start(rs! { says("네, 기억해 둘게요.") });

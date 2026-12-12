@@ -430,6 +430,41 @@ impl Embedding {
         self.stopped.store(true, Ordering::Relaxed);
     }
 
+    /// Sends one request and writes its row.
+    async fn sent(
+        &self,
+        texts: &[String],
+        purpose: &EmbedFor,
+    ) -> Result<Vec<Vec<f32>>, ModelError> {
+        let (started, began) = (SystemTime::now(), Instant::now());
+        let (answered, usage) = self.fetch(texts).await;
+        let vectors = answered.and_then(|vectors| {
+            vectors
+                .into_iter()
+                .map(|v| {
+                    matryoshka(v).ok_or_else(|| {
+                        final_err(
+                            Cause::Unreachable,
+                            format!("magpie answered a vector narrower than {WIDTH}"),
+                        )
+                    })
+                })
+                .collect()
+        });
+        if let Some(store) = &self.store {
+            let course = Course {
+                started,
+                duration: began.elapsed(),
+                first_token: None,
+                usage,
+                failed: vectors.is_err(),
+                texts: Some(i32::try_from(texts.len()).unwrap_or(i32::MAX)),
+            };
+            write(store, purpose.purpose(), &self.model, &course).await;
+        }
+        vectors
+    }
+
     /// The vectors, or why there are none, and the `usage` object the reply carried.
     async fn fetch(&self, texts: &[String]) -> (Result<Vec<Vec<f32>>, ModelError>, Option<Value>) {
         let mut usage = None;
@@ -512,35 +547,14 @@ impl Embed for Embedding {
     async fn embed(
         &self,
         texts: &[String],
-        purpose: EmbedFor<'_>,
+        purpose: EmbedFor,
     ) -> Result<Vec<Vec<f32>>, ModelError> {
-        let (started, began) = (SystemTime::now(), Instant::now());
-        let (answered, usage) = self.fetch(texts).await;
-        let vectors = answered.and_then(|vectors| {
-            vectors
-                .into_iter()
-                .map(|v| {
-                    matryoshka(v).ok_or_else(|| {
-                        final_err(
-                            Cause::Unreachable,
-                            format!("magpie answered a vector narrower than {WIDTH}"),
-                        )
-                    })
-                })
-                .collect()
-        });
-        if let Some(store) = &self.store {
-            let course = Course {
-                started,
-                duration: began.elapsed(),
-                first_token: None,
-                usage,
-                failed: vectors.is_err(),
-                texts: Some(i32::try_from(texts.len()).unwrap_or(i32::MAX)),
-            };
-            write(store, purpose.into(), &self.model, &course).await;
-        }
-        vectors
+        // On a task of its own: a search its tool limit ends drops this future, and the request it already sent
+        // still answers and leaves its row.
+        let (embedding, texts) = (self.clone(), texts.to_vec());
+        tokio::spawn(async move { embedding.sent(&texts, &purpose).await })
+            .await
+            .unwrap_or_else(|error| Err(final_err(Cause::Unreachable, error.to_string())))
     }
 
     fn model(&self) -> &str {

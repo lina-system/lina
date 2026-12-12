@@ -71,7 +71,13 @@ async fn search(
         .as_i64()
         .map_or(DEFAULT_LIMIT, |n| n.clamp(1, MAX_LIMIT.into()) as i32);
     let (vector, missing) = match embed
-        .embed(&[query.to_owned()], EmbedFor::Search { agent, turn })
+        .embed(
+            &[query.to_owned()],
+            EmbedFor::Search {
+                agent: agent.clone(),
+                turn,
+            },
+        )
         .await
     {
         Ok(vectors) => (Some(model::vector_text(&vectors[0])), None),

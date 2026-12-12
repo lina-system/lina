@@ -237,28 +237,30 @@ impl ModelError {
 pub const WIDTH: usize = 1024;
 pub const MAX_TEXT: usize = 24_000;
 
-/// What an embedding request of an agent is for: the purposes of `Purpose` an `Embed` call may record.
-#[derive(Clone, Copy)]
-pub enum EmbedFor<'a> {
-    Index { agent: &'a AgentId },
-    Search { agent: &'a AgentId, turn: Uuid },
+/// What an embedding request of an agent is for: the purposes of `Purpose` an `Embed` call may record. It owns its
+/// ids, as the request outlives a caller that stops waiting for it.
+#[derive(Clone)]
+pub enum EmbedFor {
+    Index { agent: AgentId },
+    Search { agent: AgentId, turn: Uuid },
 }
 
-impl<'a> From<EmbedFor<'a>> for Purpose<'a> {
-    fn from(purpose: EmbedFor<'a>) -> Self {
-        match purpose {
-            EmbedFor::Index { agent } => Self::Index { agent },
-            EmbedFor::Search { agent, turn } => Self::Search { agent, turn },
+impl EmbedFor {
+    pub fn purpose(&self) -> Purpose<'_> {
+        match self {
+            Self::Index { agent } => Purpose::Index { agent },
+            Self::Search { agent, turn } => Purpose::Search { agent, turn: *turn },
         }
     }
 }
 
 pub trait Embed: Send + Sync {
-    /// One vector per text, each cut to WIDTH and L2-normalised again. The request leaves its row in the ledger.
+    /// One vector per text, each cut to WIDTH and L2-normalised again. The request leaves its row in the ledger, also
+    /// when the caller stops waiting for it.
     fn embed(
         &self,
         texts: &[String],
-        purpose: EmbedFor<'_>,
+        purpose: EmbedFor,
     ) -> impl Future<Output = Result<Vec<Vec<f32>>, ModelError>> + Send;
     fn model(&self) -> &str;
 }

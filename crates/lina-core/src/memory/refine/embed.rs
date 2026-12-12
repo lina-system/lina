@@ -71,7 +71,16 @@ impl Refiner for Vectors<'_> {
 
     async fn refine(&self, _: &Magpie, agent: &AgentId, batch: &Vec<Row>) -> Option<Stored> {
         let texts: Vec<String> = batch.iter().map(|r| r.text.clone()).collect();
-        match self.0.embed(&texts, EmbedFor::Index { agent }).await {
+        match self
+            .0
+            .embed(
+                &texts,
+                EmbedFor::Index {
+                    agent: agent.clone(),
+                },
+            )
+            .await
+        {
             Ok(vectors) => Some(Stored {
                 rows: batch.clone(),
                 vectors,
@@ -129,7 +138,12 @@ impl Vectors<'_> {
         for row in batch {
             match self
                 .0
-                .embed(std::slice::from_ref(&row.text), EmbedFor::Index { agent })
+                .embed(
+                    std::slice::from_ref(&row.text),
+                    EmbedFor::Index {
+                        agent: agent.clone(),
+                    },
+                )
                 .await
             {
                 Ok(mut found) => {
