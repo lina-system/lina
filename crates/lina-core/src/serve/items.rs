@@ -1,6 +1,11 @@
 //! Goals board view, reports and notices: `/agents`, `/goals/items*`, `/runs/{run}/cancel`, `/reports*`, and `/notices*`.
 
-use std::{num::NonZeroU32, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    num::NonZeroU32,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -153,6 +158,33 @@ async fn load_items(
     Ok(items)
 }
 
+/// Gives each goal's workers their models from the usage ledger (lina#59). A run's calls are rows of its goal's agent,
+/// so each agent's runs are read in that agent's own scope, as the usage read does (`/usage/agents`): no transaction
+/// reads one agent's rows in another's scope, and a goal item's model never comes from another agent's calls.
+async fn with_models(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
+    let mut by_agent: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+    for item in items.iter() {
+        if let Some(agent) = item.agent().filter(|_| !item.worker_runs().is_empty()) {
+            by_agent
+                .entry(agent.as_str().to_owned())
+                .or_default()
+                .extend(item.worker_runs());
+        }
+    }
+    let mut models = HashMap::new();
+    for (agent, runs) in &by_agent {
+        let agent = AgentId::new(agent.clone());
+        models.extend(
+            app.scoped(&agent, async |tx| crate::model::run_models(tx, runs).await)
+                .await?,
+        );
+    }
+    for item in items {
+        item.set_models(&models);
+    }
+    Ok(())
+}
+
 async fn unread_notices(tx: &Transaction<'_>) -> Result<i64, StoreError> {
     Ok(tx.query_one(NOTICES_UNREAD, &[]).await?.get(0))
 }
@@ -181,18 +213,20 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         finished: (query(&uri, "final").as_deref() == Some("true")).then_some(limit),
         hold: app.hold,
     };
-    let items = app
+    let mut items = app
         .shared(async |tx| goals::items(tx, &filter).await)
         .await?;
+    with_models(&app, &mut items).await?;
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
-    let item = app
+    let mut item = app
         .shared(async |tx| goals::item(tx, id, app.hold).await)
         .await?
         .ok_or_else(unknown_item)?;
+    with_models(&app, std::slice::from_mut(&mut item)).await?;
     Ok(tagged(&headers, &json!(item)))
 }
 
@@ -355,7 +389,7 @@ async fn answer(
 
 async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("to-do"))?;
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
                 Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
@@ -367,12 +401,13 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
             })
         })
         .await??;
+    with_models(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
 async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, unknown_item)?;
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(match goals::goal_done_by_person(tx, GoalId(id)).await? {
                 Marked::Done => Ok(load_item(tx, id, app.hold).await?),
@@ -384,6 +419,7 @@ async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> 
             })
         })
         .await??;
+    with_models(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -398,7 +434,7 @@ async fn title(
     let title = json_trimmed(Ok(body), "title")
         .ok_or_else(|| Refusal::bad_request("empty_title", "the title is empty"))?;
     let title = Input::from_words(client, &title);
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(
                 match goals::goal_rename_by_person(tx, GoalId(id), title.words()).await? {
@@ -408,6 +444,7 @@ async fn title(
             )
         })
         .await??;
+    with_models(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -433,7 +470,7 @@ async fn area(
     if !goals::valid_area(&area) {
         return Err(invalid());
     }
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(
                 match goals::goal_area_by_person(tx, GoalId(id), &area).await? {
@@ -445,6 +482,7 @@ async fn area(
             )
         })
         .await??;
+    with_models(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 

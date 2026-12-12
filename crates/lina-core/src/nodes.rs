@@ -480,6 +480,21 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
                 CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
 
+const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
+
+/// The names of nodes, a removed one's too, so that a run's record still says where it went.
+pub async fn names(
+    tx: &Transaction<'_>,
+    nodes: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, String>, StoreError> {
+    Ok(tx
+        .query(NAMES, &[&nodes])
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
 pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
     let (nodes, gpus): (Vec<Uuid>, Vec<Option<i64>>) =
         goals::runs_running(tx).await?.into_iter().unzip();
