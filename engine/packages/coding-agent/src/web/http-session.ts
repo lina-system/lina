@@ -3,6 +3,7 @@ import type { FetchImpl } from "@oh-my-pi/pi-ai";
 import type { ReaderHeader, ReaderResponse } from "@oh-my-pi/pi-natives";
 import { errorMessage, sleepLong, untilAborted } from "@oh-my-pi/pi-utils";
 import { readBoundedBody } from "@oh-my-pi/pi-utils/bounded-json";
+import { bareHost, isPrivateHostName, isPrivateIp, type Resolve, systemResolve } from "./private-address";
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
@@ -25,6 +26,11 @@ const ORIGIN_HEADERS = ["authorization", "cookie", "host", "proxy-authorization"
 
 interface HttpRequest {
 	url: string;
+	/**
+	 * The address the person asked to read (default `url`). Its host may be private, since the core asked about it;
+	 * any other host, first or after a redirect, must be public by name and by every address it resolves to.
+	 */
+	asked?: string;
 	method?: string;
 	headers?: ReaderHeader[];
 	body?: RequestInit["body"];
@@ -97,9 +103,29 @@ function discard(body?: ReadableStream | null): void {
 export class HttpSession {
 	readonly #cookies = new Map<string, StoredCookie>();
 	readonly #fetch: FetchImpl;
+	readonly #resolve: Resolve;
 
-	constructor(fetchImpl: FetchImpl = fetch) {
+	constructor(fetchImpl: FetchImpl = fetch, resolve: Resolve = systemResolve) {
 		this.#fetch = fetchImpl;
+		this.#resolve = resolve;
+	}
+
+	/** Refuses a host on this machine or its private network, as written or by what its name resolves to. */
+	async #judge(url: URL, asked: string | undefined): Promise<void> {
+		const host = bareHost(url.hostname);
+		if (host === asked) return;
+		if (isPrivateHostName(host))
+			throw new Error(`Refusing ${url.host}: it is on this machine or its private network`);
+		if (net.isIP(host)) return;
+		let addresses: string[];
+		try {
+			addresses = await this.#resolve(host);
+		} catch {
+			// A name that does not resolve here fails the fetch the same way.
+			return;
+		}
+		if (addresses.some(isPrivateIp))
+			throw new Error(`Refusing ${url.host}: its name leads to this machine or its private network`);
 	}
 
 	#storeCookies(url: URL, headers: string[]): void {
@@ -164,6 +190,8 @@ export class HttpSession {
 		let signal: AbortSignal | undefined;
 		try {
 			let url = httpUrl(currentUrl);
+			const askedHost = bareHost(httpUrl(request.asked ?? currentUrl).hostname);
+			const asked = isPrivateHostName(askedHost) ? askedHost : undefined;
 			let method = request.method;
 			const headers = new Headers(request.headers?.map(({ name, value }) => [name, value]));
 			// Cloudflare Markdown-for-Agents can return corrupted bytes when compression is negotiated.
@@ -176,6 +204,7 @@ export class HttpSession {
 			for (;;) {
 				signal.throwIfAborted();
 				currentUrl = url.href;
+				await untilAborted(signal, () => this.#judge(url, asked));
 				const hopHeaders = new Headers(headers);
 				const cookies = this.#cookieHeader(url);
 				if (cookies) {
