@@ -287,6 +287,14 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (g, p, t, ro, s) = (goal.0, packed.0, open_todo.0, reopen.0, silent.0);
     let (r, n, y, z) = (run.0, notice.0, yearly.0, NO_ITEM);
     let (dp, f1, f2, bus) = (desk::PLAN, &forge.first, &forge.second, b"Take the bus.\n");
+    // An allowance names the file the owner's screen showed, so the row sends what the read answered.
+    let shown = get(
+        &core,
+        "GET /desk/access",
+        &format!("/desk/access?repo=inbox&path={dp}"),
+    )
+    .await
+    .json();
     let (col, hi) = (
         json!({"color": "#112233"}),
         json!({"parts": [{"type": "text", "text": "Hi."}]}),
@@ -359,7 +367,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "GET /desk/view" => to(format!("/desk/view?id={vid}")), to("/desk/view?id=view_000000000000");
         "goals" "POST /desk/view/edit" => with("/desk/view/edit", vedit("contract-1")), with("/desk/view/edit", vedit("contract-2"));
         "permissions" "GET /desk/access" => to(format!("/desk/access?repo=inbox&path={dp}")), to("/desk/access?repo=inbox&path=none.md");
-        "permissions" "POST /desk/access/allow" => with("/desk/access/allow", json!({"repo": "inbox", "path": dp, "file": "another-file", "agent": "alpha", "can": "read"})), with("/desk/access/allow", json!({}));
+        "permissions" "POST /desk/access/allow" => with("/desk/access/allow", json!({"repo": "inbox", "path": dp, "file": shown["file"], "agent": "alpha", "can": "read"})), with("/desk/access/allow", json!({}));
         "permissions" "POST /desk/access/revoke" => with("/desk/access/revoke", json!({"repo": "inbox", "path": dp, "agent": "alpha"})), with("/desk/access/revoke", json!({}));
         "goals" "POST /goals/items/{id}/area" => with(format!("/goals/items/{g}/area"), area.clone()), with(format!("/goals/items/{z}/area"), area);
         "platform" "GET /agents/{agent}/automations" => to("/agents/alpha/automations"), to("/agents/nobody/automations");
