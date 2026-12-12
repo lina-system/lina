@@ -18,13 +18,13 @@ The run reports each finding with its location, the evidence that it is reached 
 3. **Add the repository's own linter rules.** When the repository already uses a linter carrying swallowed-failure rules (ruff BLE, S110 and S112, ESLint no-empty, Go errcheck), run those rules through the repository's own scripts or locally installed binaries at the version it declares, and add their hits to the candidates. Install no new tool.
 4. **Read and classify each candidate.** Class (a) is a test double on the real path. Class (b) is a false success: a catch that turns a failure into a success, logged or not, a fallback whose caller cannot tell it from the real result, or a gate on access, spending, deletion or a counted signal that lets the request through when the secret, dependency or input it checks is missing. Class (c) is a placeholder: an unfinished implementation the real path reaches. Class (d) is intended: a seam where the real implementation is chosen at runtime, a degradation the caller can see (a typed empty result, a flag, a documented status) and is designed to handle, an offline mode documented and off by default on the real path, or code a production build excludes. Keep (d) with its evidence. When reaching the real path cannot be confirmed, give the candidate its class and proposal and mark it unverified.
 5. **Propose a fix for each (a), (b) and (c)**: the real dependency that should run, or an honest failure that surfaces the cause; for a gate that lets requests through, the honest failure is a denial. Never propose swapping one fake for another.
-6. **Report.** Report the findings and their proposals, including any pattern the script missed. A finding marked unverified stays a proposal.
+6. **Report.** Report the findings and their proposals, including any pattern the script missed. A finding marked unverified, or in a file with uncommitted changes, stays a proposal.
 7. **Fix one item at a time.** First write a test that fails on the fake, proving the real path runs or the failure surfaces; then fix the item, rerun the repository's checks and commit, so the commit before it undoes the fix.
 
 ## Rules
 
 - The scope is what the person named. Never widen it or choose a target on your own.
-- The script owns the candidate patterns and the default test conventions; a pattern it missed is proposed as a script change with a test, never made in the run.
+- The script owns the candidate patterns and the default test conventions; a pattern it missed becomes a script change with a test, made like a fix.
 - Test doubles inside tests are left alone.
 - A log followed by a rethrow at a boundary is an honest failure and stays.
 - A fix replaces a fake with the real dependency or an honest failure, never with another fake.

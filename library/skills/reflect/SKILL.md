@@ -14,4 +14,4 @@ Keep a finding only if it will still hold in six months, would change what a fut
 
 Present Accepted (problem, proposal, skill), Rejected (reason) and Backlog, each Accepted item with its destination, the skill's own folder in the set.
 
-When that folder is in a Git work tree, edit the skill there and name each changed file and the commit before the change, which undoes it. A skill folder outside Git keeps its proposal for the person. Never open a PR or push.
+When Git tracks that skill's files with no uncommitted change, edit the skill there and name each changed file and the commit before the change, which undoes it. Any other skill keeps its proposal for the person. Never open a PR or push.

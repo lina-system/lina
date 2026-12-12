@@ -15,7 +15,7 @@ Run the steps in this order.
 
 1. **Cold read.** Call `skill_view` with "shower" for a fresh reader's comprehension and handoff check.
 2. **Truth.** Call `skill_view` with "factchk" for claims grounded in reality, and call it separately with "mandela" for an eval, metric, or experiment. Skip this step when the artifact has neither kind of content.
-3. **Consistency.** Call `skill_view` with "ssotize" to audit the repository for anything the change duplicated or contradicted. Carry out its plan as its step 7 allows.
+3. **Consistency.** Call `skill_view` with "ssotize" to audit the repository for anything the change duplicated or contradicted. Its plan goes back like any finding, and the author session carries out what its step 7 allows.
 4. **Portability.** Call `skill_view` with "detool" only when the artifact claims portability, tool-neutrality, stack-agnostic durability, or cross-agent reuse. Skip it for provenance, operational notes, runbooks aimed at a specific tool, and anything making no such claim.
 5. **Tidy.** Call `skill_view` with "re0" on the changed docs so they read as a clean v0 with no traces of patching.
 6. **Apply and hand over.** You return the findings to the author session, which applies each one or defers it with a reason, then hands the artifact over.

@@ -117,6 +117,22 @@ test('a prepared tree that holds a .git is refused with exit 2', () => {
   assert.match(run.stderr, /FAIL: prepared directory contains no \.git/);
 });
 
+test('a prepared tree that would overwrite an ignored file of the checkout is refused with exit 2', () => {
+  const f = fixture();
+  writeFileSync(join(f.repo, '.gitignore'), 'local/\n');
+  git(f.repo, 'add', '.gitignore');
+  git(f.repo, 'commit', '-m', 'ignore local');
+  git(f.repo, 'push', 'origin', 'main');
+  mkdirSync(join(f.repo, 'local'));
+  writeFileSync(join(f.repo, 'local', 'notes.txt'), 'only copy\n');
+  mkdirSync(join(f.prepared, 'local'));
+  writeFileSync(join(f.prepared, 'local', 'notes.txt'), 'prepared\n');
+  const run = cli('--repo', f.repo, '--prepared', f.prepared, '--snapshot-only');
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /FAIL: prepared tree overwrites no ignored file of the checkout: local\/notes\.txt/);
+  assert.equal(run.stdout, '');
+});
+
 test('missing --repo or both prepared forms is a usage error and exits 1', () => {
   const f = fixture();
   assert.equal(cli('--prepared', f.prepared).status, 1);

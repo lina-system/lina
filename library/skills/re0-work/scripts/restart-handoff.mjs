@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -54,7 +54,11 @@ try {
     git('check-ref-format', `refs/heads/${restart}`); check(git('for-each-ref', '--format=%(refname)', `refs/heads/${restart}`) === '' && !remoteRefs.has(`refs/heads/${restart}`), `restart branch name unused locally and remotely: ${restart}`);
     checkMessage('restart message', restartMessage); prepared = resolve(options.prepared); const isDir = existsSync(prepared) && statSync(prepared).isDirectory();
     check(isDir, `prepared directory exists: ${portable(prepared)}`);
-    if (isDir) { check(globSync('**/.git', { cwd: prepared }).length === 0, 'prepared directory contains no .git'); check(!inside(repo, realpathSync(prepared)) && !inside(realpathSync(prepared), repo), 'prepared tree is separate from the checkout'); }
+    if (isDir) { check(globSync('**/.git', { cwd: prepared }).length === 0, 'prepared directory contains no .git'); check(!inside(repo, realpathSync(prepared)) && !inside(realpathSync(prepared), repo), 'prepared tree is separate from the checkout');
+      // `cp -R` writes the prepared tree over the checkout, and an ignored file there has no copy anywhere else.
+      const ignored = new Set(git('ls-files', '-z', '--others', '--ignored', '--exclude-standard').split('\0').filter(Boolean));
+      const overwritten = readdirSync(prepared, { recursive: true, withFileTypes: true }).filter(e => !e.isDirectory()).map(e => relative(prepared, join(e.parentPath, e.name)).split(sep).join('/')).filter(p => ignored.has(p));
+      check(overwritten.length === 0, `prepared tree overwrites no ignored file of the checkout${overwritten.length ? `: ${overwritten.join(', ')}` : ''}`); }
   }
   if (failed) process.exit(2);
 
