@@ -1,5 +1,7 @@
 # LINA's engine (`lina-engine`)
 
+> Architecture: [Runtime layout](../ARCHITECTURE.md#runtime-layout)
+
 `engine/` builds `lina-engine`, the headless agent execution engine. Today, `lina-core` spawns one `lina-engine` process per conversation turn, goal wake, or plain subagent run while node workers still run external coding tools (#163, #111); [ARCHITECTURE.md](../ARCHITECTURE.md#runtime-layout) targets one process per session and worker bundles on nodes. Core and engine communicate over `stdin` and `stdout` using UTF-8 JSON-line frames documented in [docs/core/engine.md](../docs/core/engine.md).
 
 Note: workspace packages in `engine/package.json` still carry upstream `omp` / `@oh-my-pi/*` names and `state/omp` paths.

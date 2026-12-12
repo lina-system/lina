@@ -1,5 +1,7 @@
 # Goals, driver loop, and run verification
 
+> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains), [Work, knowledge, and client contract](../../ARCHITECTURE.md#work-knowledge-and-client-contract)
+
 Goals and tasks live in the `goals` schema (`crates/lina-core/src/goals.rs`, shared across agents without agent RLS; see [docs/api/goals-client.yaml](../api/goals-client.yaml) and [docs/api/board-client.yaml](../api/board-client.yaml)). Every committed state change appends an event to `public.events`.
 
 ## Goal sessions and the driver loop

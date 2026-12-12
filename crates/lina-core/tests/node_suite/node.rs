@@ -18,15 +18,15 @@ use super::server::Core;
 use super::{Harness, LEASE, TaskOpts, eventually, run_info, run_lease, shared};
 
 const TABLES: [&str; 10] = [
-    "goals.nodes",
+    "public.nodes",
     "goals.goals",
     "goals.tasks",
     "goals.runs",
     "goals.artifacts",
     "goals.todos",
     "goals.retros",
-    "goals.routines",
-    "goals.fires",
+    "public.routines",
+    "public.fires",
     "public.events",
 ];
 const UNREAD: &str = ": RESULT.md is missing or does not parse";
@@ -90,7 +90,10 @@ async fn pid_from(path: &Path) -> Pid {
 async fn stored_facts(h: &Harness, id: lina_core::goals::MachineId) -> Value {
     h.shared(async |tx| {
         Ok(tx
-            .query_one("SELECT facts FROM goals.nodes WHERE node_id = $1", &[&id.0])
+            .query_one(
+                "SELECT facts FROM public.nodes WHERE node_id = $1",
+                &[&id.0],
+            )
             .await?
             .get(0))
     })
@@ -158,7 +161,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
     let (second_machine, second_token) = h.join("second").await;
     h.shared(async |tx| {
         tx.execute(
-            "UPDATE goals.routines SET next_due = now() + interval '1 day' WHERE job IS NOT NULL",
+            "UPDATE public.routines SET next_due = now() + interval '1 day' WHERE job IS NOT NULL",
             &[],
         )
         .await?;
