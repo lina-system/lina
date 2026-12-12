@@ -81,6 +81,8 @@ export const W = {
   renameFailed: "이름을 바꾸지 못함 · 다시 시도", record: "기록", yesterday: "어제",
   pushRow: "알림 받기", pushAddToHome: "공유 › 홈 화면에 추가 후 켤 수 있음", pushUnsupported: "이 브라우저는 받을 수 없음",
   pushBlocked: "브라우저에서 알림 차단됨", pushUnknown: "알림 설정을 읽지 못함", pushOnFailed: "켜지 못함", pushOffFailed: "끄지 못함",
+  agentSettings: "에이전트 설정", agentName: "이름", faceColor: "얼굴 색", specialty: "역할", timezone: "시간대",
+  tastes: "취향", relationship: "요즘 사이", byTalking: "대화로 바꾸기", agentDenied: "설정 접근 권한 없음", agentLoadFailed: "설정을 읽지 못함",
   settings: "설정", settingsReadOnly: "이 기기에서는 볼 수만 있습니다", settingsStale: "다른 곳에서 먼저 바뀌었습니다 · 새로 읽었습니다",
   more: (n: number) => `외 ${n}개`, defaults: "기본값", defaultValue: "기본값", ownModel: "자체 모델",
   defaultRunner: "기본 모델", fallbackModel: "대체 모델", followDefault: "기본값 따름",

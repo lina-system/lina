@@ -1,5 +1,7 @@
 //! Nodes, pairings, vault connections, server status checks, and avatars.
 
+mod avatar;
+
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::Path as FsPath;
@@ -441,17 +443,27 @@ fn serve_avatar(
 }
 
 fn stored_avatar(home: &FsPath, agent: &str) -> Option<(&'static str, Vec<u8>)> {
+    let home = home.canonicalize().ok()?;
     let profile = match agent {
-        "default" => home.to_path_buf(),
+        "default" => home,
         agent => home.join("agents").join(agent),
+    };
+    let assets = profile.join("assets");
+    if assets.canonicalize().ok()? != assets {
+        return None;
     }
-    .canonicalize()
-    .ok()?;
-    let assets = profile.join("assets").canonicalize().ok()?;
-    assets.starts_with(&profile).then(|| stored_in(&assets))?
+    let file = avatar_file(&assets)?;
+    if file.metadata().ok()?.len() > MAX_AVATAR_BYTES {
+        return avatar::fit(file);
+    }
+    read_avatar(file)
 }
 
 fn stored_in(folder: &FsPath) -> Option<(&'static str, Vec<u8>)> {
+    read_avatar(avatar_file(folder)?)
+}
+
+fn avatar_file(folder: &FsPath) -> Option<File> {
     let folder = folder.canonicalize().ok()?;
     // is_file follows a link, so a FIFO or a directory is passed over and never opened.
     let file = ["avatar.png", "avatar.jpg"]
@@ -463,10 +475,12 @@ fn stored_in(folder: &FsPath) -> Option<(&'static str, Vec<u8>)> {
     if !file.starts_with(&folder) {
         return None;
     }
+    File::open(file).ok()
+}
+
+fn read_avatar(file: File) -> Option<(&'static str, Vec<u8>)> {
     let mut bytes = Vec::new();
-    File::open(file)
-        .ok()?
-        .take(MAX_AVATAR_BYTES + 1)
+    file.take(MAX_AVATAR_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
     if bytes.is_empty() || bytes.len() as u64 > MAX_AVATAR_BYTES {

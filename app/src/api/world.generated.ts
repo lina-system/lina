@@ -27,7 +27,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Settings visible only on an owner device, alongside the agent card */
+        get: operations["getAgentSettings"];
         put?: never;
         post?: never;
         delete?: never;
@@ -92,6 +93,11 @@ export interface components {
         AgentList: {
             agents: components["schemas"]["AgentCard"][];
         };
+        AgentSettings: {
+            relationship: string;
+            taste_summary?: string;
+            timezone: string;
+        };
         Error: {
             error: {
                 code: string;
@@ -148,6 +154,31 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getAgentSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettings"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

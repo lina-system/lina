@@ -276,6 +276,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
 
     let rows = ops! {
         "world" "GET /agents" => to("/agents");
+        "world" "GET /agents/{agent}" => to("/agents/alpha"), to("/agents/nobody");
         "world" "PATCH /agents/{agent}" => with("/agents/alpha", col.clone()), with("/agents/nobody", col);
         "platform" "GET /usage/agents" => to("/usage/agents");
         "platform" "GET /nodes" => to("/nodes");

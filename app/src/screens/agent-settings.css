@@ -1,0 +1,12 @@
+.agent-settings-link { margin-inline: var(--inset); }
+.agent-settings { display: grid; gap: var(--gap); padding: var(--gap) var(--inset); }
+.agent-settings-head { display: flex; align-items: center; gap: var(--gap); }
+.agent-settings .agent-settings-head .mark { width: var(--face-list); height: var(--face-list); font-size: var(--text-body); }
+.agent-settings-head button { margin-left: auto; }
+.agent-settings dl, .agent-settings label { display: grid; grid-template-columns: 5em minmax(0, 1fr); gap: var(--gap); align-items: center; font-size: var(--text-small); color: var(--label-2); }
+.agent-settings dl { margin: 0; padding-block: var(--gap); border-block: var(--line) solid var(--separator); }
+.agent-settings dd, .agent-settings input { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: var(--text-body); color: var(--label); }
+.agent-settings input { background: var(--bg); padding-inline: var(--gap); min-height: var(--hit, var(--row-dense)); border: var(--line) solid var(--separator); border-radius: var(--r-ctl); }
+.agent-settings [role=alert] { color: var(--red-text); overflow-wrap: anywhere; }
+.agent-settings [type=submit] { justify-self: end; min-height: var(--hit, var(--row-dense)); padding-inline: var(--inset); background: var(--fill); }
+.agent-settings [type=submit]:enabled { color: var(--on-accent); background: var(--accent-fill); }

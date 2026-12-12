@@ -409,6 +409,16 @@ async fn a_patch_of_any_subset_and_owner_gate_work_without_adding_agents() {
 
     let spec = json!({"specialty": "Changed."});
     let (p, a) = ("/agents/alpha", Some(OTHER_ADDRESS));
+    let (st, settings) = e.ocall(Method::GET, p, None).await;
+    assert_eq!(st, 200);
+    assert_eq!(settings["timezone"], "Asia/Seoul");
+    assert!(
+        settings["relationship"]
+            .as_str()
+            .is_some_and(|line| !line.is_empty())
+    );
+    assert_eq!(settings.as_object().unwrap().len(), 2);
+    assert_eq!(e.call(Method::GET, p, a, None).await.0, 403);
     let (st, _) = e.call(Method::PATCH, p, a, Some(&spec)).await;
     assert!(st == 403 && e.alpha_shown().await == body);
 

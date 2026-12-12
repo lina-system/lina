@@ -18,6 +18,11 @@ paths:
       parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/AgentList'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /agents/{agent}:
+    get:
+      operationId: getAgentSettings
+      summary: Settings visible only on an owner device, alongside the agent card
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/AgentSettings'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
     patch:
       operationId: changeAgent
       parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
@@ -32,6 +37,14 @@ components:
     ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
     AgentList: {type: object, additionalProperties: false, required: [agents], properties: {agents: {type: array, items: {$ref: '#/components/schemas/AgentCard'}}}}
+    AgentSettings:
+      type: object
+      additionalProperties: false
+      required: [timezone, relationship]
+      properties:
+        timezone: {type: string}
+        relationship: {type: string, minLength: 1}
+        taste_summary: {type: string, minLength: 1}
     AgentCard:
       type: object
       additionalProperties: false

@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::IntoResponse;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -25,7 +25,7 @@ const BUILT_IN_RUNNER: &str = "claude";
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/agents/{agent}", patch(change_agent))
+        .route("/agents/{agent}", get(agent_settings).patch(change_agent))
         .route("/settings", get(current).patch(patch_settings))
         .route("/settings/history", get(history))
         .route("/settings/history/{rev}", get(one))
@@ -301,6 +301,19 @@ fn when_holds(when: &Value, labels: &[String], size: Option<&str>) -> bool {
         Some(_) => false,
     };
     runner_ok && any_ok && size_ok
+}
+
+async fn agent_settings(
+    State(app): AppState,
+    Path(agent): Path<String>,
+    _device: Device,
+) -> JsonRes {
+    let id = AgentId::new(agent);
+    let view = app
+        .scoped(&id, async |tx| agent::settings_view(tx, &id).await)
+        .await?
+        .ok_or_else(|| Refusal::unknown_agent(&id))?;
+    Ok(Json(view))
 }
 
 fn invalid_agent(message: impl Into<String>) -> Refusal {
