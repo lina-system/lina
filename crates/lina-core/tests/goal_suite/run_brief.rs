@@ -403,3 +403,194 @@ async fn a_runs_line_in_the_item_read_is_its_state_and_its_line_in_the_persons_l
         }
     }
 }
+
+// What a person's words to a goal do, each way they reach it (lina#793): sent to the goal itself, or passed on by the
+// chat's model with goal_tell. Each test tells apart what the person can read in the goal's conversation, what only
+// the record holds, the brief of the goal's next run, and a run a worker already holds.
+const FIRST: &str = "Collect five chair vendors.";
+const SAID: &str = "Only vendors that ship to Berlin, please.";
+const REVISED: &str = "Collect five chair vendors that ship to Berlin.";
+const ANSWER: &str = "The next run looks only at Berlin.";
+fn vendors(brief: &str) -> Value {
+    json!({"title": "Collect vendors", "purpose": "Collect the vendors the person asked for", "done_when": "RESULT.md names notes.md", "kind": "other", "brief": brief})
+}
+fn narrowed() -> Value {
+    json!({"drop": [{"task": 1, "why": "The person narrowed it to Berlin."}], "add": [vendors(REVISED)]})
+}
+struct Planned {
+    _db: Database,
+    s: Store,
+    goal: GoalId,
+    conv: Uuid,
+    core: Core,
+    r: Runner,
+    m: Magpie,
+}
+/// A goal whose session planned one task with FIRST and said so; no run is taken yet.
+async fn planned(name: &str, later: impl FnOnce(GoalId) -> Vec<(&'static str, Reply)>) -> Planned {
+    let (db, s) = store(name).await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
+    let mut replies = vec![
+        ("goal", call("plan", json!({"add": [vendors(FIRST)]}))),
+        ("goal", text("The plan is set.")),
+    ];
+    replies.extend(later(goal));
+    let m = keyed(replies);
+    let core = driver(&db, &m);
+    let r = Runner::new(&core, &tok);
+    answered(&m, &s, conv, 2).await;
+    Planned {
+        _db: db,
+        s,
+        goal,
+        conv,
+        core,
+        r,
+        m,
+    }
+}
+/// The goal's conversation as the person reads it: their own lines by `text`, the session's by `content`.
+async fn goal_reads(p: &Planned) -> Vec<(String, String)> {
+    let said = |e: &Value| {
+        e["text"]
+            .as_str()
+            .or(e["content"].as_str())
+            .unwrap_or("")
+            .to_owned()
+    };
+    item_talk(&p.core, p.goal.0)
+        .await
+        .iter()
+        .map(|e| (e["role"].as_str().unwrap_or("").to_owned(), said(e)))
+        .collect()
+}
+fn pair(role: &str, words: &str) -> (String, String) {
+    (role.to_owned(), words.to_owned())
+}
+async fn next_brief(p: &Planned) -> String {
+    let given = p.r.take().await;
+    assert!(
+        p.r.poll().await.is_none(),
+        "one run is given, the dropped task's is cancelled"
+    );
+    given.brief
+}
+
+#[tokio::test]
+async fn sent_to_the_goal_and_answered_the_person_reads_the_answer_and_the_next_run_the_new_brief()
+{
+    let later = |_| vec![("goal", call("plan", narrowed())), ("goal", text(ANSWER))];
+    let p = planned("evidence_direct_answer", later).await;
+    talk_item(&p.core, p.goal.0, SAID).await;
+    answered(&p.m, &p.s, p.conv, 4).await;
+    let turn = messages(&asked(&p.m, "goal")[2]);
+    assert!(turn.iter().any(|x| content(x).contains(SAID)), "{turn:?}");
+    let exp = [
+        pair("assistant", "The plan is set."),
+        pair("user", SAID),
+        pair("assistant", ANSWER),
+    ];
+    assert_eq!(goal_reads(&p).await, exp);
+    let brief = next_brief(&p).await;
+    assert!(brief.contains(REVISED) && !brief.contains(FIRST), "{brief}");
+    assert!(
+        asked(&p.m, "app").is_empty(),
+        "the chat's model never read it"
+    );
+}
+
+#[tokio::test]
+async fn sent_to_the_goal_and_not_answered_only_the_record_and_the_next_run_change() {
+    let later = |_| vec![("goal", call("plan", narrowed())), ("goal", text(""))];
+    let p = planned("evidence_direct_silent", later).await;
+    talk_item(&p.core, p.goal.0, SAID).await;
+    answered(&p.m, &p.s, p.conv, 4).await;
+    let exp = [pair("assistant", "The plan is set."), pair("user", SAID)];
+    assert_eq!(
+        goal_reads(&p).await,
+        exp,
+        "the turn ended with no words for the person"
+    );
+    let state = item_talk(&p.core, p.goal.0)
+        .await
+        .iter()
+        .find(|e| e["text"] == SAID)
+        .unwrap()["state"]
+        .clone();
+    assert_eq!(state, "complete");
+    let brief = next_brief(&p).await;
+    assert!(brief.contains(REVISED) && !brief.contains(FIRST), "{brief}");
+}
+
+#[tokio::test]
+async fn passed_on_by_the_chat_the_goal_reads_it_in_its_digest_and_answers_in_its_own_conversation()
+{
+    let told = |goal| {
+        vec![
+            ("app", goal_tell(goal)),
+            ("app", text("I passed that on.")),
+            ("goal", call("plan", narrowed())),
+            ("goal", text(ANSWER)),
+        ]
+    };
+    let p = planned("evidence_told", told).await;
+    talk(&p.core, SAID).await;
+    answered(&p.m, &p.s, p.conv, 4).await;
+    let digest = content(&messages(&asked(&p.m, "goal")[2])[0]);
+    assert!(
+        digest.contains("The person said about this goal:") && digest.contains(SAID),
+        "{digest}"
+    );
+    let exp = [
+        pair("assistant", "The plan is set."),
+        pair("assistant", ANSWER),
+    ];
+    assert_eq!(
+        goal_reads(&p).await,
+        exp,
+        "the person's words stay in the chat, the answer in the goal"
+    );
+    let chat = history(&p.core, "/agents/alpha/talk").await;
+    let line = chat
+        .iter()
+        .find(|e| e["text"] == SAID)
+        .expect("the person's line stays in the chat");
+    assert_eq!(
+        line["ref"],
+        json!({"kind": "item", "id": p.goal.0.to_string()})
+    );
+    assert!(
+        chat.iter().any(|e| e["content"] == "I passed that on."),
+        "{chat:?}"
+    );
+    assert!(chat.iter().all(|e| e["content"] != ANSWER), "{chat:?}");
+    let brief = next_brief(&p).await;
+    assert!(brief.contains(REVISED) && !brief.contains(FIRST), "{brief}");
+}
+
+#[tokio::test]
+async fn a_run_a_worker_already_holds_keeps_its_brief_and_only_the_next_run_gets_the_new_one() {
+    let add = json!({"add": [vendors(REVISED)]});
+    let later = |_| vec![("goal", call("plan", add)), ("goal", text(ANSWER))];
+    let p = planned("evidence_held_run", later).await;
+    let held = p.r.take().await;
+    assert!(held.brief.contains(FIRST), "{}", held.brief);
+    talk_item(&p.core, p.goal.0, SAID).await;
+    answered(&p.m, &p.s, p.conv, 4).await;
+    let now = runs(&p.s, held.task).await;
+    let still = now.iter().find(|r| r.id == held.run).unwrap();
+    assert_eq!(
+        still.claim,
+        Some(held.claim),
+        "the worker still holds its run"
+    );
+    assert!(
+        still.brief.contains(FIRST) && !still.brief.contains(REVISED),
+        "{}",
+        still.brief
+    );
+    let next = p.r.take().await;
+    assert_ne!(next.task, held.task);
+    assert!(next.brief.contains(REVISED), "{}", next.brief);
+}
