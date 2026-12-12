@@ -4,29 +4,57 @@ import { docBlocks, type DocRules } from "../markdown";
 import { kindLabel, previewOf, sizeLabel, type Preview } from "../model/desk";
 import { blockFence } from "../report/blocks";
 import { useApp } from "../ui/parts";
-import { SEP } from "../words";
-import { AudioPreview, fetchContent, PreviewStatus, useAddress, VideoPreview, type Content } from "./desk-media";
+import { SEP, W } from "../words";
+import { AudioPreview, fetchContent, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
 import { Header } from "./details";
 
-export function DeskFileScreen({ path, read }: { path: string; read: (source: Source) => Promise<DeskFile> }) {
+type FileProps = { path: string; read: (source: Source) => Promise<DeskFile> } & (
+  | { repo: string; run?: never }
+  | { repo?: never; run?: string }
+);
+
+export function DeskFileScreen(props: FileProps) {
+  const [revision, setRevision] = useState(0);
+  const reload = () => setRevision((n) => n + 1);
+  return <FileView key={JSON.stringify([props.repo, props.run, props.path, revision])} {...props} reload={reload} />;
+}
+
+function FileView({ path, read, reload }: FileProps & { reload: () => void }) {
   const { store } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
-  useEffect(() => { let live = true; void read(store.source).then((a) => live && setFile(a)); return () => { live = false; }; }, [store, path]);
-  const name = path.slice(path.lastIndexOf("/") + 1), preview = previewOf(name), content = file?.ok ? (file.kind === "bytes" ? file.blob : file.url) : null;
+  useEffect(() => {
+    let live = true;
+    void read(store.source).then((result) => {
+      if (!live) return;
+      if (!result.ok && (result.status === 401 || result.status === 403)) store.credentialRefused();
+      setFile(result);
+    });
+    return () => { live = false; };
+  }, [store]);
+  const name = path.slice(path.lastIndexOf("/") + 1);
   return (
     <article class="detail desk-file" data-testid="screen-file">
       <Header title={name} line={file?.ok ? [sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP) : null} />
-      <PreviewStatus state={!file ? "loading" : !file.ok ? "failed" : "drawn"} />
-      {preview && content !== null ? <Contents preview={preview} name={name} content={content} /> : null}
+      <RetryPreview.Provider value={reload}><FilePreview file={file} name={name} /></RetryPreview.Provider>
     </article>
   );
 }
 
-function Contents({ preview, name, content }: { preview: Preview; name: string; content: Content }) {
+function FilePreview({ file, name }: { file: DeskFile | null; name: string }) {
+  if (!file) return <PreviewStatus state="loading" />;
+  if (!file.ok) return <PreviewStatus state={readFailure(file)} />;
+  const preview = previewOf(name);
+  if (!preview) return <p class="empty">{W.unsupportedPreview}</p>;
+  const content = file.kind === "bytes" ? file.blob : file.url;
+  if (!content) return <PreviewStatus state="no-url" />;
+  return <Contents preview={preview} name={name} content={content} size={file.size} />;
+}
+
+export function Contents({ preview, name, content, size }: { preview: Preview; name: string; content: Content; size: number }) {
   if (preview === "text" || preview === "markdown") return <TextPreview content={content} markdown={preview === "markdown"} />;
   if (preview === "image") return <ImagePreview name={name} content={content} />;
-  if (preview === "pdf") return <PdfPages content={content} />;
+  if (preview === "pdf") return <PdfPages content={content} size={size} />;
   if (preview === "audio") return <AudioPreview content={content} />;
   if (preview === "video") return <VideoPreview content={content} />;
   return <OfficePreview kind={preview} content={content} />;
@@ -34,14 +62,17 @@ function Contents({ preview, name, content }: { preview: Preview; name: string; 
 
 const RULES: DocRules = { fence: blockFence((l) => docBlocks(l, RULES)), image: (i, k) => <span key={k}>{i.alt}</span>, gallery: (imgs, k) => <span key={k}>{imgs}</span> };
 
-function TextPreview({ content, markdown = false }: { content: Content; markdown?: boolean }) {
-  const [read, setRead] = useState<{ readonly text: string | null } | null>(null);
+function TextPreview({ content, markdown }: { content: Content; markdown: boolean }) {
+  const [read, setRead] = useState<{ text: string } | { state: "loading" | ReturnType<typeof readFailure> }>({ state: "loading" });
   useEffect(() => {
     let live = true;
-    void fetchContent(content).then((r) => r.text()).then((text) => live && setRead({ text }), () => live && setRead({ text: null }));
+    void fetchContent(content).then((r) => r.text()).then(
+      (text) => live && setRead({ text }),
+      (error: unknown) => live && setRead({ state: readFailure(error) }),
+    );
     return () => { live = false; };
   }, [content]);
-  if (!read || read.text === null) return <PreviewStatus state={!read ? "loading" : "failed"} />;
+  if ("state" in read) return <PreviewStatus state={read.state} />;
   return markdown ? <div class="md report-body">{docBlocks(read.text, RULES)}</div> : <pre class="desk-text">{read.text}</pre>;
 }
 

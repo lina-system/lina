@@ -853,6 +853,32 @@ const drivers = {
     });
   },
 
+  async desk(page, step) {
+    const tree = page.getByTestId("screen-desk"), file = page.getByTestId("screen-file");
+    await step("open a PDF from the Desk inbox", async () => {
+      await openApp(page, "#/talk");
+      await page.getByTestId("nav-desk").getByRole("link").click();
+      await tree.getByRole("link", { name: "quote.pdf" }).click();
+      await file.locator("canvas").waitFor();
+      return new URL(page.url()).hash;
+    });
+    await step("follow a nested text link and close it to see its folder", async () => {
+      await openApp(page, "#/desk/studio/notes/mix/take-1.txt");
+      await file.getByText(/vocal -3 dB/).waitFor();
+      await page.getByTestId("frame-close").click();
+      await tree.getByRole("link", { name: "take-1.txt" }).waitFor();
+      return new URL(page.url()).hash;
+    });
+    await step("open a large file with no address and retry", async () => {
+      await tree.getByRole("button", { name: "media" }).click();
+      await tree.getByRole("link", { name: "session.wav" }).click();
+      await file.getByText(/파일 주소 없음/).waitFor();
+      await file.getByRole("button", { name: "다시 시도" }).click();
+      await file.getByText(/파일 주소 없음/).waitFor();
+      return text(file);
+    });
+  },
+
   async nodes(page, step) {
     const COMMAND = /^lina-node join http:\/\/127\.0\.0\.1:\d+ k7m2-p9x4$/;
     const rows = () => page.getByTestId("node-row");
