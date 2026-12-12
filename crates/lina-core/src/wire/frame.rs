@@ -167,6 +167,8 @@ impl fmt::Debug for Transport {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Open {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub worker_activity: bool,
     pub system_prompt: String,
     pub tools: Vec<Tool>,
     pub models: Vec<Model>,

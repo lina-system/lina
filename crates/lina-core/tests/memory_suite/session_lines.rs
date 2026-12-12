@@ -75,6 +75,7 @@ impl Fx {
             rec.clone().into(),
         ];
         let open = Open {
+            worker_activity: false,
             system_prompt: "You are the build helper.".into(),
             tools: vec![],
             models: vec![],

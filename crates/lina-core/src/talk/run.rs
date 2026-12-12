@@ -730,6 +730,7 @@ async fn launch(
         .map_err(|e: UnknownEffort| fail(Cause::Store, format!("the turn's stored effort: {e}")))?;
     let window = u64::try_from(setup.window).unwrap_or(0);
     let open = Open {
+        worker_activity: false,
         system_prompt: setup.prompt.clone(),
         tools: tools.engine_tools(setup.kind),
         models: vec![services.model.engine_model(&setup.model, window, true)],

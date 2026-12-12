@@ -32,6 +32,7 @@ use crate::process::kill_trees;
 const DRAIN: Duration = Duration::from_secs(1);
 /// Strip store URLs, vault creds, and API keys from the engine's environment.
 const INHERITED: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
+const WORKER_PATH: &str = "/usr/bin:/bin";
 const TAIL: usize = 4 << 10;
 
 #[derive(Default)]
@@ -70,6 +71,7 @@ pub struct Launch {
     pub dir: PathBuf,
     pub home: PathBuf,
     pub tmp: Option<PathBuf>,
+    worker: bool,
     /// Confine engine commands to `tmp` and `/dev/null` via Landlock; engine writes remain unrestricted.
     pub held: bool,
     pub start_time: Duration,
@@ -84,9 +86,20 @@ impl Launch {
             dir,
             home,
             tmp: None,
+            worker: false,
             held: false,
             start_time: Duration::from_secs(60),
             stop_time: Duration::from_secs(5),
+        }
+    }
+
+    pub fn worker(program: PathBuf, dir: PathBuf, home: PathBuf, tmp: PathBuf) -> Self {
+        Self {
+            args: vec!["lina".into()],
+            tmp: Some(tmp),
+            worker: true,
+            held: true,
+            ..Self::new(program, dir, home)
         }
     }
 }
@@ -172,11 +185,6 @@ pub fn start(
     cmd.args(&launch.args)
         .current_dir(&launch.dir)
         .env_clear()
-        .envs(
-            INHERITED
-                .iter()
-                .filter_map(|k| Some((k, std::env::var_os(k)?))),
-        )
         .env("LINA_ENGINE_HOME", &launch.home)
         // Engine unpacks its native add-on into $HOME unless PI_NATIVES_DIR is set.
         .env("PI_NATIVES_DIR", launch.home.join("natives"))
@@ -185,6 +193,15 @@ pub fn start(
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    if launch.worker {
+        cmd.env("HOME", &launch.home).env("PATH", WORKER_PATH);
+    } else {
+        cmd.envs(
+            INHERITED
+                .iter()
+                .filter_map(|k| Some((k, std::env::var_os(k)?))),
+        );
+    }
     if let Some(tmp) = &launch.tmp {
         cmd.env("TMPDIR", tmp);
     }
@@ -192,11 +209,12 @@ pub fn start(
     let ruleset = if launch.held
         && let Some(tmp) = &launch.tmp
     {
-        let rs = landlock::ruleset(&[tmp.as_path()])?;
+        let root = if launch.worker { &launch.dir } else { tmp };
+        let rs = landlock::ruleset(&[root.as_path()])?;
         if let Some(r) = &rs {
             let (fd, inherit) = r.inherited();
             cmd.env("LINA_LANDLOCK_FD", fd.to_string())
-                .env("LINA_WRITE_ROOT", tmp);
+                .env("LINA_WRITE_ROOT", root);
             // SAFETY: `inherit` is one fcntl, which may run between fork and exec.
             unsafe { cmd.pre_exec(inherit) };
         }
@@ -526,6 +544,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_engine_starts_private_in_its_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("lina-core-pump-worker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (work, home, tmp) = (dir.join("work"), dir.join("home"), dir.join("tmp"));
+        for d in [&work, &home, &tmp] { std::fs::create_dir_all(d).unwrap(); }
+        let mut cleanup = Cleanup { dir: dir.clone(), pids: Vec::new() };
+        let script = dir.join("engine.sh");
+        std::fs::write(&script, concat!(
+            "#!/bin/sh\n",
+            "printf '{\"type\":\"hello\",\"version\":1}\\n'\n",
+            "printf '{\"type\":\"line\",\"line\":\"%s|%s|%s|%s|%s|%s\"}\\n' \"$(pwd -P)\" \"$1\" \"$HOME\" \"$LINA_ENGINE_HOME\" \"$PATH\" \"$TMPDIR${USER-}${LANG-}\"\n",
+            "IFS= read -r _\n",
+        )).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let launch = Launch::worker(script, work.clone(), home.clone(), tmp.clone());
+        let open = Open {
+            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            worker_activity: true, effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
+            tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), ended_lines: 0,
+            subagents: crate::talk::subagent::LIMITS, agents: vec![],
+        };
+        let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
+        cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
+        let line = time::timeout(Duration::from_secs(5), async {
+            loop { if let Report::Event(Event::Line(l)) = reports.recv().await.expect("line") { return l; } }
+        }).await.expect("line timeout");
+        let (work, home, tmp) = (work.canonicalize().unwrap(), home.display(), tmp.display());
+        assert_eq!(line, format!("{}|lina|{home}|{home}|/usr/bin:/bin|{tmp}", work.display()));
+    }
+
+    #[tokio::test]
     async fn exited_engine_stays_unreaped_until_tree_cleanup_and_groups_removal() {
         let dir = std::env::temp_dir().join(format!("lina-core-pump-reap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -540,7 +590,7 @@ mod tests {
         ];
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
-            effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
+            worker_activity: false, effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), ended_lines: 0,
             subagents: crate::talk::subagent::LIMITS, agents: vec![],
         };
