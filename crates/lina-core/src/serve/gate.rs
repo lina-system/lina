@@ -29,7 +29,36 @@ pub struct Owner {
     pub tailscale: String,
 }
 
+/// `--owner-login` without `--owner-devices`, or the other way round: a gate that would admit nobody or anybody. It
+/// names the options and never their values.
+#[derive(Debug, thiserror::Error)]
+#[error("--owner-login and --owner-devices go together: set both, or neither")]
+pub struct HalfOwner;
+
 impl Owner {
+    /// No owner flags: nobody is asked who they are, every client with the app token writes (a fresh install, a test).
+    pub fn local() -> Self {
+        Self {
+            agents: Vec::new(),
+            devices: Vec::new(),
+            login: String::new(),
+            tailscale: "tailscale".into(),
+        }
+    }
+
+    /// The owner's Tailscale login and the devices it writes from, both or neither.
+    pub fn new(login: String, devices: Vec<String>, tailscale: String) -> Result<Self, HalfOwner> {
+        if login.is_empty() != devices.is_empty() {
+            return Err(HalfOwner);
+        }
+        Ok(Self {
+            agents: Vec::new(),
+            devices,
+            login,
+            tailscale,
+        })
+    }
+
     fn anybody(&self) -> bool {
         !self.agents.is_empty() || (!self.login.is_empty() && !self.devices.is_empty())
     }
@@ -260,12 +289,8 @@ mod tests {
 
     #[test]
     fn only_the_owner_s_login_on_a_listed_device_writes() {
-        let owner = Owner {
-            agents: vec![],
-            devices: vec!["phone".into(), "laptop".into()],
-            login: "owner@example.com".into(),
-            tailscale: "tailscale".into(),
-        };
+        let devices = vec!["phone".into(), "laptop".into()];
+        let owner = Owner::new("owner@example.com".into(), devices, "tailscale".into()).unwrap();
         assert!(owner.anybody());
         for (login, device, admitted) in [
             ("owner@example.com", "phone", true),
@@ -276,5 +301,24 @@ mod tests {
         ] {
             assert_eq!(owner.admits(login, device), admitted, "{login} on {device}");
         }
+    }
+
+    #[test]
+    fn the_owner_s_login_and_devices_come_together_or_not_at_all() {
+        let half = [
+            ("owner@example.com", vec![]),
+            ("", vec!["phone".to_owned()]),
+        ];
+        for (login, devices) in half {
+            let Err(refused) = Owner::new(login.into(), devices, "tailscale".into()) else {
+                panic!("{login:?} alone made a gate");
+            };
+            assert_eq!(
+                refused.to_string(),
+                "--owner-login and --owner-devices go together: set both, or neither"
+            );
+        }
+        let none = Owner::new(String::new(), vec![], "tailscale".into()).unwrap();
+        assert!(!none.anybody() && !Owner::local().anybody());
     }
 }

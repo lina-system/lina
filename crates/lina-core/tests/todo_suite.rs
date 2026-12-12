@@ -297,12 +297,7 @@ async fn serve_core(
     let addr = format!("http://{}", listener.local_addr().unwrap());
     let dsn = db.owner_dsn().parse().unwrap();
     let owner_store = lina_core::store::OwnerStore::connect(dsn, 2).await.unwrap();
-    let owner = lina_core::serve::Owner {
-        agents: vec![],
-        devices: vec![],
-        login: String::new(),
-        tailscale: "tailscale".into(),
-    };
+    let owner = lina_core::serve::Owner::local();
     let c = lina_core::serve::Core {
         app: None,
         cors: None,
