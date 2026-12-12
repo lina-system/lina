@@ -449,3 +449,49 @@ async fn words_passed_on_wake_the_goal_again_after_a_failed_turn_and_that_wake_k
         "{o}"
     );
 }
+
+// A store upgraded to migration 0231 holds plan changes of turns from before it, which name no turn. Such a turn is not
+// told as one that changed nothing: its plan call is a call whose changes are not known, so the retry reads that and
+// the history says the outcome is uncertain.
+#[tokio::test]
+async fn a_turn_from_before_plan_changes_named_their_turn_is_not_told_as_a_turn_that_changed_nothing()
+ {
+    let later = |_| {
+        let mut r = vec![("said", call("plan", narrowed()))];
+        r.extend(the_plan_again());
+        r
+    };
+    let p = planned("resend_unrecorded", later).await;
+    let first = Uuid::new_v4();
+    assert!(failed(&send(&p, SAID, first, None).await));
+    exec(
+        &p.s,
+        "UPDATE goals.tasks SET added_turn = NULL, dropped_turn = NULL",
+        &[],
+    )
+    .await;
+    let upgraded = "UPDATE public.schema_migrations SET applied_at = now() WHERE version = '0231'";
+    assert_eq!(exec(&p.s, upgraded, &[]).await, 1);
+
+    let path = format!("/goals/items/{}/talk", p.goal.0);
+    let o = outcome(&p, &path, SAID).await;
+    assert_eq!(o["attempts"], json!([{"state": "failed"}]), "{o}");
+    assert_eq!(o["saved"]["added"], json!([]), "{o}");
+    assert_eq!(
+        o["uncertain"],
+        json!(true),
+        "a change that names no turn is not told as none: {o}"
+    );
+
+    send(&p, AGAIN, Uuid::new_v4(), Some(first)).await;
+    let digest = digest_of(&p.m, "retry");
+    has_all(
+        &digest,
+        &[
+            LINKED,
+            "no change of it is recorded",
+            "not known whether plan ran or what it changed",
+        ],
+    );
+    assert!(!digest.contains(NOTHING), "{digest}");
+}

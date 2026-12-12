@@ -64,15 +64,21 @@ const READ: &str = "SELECT message_id FROM talk.messages
     WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner'
         AND (turn_id = $2 OR native ->> 'told' = $2::text OR coalesce(native -> 'tried', '[]') ? $2::text)
     ORDER BY message_id";
-/// The turn's calls other than plan, whose changes name their turn, and the tools that only read.
+/// The turn's calls other than plan, whose changes name their turn, and the tools that only read; with `$3`, plan's
+/// too.
 const CALLS: &str = "SELECT c.tool_name, c.state,
         (SELECT r.content FROM talk.messages r WHERE r.turn_id = c.turn_id AND r.role = 'tool' AND r.tool_call_id = c.call_id
             ORDER BY r.message_id DESC LIMIT 1),
         (SELECT coalesce((r.native ->> 'failed')::boolean, false) FROM talk.messages r
             WHERE r.turn_id = c.turn_id AND r.role = 'tool' AND r.tool_call_id = c.call_id ORDER BY r.message_id DESC LIMIT 1)
     FROM talk.tool_calls c
-    WHERE c.turn_id = $1 AND c.tool_name <> ALL($2)
+    WHERE c.turn_id = $1 AND (c.tool_name <> ALL($2) OR (c.tool_name = 'plan' AND $3))
     ORDER BY c.call_id";
+/// Whether the turn began before migration 0231, when a plan change did not yet name its turn: what its plan calls
+/// saved is not recorded.
+const UNRECORDED: &str = "SELECT t.created_at < coalesce(
+        (SELECT applied_at FROM public.schema_migrations WHERE version = '0231'), '-infinity'::timestamptz)
+    FROM talk.turns t WHERE t.turn_id = $1";
 const NOTED: &str =
     "SELECT EXISTS (SELECT FROM talk.messages WHERE turn_id = $1 AND native ? 'attempts')";
 /// Tools that change nothing, and plan, whose changes name their turn.
@@ -93,7 +99,7 @@ pub(crate) struct Saved {
     pub changes: Changes,
     /// Calls that returned with no error. What they changed is theirs to say, not this record's.
     pub returned: Vec<String>,
-    /// Calls that may or may not have run.
+    /// Calls that may or may not have run, and plan calls of a turn from before their changes named it.
     pub unknown: Vec<String>,
 }
 
@@ -136,13 +142,24 @@ async fn saved(
         .map(|r| r.get(0))
         .collect();
     let changes = goal_attempts::changes(tx, goal, turn).await?;
+    let unrecorded: bool = tx
+        .query_opt(UNRECORDED, &[&turn])
+        .await?
+        .is_some_and(|r| r.get(0));
     let (mut returned, mut unknown) = (Vec::new(), Vec::new());
-    for row in tx.query(CALLS, &[&turn, &NOT_CALLS.as_slice()]).await? {
+    for row in tx
+        .query(CALLS, &[&turn, &NOT_CALLS.as_slice(), &unrecorded])
+        .await?
+    {
         let (tool, state): (String, String) = (row.get(0), row.get(1));
         let (result, failed): (Option<String>, Option<bool>) = (row.get(2), row.get(3));
         match (state.as_str(), result) {
             ("done", Some(result)) if failed != Some(true) && !refused(&result) => {
-                returned.push(tool)
+                if tool == "plan" {
+                    unknown.push(tool)
+                } else {
+                    returned.push(tool)
+                }
             }
             ("done", Some(_)) => {}
             _ => unknown.push(tool),
@@ -201,17 +218,17 @@ fn line(saved: &Saved) -> String {
             saved.returned.join(", ")
         ));
     }
-    let mut out = if parts.is_empty() {
-        format!(
+    let mut out = match (parts.is_empty(), saved.unknown.is_empty()) {
+        (true, true) => format!(
             "- {on}, {}: none of its calls changed anything",
             saved.state
-        )
-    } else {
-        format!("- {on}, {}: {}", saved.state, parts.join("; "))
+        ),
+        (true, false) => format!("- {on}, {}: no change of it is recorded", saved.state),
+        (false, _) => format!("- {on}, {}: {}", saved.state, parts.join("; ")),
     };
     if !saved.unknown.is_empty() {
         out.push_str(&format!(
-            "; not known whether {} ran: look at what it would have changed before you call it again",
+            "; not known whether {} ran or what it changed: look at what it would have changed before you call it again",
             saved.unknown.join(", ")
         ));
     }
