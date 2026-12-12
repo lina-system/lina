@@ -605,6 +605,20 @@ export interface components {
                 }[];
                 direction: string;
                 purpose: string | null;
+                /** @description Model calls on goal reads. Missing entries name a run ID or a goal turn ID. A null total means no call reported that measure. */
+                receipt?: {
+                    /** @description The reported cost is a lower bound because a price or session is missing. */
+                    at_least: boolean;
+                    cost: number | null;
+                    /** Format: int64 */
+                    failed_calls: number;
+                    missing_price: string[];
+                    missing_sessions: string[];
+                    /** @description Runs or turns with incomplete token counts on a successful request. */
+                    missing_tokens: string[];
+                    /** Format: int64 */
+                    tokens: number | null;
+                };
                 tasks_planned: number | null;
                 tasks_verified: number | null;
                 waits: {

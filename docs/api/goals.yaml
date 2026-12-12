@@ -375,6 +375,19 @@ components:
             purpose: { type: string, nullable: true }
             area: { type: string, nullable: true }
             direction: { type: string }
+            receipt:
+              type: object
+              description: Model calls on goal reads. Missing entries name a run ID or a goal turn ID. A null total means no call reported that measure.
+              additionalProperties: false
+              required: [tokens, cost, at_least, failed_calls, missing_price, missing_tokens, missing_sessions]
+              properties:
+                tokens: { type: integer, format: int64, nullable: true }
+                cost: { type: number, nullable: true }
+                at_least: { type: boolean, description: The reported cost is a lower bound because a price or session is missing. }
+                failed_calls: { type: integer, format: int64 }
+                missing_price: { type: array, items: { type: string, format: uuid } }
+                missing_tokens: { type: array, description: Runs or turns with incomplete token counts on a successful request., items: { type: string, format: uuid } }
+                missing_sessions: { type: array, items: { type: string, format: uuid } }
             decided: { type: array, items: { type: string } }
             decisions:
               type: array

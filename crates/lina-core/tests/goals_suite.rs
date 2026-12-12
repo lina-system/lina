@@ -60,6 +60,8 @@ mod node_invite;
 mod pairing;
 #[path = "goals_suite/push.rs"]
 mod push;
+#[path = "goals_suite/receipt.rs"]
+mod receipt;
 #[path = "goals_suite/routine.rs"]
 mod routine;
 #[path = "goals_suite/run_note.rs"]

@@ -181,18 +181,24 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         finished: (query(&uri, "final").as_deref() == Some("true")).then_some(limit),
         hold: app.hold,
     };
-    let items = app
+    let mut items = app
         .shared(async |tx| goals::items(tx, &filter).await)
         .await?;
+    super::receipt::attach(&app.services.store, &mut items)
+        .await
+        .map_err(Refusal::store)?;
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
-    let item = app
+    let mut item = app
         .shared(async |tx| goals::item(tx, id, app.hold).await)
         .await?
         .ok_or_else(unknown_item)?;
+    super::receipt::attach(&app.services.store, std::slice::from_mut(&mut item))
+        .await
+        .map_err(Refusal::store)?;
     Ok(tagged(&headers, &json!(item)))
 }
 
