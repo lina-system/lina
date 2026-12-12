@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { AgentTalkEvent, AgentTalkHistory, Item, TalkRequest, ToolStep } from "../api/client";
+import { type AgentTalkEvent, type AgentTalkHistory, type Item, sentMessageId, type TalkRequest, type ToolStep } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
 import { readJson, writeJson } from "../data/storage";
 import { Markdown, plainLine } from "../markdown";
@@ -701,7 +701,7 @@ async function deliver(source: Source, agent: string, box: Outbox, turn: Sent, r
   let result = await source.agentTalk(agent, request);
   if (!result.ok && result.code === "id_in_use") result = await source.agentTalk(agent, (turn.request = { ...request, id: crypto.randomUUID() }));
   if (!result.ok) {
-    if (result.status === 0) { turn.state = "unsent"; box.window?.redraw(); return; }
+    if (result.status === 0) { turn.state = "unsent"; box.window?.redraw(); box.window?.reread(); return; }
     box.turns.splice(box.turns.indexOf(turn), 1);
     if (box.revision === rowAt) keepLastLine(source, agent, held);
     const refusal = talkError(result), attached = turn.attached ?? NO_ATTACHED;
@@ -715,7 +715,7 @@ async function deliver(source: Source, agent: string, box: Outbox, turn: Sent, r
   let heard = false;
   try { for await (const event of result.events) { heard = true; applyStreamEvent(source, agent, box, turn, message, event, state); } }
   catch (reason) { state.failed = true; console.warn("agent talk stream ended early", reason); }
-  if (!heard) { Object.assign(turn, { state: "unsent", bubbles: [], from: null }); box.window?.redraw(); return; }
+  if (!heard) { Object.assign(turn, { state: "unsent", bubbles: [], from: null }); box.window?.redraw(); box.window?.reread(); return; }
   finalizeTurn(source, agent, box, turn, message, state.failed, state.cancelled);
 }
 
@@ -763,6 +763,8 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
       const drop = (list: readonly Sent[]) => { for (const t of list) boxNow.turns.splice(boxNow.turns.indexOf(t), 1); };
       const dropped = nextFlight.streaming || nextFlight.queued ? [] : boxNow.turns.filter((t) => t.restored && t.id !== null && !ids.has(t.id));
       drop(dropped);
+      // A message nobody answered that the history holds did reach the core: the history's entry is the message, with the reply it has.
+      drop(boxNow.turns.filter((t) => t.state === "unsent" && t.request?.id !== undefined && ids.has(sentMessageId(agent, t.request.id))));
       keepSteers(agent, keptSteers(agent).filter((s) => !ids.has(s.id) && !dropped.some((t) => t.id === s.id)));
       const confirmed = withTurns(kept, number, boxNow.turns, stillPacing).confirmed;
       heldByPace.current = withTurns(kept, number, boxNow.turns).confirmed.length > confirmed.length;

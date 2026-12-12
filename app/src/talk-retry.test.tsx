@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { AgentTalkEvent, AgentTalkHistory, TalkRequest } from "./api/client";
+import { sentMessageId, type AgentTalkEvent, type AgentTalkHistory, type TalkRequest } from "./api/client";
 import type { AgentTalkResult } from "./data/source";
 import { SyntheticSource } from "./data/synthetic-source";
 import { keptLines, threadOf } from "./screens/talk";
@@ -93,19 +93,26 @@ describe("a message carries an id the client made, and a send again reuses it", 
     expect(box.getAllByTestId("talk-mine").at(-1)!.querySelector("[data-testid=talk-picture]")).toBeTruthy();
   });
 
-  test("when the first attempt had arrived the core answers duplicate: the message shows once with the reply the history gives", async () => {
-    const { source, root, box, bodies, flush, mineTexts, resend } = await open([], new SyntheticSource({ talk: "lost" }));
+  test("when the first attempt had arrived and the history does not show it yet, the button ends in duplicate: the message shows once with the history's reply", async () => {
+    const source = new SyntheticSource({ talk: "arrived" }), real = source.agentTalkHistory.bind(source);
+    let hidden = true;
+    // The core took the message, but the page's reads do not show it until the test lets them.
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => {
+      const read = await real(agent);
+      return hidden && read.kind === "data" ? { ...read, data: { ...read.data, messages: read.data.messages.filter((m) => !m.id?.startsWith("agent:")) } } : read;
+    });
+    const { source: same, root, box, bodies, flush, mineTexts, resend } = await open([], source);
     sendTalk(root, "오늘 어디까지 했어요?"); await flush();
     expect(box.getByTestId("talk-unsent")).toBeTruthy();
 
-    resend(); await flush(3_000);
+    hidden = false; resend(); await flush(3_000);
     expect(bodies).toHaveLength(2);
     expect(bodies[1].id).toBe(bodies[0].id);
     expect(mineTexts()).toEqual(["어디까지 왔어요?", "오늘 어디까지 했어요?"]);
     expect([box.queryByTestId("talk-unsent"), box.queryByTestId("write-error"), box.queryByTestId("talk-live")]).toEqual([null, null, null]);
     expect(box.getAllByTestId("talk-reply").map((each) => each.textContent).at(-1)).toContain("알려 드릴게요.");
     expect(box.getAllByTestId("talk-reply")).toHaveLength(2);
-    expect(source.agentTalks.get("ag-1")?.filter((each) => each.role === "user" && each.text === "오늘 어디까지 했어요?")).toHaveLength(1);
+    expect(same.agentTalks.get("ag-1")?.filter((each) => each.role === "user" && each.text === "오늘 어디까지 했어요?")).toHaveLength(1);
   });
 
   test("an id the core says names something else is replaced once and the message goes out by itself", async () => {
@@ -144,6 +151,43 @@ describe("a message carries an id the client made, and a send again reuses it", 
     expect(field.value).toBe("그 사이에 쓴 글");
     expect(mine().at(-1)!.getAttribute("data-state")).toBe("unsent");
     expect(box.getByRole("button", { name: W.send }).hasAttribute("disabled")).toBe(false);
+  });
+});
+
+describe("an unsent message and the history", () => {
+  test("the message id is the agent and the client id as 32 lowercase hex digits", () => {
+    expect(sentMessageId("ag-1", "0B9D1F8E-6A52-4C1E-9D3B-7F2A4C5E8B10")).toBe("agent:ag-1:0b9d1f8e6a524c1e9d3b7f2a4c5e8b10");
+  });
+
+  test("a history that holds it makes it the message: one bubble, no mark, no button, the reply as the history gives it, and nothing posted again", async () => {
+    const { root, box, bodies, flush, mineTexts } = await open([], new SyntheticSource({ talk: "arrived" }));
+    sendTalk(root, "오늘 어디까지 했어요?"); await flush(3_000);
+    expect(bodies).toHaveLength(1);
+    expect(mineTexts()).toEqual(["어디까지 왔어요?", "오늘 어디까지 했어요?"]);
+    expect([box.queryByTestId("talk-unsent"), box.queryByTestId("talk-resend"), box.queryByTestId("write-error")]).toEqual([null, null, null]);
+    expect(box.getAllByTestId("talk-reply").map((each) => each.textContent).at(-1)).toContain("알려 드릴게요.");
+    expect(box.getAllByTestId("talk-reply")).toHaveLength(2);
+  });
+
+  test("a history that does not hold it leaves it unsent with its button, until a read shows the message", async () => {
+    class Core extends SyntheticSource {
+      take(text: string, id: string) {
+        const at = Date.now() / 1000;
+        this.agentTalks.get("ag-1")?.push({ id: sentMessageId("ag-1", id), role: "user", content: `[LINA app]\n${text}`, text, timestamp: at }, { id: "m-late", role: "assistant", content: "늦게 보인 답", timestamp: at + 1 });
+        this.talked("ag-1");
+      }
+    }
+    const source = new Core({ talk: "lost" }), { root, box, bodies, flush, mineTexts } = await open([], source);
+    sendTalk(root, "아직 안 보이는 말"); await flush(3_000);
+    expect(box.getByTestId("talk-unsent")).toBeTruthy();
+    expect(box.getByTestId("talk-resend")).toBeTruthy();
+    expect(mineTexts()).toEqual(["어디까지 왔어요?", "아직 안 보이는 말"]);
+
+    source.take("아직 안 보이는 말", bodies[0].id!); await flush(3_000); await flush(500);
+    expect(mineTexts()).toEqual(["어디까지 왔어요?", "아직 안 보이는 말"]);
+    expect([box.queryByTestId("talk-unsent"), box.queryByTestId("talk-resend")]).toEqual([null, null]);
+    expect(box.getAllByTestId("talk-reply").map((each) => each.textContent).at(-1)).toContain("늦게 보인 답");
+    expect(bodies).toHaveLength(1);
   });
 });
 

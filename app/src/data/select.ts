@@ -4,7 +4,7 @@ import type { SettingsModel, SettingsPatch } from "../api/client";
 import type { Source } from "./source";
 import { SyntheticSource, type SettingsScript, type StreamScript, type TalkScript } from "./synthetic-source";
 
-const TALK_SCRIPTS: readonly string[] = ["busy", "down", "none", "lost"] satisfies TalkScript[];
+const TALK_SCRIPTS: readonly string[] = ["busy", "down", "none", "lost", "arrived"] satisfies TalkScript[];
 const STREAM_SCRIPTS: readonly string[] = ["down", "drop", "resync", "token", "talk"] satisfies StreamScript[];
 const SETTINGS_SCRIPTS: readonly string[] = ["readonly", "empty", "stale", "race", "models-down", "many-warnings"] satisfies SettingsScript[];
 

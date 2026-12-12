@@ -1,4 +1,4 @@
-import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
@@ -17,8 +17,8 @@ export const SYNTHETIC_PUSH_KEY = "BPkTOtYKP-jDfBYNqtOrQaKFX_KfJI3EtwD82LPKIPadv
 
 export type SettingsScript = SettingsVariant | "stale" | "race";
 export type TalkRefusal = "busy" | "down" | "none";
-/** `lost` is no refusal: the first send of the page reaches the scene and is answered, but the page gets no answer, as when a link drops. */
-export type TalkScript = TalkRefusal | "lost";
+/** Neither is a refusal: the page gets no answer to its first send, as when a link drops. With `lost` the scene never saw the message; with `arrived` it took the message and answered it in full. */
+export type TalkScript = TalkRefusal | "lost" | "arrived";
 export type StreamScript = "ok" | "down" | "drop" | "resync" | "token" | "talk";
 
 const NOT_THE_READ: WriteResult<never> = { ok: false, status: 412, detail: null };
@@ -145,12 +145,12 @@ const cancelledFrames = (session: string, run: string, ts: number): AgentTalkEve
   { event: "done", data: { session_id: session, run_id: run, seq: 2, ts } },
 ];
 
-export function syntheticAgentTalkFrames(agent: string, message: string, ts: number, suffix = ""): AgentTalkEvent[] {
+export function syntheticAgentTalkFrames(agent: string, message: string, ts: number, suffix = "", userId = `user-${agent}-${ts}${suffix}`): AgentTalkEvent[] {
   const session = `app-${agent}`, run = `run-${agent}-${ts}${suffix}`, messageId = `msg-${agent}-${ts}${suffix}`;
   let seq = 0;
   const frame = () => ({ session_id: session, run_id: run, seq: (seq += 1), ts });
   return [
-    { event: "talk.started", data: { agent, session_id: session, message_id: `user-${agent}-${ts}${suffix}` } },
+    { event: "talk.started", data: { agent, session_id: session, message_id: userId } },
     { event: "run.started", data: { ...frame(), user_message: { role: "user", content: message } } },
     { event: "message.started", data: { ...frame(), message: { id: messageId, role: "assistant" } } },
     ...AGENT_REPLY_DELTAS.map((delta): AgentTalkEvent => ({ event: "assistant.delta", data: { ...frame(), message_id: messageId, delta } })),
@@ -232,7 +232,7 @@ export class SyntheticSource implements Source {
   private readonly served = new Map<string, number>();
   private readonly connections = new Set<Connection>();
   private readonly talkRefusal: TalkRefusal | null;
-  private talkLost: boolean;
+  private talkLoses: "lost" | "arrived" | null;
   private readonly reportsDemo: boolean;
   private readonly todoCards: boolean;
   private readonly cardsDemo: boolean;
@@ -258,7 +258,7 @@ export class SyntheticSource implements Source {
     this.reportsDemo = options.reports ?? false; this.todoCards = options.todoList ?? false; this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.attachedDemo = options.attached ?? false;
     this.layoutDemo = options.layout ?? false;
     this.longDemo = options.long ?? false;
-    this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; this.talkRefusal = options.talk === "lost" ? null : (options.talk ?? null); this.talkLost = options.talk === "lost";
+    this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; const script = options.talk ?? null; this.talkLoses = script === "lost" || script === "arrived" ? script : null; this.talkRefusal = this.talkLoses ? null : script as TalkRefusal | null;
     this.push = { enabled: !options.pushOff, subscriptions: new Map(), saves: 0, removes: 0 };
     this.script = options.live ?? "ok"; this.streamDown = this.script === "down";
     const scene = options.scene ?? generateScene(options.seed ?? SYNTHETIC_SEED, {
@@ -392,12 +392,14 @@ export class SyntheticSource implements Source {
     await before?.(checked.message);
     const ahead = sceneMap(talkLanes, this.scene).get(agent);
     if (ahead) return { ok: true, events: this.followAgent(agent, checked, ahead, body.after_this, signal, body.id) };
-    const at = nowSeconds(), userId = `user-${agent}-${at}${suffix}`, frames = syntheticAgentTalkFrames(agent, checked.message, at, suffix);
+    const at = nowSeconds(), userId = body.id === undefined ? `user-${agent}-${at}${suffix}` : sentMessageId(agent, body.id), frames = syntheticAgentTalkFrames(agent, checked.message, at, suffix, userId);
+    const losing = persist ? this.talkLoses : null;
+    if (losing) this.talkLoses = null;
+    if (losing === "lost") return { ok: false, status: 0, code: null };
     if (body.id !== undefined) taken.set(body.id, { agent, messageId: userId });
     const onFrame = persist ? (frame: AgentTalkEvent) => this.keepReply(agent, userId, checked, at, frame) : undefined;
-    if (persist && this.talkLost) {
+    if (losing === "arrived") {
       // The core took the message and answered it in full; only the answer never reached the page, so no change is told either.
-      this.talkLost = false;
       for (const frame of frames) onFrame?.(frame);
       return { ok: false, status: 0, code: null };
     }
@@ -520,8 +522,8 @@ export class SyntheticSource implements Source {
   }
 
   private followAgent(agent: string, said: Said, ahead: TalkLane, afterThis: boolean, signal?: AbortSignal, id?: string): AsyncGenerator<AgentTalkEvent> {
-    const at = nowSeconds(), suffix = `-${(this.talkSerial += 1)}`, frames = syntheticAgentTalkFrames(agent, said.message, at, suffix), started = frames[0];
-    const userId = started.event === "talk.started" ? started.data.message_id ?? `user-${agent}-${at}${suffix}` : `user-${agent}-${at}${suffix}`;
+    const at = nowSeconds(), suffix = `-${(this.talkSerial += 1)}`, userId = id === undefined ? `user-${agent}-${at}${suffix}` : sentMessageId(agent, id);
+    const frames = syntheticAgentTalkFrames(agent, said.message, at, suffix, userId), started = frames[0];
     if (id !== undefined) this.takenIds.set(id, { agent, messageId: userId });
     if (!afterThis) return (async function* () {
       if (started.event === "talk.started") yield { ...started, data: { ...started.data, message_id: userId, delivery: "steered" } };
