@@ -95,6 +95,7 @@ export interface components {
             agents: components["schemas"]["AgentCard"][];
         };
         AgentSettings: {
+            reasoning_effort: string;
             relationship: string;
             taste_summary?: string;
             timezone: string;

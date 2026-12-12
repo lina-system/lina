@@ -417,7 +417,8 @@ async fn a_patch_of_any_subset_and_owner_gate_work_without_adding_agents() {
             .as_str()
             .is_some_and(|line| !line.is_empty())
     );
-    assert_eq!(settings.as_object().unwrap().len(), 2);
+    assert_eq!(settings["reasoning_effort"], "low");
+    assert_eq!(settings.as_object().unwrap().len(), 3);
     assert_eq!(e.call(Method::GET, p, a, None).await.0, 403);
     let (st, _) = e.call(Method::PATCH, p, a, Some(&spec)).await;
     assert!(st == 403 && e.alpha_shown().await == body);
@@ -426,6 +427,30 @@ async fn a_patch_of_any_subset_and_owner_gate_work_without_adding_agents() {
     assert!(st == 404 && ans["error"]["code"] == "unknown_agent");
     let agents = e.ocall(Method::GET, "/agents", None).await.1;
     assert!(agents["agents"].as_array().unwrap().len() == 1);
+}
+
+#[tokio::test]
+async fn a_patch_without_a_model_keeps_the_stored_depth_on_the_owner_view_only() {
+    let e = Env::owner("depth_without_model", &[], Vec::new(), false);
+    e.db.lina_core(&["agent", "set", "alpha", "--reasoning-effort", "high"]);
+    let path = "/agents/alpha";
+    let depth = async || e.ocall(Method::GET, path, None).await.1["reasoning_effort"].clone();
+    assert_eq!(depth().await, "high");
+    let (st, card) = e.patch(json!({"specialty": "Notes"})).await;
+    assert_eq!(st, 200);
+    assert!(card["model"].is_null() && card["reasoning_effort"].is_null());
+    assert_eq!(depth().await, "high");
+    for value in ["low", "none", "medium"] {
+        assert_eq!(e.patch(json!({"reasoning_effort": value})).await.0, 200);
+        assert_eq!(depth().await, value);
+        assert!(e.alpha_shown().await["reasoning_effort"].is_null());
+    }
+    assert_eq!(e.patch(json!({"reasoning_effort": ""})).await.0, 400);
+    assert_eq!(depth().await, "medium");
+    assert_eq!(
+        e.call(Method::GET, path, Some(OTHER_ADDRESS), None).await.0,
+        403
+    );
 }
 
 #[tokio::test]

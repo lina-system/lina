@@ -41,9 +41,10 @@ components:
     AgentSettings:
       type: object
       additionalProperties: false
-      required: [timezone, relationship]
+      required: [timezone, reasoning_effort, relationship]
       properties:
         timezone: {type: string}
+        reasoning_effort: {type: string, minLength: 1}
         relationship: {type: string, minLength: 1}
         taste_summary: {type: string, minLength: 1}
     AgentCard:

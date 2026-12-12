@@ -35,15 +35,15 @@ const fields = [
   ["model", W.defaultRunner], ["reasoning_effort", W.effort], ["timezone", W.timezone],
 ] as const satisfies readonly [keyof AgentChange, string][];
 
-function values(card: AgentCard, timezone: string): Required<AgentChange> {
-  return { display_name: card.name, color: card.color ?? "", specialty: card.specialty, model: card.model ?? "", reasoning_effort: card.reasoning_effort ?? "", timezone };
+function values(card: AgentCard, { timezone, reasoning_effort }: Pick<AgentSettings, "timezone" | "reasoning_effort">): Required<AgentChange> {
+  return { display_name: card.name, color: card.color ?? "", specialty: card.specialty, model: card.model ?? "", reasoning_effort, timezone };
 }
 
 type Save = { kind: "idle" | "saving" } | { kind: "refused"; detail: string };
 
 function Editor({ card, settings }: { card: AgentCard; settings: AgentSettings }) {
   const { store } = useApp(), side = useSideNav();
-  const [saved, setSaved] = useState(() => values(card, settings.timezone));
+  const [saved, setSaved] = useState(() => values(card, settings));
   const [draft, setDraft] = useState(saved), [save, setSave] = useState<Save>({ kind: "idle" });
   const saveButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -57,7 +57,7 @@ function Editor({ card, settings }: { card: AgentCard; settings: AgentSettings }
     setSave({ kind: "saving" });
     const result = await store.write((source) => source.patchAgent(card.id, patch));
     if (!result.ok) return setSave({ kind: "refused", detail: result.detail ?? W.saveFailed });
-    const written = values(result.data, draft.timezone);
+    const written = values(result.data, draft);
     setSaved(written); setDraft(written); setSave({ kind: "idle" });
   }
   function talk() {
