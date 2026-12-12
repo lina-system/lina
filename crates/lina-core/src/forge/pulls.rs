@@ -189,8 +189,9 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
 }
 
 /// Opens a pull request for each ended code run on a repository of the forge that is an area's, and ends the run's
-/// check by what it reported and the checks of its head. A run of any other repository stays as it is. A failure is no verdict: nothing is
-/// recorded and the next pass tries again, and `failed` keeps what each run's last pass said so a message is told once.
+/// check by what it reported and the checks of its head. A run of any other repository stays as it is. A failure is no
+/// verdict: nothing is recorded and the next pass tries again, and `failed` keeps what each run's last pass said so a
+/// message is told once.
 pub async fn drive(store: &Store, forge: &Git, failed: &mut HashMap<RunId, String>) {
     let (runs, areas) = shared_or(store, async |tx| {
         Ok((
