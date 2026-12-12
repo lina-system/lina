@@ -1,5 +1,5 @@
-//! A code task's branch as the person's client reads it (lina#600): its repository, its name, the commit a run last
-//! pushed, and the command that opens that commit on the person's own Mac.
+//! A code task's branch (lina#600): what the person's client reads of it (its repository, its name, the commit a run
+//! last pushed and the command that opens that commit on their own Mac), and which side holds it.
 
 use std::time::Duration;
 
@@ -39,14 +39,9 @@ pub enum Moved {
     Refused,
 }
 
-async fn moved(tx: &Transaction<'_>, task: TaskId, hit: bool) -> Result<Moved, StoreError> {
-    Ok(if hit {
-        Moved::Moved
-    } else if query_opt_col::<Uuid>(tx, TASK_GOAL, &[&task.0]).await?.is_some() {
-        Moved::Refused
-    } else {
-        Moved::Unknown
-    })
+async fn not_moved(tx: &Transaction<'_>, task: TaskId) -> Result<Moved, StoreError> {
+    let known = query_opt_col::<Uuid>(tx, TASK_GOAL, &[&task.0]).await?.is_some();
+    Ok(if known { Moved::Refused } else { Moved::Unknown })
 }
 
 /// The person takes the branch: the task's queued or running run is cancelled, so its node is told to stop on its
@@ -54,7 +49,7 @@ async fn moved(tx: &Transaction<'_>, task: TaskId, hit: bool) -> Result<Moved, S
 pub async fn branch_take_over(tx: &Transaction<'_>, task: TaskId) -> Result<Moved, StoreError> {
     lock(tx).await?;
     let Some(goal) = query_opt_col::<Uuid>(tx, TAKE, &[&task.0]).await? else {
-        return moved(tx, task, false).await;
+        return not_moved(tx, task).await;
     };
     for row in tx.query(LIVE, &[&task.0]).await? {
         run::cancel(tx, RunId(row.get(0))).await?;
@@ -67,7 +62,7 @@ pub async fn branch_take_over(tx: &Transaction<'_>, task: TaskId) -> Result<Move
 pub async fn branch_hand_back(tx: &Transaction<'_>, task: TaskId) -> Result<Moved, StoreError> {
     lock(tx).await?;
     let Some(row) = tx.query_opt(HANDABLE, &[&task.0]).await? else {
-        return moved(tx, task, false).await;
+        return not_moved(tx, task).await;
     };
     tx.execute(HAND, &[&task.0]).await?;
     let brief = drive::brief(tx, task, row.get::<_, &str>(0), None).await?;
@@ -124,7 +119,7 @@ pub async fn run_pushed(
     Ok(true)
 }
 
-pub fn name(task: Uuid) -> String {
+fn name(task: Uuid) -> String {
     format!("lina/{task}")
 }
 
