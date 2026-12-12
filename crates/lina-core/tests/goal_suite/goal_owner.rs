@@ -245,3 +245,36 @@ async fn two_goals_opened_from_one_message_each_cite_it() {
         );
     }
 }
+
+/// A direction as the playbook of a method asks for it, invented: what to reach, what done looks like, the proof to
+/// bring, and the outward steps.
+const HANDOFF: &str = "Reach: a list of every broken link in the handbook.
+Done when: each page was opened once and the list names the page of each broken link.
+Proof: the command that checked the links, with its output.
+Outward steps: none. Ask before any edit.";
+
+#[tokio::test]
+async fn a_goal_opened_with_a_method_and_a_target_tells_its_session_the_whole_handoff() {
+    let (db, _s) = store("goal_owner_handoff").await;
+    let open = json!({
+        "title": "Check the handbook links", "purpose": "The handbook goes out next week",
+        "direction": HANDOFF, "how": "verify", "what": "document",
+    });
+    let m = Magpie::answering(move |req| match (session(req), tool_results_count(req)) {
+        ("app", 0) => call("goal_open", open.clone()),
+        ("app", _) => text(TOLD),
+        (_, 0) => planned(json!([])),
+        _ => text("Planned."),
+    });
+    let core = driver(&db, &m);
+    talk(&core, "Check the links of the handbook.").await;
+    until("the goal's session did not ask the model", async || {
+        !asked(&m, "goal").is_empty()
+    })
+    .await;
+    let first = joined(&asked(&m, "goal")[0]);
+    assert!(first.contains("Goal: Check the handbook links"), "{first}");
+    for line in HANDOFF.lines() {
+        assert!(first.contains(line), "{line}\n{first}");
+    }
+}
