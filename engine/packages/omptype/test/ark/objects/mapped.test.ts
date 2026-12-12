@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype/ark";
+import { type } from "@lina-engine/schema/ark";
 import type { Eq } from "../type-assert";
 
 const Original = type({ "foo?": "string", bar: "number", baz: { inner: "string" } });

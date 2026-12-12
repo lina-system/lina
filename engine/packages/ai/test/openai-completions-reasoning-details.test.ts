@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { completionsDropsOwnThinking, convertMessages } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai/types";
-import { removeDsmlToolMarkupLeak } from "@oh-my-pi/pi-ai/utils/dsml-leak";
+import { completionsDropsOwnThinking, convertMessages } from "@lina-engine/ai/providers/openai-completions";
+import { withCredentialRedaction } from "@lina-engine/ai/providers/transform-messages";
+import type { AssistantMessage, Model } from "@lina-engine/ai/types";
+import { removeDsmlToolMarkupLeak } from "@lina-engine/ai/utils/dsml-leak";
 import {
 	assistantMessage,
 	chunk,

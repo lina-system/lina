@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { kiloModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import { kiloModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
 import { discoverById, listFetch } from "./helpers/ucatalog2";
 
 it("prices rows from the gateway's per-token pricing and leaves router-priced rows unpriced", async () => {

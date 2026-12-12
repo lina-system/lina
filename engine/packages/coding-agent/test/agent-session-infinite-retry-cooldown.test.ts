@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import type { AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import type { AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
 import { useSessionHarness } from "./helpers/agent-session-9";
 import { mockSchedulerWaitWithClock } from "./helpers/mock-scheduler-clock";
 

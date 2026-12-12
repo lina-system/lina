@@ -1,9 +1,9 @@
 import { testModel } from "./helpers/uai2";
 import { describe, expect, it } from "bun:test";
-import { ANTHROPIC_THINKING, streamSimple } from "@oh-my-pi/pi-ai/stream";
-import type { Context, FetchImpl, Model } from "@oh-my-pi/pi-ai/types";
+import { ANTHROPIC_THINKING, streamSimple } from "@lina-engine/ai/stream";
+import type { Context, FetchImpl, Model } from "@lina-engine/ai/types";
 import { simplePayload } from "./helpers/uai4";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
+import { Effort } from "@lina-engine/catalog/effort";
 
 const context: Context = {
 	systemPrompt: ["Summarize the conversation."],

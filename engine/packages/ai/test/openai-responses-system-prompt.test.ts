@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, expect, it } from "bun:test";
-import { configureCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import type { Model, ModelSpec } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { configureCredentialRedaction } from "@lina-engine/ai/providers/transform-messages";
+import type { Model, ModelSpec } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { captureRequest } from "./helpers/tai4";
 
 beforeAll(() => configureCredentialRedaction(true));

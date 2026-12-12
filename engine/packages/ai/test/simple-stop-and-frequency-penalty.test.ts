@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import type { Api, Context, Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai/types";
+import { streamSimple } from "@lina-engine/ai/stream";
+import type { Api, Context, Model, SimpleStreamOptions } from "@lina-engine/ai/types";
 import {
 	anthropicChunks,
 	type CapturedRequest,

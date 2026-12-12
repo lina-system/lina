@@ -3,10 +3,10 @@ import {
 	hasResolvableTranscript,
 	registerArtifactsDir,
 	resetRegisteredArtifactDirsForTests,
-} from "@oh-my-pi/pi-coding-agent/internal-urls/registry-helpers";
-import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/internal-urls/registry-helpers";
+import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { TempDir } from "@lina-engine/utils";
 
 function reset() {
 	AgentRegistry.resetGlobalForTests();

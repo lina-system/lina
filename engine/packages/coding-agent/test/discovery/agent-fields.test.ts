@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { Effort } from "@oh-my-pi/pi-ai";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { parseAgentFields } from "@oh-my-pi/pi-coding-agent/discovery/helpers";
-import { AUTO_THINKING } from "@oh-my-pi/pi-coding-agent/thinking/levels";
-import { resolveBuiltinToolPlan } from "@oh-my-pi/pi-coding-agent/tools";
+import { Effort } from "@lina-engine/ai";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { parseAgentFields } from "@lina-engine/coding-agent/discovery/helpers";
+import { AUTO_THINKING } from "@lina-engine/coding-agent/thinking/levels";
+import { resolveBuiltinToolPlan } from "@lina-engine/coding-agent/tools";
 
 const parse = (fields: Record<string, unknown>) => parseAgentFields({ name: "agent", description: "desc", ...fields });
 

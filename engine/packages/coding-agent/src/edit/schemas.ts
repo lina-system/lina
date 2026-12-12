@@ -1,4 +1,4 @@
-import { type } from "@oh-my-pi/omptype";
+import { type } from "@lina-engine/schema";
 
 export const replaceEditSchema = type({
 	path: "string",

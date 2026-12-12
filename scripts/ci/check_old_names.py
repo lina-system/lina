@@ -34,6 +34,12 @@ class Rule(NamedTuple):
 
 
 RULES = [
+    Rule("engine package", re.compile(r'@oh-my-pi/(?:pi-(?:agent(?:-core)?|ai|catalog|coding-agent|natives|utils|wire)|omptype)\b|"name"\s*:\s*"omp"'),
+         "use lina-engine and its @lina-engine workspace packages"),
+    Rule("engine variable", re.compile(r"\b(?:PI_NATIVES_DIR|OMP_NATIVE_CARGO_PROFILE)\b"),
+         "use LINA_ENGINE_NATIVES_DIR or LINA_ENGINE_NATIVE_CARGO_PROFILE"),
+    Rule("engine state", re.compile(r'''(?:\bstate|XDG_STATE_HOME)(?:/|["']?,\s*["'])omp\b'''),
+         "the engine stores state under state/lina-engine"),
     Rule("program", re.compile(r"lina-runner|lina_runner|LINA_RUNNER|runner_tools|runner_suite|serve/runner|(?i:\brunner protocol\b)"),
          "the program is lina-node (docs/core/nodes.md)"),
     Rule("worker", re.compile(r"lina-worker|lina_worker|LINA_WORKER|LINA Worker(?= \(| machines?\b| programs?\b| /)"),
@@ -76,6 +82,19 @@ SKIPPED = re.compile(
 
 # A file that names an old name on purpose: the kinds it may hold, and why.
 ALLOWED = {
+    # The rename script matches the old strings. Upgrades and their tests need the old path.
+    "scripts/rename-engine.mjs": {"engine package", "engine variable", "engine state"},
+    "engine/lina/state.ts": {"engine state"},
+    "engine/lina/test/state.test.ts": {"engine state"},
+    "engine/lina/test/legacy-natives.test.ts": {"engine variable"},
+    "docs/core/engine.md": {"engine state"},
+    # These notices and recorded token and session inputs retain the original text.
+    "engine/packages/coding-agent/THIRD-PARTY-NOTICES.txt": {"engine package"},
+    "engine/packages/natives/THIRD-PARTY-NOTICES.txt": {"engine package"},
+    "engine/crates/natives/src/utok/claude/testdata/fixtures.json": {"engine package"},
+    "engine/packages/ai/test/fixtures/harmony-leak-corpus.json": {"engine package"},
+    "engine/packages/coding-agent/test/fixtures/before-compaction.jsonl": {"engine package"},
+    "engine/packages/coding-agent/test/fixtures/large-session.jsonl": {"engine package"},
     # The node program moves the folder and the marker the earlier program wrote.
     "crates/lina-core/src/bin/lina-node/main.rs": {"program"},
     "crates/lina-core/src/bin/lina-node/skills.rs": {"program"},
@@ -115,7 +134,7 @@ def store_rule(root: Path) -> Rule | None:
 
 
 def skipped(path: str) -> bool:
-    if SKIPPED.match(path):
+    if path != "engine/bun.lock" and SKIPPED.match(path):
         return True
     if path.startswith(MIGRATIONS):
         number = path[len(MIGRATIONS):][:4]

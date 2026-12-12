@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { toModelSpec } from "@oh-my-pi/pi-catalog/provider-models/bundled-references";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { toModelSpec } from "@lina-engine/catalog/provider-models/bundled-references";
 import { reachesBudgetedHost, reachesOfficialEndpoint } from "../src/providers/anthropic-state";
 import type { Model, ModelSpec } from "../src/types";
 

@@ -3,7 +3,7 @@ import {
 	type ConflictEntry,
 	type ConflictScope,
 	renderConflictRegion,
-} from "@oh-my-pi/pi-coding-agent/tools/conflict-region";
+} from "@lina-engine/coding-agent/tools/conflict-region";
 import {
 	ConflictHistory,
 	type ConflictReplacement,
@@ -13,8 +13,8 @@ import {
 	recoverConflictUriPrefix,
 	scanConflictLines,
 	spliceConflict,
-} from "@oh-my-pi/pi-coding-agent/tools/conflict-detect";
-import { ToolError } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
+} from "@lina-engine/coding-agent/tools/conflict-detect";
+import { ToolError } from "@lina-engine/coding-agent/tools/tool-errors";
 
 /** Replacement lines the caller typed in full, with no token expansion. */
 function typed(lines: string[]): ConflictReplacement {

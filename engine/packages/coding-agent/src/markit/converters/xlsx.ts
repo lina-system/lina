@@ -2,7 +2,7 @@
 
 import { type ConversionResult, type Converter, type StreamInfo, streamMatches } from "../types";
 import { createConverterXmlParser } from "./xml";
-import { ZipPackage } from "@oh-my-pi/pi-utils/ar";
+import { ZipPackage } from "@lina-engine/utils/ar";
 
 const EXTENSIONS = [".xlsx"];
 const MIMETYPES = ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"];

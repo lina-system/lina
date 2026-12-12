@@ -3,8 +3,8 @@
 // replayed on every request, 400'ing the session. `transformMessages` is the
 // canonical sanitize boundary every provider passes through.
 import { describe, expect, it } from "bun:test";
-import { transformMessages } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import type { AssistantMessage, Message, Model, ToolCall } from "@oh-my-pi/pi-ai/types";
+import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
+import type { AssistantMessage, Message, Model, ToolCall } from "@lina-engine/ai/types";
 import { assistantMessage, testModel, toolResultMessage } from "./helpers/uai2";
 
 const model = testModel("anthropic-messages", "anthropic", "claude-sonnet-4-5", {

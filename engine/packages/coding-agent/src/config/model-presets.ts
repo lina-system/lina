@@ -10,13 +10,13 @@
  * `--config` overlay, a project config in global mode, or the global config in
  * project mode) are reported back instead of being silently kept.
  */
-import type { Model } from "@oh-my-pi/pi-ai";
-import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import type { Model } from "@lina-engine/ai";
+import { ThinkingLevel } from "@lina-engine/agent-core";
+import { THINKING_EFFORTS } from "@lina-engine/catalog/effort";
 import { AUTO_THINKING, parseConfiguredThinkingLevel } from "../thinking/levels";
 import { type ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { ModelRoleLookup } from "./model-roles";
-import { errorMessage, isRecord } from "@oh-my-pi/pi-utils";
+import { errorMessage, isRecord } from "@lina-engine/utils";
 import type { AgentSession } from "../session/agent-session";
 import { cfgDefaultThinkingLevel } from "../session/settings";
 import { pickDefaultAvailableModel, resolveModelRoleValue, scopeAllowList } from "./model-resolver";

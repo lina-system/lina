@@ -8,7 +8,7 @@ import type {
 	ServiceTierByFamily,
 	TextContent,
 	Usage,
-} from "@oh-my-pi/pi-ai";
+} from "@lina-engine/ai";
 import {
 	$env,
 	directoryIsEnterable,
@@ -27,7 +27,7 @@ import {
 	stringifyJson,
 	toError,
 	withLoopPhase,
-} from "@oh-my-pi/pi-utils";
+} from "@lina-engine/utils";
 import { isTaskToolDetails } from "../task/task-details";
 import { isUserRequestEntry } from "./transcript/transcript-entry";
 import { sessionHeaderFromPrefix } from "./session-header-id";

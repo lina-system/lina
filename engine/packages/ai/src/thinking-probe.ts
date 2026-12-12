@@ -1,5 +1,5 @@
-import { Effort, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
-import { clampThinkingLevelForModel } from "@oh-my-pi/pi-catalog/model-thinking";
+import { Effort, THINKING_EFFORTS } from "@lina-engine/catalog/effort";
+import { clampThinkingLevelForModel } from "@lina-engine/catalog/model-thinking";
 import {
 	applyThinkingCapability,
 	readThinkingCapability,
@@ -10,8 +10,8 @@ import {
 	type ThinkingProbeAttempt,
 	type ThinkingProbeFormat,
 	writeThinkingCapability,
-} from "@oh-my-pi/pi-catalog/thinking-capability";
-import { $env, logger, untilAborted } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/thinking-capability";
+import { $env, logger, untilAborted } from "@lina-engine/utils";
 import * as AIError from "./error";
 import prompt from "./prompts/thinking-probe.md" with { type: "text" };
 import type { Api, Context, FetchImpl, Model, OpenAIReasoningDisableMode, SimpleStreamOptions } from "./types";

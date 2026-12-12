@@ -1,4 +1,4 @@
-import { formatDuration, formatBytes, sanitizeText, spillUrl, truncate } from "@oh-my-pi/pi-utils";
+import { formatDuration, formatBytes, sanitizeText, spillUrl, truncate } from "@lina-engine/utils";
 import type { AsyncJob } from "../async";
 import {
 	agentStaleNote,

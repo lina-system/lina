@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import {
 	createOpenAIEffortControlState,
 	planStableOpenAIEffort,
-} from "@oh-my-pi/pi-ai/providers/openai-configuration-update";
-import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
-import type { Context, FetchImpl, Model, ProviderSessionState } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import * as piUtils from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai/providers/openai-configuration-update";
+import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
+import type { Context, FetchImpl, Model, ProviderSessionState } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import type { ModelSpec } from "@lina-engine/catalog/types";
+import * as piUtils from "@lina-engine/utils";
 import { assistant as testAssistant, sseResponse } from "./helpers/uai5";
 
 /** Loose wire item for planner tests: replayed items carry output-only `status`/`id`. */

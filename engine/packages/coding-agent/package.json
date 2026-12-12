@@ -1,5 +1,5 @@
 {
-	"name": "@oh-my-pi/pi-coding-agent",
+	"name": "@lina-engine/coding-agent",
 	"version": "19.4.6",
 	"description": "Coding agent CLI with read, bash, edit, write tools and session management",
 	"keywords": [
@@ -225,13 +225,13 @@
 	},
 	"dependencies": {
 		"@babel/parser": "catalog:",
-		"@oh-my-pi/omptype": "catalog:",
-		"@oh-my-pi/pi-agent-core": "catalog:",
-		"@oh-my-pi/pi-ai": "catalog:",
-		"@oh-my-pi/pi-catalog": "catalog:",
-		"@oh-my-pi/pi-natives": "catalog:",
-		"@oh-my-pi/pi-utils": "catalog:",
-		"@oh-my-pi/pi-wire": "catalog:",
+		"@lina-engine/schema": "catalog:",
+		"@lina-engine/agent-core": "catalog:",
+		"@lina-engine/ai": "catalog:",
+		"@lina-engine/catalog": "catalog:",
+		"@lina-engine/natives": "catalog:",
+		"@lina-engine/utils": "catalog:",
+		"@lina-engine/wire": "catalog:",
 		"yaml": "catalog:"
 	},
 	"devDependencies": {

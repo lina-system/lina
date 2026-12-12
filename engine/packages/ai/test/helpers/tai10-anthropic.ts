@@ -1,6 +1,6 @@
-import type { AnthropicMessagesClientLike, AnthropicRequestOptions } from "@oh-my-pi/pi-ai/providers/anthropic-client";
-import type { AssistantMessage, Context, Model } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import type { AnthropicMessagesClientLike, AnthropicRequestOptions } from "@lina-engine/ai/providers/anthropic-client";
+import type { AssistantMessage, Context, Model } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
 import { waitForDelayOrAbort } from "./index";
 
 /** One Anthropic SSE event as the SDK yields it. */

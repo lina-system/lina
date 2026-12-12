@@ -1,6 +1,6 @@
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import { createCustomMessage } from "@oh-my-pi/pi-agent-core/compaction/messages";
-import type { ImageContent, MessageAttribution, TextContent } from "@oh-my-pi/pi-ai";
+import type { AgentMessage } from "@lina-engine/agent-core";
+import { createCustomMessage } from "@lina-engine/agent-core/compaction/messages";
+import type { ImageContent, MessageAttribution, TextContent } from "@lina-engine/ai";
 import {
 	type CustomMessage,
 	type CustomMessageContent,

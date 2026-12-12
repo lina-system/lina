@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { MODELS_DEV_PROVIDER_DESCRIPTORS, mapModelsDevToModels } from "@oh-my-pi/pi-catalog/provider-models";
+import { MODELS_DEV_PROVIDER_DESCRIPTORS, mapModelsDevToModels } from "@lina-engine/catalog/provider-models";
 
 // GovCloud needs a synthesized inference-profile selector for bare Claude IDs, not Nova.
 test("adds the GovCloud and EU Claude foundation profiles without synthesizing a Nova one", () => {

@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { FetchImpl } from "@oh-my-pi/pi-ai";
-import { buildDiscoveredModel, buildModel } from "@oh-my-pi/pi-catalog/build";
-import { COPILOT_API_HEADERS } from "@oh-my-pi/pi-catalog/wire/github-copilot";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import type { SearchParams } from "@oh-my-pi/pi-coding-agent/web/search/providers/base";
-import { searchAnthropic } from "@oh-my-pi/pi-coding-agent/web/search/providers/anthropic";
+import type { FetchImpl } from "@lina-engine/ai";
+import { buildDiscoveredModel, buildModel } from "@lina-engine/catalog/build";
+import { COPILOT_API_HEADERS } from "@lina-engine/catalog/wire/github-copilot";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import type { SearchParams } from "@lina-engine/coding-agent/web/search/providers/base";
+import { searchAnthropic } from "@lina-engine/coding-agent/web/search/providers/anthropic";
 import { createInMemoryAuthStorage } from "../../helpers/agent-session-setup";
 import { rejectionOf } from "../../helpers/rejection";
 

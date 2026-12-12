@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bifrostModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import { bifrostModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
 import { discoverById, listFetch } from "./helpers/ucatalog2";
 
 const discover = (rows: Record<string, unknown>[]) =>

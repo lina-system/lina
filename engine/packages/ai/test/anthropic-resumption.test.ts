@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import type { MessageCreateParams } from "@oh-my-pi/pi-ai/providers/anthropic-wire";
-import type { Context, FetchImpl } from "@oh-my-pi/pi-ai/types";
-import { requestBodyText } from "@oh-my-pi/pi-ai/utils/request-body";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import type { MessageCreateParams } from "@lina-engine/ai/providers/anthropic-wire";
+import type { Context, FetchImpl } from "@lina-engine/ai/types";
+import { requestBodyText } from "@lina-engine/ai/utils/request-body";
+import { buildModel } from "@lina-engine/catalog/build";
 import { withOfficialAnthropicEndpoint } from "./helpers";
 
 withOfficialAnthropicEndpoint();

@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, vi } from "bun:test";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import type { AgentMessage } from "@lina-engine/agent-core";
+import type { AssistantMessage } from "@lina-engine/ai";
+import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
+import type { AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
 import type { Subprocess } from "bun";
 import { createAssistantMessage } from "./agent-session-setup";
 

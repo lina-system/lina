@@ -8,8 +8,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type Rule, ruleCapability } from "@oh-my-pi/pi-coding-agent/capability/rule";
-import { loadCapability } from "@oh-my-pi/pi-coding-agent/discovery";
+import { type Rule, ruleCapability } from "@lina-engine/coding-agent/capability/rule";
+import { loadCapability } from "@lina-engine/coding-agent/discovery";
 import { loadProvider, useDiscoveryDirs, writeFile } from "../helpers/tcodingagen30-discovery-builtin";
 
 describe("RULES.md sticky rules", () => {

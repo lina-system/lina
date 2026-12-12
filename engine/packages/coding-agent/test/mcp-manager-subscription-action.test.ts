@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { resolveSubscriptionPostAction } from "@oh-my-pi/pi-coding-agent/mcp/manager";
+import { resolveSubscriptionPostAction } from "@lina-engine/coding-agent/mcp/manager";
 
 it.each([
 	[false, 5, 5, "rollback"],

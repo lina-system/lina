@@ -1,5 +1,5 @@
-import { createSyntheticToolResultMessage, type AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, ToolResultMessage } from "@oh-my-pi/pi-ai";
+import { createSyntheticToolResultMessage, type AgentMessage } from "@lina-engine/agent-core";
+import type { AssistantMessage, ToolResultMessage } from "@lina-engine/ai";
 import { type AsyncJobManagerApi, formatAsyncJobLabel } from "../async/job-manager";
 import type { SessionEntry } from "./session-entries";
 

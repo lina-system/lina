@@ -2,7 +2,7 @@
 import * as path from "node:path";
 import { type ConversionResult, type Converter, type StreamInfo, streamMatches } from "../types";
 import { createConverterXmlParser } from "./xml";
-import { ZipPackage } from "@oh-my-pi/pi-utils/ar";
+import { ZipPackage } from "@lina-engine/utils/ar";
 
 const EXTENSIONS = [".pptx"];
 const MIMETYPES = ["application/vnd.openxmlformats-officedocument.presentationml.presentation"];

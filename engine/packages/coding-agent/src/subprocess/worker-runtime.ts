@@ -8,7 +8,7 @@ import {
 	installRuntimeModuleResolver,
 	resolveRuntimeModule,
 	runAsBun,
-} from "@oh-my-pi/pi-utils";
+} from "@lina-engine/utils";
 import type { ProgressInfo } from "./transformers-types";
 
 /**

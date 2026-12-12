@@ -1,4 +1,4 @@
-export { type Type, type } from "@oh-my-pi/omptype";
+export { type Type, type } from "@lina-engine/schema";
 export * from "./api-registry";
 export * from "./auth-retry";
 export * from "./auth-storage";

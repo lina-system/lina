@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 
 describe("SessionManager.appendCustomEntry", () => {
 	it("chains custom entries in the tree but keeps them out of the LLM context", () => {

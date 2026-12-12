@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { MCPTransportError } from "@oh-my-pi/pi-coding-agent/mcp/errors";
-import { encodeHostError } from "@oh-my-pi/pi-coding-agent/mcp/host/contract";
-import { HostLink } from "@oh-my-pi/pi-coding-agent/mcp/link";
-import type { MCPProgress } from "@oh-my-pi/pi-coding-agent/tools/mcp-progress";
+import { MCPTransportError } from "@lina-engine/coding-agent/mcp/errors";
+import { encodeHostError } from "@lina-engine/coding-agent/mcp/host/contract";
+import { HostLink } from "@lina-engine/coding-agent/mcp/link";
+import type { MCPProgress } from "@lina-engine/coding-agent/tools/mcp-progress";
 import { rejectionOf, trackUnhandled } from "../helpers/rejection";
 import { FakeHost, type Message, metaOf, paramsOf, REMOTE_SPEC, settled, unauthorized } from "./link-fake-host";
 

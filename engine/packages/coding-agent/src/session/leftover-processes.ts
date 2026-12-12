@@ -1,6 +1,6 @@
-import type { Agent } from "@oh-my-pi/pi-agent-core";
-import type { Message } from "@oh-my-pi/pi-ai";
-import { formatDuration, logger, prompt } from "@oh-my-pi/pi-utils";
+import type { Agent } from "@lina-engine/agent-core";
+import type { Message } from "@lina-engine/ai";
+import { formatDuration, logger, prompt } from "@lina-engine/utils";
 import type { Settings } from "../config/settings";
 import type { AsyncJobManagerApi } from "../async";
 import { heldShellProcesses } from "../exec/bash-executor";

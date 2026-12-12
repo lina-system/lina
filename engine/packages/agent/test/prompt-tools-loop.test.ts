@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { agentLoop } from "@oh-my-pi/pi-agent-core/agent-loop";
-import type { AgentLoopConfig, AgentTool } from "@oh-my-pi/pi-agent-core/types";
-import type { AssistantMessage, Context, Message, TextContent, ToolResultMessage } from "@oh-my-pi/pi-ai";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
+import { type } from "@lina-engine/schema";
+import { agentLoop } from "@lina-engine/agent-core/agent-loop";
+import type { AgentLoopConfig, AgentTool } from "@lina-engine/agent-core/types";
+import type { AssistantMessage, Context, Message, TextContent, ToolResultMessage } from "@lina-engine/ai";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
 import { createUserMessage } from "./helpers";
 import { toLlm, withEnv } from "./helpers/uagent2";
 

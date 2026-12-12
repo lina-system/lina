@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { dropSettingsGroupShadows } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { dropSettingsGroupShadows } from "@lina-engine/coding-agent/config/settings";
 
 it("drops scalar group shadows without removing valid siblings or unrelated keys", () => {
 	const kept = {

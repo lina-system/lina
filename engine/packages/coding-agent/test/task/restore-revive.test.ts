@@ -5,17 +5,17 @@
  */
 import { expect, it, setSystemTime, vi } from "bun:test";
 import * as path from "node:path";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { Effort } from "@oh-my-pi/pi-ai";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
-import { AgentRegistry, MAIN_AGENT_ID } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
-import { recordSessionActivation } from "@oh-my-pi/pi-coding-agent/session/exit-diagnostics";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { createPersistedSubagentReviverFactory } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
-import { restoreSession } from "@oh-my-pi/pi-coding-agent/task/restore";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { Effort } from "@lina-engine/ai";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry, MAIN_AGENT_ID } from "@lina-engine/coding-agent/registry/agent-registry";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { isLocalAgentSession } from "@lina-engine/coding-agent/session/agent-session-handle";
+import { recordSessionActivation } from "@lina-engine/coding-agent/session/exit-diagnostics";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { createPersistedSubagentReviverFactory } from "@lina-engine/coding-agent/task/persisted-revive";
+import { restoreSession } from "@lina-engine/coding-agent/task/restore";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { quietWorkerSettings, useMockWorkspace } from "../helpers/Ucodingagen10";
 

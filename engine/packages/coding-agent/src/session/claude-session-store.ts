@@ -10,8 +10,8 @@ import type {
 	ToolResultMessage,
 	Usage,
 	UserMessage,
-} from "@oh-my-pi/pi-ai";
-import { isRecord, parseJsonlLenient, sanitizeText } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai";
+import { isRecord, parseJsonlLenient, sanitizeText } from "@lina-engine/utils";
 import { resolveClaudePaths } from "../config/claude-paths";
 import { collectForeignJsonRecords, type ForeignJsonRecord, readForeignJsonRecords } from "./foreign-session-jsonl";
 import { emptyForeignUsage, type ForeignSessionInfo, type ForeignSessionStore } from "./foreign-session-store";

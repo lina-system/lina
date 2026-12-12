@@ -3,9 +3,9 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { ReadTool } from "@lina-engine/coding-agent/tools/read";
 import {
 	listTables,
 	parseSqlitePathCandidates,
@@ -13,10 +13,10 @@ import {
 	queryRows,
 	renderTable,
 	renderTableList,
-} from "@oh-my-pi/pi-coding-agent/tools/sqlite-reader";
-import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
-import { installSqliteLockShim } from "@oh-my-pi/pi-natives/sqlite-locks";
-import { removeWithRetries } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/tools/sqlite-reader";
+import { WriteTool } from "@lina-engine/coding-agent/tools/write";
+import { installSqliteLockShim } from "@lina-engine/natives/sqlite-locks";
+import { removeWithRetries } from "@lina-engine/utils";
 
 function createSession(cwd: string, overrides: Partial<ToolSession> = {}): ToolSession {
 	return {

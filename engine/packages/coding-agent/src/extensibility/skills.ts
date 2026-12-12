@@ -7,8 +7,8 @@ import {
 	parseFrontmatter,
 	prompt,
 	relativePathWithinNormalizedRoot,
-} from "@oh-my-pi/pi-utils";
-import { flattenRichText, type RichText, type RichTextPart } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/utils";
+import { flattenRichText, type RichText, type RichTextPart } from "@lina-engine/wire";
 import { richTextToPlainCopy } from "../atoms/format";
 import { reset as resetCapabilities } from "../capability";
 import { skillCapability } from "../capability/skill";

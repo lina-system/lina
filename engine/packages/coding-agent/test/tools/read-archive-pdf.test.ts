@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import * as piNatives from "@oh-my-pi/pi-natives";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
-import * as pdfRead from "@oh-my-pi/pi-coding-agent/tools/read-pdf";
-import { ToolAbortError } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
-import * as markit from "@oh-my-pi/pi-coding-agent/utils/markit";
-import type { ReadToolDetails } from "@oh-my-pi/pi-coding-agent/tools/details/read";
-import { __resetDirsFromEnvForTests, setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
-import * as ar from "@oh-my-pi/pi-utils/ar";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import * as piNatives from "@lina-engine/natives";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { ReadTool } from "@lina-engine/coding-agent/tools/read";
+import * as pdfRead from "@lina-engine/coding-agent/tools/read-pdf";
+import { ToolAbortError } from "@lina-engine/coding-agent/tools/tool-errors";
+import * as markit from "@lina-engine/coding-agent/utils/markit";
+import type { ReadToolDetails } from "@lina-engine/coding-agent/tools/details/read";
+import { __resetDirsFromEnvForTests, setAgentDir, TempDir } from "@lina-engine/utils";
+import * as ar from "@lina-engine/utils/ar";
 import { restoreEnvValue } from "../helpers/settings-test-state";
 
 const MEMBER = "folder/sample document.pdf";

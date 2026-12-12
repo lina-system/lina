@@ -1,6 +1,6 @@
-import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai/auth-storage";
-import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
-import { postmortem } from "@oh-my-pi/pi-utils";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/ai/auth-storage";
+import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
+import { postmortem } from "@lina-engine/utils";
 
 const db = process.argv[2];
 const release = process.argv[3];

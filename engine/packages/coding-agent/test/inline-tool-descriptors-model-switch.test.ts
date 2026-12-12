@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { CreateAgentSessionOptions } from "@oh-my-pi/pi-coding-agent/sdk";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { CreateAgentSessionOptions } from "@lina-engine/coding-agent/sdk";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
 
 // `inlineToolDescriptors: auto` inlines descriptors (and strips them from the provider schemas) only for

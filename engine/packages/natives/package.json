@@ -1,5 +1,5 @@
 {
-  "name": "@oh-my-pi/pi-natives",
+  "name": "@lina-engine/natives",
   "version": "19.4.6",
   "description": "Native Rust bindings for PDF conversion, grep, image processing, and shell operations via N-API",
   "type": "module",

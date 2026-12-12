@@ -1,4 +1,4 @@
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
+import type { AgentToolResult } from "@lina-engine/agent-core";
 import type {
 	AnthropicCompactionPayload,
 	AssistantMessage,
@@ -7,9 +7,9 @@ import type {
 	Message,
 	ProviderPayload,
 	TextContent,
-} from "@oh-my-pi/pi-ai";
-import { dropReasoningDetailsEnvelopes } from "@oh-my-pi/pi-ai/utils/reasoning-source";
-import { isRecord } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai";
+import { dropReasoningDetailsEnvelopes } from "@lina-engine/ai/utils/reasoning-source";
+import { isRecord } from "@lina-engine/utils";
 import type { JsonValue, SecretObfuscator } from "./obfuscator";
 import { collectJsonRegexSecretValues, mapJsonStrings } from "./placeholder-scan";
 import { SecretValueSet } from "./placeholder";

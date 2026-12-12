@@ -1,5 +1,5 @@
-import { type CompactionSettings, resolveThresholdTokens } from "@oh-my-pi/pi-agent-core/compaction";
-import type { Model } from "@oh-my-pi/pi-ai";
+import { type CompactionSettings, resolveThresholdTokens } from "@lina-engine/agent-core/compaction";
+import type { Model } from "@lina-engine/ai";
 import {
 	computeCompactionBoundaries,
 	computeContextBreakdown,

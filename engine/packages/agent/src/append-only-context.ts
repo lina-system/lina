@@ -15,8 +15,8 @@
  */
 
 import type { AgentTool } from "./types";
-import type { Context, Message, Tool } from "@oh-my-pi/pi-ai";
-import { toolWireSchema } from "@oh-my-pi/pi-ai";
+import type { Context, Message, Tool } from "@lina-engine/ai";
+import { toolWireSchema } from "@lina-engine/ai";
 import { normalizeTools } from "./agent-loop";
 import type { InheritedToolDescriptions } from "./inherited-tool-descriptions";
 import { messageEstimateVersion } from "./compaction/message-cache";

@@ -5,9 +5,9 @@
  * Each writer `close()` parks on a gate here so the race window is deterministic.
  */
 import { describe, expect, it } from "bun:test";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { MemorySessionStorage, type SessionStorageWriter } from "@oh-my-pi/pi-coding-agent/session/session-storage";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { MemorySessionStorage, type SessionStorageWriter } from "@lina-engine/coding-agent/session/session-storage";
 
 class CloseHoldingStorage extends MemorySessionStorage {
 	readonly closeGates: Array<PromiseWithResolvers<void>> = [];

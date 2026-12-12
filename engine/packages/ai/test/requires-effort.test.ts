@@ -1,8 +1,8 @@
 import { expect, it } from "bun:test";
-import { Effort } from "@oh-my-pi/pi-ai";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import type { Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai/types";
-import type { ThinkingConfig } from "@oh-my-pi/pi-catalog/types";
+import { Effort } from "@lina-engine/ai";
+import { streamSimple } from "@lina-engine/ai/stream";
+import type { Model, SimpleStreamOptions } from "@lina-engine/ai/types";
+import type { ThinkingConfig } from "@lina-engine/catalog/types";
 import { bodyFetch } from "./helpers/tai12";
 import { testModel, userMessage } from "./helpers/uai7";
 

@@ -1,13 +1,13 @@
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import type { AgentMessage } from "@lina-engine/agent-core";
 import {
 	type CompactionPreparation,
 	type CompactionSettings,
 	createFileOps,
 	DEFAULT_COMPACTION_SETTINGS,
-} from "@oh-my-pi/pi-agent-core/compaction";
-import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
-import * as ai from "@oh-my-pi/pi-ai";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+} from "@lina-engine/agent-core/compaction";
+import type { AssistantMessage, Model } from "@lina-engine/ai";
+import * as ai from "@lina-engine/ai";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { vi } from "bun:test";
 import { createAssistantMessage } from "../helpers";
 

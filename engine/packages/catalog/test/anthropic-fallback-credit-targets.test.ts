@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { fallbackCreditTargets } from "@oh-my-pi/pi-catalog/compat/fallback-credit";
+import { buildModel } from "@lina-engine/catalog/build";
+import { fallbackCreditTargets } from "@lina-engine/catalog/compat/fallback-credit";
 import { fixtureModel } from "./helpers/ucatalog1";
 
 const fableTargets = ["claude-opus-4-8", "claude-opus-5"];

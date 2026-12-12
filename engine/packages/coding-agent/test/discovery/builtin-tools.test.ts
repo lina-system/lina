@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { type CustomTool, toolCapability } from "@oh-my-pi/pi-coding-agent/capability/tool";
-import { loadCapability } from "@oh-my-pi/pi-coding-agent/discovery";
-import { discoverCustomToolPaths, loadCustomTools } from "@oh-my-pi/pi-coding-agent/extensibility/custom-tools/loader";
+import { type CustomTool, toolCapability } from "@lina-engine/coding-agent/capability/tool";
+import { loadCapability } from "@lina-engine/coding-agent/discovery";
+import { discoverCustomToolPaths, loadCustomTools } from "@lina-engine/coding-agent/extensibility/custom-tools/loader";
 import { SYMLINKS_USABLE } from "../helpers/symlink-support";
 import { useDiscoveryDirs, writeFile } from "../helpers/tcodingagen30-discovery-builtin";
 

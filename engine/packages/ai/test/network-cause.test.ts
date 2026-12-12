@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { postOpenAIStream } from "@oh-my-pi/pi-ai/utils/openai-http";
+import * as AIError from "@lina-engine/ai/error";
+import { postOpenAIStream } from "@lina-engine/ai/utils/openai-http";
 
 const OFFLINE_ANTHROPIC =
 	"No internet connection: couldn't reach api.anthropic.com (getaddrinfo ETIMEOUT). Check your network or proxy and try again.";

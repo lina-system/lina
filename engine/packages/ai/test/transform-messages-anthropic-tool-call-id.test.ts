@@ -1,8 +1,8 @@
 // Custom same-model endpoints own opaque tool-call IDs; cross-model replay must
 // normalize them for the Anthropic target.
 import { expect, it } from "bun:test";
-import { transformMessages } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai/types";
+import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
+import type { AssistantMessage } from "@lina-engine/ai/types";
 import { assistantMessage, testModel, toolResultMessage } from "./helpers/uai2";
 
 // Invalid under Anthropic's 64-character alphanumeric ID contract.

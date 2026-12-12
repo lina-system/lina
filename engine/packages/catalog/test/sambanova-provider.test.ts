@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
-import { getModelPricingStatus } from "@oh-my-pi/pi-catalog/models";
-import { sambanovaModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
+import { getModelPricingStatus } from "@lina-engine/catalog/models";
+import { sambanovaModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
 import { listFetch, spec, withTempDir } from "./helpers/ucatalog2";
 
 const BASE_URL = "https://api.sambanova.ai/v1";

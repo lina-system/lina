@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { Effort } from "@oh-my-pi/pi-ai";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
+import { Effort } from "@lina-engine/ai";
+import { streamSimple } from "@lina-engine/ai/stream";
 import { captureFetch, modelFixture, sseResponse, userContext } from "./helpers/uai9";
 
 const direct = modelFixture({

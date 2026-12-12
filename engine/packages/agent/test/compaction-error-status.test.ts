@@ -5,9 +5,9 @@ import {
 	generateHandoff,
 	generateSummary,
 	type SummaryOptions,
-} from "@oh-my-pi/pi-agent-core/compaction";
-import type { AssistantMessage, Context, Model } from "@oh-my-pi/pi-ai";
-import * as AIError from "@oh-my-pi/pi-ai/error";
+} from "@lina-engine/agent-core/compaction";
+import type { AssistantMessage, Context, Model } from "@lina-engine/ai";
+import * as AIError from "@lina-engine/ai/error";
 import { createAssistantMessage } from "./helpers";
 import {
 	HISTORY_TEXT,

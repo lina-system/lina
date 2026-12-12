@@ -1,8 +1,8 @@
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import type { TextContent } from "@oh-my-pi/pi-ai";
-import { formatBytes, type ImageMetadata, parseImageMetadata, TempDir } from "@oh-my-pi/pi-utils";
-import { type ArchiveFormat, type ArchiveReader, formatArchiveEntryLines, openArchive } from "@oh-my-pi/pi-utils/ar";
-import { LRUCache } from "@oh-my-pi/pi-utils/lru";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import type { TextContent } from "@lina-engine/ai";
+import { formatBytes, type ImageMetadata, parseImageMetadata, TempDir } from "@lina-engine/utils";
+import { type ArchiveFormat, type ArchiveReader, formatArchiveEntryLines, openArchive } from "@lina-engine/utils/ar";
+import { LRUCache } from "@lina-engine/utils/lru";
 import type { ToolSession } from "../sdk";
 import { convertBufferWithMarkit } from "../utils/markit";
 import type { ReadToolDetails } from "./details/read";

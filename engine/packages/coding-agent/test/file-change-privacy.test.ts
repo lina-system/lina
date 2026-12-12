@@ -1,12 +1,12 @@
 import { expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { getFileChangePrivacy } from "@oh-my-pi/pi-coding-agent/exec/file-change-privacy";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { type FileChangePrivacy, TouchSession } from "@oh-my-pi/pi-natives";
-import { __saveDirsForTests, setAgentDir, setProfile } from "@oh-my-pi/pi-utils/dirs";
-import { TempDir } from "@oh-my-pi/pi-utils/temp";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { getFileChangePrivacy } from "@lina-engine/coding-agent/exec/file-change-privacy";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { type FileChangePrivacy, TouchSession } from "@lina-engine/natives";
+import { __saveDirsForTests, setAgentDir, setProfile } from "@lina-engine/utils/dirs";
+import { TempDir } from "@lina-engine/utils/temp";
 import { withEnv } from "./helpers/Ucodingagen4";
 import { initRepo } from "./helpers/tcodingagen38";
 import { trackedFilesPrefix } from "./helpers/tracked-files";
@@ -142,8 +142,8 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
 	async () => {
 		await using temp = await TempDir.create(trackedFilesPrefix("omp-touch-xdg-"));
 		await initRepo(temp.path());
-		for (const category of ["data", "state", "cache"])
-			await fs.mkdir(temp.join(category, "omp", "profiles", "touch-test"), { recursive: true });
+		const roots = [temp.join("data", "omp"), temp.join("state", "lina-engine"), temp.join("cache", "omp")];
+		for (const root of roots) await fs.mkdir(path.join(root, "profiles", "touch-test"), { recursive: true });
 		const restore = __saveDirsForTests();
 		try {
 			await withEnv(
@@ -155,8 +155,8 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
 				async () => {
 					setProfile("touch-test");
 					const privacy = getFileChangePrivacy();
-					for (const category of ["data", "state", "cache"]) {
-						expect(await reportedAfterEdit(temp.join(category, "omp", "private.txt"), privacy)).toEqual([]);
+					for (const root of roots) {
+						expect(await reportedAfterEdit(path.join(root, "private.txt"), privacy)).toEqual([]);
 					}
 					for (const checkout of [
 						temp.join("data", "omp", "wt", "checkout"),

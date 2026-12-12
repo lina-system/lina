@@ -4,10 +4,10 @@ import {
 	convertAnthropicMessages,
 	streamAnthropic,
 	supportsAnthropicCompaction,
-} from "@oh-my-pi/pi-ai/providers/anthropic";
-import type { AssistantMessage, Context, Message, Model, ModelSpec, Tool, UserMessage } from "@oh-my-pi/pi-ai/types";
-import { requestBodyText } from "@oh-my-pi/pi-ai/utils/request-body";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+} from "@lina-engine/ai/providers/anthropic";
+import type { AssistantMessage, Context, Message, Model, ModelSpec, Tool, UserMessage } from "@lina-engine/ai/types";
+import { requestBodyText } from "@lina-engine/ai/utils/request-body";
+import { buildModel } from "@lina-engine/catalog/build";
 import { withEnv, withOfficialAnthropicEndpoint } from "./helpers";
 
 const spec: ModelSpec<"anthropic-messages"> = {

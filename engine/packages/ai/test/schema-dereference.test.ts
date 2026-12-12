@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { dereferenceJsonSchema } from "@oh-my-pi/pi-ai/utils/schema";
+import { dereferenceJsonSchema } from "@lina-engine/ai/utils/schema";
 
 const ref = (name: string, store = "$defs") => ({ $ref: `#/${store}/${name}` });
 const object = (properties: Record<string, object>) => ({ type: "object", properties });

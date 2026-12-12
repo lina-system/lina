@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, type Mock, vi } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { Agent, type AgentTool } from "@oh-my-pi/pi-agent-core";
-import type { Message, Model } from "@oh-my-pi/pi-ai";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { SessionMaintenance } from "@oh-my-pi/pi-coding-agent/session/session-maintenance";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { type } from "@lina-engine/schema";
+import { Agent, type AgentTool } from "@lina-engine/agent-core";
+import type { Message, Model } from "@lina-engine/ai";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions";
+import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
+import { SessionMaintenance } from "@lina-engine/coding-agent/session/session-maintenance";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 
 import { createPrefixBindingModel, createUnboundModel } from "./helpers/Ucodingagen19";
 

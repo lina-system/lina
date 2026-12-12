@@ -209,7 +209,7 @@ jobs:
       # on the hosted arm64 runner (run 48264490044).
       - name: Build lina-engine
         env:
-          OMP_NATIVE_CARGO_PROFILE: ci
+          LINA_ENGINE_NATIVE_CARGO_PROFILE: ci
         run: bun lina/build.ts
       - name: Start lina-engine
         run: packages/coding-agent/dist/lina-engine --version

@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
-import type { Context } from "@oh-my-pi/pi-ai";
-import { createMockModel, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
-import { PROVIDER_REFUSAL_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/session/provider-refusal";
+import type { Context } from "@lina-engine/ai";
+import { createMockModel, type MockResponse } from "@lina-engine/ai/providers/mock";
+import { PROVIDER_REFUSAL_CUSTOM_TYPE } from "@lina-engine/coding-agent/session/provider-refusal";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 const REFUSED_THINKING = "Planning entr.rs around the watcher core";

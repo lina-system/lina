@@ -1,7 +1,7 @@
 import * as path from "node:path";
 // Deep import: the pi-utils barrel loads the host native addon, which is
 // absent on cross-compiling release runners.
-import { APP_NAME, USER_AGENT, VERSION } from "@oh-my-pi/pi-utils/dirs";
+import { APP_NAME, USER_AGENT, VERSION } from "@lina-engine/utils/dirs";
 import { embeddedAddonFiles, type NativeEmbedTarget } from "../../natives/scripts/embed-native";
 import { author } from "../package.json" with { type: "json" };
 import { createJsonParsePlugin } from "./json-parse-plugin";

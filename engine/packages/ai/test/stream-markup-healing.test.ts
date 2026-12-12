@@ -5,20 +5,20 @@ import {
 	getDialectDefinition,
 	type InbandScanEvent,
 	ThinkingInbandScanner,
-} from "@oh-my-pi/pi-ai/dialect";
-import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import { stream } from "@oh-my-pi/pi-ai/stream";
-import type { AssistantMessage, Context, FetchImpl, Model, Tool, ToolCall } from "@oh-my-pi/pi-ai/types";
-import { stripDsmlToolMarkup } from "@oh-my-pi/pi-ai/utils/dsml-leak";
+} from "@lina-engine/ai/dialect";
+import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import { stream } from "@lina-engine/ai/stream";
+import type { AssistantMessage, Context, FetchImpl, Model, Tool, ToolCall } from "@lina-engine/ai/types";
+import { stripDsmlToolMarkup } from "@lina-engine/ai/utils/dsml-leak";
 import {
 	getStreamMarkupHealingPattern,
 	StreamMarkupHealing,
 	type StreamMarkupHealingPattern,
-} from "@oh-my-pi/pi-ai/utils/stream-markup-healing";
-import { validateToolArguments } from "@oh-my-pi/pi-ai/utils/validation";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/ai/utils/stream-markup-healing";
+import { validateToolArguments } from "@lina-engine/ai/utils/validation";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { INTENT_FIELD } from "@lina-engine/wire";
 import { minimaxTokenPlanOpenAIModel } from "./helpers";
 import { sseResponse } from "./helpers/tai12";
 

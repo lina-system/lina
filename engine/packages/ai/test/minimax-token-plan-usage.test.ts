@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai/auth-storage";
-import type { UsageFetchParams, UsageReport } from "@oh-my-pi/pi-ai/usage";
-import { minimaxCodeUsageProvider } from "@oh-my-pi/pi-ai/usage/minimax-code";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/ai/auth-storage";
+import type { UsageFetchParams, UsageReport } from "@lina-engine/ai/usage";
+import { minimaxCodeUsageProvider } from "@lina-engine/ai/usage/minimax-code";
 
 const INTERVAL_START = 1_785_009_600_000;
 const INTERVAL_END = 1_785_024_000_000;

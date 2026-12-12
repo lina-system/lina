@@ -6,15 +6,14 @@
  *
  * On Linux, if XDG_DATA_HOME / XDG_STATE_HOME / XDG_CACHE_HOME environment
  * variables are set, paths are redirected to XDG-compliant locations under
- * $XDG_*_HOME/omp/. This requires running `omp config migrate` first to
- * move data to the new locations. No filesystem existence checks are performed
- * — if the env var is set, omp trusts that the migration has been done.
+ * the initialized app directory under each root. State lives under
+ * $XDG_STATE_HOME/lina-engine/. Data and cache roots keep their existing names.
  */
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { expandWindowsLongPath } from "@oh-my-pi/pi-natives/path";
+import { expandWindowsLongPath } from "@lina-engine/natives/path";
 import { engines, version } from "../package.json" with { type: "json" };
 import { isEnoent, isEnotdir } from "./fs-error";
 import { isBunTestRuntime } from "./test-runtime";
@@ -67,7 +66,7 @@ export function isWindowsReservedBasename(name: string): boolean {
  * default (empty string, whitespace, or the explicit "default" sentinel) and
  * throws for syntactically invalid or platform-reserved names.
  *
- * Exported so consumers of `@oh-my-pi/pi-utils/dirs` (CLI bootstrap, tests,
+ * Exported so consumers of `@lina-engine/utils/dirs` (CLI bootstrap, tests,
  * downstream tools) can validate user input without re-deriving the rules.
  */
 export function normalizeProfileName(profile: string | undefined): string | undefined {
@@ -383,18 +382,11 @@ type XdgCategory = "data" | "state" | "cache";
 const WORKTREES_SUBDIR = "wt";
 const REMOTE_SUBDIR = "remote";
 
-/**
- * Resolves and caches all omp directory paths. On Linux, when XDG environment
- * variables are set, paths are redirected under $XDG_*_HOME/omp/. A new
- * instance is created whenever the agent directory changes, which naturally
- * invalidates all cached paths.
- */
 class DirResolver {
 	readonly configRoot: string;
 	readonly agentDir: string;
 
 	// Per-category base dirs. Without XDG, all three equal configRoot / agentDir.
-	// With XDG on Linux, they point to $XDG_*_HOME/omp/.
 	readonly rootDirs: Readonly<Record<XdgCategory, string>>;
 	readonly #agentDirs: Record<XdgCategory, string>;
 	readonly baseRootDirs: Readonly<Record<XdgCategory, string>>;
@@ -411,28 +403,18 @@ class DirResolver {
 		this.agentDir = agentDirOverride ? path.resolve(agentDirOverride) : defaultAgent;
 		const isDefault = this.agentDir === defaultAgent;
 
-		// XDG is a Linux convention. On supported platforms, default profile state
-		// resolves under $XDG_*_HOME/omp once `omp config init-xdg` has migrated
-		// the user's data. Named profiles follow a stricter rule: the XDG choice
-		// is keyed on the profile-specific XDG path, never the base app root.
-		//
-		// Why: if we consulted the base app root for named profiles too, the same
-		// profile could resolve to `~/.omp/profiles/<name>` on first activation
-		// (when no $XDG_*_HOME/omp exists yet) and then silently move to
-		// `$XDG_*_HOME/omp/profiles/<name>` the moment the base appeared, orphaning
-		// the earlier state. Pinning on the profile path means a profile's location
-		// is decided at first activation and stays put until the user explicitly
-		// migrates it (e.g. by mkdir'ing the XDG profile dir).
 		let xdgData: string | undefined;
 		let xdgState: string | undefined;
 		let xdgCache: string | undefined;
 		const xdgPlatform = process.platform === "linux" || process.platform === "darwin";
+		const xdgRoot = (envVar: string, value: string) =>
+			path.join(value, envVar === "XDG_STATE_HOME" ? "lina-engine" : APP_NAME);
 		if (xdgPlatform && isDefault) {
-			const resolveIf = (envVar: string) => {
+			const existingProfileRoot = (envVar: string) => {
 				const value = process.env[envVar];
 				if (!value) return undefined;
 				try {
-					const appRoot = path.join(value, APP_NAME);
+					const appRoot = xdgRoot(envVar, value);
 					if (profile) {
 						const profilePath = path.join(appRoot, "profiles", profile);
 						if (fs.existsSync(profilePath)) return profilePath;
@@ -442,9 +424,9 @@ class DirResolver {
 				} catch {}
 				return undefined;
 			};
-			xdgData = resolveIf("XDG_DATA_HOME");
-			xdgState = resolveIf("XDG_STATE_HOME");
-			xdgCache = resolveIf("XDG_CACHE_HOME");
+			xdgData = existingProfileRoot("XDG_DATA_HOME");
+			xdgState = existingProfileRoot("XDG_STATE_HOME");
+			xdgCache = existingProfileRoot("XDG_CACHE_HOME");
 		}
 
 		// XDG choice for machine-global paths (daemon scopes shared by every
@@ -457,7 +439,7 @@ class DirResolver {
 			const value = process.env[envVar];
 			if (!value) return undefined;
 			try {
-				const appRoot = path.join(value, APP_NAME);
+				const appRoot = xdgRoot(envVar, value);
 				return fs.existsSync(appRoot) ? appRoot : undefined;
 			} catch {}
 			return undefined;
@@ -920,7 +902,7 @@ export function getGhidraDir(): string {
 	return dirs.rootSubdir("ghidra", "data");
 }
 
-/** Get the shared Python gateway state directory (~/.omp/agent/python-gateway; XDG default: $XDG_STATE_HOME/omp/python-gateway). */
+/** Get the shared Python gateway state directory (~/.omp/agent/python-gateway; XDG default: $XDG_STATE_HOME/lina-engine/python-gateway). */
 export function getPythonGatewayDir(): string {
 	return dirs.agentSubdir(undefined, "python-gateway", "state");
 }
@@ -1070,9 +1052,9 @@ export function getNativeGrammarsDir(): string {
 	return path.join(getNativesDir(), "grammars");
 }
 
-/** Get the natives directory. PI_NATIVES_DIR overrides the usual cache root; relative values are ignored. */
+/** Get the natives directory. LINA_ENGINE_NATIVES_DIR overrides the usual cache root; relative values are ignored. */
 export function getNativesDir(): string {
-	return resolveAbsoluteDir(process.env.PI_NATIVES_DIR) ?? dirs.rootSubdir("natives", "cache");
+	return resolveAbsoluteDir(process.env.LINA_ENGINE_NATIVES_DIR) ?? dirs.rootSubdir("natives", "cache");
 }
 
 /** Get the stats database path (~/.omp/stats.db). */
@@ -1126,7 +1108,7 @@ export function getLastChangelogVersionPath(agentDir?: string): string {
 
 /**
  * Get the foreign config review marker (~/.omp/agent/foreign-config-reviewed; XDG default:
- * $XDG_STATE_HOME/omp/foreign-config-reviewed). Copies a legacy agent-dir marker to the XDG
+ * $XDG_STATE_HOME/lina-engine/foreign-config-reviewed). Copies a legacy agent-dir marker to the XDG
  * path on first resolve, so a review answered before enabling XDG is not asked again.
  */
 export function getForeignConfigReviewedPath(agentDir?: string): string {
@@ -1285,19 +1267,19 @@ function adoptLegacyDir(legacyPath: string, targetPath: string): void {
 	}
 }
 
-/** Get the secret placeholder key path (~/.omp/agent/secret-placeholder.key; XDG default: $XDG_STATE_HOME/omp/secret-placeholder.key). Adopts a legacy key on first XDG resolution. */
+/** Get the secret placeholder key path (~/.omp/agent/secret-placeholder.key; XDG default: $XDG_STATE_HOME/lina-engine/secret-placeholder.key). Adopts a legacy key on first XDG resolution. */
 export function getSecretPlaceholderKeyPath(): string {
 	const keyPath = dirs.agentSubdir(undefined, "secret-placeholder.key", "state");
 	adoptLegacyFile(path.join(dirs.agentDir, "secret-placeholder.key"), keyPath);
 	return keyPath;
 }
 
-/** Runtime directory of the single per-user omp daemon (~/.omp/run/daemon; XDG default: $XDG_STATE_HOME/omp/run/daemon). Shared across profiles; holds its socket, token, sqlite store and unit logs. */
+/** Runtime directory of the single per-user omp daemon (~/.omp/run/daemon; XDG default: $XDG_STATE_HOME/lina-engine/run/daemon). Shared across profiles; holds its socket, token, sqlite store and unit logs. */
 export function getDaemonDir(): string {
 	return dirs.baseRootSubdir(path.join("run", "daemon"), "state");
 }
 
-/** Get the per-project runtime directory (~/.omp/run/daemons/<hash>; XDG default: $XDG_STATE_HOME/omp/run/daemons/<hash>). */
+/** Get the per-project runtime directory (~/.omp/run/daemons/<hash>; XDG default: $XDG_STATE_HOME/lina-engine/run/daemons/<hash>). */
 export function getDaemonRuntimeDir(projectDir: string): string {
 	const key = Bun.hash.wyhash(path.resolve(projectDir)).toString(16).padStart(16, "0");
 	return path.join(dirs.rootSubdir(path.join("run", "daemons"), "state"), key);
@@ -1305,7 +1287,7 @@ export function getDaemonRuntimeDir(projectDir: string): string {
 
 /**
  * Directory naming session ownership leases (~/.omp/run/session-owners; XDG
- * default: $XDG_STATE_HOME/omp/run/session-owners). Shared across profiles:
+ * default: $XDG_STATE_HOME/lina-engine/run/session-owners). Shared across profiles:
  * every omp process that opens a session must meet the same lease.
  */
 export function getSessionOwnersDir(): string {

@@ -4,7 +4,7 @@ import {
 	type UsageReport,
 	type UsageResetCreditDetail,
 	type UsageResetCredits,
-} from "@oh-my-pi/pi-ai";
+} from "@lina-engine/ai";
 
 /** Include the usage tier in a limit title unless its label already names it. */
 export function formatLimitTitle(limit: UsageLimit): string {

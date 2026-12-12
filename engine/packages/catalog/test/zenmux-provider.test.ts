@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { zenmuxModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import { zenmuxModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
 import { discoverById, listFetch, restoreEnvAfterEach } from "./helpers/ucatalog2";
 
 restoreEnvAfterEach("ZENMUX_API_KEY");

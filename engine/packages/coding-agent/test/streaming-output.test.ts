@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { outputMeta } from "@oh-my-pi/pi-coding-agent/tools/output-meta";
-import { formatOutputNotice, stripOutputNotice } from "@oh-my-pi/pi-coding-agent/tools/output-meta-format";
+import { outputMeta } from "@lina-engine/coding-agent/tools/output-meta";
+import { formatOutputNotice, stripOutputNotice } from "@lina-engine/coding-agent/tools/output-meta-format";
 import {
 	enforceInlineByteCap,
 	formatHeadTruncationNotice,
@@ -19,8 +19,8 @@ import {
 	truncateMiddle,
 	truncateTail,
 	truncateTailBytes,
-} from "@oh-my-pi/pi-coding-agent/tools/streaming-output";
-import { removeWithRetries } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/tools/streaming-output";
+import { removeWithRetries } from "@lina-engine/utils";
 import { flush } from "./helpers/fake-clock";
 import { spillTo } from "./helpers/spill";
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import * as os from "node:os";
-import { HomeTextMemo, shortenEmbeddedPaths } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
+import { HomeTextMemo, shortenEmbeddedPaths } from "@lina-engine/coding-agent/utils/render-utils";
 
 describe("shortenEmbeddedPaths", () => {
 	it("shortens home paths wrapped in punctuation and keeps look-alike directories", () => {

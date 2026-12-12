@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { buildNonInteractiveEnv, NON_INTERACTIVE_ENV } from "@oh-my-pi/pi-coding-agent/exec/non-interactive-env";
+import { buildNonInteractiveEnv, NON_INTERACTIVE_ENV } from "@lina-engine/coding-agent/exec/non-interactive-env";
 
 describe("buildNonInteractiveEnv", () => {
 	const utf8 = { LANG: "C.UTF-8", LC_ALL: "C.UTF-8" };

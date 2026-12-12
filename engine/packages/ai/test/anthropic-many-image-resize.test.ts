@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import type { ImageContent, Model } from "@oh-my-pi/pi-ai/types";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import type { ImageContent, Model } from "@lina-engine/ai/types";
 import { assistantMessage, testModel, toolResultMessage } from "./helpers/uai2";
 
 const RED_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";

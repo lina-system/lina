@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type } from "@oh-my-pi/omptype/ark";
+import { scope, type } from "@lina-engine/schema/ark";
 
 const $ = scope({ ab: { a: "1", "b?": "1" }, bc: { b: "1", "c?": "1" } });
 

@@ -1,9 +1,9 @@
 /** Integration: `SessionManager` driven by `RedisSessionStorage` over an in-memory Redis double. */
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { RedisSessionStorage } from "@oh-my-pi/pi-coding-agent/session/redis-session-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { SessionWriteConflictError } from "@oh-my-pi/pi-coding-agent/session/session-storage";
+import { RedisSessionStorage } from "@lina-engine/coding-agent/session/redis-session-storage";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { SessionWriteConflictError } from "@lina-engine/coding-agent/session/session-storage";
 import { createFakeRedis } from "../helpers/session-dirs-2";
 
 // `path.resolve` makes the virtual dirs absolute on every platform: on Windows

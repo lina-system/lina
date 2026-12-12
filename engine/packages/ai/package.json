@@ -1,5 +1,5 @@
 {
-	"name": "@oh-my-pi/pi-ai",
+	"name": "@lina-engine/ai",
 	"version": "19.4.6",
 	"description": "Unified LLM API with automatic model discovery and provider configuration",
 	"keywords": [
@@ -109,11 +109,11 @@
 		"fmt": "oxfmt --no-error-on-unmatched-pattern 'src/**/*.{ts,tsx}' '{test,bench,examples,scripts}/**/*.ts' '*.ts'"
 	},
 	"dependencies": {
-		"@oh-my-pi/omptype": "catalog:",
-		"@oh-my-pi/pi-catalog": "catalog:",
-		"@oh-my-pi/pi-natives": "catalog:",
-		"@oh-my-pi/pi-utils": "catalog:",
-		"@oh-my-pi/pi-wire": "catalog:"
+		"@lina-engine/schema": "catalog:",
+		"@lina-engine/catalog": "catalog:",
+		"@lina-engine/natives": "catalog:",
+		"@lina-engine/utils": "catalog:",
+		"@lina-engine/wire": "catalog:"
 	},
 	"devDependencies": {
 		"@types/bun": "catalog:"

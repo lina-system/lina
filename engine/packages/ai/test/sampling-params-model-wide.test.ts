@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { clearCustomApis, registerCustomApi } from "@oh-my-pi/pi-ai/api-registry";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import type { Api, Context, Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai/types";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { type GeneratedProvider, getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { fetchOpenRouterChatModels } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import { clearCustomApis, registerCustomApi } from "@lina-engine/ai/api-registry";
+import { streamSimple } from "@lina-engine/ai/stream";
+import type { Api, Context, Model, SimpleStreamOptions } from "@lina-engine/ai/types";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { buildModel } from "@lina-engine/catalog/build";
+import { type GeneratedProvider, getBundledModel } from "@lina-engine/catalog/models";
+import { fetchOpenRouterChatModels } from "@lina-engine/catalog/provider-models/openai-compat";
 import { simplePayload as captureSimple } from "./helpers/uai4";
 import { userMessage, testModel } from "./helpers/uai7";
 

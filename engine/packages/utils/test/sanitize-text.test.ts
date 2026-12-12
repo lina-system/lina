@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { sanitizeText, sanitizeTextDeep } from "@oh-my-pi/pi-utils/sanitize-text";
-import { isRecord } from "@oh-my-pi/pi-utils/type-guards";
+import { sanitizeText, sanitizeTextDeep } from "@lina-engine/utils/sanitize-text";
+import { isRecord } from "@lina-engine/utils/type-guards";
 
 it.each([
 	["CSI and C0/C1 controls", "\x1b[31mred\x1b[0m\ra\u0000b\tline\ncarriage\r\u0001\u0085", "redab\tline\ncarriage"],

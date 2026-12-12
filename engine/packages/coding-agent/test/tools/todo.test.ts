@@ -1,16 +1,16 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { type } from "@oh-my-pi/omptype";
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { validateToolArguments } from "@oh-my-pi/pi-ai";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import { type } from "@lina-engine/schema";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import { validateToolArguments } from "@lina-engine/ai";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
 import {
 	markdownToPhases,
 	nextActionableTask,
 	resolveTodoMarkdownPath,
 	TodoTool,
-} from "@oh-my-pi/pi-coding-agent/tools";
+} from "@lina-engine/coding-agent/tools";
 import {
 	selectCollapsedTodos,
 	type TodoItem,
@@ -18,7 +18,7 @@ import {
 	type TodoStatus,
 	type TodoToolDetails,
 	todoMatchesAnyDescription,
-} from "@oh-my-pi/pi-coding-agent/tools/details/todo";
+} from "@lina-engine/coding-agent/tools/details/todo";
 
 type TodoResult = AgentToolResult<TodoToolDetails>;
 

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { MemorySessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
-import { serializeTitleSlot } from "@oh-my-pi/pi-coding-agent/session/session-title-slot";
+import { MemorySessionStorage } from "@lina-engine/coding-agent/session/session-storage";
+import { serializeTitleSlot } from "@lina-engine/coding-agent/session/session-title-slot";
 
 describe("MemorySessionStorage indexed mirror", () => {
 	const path = "/virtual/session.jsonl";

@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage } from "@lina-engine/ai";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 // A stream that died after the reply's text rendered used to end the session on the stall

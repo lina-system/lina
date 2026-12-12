@@ -12,7 +12,7 @@ import { persistedShellTrace } from "./shell-viz";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type } from "@oh-my-pi/omptype";
+import { type } from "@lina-engine/schema";
 import type {
 	AgentTool,
 	AgentToolContext,
@@ -21,8 +21,8 @@ import type {
 	ToolApprovalDecision,
 	ToolApprovalQuery,
 	ToolTier,
-} from "@oh-my-pi/pi-agent-core";
-import type { ImageContent } from "@oh-my-pi/pi-ai";
+} from "@lina-engine/agent-core";
+import type { ImageContent } from "@lina-engine/ai";
 import {
 	analyzeBashApproval,
 	type ApprovalAndClause,
@@ -33,9 +33,9 @@ import {
 	type ShellCommands,
 	ShellDeadline,
 	shellBuiltins,
-} from "@oh-my-pi/pi-natives";
-import { $which, isEnoent, logger, prompt, spillUrl } from "@oh-my-pi/pi-utils";
-import { $env } from "@oh-my-pi/pi-utils/env";
+} from "@lina-engine/natives";
+import { $which, isEnoent, logger, prompt, spillUrl } from "@lina-engine/utils";
+import { $env } from "@lina-engine/utils/env";
 import {
 	compileNotifyPattern,
 	formatAsyncJobLabel,
@@ -73,7 +73,7 @@ import { quotePosixArgument } from "../utils/shell-quote";
 import type { ToolSession } from ".";
 import { owningSessionId } from "./session-id";
 import { canToolAllowAvoidPrompt, truncateForPrompt } from "./approval";
-import type { ShellTrace } from "@oh-my-pi/pi-wire";
+import type { ShellTrace } from "@lina-engine/wire";
 import { applyPatchShellInput } from "./bash-apply-patch";
 import { hostCommandUrls, urlBacking } from "./bash-host-urls";
 import { bashInterception } from "./bash-interceptor";

@@ -1,15 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
-import { Agent } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, Model, Usage } from "@oh-my-pi/pi-ai";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { registerPersistedSubagents } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { type CompletionProbeOptions, startCompletionProbe } from "@oh-my-pi/pi-coding-agent/task/completion-probe";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { Agent } from "@lina-engine/agent-core";
+import type { AssistantMessage, Model, Usage } from "@lina-engine/ai";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
+import { registerPersistedSubagents } from "@lina-engine/coding-agent/registry/persisted-agents";
+import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { type CompletionProbeOptions, startCompletionProbe } from "@lina-engine/coding-agent/task/completion-probe";
+import { TempDir } from "@lina-engine/utils";
 import * as path from "node:path";
 import { mkdir } from "node:fs/promises";
 

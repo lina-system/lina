@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import type { AgentMessage } from "@lina-engine/agent-core";
 import {
 	type CompactionSettings,
 	compact,
 	generateSummary,
 	MAX_SUMMARY_TOKENS,
-} from "@oh-my-pi/pi-agent-core/compaction";
-import type { SimpleStreamOptions } from "@oh-my-pi/pi-ai";
+} from "@lina-engine/agent-core/compaction";
+import type { SimpleStreamOptions } from "@lina-engine/ai";
 import { captureFetch, makePreparation, SPLIT_TURN, sonnet, spyComplete, textReply } from "./helpers/tagent2";
 
 const messages: AgentMessage[] = [{ role: "user", content: "start work", timestamp: 1 }, textReply("started")];

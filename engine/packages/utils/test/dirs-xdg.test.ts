@@ -12,8 +12,8 @@ import {
 	getTaskAgentsCachePath,
 	setAgentDir,
 	setProfile,
-} from "@oh-my-pi/pi-utils/dirs";
-import { Snowflake } from "@oh-my-pi/pi-utils/snowflake";
+} from "@lina-engine/utils/dirs";
+import { Snowflake } from "@lina-engine/utils/snowflake";
 import { saveEnv } from "./helpers/Uutils2";
 
 const XDG_KEYS = ["XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] as const;
@@ -51,7 +51,7 @@ describe("XDG-aware runtime paths", () => {
 
 	async function setupXdg(key: (typeof XDG_KEYS)[number], name: string) {
 		const home = path.join(tempRoot, name);
-		const app = path.join(home, "omp");
+		const app = path.join(home, key === "XDG_STATE_HOME" ? "lina-engine" : "omp");
 		await fs.mkdir(app, { recursive: true });
 		process.env[key] = home;
 		return app;

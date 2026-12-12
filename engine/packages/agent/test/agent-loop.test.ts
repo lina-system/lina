@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { Agent } from "@oh-my-pi/pi-agent-core";
+import { type } from "@lina-engine/schema";
+import { Agent } from "@lina-engine/agent-core";
 import {
 	agentLoop,
 	agentLoopContinue,
@@ -8,8 +8,8 @@ import {
 	resolveToolEffect,
 	TERMINAL_TOOL_RESULT_ABORT_REASON,
 	TOOL_INTERRUPT_ABORT_REASON,
-} from "@oh-my-pi/pi-agent-core/agent-loop";
-import { SpeculativeOperationCoordinator } from "@oh-my-pi/pi-agent-core/speculative-execution";
+} from "@lina-engine/agent-core/agent-loop";
+import { SpeculativeOperationCoordinator } from "@lina-engine/agent-core/speculative-execution";
 import type {
 	AgentContext,
 	AgentEvent,
@@ -22,8 +22,8 @@ import type {
 	ToolCallContext,
 	ToolChoiceDirective,
 	ToolSpeculationStreamSession,
-} from "@oh-my-pi/pi-agent-core/types";
-import { ASIDE_MESSAGE_COMMIT, ASIDE_MESSAGE_DISCARD } from "@oh-my-pi/pi-agent-core/types";
+} from "@lina-engine/agent-core/types";
+import { ASIDE_MESSAGE_COMMIT, ASIDE_MESSAGE_DISCARD } from "@lina-engine/agent-core/types";
 import type {
 	AssistantMessage,
 	AssistantMessageEvent,
@@ -33,19 +33,19 @@ import type {
 	ToolEffect,
 	ToolResultMessage,
 	TSchema,
-} from "@oh-my-pi/pi-ai";
+} from "@lina-engine/ai";
 import {
 	createMockModel,
 	type MockModel,
 	type MockResponse,
 	type MockResponseSource,
-} from "@oh-my-pi/pi-ai/providers/mock";
-import { transformMessages } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import { kCursorExecResolved, setStreamingPartialJson } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import type { HarmonyDetection } from "@oh-my-pi/pi-ai/utils/harmony-leak";
-import * as harmonyLeak from "@oh-my-pi/pi-ai/utils/harmony-leak";
-import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/ai/providers/mock";
+import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
+import { kCursorExecResolved, setStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import type { HarmonyDetection } from "@lina-engine/ai/utils/harmony-leak";
+import * as harmonyLeak from "@lina-engine/ai/utils/harmony-leak";
+import { INTENT_FIELD } from "@lina-engine/wire";
 import {
 	createAssistantMessage,
 	createHarmonyMitigationModel,
@@ -54,7 +54,7 @@ import {
 	withToolCall,
 } from "./helpers";
 
-declare module "@oh-my-pi/pi-agent-core/types" {
+declare module "@lina-engine/agent-core/types" {
 	interface CustomAgentMessages {
 		advisor: {
 			role: "custom";

@@ -14,7 +14,7 @@
  *   captured response body for the strict-tools fallback and the responses
  *   chain-state detectors, which regex over `error.message`.
  */
-import { fetchWithRetry, isRecord, readSseJsonOrText, type SseEventObserver } from "@oh-my-pi/pi-utils";
+import { fetchWithRetry, isRecord, readSseJsonOrText, type SseEventObserver } from "@lina-engine/utils";
 import * as AIError from "../error";
 import { OpenAIHttpError } from "../error";
 

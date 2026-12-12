@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
-import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
-import type { Api, FetchImpl, Model } from "@oh-my-pi/pi-ai/types";
+import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
+import type { Api, FetchImpl, Model } from "@lina-engine/ai/types";
 import { testModel, userMessage } from "./helpers/uai7";
 
 const headline = "Access denied by security policy";

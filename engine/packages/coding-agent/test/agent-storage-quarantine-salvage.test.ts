@@ -5,9 +5,9 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import * as fs from "node:fs";
-import * as vault from "@oh-my-pi/pi-ai/auth/credential-cipher";
-import { SqliteAuthCredentialStore, type StoredAuthCredential } from "@oh-my-pi/pi-ai/auth-storage";
-import { logger, TempDir } from "@oh-my-pi/pi-utils";
+import * as vault from "@lina-engine/ai/auth/credential-cipher";
+import { SqliteAuthCredentialStore, type StoredAuthCredential } from "@lina-engine/ai/auth-storage";
+import { logger, TempDir } from "@lina-engine/utils";
 import { AgentStorage } from "../src/session/agent-storage";
 import { readTableSql } from "./helpers/sqlite-inspect";
 

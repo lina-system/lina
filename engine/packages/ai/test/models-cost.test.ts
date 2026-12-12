@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import type { Usage } from "@oh-my-pi/pi-ai/types";
-import { calculateCost, getBundledModel, getBundledModels } from "@oh-my-pi/pi-catalog/models";
+import type { Usage } from "@lina-engine/ai/types";
+import { calculateCost, getBundledModel, getBundledModels } from "@lina-engine/catalog/models";
 
 const rates = { input: 1000, output: 2000, cacheRead: 500, cacheWrite: 800 };
 

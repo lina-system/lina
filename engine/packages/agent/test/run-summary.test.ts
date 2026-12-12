@@ -4,15 +4,15 @@
  * exporter is registered.
  */
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { agentLoop, agentLoopDetailed } from "@oh-my-pi/pi-agent-core/agent-loop";
+import { type } from "@lina-engine/schema";
+import { agentLoop, agentLoopDetailed } from "@lina-engine/agent-core/agent-loop";
 import {
 	type AgentRunSummary,
 	aggregateAgentRunCoverage,
 	aggregateAgentRunSummaries,
 	emptyAgentRunCoverage,
 	emptyAgentRunSummary,
-} from "@oh-my-pi/pi-agent-core/run-collector";
+} from "@lina-engine/agent-core/run-collector";
 import {
 	type AttributeValue,
 	EXECUTE_TOOL_STATUS_ATTR,
@@ -22,10 +22,10 @@ import {
 	type SpanOptions,
 	type SpanStatus,
 	type Tracer,
-} from "@oh-my-pi/pi-agent-core/telemetry";
-import type { AgentEvent, AgentLoopConfig, AgentMessage, AgentTool } from "@oh-my-pi/pi-agent-core/types";
-import type { Message } from "@oh-my-pi/pi-ai";
-import { createMockModel, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
+} from "@lina-engine/agent-core/telemetry";
+import type { AgentEvent, AgentLoopConfig, AgentMessage, AgentTool } from "@lina-engine/agent-core/types";
+import type { Message } from "@lina-engine/ai";
+import { createMockModel, type MockResponse } from "@lina-engine/ai/providers/mock";
 import { createUserMessage, earlierSettledOf, withToolCall } from "./helpers";
 
 interface RecordedSpan {

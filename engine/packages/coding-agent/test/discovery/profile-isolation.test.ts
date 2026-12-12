@@ -7,13 +7,13 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
-import { clearCache as clearFsCache } from "@oh-my-pi/pi-coding-agent/capability/fs";
-import { mcpCapability } from "@oh-my-pi/pi-coding-agent/capability/mcp";
-import { skillCapability } from "@oh-my-pi/pi-coding-agent/capability/skill";
-import { slashCommandCapability } from "@oh-my-pi/pi-coding-agent/capability/slash-command";
-import type { SourceMeta } from "@oh-my-pi/pi-coding-agent/capability/types";
-import { loadCapability } from "@oh-my-pi/pi-coding-agent/discovery";
-import { setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
+import { clearCache as clearFsCache } from "@lina-engine/coding-agent/capability/fs";
+import { mcpCapability } from "@lina-engine/coding-agent/capability/mcp";
+import { skillCapability } from "@lina-engine/coding-agent/capability/skill";
+import { slashCommandCapability } from "@lina-engine/coding-agent/capability/slash-command";
+import type { SourceMeta } from "@lina-engine/coding-agent/capability/types";
+import { loadCapability } from "@lina-engine/coding-agent/discovery";
+import { setAgentDir, TempDir } from "@lina-engine/utils";
 import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "../helpers/settings-test-state";
 import { writeFiles } from "../helpers/tcodingagen30-discovery-context";
 

@@ -11,20 +11,20 @@ import type {
 	Tool,
 	ToolResultMessage,
 	UserMessage,
-} from "@oh-my-pi/pi-ai";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { factoryDroidRegistry } from "@oh-my-pi/pi-catalog/compat/factory-droid";
-import { buildFactoryDroidModel } from "@oh-my-pi/pi-catalog/discovery";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { toModelSpec } from "@oh-my-pi/pi-catalog/provider-models/bundled-references";
-import { DEVIN_DEFAULT_BASE_URL } from "@oh-my-pi/pi-catalog/wire/devin";
-import { factoryDroidWireBaseUrl } from "@oh-my-pi/pi-catalog/wire/factory-droid";
+} from "@lina-engine/ai";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import { buildModel } from "@lina-engine/catalog/build";
+import { factoryDroidRegistry } from "@lina-engine/catalog/compat/factory-droid";
+import { buildFactoryDroidModel } from "@lina-engine/catalog/discovery";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { toModelSpec } from "@lina-engine/catalog/provider-models/bundled-references";
+import { DEVIN_DEFAULT_BASE_URL } from "@lina-engine/catalog/wire/devin";
+import { factoryDroidWireBaseUrl } from "@lina-engine/catalog/wire/factory-droid";
 import {
 	clampProviderContextImageBytes,
 	clampProviderContextImages,
-} from "@oh-my-pi/pi-coding-agent/session/provider-image-budget";
-import { isRecord } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/provider-image-budget";
+import { isRecord } from "@lina-engine/utils";
 import { restoreEnvValue } from "../helpers/settings-test-state";
 
 const SPEC_BASE = {

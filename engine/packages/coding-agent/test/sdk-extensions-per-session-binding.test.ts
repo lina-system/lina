@@ -6,11 +6,11 @@
  */
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { type CustomToolAPI, loadCustomTools } from "@oh-my-pi/pi-coding-agent/extensibility/custom-tools";
-import { loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import type { LoadExtensionsResult } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
-import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { type CustomToolAPI, loadCustomTools } from "@lina-engine/coding-agent/extensibility/custom-tools";
+import { loadExtensions } from "@lina-engine/coding-agent/extensibility/extensions";
+import type { LoadExtensionsResult } from "@lina-engine/coding-agent/extensibility/extensions/types";
+import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
 import { createNoOpUIContext } from "../src/extensibility/extensions/noop-ui-context";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
 

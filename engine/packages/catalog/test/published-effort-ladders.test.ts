@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { hasModelScopedEffortLadder, resolveModelPolicy } from "@oh-my-pi/pi-catalog/compat/resolve";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
+import { hasModelScopedEffortLadder, resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
+import { Effort } from "@lina-engine/catalog/effort";
 import {
 	moonshotModelManagerOptions,
 	novitaModelManagerOptions,
-} from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@oh-my-pi/pi-catalog/types";
+} from "@lina-engine/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-engine/catalog/types";
 import { fixtureModel } from "./helpers/ucatalog1";
 
 const catalogUrl = "https://catalog.stencil.so/models.json.zstd";

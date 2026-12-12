@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import type { AgentTool } from "@oh-my-pi/pi-agent-core";
-import * as compactionModule from "@oh-my-pi/pi-agent-core/compaction";
-import type { Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { TodoTool, USER_TODO_EDIT_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/tools";
-import { cfgTodoEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import { type } from "@lina-engine/schema";
+import type { AgentTool } from "@lina-engine/agent-core";
+import * as compactionModule from "@lina-engine/agent-core/compaction";
+import type { Model, SimpleStreamOptions } from "@lina-engine/ai";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
+import { TodoTool, USER_TODO_EDIT_CUSTOM_TYPE } from "@lina-engine/coding-agent/tools";
+import { cfgTodoEnabled } from "@lina-engine/coding-agent/tools/settings";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 import {
 	createTestSession,

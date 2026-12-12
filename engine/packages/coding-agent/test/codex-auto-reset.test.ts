@@ -8,8 +8,8 @@
  *   deferrals, but keeps consent, live credit eligibility, terminal dedupe, and account cooldown.
  */
 import { describe, expect, it } from "bun:test";
-import type { ResetCreditAccountStatus, UsageReport } from "@oh-my-pi/pi-ai";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import type { ResetCreditAccountStatus, UsageReport } from "@lina-engine/ai";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
 import {
 	ATTEMPT_COOLDOWN_MS,
 	blockedAttemptKey,
@@ -21,8 +21,8 @@ import {
 	resetWindowMode,
 	SALVAGE_MIN_USED_FRACTION,
 	salvageAttemptKey,
-} from "@oh-my-pi/pi-coding-agent/session/codex-auto-reset";
-import { resetWindowModes } from "@oh-my-pi/pi-coding-agent/session/settings";
+} from "@lina-engine/coding-agent/session/codex-auto-reset";
+import { resetWindowModes } from "@lina-engine/coding-agent/session/settings";
 
 // Epoch ms divisible by 60_000 so minute-boundary reset/expiry times let the
 // debounce-jitter cases reason about bucket crossings precisely.

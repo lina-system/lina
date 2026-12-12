@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { getPrompt, listPrompts, serverSupportsPrompts } from "@oh-my-pi/pi-coding-agent/mcp/client";
-import type { MCPGetPromptResult, MCPPromptsListResult } from "@oh-my-pi/pi-coding-agent/mcp/types";
+import { getPrompt, listPrompts, serverSupportsPrompts } from "@lina-engine/coding-agent/mcp/client";
+import type { MCPGetPromptResult, MCPPromptsListResult } from "@lina-engine/coding-agent/mcp/types";
 import { createMockConnection, createMockTransport } from "./mcp-test-utils";
 
 it("does not list when prompts are unsupported", async () => {

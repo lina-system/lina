@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import { buildModel } from "@lina-engine/catalog/build";
+import { THINKING_EFFORTS } from "@lina-engine/catalog/effort";
 import { fixtureModel } from "./helpers/ucatalog1";
 
 // The LINA engine registers each model the core opens under `lina-<index>`, typed `lina`.

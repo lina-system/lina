@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai/types";
-import { removeDsmlToolMarkupLeak } from "@oh-my-pi/pi-ai/utils/dsml-leak";
+import type { AssistantMessage } from "@lina-engine/ai/types";
+import { removeDsmlToolMarkupLeak } from "@lina-engine/ai/utils/dsml-leak";
 import { assistantMessage, replayInput, responsesModel, type WireItem } from "./helpers/tai4";
 
 const model = responsesModel();

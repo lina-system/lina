@@ -4,12 +4,12 @@
  * branch with documented `affectedRows` semantics; driver flags (e.g. CLIENT_FOUND_ROWS) are unverified.
  */
 import { describe, expect, it } from "bun:test";
-import { SessionWriteConflictError } from "@oh-my-pi/pi-coding-agent/session/session-storage";
+import { SessionWriteConflictError } from "@lina-engine/coding-agent/session/session-storage";
 import {
 	SqlSessionStorage,
 	type SqlSessionStorageClient,
 	type SqlSessionStorageResult,
-} from "@oh-my-pi/pi-coding-agent/session/sql-session-storage";
+} from "@lina-engine/coding-agent/session/sql-session-storage";
 
 const result = (affectedRows: number, rows: unknown[] = []): SqlSessionStorageResult =>
 	Object.assign(rows, { affectedRows });

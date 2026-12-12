@@ -1,25 +1,25 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as path from "node:path";
-import { Agent, type AgentMessage } from "@oh-my-pi/pi-agent-core";
-import { type Api, type Context, Effort, type ImageContent, type Model } from "@oh-my-pi/pi-ai";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { formatModelStringWithRouting, parseModelPattern } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { getRestorableSessionModels } from "@oh-my-pi/pi-coding-agent/session/session-context";
+import { Agent, type AgentMessage } from "@lina-engine/agent-core";
+import { type Api, type Context, Effort, type ImageContent, type Model } from "@lina-engine/ai";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { formatModelStringWithRouting, parseModelPattern } from "@lina-engine/coding-agent/config/model-resolver";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { createAgentSession } from "@lina-engine/coding-agent/sdk";
+import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { getRestorableSessionModels } from "@lina-engine/coding-agent/session/session-context";
 import {
 	EPHEMERAL_MODEL_CHANGE_ROLE,
 	PREWALK_MODEL_CHANGE_ROLE,
 	TEMPORARY_MODEL_CHANGE_ROLE,
-} from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { AUTO_THINKING, resolveProvisionalAutoLevel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/session-entries";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { AUTO_THINKING, resolveProvisionalAutoLevel } from "@lina-engine/coding-agent/thinking/levels";
+import { TempDir } from "@lina-engine/utils";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 
 function anthropic(id: string): Model<Api> {

@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
-import { getEnvApiKey } from "@oh-my-pi/pi-ai/env-api-key";
-import { getProviderDefinition } from "@oh-my-pi/pi-ai/registry";
-import { getOAuthProviders } from "@oh-my-pi/pi-ai/registry/oauth";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { calculateCost, getBundledModels } from "@oh-my-pi/pi-catalog/models";
-import { DEFAULT_MODEL_PER_PROVIDER, PROVIDER_DESCRIPTORS } from "@oh-my-pi/pi-catalog/provider-models/descriptors";
-import { commandCodeModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import type { FetchImpl, Model, Usage } from "@oh-my-pi/pi-catalog/types";
+import { getEnvApiKey } from "@lina-engine/ai/env-api-key";
+import { getProviderDefinition } from "@lina-engine/ai/registry";
+import { getOAuthProviders } from "@lina-engine/ai/registry/oauth";
+import { streamSimple } from "@lina-engine/ai/stream";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import { calculateCost, getBundledModels } from "@lina-engine/catalog/models";
+import { DEFAULT_MODEL_PER_PROVIDER, PROVIDER_DESCRIPTORS } from "@lina-engine/catalog/provider-models/descriptors";
+import { commandCodeModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import type { FetchImpl, Model, Usage } from "@lina-engine/catalog/types";
 
 const originalPrimaryKey = Bun.env.COMMAND_CODE_API_KEY;
 const originalLegacyKey = Bun.env.COMMANDCODE_API_KEY;

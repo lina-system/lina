@@ -1,20 +1,20 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { bypassCascadeMemoForTesting, setRuntimeProviderRule } from "@oh-my-pi/pi-catalog/compat/cascade";
-import { clampsContextOverride, resolveMaxContextWindow } from "@oh-my-pi/pi-catalog/compat/context-window";
-import { hasModelScopedEffortLadder, resolveModelPolicy } from "@oh-my-pi/pi-catalog/compat/resolve";
+import { buildModel } from "@lina-engine/catalog/build";
+import { bypassCascadeMemoForTesting, setRuntimeProviderRule } from "@lina-engine/catalog/compat/cascade";
+import { clampsContextOverride, resolveMaxContextWindow } from "@lina-engine/catalog/compat/context-window";
+import { hasModelScopedEffortLadder, resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
 import {
 	getModelCacheWriteStats,
 	type ModelCacheWriteOutcome,
 	readModelCache,
 	writeModelCache,
 	writeModelCacheAsync,
-} from "@oh-my-pi/pi-catalog/model-cache";
-import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
-import { getBundledModels } from "@oh-my-pi/pi-catalog/models";
-import type { Api, Model, ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/model-cache";
+import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
+import { getBundledModels } from "@lina-engine/catalog/models";
+import type { Api, Model, ModelSpec } from "@lina-engine/catalog/types";
+import { TempDir } from "@lina-engine/utils";
 
 const TTL_MS = 24 * 60 * 60 * 1000;
 const PROVIDER = "refresh-yield-test";

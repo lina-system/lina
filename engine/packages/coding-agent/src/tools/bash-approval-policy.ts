@@ -1,5 +1,5 @@
-import type { ApprovalAndClause, ApprovalSimpleCommand, BashApprovalAnalysis } from "@oh-my-pi/pi-natives";
-import { isPosixShell } from "@oh-my-pi/pi-utils/procmgr";
+import type { ApprovalAndClause, ApprovalSimpleCommand, BashApprovalAnalysis } from "@lina-engine/natives";
+import { isPosixShell } from "@lina-engine/utils/procmgr";
 import { isShellEnvironmentAssignment } from "./shell-tokenize";
 
 // Builtins that can mutate shell state (cwd, env, functions, options, traps,

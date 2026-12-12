@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { type SlashCommand, slashCommandCapability } from "@oh-my-pi/pi-coding-agent/capability/slash-command";
-import { loadCapability } from "@oh-my-pi/pi-coding-agent/discovery";
+import { type SlashCommand, slashCommandCapability } from "@lina-engine/coding-agent/capability/slash-command";
+import { loadCapability } from "@lina-engine/coding-agent/discovery";
 import { useDiscoveryDirs, writeFile } from "../helpers/tcodingagen30-discovery-builtin";
 
 describe("Claude Code slash command discovery", () => {

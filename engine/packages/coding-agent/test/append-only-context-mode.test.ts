@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { shouldEnableAppendOnlyContext } from "@oh-my-pi/pi-coding-agent/config/append-only-context-mode";
+import { shouldEnableAppendOnlyContext } from "@lina-engine/coding-agent/config/append-only-context-mode";
 
 const proxy = { provider: "generic-proxy", baseUrl: "https://llm.example.com/v1" };
 

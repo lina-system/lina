@@ -1,6 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
-import { loginXiaomi } from "@oh-my-pi/pi-ai/registry/oauth/xiaomi";
-import * as authRules from "@oh-my-pi/pi-catalog/compat/auth";
+import { loginXiaomi } from "@lina-engine/ai/registry/oauth/xiaomi";
+import * as authRules from "@lina-engine/catalog/compat/auth";
 import { captureFetch, expectBearerProbe } from "./helpers/uai9";
 
 const authPolicyFor = authRules.authPolicyFor;

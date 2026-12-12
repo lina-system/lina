@@ -1,9 +1,9 @@
 /** One session driven by wire frames (docs/core/engine.md). */
 import * as path from "node:path";
-import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
-import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@oh-my-pi/pi-ai";
-import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
-import { extractRetryHint, logger, prompt } from "@oh-my-pi/pi-utils";
+import { ThinkingLevel } from "@lina-engine/agent-core";
+import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@lina-engine/ai";
+import { sendsImageInputOnWire } from "@lina-engine/ai/providers/vision-guard";
+import { extractRetryHint, logger, prompt } from "@lina-engine/utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";

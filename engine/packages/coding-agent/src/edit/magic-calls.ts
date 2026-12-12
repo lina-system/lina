@@ -1,5 +1,5 @@
-import { type ToolCall, toolWireSchema } from "@oh-my-pi/pi-ai";
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { type ToolCall, toolWireSchema } from "@lina-engine/ai";
+import { isRecord } from "@lina-engine/utils";
 import { APPLY_TOOLS } from "./magic-tools";
 
 interface WrittenToolCall {

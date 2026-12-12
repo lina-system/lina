@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ImageContent } from "@oh-my-pi/pi-ai";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import type { ImageContent } from "@lina-engine/ai";
+import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
 import {
 	applyDirenvPreflight,
 	type BashExecutorOptions,
@@ -11,22 +11,22 @@ import {
 	executeBash,
 	isPersistentShellCdCommand,
 	releaseShellSessions,
-} from "@oh-my-pi/pi-coding-agent/exec/bash-executor";
-import * as direnvModule from "@oh-my-pi/pi-coding-agent/exec/direnv";
-import { cfgBashDirenvLoadTimeoutMs, cfgShellPath } from "@oh-my-pi/pi-coding-agent/exec/settings";
+} from "@lina-engine/coding-agent/exec/bash-executor";
+import * as direnvModule from "@lina-engine/coding-agent/exec/direnv";
+import { cfgBashDirenvLoadTimeoutMs, cfgShellPath } from "@lina-engine/coding-agent/exec/settings";
 import {
 	defaultShellVizPreferences,
 	persistedShellTrace,
 	readShellPresentation,
-} from "@oh-my-pi/pi-coding-agent/tools/shell-viz";
-import { DEFAULT_MAX_BYTES } from "@oh-my-pi/pi-coding-agent/tools/streaming-output";
-import { saveImagesToTemp } from "@oh-my-pi/pi-coding-agent/utils/image-temp";
-import * as shellSnapshot from "@oh-my-pi/pi-coding-agent/utils/shell-snapshot";
-import { encodeTerminalImage } from "@oh-my-pi/pi-coding-agent/utils/terminal-graphics";
-import type { Shell, ShellRunResult } from "@oh-my-pi/pi-natives";
-import * as piNatives from "@oh-my-pi/pi-natives";
-import { $which, removeSyncWithRetries } from "@oh-my-pi/pi-utils";
-import { isShellTrace } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/coding-agent/tools/shell-viz";
+import { DEFAULT_MAX_BYTES } from "@lina-engine/coding-agent/tools/streaming-output";
+import { saveImagesToTemp } from "@lina-engine/coding-agent/utils/image-temp";
+import * as shellSnapshot from "@lina-engine/coding-agent/utils/shell-snapshot";
+import { encodeTerminalImage } from "@lina-engine/coding-agent/utils/terminal-graphics";
+import type { Shell, ShellRunResult } from "@lina-engine/natives";
+import * as piNatives from "@lina-engine/natives";
+import { $which, removeSyncWithRetries } from "@lina-engine/utils";
+import { isShellTrace } from "@lina-engine/wire";
 
 // Schema default for `tools.artifactHeadBytes` (20 KB) used by the output sink.
 const ARTIFACT_HEAD_BYTES_DEFAULT = 20 * 1024;

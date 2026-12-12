@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { TempDir } from "@lina-engine/utils";
 
 const packageRoot = path.resolve(import.meta.dir, "..");
 
@@ -13,7 +13,7 @@ const packageRoot = path.resolve(import.meta.dir, "..");
  */
 test("every src module resolves to itself when the package is installed under node_modules", async () => {
 	using tempDir = TempDir.createSync("@omp-installed-source-resolution-");
-	const installedRoot = tempDir.join("node_modules", "@oh-my-pi", "pi-coding-agent");
+	const installedRoot = tempDir.join("node_modules", "@lina-engine", "coding-agent");
 	await fs.mkdir(path.dirname(installedRoot), { recursive: true });
 	await fs.symlink(packageRoot, installedRoot, "dir");
 

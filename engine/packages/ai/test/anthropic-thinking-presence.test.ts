@@ -1,8 +1,8 @@
 import { toolResult as replayedToolResult } from "./helpers/tai8";
 import { assistant as replayedAssistant } from "./helpers/tai7";
 import { describe, expect, it } from "bun:test";
-import { convertAnthropicMessages } from "@oh-my-pi/pi-ai/providers/anthropic";
-import type { AssistantMessage, Message, Model, ModelSpec, UserMessage } from "@oh-my-pi/pi-ai/types";
+import { convertAnthropicMessages } from "@lina-engine/ai/providers/anthropic";
+import type { AssistantMessage, Message, Model, ModelSpec, UserMessage } from "@lina-engine/ai/types";
 import { testModel } from "./helpers/uai2";
 
 // Strict DeepSeek gateways require nonblank thinking on assistant turns after the last user message.

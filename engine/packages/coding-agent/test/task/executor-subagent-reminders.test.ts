@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { AgentBusyError, type AgentTelemetryConfig, type Tracer } from "@oh-my-pi/pi-agent-core";
-import { type AssistantMessage, Effort } from "@oh-my-pi/pi-ai";
-import { kCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import type { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ExtensionActions, LoadExtensionsResult } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
-import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
-import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import * as sdkModule from "@oh-my-pi/pi-coding-agent/sdk";
-import type { AgentSession, AgentSessionEvent, PromptOptions } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import { AgentBusyError, type AgentTelemetryConfig, type Tracer } from "@lina-engine/agent-core";
+import { type AssistantMessage, Effort } from "@lina-engine/ai";
+import { kCursorExecResolved } from "@lina-engine/ai/utils/block-symbols";
+import type { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ExtensionActions, LoadExtensionsResult } from "@lina-engine/coding-agent/extensibility/extensions/types";
+import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
+import * as sdkModule from "@lina-engine/coding-agent/sdk";
+import type { AgentSession, AgentSessionEvent, PromptOptions } from "@lina-engine/coding-agent/session/agent-session";
+import type { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
 import {
 	type ExecutorOptions,
 	finalizeSubprocessOutput,
@@ -17,11 +17,11 @@ import {
 	runSubprocess,
 	SUBAGENT_WARNING_EMPTY_MESSAGE,
 	SUBAGENT_WARNING_MISSING_YIELD,
-} from "@oh-my-pi/pi-coding-agent/task/executor";
-import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
-import { YieldTool } from "@oh-my-pi/pi-coding-agent/tools/yield";
-import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import { logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/task/executor";
+import type { AgentDefinition } from "@lina-engine/coding-agent/task/types";
+import { YieldTool } from "@lina-engine/coding-agent/tools/yield";
+import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
+import { logger } from "@lina-engine/utils";
 import { createSessionDefaults } from "../helpers/session-defaults";
 
 interface PromptCtx {

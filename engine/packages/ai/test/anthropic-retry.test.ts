@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { isProviderRetryableError } from "@oh-my-pi/pi-ai/error";
+import { isProviderRetryableError } from "@lina-engine/ai/error";
 
 describe("isProviderRetryableError", () => {
 	it.each([

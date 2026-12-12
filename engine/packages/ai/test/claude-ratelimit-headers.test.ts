@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { parseClaudeRateLimitHeaders } from "@oh-my-pi/pi-ai/usage/claude";
+import { parseClaudeRateLimitHeaders } from "@lina-engine/ai/usage/claude";
 
 const now = 1_780_400_000_000;
 const prefix = "anthropic-ratelimit-unified-";

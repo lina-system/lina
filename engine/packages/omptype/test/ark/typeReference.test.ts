@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type } from "@oh-my-pi/omptype/ark";
+import { scope, type } from "@lina-engine/schema/ark";
 
 it("type references resolve shallow, deep and in scope", () => {
 	expect(type(type("boolean")).json).toEqual(type("boolean").json);

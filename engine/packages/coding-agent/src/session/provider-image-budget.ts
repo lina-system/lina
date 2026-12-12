@@ -9,20 +9,20 @@ import type {
 	ToolResultMessage,
 	ToolResultProviderMetadata,
 	UserMessage,
-} from "@oh-my-pi/pi-ai";
-import { reachesBudgetedHost } from "@oh-my-pi/pi-ai";
-import { decodeDataUri } from "@oh-my-pi/pi-ai/providers/openai-data-uri";
-import { resolveFactoryDroidPolicy } from "@oh-my-pi/pi-catalog/compat/factory-droid";
-import { modelMatchesHost } from "@oh-my-pi/pi-catalog/hosts";
-import { resolveModelPolicy } from "@oh-my-pi/pi-catalog/compat/resolve";
+} from "@lina-engine/ai";
+import { reachesBudgetedHost } from "@lina-engine/ai";
+import { decodeDataUri } from "@lina-engine/ai/providers/openai-data-uri";
+import { resolveFactoryDroidPolicy } from "@lina-engine/catalog/compat/factory-droid";
+import { modelMatchesHost } from "@lina-engine/catalog/hosts";
+import { resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
 import {
 	resolveInlineImageByteBudget,
 	resolveImageCountBudget,
 	resolveRequestBodyByteLimit,
-} from "@oh-my-pi/pi-catalog/compat/request-size";
-import { isRecord } from "@oh-my-pi/pi-utils";
-import { LRUCache } from "@oh-my-pi/pi-utils/lru";
-import { isUnresolvedBlobRef } from "@oh-my-pi/pi-ai/utils/blob-ref";
+} from "@lina-engine/catalog/compat/request-size";
+import { isRecord } from "@lina-engine/utils";
+import { LRUCache } from "@lina-engine/utils/lru";
+import { isUnresolvedBlobRef } from "@lina-engine/ai/utils/blob-ref";
 import { declaredTools } from "../utils/tool-declarations";
 import { imageDecodeFailureReason } from "../utils/image-input";
 

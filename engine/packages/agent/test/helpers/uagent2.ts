@@ -1,8 +1,8 @@
 import { afterEach, beforeEach } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import type { AssistantMessage, Context, Message, ToolResultMessage, Usage } from "@oh-my-pi/pi-ai";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
+import { type } from "@lina-engine/schema";
+import type { AssistantMessage, Context, Message, ToolResultMessage, Usage } from "@lina-engine/ai";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
 import { Agent, type AgentOptions } from "../../src/agent";
 import type { SessionMessageEntry } from "../../src/compaction/entries";
 import type { AgentMessage, AgentTool } from "../../src/types";

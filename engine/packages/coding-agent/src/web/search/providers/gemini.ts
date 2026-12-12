@@ -4,12 +4,12 @@
  * Uses Gemini's Google Search grounding via the Gemini Developer API; auth
  * uses the selected model's registry resolver.
  */
-import { type Api, type AuthStorage, type FetchImpl, type Model, withAuth } from "@oh-my-pi/pi-ai";
-import { clampThinkingLevelForModel, resolveWireModelId } from "@oh-my-pi/pi-catalog/model-thinking";
-import { parseCloudflareCredential } from "@oh-my-pi/pi-catalog/wire/cloudflare";
+import { type Api, type AuthStorage, type FetchImpl, type Model, withAuth } from "@lina-engine/ai";
+import { clampThinkingLevelForModel, resolveWireModelId } from "@lina-engine/catalog/model-thinking";
+import { parseCloudflareCredential } from "@lina-engine/catalog/wire/cloudflare";
 import { type ConfiguredThinkingLevel } from "../../../utils/render-utils";
 import { concreteThinkingLevel, toReasoningEffort } from "../../../thinking/levels";
-import { fetchWithRetry, wrapFetchForExtraCa } from "@oh-my-pi/pi-utils";
+import { fetchWithRetry, wrapFetchForExtraCa } from "@lina-engine/utils";
 
 import type { SearchCitation, SearchResponse, SearchSource } from "../types";
 import type { ModelRegistry } from "../../../config/model-registry";

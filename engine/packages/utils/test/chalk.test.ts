@@ -47,7 +47,7 @@ describe("chalk", () => {
 
 	test("detects stdout at the first styled use, not on import or when printing plain text", async () => {
 		const probe = `
-			import chalk, { Chalk } from "@oh-my-pi/pi-utils/chalk";
+			import chalk, { Chalk } from "@lina-engine/utils/chalk";
 			const red = chalk.red;
 			const plain = chalk("plain");
 			const explicit = new Chalk({ level: 0 }).red("x");

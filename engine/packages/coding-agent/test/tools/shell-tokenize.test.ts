@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { extractLeadingCdTarget, lexShellCommand, readShellWord } from "@oh-my-pi/pi-coding-agent/tools/shell-tokenize";
+import { extractLeadingCdTarget, lexShellCommand, readShellWord } from "@lina-engine/coding-agent/tools/shell-tokenize";
 
 it("preserves shell token spelling for reassembly and yields unquoted word values", () => {
 	const command = `git -C "my repo" log && echo 'a b' 2>&1`;

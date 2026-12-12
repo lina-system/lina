@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
-import { type CompactionPreparation, compact } from "@oh-my-pi/pi-agent-core/compaction";
-import { getCompactionV2PreserveData } from "@oh-my-pi/pi-agent-core/compaction/openai";
-import type { AssistantMessage, FetchImpl, Model, ToolResultMessage } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import * as piUtils from "@oh-my-pi/pi-utils";
+import { type CompactionPreparation, compact } from "@lina-engine/agent-core/compaction";
+import { getCompactionV2PreserveData } from "@lina-engine/agent-core/compaction/openai";
+import type { AssistantMessage, FetchImpl, Model, ToolResultMessage } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import * as piUtils from "@lina-engine/utils";
 import { createAssistantMessage } from "./helpers";
 import { makePreparation } from "./helpers/tagent2";
 

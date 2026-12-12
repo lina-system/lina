@@ -5,17 +5,17 @@
  * `discoverModelsByProviderType` with a `DiscoveryContext`; built-in provider
  * discovery lives in pi-catalog's provider-models.
  */
-import { type ApiKey, withAuth } from "@oh-my-pi/pi-ai/auth-retry";
-import { classifyNetworkCause } from "@oh-my-pi/pi-ai/error";
-import type { Api, FetchImpl, Model, RemoteCompactionConfig } from "@oh-my-pi/pi-ai/types";
-import { buildDiscoveredModel, buildModel } from "@oh-my-pi/pi-catalog/build";
-import { AmbiguousIdentityError } from "@oh-my-pi/pi-catalog/compat/taxonomy";
+import { type ApiKey, withAuth } from "@lina-engine/ai/auth-retry";
+import { classifyNetworkCause } from "@lina-engine/ai/error";
+import type { Api, FetchImpl, Model, RemoteCompactionConfig } from "@lina-engine/ai/types";
+import { buildDiscoveredModel, buildModel } from "@lina-engine/catalog/build";
+import { AmbiguousIdentityError } from "@lina-engine/catalog/compat/taxonomy";
 import {
 	getBundledModelReferenceIndex,
 	inheritReferenceThinking,
 	resolveModelReference,
 	stripBracketedModelIdAffixes,
-} from "@oh-my-pi/pi-catalog/identity";
+} from "@lina-engine/catalog/identity";
 import {
 	fetchLiteLLMRichModels,
 	fetchLmStudioNativeModelMetadata,
@@ -26,21 +26,21 @@ import {
 	OPENROUTER_BASE_URL,
 	perTokenPricingCost,
 	resolveLiteLLMApi,
-} from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+} from "@lina-engine/catalog/provider-models/openai-compat";
 import {
 	type AdvertisedReasoning,
 	withAdvertisedEfforts,
-} from "@oh-my-pi/pi-catalog/provider-models/advertised-reasoning";
+} from "@lina-engine/catalog/provider-models/advertised-reasoning";
 import {
 	type KindApiKind,
 	type ModelKind,
 	type ModelSpec,
 	type OpenAICompat,
 	runnerApiKind,
-} from "@oh-my-pi/pi-catalog/types";
-import { Effort, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
-import { parseServiceTierIds } from "@oh-my-pi/pi-catalog/utils";
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/types";
+import { Effort, THINKING_EFFORTS } from "@lina-engine/catalog/effort";
+import { parseServiceTierIds } from "@lina-engine/catalog/utils";
+import { isRecord, logger } from "@lina-engine/utils";
 import type { ProviderDiscovery } from "./models-config-schema";
 import { resolveProviderEndpointType } from "./provider-endpoint-type";
 

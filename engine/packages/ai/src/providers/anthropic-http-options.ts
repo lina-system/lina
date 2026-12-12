@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as tls from "node:tls";
-import { $env, isEnoent } from "@oh-my-pi/pi-utils";
+import { $env, isEnoent } from "@lina-engine/utils";
 import * as AIError from "../error";
 import type { Model } from "../types";
 import { isFoundryEnabled } from "../utils/foundry";

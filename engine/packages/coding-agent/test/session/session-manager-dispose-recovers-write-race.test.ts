@@ -9,9 +9,9 @@ import { describe, expect, it } from "bun:test";
 import {
 	IndexedSessionStorage,
 	type SessionStorageBackend,
-} from "@oh-my-pi/pi-coding-agent/session/indexed-session-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { MemorySessionStorage, SessionWriteConflictError } from "@oh-my-pi/pi-coding-agent/session/session-storage";
+} from "@lina-engine/coding-agent/session/indexed-session-storage";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { MemorySessionStorage, SessionWriteConflictError } from "@lina-engine/coding-agent/session/session-storage";
 import { assistantMessage, sonnet } from "../helpers/agent-session-9";
 
 /** Empty-at-start backend enforcing `expectedSize` the way SQL/Redis backends do. */

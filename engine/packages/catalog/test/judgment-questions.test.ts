@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { resolveJudgmentQuestionsMax } from "@oh-my-pi/pi-catalog/compat/judgment-questions";
-import type { Api } from "@oh-my-pi/pi-catalog/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { resolveJudgmentQuestionsMax } from "@lina-engine/catalog/compat/judgment-questions";
+import type { Api } from "@lina-engine/catalog/types";
 import { spec } from "./helpers/ucatalog2";
 
 test.each<[string, Api, string, number | undefined]>([

@@ -4,7 +4,7 @@
  * `crates/shell` `exit_and_errexit_keep_session_state`).
  */
 import { afterEach, beforeEach, expect, it } from "bun:test";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { TempDir } from "@lina-engine/utils";
 import { AsyncJobManager } from "../src/async";
 import { Settings } from "../src/config/settings";
 import { releaseShellSessions } from "../src/exec/bash-executor";

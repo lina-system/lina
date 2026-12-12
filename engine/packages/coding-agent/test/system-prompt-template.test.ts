@@ -1,17 +1,17 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
-import { cfgSystemPromptTemplates } from "@oh-my-pi/pi-coding-agent/session/settings";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
+import { cfgSystemPromptTemplates } from "@lina-engine/coding-agent/session/settings";
 import {
 	type BuildSystemPromptOptions,
 	buildSystemPrompt,
 	discoverSystemPromptOverride,
 	loadSystemPromptFiles,
-} from "@oh-my-pi/pi-coding-agent/system-prompt";
-import { compileModelPatterns } from "@oh-my-pi/pi-coding-agent/utils/model-patterns";
-import { __resetDirsFromEnvForTests, CONFIG_DIR_NAME, getAgentDir, logger, TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/system-prompt";
+import { compileModelPatterns } from "@lina-engine/coding-agent/utils/model-patterns";
+import { __resetDirsFromEnvForTests, CONFIG_DIR_NAME, getAgentDir, logger, TempDir } from "@lina-engine/utils";
 import { YAML } from "bun";
 import eagerTasksTemplate from "./fixtures/system-prompt-template/eager-tasks.md" with { type: "text" };
 import literalDataTemplate from "./fixtures/system-prompt-template/literal-data.md" with { type: "text" };

@@ -2,7 +2,7 @@ import { afterAll, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { isProbablyBinary, isProbablyBinaryHeader, isProbablyBinarySync } from "@oh-my-pi/pi-utils/binary";
+import { isProbablyBinary, isProbablyBinaryHeader, isProbablyBinarySync } from "@lina-engine/utils/binary";
 
 const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-binary-"));
 afterAll(() => fs.rm(tempDir, { recursive: true, force: true }));

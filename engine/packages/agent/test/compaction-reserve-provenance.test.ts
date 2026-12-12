@@ -6,7 +6,7 @@ import {
 	resolveBudgetReserveTokens,
 	resolveThresholdTokens,
 	shouldCompact,
-} from "@oh-my-pi/pi-agent-core/compaction/compaction";
+} from "@lina-engine/agent-core/compaction/compaction";
 
 const defaulted: CompactionSettings = { enabled: true, thresholdPercent: -1, keepRecentTokens: 20000 };
 const cw = 19000;

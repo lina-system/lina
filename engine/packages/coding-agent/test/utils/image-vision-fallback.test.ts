@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import type { Api, Context, completeSimple, ImageContent, Model } from "@oh-my-pi/pi-ai";
-import type { ModelSpec, SimpleStreamOptions } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { cfgOffline } from "@oh-my-pi/pi-coding-agent/config/auxiliary-model-policy";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { CostGate } from "@oh-my-pi/pi-coding-agent/session/cost-gate";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import type { Api, Context, completeSimple, ImageContent, Model } from "@lina-engine/ai";
+import type { ModelSpec, SimpleStreamOptions } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { cfgOffline } from "@lina-engine/coding-agent/config/auxiliary-model-policy";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { CostGate } from "@lina-engine/coding-agent/session/cost-gate";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import {
 	type DescribeAttachedImagesDeps,
 	describeAttachedImagesForTextModel,
 	ImageDescriptions,
-} from "@oh-my-pi/pi-coding-agent/utils/image-vision-fallback";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/utils/image-vision-fallback";
+import { TempDir } from "@lina-engine/utils";
 import { assistantMessage } from "../helpers/ucodingagen14";
 
 // 1x1 transparent PNG, and a second, distinct 1x1 red PNG.

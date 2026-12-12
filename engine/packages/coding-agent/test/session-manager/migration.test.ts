@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import type { FileEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import { migrateSessionEntries } from "@oh-my-pi/pi-coding-agent/session/session-migrations";
+import type { FileEntry } from "@lina-engine/coding-agent/session/session-entries";
+import { migrateSessionEntries } from "@lina-engine/coding-agent/session/session-migrations";
 
 const header = { type: "session", id: "sess-1", timestamp: "2025-01-01T00:00:00Z", cwd: "/tmp" };
 const message = (ids: object = {}) => ({

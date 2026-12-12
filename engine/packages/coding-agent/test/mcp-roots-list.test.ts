@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { toJsonRpcError } from "@oh-my-pi/pi-coding-agent/mcp/types";
+import { toJsonRpcError } from "@lina-engine/coding-agent/mcp/types";
 
 it.each([
 	["Error carrying a numeric code", Object.assign(new Error("not found"), { code: -32601 }), -32601, "not found"],

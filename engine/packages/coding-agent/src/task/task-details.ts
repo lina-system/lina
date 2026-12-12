@@ -1,8 +1,8 @@
-import { type } from "@oh-my-pi/omptype";
-import type { Usage } from "@oh-my-pi/pi-ai";
-import type { AgentProgress as WireAgentProgress } from "@oh-my-pi/pi-wire";
+import { type } from "@lina-engine/schema";
+import type { Usage } from "@lina-engine/ai";
+import type { AgentProgress as WireAgentProgress } from "@lina-engine/wire";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
-import { sanitizeText } from "@oh-my-pi/pi-utils";
+import { sanitizeText } from "@lina-engine/utils";
 
 /** Formats sanitized task identifiers as hierarchy breadcrumbs. */
 export function formatTaskId(id: string): string {

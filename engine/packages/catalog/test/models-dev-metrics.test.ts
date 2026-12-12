@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
 	MODELS_DEV_PROVIDER_DESCRIPTORS,
 	mapModelsDevToModels,
-} from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+} from "@lina-engine/catalog/provider-models/openai-compat";
 
 test("models.dev metrics survive catalog mapping", () => {
 	const payload = { anthropic: { models: { "claude-opus-test": { tool_call: true, int: 63.1, tps: 56.6 } } } };

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { parseFrontmatter } from "@oh-my-pi/pi-utils";
-import * as logger from "@oh-my-pi/pi-utils/logger";
+import { parseFrontmatter } from "@lina-engine/utils";
+import * as logger from "@lina-engine/utils/logger";
 
 afterEach(() => vi.restoreAllMocks());
 

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { modelsDevCatalogFallback } from "@oh-my-pi/pi-catalog/provider-models";
-import { CLOUDFLARE_AI_GATEWAY_COMPAT_BASE_URL } from "@oh-my-pi/pi-catalog/wire/cloudflare-ai-gateway";
+import { modelsDevCatalogFallback } from "@lina-engine/catalog/provider-models";
+import { CLOUDFLARE_AI_GATEWAY_COMPAT_BASE_URL } from "@lina-engine/catalog/wire/cloudflare-ai-gateway";
 
 test("mirrors active tool-capable Workers AI chat models into the gateway provider", () => {
 	const models = modelsDevCatalogFallback("cloudflare-ai-gateway")!.map(

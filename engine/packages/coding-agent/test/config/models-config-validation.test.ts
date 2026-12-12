@@ -1,18 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { AuthStorage } from "@oh-my-pi/pi-ai";
-import { AXES } from "@oh-my-pi/pi-catalog/compat/axes";
-import { OmpErrors } from "@oh-my-pi/omptype";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { AuthStorage } from "@lina-engine/ai";
+import { AXES } from "@lina-engine/catalog/compat/axes";
+import { OmpErrors } from "@lina-engine/schema";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
 import {
 	ModelsConfigFile,
 	type ProviderValidationConfig,
 	validateProviderConfiguration,
-} from "@oh-my-pi/pi-coding-agent/config/models-config";
-import { getModelsConfigSchema } from "@oh-my-pi/pi-coding-agent/config/models-config-schema-bundle";
-import { type ModelsConfig, ModelsConfigSchema } from "@oh-my-pi/pi-coding-agent/config/models-config-schema";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/config/models-config";
+import { getModelsConfigSchema } from "@lina-engine/coding-agent/config/models-config-schema-bundle";
+import { type ModelsConfig, ModelsConfigSchema } from "@lina-engine/coding-agent/config/models-config-schema";
+import { TempDir } from "@lina-engine/utils";
 
 const baseUrl = "https://api.example.invalid/v1";
 const providerWith = (provider: Record<string, unknown>) => ({

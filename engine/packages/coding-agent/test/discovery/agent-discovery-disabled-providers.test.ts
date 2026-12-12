@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import * as path from "node:path";
-import { disableProvider } from "@oh-my-pi/pi-coding-agent/capability";
-import { resolveAgentModelPatterns } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { discoverAgents } from "@oh-my-pi/pi-coding-agent/task/discovery";
+import { disableProvider } from "@lina-engine/coding-agent/capability";
+import { resolveAgentModelPatterns } from "@lina-engine/coding-agent/config/model-resolver";
+import { discoverAgents } from "@lina-engine/coding-agent/task/discovery";
 import {
 	clearDiscoveryCaches,
 	skillMd,

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { __resetDirsFromEnvForTests, getAgentDir, getNativesDir } from "@oh-my-pi/pi-utils/dirs";
+import { __resetDirsFromEnvForTests, getAgentDir, getNativesDir } from "@lina-engine/utils/dirs";
 
 const ENV_KEYS = [
 	"HOME",
@@ -11,7 +11,7 @@ const ENV_KEYS = [
 	"PI_PROFILE",
 	"PI_CONFIG_DIR",
 	"PI_CODING_AGENT_DIR",
-	"PI_NATIVES_DIR",
+	"LINA_ENGINE_NATIVES_DIR",
 	"XDG_DATA_HOME",
 	"XDG_STATE_HOME",
 	"XDG_CACHE_HOME",
@@ -63,11 +63,11 @@ describe("native directory override", () => {
 		const agent = getAgentDir();
 		expect(getNativesDir()).toBe(defaultNatives);
 
-		process.env.PI_NATIVES_DIR = ` ${shared} `;
+		process.env.LINA_ENGINE_NATIVES_DIR = ` ${shared} `;
 		expect(getNativesDir()).toBe(shared);
 		expect(getAgentDir()).toBe(agent);
 
-		delete process.env.PI_NATIVES_DIR;
+		delete process.env.LINA_ENGINE_NATIVES_DIR;
 		expect(getNativesDir()).toBe(defaultNatives);
 	});
 
@@ -79,7 +79,7 @@ describe("native directory override", () => {
 		[" \t ", () => path.join(home, ".omp", "natives")],
 		["relative/natives", () => path.join(home, ".omp", "natives")],
 	])("resolves the override %j", (override, expected) => {
-		process.env.PI_NATIVES_DIR = override;
+		process.env.LINA_ENGINE_NATIVES_DIR = override;
 		expect(getNativesDir()).toBe(expected());
 	});
 });

@@ -1,5 +1,5 @@
-import type { AssistantMessage, AssistantMessageEvent, Usage } from "@oh-my-pi/pi-ai/types";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
+import type { AssistantMessage, AssistantMessageEvent, Usage } from "@lina-engine/ai/types";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
 
 // ── Assistant messages and event streams ────────────────────────────────────
 

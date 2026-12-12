@@ -1,5 +1,5 @@
 import { afterEach } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
+import { type } from "@lina-engine/schema";
 import {
 	Agent,
 	type AgentMessage,
@@ -7,21 +7,21 @@ import {
 	type AgentState,
 	type AgentTool,
 	type StreamFn,
-} from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
-import { createMockModel, type MockModel, type MockModelOptions } from "@oh-my-pi/pi-ai/providers/mock";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
-import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
-import { AgentSession, type AgentSessionConfig } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/agent-core";
+import type { AssistantMessage, Model } from "@lina-engine/ai";
+import { createMockModel, type MockModel, type MockModelOptions } from "@lina-engine/ai/providers/mock";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ExtensionFactory } from "@lina-engine/coding-agent/extensibility/extensions";
+import { ExtensionRuntime, loadExtensionFromFactory } from "@lina-engine/coding-agent/extensibility/extensions/loader";
+import { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
+import { AgentSession, type AgentSessionConfig } from "@lina-engine/coding-agent/session/agent-session";
+import type { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
+import { TempDir } from "@lina-engine/utils";
 import { createInMemoryAuthStorage } from "./agent-session-setup";
 
 export const ZERO_USAGE = {

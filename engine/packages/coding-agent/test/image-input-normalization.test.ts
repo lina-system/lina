@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { ensureSupportedImageInput } from "@oh-my-pi/pi-coding-agent/utils/image-input";
-import { normalizeModelContextImages } from "@oh-my-pi/pi-coding-agent/utils/image-loading";
+import { ensureSupportedImageInput } from "@lina-engine/coding-agent/utils/image-input";
+import { normalizeModelContextImages } from "@lina-engine/coding-agent/utils/image-loading";
 
 // 1x1 red PNG. Bun.Image sniffs format from bytes, so a non-supported MIME type runs the real conversion.
 const RED_1X1_PNG_BASE64 =

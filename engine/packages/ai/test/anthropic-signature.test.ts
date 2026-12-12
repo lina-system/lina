@@ -7,11 +7,11 @@
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
 import {
 	servedModelFromAnthropicSignature,
 	servedModelFromOpenRouterReasoning,
-} from "@oh-my-pi/pi-ai/providers/anthropic-signature";
+} from "@lina-engine/ai/providers/anthropic-signature";
 import type { AnthropicEvent } from "./helpers/tai10-anthropic";
 import { messageEnd, messageStart, textBlock, thinkingBlock, toolUseBlock } from "./helpers/tai10-anthropic";
 import { stubAnthropicCreate, testModel } from "./helpers/uai2";
@@ -44,7 +44,7 @@ describe("servedModelFromAnthropicSignature", () => {
 
 	it("rejects a length above signed 32-bit range without looping", () => {
 		const signature = Buffer.from([0x1a, 0x80, 0x80, 0x80, 0x80, 0x08]).toString("base64");
-		const module = import.meta.resolve("@oh-my-pi/pi-ai/providers/anthropic-signature");
+		const module = import.meta.resolve("@lina-engine/ai/providers/anthropic-signature");
 		// A synchronous parser loop cannot be interrupted by the test runner's timeout.
 		// The bound only has to catch a hang: a cold `bun` that imports the provider
 		// module took over 2 s on a loaded CI runner (spawnSync ETIMEDOUT).

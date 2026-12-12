@@ -7,18 +7,18 @@
  * compaction item as replacement history.
  */
 
-import type { Api, FetchImpl, Model, ProviderSessionState } from "@oh-my-pi/pi-ai";
-import * as AIError from "@oh-my-pi/pi-ai/error";
+import type { Api, FetchImpl, Model, ProviderSessionState } from "@lina-engine/ai";
+import * as AIError from "@lina-engine/ai/error";
 import {
 	getOpenAIPromptCacheKey,
 	getOpenAIResponsesRoutingSessionId,
 	parseAzureDeploymentNameMap,
 	resolveOpenAIRequestSetup,
-} from "@oh-my-pi/pi-ai/providers/openai-shared";
-import { captureOpenAIHttpError } from "@oh-my-pi/pi-ai/utils/openai-http";
-import { withResolvedHeaders } from "@oh-my-pi/pi-ai/utils/model-headers";
-import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
-import { isBedrockOpenAIUrl } from "@oh-my-pi/pi-catalog/hosts";
+} from "@lina-engine/ai/providers/openai-shared";
+import { captureOpenAIHttpError } from "@lina-engine/ai/utils/openai-http";
+import { withResolvedHeaders } from "@lina-engine/ai/utils/model-headers";
+import type { CatalogPolicyInputs } from "@lina-engine/catalog/types";
+import { isBedrockOpenAIUrl } from "@lina-engine/catalog/hosts";
 import {
 	applyCodexResidencyHeader,
 	CODEX_BASE_URL,
@@ -26,8 +26,8 @@ import {
 	getCodexAccountId,
 	OPENAI_HEADER_VALUES,
 	OPENAI_HEADERS,
-} from "@oh-my-pi/pi-catalog/wire/codex";
-import { $env, isUnexpectedSocketCloseMessage, logger, ptree, stringifyJson, toError } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/wire/codex";
+import { $env, isUnexpectedSocketCloseMessage, logger, ptree, stringifyJson, toError } from "@lina-engine/utils";
 import { appendAzureApiVersion, resolveAzureOpenAiBaseUrl } from "./azure-openai-endpoint";
 
 export type CompactionV2Body = Record<string, unknown> & { model: string; input: unknown[] };

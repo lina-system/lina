@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { isPidAlive } from "@oh-my-pi/pi-utils";
+import { isPidAlive } from "@lina-engine/utils";
 
 /**
  * The session code keeps an image of a session in a file named by its hash. Every engine of a home folder runs at the

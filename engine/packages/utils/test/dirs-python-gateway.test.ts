@@ -2,8 +2,8 @@ import { expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { getAgentDir, getConfigDirName, getPythonGatewayDir, setAgentDir } from "@oh-my-pi/pi-utils/dirs";
-import { Snowflake } from "@oh-my-pi/pi-utils/snowflake";
+import { getAgentDir, getConfigDirName, getPythonGatewayDir, setAgentDir } from "@lina-engine/utils/dirs";
+import { Snowflake } from "@lina-engine/utils/snowflake";
 import { saveEnv } from "./helpers/Uutils2";
 
 it("uses shared XDG state only for the default agent directory", async () => {
@@ -14,7 +14,7 @@ it("uses shared XDG state only for the default agent directory", async () => {
 	try {
 		process.env.PI_CONFIG_DIR = `.omp-test-${Snowflake.next()}`;
 		process.env.XDG_STATE_HOME = path.join(root, "state");
-		const app = path.join(root, "state", "omp");
+		const app = path.join(root, "state", "lina-engine");
 		await fs.mkdir(app, { recursive: true });
 		setAgentDir(path.join(os.homedir(), getConfigDirName(), "agent"));
 		expect(getPythonGatewayDir()).toBe(path.join(app, "python-gateway"));

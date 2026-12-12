@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Personality } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { buildSystemPrompt } from "@oh-my-pi/pi-coding-agent/system-prompt";
-import { __resetDirsFromEnvForTests, removeSyncWithRetries, setAgentDir } from "@oh-my-pi/pi-utils";
+import type { Personality } from "@lina-engine/coding-agent/session/settings";
+import { buildSystemPrompt } from "@lina-engine/coding-agent/system-prompt";
+import { __resetDirsFromEnvForTests, removeSyncWithRetries, setAgentDir } from "@lina-engine/utils";
 import { restoreEnvValue } from "./helpers/settings-test-state";
 
 // Distinctive line from the bundled default preset (prompts/system/personalities/default.md).
