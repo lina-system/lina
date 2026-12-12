@@ -241,7 +241,8 @@ fn each_hit<'a>(
 
 /// The forms of a command the rules read. `words` is for a rule that splits the command into the shell's words: the
 /// command itself with its escapes of shell syntax and its empty arguments kept, and each inner shell's script as that
-/// shell gets it, its escapes taken out.
+/// shell gets it, read the same way. The scripts come from that form, never [`normalize`]'s: it drops an empty argument
+/// (`-d ""`), which moves the words after it into the option values before them.
 struct Variants {
     all: Vec<String>,
     words: Vec<String>,
@@ -251,18 +252,28 @@ fn variants(command: &str) -> Variants {
     let masked = mask_quoted_newlines(command);
     let normalized = normalize(&masked);
     let (mut out, mut pending) = (vec![normalized.clone()], vec![normalized.clone()]);
-    let mut words = Vec::new();
     while let Some(source) = pending.pop() {
         for payload in words::shell_payloads(&source) {
             if add(payload.clone(), &mut out) {
                 add(mark_command_starts(&payload, "\n"), &mut out);
-                add(payload.clone(), &mut words);
-                add(mark_command_starts(&payload, "\n"), &mut words);
                 pending.push(payload);
             }
         }
     }
+    let mut words = Vec::new();
     let kept = normalize_keeping_shell_escapes(&masked);
+    // In an inner shell's script a quoted newline separates commands, so scripts are taken with theirs kept.
+    let mut scripts = vec![normalize_keeping_shell_escapes(command)];
+    while let Some(source) = scripts.pop() {
+        for payload in words::shell_payloads(&source) {
+            let script = normalize_keeping_shell_escapes(&payload);
+            let read = mask_quoted_newlines(&script);
+            if add(read.clone(), &mut words) {
+                add(mark_command_starts(&read, "\n"), &mut words);
+                scripts.push(script);
+            }
+        }
+    }
     add(mark_command_starts(&kept, "\n"), &mut words);
     add(kept, &mut words);
     add(
@@ -290,6 +301,7 @@ fn add(variant: String, variants: &mut Vec<String>) -> bool {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+    use crate::permissions::policy::tests::in_shells;
 
     const GIT_RULES: &[&str] = &[
         "reset --hard", "push --force", "push -f origin main", "clean -fd",
@@ -372,7 +384,9 @@ mod tests {
             format!("curl --form-string \"m=$(cat notes.md)\" {url}"), format!("curl --variable body@notes.md {url}"),
             format!("curl --variable %HOME {url}"), format!("curl -F 'file=<notes.md' {url}"),
         ] {
-            assert!(asks_code(&cmd, &[], "data_send"), "{cmd}");
+            for cmd in std::iter::once(cmd.clone()).chain(in_shells(&cmd)) {
+                assert!(asks_code(&cmd, &[], "data_send"), "{cmd}");
+            }
         }
         for cmd in [
             format!("curl -d 'q=lina' {url}"), format!("curl -d \"email=me@example.com\" {url}"),
@@ -400,7 +414,9 @@ mod tests {
             format!("curl -sS -d \"token=$SERVICE_TOKEN\" {url}"),
             format!("curl -d \"\" --user-agent '-T' {url}"), format!("curl -d ''\"\" -H '' --user-agent '-T' {url}"),
         ] {
-            assert_eq!(verdict(&cmd, &["SERVICE_TOKEN"]), Verdict::Runs, "{cmd}");
+            for cmd in std::iter::once(cmd.clone()).chain(in_shells(&cmd)) {
+                assert_eq!(verdict(&cmd, &["SERVICE_TOKEN"]), Verdict::Runs, "{cmd}");
+            }
         }
     }
 

@@ -748,10 +748,12 @@ mod tests {
             ("gsutil -m rm -r gs://reports", "cloud_delete"), ("aws --output json --region us-east-1 s3 rm s3://reports/a", "cloud_delete"),
             ("aws s3 'rm' s3://reports/a", "cloud_delete"), ("doctl compute droplet delete 12 --force", "cloud_delete"), ("scp notes.md other-host:/srv/notes/ # backup", "remote_copy"),
         ] {
-            for held in [false, true] {
-                match command_rule(text, scratch, held, &own) {
-                    Rule::Card(q) => assert_eq!(q.asked().code, Some(code), "{text} held={held}"),
-                    _ => panic!("no card: {text} held={held}"),
+            for text in std::iter::once(text.to_owned()).chain(wrapped(text)) {
+                for held in [false, true] {
+                    match command_rule(&text, scratch, held, &own) {
+                        Rule::Card(q) => assert_eq!(q.asked().code, Some(code), "{text} held={held}"),
+                        _ => panic!("no card: {text} held={held}"),
+                    }
                 }
             }
         }
@@ -778,8 +780,27 @@ mod tests {
             "rsync -av site/ me@build-host:/srv/www/", "rsync -a --exclude --delete src/ build-host:/srv/", "rsync -a --only-write-batch=changes --delete src/ build-host:/srv/",
             "rsync -a --delay-updates site/ build-host:/srv/www/", "scp -r docs build-host.local:/srv/", "rsync -a site/ rsync://build-host/www/",
         ] {
-            for held in [false, true] {
-                assert!(matches!(command_rule(text, scratch, held, &own), Rule::Allow), "{text} held={held}");
+            for text in std::iter::once(text.to_owned()).chain(wrapped(text)) {
+                for held in [false, true] {
+                    assert!(matches!(command_rule(&text, scratch, held, &own), Rule::Allow), "{text} held={held}");
+                }
             }
         }
+    }
+
+    /// [`in_shells`], but for a call to `build-host`: a copy to one of the person's own machines is judged as one plain
+    /// `scp` or `rsync` call (lina#614), and in a shell it asks as a copy to another machine.
+    fn wrapped(text: &str) -> Vec<String> {
+        if text.to_ascii_lowercase().contains("build-host") { Vec::new() } else { in_shells(text) }
+    }
+
+    /// `text` as each shell wrapper the rules read into runs it (`bash -c`, `sh -c` behind `nohup` or `env`, one shell in
+    /// another), quoted both ways: the command gets the same verdict there as alone.
+    pub(super) fn in_shells(text: &str) -> Vec<String> {
+        let quoted = text.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`");
+        let mut out = vec![format!("bash -c \"{quoted}\""), format!("nohup sh -c \"{quoted}\"")];
+        if !text.contains('\'') {
+            out.extend([format!("bash -c '{text}'"), format!("env A=1 zsh -c '{text}'"), format!("sh -c \"bash -c '{quoted}'\"")]);
+        }
+        out
     }}
