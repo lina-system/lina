@@ -2,8 +2,9 @@
 // docs/api/push-client.yaml PushMessage) show and close notifications. One notification per item: its tag is the
 // item's key, so a later message for the same item replaces it, and a `close` message takes it away.
 
-// A copy of PUSH_LINE in src/words.ts; src/sw.test.ts holds the two equal.
+// Copies of PUSH_LINE and PUSH_RECOMMEND in src/words.ts; src/push-sw.test.tsx holds them equal.
 const PUSH_LINE = { ask: "결정 필요", reply: "답글", blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" };
+const PUSH_RECOMMEND = "추천";
 
 // A copy of foldReason in src/model/fold.ts (src/sw.test.ts runs both on the same sentences): a sentence that shows a
 // path, a command, a hash, an issue number, an address, a cut-off fragment or an English word is not shown.
@@ -31,13 +32,17 @@ function routeOf(kind, target) {
   return `#/cards/${encodeURIComponent(target)}`;
 }
 
+// An approval's title is the core's words for it (`worded`, lina#323): the action and what it is done to, a command
+// included, shown as written. Anything else an agent wrote passes the readable filter, as does a question's
+// recommended option, which shows under the line so the question can be judged from the lock screen.
 function notificationOf(message) {
   const line = PUSH_LINE[message.kind] || "";
+  const recommend = readable(message.recommend) ? `${PUSH_RECOMMEND} · ${message.recommend}` : "";
   return {
-    title: readable(message.title) ? message.title : "LINA",
+    title: message.worded === true || readable(message.title) ? message.title : "LINA",
     options: {
       tag: message.tag,
-      body: readable(message.body) ? `${line}\n${message.body}` : line,
+      body: [line, recommend, readable(message.body) ? message.body : ""].filter(Boolean).join("\n"),
       lang: "ko",
       icon: new URL("icons/icon-192.png", self.registration.scope).href,
       timestamp: message.at ? message.at * 1000 : undefined,

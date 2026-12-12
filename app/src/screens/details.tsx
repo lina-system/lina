@@ -3,12 +3,12 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Answer, GoalItem, Item } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import { WORK_ONLY } from "../mode";
-import { chatHolding, goalCards, itemChoices, itemContext, itemLine, itemWords, storedTitle, type Model } from "../model";
+import { chatHolding, goalCards, itemChoices, itemContext, itemLine, itemWords, ownTitle, storedTitle, type Model } from "../model";
 import { nowMayShow } from "../model/fold";
 import { endable, stopResult } from "../model/items";
 import { plainText } from "../model/plain";
 import { answerOf } from "../model/timeline";
-import { answerLabel, goalAsk, todoTitle } from "../model/todos";
+import { answerLabel, goalAsk } from "../model/todos";
 import { CardReports } from "../report/viewer";
 import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse } from "../router";
 import { ago, dayLabel } from "../time";
@@ -151,7 +151,7 @@ function GoalBody({ item }: { item: GoalItem }) {
 
 function TodoBody({ item }: { item: Item }) {
   const { model } = useApp(), parent = !WORK_ONLY && item.goal_id ? model.items.get(item.goal_id) : null, parentTitle = parent?.kind === "goal" ? storedTitle(parent.title) : null;
-  const ownName = item.kind === "todo" && goalAsk(item) ? todoTitle(item, undefined) : (storedTitle(item.title) ?? item.title);
+  const ownName = ownTitle(item);
   const title = parent && parentTitle ? <><Link href={href({ name: "goal", id: parent.id })}>{parentTitle}</Link>{ownName && `${CRUMB}${ownName}`}</> : itemHead(model, item);
   return (
     <article class="detail" data-testid="screen-item">
