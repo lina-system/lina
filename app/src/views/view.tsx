@@ -7,6 +7,8 @@ import { Contents } from "../screens/desk-file";
 import { PreviewStatus } from "../screens/desk-media";
 import { href, linkClick } from "../router";
 import { CheckIcon } from "../ui/icons";
+import type { AccessIO } from "./access-model";
+import { Sharing, type Agent } from "./view-sharing";
 import { SEP, VIEW_WORD, W } from "../words";
 import {
   choiceShape, confirmed, SINGLE_RECORD, fieldOf, hiddenSources, itemLabel, linkField, optionOf, partState, rowsOf, shown,
@@ -25,7 +27,8 @@ const NOTICE_WORD: Readonly<Record<Notice, string>> = { invalid_edit: VIEW_WORD.
 const STATE_WORD: Readonly<Record<"loading" | "no-access" | "missing" | "unsupported", string>> = { loading: W.loading, "no-access": VIEW_WORD.noAccess, missing: VIEW_WORD.gone, unsupported: VIEW_WORD.unsupported };
 
 /** The core's view calls, and the Desk's file read for previews. */
-export interface ViewHost extends ViewIO { file(ref: DeskRef): Promise<DeskFile> }
+/** `access` and `agents` come with an app that can let agents use a view's files (#26 v0.7). */
+export interface ViewHost extends ViewIO { file(ref: DeskRef): Promise<DeskFile>; readonly access?: AccessIO; readonly agents?: readonly Agent[] }
 type Filter = { readonly key: string; readonly value: string } | null;
 
 export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
@@ -85,6 +88,7 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
     <article class="detail view" data-testid="view">
       <h2 class="view-title">{def.title}</h2>
       <Originals ctx={{ def, hidden, view }} />
+      {io.access && io.agents ? <Sharing def={def} view={view} hidden={hidden} io={io.access} agents={io.agents} /> : null}
       {def.layout.map((part) => {
         const state = partState(part, view), notice = notices[part.id];
         return (

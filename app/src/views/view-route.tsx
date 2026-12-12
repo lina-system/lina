@@ -2,15 +2,21 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { Source } from "../data/source";
 import { href, linkClick } from "../router";
-import { Box, useApp } from "../ui/parts";
+import { agentName, Box, useApp } from "../ui/parts";
+import type { Agent } from "./view-sharing";
 import { VIEW_WORD } from "../words";
 import type { ViewSummary } from "./view-model";
 import { ViewScreen, type ViewHost } from "./view";
 
-export const viewHost = (source: Source): ViewHost => ({ open: (id) => source.openView(id), edit: (e) => source.editView(e), file: (f) => source.deskFile(f.repo, f.path) });
+export const viewHost = (source: Source, agents?: readonly Agent[]): ViewHost => ({
+  open: (id) => source.openView(id), edit: (e) => source.editView(e), file: (f) => source.deskFile(f.repo, f.path),
+  access: { access: (f) => source.deskAccess(f), allow: (f, agent, can) => source.allowAccess(f, agent, can), revoke: (f, agent) => source.revokeAccess(f, agent) },
+  ...(agents ? { agents } : {}),
+});
 
 export function ViewRoute({ id }: { id: string }) {
-  const { store } = useApp(), host = useMemo(() => viewHost(store.source), [store]);
+  const { store, model } = useApp(), names = model.agents.map((a) => `${a.id}\0${agentName(model, a.id)}`).join("\n");
+  const host = useMemo(() => viewHost(store.source, model.agents.map((a) => ({ id: a.id, name: agentName(model, a.id) || a.id }))), [store, names]);
   return <ViewScreen id={id} io={host} />;
 }
 

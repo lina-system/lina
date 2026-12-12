@@ -25,6 +25,11 @@ export interface LayoutPart {
 }
 export const partsOf = (def: ViewDefinition): readonly LayoutPart[] => def.layout;
 export const sourceOf = (def: ViewDefinition, name: string): SourceDef | undefined => def.sources[name];
+/** The files a view's sources name, each under its source: what the owner may allow an agent, one by one. The
+ *  definition is not among them: only the view's own agent reads it. */
+export interface SourceFile { readonly source: string; readonly item: string | null; readonly file: DeskRef }
+export const sourceFiles = (def: ViewDefinition): readonly SourceFile[] => Object.entries(def.sources).flatMap(([source, s]: [string, SourceDef]): SourceFile[] =>
+  s.kind === "records" ? [{ source, item: null, file: { repo: s.file.repo, path: s.file.path } }] : s.files.map((f) => ({ source, item: f.id, file: { repo: f.repo, path: f.path } })));
 
 export type ViewRecord = ViewRecordBody & { readonly [field: string]: unknown };
 /** A file of a files source as read now; `version` null is a file that is gone or that the caller may not read. */

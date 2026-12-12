@@ -5,7 +5,9 @@ import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
 import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
-import type { ViewEdit, ViewList } from "../views/view-model";
+import type { AccessCan } from "../views/access-model";
+import { sourceFiles, type DeskRef, type ViewEdit, type ViewList } from "../views/view-model";
+import { SyntheticAccess } from "./synthetic-access";
 import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "./synthetic-views";
 import { layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
 import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
@@ -296,6 +298,11 @@ export class SyntheticSource implements Source {
   async views(): Promise<ViewList> { return { ok: true, views: this.viewCore.list() }; }
   openView = (id: string) => this.viewCore.open(id);
   editView = (edit: ViewEdit) => this.viewCore.edit(edit);
+  /** Allowances of the files the two example views name; the views' own agent holds what the core made for it. */
+  readonly accessCore = new SyntheticAccess(Object.values(VIEW_EXAMPLES).flatMap((d) => sourceFiles(d).map((s) => s.file)));
+  deskAccess = (file: DeskRef) => this.accessCore.access(file);
+  allowAccess = (file: DeskRef, agent: string, can: AccessCan) => this.accessCore.allow(file, agent, can);
+  revokeAccess = (file: DeskRef, agent: string) => this.accessCore.revoke(file, agent);
 
   async runFile(run: string, name: string): Promise<DeskFile> {
     const known = this.scene.rows.some((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));

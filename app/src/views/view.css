@@ -42,3 +42,11 @@
 .view-card { display: flex; align-items: center; gap: 10px; min-height: var(--row); padding: 8px 12px; }
 .view-card-mark { flex: none; width: 18px; height: 18px; border: 1.5px solid var(--accent); border-radius: var(--r-ctl); background: linear-gradient(var(--accent), var(--accent)) center / 8px 1.5px no-repeat; }
 .view-card .title { min-width: 0; color: var(--label); font-weight: 600; }
+.view-sharing { margin: 0 0 16px; }
+.view-sharing > summary { cursor: pointer; color: var(--accent); min-height: var(--row); display: flex; align-items: center; }
+.view-share-file { display: flex; align-items: center; gap: 10px; min-height: var(--row); flex: 1; min-width: 0; }
+.view-share-file input { flex: none; width: 18px; height: 18px; }
+.view-share-file .title { flex: 1; min-width: 0; }
+.view-share-file .sub { flex: none; }
+.view-share-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.view-button.is-quiet { background: transparent; color: var(--accent); border: 1px solid var(--separator); }

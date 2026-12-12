@@ -1,6 +1,7 @@
 import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 
-import type { ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../views/view-model";
+import type { AccessCan, AccessRead, AccessWrite } from "../views/access-model";
+import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../views/view-model";
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -52,6 +53,9 @@ export interface Source {
   views(): Promise<ViewList>;
   openView(id: string): Promise<ViewOpen>;
   editView(edit: ViewEdit): Promise<ViewEditResult>;
+  deskAccess(file: DeskRef): Promise<AccessRead>;
+  allowAccess(file: DeskRef, agent: string, can: AccessCan): Promise<AccessWrite>;
+  revokeAccess(file: DeskRef, agent: string): Promise<AccessWrite>;
   runFile(run: string, name: string): Promise<DeskFile>;
 }
 
