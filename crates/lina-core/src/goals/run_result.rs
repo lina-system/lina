@@ -19,6 +19,12 @@ pub struct RunResult {
 }
 
 impl RunResult {
+    pub(crate) fn line(line: Option<&str>, result: Option<&str>) -> Option<String> {
+        line.filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| result.and_then(Self::parse).map(|r| r.stands))
+    }
+
     /// Requires `result` (`done` or `blocked`), non-empty `stands`, and non-empty `next`.
     pub fn parse(text: &str) -> Option<RunResult> {
         let (header, body) = text.split_once("\n\n").unwrap_or((text, ""));

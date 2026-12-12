@@ -1,4 +1,4 @@
-import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { type WorkMatch, type WorkSearch, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
@@ -286,6 +286,28 @@ export class SyntheticSource implements Source {
     if (!found) return { ok: false, status: 404 };
     const blob = new Blob([found[1]], { type: found[0] });
     return { ok: true, kind: "bytes", size: blob.size, blob };
+  }
+
+  async searchWork(query: string, _signal?: AbortSignal): Promise<WriteResult<WorkSearch>> {
+    const matches: WorkMatch[] = [], term = query.toLowerCase();
+    const add = (hit: WorkMatch, context = "") => {
+      if (`${hit.title}\n${context}`.toLowerCase().includes(term)) matches.push(hit);
+    };
+    for (const row of this.scene.rows) {
+      const parent = this.scene.rows.find((item) => item.id === row.goal_id)?.title ?? "";
+      const kind = row.kind === "todo" && row.todo.opened_by === "agent" ? "card" : row.kind;
+      add({ kind, title: row.title, id: row.id, agent: row.doer ?? row.agent }, `${row.line}\n${parent}`);
+      if (row.kind !== "task") continue;
+      for (const run of row.task.runs) {
+        const context = `${row.title}\n${parent}`;
+        if (run.line) add({ kind: "run", title: run.line, run: run.run, task: row.id }, context);
+        for (const path of run.artifacts) add({ kind: "file", title: path, run: run.run, path, source: `${parent} · ${row.title} · #${run.attempt}` }, context);
+      }
+    }
+    for (const summary of Object.values(this.scene.reports).map(summaryOf)) {
+      add({ kind: "report", id: summary.id, agent: summary.agent, title: summary.title }, summary.summary);
+    }
+    return okData({ matches });
   }
 
   async runFile(run: string, name: string): Promise<DeskFile> {

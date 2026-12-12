@@ -1,4 +1,4 @@
-import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { WorkSearch, AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -48,6 +48,7 @@ export interface Source {
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   deskFile(repo: string, path: string): Promise<DeskFile>;
   runFile(run: string, name: string): Promise<DeskFile>;
+  searchWork(query: string, signal?: AbortSignal): Promise<WriteResult<WorkSearch>>;
 }
 
 export type DeskFile = { readonly ok: true; readonly kind: "bytes"; readonly size: number; readonly blob: Blob } | { readonly ok: true; readonly kind: "large"; readonly size: number; readonly url: string | null } | { readonly ok: false; readonly status: number };

@@ -1,0 +1,37 @@
+# Search
+
+## Platforms
+
+- Web on desktop and phone.
+
+## Intended behavior
+
+The search field finds agents by name and asks the core for matching work. It accepts part of a Korean word. Each group shows its best match first. Choosing a row closes search and opens that item in the app.
+
+## Sub-features
+
+- Goals, personal to-dos, ideas, tasks, cards, results and files each have a heading when present.
+- A run opens its task history. A report opens the report. A file opens the artifact from that run. An idea opens its shared page.
+- A new search replaces the previous one. A failed search shows an error. A successful search with no matches shows `결과 없음`.
+
+## How to get to it (user POV)
+
+Press Command+K or Control+K on desktop. On a phone, choose `검색` at the top of the chat list.
+
+## Driving it with verify.mjs
+
+Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive search` from `app` on the synthetic scene.
+
+1. Open search with Command+K at 1280 or the search field at 390. Check that the input has focus.
+2. Search for `백업` and open the completed task `백업: 지난 기록 살펴보기`.
+3. Search for `검색` to open `검색 속도 개선`. Repeat to open the card `자주 쓰는 검색어 열 개 확인 필요`.
+4. Search for `문구 확인` and open the personal to-do `공지 문구 확인`.
+5. Search for `백업` again. Check the goal, both tasks, the run summary and `백업 기록 요약` under their headings. Capture the list.
+
+## Gotchas
+
+The input and the agent names can appear before the work results. Wait for the matching heading and row. The default scene has no shared idea page.
+
+## Not goals
+
+The search field does not edit work or send a message.
