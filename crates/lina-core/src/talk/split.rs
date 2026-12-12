@@ -1,8 +1,9 @@
 //! Splits a streamed reply into messages at `[next]` outside code and, in a turn the person opened, at a blank line
 //! between two blocks. Holds back a reply that may be only a bare marker such as `[read]` before tool calls, and in a
-//! turn the person opened, a message in another language than theirs until a message in their own shows it is a reply.
+//! turn the person opened in another script than Latin, a message in Latin letters only until a message in their script
+//! shows it is a reply.
 
-use crate::world::voice::checks::{Language, tongue};
+use crate::world::voice::checks::aside;
 
 pub const MARKER: &str = "[next]";
 
@@ -11,15 +12,44 @@ pub const MARKER: &str = "[next]";
 pub struct Cut {
     /// Blank lines between blocks end a message.
     pub blank: bool,
-    /// The language of the person's own message. Text in another language before tool calls is narration that does not
-    /// reach them. Only a turn the person opened (`blank`) is cut so.
-    pub(crate) person: Option<Language>,
+    /// The person writes in another script than Latin ([`other_script`]), so a message in Latin letters only before
+    /// tool calls is narration that does not reach them. Only a turn the person opened (`blank`) is cut so.
+    pub(crate) other_script: bool,
 }
 
-/// The person's language for [`Cut::person`], read only from a script that names it (Hangul, Kana, Cyrillic): a short
-/// Latin message such as "ok" or a bare link does not show which language the person speaks.
-pub(crate) fn person(message: &str) -> Option<Language> {
-    tongue(message).filter(|l| !matches!(l, Language::English | Language::Spanish))
+/// Whether most words of the person's message hold a letter that is not Latin, with code, quotes, links and one-letter
+/// tokens set aside. Words, not letters, are counted: one Hangul or Han character carries what a Latin word does, and a
+/// Korean particle on a Latin name ("PR을") is the person's own speech. A message with no words left, or mostly Latin
+/// ones ("ok", a bare link), does not count.
+pub(crate) fn other_script(message: &str) -> bool {
+    let (mut latin, mut other) = (0, 0);
+    for word in aside(message)
+        .split_whitespace()
+        .filter(|w| !w.contains("://") && !w.starts_with("www."))
+    {
+        let mut letters = word.chars().filter(|c| c.is_alphabetic());
+        if letters.clone().nth(1).is_none() {
+            continue;
+        }
+        if letters.all(latin_letter) {
+            latin += 1;
+        } else {
+            other += 1;
+        }
+    }
+    other > latin
+}
+
+fn latin_letter(c: char) -> bool {
+    matches!(c, 'A'..='Z' | 'a'..='z' | '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}')
+}
+
+/// Whether a message, code and quotes set aside, is in Latin letters only: `None` while it has no letters.
+fn latin_only(text: &str) -> Option<bool> {
+    let text = aside(text);
+    let mut letters = text.chars().filter(|c| c.is_alphabetic()).peekable();
+    letters.peek()?;
+    Some(letters.all(latin_letter))
 }
 
 pub enum Piece {
@@ -76,7 +106,7 @@ impl Splitter {
         Self {
             bare: Some(String::new()),
             blank: cut.blank,
-            narration: cut.person.filter(|_| cut.blank).map(Narration::new),
+            narration: (cut.blank && cut.other_script).then(Narration::default),
             ..Default::default()
         }
     }
@@ -293,27 +323,19 @@ impl Splitter {
     }
 }
 
-/// Holds each message until its text so far is in the person's language. A message in another language is narration
-/// when tool calls follow the reply, so it is dropped there; a later message in the person's language shows the text
+/// Holds each message until its text so far holds a letter of the person's script. A message in Latin letters only is
+/// narration when tool calls follow the reply, so it is dropped there; a later message in the person's script shows the text
 /// goes on as a reply, and releases the ones before it. The decision reads the text one character at a time, so it
 /// does not depend on how the engine cut the stream.
+#[derive(Default)]
 struct Narration {
-    person: Language,
     /// Text of the messages not yet sent, oldest first.
     held: Vec<String>,
-    /// The open message is in the person's language and streams as it comes.
+    /// The open message is in the person's script and streams as it comes.
     shown: bool,
 }
 
 impl Narration {
-    fn new(person: Language) -> Self {
-        Self {
-            person,
-            held: Vec::new(),
-            shown: false,
-        }
-    }
-
     fn push(&mut self, pieces: Vec<Piece>) -> Vec<Piece> {
         let mut out = Vec::new();
         for piece in pieces {
@@ -330,7 +352,7 @@ impl Narration {
                     // Whitespace never changes the language of the text before it.
                     self.shown = text.char_indices().any(|(at, ch)| {
                         !ch.is_whitespace()
-                            && tongue(&open[..before + at + ch.len_utf8()]) == Some(self.person)
+                            && latin_only(&open[..before + at + ch.len_utf8()]) == Some(false)
                     });
                     if self.shown {
                         out.extend(self.release(|_| true));
@@ -341,10 +363,9 @@ impl Narration {
         out
     }
 
-    /// Ends the reply. With tool calls after it, a message still in another language was narration.
+    /// Ends the reply. With tool calls after it, a message still in Latin letters only was narration.
     fn finish(mut self, calls: bool) -> Vec<Piece> {
-        let person = self.person;
-        self.release(|text| !calls || tongue(text).is_none_or(|language| language == person))
+        self.release(|text| !calls || latin_only(text) != Some(true))
     }
 
     fn release(&mut self, keep: impl Fn(&str) -> bool) -> Vec<Piece> {
@@ -413,7 +434,7 @@ mod tests {
     use super::*;
 
     fn cut(blank: bool, deltas: &[&str], person: &str, calls: bool) -> Vec<String> {
-        let person = Cut { blank, person: self::person(person) };
+        let person = Cut { blank, other_script: other_script(person) };
         let mut s = Splitter::new(person);
         let mut pieces: Vec<Piece> = deltas.iter().flat_map(|d| s.push(d)).collect();
         pieces.extend(s.finish(calls));
@@ -526,6 +547,13 @@ mod tests {
             ("", true, narration, &[narration]),
             ("ok", true, "다른 말로 찾아볼게요.", &["다른 말로 찾아볼게요."]),
             ("https://example.com/menu", true, "메뉴를 열어 볼게요.", &["메뉴를 열어 볼게요."]),
+            ("帮我找附近的餐厅", true, narration, &[]),
+            ("帮我找附近的餐厅", true, "我换个词再找找。", &["我换个词再找找。"]),
+            ("近くのカフェを探して", true, narration, &[]),
+            ("مطعم قريب من فضلك", true, narration, &[]),
+            ("Docker 컨테이너 다시 띄워 줘 https://example.com/compose.yaml", true, narration, &[]),
+            ("docker compose up 해줘", true, narration, &[narration]),
+            ("Cargo.toml을 읽어줘", true, narration, &[]),
         ];
         for &(person, calls, reply, expected) in cases {
             assert_eq!(heard(person, calls, reply), expected, "{person:?} calls={calls} {reply:?}");

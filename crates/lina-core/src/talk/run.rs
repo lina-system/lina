@@ -44,7 +44,6 @@ use crate::wire::lines::{self, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
-use crate::world::voice::checks::Language;
 
 pub struct Engine {
     pub program: PathBuf,
@@ -249,7 +248,7 @@ struct Stream<'a> {
     turn: &'a Turn,
     talk: bool,
     /// The language of the turn's own message ([`lines::derived`] reads the same row for the stored bubbles).
-    person: Option<Language>,
+    other_script: bool,
     scope: Option<Uuid>,
     answer: Option<Answering>,
     started: HashSet<String>,
@@ -311,7 +310,7 @@ impl<'a> Stream<'a> {
             running,
             turn,
             talk: false,
-            person: split::person(super::words(&turn.content)),
+            other_script: split::other_script(super::words(&turn.content)),
             scope: None,
             answer: None,
             started: HashSet::new(),
@@ -324,7 +323,7 @@ impl<'a> Stream<'a> {
     fn cut(&self) -> Cut {
         Cut {
             blank: self.talk,
-            person: self.person,
+            other_script: self.other_script,
         }
     }
 

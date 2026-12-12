@@ -13,7 +13,6 @@ use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk;
 use crate::talk::frames::{Found, Page};
 use crate::talk::split::{self, Cut, Splitter};
-use crate::world::voice::checks::Language;
 
 #[derive(Clone, Debug)]
 pub struct Conversation {
@@ -242,10 +241,10 @@ pub fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> Strin
     )
 }
 
-/// The language of the turn's own message, which `Stream` reads from the same row's content (talk::Turn::content).
-async fn person(tx: &Transaction<'_>, turn: Uuid) -> Result<Option<Language>, StoreError> {
+/// Whether the turn's own message is in another script than Latin, read from the row `Stream` reads (talk::Turn::content).
+async fn other_script(tx: &Transaction<'_>, turn: Uuid) -> Result<bool, StoreError> {
     let said = tx.query_opt(PERSON, &[&turn]).await?;
-    Ok(said.and_then(|row| split::person(talk::words(row.get(0)))))
+    Ok(said.is_some_and(|row| split::other_script(talk::words(row.get(0)))))
 }
 
 #[rustfmt::skip]
@@ -254,7 +253,7 @@ pub(crate) async fn derived(tx: &Transaction<'_>, session: &Conversation, rows: 
     let (conv, agent, turn) = (session.id.to_string(), session.agent.as_str(), rows.map(|r| r.turn));
     let scope = rows.and_then(|r| r.scope());
     let cut = match rows {
-        Some(Rows { turn, blank, .. }) => Some(Cut { blank, person: if blank { person(tx, turn).await? } else { None } }),
+        Some(Rows { turn, blank, .. }) => Some(Cut { blank, other_script: blank && other_script(tx, turn).await? }),
         None => None,
     };
     let row_uid = |id: &str, idx| uid(&session.agent, session.id, &named(scope, id), idx);

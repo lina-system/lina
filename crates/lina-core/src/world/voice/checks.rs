@@ -255,7 +255,7 @@ pub(crate) fn tongue(text: &str) -> Option<Language> {
 }
 
 /// Drops quotations and `code` so embedded tokens like `API` do not decide language.
-fn aside(text: &str) -> String {
+pub(crate) fn aside(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars();
     while let Some(ch) = chars.next() {
