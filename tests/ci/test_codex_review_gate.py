@@ -587,7 +587,7 @@ FREEZE = {
 
 @pytest.mark.parametrize("files,labels,needed", FREEZE.values(), ids=FREEZE.keys())
 def test_freeze_status(files, labels, needed):
-    status = gate.freeze_status(files, labels)
+    status = gate.freeze_status(files, labels, owner_labels=labels)
     assert status.state == ("failure" if needed else "success")
     assert len(status.description) <= gate.DESCRIPTION_LIMIT
     if needed:
@@ -614,6 +614,108 @@ def test_the_pull_request_files_decide_the_freeze_end_to_end(monkeypatch):
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
     _, statuses, _facts = gate.judge(REPO, 195, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
     assert statuses[gate.FREEZE_CONTEXT].state == "failure"
+
+
+PERMISSIONS = {"owner": "admin", "maintainer": "maintain", "contributor": "write"}
+
+
+def _label_event(event: str, label: str, actor: str) -> dict[str, Any]:
+    return {"event": event, "label": {"name": label}, "actor": {"login": actor}}
+
+
+# events on the pull request, then whether the freeze passes. The pull request carries the label.
+# The judged label's events, as (event, actor), then whether the freeze passes. The pull request
+# changes both frozen documents and carries both labels; the owner set the other label first.
+FREEZE_ACTOR = {
+    "the owner set it": ([("labeled", "owner")], "success"),
+    "a maintainer set it": ([("labeled", "maintainer")], "failure"),
+    "no event shows who set it": ([], "failure"),
+    "a deleted account set it": ([("labeled", None)], "failure"),
+    "the owner set it, a contributor removed and re-added it": (
+        [("labeled", "owner"), ("unlabeled", "contributor"), ("labeled", "contributor")], "failure"),
+    "a contributor set it, the owner removed and re-added it": (
+        [("labeled", "contributor"), ("unlabeled", "owner"), ("labeled", "owner")], "success"),
+}
+DOCUMENTS = {"architecture": ("architecture-approved", "manifesto-approved"),
+             "manifesto": ("manifesto-approved", "architecture-approved")}
+
+
+@pytest.mark.parametrize("judged,other", DOCUMENTS.values(), ids=DOCUMENTS.keys())
+@pytest.mark.parametrize("history,state", FREEZE_ACTOR.values(), ids=FREEZE_ACTOR.keys())
+def test_a_frozen_files_label_counts_only_when_the_owner_set_it_last(monkeypatch, judged, other, history, state):
+    """The freeze labels pass on the dev-red-approved rule: the latest labeled event's actor is an admin."""
+    events = [_label_event("labeled", other, "owner"),
+              *({"event": event, "label": {"name": judged}, "actor": actor and {"login": actor}} for event, actor in history)]
+    pull = {"number": 760, "state": "open", "merged": False,
+            "head": {"sha": HEAD, "ref": "docs/760-architecture"}, "labels": [{"name": judged}, {"name": other}],
+            "html_url": "https://github.com/lina-system/lina/pull/760"}
+
+    def fake_gh(*args: str) -> str:
+        path = next((a for a in args if a.startswith("repos/") or a == "graphql"), "")
+        if path == "graphql":
+            return json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": []}}}}})
+        if path == f"repos/{REPO}/pulls/760":
+            return json.dumps(pull)
+        if path.startswith(f"repos/{REPO}/pulls/760/files"):
+            return json.dumps(_file("ARCHITECTURE.md")) + "\n" + json.dumps(_file("MANIFESTO.md"))
+        if path.startswith(f"repos/{REPO}/issues/760/events"):
+            return "\n".join(json.dumps(event) for event in events)
+        if path.startswith(f"repos/{REPO}/collaborators/"):
+            return json.dumps({"permission": PERMISSIONS[path.split("/")[4]]})
+        return ""
+
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    _, statuses, _facts = gate.judge(REPO, 760, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
+    status = statuses[gate.FREEZE_CONTEXT]
+    assert status.state == state, status.description
+    assert len(status.description) <= gate.DESCRIPTION_LIMIT
+    if state == "failure":
+        assert judged in status.description and other not in status.description
+
+
+def test_a_pull_request_that_leaves_the_frozen_files_alone_reads_no_label_events(monkeypatch):
+    pull = {"number": 77, "state": "open", "merged": False, "head": {"sha": HEAD, "ref": "fix/77-x"},
+            "labels": [{"name": "architecture-approved"}], "html_url": "https://github.com/lina-system/lina/pull/77"}
+
+    def fake_gh(*args: str) -> str:
+        path = next((a for a in args if a.startswith("repos/") or a == "graphql"), "")
+        assert "/events" not in path and "/collaborators/" not in path, path
+        if path == "graphql":
+            return json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": []}}}}})
+        if path == f"repos/{REPO}/pulls/77":
+            return json.dumps(pull)
+        if path.startswith(f"repos/{REPO}/pulls/77/files"):
+            return json.dumps(_file("README.md"))
+        return ""
+
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    _, statuses, _facts = gate.judge(REPO, 77, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
+    assert statuses[gate.FREEZE_CONTEXT].state == "success"
+
+
+@pytest.mark.parametrize("actor,state", [("owner", "success"), ("maintainer", "pending")])
+def test_dev_red_approved_still_needs_an_admin_to_set_it_last(monkeypatch, capsys, actor, state):
+    def fake_gh(*args: str) -> str:
+        if "POST" in args:
+            return ""
+        if "graphql" in args:
+            return json.dumps({"data": {"repository": {"mergeQueue": None}}})
+        path = next(arg for arg in args if arg.startswith("repos/"))
+        if "pulls?state=open" in path:
+            return json.dumps(_listed(31, HEAD, ("dev-red-approved",)))
+        if "ci.yml/runs" in path:
+            return json.dumps({"workflow_runs": [{"id": 7, "status": "completed", "conclusion": "failure", "head_sha": "e" * 40}]})
+        if "/jobs" in path:
+            return "Lint\tfailure\n"
+        if path.startswith(f"repos/{REPO}/issues/31/events"):
+            return json.dumps(_label_event("labeled", "dev-red-approved", actor))
+        if path.startswith(f"repos/{REPO}/collaborators/"):
+            return json.dumps({"permission": PERMISSIONS[path.split("/")[4]]})
+        return ""
+
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    assert gate.main(["--repo", REPO, "--all", "--dry-run"]) == 0
+    assert f"#31 dev green @ {HEAD[:7]}: {state}" in capsys.readouterr().out
 
 
 def test_a_status_post_that_502s_is_not_tried_again(monkeypatch):

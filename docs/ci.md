@@ -37,7 +37,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Automated review** | `codex-review-gate.yml` | No unresolved P0 or P1 automated review findings on the current head. |
 | **Linked issue** | `codex-review-gate.yml` | Pull request body closes an open issue in this repository or carries the `no-issue` label. |
 | **dev green** | `codex-review-gate.yml` | Latest `dev` push CI run passed, or the pull request carries `dev-red-fix` (fixing dev's red without adding new failures) or `dev-red-approved`. |
-| **Manifesto freeze** | `codex-review-gate.yml` | `MANIFESTO*.md` is untouched or the pull request carries `manifesto-approved`, and `ARCHITECTURE*.md` is untouched or the pull request carries `architecture-approved`. |
+| **Manifesto freeze** | `codex-review-gate.yml` | `MANIFESTO*.md` is untouched or the pull request carries `manifesto-approved`, and `ARCHITECTURE*.md` is untouched or the pull request carries `architecture-approved`. As with `dev-red-approved`, a label counts only when a repository admin added it last. |
 
 ## Merge queue and `dev` push split
 
