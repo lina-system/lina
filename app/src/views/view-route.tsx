@@ -31,3 +31,8 @@ export function GoalViews({ goal }: { goal: string }) {
   const mine = useViews()?.filter((v) => v.goal === goal) ?? [];
   return mine.length ? <Box title={VIEW_WORD.views} testid="goal-views"><ViewRows views={mine} /></Box> : null;
 }
+
+/** A view's card in its agent's chat (MessageRef kind `view`): the title it had when the card was written; it opens the newest view. */
+export function ViewCard({ id, title }: { id: string; title?: string }) {
+  return <a class="item-card view-card" href={href({ name: "view", id })} onClick={linkClick} data-testid="view-card" data-view={id}><span class="view-card-mark" aria-hidden="true" /><span class="title one-line">{title || VIEW_WORD.view}</span></a>;
+}

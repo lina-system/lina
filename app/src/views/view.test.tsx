@@ -66,6 +66,9 @@ describe("views from the #26 examples", () => {
     await opened(compareCore(), COMPARE);
     expect(within(part("listen")).getAllByRole("tab").map((t) => t.textContent)).toEqual(["1", "2", "3"]);
     expect(within(part("all_notes")).getAllByRole("cell")[0].textContent).toBe("2");
+    // The third mix is gone (version null): it keeps its place and number, and cannot be opened or picked.
+    expect(within(part("listen")).getByRole("tab", { name: "3" }).hasAttribute("disabled")).toBe(true);
+    expect(within(part("pick")).getByRole("button", { name: "3" }).hasAttribute("disabled")).toBe(true);
     const text = document.body.textContent ?? "";
     for (const leak of ["mix-a", "mix-b", "mix-c", ".wav", ".json", "mixes", "notes", "view_", "f_b2", "collection", "preview", "memo", "choice"]) expect(text).not.toContain(leak);
   });
@@ -104,7 +107,8 @@ describe("views from the #26 examples", () => {
   });
 
   test("no access, a missing source, an unknown part and a read-only source are told apart", async () => {
-    const odd = { ...COMPARE, layout: [...COMPARE.layout, { id: "wave", kind: "waveform", of: "mixes" }] };
+    // A part of a newer definition than this app knows: not in the schema the app was built with.
+    const odd = { ...COMPARE, layout: [...COMPARE.layout, { id: "wave", kind: "waveform", of: "mixes" }] } as unknown as ViewDefinition;
     await opened(new SyntheticViews().put(odd, { mixes: { state: "denied" }, notes: { state: "missing" } }, { notes: ["read"], pick: ["read"] }), odd);
     expect(states()).toEqual(["listen:no-access", "pick:no-access", "memo:no-access", "all_notes:missing", "wave:unsupported"]);
     cleanup();

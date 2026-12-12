@@ -33,8 +33,8 @@ test("the Desk lists views by name and opens one by its id; typed input is there
 
 test("a view's original files open as they are, unless the view hides their names", async () => {
   const source = new SyntheticSource({ now: now() });
-  const open = { ...VIEW_EXAMPLES.compare, id: "view_000000000001", title: "Open names", layout: VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: undefined } : p)) };
-  source.viewCore.put(open, { mixes: { state: "ok", files: (VIEW_EXAMPLES.compare.sources.mixes as unknown as { files: never[] }).files } });
+  const open = { ...VIEW_EXAMPLES.compare, id: "view_000000000001", title: "Open names", layout: VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) };
+  source.viewCore.put(open);
   const app = await openApp("#/views/view_000000000001", { source });
   const originals = await waitFor(() => app.getByTestId("view-originals"));
   expect(within(originals).getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
@@ -67,4 +67,22 @@ test("on a phone the view opens from the Desk and a pick saves through the core"
   await waitFor(() => expect(within(pick).getByRole("button", { name: "1" }).getAttribute("aria-pressed")).toBe("true"));
   expect(source.viewCore.edits.map((e) => e.change)).toEqual([{ set: { record: "one", values: { chosen: "f_a1" } } }]);
   expect(app.queryByText(VIEW_WORD.conflict)).toBeNull();
+});
+
+test("a card in the agent's chat opens the view by its id, titled as it was when written, and names no id", async () => {
+  const source = new SyntheticSource({ now: now() });
+  const history = source.agentTalkHistory.bind(source);
+  source.agentTalkHistory = async (agent: string) => {
+    const read = await history(agent);
+    if (read.kind !== "data" || agent !== "ag-1") return read;
+    const at = Math.max(0, ...read.data.messages.map((m) => m.timestamp ?? 0)) + 1;
+    return { ...read, data: { ...read.data, messages: [...read.data.messages, { id: "m-view", role: "assistant", content: "", timestamp: at, ref: { kind: "view", id: "view_3f9a1c20b7de", title: "Mix comparison" } }] } };
+  };
+  const app = await openApp("#/talk/ag-1", { source });
+  const card = await waitFor(() => app.getByTestId("view-card"));
+  expect(card.textContent).toBe("Mix comparison");
+  expect(card.getAttribute("href")).toBe("#/views/view_3f9a1c20b7de");
+  expect(app.container.querySelector("[data-testid=talk-group]")?.closest("ol")?.textContent).not.toContain("view_");
+  fireEvent.click(card);
+  await waitFor(() => expect(app.getByRole("heading", { name: "Mix comparison" })).toBeTruthy());
 });

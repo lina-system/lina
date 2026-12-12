@@ -20,7 +20,7 @@ const PENDING = new Map<string, string>();
 const newRequest = () => globalThis.crypto?.randomUUID?.() ?? `r${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 
 type Notice = EditRefusal;
-const NOTICE_WORD: Readonly<Record<Notice, string>> = { conflict: VIEW_WORD.conflict, failed: VIEW_WORD.saveFailed, not_allowed: VIEW_WORD.noAccess, unsupported: VIEW_WORD.unsupported, source_missing: VIEW_WORD.gone, unknown_view: VIEW_WORD.gone };
+const NOTICE_WORD: Readonly<Record<Notice, string>> = { invalid_edit: VIEW_WORD.invalid, conflict: VIEW_WORD.conflict, failed: VIEW_WORD.saveFailed, not_allowed: VIEW_WORD.noAccess, unsupported: VIEW_WORD.unsupported, source_missing: VIEW_WORD.gone, unknown_view: VIEW_WORD.gone };
 const STATE_WORD: Readonly<Record<"loading" | "no-access" | "missing" | "unsupported", string>> = { loading: W.loading, "no-access": VIEW_WORD.noAccess, missing: VIEW_WORD.gone, unsupported: VIEW_WORD.unsupported };
 
 /** The core's view calls, and the Desk's file read for previews. */
@@ -50,11 +50,11 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
     const pending = `${id}/${slot}`, request = PENDING.get(pending) ?? newRequest();
     PENDING.set(pending, request);
     setBusy((b) => new Set(b).add(slot));
-    const r = await io.edit({ id, source, base: base?.state === "ok" ? base.version ?? null : null, request_id: request, change }).catch(() => ({ ok: false as const, code: "failed" as const }));
+    const r = await io.edit({ id, source, base: base?.state === "ok" ? base.version ?? "" : "", request_id: request, change }).catch(() => ({ ok: false as const, code: "failed" as const }));
     setBusy((b) => { const n = new Set(b); n.delete(slot); return n; });
     if (r.ok) { PENDING.delete(pending); const next = confirmed(base, change, r); setData(source, next); setNotices((n) => ({ ...n, [part.id]: null })); return next; }
     if (r.code !== "failed") PENDING.delete(pending);
-    if (r.code === "conflict" && r.current) setData(source, { state: "ok", version: r.current.version, records: r.current.records });
+    if (r.code === "conflict" && r.current) setData(source, { state: "ok", version: r.current.version, records: [...r.current.records] });
     if (r.code === "source_missing") setData(source, { state: "missing" });
     setNotices((n) => ({ ...n, [part.id]: r.code }));
     return null;
@@ -157,7 +157,7 @@ function Choice({ part, readOnly, ctx }: { part: LayoutPart; readOnly: boolean; 
         const on = saved.includes(it.id), waiting = attempt !== null && attempt.includes(it.id) !== on;
         return (
           <button key={it.id} type="button" class={`view-chip${waiting ? " is-pending" : ""}`} aria-pressed={on} data-pending={waiting || undefined} aria-busy={ctx.busy.has(part.id) || undefined}
-            disabled={readOnly || it.file?.state === "missing" || ctx.busy.has(part.id)} onClick={() => tap(it.id)}>{on ? <CheckIcon /> : null}{label(ctx, of, it)}</button>
+            disabled={readOnly || it.file?.version === null || ctx.busy.has(part.id)} onClick={() => tap(it.id)}>{on ? <CheckIcon /> : null}{label(ctx, of, it)}</button>
         );
       })}
     </div>
@@ -208,7 +208,7 @@ function Preview({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
   const of = part.of ?? "", items = rowsOf(ctx.view.sources[of]), now = ctx.current[of] ?? null, row = items.find((i) => i.id === now);
   return (
     <div class="view-preview">
-      <div class="view-tabs" role="tablist">{items.map((it) => <button key={it.id} type="button" role="tab" class="view-tab" aria-selected={it.id === now} disabled={it.file?.state === "missing"} onClick={() => ctx.setCurrent((c) => ({ ...c, [of]: it.id }))}>{label(ctx, of, it)}</button>)}</div>
+      <div class="view-tabs" role="tablist">{items.map((it) => <button key={it.id} type="button" role="tab" class="view-tab" aria-selected={it.id === now} disabled={it.file?.version === null} onClick={() => ctx.setCurrent((c) => ({ ...c, [of]: it.id }))}>{label(ctx, of, it)}</button>)}</div>
       {row?.file ? <FileShown key={row.id} file={row.file} name={label(ctx, of, row)} io={ctx.io} /> : null}
     </div>
   );
@@ -223,7 +223,7 @@ function FileShown({ file, name, io }: { file: DeskRef; name: string; io: ViewHo
 
 /** The Desk files a view reads, to open as they are. Files whose names the view hides are left out, or this would name them. */
 function Originals({ ctx }: { ctx: Pick<Ctx, "def" | "hidden" | "view"> }) {
-  const files = Object.entries(ctx.def.sources).flatMap(([name, s]) => (s.kind === "files" && !ctx.hidden.has(name) ? rowsOf(ctx.view.sources[name]).filter((r) => r.file && r.file.state !== "missing") : []));
+  const files = Object.entries(ctx.def.sources).flatMap(([name, s]) => (s.kind === "files" && !ctx.hidden.has(name) ? rowsOf(ctx.view.sources[name]).filter((r) => r.file && r.file.version !== null) : []));
   if (!files.length) return null;
   return (
     <details class="view-originals" data-testid="view-originals">

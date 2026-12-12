@@ -177,4 +177,4 @@ export const STOP_WORD = {
 };
 export const ROUND9_WORD = { talkWith: (name: string) => `${name} 대화` };
 // Views an agent makes for a piece of work (lina#25): states of a view's parts and its few buttons.
-export const VIEW_WORD = { view: "도구", views: "도구", originals: "원본", noAccess: "권한 없음", unsupported: "미지원", all: "전체", add: "추가", save: "저장", conflict: "저장 충돌", saveFailed: "저장 실패", memo: "메모", gone: "열 수 없음" } as const;
+export const VIEW_WORD = { invalid: "잘못된 값", view: "도구", views: "도구", originals: "원본", noAccess: "권한 없음", unsupported: "미지원", all: "전체", add: "추가", save: "저장", conflict: "저장 충돌", saveFailed: "저장 실패", memo: "메모", gone: "열 수 없음" } as const;

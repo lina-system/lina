@@ -39,3 +39,6 @@
 .stack .view-tab { min-height: calc(var(--hit) - 4px); }
 .stack .view-tabs { align-self: stretch; }
 .stack .view-tab { flex: 1; }
+.view-card { display: flex; align-items: center; gap: 10px; min-height: var(--row); padding: 8px 12px; }
+.view-card-mark { flex: none; width: 18px; height: 18px; border: 1.5px solid var(--accent); border-radius: var(--r-ctl); background: linear-gradient(var(--accent), var(--accent)) center / 8px 1.5px no-repeat; }
+.view-card .title { min-width: 0; color: var(--label); font-weight: 600; }

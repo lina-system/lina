@@ -8,6 +8,7 @@ import {
   type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
 } from "../api/client";
 import { pointerSize } from "../model/desk";
+import type { DeskViewConflictBody, DeskViewSavedBody } from "../api/client";
 import type { ViewEdit, ViewEditResult, ViewList, ViewOpen, ViewRead, ViewRecord, ViewSummary } from "../views/view-model";
 import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
@@ -110,10 +111,11 @@ export class HttpSource implements Source {
     if ("err" in res) return { ok: false, code: "failed" };
     let json: unknown = null;
     try { json = await res.response.json(); } catch { json = null; }
-    const body = (json ?? {}) as { version?: string; record?: ViewRecord; error?: { code?: string }; source?: string; current?: { version: string | null; records: readonly ViewRecord[] } };
-    if (res.response.ok && typeof body.version === "string") return { ok: true, version: body.version, ...(body.record ? { record: body.record } : {}) };
-    const code = body.error?.code, known = code === "conflict" || code === "not_allowed" || code === "unsupported" || code === "unknown_view" || code === "source_missing";
-    return { ok: false, code: known ? code : "failed", ...(body.source ? { source: body.source } : {}), ...(body.current ? { current: body.current } : {}) };
+    const body = (json ?? {}) as Partial<DeskViewSavedBody> & Partial<Omit<DeskViewConflictBody, "error">> & { error?: { code?: string } };
+    if (res.response.ok && typeof body.version === "string") return { ok: true, version: body.version, record: (body.record ?? null) as ViewRecord | null };
+    const code = body.error?.code === "not_owner_device" ? "not_allowed" : body.error?.code;
+    const known = code === "conflict" || code === "source_missing" || code === "not_allowed" || code === "unsupported" || code === "invalid_edit" || code === "unknown_view";
+    return { ok: false, code: known ? code : "failed", ...(body.source ? { source: body.source } : {}), ...(body.current ? { current: body.current as { version: string; records: ViewRecord[] } } : {}) };
   }
 
   private async file(address: string): Promise<DeskFile> {
