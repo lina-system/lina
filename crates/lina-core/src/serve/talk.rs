@@ -21,6 +21,7 @@ use tokio::process::Command;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
+use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use super::gate::Device;
@@ -30,14 +31,14 @@ use crate::goals::drive;
 use crate::goals::tick;
 use crate::goals::{self, Automation, Job, Move, RoutineId};
 use crate::large_files::{Bucket, For, POINTER_LIMIT, UsingGuard};
-use crate::store::AgentId;
+use crate::store::{AgentId, StoreError};
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Delivery, Envelope, Frame};
 use crate::talk::history::History;
 use crate::talk::input::{self, Client, Input, Refused, Sent};
 use crate::talk::references::{self, Scope};
 use crate::talk::steer::Steer;
-use crate::talk::{self, Admission, Opener, Said, Target, Turn};
+use crate::talk::{self, Admission, Opener, Said, Seen, Target, Turn};
 
 /// Room for the `input::MAX_CHARS` characters of the text, names and targets of a message with every character escaped
 /// as a surrogate pair, 12 bytes each; the route adds `input::MAX_BYTES` for the images and files.
@@ -58,6 +59,13 @@ struct TalkRequest {
     parts: Vec<Sent>,
     #[serde(default)]
     after_this: bool,
+    id: Option<Uuid>,
+}
+
+/// How a message asks to be taken: behind the running turn or into it, under the id the client made or a new one.
+struct Posting {
+    after_this: bool,
+    id: Option<Uuid>,
 }
 
 type Waiting = (Turn, UnboundedSender<Frame>, broadcast::Receiver<AgentId>);
@@ -230,7 +238,7 @@ async fn said(
     let Json(request) = Json::<TalkRequest>::from_bytes(&body).map_err(|_| {
         Refusal::bad_request(
             "invalid_talk_body",
-            "the body is {\"parts\": [...]} with an optional \"after_this\"; each part has a \"type\" of text, image, \
+            "the body is {\"parts\": [...]} with an optional \"after_this\" and an optional \"id\", a UUID; each part has a \"type\" of text, image, \
              screen_capture, file or reference",
         )
     })?;
@@ -248,8 +256,11 @@ async fn said(
     let (input, pin) = Input::take(client, request.parts, &scope, app.large_files.as_ref())
         .await
         .map_err(refusal)?;
-    let (receiver, envelope) =
-        enqueue(app, agent, target, input, pin, request.after_this, stops).await?;
+    let posting = Posting {
+        after_this: request.after_this,
+        id: request.id,
+    };
+    let (receiver, envelope) = enqueue(app, agent, target, input, pin, posting, stops).await?;
     let events = stream::unfold((receiver, envelope), |(mut rx, mut env)| async move {
         let frame = rx.recv().await?;
         Some((Ok::<_, Infallible>(env.seal(frame)), (rx, env)))
@@ -277,7 +288,7 @@ async fn enqueue(
     target: Target,
     input: Input,
     pin: Option<UsingGuard>,
-    after_this: bool,
+    posting: Posting,
     stops: broadcast::Receiver<AgentId>,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
     let app = Arc::clone(app);
@@ -299,10 +310,24 @@ async fn enqueue(
             delivery,
         };
         let (frames, receiver) = mpsc::unbounded_channel();
+        let id = posting.id.unwrap_or_else(Uuid::new_v4);
+        if posting.id.is_some() {
+            // Under the lock that orders every take, so two retries that arrive together post once.
+            match repeat(&app, &agent, id).await? {
+                Seen::Fresh => {}
+                Seen::Owner => {
+                    talk::end_frames(
+                        &frames,
+                        started(Some(talk::opening(&agent, id)), Some(Delivery::Duplicate)),
+                    );
+                    return Ok((receiver, Envelope::new(session_id, id.to_string())));
+                }
+                Seen::Other => return Err(id_in_use()),
+            }
+        }
         let alive = waiting.contains_key(&conversation);
         // A message with a stored file is never steered: its row commits here, under the pin.
-        if !after_this && alive && !input.holds_stored_file() {
-            let id = Uuid::new_v4();
+        if !posting.after_this && alive && !input.holds_stored_file() {
             let steer = Steer {
                 agent: agent.clone(),
                 target,
@@ -319,11 +344,11 @@ async fn enqueue(
             app.services.steers.push(conversation, steer);
             return Ok((receiver, envelope));
         }
-        let id = Uuid::new_v4();
-        let turn = match talk::admit(&app.services.store, &agent, target, id, &input)
-            .await
-            .map_err(Refusal::store)?
-        {
+        let admitted = talk::admit(&app.services.store, &agent, target, id, &input).await;
+        let turn = match admitted.map_err(|error| match posting.id {
+            Some(_) if clashes(&error) => id_in_use(),
+            _ => Refusal::store(error),
+        })? {
             Admission::Admitted(turn) => turn,
             Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
         };
@@ -347,6 +372,29 @@ async fn enqueue(
             "talk admission failed",
         )
     })?
+}
+
+/// Where a client-made id stands for this agent: in memory as a steer that waits, then in the store.
+async fn repeat(app: &App, agent: &AgentId, id: Uuid) -> Result<Seen, Refusal> {
+    match app.services.steers.holder(id) {
+        Some(holder) if holder == *agent => Ok(Seen::Owner),
+        Some(_) => Ok(Seen::Other),
+        None => talk::seen(&app.services.store, agent, id)
+            .await
+            .map_err(Refusal::store),
+    }
+}
+
+fn id_in_use() -> Refusal {
+    Refusal::conflict(
+        "id_in_use",
+        "this id already names a turn or a message of something else; make a new id for a new message",
+    )
+}
+
+/// A turn of another agent holds the id, which row-level security hides from the lookup.
+fn clashes(error: &StoreError) -> bool {
+    matches!(error, StoreError::Postgres(error) if error.code() == Some(&SqlState::UNIQUE_VIOLATION))
 }
 
 fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
