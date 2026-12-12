@@ -93,6 +93,7 @@ macro_rules! item_select {
                           (w.opened_by = 'person'
                            OR (cardinality(w.options) = 0 AND NOT w.judgement
                                AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
+                               AND w.once_key IS DISTINCT FROM 'linking'
                                AND (w.goal_id IS NULL OR g.state IN ('done', 'stopped')))))
                           || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
                                   ELSE '{}'::jsonb END

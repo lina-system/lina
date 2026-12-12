@@ -49,7 +49,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 let item = session::of_conversation(tx, ctx.conv).await?.map(|g| g.id.0);
                 point::report_save(tx, ctx.conv, &NewReport { title: &title, summary: &summary, body: &body, images: &images, line, item }).await
             }).await.map_err(store_err)?;
-            talk::pointed(&ctx.frames, saved.message, Pointer { kind: PointerKind::Report, id: saved.report.clone() }, line, Some(call));
+            talk::pointed(&ctx.frames, saved.message, Pointer::to(PointerKind::Report, saved.report.clone()), line, Some(call));
             Ok(json!({"report_id": saved.report}))
         },
     );
