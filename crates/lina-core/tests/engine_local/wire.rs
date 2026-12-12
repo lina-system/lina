@@ -84,6 +84,7 @@ fn core_frame(kind: &str) -> ToEngine {
                 )])),
                 ended_lines: 12,
                 subagents: Subagents {
+                    depth: 1,
                     at_once: 4,
                     answers: 30,
                     turn_requests: 120,

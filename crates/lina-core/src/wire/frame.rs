@@ -150,9 +150,11 @@ pub struct Open {
     pub agents: Vec<Agent>,
 }
 
-/// The engine holds each as a hard stop. A subagent never starts a subagent, so depth is no number here.
+/// The engine holds each as a hard stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Subagents {
+    /// How deep subagents nest: a subagent at this depth starts no subagent.
+    pub depth: u32,
     /// How many subagents of a turn run at the same time; more wait their turn.
     pub at_once: u32,
     /// How many model requests one subagent may make.
