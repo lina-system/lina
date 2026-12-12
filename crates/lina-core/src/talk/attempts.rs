@@ -1,7 +1,7 @@
 //! What a goal's turns did with the person's words, read from what the store holds and never from the words
 //! (lina#827). The plan changes a turn saved are the goals domain's to say (crate::goals::attempts); any other call is
-//! known only by its row in `talk.tool_calls`: one that ended `unknown`, or whose result the turn never kept, may or may
-//! not have run.
+//! known only by its row in `talk.tool_calls`: one that ended `unknown`, whose result the turn never kept, or that
+//! returned an error, may or may not have changed something.
 //!
 //! An earlier attempt of a turn is a turn that read the same instruction: the message the turn reads, the message it
 //! retries (`native.retry_of`, set only by the client), and each turn that message was told to before (`native.told`,
@@ -159,7 +159,9 @@ async fn saved(
                     returned.push(tool)
                 }
             }
-            ("done", Some(_)) => {}
+            // plan saves its change in one transaction, so its error saved nothing. Another tool may have changed
+            // something outside before it failed (a vault entry before its usage row): its error tells nothing.
+            ("done", Some(_)) if tool == "plan" => {}
             _ => unknown.push(tool),
         }
     }
@@ -172,7 +174,7 @@ async fn saved(
     })
 }
 
-/// A call whose result is an error changed nothing (crate::host::Host::tool_call).
+/// A call whose result is an error (crate::host::Host::tool_call).
 fn refused(result: &str) -> bool {
     serde_json::from_str::<Value>(result).is_ok_and(|v| v.get("error").is_some())
 }

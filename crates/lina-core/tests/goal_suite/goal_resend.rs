@@ -502,3 +502,33 @@ async fn a_turn_from_before_plan_changes_named_their_turn_is_not_told_as_a_turn_
     );
     assert!(!digest.contains(NOTHING), "{digest}");
 }
+
+// A tool may change something outside and then fail, so a call that returned an error is not told as one that changed
+// nothing: the retry is told it is not known what the call changed, and the history says the outcome is uncertain.
+#[tokio::test]
+async fn a_call_that_returned_an_error_is_not_told_as_a_call_that_changed_nothing() {
+    let later = |_| {
+        let mut r = vec![("said", call("todo_open", json!({})))];
+        r.extend(the_plan_again());
+        r
+    };
+    let p = planned("resend_errored", later).await;
+    let first = Uuid::new_v4();
+    assert!(failed(&send(&p, SAID, first, None).await));
+    let path = format!("/goals/items/{}/talk", p.goal.0);
+    let o = outcome(&p, &path, SAID).await;
+    assert_eq!(o["attempts"], json!([{"state": "failed"}]), "{o}");
+    assert_eq!(
+        o["uncertain"],
+        json!(true),
+        "an error does not say nothing changed: {o}"
+    );
+
+    send(&p, AGAIN, Uuid::new_v4(), Some(first)).await;
+    let digest = digest_of(&p.m, "retry");
+    has_all(
+        &digest,
+        &[LINKED, "not known whether todo_open ran or what it changed"],
+    );
+    assert!(!digest.contains(NOTHING), "{digest}");
+}
