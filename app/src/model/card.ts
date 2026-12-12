@@ -66,8 +66,11 @@ export function cardOf(item: Item, context: CardContext): Card {
     return { ...card, mark: done ? { kind: "done" } : { kind: "checkbox", ticked: context.ticked }, struck: done || context.ticked, status: [due, name].filter(Boolean).join(SEP) };
   }
   const goal = item.goal_id === null ? undefined : context.rows.find((row) => row.id === item.goal_id);
+  // A question that went ahead on its recommendation stays a question the person can still answer (lina#709). The gate
+  // never goes ahead (lina#112).
+  const wentAhead = item.todo.went_ahead && !item.todo.approval;
 
-  if (closed(item)) {
+  if (closed(item) && !wentAhead) {
     if (item.todo.answered_by === "agent" && item.todo.answer_source !== "this_turn") {
       return { ...card, mark: { kind: "agent" }, folded: true, title: todoTitle(item, goal?.title), status: (item.todo.note ?? item.line).replace(/\s+/g, " ").trim() };
     }
@@ -89,10 +92,14 @@ export function cardOf(item: Item, context: CardContext): Card {
   }
   const asked = goalAsk(item), recommend = item.todo.recommend;
   const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend }));
+  // Gone ahead, the card says what was taken and that it was taken by default; another option is the person's correction.
+  const taken = wentAhead ? optionOf(answerLabel(item, item.todo.answer ?? recommend ?? "")).label.replace(/\s+/g, " ").trim() : "";
   const waiting = context.rows.filter((row) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id && row.todo.options.length > 0 && !closed(row)).length;
   return {
-    ...card, mark, struck, title: todoTitle(item, goal?.title), status: (asked && !item.line) || !goal?.title ? name : goal.title,
+    ...card, mark, struck, title: todoTitle(item, goal?.title),
+    status: wentAhead ? `${W.byDefault}${SEP}${taken}` : (asked && !item.line) || !goal?.title ? name : goal.title,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
-    pictures: options.every((option) => option.picture !== null), rest: !!recommend && waiting >= 2,
+    // An open goal question that went ahead still takes the rest as recommended; one a conversation ended does not.
+    pictures: options.every((option) => option.picture !== null), rest: !closed(item) && !!recommend && waiting >= 2,
   };
 }

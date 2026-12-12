@@ -2218,6 +2218,8 @@ async fn a_goal_goes_on_with_its_recommendation_at_once_and_a_later_different_an
     .await;
     assert_eq!(open, "open", "the question left the person's list");
     assert_eq!(decided(&s, todo).await[0].0, "default");
+    // The app reads that it went ahead, so its card can say so and stay answerable (lina#709).
+    assert_eq!(read_item(&c, todo.0).await["todo"]["went_ahead"], true);
 
     let goal_turns = asked(&m, "goal").len();
     answer(&c, todo.0, json!({"option": "Pine"})).await;
@@ -2225,6 +2227,15 @@ async fn a_goal_goes_on_with_its_recommendation_at_once_and_a_later_different_an
         asked(&m, "goal").len() > goal_turns
     })
     .await;
+    let corrected = read_item(&c, todo.0).await;
+    assert_eq!(
+        (
+            &corrected["todo"]["went_ahead"],
+            &corrected["todo"]["answer"]
+        ),
+        (&json!(false), &json!("Pine")),
+        "{corrected}"
+    );
     assert!(
         asked(&m, "goal")
             .last()
@@ -2275,6 +2286,21 @@ async fn a_question_in_a_conversation_nobody_answers_in_time_goes_ahead_and_the_
     assert!(
         said.contains("Nobody answered") && said.contains("your recommendation: Friday"),
         "{said}"
+    );
+    // The card that went ahead reads so, and another option of the person's replaces the default (lina#709).
+    let todo = todo_by_what(&s, "Which day?").await;
+    assert_eq!(read_item(&c, todo).await["todo"]["went_ahead"], true);
+    let (status, _) = answer_item(&c, todo, &json!({"option": "Monday"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let corrected = read_item(&c, todo).await;
+    assert_eq!(
+        (
+            &corrected["todo"]["went_ahead"],
+            &corrected["todo"]["answer"],
+            &corrected["todo"]["answered_by"]
+        ),
+        (&json!(false), &json!("Monday"), &json!("person")),
+        "{corrected}"
     );
 }
 
@@ -2598,4 +2624,51 @@ async fn a_goal_question_goes_ahead_once_when_its_session_went_ahead_after_the_p
         state, "open",
         "the card the goal session leaves open was ended"
     );
+}
+
+#[tokio::test]
+async fn an_approval_card_or_a_matching_ended_on_its_recommendation_never_reads_as_gone_ahead() {
+    let (_db, s) = store("todo_default_gate_read").await;
+    let pay = ["Pay".to_owned(), "Wait".to_owned()];
+    let decide = ["approve".to_owned(), "reject".to_owned()];
+    let same = ["Same".to_owned(), "Not the same".to_owned()];
+    let ended = async |new: NewTodo<'_>, approval: bool, by: Option<EndedBy>| {
+        let s = s.clone();
+        let read = s
+            .shared(async |tx| {
+                let todo = goals::todo_open(tx, &AgentId::new(AGENT), new)
+                    .await?
+                    .unwrap();
+                if approval {
+                    goals::todo_approval(tx, todo, &json!({"target": "git push --force"})).await?;
+                }
+                if let Some(by) = by {
+                    goals::todo_close(tx, todo, Some(new.recommend), by, None).await?;
+                }
+                Ok(goals::item(tx, todo.0, Duration::ZERO).await?.unwrap())
+            })
+            .await
+            .unwrap();
+        serde_json::to_value(read).unwrap()["todo"]["went_ahead"].clone()
+    };
+    let question = NewTodo {
+        recommend: "Pay",
+        ..new_todo(None, None, "Pay?", &pay)
+    };
+    let approval = NewTodo {
+        recommend: "approve",
+        ..new_todo(None, None, "Force push?", &decide)
+    };
+    let linking = NewTodo {
+        recommend: "Same",
+        once_key: Some("linking"),
+        ..new_todo(None, None, "Same person?", &same)
+    };
+    // The gate is answered by the person alone (lina#112), so its card never says it went ahead (lina#709).
+    assert_eq!(ended(question, false, Some(EndedBy::Core)).await, true);
+    assert_eq!(ended(approval, true, Some(EndedBy::Core)).await, false);
+    assert_eq!(ended(linking, false, Some(EndedBy::Core)).await, false);
+    // Still open, or answered by the person, it reads false, never null: the contract says a boolean.
+    assert_eq!(ended(question, false, None).await, false);
+    assert_eq!(ended(question, false, Some(EndedBy::Person)).await, false);
 }
