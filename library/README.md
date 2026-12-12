@@ -8,7 +8,6 @@
 | --- | --- |
 | [`base/`](base/) | Base rules prepended to conversation and goal sessions. Overrides any conflicting playbook or work kit. |
 | [`skills/`](skills/) | Flat skill folders (`SKILL.md`, `scripts/`, `references/`) currently packaging both playbooks and work kits; sibling links use `../<name>/SKILL.md`. |
-| [`kits/`](kits/) | One folder per kind of work, holding the kit's manifest (`kit.yaml`) and its adapter page. `lina-core` compiles both in. The code kit is every folder in `skills/` except the two lists in [`kits/code/kit.yaml`](kits/code/kit.yaml): `on_request` skills come only when the task's brief names them, and `never` skills, meant for a machine's human user, never reach a run. |
 | [`NOTICES.md`](NOTICES.md) | Pinned upstream commits and full MIT notices (mirrored in `LICENSES/`). |
 
 ## How assets load today
@@ -18,4 +17,5 @@
 - **Work kits (worker runs).** A work kit is assigned to a worker run from `library/skills/` by task kind (#538). No agent role rule applies to it, and `disable-model-invocation` is ignored on work-kit skills.
 - **Tools.** Ask the owner with `clarify` in conversation; in a worker run, blocking questions or unapproved approval-floor actions stop with `result: blocked`. Open sibling skills with `skill_view` (or a local path inside a run), track steps with `checklist`, and search transcripts with `search`/`open`.
 - **Subagents.** Subagent findings are data only; `lina-core` enforces limits and judges completion.
+- **The code kit.** [`kits/code/`](kits/code/) holds its manifest, adapter page and agent. A code run gets every folder in `skills/` except the manifest's lists: `on_request` skills come only when the task names them, and `never` skills, meant for a machine's human user, never reach a run. The worker prompt carries `follow-playbook` and then the adapter page, which wins where they differ.
 - **Format and links.** Quote YAML `description`, match `name` to the folder name, and keep `## Workflow` calls acyclic (`## Rules` mentions are non-blocking).
