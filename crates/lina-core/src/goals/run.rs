@@ -286,11 +286,28 @@ impl<'a> Move<'a> {
     }
 }
 
+/// A run of a hand-back whose task the person still holds: the core has not recorded that its node found their branch on
+/// origin at the commit they handed it back at (lina#600).
+const HELD_BACK: &str = "SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    WHERE r.run_id = $1 AND r.started_by = 'person' AND t.branch_holder = 'owner'";
+const NOT_HANDED: &str =
+    "the core did not record the person's branch on origin at the commit they handed it back at";
+
+/// Every move of a run goes through here. A run of a hand-back the person still holds never reaches a check or a
+/// verdict, whichever way it ends (lina#600): it is cancelled, the branch stays theirs, and they hand it back again.
 async fn move_run(
     tx: &Transaction<'_>,
     run: RunId,
-    m: Move<'_>,
+    mut m: Move<'_>,
 ) -> Result<Option<TaskId>, StoreError> {
+    if matches!(
+        m.enters,
+        State::Checking | State::Unverified | State::Rejected
+    ) && tx.query_opt(HELD_BACK, &[&run.0]).await?.is_some()
+    {
+        (m.enters, m.cause, m.verified_by, m.end) =
+            (State::Cancelled, Some(NOT_HANDED), None, None);
+    }
     let leaves: Vec<&str> = m.leaves.iter().map(|s| s.as_str()).collect();
     let Some(row) = tx
         .query_opt(
@@ -543,9 +560,6 @@ pub async fn run_end(
     claim: Claim,
     end: End<'_>,
 ) -> Result<bool, StoreError> {
-    if unhanded(tx, run, claim).await? {
-        return run_not_handed(tx, run, claim).await;
-    }
     let mut m = Move::to(&[State::Running], State::Checking)
         .cause(Some(end.cause))
         .claim(claim);
@@ -553,30 +567,18 @@ pub async fn run_end(
     move_locked(tx, run, m).await
 }
 
-/// The run of a hand-back whose find of the person's commit the core has not recorded: the person still holds the
-/// branch (lina#600).
-const UNHANDED: &str = "SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
-    WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND t.branch_holder = 'owner'";
-
-async fn unhanded(tx: &Transaction<'_>, run: RunId, claim: Claim) -> Result<bool, StoreError> {
-    lock(tx).await?;
-    Ok(tx.query_opt(UNHANDED, &[&run.0, &claim.0]).await?.is_some())
-}
-
-/// Ends the run of a hand-back before the core recorded that its node found the person's branch on origin at the
-/// commit they handed it back at, whether the node found another commit there or ended any other way (lina#600): no
-/// check and no verdict, the branch stays theirs, and they hand it back again.
+/// Ends the run of a hand-back whose node did not find the person's branch on origin at the commit they handed it back
+/// at (lina#600): the branch stays theirs, and they hand it back again.
 pub async fn run_not_handed(
     tx: &Transaction<'_>,
     run: RunId,
     claim: Claim,
 ) -> Result<bool, StoreError> {
-    let cause = "the core did not record the person's branch on origin at the commit they handed it back at";
     move_locked(
         tx,
         run,
         Move::to(&[State::Running], State::Cancelled)
-            .cause(Some(cause))
+            .cause(Some(NOT_HANDED))
             .claim(claim),
     )
     .await
@@ -603,9 +605,6 @@ pub async fn run_unstarted(
     claim: Claim,
     cause: &str,
 ) -> Result<bool, StoreError> {
-    if unhanded(tx, run, claim).await? {
-        return run_not_handed(tx, run, claim).await;
-    }
     move_locked(
         tx,
         run,

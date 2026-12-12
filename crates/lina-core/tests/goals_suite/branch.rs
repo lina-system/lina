@@ -349,3 +349,44 @@ async fn the_run_of_a_hand_back_gets_no_verdict_until_the_core_recorded_its_find
     let ended = item(&s, task).await;
     eq! { (&ended["task"]["branch_holder"], &ended["task"]["runs"][3]["state"]), (&json!("run"), &json!("checking")) };
 }
+
+#[tokio::test]
+async fn a_hand_back_run_refused_while_queued_or_lost_while_running_gets_no_verdict_and_the_person_hands_it_back_again()
+ {
+    let db = db_init("branch_unjoined", &["alpha"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Ship the site", None).await;
+    let task = plan(&s, goal, &[code("Build", REPO)]).await[0];
+    let m = node(&s).await;
+    queue(&s, task, None).await.unwrap();
+    let first = claim(&s, m).await;
+    ok! { may_push(&s, &first, Some(HEAD), None).await };
+    eq! { take(&s, task).await, goals::Moved::Moved };
+    let not_handed = "the core did not record the person's branch on origin at the commit they handed it back at";
+    let alpha = AgentId::new("alpha");
+    let run_of = |item: &Value, i: usize| {
+        RunId(Uuid::parse_str(item["task"]["runs"][i]["run"].as_str().unwrap()).unwrap())
+    };
+    let cause = async |run: RunId| -> String {
+        q1! { &s, "SELECT cause FROM goals.runs WHERE run_id = $1", run.0 }
+    };
+
+    // Refused by its skills before a node took it: cancelled, never waiting for a verdict.
+    eq! { hand(&s, task, MINE).await, goals::Moved::Moved };
+    let queued = run_of(&item(&s, task).await, 1);
+    ok! { sh! { &s, |tx| goals::run_unjoined(tx, queued, "skills: the skill is gone").await } };
+    let held = item(&s, task).await;
+    eq! { (&held["task"]["branch_holder"], &held["task"]["runs"][1]["state"], cause(queued).await.as_str()), (&json!("owner"), &json!("cancelled"), not_handed) };
+    ok! { !sh! { &s, |tx| goals::run_verdict(tx, queued, &alpha, goals::Verdict::Accepted, "looks done").await } };
+    eq! { item(&s, task).await["state"], held["state"] };
+
+    // Taken from a node that went silent before its find: cancelled, not rejected.
+    eq! { hand(&s, task, MINE).await, goals::Moved::Moved };
+    let silent =
+        sh! { &s, |tx| goals::run_claim(tx, m, &["codex".to_owned()], &[], Duration::ZERO).await }
+            .expect("the hand-back's run");
+    ok! { sh! { &s, |tx| goals::run_lost(tx, silent.run).await } };
+    let lost = item(&s, task).await;
+    eq! { (&lost["task"]["branch_holder"], &lost["task"]["runs"][2]["state"], cause(silent.run).await.as_str()), (&json!("owner"), &json!("cancelled"), not_handed) };
+    eq! { hand(&s, task, MINE).await, goals::Moved::Moved };
+}
