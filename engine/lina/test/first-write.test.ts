@@ -25,10 +25,12 @@ async function files(root: string): Promise<Array<[string, Buffer]>> {
 	}
 	return found;
 }
-const holding = async (root: string, value: string) => (await files(root)).filter(([, bytes]) => bytes.includes(value)).map(([file]) => file);
+const holding = async (root: string, value: string | Buffer) => (await files(root))
+	.filter(([, bytes]) => bytes.includes(value) || (Buffer.isBuffer(value) && bytes.includes(value.toString("base64"))))
+	.map(([file]) => file);
 
 /** Looks at every file under `root` until stopped, and answers each one that held `value` at any look. */
-function watch(root: string, value = RAW) {
+function watch(root: string, value: string | Buffer = RAW) {
 	const seen = new Set<string>();
 	let watching = true;
 	const done = (async () => {
@@ -181,6 +183,30 @@ function bitmap(): Buffer {
 	for (let i = 54; i < bytes.length; i++) bytes[i] = Bun.hash.crc32(String(i)) & 255;
 	return bytes;
 }
+
+test("an attached image reaches the model, read and cat without a file", async () => {
+	const layout = await makeLayout();
+	const engine = await h.open(layout, { models: [modelSpec(h.recorder, { images: true })] });
+	const png = Buffer.from(await new Bun.Image(bitmap()).resize(224, 224).png().bytes());
+	const url = `data:image/png;base64,${png.toString("base64")}`;
+	const digest = new Bun.CryptoHasher("sha256").update(png).digest("hex");
+	h.recorder.script(
+		call("read", { path: "attachment://1" }),
+		call("bash", { command: "cat attachment://1 | sha256sum; sleep 1" }),
+		{ text: "Done." },
+	);
+	const copies = watch(layout.root, png);
+	try {
+		engine.send({ ...say("Check this picture."), images: [url] });
+		await engine.driveTurn();
+	} finally {
+		expect(await copies()).toEqual([]);
+	}
+	const [sent, read] = h.recorder.chatBodies;
+	expect(JSON.stringify(sent!.messages)).toContain(url);
+	expect(JSON.stringify(read!.messages.at(-1))).toContain(url);
+	expect(toolTexts()[1]).toContain(digest);
+}, 60_000);
 
 function letter(lines: number) {
 	const paragraph = `<w:p><w:r><w:t>Letter contains ${RAW}.</w:t></w:r></w:p>`;
