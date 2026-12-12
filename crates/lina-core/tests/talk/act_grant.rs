@@ -3,7 +3,9 @@
 //!
 //! Every turn here runs with fake senders first on the terminal's PATH. Each fake only writes its name and arguments
 //! to a log, so an act on the floor that ran by mistake sends nothing and shows in the log. A turn first asks the
-//! terminal which programs it finds, and the test stops there unless every one is a fake.
+//! terminal which programs it finds, and the test stops there unless every one is a fake. The core runs with an empty
+//! home of its own: the engine's terminal sources the home's shell rc, whose PATH would otherwise put a real `gh` or
+//! `curl` of the host in front of the fakes.
 
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
@@ -42,6 +44,13 @@ impl Fakes {
             &format!("if [ \"$1\" = push ]; then {logged}; exit 0; fi\nexec /usr/bin/git \"$@\""),
         );
         Self { dir, log }
+    }
+
+    /// A home with no shell rc, so the terminal keeps [`Fakes::path`].
+    fn home(&self) -> PathBuf {
+        let home = self.dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        home
     }
 
     fn path(&self) -> String {
@@ -109,7 +118,12 @@ async fn answered(db_name: &str, command: &str, other: &str) -> (Database, Magpi
     fakes.check();
     let db = alpha_db(db_name);
     let m = Magpie::start(replies(command, other));
-    let core = Core::start_with(&db, &m, &[("PATH", &fakes.path())]);
+    let home = fakes.home();
+    let core = Core::start_with(
+        &db,
+        &m,
+        &[("PATH", &fakes.path()), ("HOME", home.to_str().unwrap())],
+    );
     say(&core, "Do it.").await;
     let asked = on_person(&core).await;
     // The terminal of the core must find the fakes too, or the yes below is never given.

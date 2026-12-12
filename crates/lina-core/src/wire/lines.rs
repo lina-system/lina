@@ -1,7 +1,9 @@
 //! The core's copy of a session's lines (docs/core/engine.md): one row of `talk.session_lines` for each line the
 //! engine sent, and the message rows the lines say, committed together in the caller's transaction.
 
-use serde_json::Value;
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
@@ -184,6 +186,50 @@ const TOOL: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id
         role, scope, content, content_sha256, ts, tool_call_id, tool_name, native)
     VALUES ($1, 'agent', $2, $3, $3, $7, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5, $6, $8)
     ON CONFLICT (uid) DO NOTHING";
+
+/// The engine's id of the answer a line ends: its message's `timestamp`, which its `piece` frames carry.
+pub(crate) fn answer(entry: &Value) -> Option<String> {
+    let message = &entry["message"];
+    message["timestamp"]
+        .as_u64()
+        .filter(|_| message["role"] == "assistant")
+        .map(|at| at.to_string())
+}
+
+/// An answer's line with its text cut to the part `sent` holds for it, none when it holds none, keeping its other parts:
+/// text the engine wrote beyond what was sent (the rest of the answer, or its own note on text it shortened) goes.
+/// `None` when the line ends no answer or nothing is cut.
+pub(crate) fn cut_to_sent(line: &str, sent: &HashMap<String, String>) -> Option<String> {
+    let mut entry: Value = serde_json::from_str(line).ok()?;
+    let sent = sent.get(&answer(&entry)?).map_or("", String::as_str);
+    let message = &mut entry["message"];
+    let parts = message["content"].as_array().cloned().unwrap_or_default();
+    let is_text = |p: &Value| p["type"] == "text";
+    let now: Vec<&str> = parts
+        .iter()
+        .filter(|p| is_text(p))
+        .filter_map(|p| p["text"].as_str())
+        .collect();
+    let now = now.join("\n").replace('\0', "");
+    let same = now
+        .char_indices()
+        .zip(sent.chars())
+        .find(|((_, a), b)| a != b)
+        .map_or(now.len().min(sent.len()), |((at, _), _)| at);
+    if same == now.len() {
+        return None;
+    }
+    let at = parts.iter().position(is_text).unwrap_or(0);
+    let mut kept: Vec<Value> = parts.into_iter().filter(|p| !is_text(p)).collect();
+    if same > 0 {
+        kept.insert(
+            at.min(kept.len()),
+            json!({"type": "text", "text": &now[..same]}),
+        );
+    }
+    message["content"] = Value::Array(kept);
+    Some(entry.to_string())
+}
 
 pub fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> String {
     format!(

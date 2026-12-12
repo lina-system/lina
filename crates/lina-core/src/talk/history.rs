@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
@@ -16,6 +16,7 @@ use crate::services::Services;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::frames::Found;
 use crate::talk::point::Pointer;
+use crate::talk::references::Kind;
 use crate::talk::running::Running;
 use crate::tools::Tools;
 
@@ -34,17 +35,19 @@ use crate::tools::Tools;
 /// carries the state of its turn, of a failed one its cause and when its usage limit resets, and the one of a to-do's
 /// answer turn the item it answers.
 const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, pointer, question, state, target, code, data, answers,
-        cause, resets_at
+        cause, resets_at, forwarded, input
     FROM (
         SELECT place, message_id, turn_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
             CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
             NULL::jsonb AS data, answers,
-            CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at
+            CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at,
+            forwarded, input
         FROM (
             SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
                 turns.cause, floor(extract(epoch FROM turns.resets_at))::bigint AS resets_at,
                 extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
-                messages.native ->> 'answers' AS answers,
+                messages.native ->> 'answers' AS answers, messages.native -> 'forwarded' AS forwarded,
+                messages.native -> 'input' AS input,
                 coalesce(messages.native ? 'note', false) AS note,
                 coalesce(turns.seq, asked.seq,
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
@@ -68,7 +71,7 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                 'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
                 'answered_at', extract(epoch FROM calls.answered_at)::float8),
             NULL, calls.question ->> 'target', calls.question ->> 'code', calls.question -> 'data', NULL,
-            NULL, NULL
+            NULL, NULL, NULL, NULL
         FROM talk.tool_calls AS calls JOIN talk.turns ON turns.turn_id = calls.turn_id
             CROSS JOIN LATERAL (SELECT message_id FROM talk.messages
                 WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
@@ -138,6 +141,59 @@ struct Used {
     found: Option<Found>,
 }
 
+/// A part of the owner's message as its row keeps it (`input::Input::native`) and as the history shows it: a picture
+/// is fetched by its position among the pictures (`talk::picture`), and a file is never handed out.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Part {
+    Text {
+        text: Option<String>,
+    },
+    Forwarded,
+    Image,
+    ScreenCapture,
+    File {
+        name: String,
+        media_type: String,
+        size: u64,
+    },
+    Reference {
+        kind: Kind,
+        target: String,
+    },
+}
+
+/// What the history shows of the input a row kept.
+struct Sent {
+    text: String,
+    parts: Vec<Part>,
+}
+
+impl Sent {
+    /// None for a row stored before its text parts kept their text, whose words cannot be told from what the core added.
+    fn of(input: Value) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Kept {
+            parts: Vec<Part>,
+        }
+        let Kept { parts } = serde_json::from_value(input).ok()?;
+        let mut typed = Vec::new();
+        let mut shown = Vec::new();
+        for part in parts {
+            match part {
+                Part::Text { text: Some(text) } => typed.push(text),
+                Part::Text { text: None } => return None,
+                Part::Forwarded => {}
+                part => shown.push(part),
+            }
+        }
+        Some(Self {
+            text: typed.join("\n\n"),
+            parts: shown,
+        })
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct Entry {
     #[serde(skip)]
@@ -174,6 +230,17 @@ pub(crate) struct Entry {
     /// With a usage limit whose end is known: that time, in Unix seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     resets_at: Option<i64>,
+    /// On the row of a message's forwarded text only: where each piece came from. Its `content` is the quoted block the
+    /// model reads, which a client shows from these instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forwarded: Option<Value>,
+    /// On the owner's message only, and not on one stored before the core kept its text: what the person typed, masked,
+    /// without the first line and what the core added.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    /// With `text`: the pictures, files and references of the message in the order sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parts: Option<Vec<Part>>,
     /// On an assistant message only: the tool calls its turn made before it, which the history shows as steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<Used>>,
@@ -316,6 +383,9 @@ pub(crate) async fn entries(
         .await?
         .iter()
         .map(|row| {
+            let sent = row
+                .get::<_, Option<Json<Value>>>("input")
+                .and_then(|Json(input)| Sent::of(input));
             let (role, target, code): (String, Option<String>, Option<String>) =
                 (row.get("role"), row.get("target"), row.get("code"));
             let data = row
@@ -352,6 +422,11 @@ pub(crate) async fn entries(
                 answers: row.get("answers"),
                 cause: row.get("cause"),
                 resets_at: row.get("resets_at"),
+                forwarded: row
+                    .get::<_, Option<Json<Value>>>("forwarded")
+                    .map(|Json(forwarded)| forwarded),
+                text: sent.as_ref().map(|sent| sent.text.clone()),
+                parts: sent.map(|sent| sent.parts),
                 tools: None,
             }
         })

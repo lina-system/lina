@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::Question;
+use crate::events;
 use crate::goals::{self, EndedBy, NewTodo, OpenedBy};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::point;
@@ -214,6 +215,18 @@ impl Todo {
             return Ok(());
         };
         let once_key = self.key.once_key();
+        // One question card at a time in a conversation: a second waits until the first ends (lina#112).
+        let asking = matches!(
+            &self.key,
+            Key::Question {
+                kind: Kind::Clarify,
+                secret: None,
+                ..
+            }
+        );
+        // Under the goals lock, so a question asked at the same time sees this one's card (crate::goals::todo_open).
+        tx.execute(events::LOCK, &[]).await?;
+        let held = asking && query_bool(tx, CARD_OPEN, &[&prefix(*conversation)]).await?;
         let new = NewTodo {
             goal: None,
             task: None,
@@ -225,12 +238,26 @@ impl Todo {
             options: &self.options,
             due: None,
             judgement: self.judgement,
-            held: false,
+            held,
             opened_by: OpenedBy::Agent,
         };
         if let Some(todo) = goals::todo_open(tx, keeper, new).await? {
             if let Some(approval) = &self.approval {
                 goals::todo_approval(tx, todo, approval).await?;
+            }
+            if held {
+                return Ok(());
+            }
+            // Outside the gate the question goes ahead on its recommendation when nobody answers in time (lina#112).
+            let secret = matches!(
+                &self.key,
+                Key::Question {
+                    secret: Some(_),
+                    ..
+                }
+            );
+            if self.approval.is_none() && !secret && !self.recommend.is_empty() {
+                goals::todo_wait(tx, todo, SystemTime::now() + goals::question_wait()).await?;
             }
             point::card_asked_in(tx, *conversation, todo.0, asked_in).await?;
         }
@@ -273,6 +300,161 @@ pub async fn answered(
             .await?;
     }
     Ok(())
+}
+
+/// An open clarification card of the conversation is shown (`$1` its question prefix); a secret's card is not one.
+const CARD_OPEN: &str = "SELECT EXISTS (SELECT FROM goals.todos WHERE state = 'open' AND shown_at IS NOT NULL
+    AND starts_with(once_key, $1 || 'clarify:') AND split_part(substr(once_key, length($1) + 9), ':', 2) = '')";
+const NEXT_HELD: &str = "UPDATE goals.todos SET shown_at = now() WHERE todo_id = (
+        SELECT todo_id FROM goals.todos WHERE state = 'open' AND shown_at IS NULL
+            AND starts_with(once_key, $1 || 'clarify:')
+        ORDER BY created_at, todo_id LIMIT 1)
+    RETURNING todo_id, recommend";
+
+async fn query_bool(
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<bool, StoreError> {
+    Ok(tx.query_one(sql, params).await?.get(0))
+}
+
+/// Once a clarification card of a conversation ends, shows the question held behind it, if any, and starts its wait
+/// (lina#112: one question card at a time, and its wait counts from when it is shown).
+pub async fn show_next(tx: &Transaction<'_>, once_key: &str) -> Result<(), StoreError> {
+    let Some(Key::Question {
+        kind: Kind::Clarify,
+        conversation,
+        secret: None,
+        ..
+    }) = Key::parse(once_key)
+    else {
+        return Ok(());
+    };
+    let questions = prefix(conversation);
+    if query_bool(tx, CARD_OPEN, &[&questions]).await? {
+        return Ok(());
+    }
+    let Some(row) = tx.query_opt(NEXT_HELD, &[&questions]).await? else {
+        return Ok(());
+    };
+    let (todo, recommend): (Uuid, String) = (row.get(0), row.get(1));
+    if !recommend.is_empty() {
+        goals::todo_wait(
+            tx,
+            goals::TodoId(todo),
+            SystemTime::now() + goals::question_wait(),
+        )
+        .await?;
+    }
+    point::card(tx, conversation, todo).await?;
+    Ok(())
+}
+
+const OPEN_HERE: &str = "SELECT todo_id, once_key, options, recommend, shown_at IS NOT NULL, what
+    FROM goals.todos WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
+
+/// A question that went ahead on its recommendation when the person's next message did not answer it.
+pub struct WentAhead {
+    pub todo: goals::TodoId,
+    pub what: String,
+    pub recommend: String,
+}
+
+/// The person's next message in `conversation`, against its open questions (lina#112, the explicit answers of
+/// lina#134). A clarification question shown on a card is answered only by a message sent as a reply to it (`item`)
+/// or one whose whole text is one of its options, by label or number, when no other open card has that option. Any
+/// other message ends its wait: it goes ahead on its recommendation, which the turn is told. An approval card is
+/// ended by the message as before, and a secret's card or one not shown yet is left as it is.
+pub async fn heard(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    item: Option<Uuid>,
+    words: &str,
+) -> Result<Vec<WentAhead>, StoreError> {
+    let rows = tx.query(OPEN_HERE, &[&prefix(conversation)]).await?;
+    let said = words.trim();
+    let matches = |options: &[String]| -> Option<String> {
+        let by_number = said
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=options.len()).contains(n));
+        by_number
+            .map(|n| options[n - 1].clone())
+            .or_else(|| options.iter().find(|o| o.as_str() == said).cloned())
+    };
+    let shown_clarify = |r: &tokio_postgres::Row| {
+        r.get::<_, bool>(4)
+            && matches!(
+                Key::parse(r.get(1)),
+                Some(Key::Question {
+                    kind: Kind::Clarify,
+                    secret: None,
+                    ..
+                })
+            )
+    };
+    let labelled = rows
+        .iter()
+        .filter(|r| shown_clarify(r) && matches(&r.get::<_, Vec<String>>(2)).is_some())
+        .count();
+    let mut went = Vec::new();
+    for r in &rows {
+        let todo = goals::TodoId(r.get(0));
+        match Key::parse(r.get(1)) {
+            Some(Key::Question {
+                secret: Some(_), ..
+            }) => continue,
+            Some(Key::Question {
+                kind: Kind::Approval,
+                ..
+            }) => {
+                goals::todo_close(tx, todo, Some(words), EndedBy::Person, None).await?;
+                continue;
+            }
+            _ if !shown_clarify(r) => continue,
+            _ => {}
+        }
+        let option = matches(&r.get::<_, Vec<String>>(2)).filter(|_| labelled == 1);
+        let answer = match (item == Some(todo.0), option) {
+            (true, _) => Some(words.to_owned()),
+            (false, Some(option)) => Some(option),
+            (false, None) => None,
+        };
+        if let Some(answer) = answer {
+            goals::todo_close(tx, todo, Some(&answer), EndedBy::Person, None).await?;
+        } else if goals::todo_default(tx, todo, goals::Ending::Heard)
+            .await?
+            .is_some()
+        {
+            went.push(WentAhead {
+                todo,
+                what: r.get(5),
+                recommend: r.get(3),
+            });
+        }
+    }
+    Ok(went)
+}
+
+/// What the turn after a message that did not answer an open question is told about it.
+pub fn went_ahead_note(went: &[WentAhead]) -> Option<String> {
+    let lines: Vec<String> = went
+        .iter()
+        .map(|w| {
+            format!(
+                "\"{}\" went ahead on your recommendation: {}.",
+                w.what, w.recommend
+            )
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "The person's message did not answer your open question, so {} If the message means another answer, follow \
+             the message.",
+            lines.join(" ")
+        )
+    })
 }
 
 /// Closes open to-dos from an interrupted turn so later answers cannot fire or grant.

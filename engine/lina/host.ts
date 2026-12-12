@@ -16,10 +16,12 @@ import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from 
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/session/session-settle";
 import { cfgImagesBlockImages } from "../packages/coding-agent/src/session/settings";
+import { TASK_SUBAGENT_EVENT_CHANNEL, TASK_SUBAGENT_LIFECYCLE_CHANNEL, type SubagentEventPayload, type SubagentLifecyclePayload } from "../packages/coding-agent/src/task/types";
 import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
+import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
 import { createEndedResultsExtension, endedResults } from "./ended";
 import {
 	type CoreFrame, type Effort, type EngineFrame, FrameError, type MaskedFrame, nonNegativeMs, type OpenFrame,
@@ -52,6 +54,8 @@ export class Engine {
 	#agentStarted = false;
 	#says = 0;
 	#queuing = new Set<Promise<void>>();
+	// Subagent id to the id of the `task` call that started it: the call whose tool row a subagent's reads are kept under.
+	#subagentCalls = new Map<string, string>();
 	#failure: SettledError | undefined;
 	#lastAnswer: AssistantMessage | undefined;
 	#streaming: { answer: number; textParts: number; firstTokenMs?: number } | undefined;
@@ -97,7 +101,9 @@ export class Engine {
 		if (!model) throw new FrameError("failed", `open.model "${open.model}" is not in open.models`);
 
 		const [results, verdicts, masks] = [new Replies<ToolResultFrame>("c"), new Replies<VerdictFrame>("a"), new Replies<MaskedFrame>("m")];
-		setSearchGate(createSearchGate(verdicts));
+		// The files each search shows, by call, so its result is masked by what they hold.
+		const searched = new Map<string, Set<string>>();
+		setSearchGate(createSearchGate(verdicts, searched));
 		const hostToolNames = new Set(open.tools.map(t => t.name)), cwd = process.cwd();
 		const storage = new FrameSessionStorage(), sessionDir = path.join(agentDir, "sessions");
 		let sessionManager: SessionManager;
@@ -118,13 +124,14 @@ export class Engine {
 		setHostCommandEnv(open.env, SECRET_MASK);
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		let session: AgentSession;
+		const subagentEvents = new EventBus();
 		try {
 			({ session } = await createAgentSession({
-				cwd, agentDir, settings, authStorage, modelRegistry, model,
+				cwd, agentDir, settings, authStorage, modelRegistry, model, subagentEventBus: subagentEvents,
 				systemPrompt: open.system_prompt, thinkingLevel: THINKING[open.effort], customTools: createHostTools(open.tools, results),
 				extensions: [
 					createAskExtension(hostToolNames, verdicts), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
-					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0),
+					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
 				sessionManager, ...DISKLESS_SESSION_OPTIONS, ...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
@@ -133,6 +140,8 @@ export class Engine {
 		} catch (error) { if (mcp) await endMcp(mcp); throw error; }
 		session.agent.setSteerSkipsWaitingCalls(true);
 		const engine = new Engine(session, results, verdicts, masks);
+		subagentEvents.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, payload => engine.#subagentStarted(payload as SubagentLifecyclePayload));
+		subagentEvents.on(TASK_SUBAGENT_EVENT_CHANNEL, payload => engine.#subagentEvent(payload as SubagentEventPayload));
 		if (mcp) { mcp.setOnToolsChanged(tools => session.refreshMCPTools(tools)); engine.#mcp = mcp; }
 		return engine;
 	}
@@ -262,11 +271,30 @@ export class Engine {
 		const streaming = this.#streaming;
 		this.#streaming = undefined;
 		const firstTokenMs = streaming && streaming.answer === message.timestamp ? streaming.firstTokenMs : undefined;
+		this.#sendUsage(message, firstTokenMs);
+	}
+
+	// The `started` frame of a subagent comes before its first event, and names the call of this session that started it.
+	#subagentStarted({ id, status, parentToolCallId }: SubagentLifecyclePayload): void {
+		if (status === "started" && parentToolCallId !== undefined) this.#subagentCalls.set(id, parentToolCallId);
+	}
+
+	// A subagent's request is spent on the turn that started it, but it is not this session's last answer and not its stream.
+	// What it reads is kept under the `task` call that started it, which is the call with a row in the conversation.
+	#subagentEvent({ id, event }: SubagentEventPayload): void {
+		if (event.type === "message_end" && event.message.role === "assistant") this.#sendUsage(event.message, undefined, true);
+		else if (event.type === "tool_execution_end" && !event.isError) {
+			const call = this.#subagentCalls.get(id);
+			if (call !== undefined) this.#emitRead(event.toolName, call, event.result);
+		}
+	}
+
+	#sendUsage(message: AssistantMessage, firstTokenMs?: number, subagent?: true): void {
 		const { usage } = message;
 		this.#send({
 			type: "usage", model: message.model, input: usage.input, output: usage.output, cache_read: usage.cacheRead, cache_write: usage.cacheWrite,
 			...(usage.cost.total > 0 && { cost: usage.cost.total }), started_at: message.timestamp, duration_ms: nonNegativeMs(Date.now() - message.timestamp),
-			...(firstTokenMs !== undefined && { first_token_ms: firstTokenMs }), failed: message.stopReason === "error",
+			...(firstTokenMs !== undefined && { first_token_ms: firstTokenMs }), failed: message.stopReason === "error", ...(subagent && { subagent }),
 		});
 	}
 

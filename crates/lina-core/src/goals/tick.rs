@@ -7,7 +7,7 @@ use crate::goals::cron::next_slot;
 use crate::goals::drive::{scoped_or, shared_or};
 use crate::goals::{self, Due, Fire, Job};
 use crate::store::{Store, StoreError, Transaction};
-use crate::talk::{self, Opener, Turn};
+use crate::talk::{self, Opener, Said, Turn};
 
 pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
     let mut turns = Vec::new();
@@ -87,9 +87,7 @@ async fn fire_once(
             &row,
             due.conversation,
             fire.turn,
-            Opener::Routine,
-            &due.prompt,
-            &[],
+            Said::Core(Opener::Routine, &due.prompt),
             None,
         )
         .await?,
