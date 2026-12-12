@@ -55,7 +55,42 @@ test.each([404, 410, 403, 503, 0])("the file view distinguishes missing content 
   await view.findByText(status === 404 || status === 410 ? "찾을 수 없음" : "읽기 실패");
 });
 
-test.each([404, 410, 403, 503])("retry gets a fresh address after a temporary text link returns %i", async (status) => {
+test("an expired download gets a new address only when the reader retries", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const read = vi.spyOn(source, "deskFile").mockResolvedValueOnce({ ok: true, kind: "large", size: 42, url: "/first" })
+    .mockResolvedValue({ ok: true, kind: "large", size: 42, url: "/second" });
+  const download = vi.fn(async (url: string) => url === "/second" ? new Response("Fresh text")
+    : Response.json({ error: { code: "address_expired" } }, { status: 403 }));
+  vi.stubGlobal("fetch", download);
+  const view = await openApp("#/desk/inbox/draft.md", { source });
+  await view.findByText("파일 주소 만료");
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(download).toHaveBeenCalledExactlyOnceWith("/first", { credentials: "omit" });
+  fireEvent.click(view.getByRole("button", { name: "다시 시도" }));
+  await view.findByText("Fresh text");
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(download).toHaveBeenLastCalledWith("/second", { credentials: "omit" });
+});
+
+test.each([
+  [JSON.stringify({ error: { code: "address_refused" } }), "파일 접근 거절"],
+  [JSON.stringify({ error: { code: "other", message: "address_expired" } }), "읽기 실패"],
+  ["", "읽기 실패"],
+  ["<html>address_expired</html>", "읽기 실패"],
+])("a forbidden download does not request another address for %s", async (body, message) => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const read = vi.spyOn(source, "runFile").mockResolvedValue({ ok: true, kind: "large", size: 42, url: "/first" });
+  const download = vi.fn(async () => new Response(body, { status: 403 }));
+  vi.stubGlobal("fetch", download);
+  const view = await openApp("#/runs/demo/result.md", { source });
+  await view.findByText(message);
+  expect(view.queryByRole("button", { name: "다시 시도" })).toBeNull();
+  expect(view.queryByTestId("token-entry")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(download).toHaveBeenCalledTimes(1);
+});
+
+test.each([404, 410, 503])("retry gets a fresh address after a temporary text link returns %i", async (status) => {
   const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
   source.runFile = vi.fn().mockResolvedValueOnce({ ok: true, kind: "large", size: 42, url: "/first" })
     .mockResolvedValue({ ok: true, kind: "large", size: 42, url: "/second" });

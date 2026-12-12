@@ -63,7 +63,7 @@ export function Contents({ preview, name, content }: { preview: Preview; name: s
 const RULES: DocRules = { fence: blockFence((l) => docBlocks(l, RULES)), image: (i, k) => <span key={k}>{i.alt}</span>, gallery: (imgs, k) => <span key={k}>{imgs}</span> };
 
 function TextPreview({ content, markdown }: { content: Content; markdown: boolean }) {
-  const [read, setRead] = useState<{ text: string } | { state: "loading" | "missing" | "failed" }>({ state: "loading" });
+  const [read, setRead] = useState<{ text: string } | { state: "loading" | ReturnType<typeof readFailure> }>({ state: "loading" });
   useEffect(() => {
     let live = true;
     void fetchContent(content).then((r) => r.text()).then(

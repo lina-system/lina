@@ -12,7 +12,7 @@ Open a file under an area or in the inbox. A direct link reveals the file in its
 
 - A direct link opens the folders that contain the file. Closing the preview leaves those folders open.
 - A file with no preview shows its name, size and reason. Retry requests the file again when its address is missing or the read fails.
-- A missing file or an expired address shows a different message from a failed connection. A refused app token returns the user to sign-in.
+- When the download service reports an expired address, Retry requests a new one. A refused address or an unexplained 403 stops the download without requesting another address. A refused app token returns the user to sign-in.
 
 ## Sub-features
 

@@ -1,28 +1,40 @@
 import { createContext } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
+import { readJsonError } from "../data/http-source";
 import { W } from "../words";
 
 export type Content = Blob | string;
 export const RetryPreview = createContext<(() => void) | null>(null);
-export type PreviewState = "loading" | "drawn" | "failed" | "missing" | "no-url";
+type Forbidden = "expired" | "refused" | "forbidden";
+export type PreviewState = "loading" | "drawn" | "failed" | "missing" | "no-url" | Forbidden;
 
-export function readFailure(error: unknown): "missing" | "failed" {
-  const status = error && typeof error === "object" && "status" in error ? error.status : null;
-  return status === 404 || status === 410 ? "missing" : "failed";
+export function readFailure(error: unknown): "missing" | "failed" | Forbidden {
+  if (!error || typeof error !== "object" || !("status" in error)) return "failed";
+  if (error.status === 403) {
+    const code = "code" in error ? error.code : null;
+    if (code === "address_expired") return "expired";
+    if (code === "address_refused") return "refused";
+    return "forbidden";
+  }
+  return error.status === 404 || error.status === 410 ? "missing" : "failed";
 }
 
 export function PreviewStatus({ state }: { state: PreviewState }) {
   const reload = useContext(RetryPreview);
   if (state === "drawn") return null;
   if (state === "loading") return <p class="empty">{W.loading}</p>;
-  const message = state === "no-url" ? W.missingFileUrl : state === "missing" ? W.notFound : W.readFailed();
+  if (state === "refused" || state === "forbidden") return <p class="empty">{state === "refused" ? W.fileRefused : W.readFailed()}</p>;
+  const message = { "no-url": W.missingFileUrl, missing: W.notFound, expired: W.fileExpired, failed: W.readFailed() }[state];
   return <p class="empty">{message} {reload && <button type="button" class="text-button" onClick={reload}>{W.retry}</button>}</p>;
 }
 
 export async function fetchContent(content: Content): Promise<Blob | Response> {
   if (typeof content !== "string") return content;
   const response = await fetch(content, { credentials: "omit" });
-  if (!response.ok) throw Object.assign(new Error(String(response.status)), { status: response.status });
+  if (!response.ok) {
+    const code = response.status === 403 ? (await readJsonError(response)).code : null;
+    throw Object.assign(new Error(String(response.status)), { status: response.status, code });
+  }
   return response;
 }
 

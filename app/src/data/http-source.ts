@@ -228,7 +228,7 @@ export class HttpSource implements Source {
   }
 }
 
-async function readJsonError(response: Response): Promise<{ json: unknown; code: string | null; detail: string | null }> {
+export async function readJsonError(response: Response): Promise<{ json: unknown; code: string | null; detail: string | null }> {
   let json: unknown = null;
   try { json = await response.json(); } catch { json = null; }
   const error = typeof json === "object" && json !== null ? (json as { error?: { message?: unknown; code?: unknown } }).error : undefined;
