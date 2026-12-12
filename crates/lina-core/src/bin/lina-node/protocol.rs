@@ -72,6 +72,10 @@ pub struct Given {
     pub secrets: Vec<Handed>,
     #[serde(default)]
     pub gpu: Option<u32>,
+    /// The person held the task's branch once: the run starts from the branch as pushed, never from a folder left
+    /// by an earlier run (lina#600).
+    #[serde(default)]
+    pub fresh: bool,
 }
 
 /// Vault secret handed to a run. No Debug, Clone, or Serialize so values never leak via formatting.
@@ -265,6 +269,15 @@ impl Core {
         });
         check_status(req, true).await?;
         Ok(())
+    }
+
+    /// Whether the run may push its branch now; `head` is the commit it pushed last (lina#600).
+    pub async fn may_push(&self, held: Held, head: Option<&str>) -> Result<bool, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/push", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim": held.claim, "head": head}));
+        Ok(check_status(req, true).await?.status().is_success())
     }
 
     pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {

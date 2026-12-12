@@ -458,7 +458,14 @@ impl Folder {
                     branch: format!("lina/{}", given.task),
                     repo: repo.clone(),
                 };
-                if continued && !checkout.follows(&self.log).await? {
+                if continued && given.fresh {
+                    note(
+                        &self.log,
+                        "the person held the branch of the task; the run starts from a new clone of it",
+                    );
+                    fs::remove_dir_all(&self.work)?;
+                    continued = false;
+                } else if continued && !checkout.follows(&self.log).await? {
                     note(
                         &self.log,
                         "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone",

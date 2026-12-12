@@ -294,7 +294,39 @@ enum Ending {
     Leak(Leak),
 }
 
+/// Pushes only while the core answers that the run holds its branch (lina#600): not after the person took it over,
+/// and not while the core cannot be asked. The core is told each commit pushed.
+async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File, secrets: &[Handed]) -> Option<Leak> {
+    let before = checkout.pushed();
+    match gate.core.may_push(gate.held, before.as_deref()).await {
+        Ok(true) => {}
+        Ok(false) => {
+            note(log, "the push was not made: the run does not hold its branch any more");
+            return None;
+        }
+        Err(e) => {
+            note(log, format_args!("the push was not made: {e}"));
+            return None;
+        }
+    }
+    let leak = checkout.push(log, secrets).await;
+    let after = checkout.pushed();
+    if after != before
+        && let Err(e) = gate.core.may_push(gate.held, after.as_deref()).await
+    {
+        note(log, format_args!("the core was not told the commit pushed: {e}"));
+    }
+    leak
+}
+
+#[derive(Clone, Copy)]
+struct Gate<'a> {
+    core: &'a Core,
+    held: Held,
+}
+
 async fn pushes(
+    gate: Gate<'_>,
     checkout: Option<&Checkout>,
     log: &File,
     every: Duration,
@@ -307,7 +339,7 @@ async fn pushes(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        if let Some(leak) = checkout.push(log, secrets).await {
+        if let Some(leak) = push(gate, checkout, log, secrets).await {
             return leak;
         }
     }
@@ -658,6 +690,7 @@ async fn ended(
 }
 
 async fn watch(
+    gate: Gate<'_>,
     folder: &Folder,
     mut tool: Process,
     checkout: Option<Checkout>,
@@ -671,14 +704,14 @@ async fn watch(
         status = tool.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
         () = time::sleep_until(wall) => Ending::Wall,
         _ = &mut *stop => Ending::Stop,
-        leak = pushes(checkout.as_ref(), &folder.log, limits.push_every, secrets) => Ending::Leak(leak),
+        leak = pushes(gate, checkout.as_ref(), &folder.log, limits.push_every, secrets) => Ending::Leak(leak),
     };
     let mut report = ended(folder, tool, ending, secrets).await?;
     report.line = report.line.map(|l| secrets::masked(secrets, &l));
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
             tokio::select! {
-                leak = checkout.push(&folder.log, secrets) => report.leak = leak,
+                leak = push(gate, checkout, &folder.log, secrets) => report.leak = leak,
                 () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
                 _ = &mut *stop => return None,
             }
@@ -740,7 +773,13 @@ pub async fn drive(
             }
         },
     };
+    let held = Held {
+        run: given.run,
+        claim: given.claim,
+    };
+    let gate = Gate { core, held };
     let mut report = watch(
+        gate,
         &folder,
         started.0,
         started.1,
@@ -753,10 +792,6 @@ pub async fn drive(
     if report.limit_until.is_none()
         && let Some(text) = &report.result
     {
-        let held = Held {
-            run: given.run,
-            claim: given.claim,
-        };
         let leak = tokio::select! {
             leak = upload_artifacts(core, held, &folder, text, &given.secrets) => leak,
             _ = &mut *stop => return None,

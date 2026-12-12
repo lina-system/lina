@@ -894,3 +894,61 @@ async fn a_run_that_names_its_result_as_an_artifact_keeps_no_artifact_of_that_na
         assert_eq!(stored.is_some(), kept, "{name}");
     }
 }
+
+#[tokio::test]
+async fn a_run_pushes_nothing_once_the_person_holds_its_branch_and_the_run_after_starts_from_their_commit() {
+    const WORK: &str = "if [ -f owner.txt ]; then\n  test ! -f left.txt; echo two > two.txt; git add two.txt; git commit -qm two\nelse\n  echo first > first.txt; git add first.txt; git commit -qm first\n  while [ ! -f ../go ]; do sleep 0.1; done\n  echo left > left.txt; git add left.txt; git commit -qm left; touch ../left; sleep 20\nfi\n";
+    let h = Harness::with_args("runner_branch_held", &["--lease", LEASE]).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let kind = TaskKind::Code {
+        repo: origin.to_str().unwrap().into(),
+        base: None,
+    };
+    let (_, task, first) = queued_task(&h, kind, WORK).await;
+    let (_, token) = h.join("here").await;
+    let _runner = h.runner("here", &token, 1, &["--push-every", "1"]);
+    let branch = format!("lina/{}", task.0);
+    let pushed = eventually("branch not pushed", async || {
+        lina_node::tip(&origin, &branch)
+    })
+    .await;
+    // Pushes that reach the origin while it is closed are turned away, so none is on its way when the person takes
+    // the branch; every push after that is the node's own choice.
+    let closed = h.dir("closed");
+    let receive = origin.join("hooks/pre-receive");
+    fs::write(&receive, format!("#!/bin/sh\n! test -f '{}'\n", closed.display())).unwrap();
+    fs::set_permissions(&receive, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(&closed, "").unwrap();
+    let folder = h.task_dir("here", task);
+    fs::write(folder.join("go"), "").unwrap();
+    eventually("nothing left unpushed", async || folder.join("left").exists().then_some(())).await;
+
+    let taken = h.shared(async |tx| goals::branch_take_over(tx, task).await).await;
+    assert_eq!(taken, goals::Moved::Moved);
+    fs::remove_file(&closed).unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(lina_node::tip(&origin, &branch), Some(pushed.clone()));
+    assert_eq!(run_info(&h.store, first).await.0, "cancelled");
+
+    let mine = h.dir("mine");
+    git(&h.scratch.0, &["clone", "-q", origin.to_str().unwrap(), "mine"]);
+    git(&mine, &["checkout", "-qb", "mine", &format!("origin/{branch}")]);
+    fs::write(mine.join("owner.txt"), "owner\n").unwrap();
+    git(&mine, &["add", "owner.txt"]);
+    git(&mine, &["commit", "-qm", "owner"]);
+    git(&mine, &["push", "-q", "origin", &format!("HEAD:{branch}")]);
+    let owners = git(&mine, &["rev-parse", "HEAD"]);
+
+    let back = h.shared(async |tx| goals::branch_hand_back(tx, task).await).await;
+    assert_eq!(back, goals::Moved::Moved);
+    let next = RunId(eventually("no run after the hand-back", async || second_attempt(&h.store, task).await).await);
+    let (cause, exit_code, _, head) = h.reaches(next, "checking").await;
+    let log = fs::read_to_string(folder.join("log.txt")).unwrap_or_default();
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)), "log.txt:\n{log}");
+    let head = head.unwrap();
+    assert_eq!(git(&origin, &["rev-parse", &format!("{head}^")]), owners);
+    assert_eq!(
+        git(&origin, &["ls-tree", "-r", "--name-only", &head]).lines().collect::<Vec<_>>(),
+        ["README.md", "first.txt", "owner.txt", "two.txt"]
+    );
+}
