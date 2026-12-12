@@ -3,6 +3,7 @@ import { localDay } from "../model";
 import type { GoalCounts } from "../model/card";
 import { diffSettings } from "../model/settings";
 import type { SceneReport } from "./reports";
+import { RUN_ARTIFACTS } from "./run-files";
 
 export const SYNTHETIC_SEED = 0x5eed, SYNTHETIC_OWNER = { id: "owner", name: "도윤" } as const;
 const AGENT_NAMES = ["Mirel", "Tavo", "Quenna", "Orli", "Pesk"] as const, MACHINE_NAMES = ["솔방울", "징검돌", "모래톱", "물레방아"] as const;
@@ -114,7 +115,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
       taskRow({ id: "k-201", goal: "G7", owner: keeper, doer: keeper, title: "앨범 목록 만들기", state: "done", since: now - DAY, line: "앨범 목록을 만들었어요.", n: 1, doneWhen: "앨범마다 날짜와 장수가 있음", runs: [done(now - DAY - 10 * MIN)] }),
       taskRow({ id: "k-202", goal: "G7", owner: keeper, doer: keeper, title: "날짜별로 나누기", state: "running", since: now - HOUR, line: "사진을 날짜별로 나누고 있어요.", n: 2, doneWhen: "사진이 모두 날짜별 앨범에 있음", runs: [run(1, "running", now - HOUR, machines[0])] }),
       taskRow({ id: "k-203", goal: "G7", owner: keeper, doer: keeper, title: "공유 링크 만들기", state: "not_started", since: now - HOUR, n: 3, doneWhen: "가족이 앨범을 열어 봄", runs: [] }),
-      taskRow({ id: "k-204", goal: "G9", owner: keeper, doer: keeper, title: "체크리스트 쓰기", state: "done", since: now - 3 * HOUR, line: "체크리스트를 공유 폴더에 올렸어요.", n: 1, doneWhen: "할 일이 날짜순으로 한 장에 있음", runs: [done(now - 3 * HOUR - 10 * MIN, ["이사 체크리스트.pdf"])] }),
+      taskRow({ id: "k-204", goal: "G9", owner: keeper, doer: keeper, title: "체크리스트 쓰기", state: "done", since: now - 3 * HOUR, line: "체크리스트를 공유 폴더에 올렸어요.", n: 1, doneWhen: "할 일이 날짜순으로 한 장에 있음", runs: [{ ...done(now - 3 * HOUR - 10 * MIN, [...RUN_ARTIFACTS]), pull_request: "https://example.test/pull/7" }] }),
       todoRow({ id: CARD_IDS.todo, owner: keeper, title: "세탁소 옷 찾기", since: now - DAY, due: day(now, weekOffset) }),
       { ...ended, state: "done", on_person: false, line: "지난번에 최근 5년만 넣자고 하셨어요.", todo: { ...ended.todo, note: "지난번에 최근 5년만 넣자고 하셨어요.", answered_by: "agent", answer_source: "earlier" } },
       { ...answered, state: "done", on_person: false, line: "우리 가족 앨범으로 정했어요.", todo: { ...answered.todo, answer: "우리 가족 앨범", note: "우리 가족 앨범으로 정했어요.", answered_by: "agent", answer_source: "this_turn" } },

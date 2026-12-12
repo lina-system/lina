@@ -162,6 +162,39 @@ describe("item and goal details, runs, purpose and rename", () => {
 });
 
 describe("goal card live updates, todo detail, pane chrome and status reading", () => {
+  test("a to-do opens only its own task's run, with no site for an absent link", async () => {
+    const source = new SyntheticSource({ cards: true });
+    const todo = source.scene.rows.find((item) => item.id === "c-ask-1");
+    const task = source.scene.rows.find((item) => item.id === "k-201");
+    if (todo?.kind !== "todo" || task?.kind !== "task") throw new Error("missing work");
+    todo.task_id = task.id;
+    const run = task.task.runs[0];
+    run.artifacts = ["chosen.md"];
+    const other = source.scene.rows.find((item) => item.id === "k-202");
+    if (other?.kind !== "task") throw new Error("missing sibling");
+    other.task.runs[0].artifacts = ["other.md"];
+    const view = await openApp("#/items/c-ask-1", { source });
+    const results = within(await view.findByTestId("item-results"));
+    expect(results.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([`#/runs/${run.run}/chosen.md`]);
+  });
+
+  test("a result keeps its run when another attempt left a file with the same name", async () => {
+    const source = new SyntheticSource({ cards: true });
+    const task = source.scene.rows.find((row) => row.id === "k-204");
+    if (task?.kind !== "task") throw new Error("missing task");
+    const current = task.task.runs[0];
+    task.task.runs = [
+      { ...current, run: "first", state: "rejected", artifacts: ["a b/notes.md"], pull_request: "javascript:alert(1)" },
+      { ...current, attempt: 2, artifacts: ["a b/notes.md"], pull_request: "https://example.test/pull/7" },
+    ];
+    const view = await openApp("#/items/k-204", { source });
+    const results = within(await view.findByTestId("item-results"));
+    expect(results.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      "#/runs/first/a%20b/notes.md", `#/runs/${current.run}/a%20b/notes.md`, "https://example.test/pull/7",
+    ]);
+    expect(results.getByRole("link", { name: "example.test" })).toBeTruthy();
+  });
+
   test("goal card in chat updates line/done state live and opens attached run file in sidebar", async () => {
     class GoalSession extends SyntheticSource {
       writeLine(id: string, line: string) { this.scene.rows.find((r) => r.id === id)!.line = line; this.changed({ source: "goals", kind: "goal", id }); }
@@ -189,7 +222,9 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
     await waitFor(() => expect(find()?.textContent).toBe("이사 체크리스트.pdf"));
     find()!.click();
     expect(decodeURIComponent(window.location.hash)).toBe(`#/talk/ag-1/runs/${run}/이사 체크리스트.pdf`);
-    await waitFor(() => expect(v2.getByTestId("screen-file").textContent).toContain("240"));
+    const pdf = await s2.runFile(run, "이사 체크리스트.pdf");
+    if (!pdf.ok || pdf.kind !== "bytes") throw new Error("missing PDF bytes");
+    await waitFor(() => expect(v2.getByTestId("screen-file").textContent).toContain(`${pdf.blob.size} B`));
     expect(v2.getByTestId("side-title").textContent).toBe("이사 체크리스트.pdf");
   });
 

@@ -31,7 +31,7 @@ Every item of the goals record (a goal, the person's to-do, a question) shows as
 - `card-tick` the checkbox's 2.5 s pause, its take-back and the answer it sends
 - `card-question` tiles, pictures, the recommended tile, the rest control and the typed answer
 - `card-folded` an answered question as one line
-- `card-file` a done card's file strip
+- `card-file` a done card's file strip and the results in its detail
 
 ## How to get to it (user POV)
 
@@ -55,6 +55,7 @@ Preconditions:
 - **Picture tile.** Tap `산`: the answer is the `![산](…)` option and the card folds to `… · 산`.
 - **Taps.** A tap on `G7`'s title opens `#/talk/ag-1/items/G7` in the sidebar, and the browser's back closes it; the strip `이사 체크리스트.pdf` opens the file `#/talk/ag-1/runs/<run>/이사 체크리스트.pdf`; the report row (an `a`, a 26 px document mark, the title `차트, 흐름도, 확인 기록까지`, the face and `읽어만 보시면 돼요.`) opens `#/talk/ag-1/reports/rep_5e1f0a7c2b90`.
 - **Rest.** On a fresh load tap `나머지는 추천대로` under `c-ask-1`: `c-ask-1` is answered `가족만`, `c-ask-2` the `![바다](…)` option, both fold; `c-ask-3` (no goal) stays open.
+- **Results.** Open the PDF from the strip and check that its first page renders. Open the same goal by its title. Check the site name and link, the missing image, and the thumbnail size. Open an image and swipe left at 390 or press the next button at 1280. One step back returns to the results. Read the Markdown table and open a temporary address that returns 410. The preview shows an error. The screenshots use the prefixes `pdf`, `results`, `image`, `markdown`, and `expired`.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/item-card/item-card-1280.{png,aria.yml,json}` and `item-card-390.{png,aria.yml,json}`.
 
 ## Gotchas

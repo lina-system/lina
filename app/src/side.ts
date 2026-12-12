@@ -34,6 +34,7 @@ export function opened(stack: SideStack, item: SideItem, from: "chat" | "panel")
   const top = stack[stack.length - 1];
   if (sameSide(top, item)) return stack;
   if (item.kind === "agent") return [AGENT_PAGE];
+  if (top.kind === "result" && item.kind === "result") return [...stack.slice(0, -1), item];
   if (top.kind === "report" && item.kind === "report" && top.id === item.id) return [...stack.slice(0, -1), item];
   return [...stack, item];
 }
