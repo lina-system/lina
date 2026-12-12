@@ -360,7 +360,7 @@ test("a window too narrow for the chat and the sidebar shows the sheet form", as
 });
 
 test("screen text: the list, the search, the chat's head and the sidebar's agent page and activity add no sentence", async ({ page }, info) => {
-  const LABELS = new Set(["할 일", "에이전트", "검색", "활동", "닫기", "목표", "보고서", "데스크", "노드", "설정", "LINA"]);
+  const LABELS = new Set(["할 일", "에이전트", "검색", "활동", "닫기", "목표", "보고서", "데스크", "노드", "설정", "에이전트 설정", "LINA"]);
   const STATE = /^(진행 중|예정|대기|결정 필요|결정 대기|문제 생김|중단됨|완료)( · .+)?$/;
   const phone = onPhone(info);
   await openList(page);
@@ -374,6 +374,7 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);
   const head = await visibleLines(page.locator(phone ? ".navbar" : ".toolbar"));
   await byId(page, "talk-panel").click();
+  await expect(side(page).getByRole("button", { name: "에이전트 설정", exact: true })).toHaveCount(1);
   const agent = await visibleLines(side(page));
   await sideId(page, "side-close").click();
   await byId(page, "doing-line").click();
