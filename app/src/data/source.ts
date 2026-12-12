@@ -1,4 +1,4 @@
-import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 
 import type { AccessCan, AccessRead, AccessWrite } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../views/view-model";
@@ -31,6 +31,7 @@ export interface Source {
   rename(id: string, body: NewTitle): Promise<WriteResult<Item>>;
   markNoticeRead(id: string): Promise<WriteResult<Notice>>;
   markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>>;
+  openPreview(run: string): Promise<WriteResult<PreviewAddress>>;
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
   itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>>;

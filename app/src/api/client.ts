@@ -36,6 +36,7 @@ export type NodesView = Platform["schemas"]["NodesView"];
 export type MachineTool = Platform["schemas"]["RecordNode"]["tools"][number];
 export type DeviceAsk = Platform["schemas"]["DeviceAsk"];
 export type RecordNode = Platform["schemas"]["RecordNode"]; export type NodeInvite = Platform["schemas"]["NodeInvite"];
+export type PreviewAddress = Goals["schemas"]["PreviewAddress"];
 
 export type Routes = {
   items: Json<GoalsPaths["/goals/items"]["get"]>; item: Json<GoalsPaths["/goals/items/{id}"]["get"]>;
@@ -44,6 +45,7 @@ export type Routes = {
   devices: Json<PlatformPaths["/nodes"]["get"]>; status: Json<PlatformPaths["/status/checks"]["get"]>;
   reports: Json<GoalsPaths["/reports"]["get"]>; report: Json<GoalsPaths["/reports/{id}"]["get"]>;
   desk: Json<GoalsPaths["/desk/tree"]["get"]>; notices: Json<TalkPaths["/notices"]["get"]>;
+  previews: Json<GoalsPaths["/previews"]["get"]>;
 };
 export type RouteName = keyof Routes;
 
@@ -105,6 +107,7 @@ export function routePath(name: RouteName, id?: string): string {
     settingsHistory: `${SETTINGS_PATH}/history?limit=${encodeURIComponent(id ?? SETTINGS_HISTORY.recent)}`,
     settingsModels: `${SETTINGS_PATH}/models`, devices: `${BOARD_BASE}/nodes`, status: `${BOARD_BASE}/status/checks`,
     reports: `${BOARD_BASE}/reports?item=${enc}`, desk: `${BOARD_BASE}/desk/tree`,
+    previews: `${BOARD_BASE}/previews`,
   }[name];
 }
 
@@ -114,4 +117,5 @@ export const viewPath = (id: string) => `${BOARD_BASE}/desk/view?${new URLSearch
 export const accessPath = (repo: string, path: string) => `${BOARD_BASE}/desk/access?${new URLSearchParams({ repo, path })}`;
 export const ACCESS_ALLOW_PATH = `${BOARD_BASE}/desk/access/allow`, ACCESS_REVOKE_PATH = `${BOARD_BASE}/desk/access/revoke`;
 export const deskFilePath = (repo: string, path: string) => `${BOARD_BASE}/desk/file?${new URLSearchParams({ repo, path })}`;
+export const previewPath = (run: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/preview`;
 export const runFilePath = (run: string, name: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/artifacts/${name.split("/").map(encodeURIComponent).join("/")}`;

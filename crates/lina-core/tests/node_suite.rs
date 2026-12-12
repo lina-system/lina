@@ -16,6 +16,8 @@ mod gpu_proof;
 mod large_files;
 #[path = "node_suite/node.rs"]
 mod node;
+#[path = "node_suite/preview.rs"]
+mod preview;
 #[path = "node_suite/secrets.rs"]
 mod secrets;
 #[path = "node_suite/skills.rs"]

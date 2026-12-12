@@ -129,7 +129,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "gpu_memory": {"type": "integer", "description": "The least memory of the one GPU the run holds, in MiB"},
                             "permissions": {"type": "array", "items": {"type": "string", "enum": ["screen_recording", "accessibility"]}},
                             "steady": {"type": "boolean", "description": "true for a run of hours: a machine that does not go away or restart without warning"},
-                            "fast_link": {"type": "boolean", "description": "true for work that moves large files"}
+                            "fast_link": {"type": "boolean", "description": "true for work that moves large files"},
+                            "preview": {"type": "boolean", "description": "Set to true only if the person asked to preview this task's web result during the run. Otherwise omit it."}
                         },
                         "additionalProperties": false
                     },

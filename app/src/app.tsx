@@ -58,7 +58,7 @@ export function titleOf(route: Route, model: Model, store: Store): string {
 
 function itemWants(id: string, store: Store): Want {
   const item = store.get("item", id);
-  return [["item", id], ...(item?.conversation_id ? ([["items", conversationItems(item.conversation_id)]] as const) : []), ...(!WORK_ONLY && item?.kind === "task" ? ([["reports", id]] as const) : [])];
+  return [["item", id], ...(item?.conversation_id ? ([["items", conversationItems(item.conversation_id)]] as const) : []), ...(!WORK_ONLY && item?.kind === "task" ? ([["reports", id]] as const) : []), ...(item?.kind === "task" ? ([["previews"]] as const) : [])];
 }
 
 function wantsFor(route: Route, store: Store): Want {

@@ -59,7 +59,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 ## Nodes and workers
 
-- **Primary:** [docs/core/nodes.md](core/nodes.md)
+- **Primary:** [docs/core/nodes.md](core/nodes.md), [docs/core/preview.md](core/preview.md)
 - **Supplementary:** [docs/api/platform-node.yaml](api/platform-node.yaml), [docs/core/secrets.md#worker-runs-and-current-limits](core/secrets.md#worker-runs-and-current-limits)
 - `lina-node` join/poll protocol, placement, worker runs, confinement, leases, and pre-egress secret scanning.
 

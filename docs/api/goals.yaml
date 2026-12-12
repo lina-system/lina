@@ -51,6 +51,17 @@ paths:
       operationId: cancelSilentRun
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /previews:
+    get:
+      operationId: listPreviews
+      description: 'The runs whose web result a node offers now (lina#601).'
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Previews'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /runs/{run}/preview:
+    post:
+      operationId: openRunPreview
+      description: 'Gives the one short-lived address of the run''s preview. An earlier address of the run closes. `404` when no node offers the run''s preview.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PreviewAddress'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /reports:
     servers: [{url: /api/lina}]
     get:
@@ -489,3 +500,8 @@ components:
     DeskVersion: {type: object, additionalProperties: false, required: [commit, at, author, message], properties: {commit: {type: string}, at: {type: integer}, author: {$ref: '#/components/schemas/DeskAuthor'}, message: {type: string}}}
     LargeFileAsk: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
     Upload: {type: object, additionalProperties: false, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Previews: {type: object, additionalProperties: false, required: [previews], properties: {previews: {type: array, items: {$ref: '#/components/schemas/Preview'}}}}
+    Preview: {type: object, additionalProperties: false, required: [run], properties: {run: {type: string, format: uuid}}}
+    # `address` is a path on the core's own origin, opened as it is; the cookie set beside it is the only secret. It answers for
+    # `expires_in` seconds, or until the run ends.
+    PreviewAddress: {type: object, additionalProperties: false, required: [address, expires_in], properties: {address: {type: string}, expires_in: {type: integer, minimum: 0}}}

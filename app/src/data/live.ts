@@ -13,7 +13,8 @@ export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "re
   const routes: (readonly [Parameters<Store["get"]>[0], string?])[] = [];
   for (const event of events) {
     if (event.source === "goals") {
-      if (event.kind === "notice") routes.push(["notices"], ...store.readIds("notices").map((id) => ["notices", id] as const));
+      if (event.kind === "preview") routes.push(["previews"]);
+      else if (event.kind === "notice") routes.push(["notices"], ...store.readIds("notices").map((id) => ["notices", id] as const));
       else routes.push(["items"], ...store.readIds("items").map((id) => ["items", id] as const), ["item", event.id], ...(event.kind === "machine" ? ([["devices"]] as const) : []));
     } else if (event.source === "settings") routes.push(...SETTINGS_REVISED);
     else if (event.source === "talk") routes.push(["agents"]);

@@ -112,6 +112,7 @@ const fn gpu(
             permissions: Vec::new(),
             steady: true,
             fast_link: false,
+            preview: false,
         },
         proof: Some(Proof { brief, file }),
     }
