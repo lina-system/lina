@@ -1093,6 +1093,7 @@ async fn ask(
                             Some(Pointer {
                                 kind: PointerKind::Item,
                                 id: item,
+                                ..
                             }),
                         ..
                     } => match card(services, &item).await {

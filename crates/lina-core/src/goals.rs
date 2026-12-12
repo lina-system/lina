@@ -51,8 +51,8 @@ pub use artifact::{
 pub use drive::{go_ahead, show_held};
 pub use goal::{
     AreaSet, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add, goal_area,
-    goal_area_by_person, goal_done, goal_done_by_person, goal_folders, goal_open, goal_rename,
-    goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
+    goal_area_by_person, goal_area_kept, goal_done, goal_done_by_person, goal_folders, goal_open,
+    goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
 pub use node::{
     Ask, Asked, Facts, FailingTool, Failure, FailureKind, Gpu, Grant, INVITE_LIFE, Os, Permissions,

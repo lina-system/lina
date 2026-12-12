@@ -24,6 +24,7 @@ const OFFERED: &[&str] = &[
     "skills_list",
     "todo_close",
     "todo_open",
+    "view",
     "work_list",
 ];
 

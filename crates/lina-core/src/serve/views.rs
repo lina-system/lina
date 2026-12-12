@@ -16,7 +16,7 @@ use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res, query};
 use crate::forge::INBOX;
 use crate::permissions::desk::DeskAccess;
-use crate::views::{self, Actor, Edit, Opened, Refused, Shown, Write};
+use crate::views::{self, Actor, Edit, Refused, Write};
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -74,38 +74,6 @@ fn answer(refused_as: Refused) -> Response {
     }
 }
 
-fn shown(source: &Shown) -> Value {
-    match source {
-        Shown::Records { version, records } => {
-            json!({"state": "ok", "version": version, "records": records})
-        }
-        Shown::Files(files) => {
-            let files: Vec<Value> = files
-                .iter()
-                .map(|f| json!({"id": f.id, "repo": f.file.repo, "path": f.file.path, "version": f.version}))
-                .collect();
-            json!({"state": "ok", "files": files})
-        }
-        Shown::Denied => json!({"state": "denied"}),
-        Shown::Missing => json!({"state": "missing"}),
-    }
-}
-
-fn opened(view: &Opened) -> Value {
-    let sources: serde_json::Map<String, Value> = view
-        .sources
-        .iter()
-        .map(|(name, source)| (name.clone(), shown(source)))
-        .collect();
-    json!({
-        "definition": view.definition,
-        "version": view.version,
-        "at": view.at,
-        "sources": sources,
-        "can": {"revise": view.may_revise, "sources": view.can},
-    })
-}
-
 /// The repositories of the Desk a view can be in: the inbox and every area.
 async fn repos(app: &App) -> Result<Vec<String>, Refusal> {
     let mut repos = vec![INBOX.to_owned()];
@@ -132,7 +100,7 @@ async fn open(State(app): AppState, uri: Uri) -> Res {
     };
     Ok(
         match views::open(forge, &access, Actor::Owner, &repos, &id).await {
-            Ok(view) => Json(opened(&view)).into_response(),
+            Ok(view) => Json(view.answer()).into_response(),
             Err(refused_as) => answer(refused_as),
         },
     )

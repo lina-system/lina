@@ -4,18 +4,18 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lina_core::forge::Git;
+use lina_core::forge::{Author, Change, Forge as _, Git};
 use lina_core::permissions::desk::DeskAccess;
-use lina_core::views::{self, Place};
+use lina_core::views::{self, Place, Refused};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::magpie::Magpie;
 use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN, owner_args};
 use crate::support::Database;
-use crate::{api_get, api_req, db_init, git_cmd, store, tmp_dir};
+use crate::{api_get, api_req, db_init, git_cmd, new_task, open_goal, plan, queue, store, tmp_dir};
 
-fn queue() -> Value {
+fn review_queue() -> Value {
     json!({
         "title": "Review queue",
         "sources": {"items": {"kind": "records", "fields": {
@@ -59,7 +59,7 @@ impl Served {
             repo: "inbox",
             goal: None,
         };
-        let made = views::make(&git, &access, "alpha", &inbox, &queue())
+        let made = views::make(&git, &access, "alpha", &inbox, &review_queue())
             .await
             .unwrap();
         let text = |v: &Value| v.as_str().unwrap().to_owned();
@@ -221,4 +221,56 @@ async fn an_owner_device_edits_a_views_source_once_and_only_the_file_and_the_con
         .await;
     refused(&gone, 409, "source_missing");
     eq! { (&gone.1["source"], d.commits()), (&json!("items"), written) };
+}
+
+#[tokio::test]
+async fn an_agent_binds_a_file_of_a_goal_it_keeps_once_the_run_is_accepted_and_no_other_agent_does()
+{
+    let db = db_init("views_kept", &["alpha", "beta"]);
+    let s = store(&db, 2).await;
+    let root = tmp_dir("views-kept");
+    let forge = root.join("forge");
+    fs::create_dir_all(&forge).unwrap();
+    git_cmd(&forge, &["init", "--quiet", "--bare", "inbox.git"]);
+    let git = Git::new(
+        &format!("file://{}/{{repo}}.git", forge.display()),
+        &root.join("home"),
+    );
+    let access = DeskAccess {
+        store: &s,
+        forge: &git,
+    };
+    let goal = open_goal(&s, "alpha", "write", None).await;
+    let task = plan(&s, goal, &[new_task("Write the notes", &[])]).await[0];
+    let run = queue(&s, task, None).await.unwrap();
+    let notes = format!("{}/notes.md", goal.0);
+    let by = Author {
+        name: "LINA".into(),
+        email: "lina@localhost".into(),
+    };
+    let files = [(notes.clone(), b"The notes.\n".to_vec())];
+    let commit = git
+        .commit("inbox", Change::Write(&files), &by, "Notes")
+        .await
+        .unwrap();
+    ex! { &s, "INSERT INTO goals.artifacts (run_id, name, sha256, bytes, repo, commit) VALUES ($1, 'notes.md', '\\x00', 1, 'inbox', $2)", run.0, commit };
+    let shows = json!({
+        "title": "Notes",
+        "sources": {"notes": {"kind": "files", "files": [{"id": "f_notes", "repo": "inbox", "path": notes}]}},
+        "layout": [{"id": "shown", "kind": "preview", "of": "notes"}],
+        "actions": {}
+    });
+    let inbox = Place {
+        repo: "inbox",
+        goal: Some(goal.0),
+    };
+    let make = async |agent: &str| views::make(&git, &access, agent, &inbox, &shows).await;
+    let denied = |made: Result<views::Opened, Refused>| matches!(made, Err(Refused::NotAllowed { of }) if of.as_deref() == Some("notes"));
+
+    // A file of a run that is not accepted yet is no result of the goal.
+    ok! { denied(make("alpha").await) };
+    ex! { &s, "UPDATE goals.runs SET state = 'accepted', verified_by = 'alpha' WHERE run_id = $1", run.0 };
+    ok! { denied(make("beta").await), "an agent bound a file of a goal it does not keep" };
+    let made = make("alpha").await.unwrap();
+    eq! { made.can["notes"], ["read"] };
 }

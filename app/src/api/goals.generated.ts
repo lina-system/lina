@@ -545,7 +545,7 @@ export interface components {
             source: string;
         };
         DeskViewEdit: {
-            /** @description The version of the source the screen was showing. It names the file as well as its content, so an edit from a screen older than a rebinding of the source is a conflict and never reaches another file. */
+            /** @description The version of the source the screen was showing. It names the file as well as its content, so an edit from a screen that showed another file is a conflict and never reaches this one: after a rebinding of the source, or after the file was removed and made again at its path, also with the same bytes. */
             base: string;
             change: components["schemas"]["ViewChange"];
             id: string;

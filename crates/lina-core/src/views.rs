@@ -135,6 +135,43 @@ pub struct Opened {
     pub can: BTreeMap<String, Vec<String>>,
 }
 
+impl Shown {
+    fn answer(&self) -> Value {
+        match self {
+            Shown::Records { version, records } => {
+                json!({"state": "ok", "version": version, "records": records})
+            }
+            Shown::Files(files) => {
+                let files: Vec<Value> = files
+                    .iter()
+                    .map(|f| json!({"id": f.id, "repo": f.file.repo, "path": f.file.path, "version": f.version}))
+                    .collect();
+                json!({"state": "ok", "files": files})
+            }
+            Shown::Denied => json!({"state": "denied"}),
+            Shown::Missing => json!({"state": "missing"}),
+        }
+    }
+}
+
+impl Opened {
+    /// The view as `docs/api/goals.yaml` declares it, for the app and for the agent's tool alike.
+    pub fn answer(&self) -> Value {
+        let sources: Map<String, Value> = self
+            .sources
+            .iter()
+            .map(|(name, source)| (name.clone(), source.answer()))
+            .collect();
+        json!({
+            "definition": self.definition,
+            "version": self.version,
+            "at": self.at,
+            "sources": sources,
+            "can": {"revise": self.may_revise, "sources": self.can},
+        })
+    }
+}
+
 /// Where a new view goes: the repository, and the goal whose folder holds it, if any.
 #[derive(Clone, Debug)]
 pub struct Place<'a> {
@@ -673,7 +710,8 @@ async fn current(forge: &Git, file: &FileRef) -> Result<Option<Kept>, ForgeError
     forge.kept(&file.repo, &file.path).await
 }
 
-fn valid_id(id: &str) -> bool {
+/// Whether this is how the core writes a view's id.
+pub fn valid_id(id: &str) -> bool {
     id.strip_prefix("view_")
         .is_some_and(|hex| hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
