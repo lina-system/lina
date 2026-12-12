@@ -226,15 +226,53 @@ async fn a_goal_session_starts_a_subagent_with_task_for_a_short_look_up() {
         ("app", text("The goal is open.")),
         ("goal", call_id("call_task", "task", t)),
         ("goal", text("The look-up is under way.")),
-        ("app", text("Vendor One.")),
+        ("sub", text("Vendor One.")),
     ];
     let (_db, _s, m, _core) = boot_talk("goal_task_look_up", r, "Look it up.", "goal", 2).await;
     let started = tool_result_text(&asked(&m, "goal")[1], "call_task");
     assert!(started.contains(r#"status="completed""#), "{started}");
     until("the subagent did not ask the gateway", async || {
-        asked(&m, "app")
+        asked(&m, "sub")
             .iter()
             .any(|r| r.body.to_string().contains("Name one vendor."))
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_subagent_of_a_goal_session_only_reads() {
+    let open = json!({"title": "Look it up", "purpose": "A look-up", "direction": "Look it up."});
+    let t = json!({"context": "Check the vendor.", "tasks": [{"task": "Name one vendor.", "solutionSpace": "one vendor, named", "name": "Looker"}]});
+    let r = vec![
+        ("app", call_id("call_open_goal", "goal_open", open)),
+        ("app", text("The goal is open.")),
+        ("goal", call_id("call_task", "task", t)),
+        ("goal", text("The look-up is done.")),
+        (
+            "sub",
+            call_id(
+                "call_write",
+                "write",
+                json!({"path": "vendors.md", "content": "Vendor One.\n"}),
+            ),
+        ),
+        (
+            "sub",
+            call_id("call_read", "read", json!({"path": "vendors.md"})),
+        ),
+        ("sub", text("Vendor One.")),
+    ];
+    let (_db, _s, m, _core) = boot_talk("goal_subagent_reads", r, "Look it up.", "goal", 2).await;
+    let sub = asked(&m, "sub");
+    assert_eq!(sub.len(), 3, "one request after each call, then the answer");
+    let wrote = tool_result_text(&sub[1], "call_write");
+    assert!(
+        wrote.contains("a subagent of a goal session only reads"),
+        "{wrote}"
+    );
+    let read = tool_result_text(&sub[2], "call_read");
+    assert!(
+        !read.contains("did not run") && !read.contains("only reads"),
+        "{read}"
+    );
 }
