@@ -294,6 +294,8 @@ enum Ending {
     Leak(Leak),
 }
 
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+
 /// Pushes only while the core answers that the run holds its branch (lina#600): not after the person took it over,
 /// and not while the core cannot be asked. The core is told each commit before it is pushed, so it knows what origin
 /// may hold when the person takes the branch before the node reported the push, and the commit origin is at after it.
@@ -571,7 +573,35 @@ fn spawn_piped(
     ))
 }
 
+/// The run of a hand-back found the person's branch on origin at the commit they handed it back at; it starts its tool
+/// only once the core recorded that, which gives the branch back to runs (lina#600). An answer that does not come is
+/// asked for again: asking again after the core recorded it changes nothing, and until then the branch is the person's.
+async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), SetUp> {
+    loop {
+        match core.may_push(held, Some(at), None).await {
+            Ok(true) => {
+                note(
+                    log,
+                    format_args!("the person's branch is on origin at {at}; runs hold it again"),
+                );
+                return Ok(());
+            }
+            Ok(false) => return Err(SetUp::NotGiven),
+            Err(e) => {
+                note(
+                    log,
+                    format_args!(
+                        "the core did not answer that the branch was found; asked again: {e}"
+                    ),
+                );
+                time::sleep(ASK_AGAIN).await;
+            }
+        }
+    }
+}
+
 async fn start(
+    core: &Core,
     folder: &Folder,
     given: &Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
@@ -582,6 +612,13 @@ async fn start(
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let prepared = folder.prepare(given, tool, disk).await?;
+    if let Some(at) = given.branch_at.as_deref() {
+        let held = Held {
+            run: given.run,
+            claim: given.claim,
+        };
+        handed(core, held, at, &folder.log).await?;
+    }
     let (log_from, events) = (folder.log.metadata()?.len(), tool.notes.is_some());
     let stdin = match tool.brief {
         _ if events => Stdio::piped(),
@@ -776,7 +813,7 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        res = start(&folder, &given, tool, limits.disk, ties.led, ties.notes) => match res {
+        res = start(core, &folder, &given, tool, limits.disk, ties.led, ties.notes) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
@@ -789,23 +826,6 @@ pub async fn drive(
         run: given.run,
         claim: given.claim,
     };
-    // The run found the person's branch where they handed it back, which gives it back to runs.
-    if let Some(at) = given.branch_at.as_deref() {
-        match core.may_push(held, Some(at), None).await {
-            Ok(true) => note(
-                &folder.log,
-                format_args!("the person's branch is on origin at {at}; runs hold it again"),
-            ),
-            Ok(false) => note(
-                &folder.log,
-                "the core did not give the branch back: the run's claim answers nothing any more",
-            ),
-            Err(e) => note(
-                &folder.log,
-                format_args!("the core was not told the branch was found: {e}"),
-            ),
-        }
-    }
     let gate = Gate { core, held };
     let mut report = watch(
         gate,

@@ -148,6 +148,8 @@ pub enum SetUp {
         "the branch {branch} is not on origin at {at}, the commit the person handed it back at"
     )]
     NotHanded { branch: String, at: String },
+    #[error("the core did not give the branch back: the run's claim answers nothing any more")]
+    NotGiven,
 }
 
 pub struct Folder {

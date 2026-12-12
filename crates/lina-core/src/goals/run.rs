@@ -543,6 +543,9 @@ pub async fn run_end(
     claim: Claim,
     end: End<'_>,
 ) -> Result<bool, StoreError> {
+    if unhanded(tx, run, claim).await? {
+        return run_not_handed(tx, run, claim).await;
+    }
     let mut m = Move::to(&[State::Running], State::Checking)
         .cause(Some(end.cause))
         .claim(claim);
@@ -550,14 +553,25 @@ pub async fn run_end(
     move_locked(tx, run, m).await
 }
 
-/// Ends the run of a hand-back whose node did not find the person's branch on origin at the commit they handed it back
-/// at (lina#600). The branch stays theirs, and they hand it back again.
+/// The run of a hand-back whose find of the person's commit the core has not recorded: the person still holds the
+/// branch (lina#600).
+const UNHANDED: &str = "SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND t.branch_holder = 'owner'";
+
+async fn unhanded(tx: &Transaction<'_>, run: RunId, claim: Claim) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    Ok(tx.query_opt(UNHANDED, &[&run.0, &claim.0]).await?.is_some())
+}
+
+/// Ends the run of a hand-back before the core recorded that its node found the person's branch on origin at the
+/// commit they handed it back at, whether the node found another commit there or ended any other way (lina#600): no
+/// check and no verdict, the branch stays theirs, and they hand it back again.
 pub async fn run_not_handed(
     tx: &Transaction<'_>,
     run: RunId,
     claim: Claim,
 ) -> Result<bool, StoreError> {
-    let cause = "the branch was not on origin at the commit the person handed it back at";
+    let cause = "the core did not record the person's branch on origin at the commit they handed it back at";
     move_locked(
         tx,
         run,
@@ -589,6 +603,9 @@ pub async fn run_unstarted(
     claim: Claim,
     cause: &str,
 ) -> Result<bool, StoreError> {
+    if unhanded(tx, run, claim).await? {
+        return run_not_handed(tx, run, claim).await;
+    }
     move_locked(
         tx,
         run,

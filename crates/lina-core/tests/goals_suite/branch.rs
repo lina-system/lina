@@ -297,3 +297,54 @@ async fn a_branch_taken_before_any_push_offers_no_start() {
     eq! { take(&s, task).await, goals::Moved::Moved };
     eq! { item(&s, task).await["task"]["owner_branch"], json!({"name": format!("lina/{}-2", task.0), "start": null, "unconfirmed": null, "start_command": null}) };
 }
+
+#[tokio::test]
+async fn the_run_of_a_hand_back_gets_no_verdict_until_the_core_recorded_its_find_and_a_find_asked_again_changes_nothing()
+ {
+    let db = db_init("branch_find", &["alpha"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Ship the site", None).await;
+    let task = plan(&s, goal, &[code("Build", REPO)]).await[0];
+    let m = node(&s).await;
+    queue(&s, task, None).await.unwrap();
+    let first = claim(&s, m).await;
+    ok! { may_push(&s, &first, Some(HEAD), None).await };
+    eq! { take(&s, task).await, goals::Moved::Moved };
+    let done = || End {
+        cause: "exit",
+        exit_code: Some(0),
+        result: Some("done"),
+        head: None,
+    };
+
+    // Ended before the core recorded the find, with no push: cancelled, never checked, and the branch stays the person's.
+    eq! { hand(&s, task, MINE).await, goals::Moved::Moved };
+    let quiet = claim(&s, m).await;
+    ok! { sh! { &s, |tx| goals::run_end(tx, quiet.run, quiet.claim, done()).await } };
+    let kept = item(&s, task).await;
+    eq! { (&kept["state"], &kept["task"]["branch_holder"], &kept["task"]["runs"][1]["state"]), (&json!("running"), &json!("owner"), &json!("cancelled")) };
+    ok! { !sh! { &s, |tx| goals::run_check(tx, quiet.run, goals::Check::Proven).await } };
+    // A find that comes after it ended, as from a late retry, takes nothing back.
+    ok! { !may_push(&s, &quiet, Some(MINE), None).await };
+    eq! { item(&s, task).await["task"]["branch_holder"], json!("owner") };
+    // A run that ends unstarted before the find waits for no verdict either.
+    eq! { hand(&s, task, MINE).await, goals::Moved::Moved };
+    let unstarted = claim(&s, m).await;
+    ok! { sh! { &s, |tx| goals::run_unstarted(tx, unstarted.run, unstarted.claim, "secrets: the value of \"api\" was in a.txt").await } };
+    let still = item(&s, task).await;
+    eq! { (&still["task"]["branch_holder"], &still["task"]["runs"][2]["state"]), (&json!("owner"), &json!("cancelled")) };
+
+    // Recorded, its answer lost and asked again: the same run and branch, recorded once.
+    eq! { hand(&s, task, MINE).await, goals::Moved::Moved };
+    let found = claim(&s, m).await;
+    ok! { may_push(&s, &found, Some(MINE), None).await };
+    let cursor = s.last_event().await.unwrap();
+    ok! { may_push(&s, &found, Some(MINE), None).await };
+    eq! { s.events_after(cursor).await.unwrap().len(), 0 };
+    let had = item(&s, task).await;
+    eq! { (&had["task"]["branch_holder"], had["task"]["runs"].as_array().unwrap().len()), (&json!("run"), 4) };
+    // Ended with no push after the find: checked like any run, with the branch the runs'.
+    ok! { sh! { &s, |tx| goals::run_end(tx, found.run, found.claim, done()).await } };
+    let ended = item(&s, task).await;
+    eq! { (&ended["task"]["branch_holder"], &ended["task"]["runs"][3]["state"]), (&json!("run"), &json!("checking")) };
+}
