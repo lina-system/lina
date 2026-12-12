@@ -29,6 +29,7 @@ use crate::permissions::keep::{self, Place, Unkept};
 use crate::permissions::policy::{self, Roots, Rule, command, write};
 use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
+use crate::talk::subagent;
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
 use crate::wire::landlock;
@@ -96,6 +97,11 @@ impl Host<'_> {
     /// The `tool_result` of a host tool call: its result object as JSON, and whether it has a top-level `error`.
     /// The call's row is stored before the tool runs, which a secret use needs, and is done after its result.
     pub async fn tool_call(&self, call: &Call) -> (String, bool) {
+        if call.subagent {
+            let result = self.subagent_answer(call).await;
+            let is_error = result.get("error").is_some();
+            return (self.tools.fit(&call.tool, result.to_string()), is_error);
+        }
         let staged = self
             .scoped(async |tx| {
                 tx.execute(
@@ -369,6 +375,19 @@ impl Host<'_> {
                     reason: UNKEPT.to_owned(),
                 }
             }
+        }
+    }
+
+    /// A subagent's call has no row: its lines are not the conversation's, and its call ids are not unique in it. Its
+    /// tool is one a subagent may use, checked here whether or not the engine asked first, and it asks the person nothing.
+    async fn subagent_answer(&self, call: &Call) -> Value {
+        if !subagent::TOOLS.contains(&call.tool.as_str()) {
+            return json!({"error": subagent::NOT_AVAILABLE});
+        }
+        let arguments = Value::Object(call.arguments.clone());
+        match self.tools.question(&call.tool, &arguments) {
+            None => self.tools.run(&call.tool, &arguments, &call.call).await,
+            Some(_) => json!({"error": subagent::NO_QUESTION}),
         }
     }
 

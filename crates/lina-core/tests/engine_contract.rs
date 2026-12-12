@@ -73,6 +73,8 @@ fn open(magpie: &Magpie) -> Open {
         tool_limit: 0,
         env: CommandEnv::default(),
         ended_lines: 0,
+        subagents: lina_core::talk::subagent::LIMITS,
+        agents: Vec::new(),
     }
 }
 fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, Duration) {
@@ -660,12 +662,19 @@ async fn a_command_that_asks_ends_the_turn_with_one_card_and_runs_once_in_the_tu
     assert!(again.len() == 1 && again[0]["id"] != items[0]["id"]);
 }
 
+/// Whether the request is a subagent's: the turn's prompt is in both, the subagent block only in a subagent's.
+fn subagent(r: &Request) -> bool {
+    r.body
+        .to_string()
+        .contains("You are a subagent. The session whose instructions are above")
+}
+
 #[tokio::test]
 async fn a_subagents_hardline_command_is_blocked_with_the_cores_reason() {
     let mkfs = json!({"command": "mkfs.linanone /no-such-device"});
     let m = Magpie::answering(move |req| {
         let n = tool_results(req).len();
-        if req.body.to_string().contains("How LINA works") {
+        if !subagent(req) {
             let t = json!({"context": "Check the build.", "tasks": [{"task": "Look.", "solutionSpace": "one look", "name": "Looker"}]});
             match n {
                 0 => call_reply("call-task", "task", t),
@@ -682,7 +691,7 @@ async fn a_subagents_hardline_command_is_blocked_with_the_cores_reason() {
     let stream = s.say("Have a helper look.").await;
     assert!(stream.last().unwrap().0 == "done");
     let reqs = s.m.requests();
-    let main = |r: &Request| r.body.to_string().contains("How LINA works");
+    let main = |r: &Request| !subagent(r);
     let sr: Vec<_> = reqs.iter().filter(|r| !main(r)).collect();
     let sub: Vec<_> = sr.into_iter().flat_map(tool_results).collect();
     assert!(sub.iter().any(|r| r.contains("format filesystem (mkfs)")));

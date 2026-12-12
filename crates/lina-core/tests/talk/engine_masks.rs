@@ -453,7 +453,7 @@ async fn engine_limits_bounds_task_effort_and_left_running() {
             let b = req.body.to_string();
             if b.contains("<solution_space>") {
                 says("low")
-            } else if !b.contains("How LINA works") {
+            } else if subagent(req) {
                 says("Looked.")
             } else if results(&req.body).is_empty() {
                 rcall!("call_task", task {"context": "Check the build.", "tasks": [{"task": "Look.", "solutionSpace": "one look", "name": "Looker"}]})
