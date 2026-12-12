@@ -569,6 +569,100 @@ async fn telegram_messages_are_stored_with_the_client_telegram() {
     );
 }
 
+const ORIGIN_DATE: i64 = 1_772_600_767;
+const ORIGIN_WHEN: &str = "2026-03-04T05:06:07Z";
+
+#[tokio::test]
+async fn telegram_sends_forwarded_text_and_captions_as_forwarded_parts() {
+    let (db, m, core) = start_alpha(
+        "telegram_forwarded",
+        rs! { says("Got it."), says("Got it."), says("Got it.") },
+    );
+    let (url, bot) = start_bot().await;
+    let _cl = start_tg(&url, &core, &scratch("telegram_forwarded"));
+    host(
+        &bot,
+        "photo-big",
+        "photos/file_7.jpg",
+        &STANDARD.decode(JPEG).unwrap(),
+        false,
+    );
+    let sizes = json!([{"file_id": "photo-big", "width": 1280, "height": 960, "file_size": 90000}]);
+    let user = json!({"type": "user", "date": ORIGIN_DATE, "sender_user": {"id": 7, "is_bot": false, "first_name": "Ann", "last_name": "Lee", "username": "ann"}});
+    let channel = json!({"type": "channel", "date": ORIGIN_DATE, "message_id": 5, "chat": {"id": -100, "type": "channel", "title": "News", "username": "news"}});
+    let hidden = json!({"type": "hidden_user", "date": ORIGIN_DATE, "sender_user_name": "Bo"});
+
+    deliver_fields(
+        &bot,
+        1,
+        OWNER,
+        json!({"text": "Meet at noon.", "forward_origin": user}),
+    );
+    heard_answers(&bot, 1).await;
+    let said = last_read(&m).0;
+    assert!(
+        said.ends_with(&format!(
+            "\n\n{}",
+            crate::input::quote("telegram user Ann Lee (@ann)", ORIGIN_WHEN, "Meet at noon.")
+        )),
+        "{said}"
+    );
+
+    deliver_fields(
+        &bot,
+        2,
+        OWNER,
+        json!({"photo": sizes, "caption": "Big news.", "forward_origin": channel}),
+    );
+    heard_answers(&bot, 2).await;
+    let (said, pictures) = last_read(&m);
+    assert!(
+        said.ends_with(&crate::input::quote(
+            "telegram channel News (@news)",
+            ORIGIN_WHEN,
+            "Big news."
+        )),
+        "{said}"
+    );
+    assert_eq!(pictures.len(), 1);
+
+    deliver_fields(
+        &bot,
+        3,
+        OWNER,
+        json!({"text": "Hi there.", "forward_origin": hidden}),
+    );
+    heard_answers(&bot, 3).await;
+    assert!(last_read(&m).0.contains("from: telegram user Bo\n"));
+
+    let from = |who: &str| json!({"type": "forwarded", "from": who, "date": ORIGIN_WHEN});
+    assert_eq!(
+        kept_input(&db).await,
+        [
+            json!({"client": "telegram", "parts": [from("telegram user Ann Lee (@ann)")]}),
+            json!({"client": "telegram", "parts": [from("telegram channel News (@news)"), {"type": "image"}]}),
+            json!({"client": "telegram", "parts": [from("telegram user Bo")]}),
+        ]
+    );
+    let outside: Vec<String> = db_col(
+        &db,
+        "SELECT native->'forwarded'->0->>'text' FROM talk.messages WHERE speaker = 'outside' ORDER BY message_id",
+    )
+    .await;
+    assert_eq!(outside, ["Meet at noon.", "Big news.", "Hi there."]);
+}
+
+#[tokio::test]
+async fn telegram_text_with_nothing_forwarded_reaches_the_model_as_it_did_before() {
+    let (_db, m, core) = start_alpha("telegram_golden", rs! { says("Hello.") });
+    let (url, bot) = start_bot().await;
+    let _cl = start_tg(&url, &core, &scratch("telegram_golden"));
+    deliver(&bot, 1, OWNER, crate::input::PLAIN);
+    heard_answers(&bot, 1).await;
+    let golden: Value = serde_json::from_str(crate::input::GOLDEN).unwrap();
+    assert_eq!(crate::input::plain_request(&last_body(&m)), golden);
+}
+
 #[tokio::test]
 async fn telegram_tells_the_owner_about_a_failed_file_and_never_the_token() {
     let (_db, m, core) = start_alpha("telegram_files_fail", rs! { says("Got it.") });

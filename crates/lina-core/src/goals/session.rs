@@ -76,7 +76,11 @@ macro_rules! undelivered {
 const SAID: &str = concat!(
     "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid) WHERE ",
     undelivered!("'failed', 'interrupted'"),
-    " RETURNING message_id, content) SELECT message_id, content FROM told ORDER BY message_id"
+    " RETURNING message_id, content, turn_id) SELECT told.message_id, told.content,
+        (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ? 'forwarded'
+            AND o.message_id = (SELECT min(n.message_id) FROM talk.messages n
+                WHERE n.turn_id = told.turn_id AND n.message_id > told.message_id))
+    FROM told ORDER BY told.message_id"
 );
 
 /// Interrupted turns wait for the next turn so owner stop doesn't re-wake; failed turns wake until last `$4` all failed/interrupted.
@@ -553,9 +557,16 @@ async fn said(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Vec<Strin
     let rows = tx
         .query(SAID, &[&goal.agent.as_str(), &g, &c, &turn])
         .await?;
+    // Text the person forwarded with the message goes along in its quoted block, so the goal reads it as outside data.
     Ok(rows
         .iter()
-        .map(|r| format!("message {}: {}", r.get::<_, i64>(0), talk::words(r.get(1))))
+        .map(|r| {
+            let own = format!("message {}: {}", r.get::<_, i64>(0), talk::words(r.get(1)));
+            match r.get::<_, Option<&str>>(2) {
+                Some(forwarded) => format!("{}\n{forwarded}", own.trim_end()),
+                None => own,
+            }
+        })
         .collect())
 }
 

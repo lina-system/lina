@@ -41,6 +41,11 @@ fn answer(req: &Request) -> Reply {
 }
 
 async fn opened(name: &str) -> (Database, Magpie) {
+    opened_with(name, OWNER.iter().map(|words| typed(words)).collect()).await
+}
+
+/// The same, with the owner's messages sent as `bodies` of the talk route.
+async fn opened_with(name: &str, bodies: Vec<Value>) -> (Database, Magpie) {
     let db = alpha_db(name);
     let routine = RoutineChange {
         cron: Some("0 0 1 1 *"),
@@ -57,8 +62,8 @@ async fn opened(name: &str) -> (Database, Magpie) {
     let m = Magpie::answering(answer);
     let core = Core::start(&db, &m);
     ended_turns(&db, 1).await;
-    for words in OWNER {
-        say_ok(&core, words).await;
+    for body in bodies {
+        done(&frames(&whole(talk(&core, "alpha", body).await).await));
     }
     until("a summary", || async {
         (db_cnt(&db, "talk.summaries").await > 0).then_some(())
@@ -192,4 +197,48 @@ async fn a_summary_does_not_print_the_agents_opening_as_the_persons() {
     );
     assert!(label(&input, TEA) == "assistant: ");
     assert!(label(&input, "[LINA app]") == "user: ");
+}
+
+const FORWARDED: &str = "Ann says her cat is named Biscuit.";
+
+#[tokio::test]
+async fn forwarded_text_is_never_recorded_as_the_persons_words() {
+    let mut bodies: Vec<Value> = OWNER.iter().map(|words| typed(words)).collect();
+    bodies[0] = json!({"parts": [
+        {"type": "text", "text": OWNER[0]},
+        {"type": "forwarded", "text": FORWARDED, "from": "telegram user Ann Lee (@ann)", "date": "2026-03-04T05:06:07Z"},
+    ]});
+    let (db, m) = opened_with("talk_agent_first_forwarded", bodies).await;
+
+    let extraction: Vec<_> = m
+        .requests()
+        .into_iter()
+        .filter(|r| {
+            sys(r).contains("explicit atomic facts") || sys(r).contains("You check conclusions")
+        })
+        .collect();
+    assert!(extraction.len() == 2, "{extraction:?}");
+    for r in &extraction {
+        let input = text_of(&r.body["messages"][1]);
+        let persons: Vec<_> = listed(&input).into_iter().map(|(p, _)| p).collect();
+        assert!(persons.len() == OWNER.len(), "{persons:?}");
+        assert!(!input.contains(FORWARDED), "the refiner was sent {input:?}");
+    }
+
+    let q = "SELECT s.message_id FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id)
+        WHERE m.speaker = 'outside'";
+    assert!(db_rows(&db, q).await.is_empty());
+
+    let summaries: Vec<String> = m
+        .requests()
+        .into_iter()
+        .filter(|r| sys(r).contains("You summarise one part"))
+        .map(|r| text_of(&r.body["messages"][1]))
+        .collect();
+    let input = summaries
+        .iter()
+        .find(|input| input.contains("<external-data>"))
+        .unwrap_or_else(|| panic!("no summary holds the forwarded text: {summaries:?}"));
+    assert!(label(input, "<external-data>") == "outside: ", "{input}");
+    assert!(label(input, "[LINA app]") == "user: ", "{input}");
 }

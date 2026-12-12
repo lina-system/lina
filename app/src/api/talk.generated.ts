@@ -92,6 +92,12 @@ export interface components {
                 data?: {
                     [key: string]: unknown;
                 };
+                /** @description On the row that holds the forwarded text of a message only: each piece with where it came from. content is the quoted block the model reads. */
+                forwarded?: {
+                    date: string | null;
+                    from: string;
+                    text: string;
+                }[];
                 id: string;
                 kind_label?: components["schemas"]["KindLabel"];
                 question?: {
@@ -266,6 +272,22 @@ export interface components {
             /** @enum {string} */
             type: "file";
         };
+        TalkForwarded: {
+            /**
+             * Format: date-time
+             * @description When it was written, RFC 3339 (400 invalid_forwarded when it is not).
+             */
+            date?: string;
+            /** @description Where it came from, in plain words (400 invalid_forwarded when empty). */
+            from: string;
+            /** @description Text the person passed on from somewhere else. It counts toward the 4000 characters, is masked like any text, and reaches the model as quoted outside data, never as the person's own words. */
+            text: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "forwarded";
+        };
         TalkImage: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -275,7 +297,7 @@ export interface components {
             /** @description A data URL, data:image/<type>;base64,<data>. */
             url: string;
         };
-        TalkPart: components["schemas"]["TalkText"] | components["schemas"]["TalkImage"] | components["schemas"]["TalkScreenCapture"] | components["schemas"]["TalkFile"] | components["schemas"]["TalkReference"];
+        TalkPart: components["schemas"]["TalkText"] | components["schemas"]["TalkImage"] | components["schemas"]["TalkScreenCapture"] | components["schemas"]["TalkFile"] | components["schemas"]["TalkReference"] | components["schemas"]["TalkForwarded"];
         TalkReference: {
             /** @enum {string} */
             kind: "file" | "url";

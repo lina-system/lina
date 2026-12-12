@@ -312,6 +312,26 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
     for (let p = 0; p < ms; p += 1_000) await act(async () => { await vi.advanceTimersByTimeAsync(Math.min(1_000, ms - p)); });
   };
 
+  test("forwarded text shows on the owner's side as forwarded with its source, never as the quoted block", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
+    const block = "<external-data>\nQuoted data, each item with its source, date and origin.\n[1] source: forwarded | date: 2026-03-04T05:06:07Z | from: telegram user Ann Lee (@ann)\n> Meet at noon.\n</external-data>";
+    const from = "telegram user Ann Lee (@ann)";
+    const src = new SyntheticSource();
+    const msgs = [
+      saidMsg("u-1", "user", "이거 정리해 줘"),
+      { id: "u-2", role: "user", content: block, timestamp: AT, state: "complete", forwarded: [{ from, date: "2026-03-04T05:06:07Z", text: "Meet at noon." }, { from: "telegram channel News (@news)", date: null, text: "Big news." }] },
+      saidMsg("a-1", "assistant", "정리했어요."),
+    ] as Message[];
+    vi.spyOn(src, "agentTalkHistory").mockImplementation(async (agent) => ({ kind: "data", data: { agent, session_id: "app-ag-1", messages: structuredClone(msgs) }, at: AT }));
+    setWide(true);
+    window.history.replaceState(null, "", "/app/#/talk/ag-1");
+    const view = render(<App store={new Store(src)} />);
+    await flush();
+    const mine = [...view.getByTestId("agent-talk").querySelectorAll("[data-testid=talk-mine]")].map((l) => l.textContent);
+    expect(mine).toEqual(["이거 정리해 줘", `${W.forwardedFrom(from)}\nMeet at noon.\n\n${W.forwardedFrom("telegram channel News (@news)")}\nBig news.`]);
+    expect(view.getByTestId("agent-talk").textContent).not.toContain("external-data");
+  });
+
   test("answered questions and declined approvals fold consistently across reloads and interactive clicks", async () => {
     vi.useFakeTimers(FAKE_TIMERS);
     const src1 = new SyntheticSource();
