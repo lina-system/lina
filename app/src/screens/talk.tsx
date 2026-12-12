@@ -201,16 +201,21 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
     const edge = scrollerEdge(scroller), el = [...list.current.children].find((child) => child.getBoundingClientRect().bottom > edge + 1);
     topMessage.current = el ? { element: el, gap: el.getBoundingClientRect().top - edge } : null;
   };
+  // Where the owner has scrolled, read from the scroller itself: a size change can be handled before the scroll event
+  // that moved it, and must not take the old place for the owner's (lina#745).
+  const moved = (scroller: HTMLElement) => {
+    noteTop();
+    const up = scroller.scrollTop < lastTop.current, end = atBottom(scroller);
+    lastTop.current = scroller.scrollTop;
+    if (up) { follow.stopScroll(); springing.current = false; }
+    if (!end && !up) return;
+    atEnd.current = end; setAway(!end); if (end) setUnseen(0);
+  };
   useEffect(() => {
     const scrolled = (event: Event) => {
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || (event.target === document ? document.scrollingElement : event.target) !== scroller) return;
-      noteTop();
-      const up = scroller.scrollTop < lastTop.current, end = atBottom(scroller);
-      lastTop.current = scroller.scrollTop;
-      if (up) { follow.stopScroll(); springing.current = false; }
-      if (!end && !up) return;
-      atEnd.current = end; setAway(!end); if (end) setUnseen(0);
+      moved(scroller);
     };
     document.addEventListener("scroll", scrolled, true);
     return () => document.removeEventListener("scroll", scrolled, true);
@@ -221,6 +226,7 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
   }, () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !seen.current.lines.length) return;
+    if (scroller.scrollTop !== lastTop.current) moved(scroller);
     if (atEnd.current && !springing.current) pin(scroller);
     else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
   });
