@@ -6,7 +6,7 @@ use std::time::Duration;
 use lina_core::wire::frame::{CommandEnv, Effort, Open, Outcome};
 use lina_core::wire::pump::Report;
 use lina_core::wire::session::{End, Event};
-use lina_core::wire::worker::{Start, Worker};
+use lina_core::wire::worker::{Journal, Start, Worker};
 use rustix::process::{Pid, test_kill_process_group};
 use uuid::Uuid;
 
@@ -113,10 +113,10 @@ esac
     ));
     let first = next(&mut worker).await;
     assert!(matches!(first, Report::Event(Event::Usage(_))));
-    let recorded = worker.pending().unwrap().request_id;
-    worker.recorded(recorded).unwrap();
+    let recorded = worker.journal.pending().unwrap().request_id;
+    worker.journal.recorded(recorded).unwrap();
     assert_eq!(next(&mut worker).await, first);
-    let pending = worker.pending().unwrap().clone();
+    let pending = worker.journal.pending().unwrap().clone();
     assert_ne!(pending.request_id, recorded);
     worker.handle.stop();
     assert_eq!(
@@ -136,9 +136,7 @@ esac
     .unwrap();
     drop(worker);
     let mut again = Worker::start(&program, &task.0, spec.clone(), Start::Resume).unwrap();
-    assert_eq!(again.pending(), Some(&pending));
-    again.recorded(pending.request_id).unwrap();
-    assert!(again.pending().is_none());
+    assert_eq!(again.journal.pending(), Some(&pending));
     assert_eq!(
         next(&mut again).await,
         Report::Event(Event::Settled {
@@ -148,7 +146,18 @@ esac
     );
     assert_eq!(next(&mut again).await, Report::End(End::Closed));
     drop(again);
+    let run = spec.session.parse().unwrap();
     assert!(Worker::start(&program, &task.0, spec, Start::Resume).is_err());
+    let mut finished = Journal::recover_usage(&task.0, run).unwrap();
+    assert_eq!(finished.pending(), Some(&pending));
+    finished.recorded(pending.request_id).unwrap();
+    drop(finished);
+    assert!(
+        Journal::recover_usage(&task.0, run)
+            .unwrap()
+            .pending()
+            .is_none()
+    );
     assert_eq!(
         fs::read_to_string(task.0.join("work/receipts")).unwrap(),
         "sent\n"

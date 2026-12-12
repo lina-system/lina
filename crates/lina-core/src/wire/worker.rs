@@ -22,7 +22,7 @@ pub enum Start<'a> {
 pub struct Worker {
     pub handle: Handle,
     reports: UnboundedReceiver<Report>,
-    journal: Journal,
+    pub journal: Journal,
 }
 
 impl Worker {
@@ -53,7 +53,11 @@ impl Worker {
             .filter(|s| !s.is_empty())
             .cloned()
             .collect();
-        let (journal, lines) = Journal::open(&dir.join("session.jsonl"), hidden, &start)?;
+        let mut journal = Journal::open(root, run, matches!(start, Start::First(_)), hidden)?;
+        let lines = match start {
+            Start::First(_) => Vec::new(),
+            Start::Resume => journal.replay()?,
+        };
         open.ended_lines = 0;
         let (handle, reports) = pump::start(open, lines, launch)?;
         match start {
@@ -65,14 +69,6 @@ impl Worker {
             reports,
             journal,
         })
-    }
-
-    pub fn pending(&self) -> Option<&Request> {
-        self.journal.pending.front()
-    }
-
-    pub fn recorded(&mut self, request_id: Uuid) -> io::Result<()> {
-        self.journal.write(Change::Recorded(request_id))
     }
 
     pub async fn next(&mut self) -> io::Result<Report> {
@@ -116,7 +112,7 @@ enum Change {
     Completed,
 }
 
-struct Journal {
+pub struct Journal {
     file: File,
     hidden: Vec<String>,
     offsets: Vec<u64>,
@@ -128,49 +124,64 @@ fn invalid() -> io::Error {
 }
 
 impl Journal {
-    fn open(
-        path: &Path,
-        hidden: Vec<String>,
-        start: &Start<'_>,
-    ) -> io::Result<(Self, Vec<String>)> {
+    pub fn pending(&self) -> Option<&Request> {
+        self.pending.front()
+    }
+
+    pub fn recorded(&mut self, request_id: Uuid) -> io::Result<()> {
+        self.write(Change::Recorded(request_id))
+    }
+
+    pub fn recover_usage(root: &Path, run: Uuid) -> io::Result<Self> {
+        let mut journal = Self::open(root, run, false, Vec::new())?;
+        for row in BufReader::new(journal.file.try_clone()?).lines() {
+            let change = serde_json::from_str(&row?).map_err(|_| invalid())?;
+            if matches!(change, Change::Usage(_) | Change::Recorded(_)) {
+                journal.apply(&change)?;
+            }
+        }
+        Ok(journal)
+    }
+
+    fn open(root: &Path, run: Uuid, create: bool, hidden: Vec<String>) -> io::Result<Self> {
+        let path = root.join(run.to_string()).join("session.jsonl");
         let mut options = OpenOptions::new();
         options
             .read(true)
             .append(true)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW);
-        let file = options
-            .create_new(matches!(start, Start::First(_)))
-            .open(path)?;
+        let file = options.create_new(create).open(path)?;
         file.try_lock()?;
-        let mut journal = Self {
+        Ok(Self {
             file,
             hidden,
             offsets: vec![0],
             pending: VecDeque::new(),
-        };
+        })
+    }
+
+    fn replay(&mut self) -> io::Result<Vec<String>> {
         let mut lines = Vec::new();
-        if matches!(start, Start::Resume) {
-            for row in BufReader::new(journal.file.try_clone()?).lines() {
-                let change = serde_json::from_str(&row?).map_err(|_| invalid())?;
-                journal.apply(&change)?;
-                match change {
-                    Change::Line(line) => lines.push(line),
-                    Change::Rewrite {
-                        from, lines: rest, ..
-                    } => {
-                        lines.truncate(from);
-                        lines.extend(rest);
-                    }
-                    Change::Completed => return Err(invalid()),
-                    Change::Usage(_) | Change::Recorded(_) => {}
+        for row in BufReader::new(self.file.try_clone()?).lines() {
+            let change = serde_json::from_str(&row?).map_err(|_| invalid())?;
+            self.apply(&change)?;
+            match change {
+                Change::Line(line) => lines.push(line),
+                Change::Rewrite {
+                    from, lines: rest, ..
+                } => {
+                    lines.truncate(from);
+                    lines.extend(rest);
                 }
-            }
-            if lines.is_empty() {
-                return Err(invalid());
+                Change::Completed => return Err(invalid()),
+                Change::Usage(_) | Change::Recorded(_) => {}
             }
         }
-        Ok((journal, lines))
+        if lines.is_empty() {
+            return Err(invalid());
+        }
+        Ok(lines)
     }
 
     fn keep(&mut self, event: &Event) -> io::Result<()> {
