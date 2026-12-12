@@ -1,0 +1,346 @@
+openapi: 3.0.3
+info: {title: LINA shared core platform API, version: 0.1.0, description: LINA shared core platform API}
+servers: [{url: /api/lina}]
+paths:
+  /agents/{agent}/automations:
+    get:
+      operationId: listAutomations
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {type: object, required: [automations], properties: {automations: {type: array, items: {$ref: '#/components/schemas/Automation'}}}}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /agents/{agent}/automations/{id}:
+    delete:
+      operationId: removeAutomation
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /agents/{agent}/automations/{id}/pause:
+    post:
+      operationId: pauseAutomation
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /agents/{agent}/automations/{id}/resume:
+    post:
+      operationId: resumeAutomation
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /agents/{agent}/automations/{id}/run:
+    post:
+      operationId: runAutomation
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes:
+    get:
+      operationId: getDevices
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/NodesView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/invites:
+    post:
+      operationId: inviteNode
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 64}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/restart:
+    post:
+      operationId: restartDeviceService
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [service], properties: {service: {type: string, enum: [worker, proxy]}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAsk'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/sign-in:
+    post:
+      operationId: startDeviceSignIn
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [tool], properties: {tool: {type: string}}}}}}
+      responses: {'202': {content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAsk'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /quota:
+    get: {operationId: getQuota, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/QuotaView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
+  /usage:
+    get:
+      operationId: getUsage
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}, {name: range, in: query, required: false, schema: {type: string, enum: [today, 7d, 30d], default: today}}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/CoreUsageView'}}}}, '304': {}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}}
+  /models/state:
+    get: {operationId: getModelsState, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/CoreModelsState'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
+  /status/checks:
+    get: {operationId: getStatusChecks, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/StatusChecks'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
+  /usage/agents:
+    get: {operationId: getAgentUsage, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/AgentUsageView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
+  /settings:
+    get:
+      operationId: getWorkSettings
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/SettingsView'}}}}, '304': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+    patch:
+      operationId: patchWorkSettings
+      parameters: [{$ref: '#/components/parameters/IfMatch'}]
+      requestBody: {required: true, content: {application/merge-patch+json: {schema: {type: object}}, application/json: {schema: {type: object}}}}
+      responses: {'200': {$ref: '#/components/responses/Written'}, '400': {$ref: '#/components/responses/NotOwnerDevice'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '412': {$ref: '#/components/responses/Stale'}, '422': {$ref: '#/components/responses/InvalidSettings'}, '428': {$ref: '#/components/responses/PreconditionRequired'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /settings/history:
+    get:
+      operationId: getWorkSettingsHistory
+      parameters: [{name: limit, in: query, schema: {type: integer, default: 20, minimum: 1, maximum: 500}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/HistoryView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /settings/history/{rev}:
+    get:
+      operationId: getWorkSettingsRevision
+      parameters: [{name: rev, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RevisionView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/CoreRefused'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /settings/rollback:
+    post:
+      operationId: rollbackWorkSettings
+      parameters: [{$ref: '#/components/parameters/IfMatch'}]
+      responses: {'200': {$ref: '#/components/responses/Written'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '412': {$ref: '#/components/responses/Stale'}, '422': {$ref: '#/components/responses/InvalidSettings'}, '428': {$ref: '#/components/responses/PreconditionRequired'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /settings/models:
+    get:
+      operationId: getWorkSettingsModels
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/ModelsView'}}}}, '304': {}, '401': {$ref: '#/components/responses/NotOwnerDevice'}, '500': {$ref: '#/components/responses/NotOwnerDevice'}}
+  /settings/route:
+    post:
+      operationId: routeWorkSettings
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RouteRequest'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RouteView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /push/key:
+    get: {operationId: getPushKey, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PushKey'}}}}, '304': {}, '401': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}}}
+  /push/subscriptions:
+    post:
+      operationId: savePushSubscription
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SubscriptionRequest'}}}}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/SubscriptionResult'}}}}
+        '400': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}
+        '401': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}
+        '500': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}
+        '503': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}
+  /push/subscriptions/remove:
+    post:
+      operationId: removePushSubscription
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RemoveRequest'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RemoveResult'}}}}, '400': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}, '401': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}, '500': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}}
+components:
+  parameters:
+    IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
+    IfMatch: {name: If-Match, in: header, required: true, schema: {type: string}}
+  headers:
+    ETag: {schema: {type: string}}
+  responses:
+    ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    Written: {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/WriteResult'}}}}
+    NotOwnerDevice: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    PreconditionRequired: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    CoreRefused: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    Stale: {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    InvalidSettings: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  schemas:
+    Automation:
+      type: object
+      required: [id, kind, name, when, state, next_run, fires]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [routine]}
+        name: {type: string}
+        when: {type: string}
+        state: {type: string, enum: ['on', 'off']}
+        next_run: {type: integer, nullable: true}
+        fires: {type: array, items: {type: object, required: [slot, missed, turn, at], properties: {slot: {type: integer}, missed: {type: integer}, turn: {type: string, format: uuid}, at: {type: integer}}}}
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
+    SourceError: {type: object, required: [source, message], properties: {source: {type: string, enum: [work, worker, devices, metrics, quota, hermes, magpie]}, message: {type: string}}}
+    Errors: {type: array, items: {$ref: '#/components/schemas/SourceError'}}
+    RecordNode:
+      type: object
+      additionalProperties: false
+      required: [name, keeper, joined, seenAt, cap, running, tools, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus]
+      properties:
+        name: {type: string}
+        keeper: {type: string}
+        joined: {type: boolean}
+        seenAt: {type: integer, nullable: true}
+        cap: {type: integer, minimum: 0}
+        running: {type: integer, minimum: 0}
+        tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true}, signingIn: {type: boolean}}}}
+        os: {type: string, nullable: true, enum: [linux, macos, null]}
+        arch: {type: string, nullable: true}
+        cpus: {type: integer, minimum: 0, nullable: true}
+        memory: {type: integer, minimum: 0, nullable: true}
+        steady: {type: boolean, nullable: true}
+        fastLink: {type: boolean, nullable: true}
+        unconfined: {type: array, items: {type: string}}
+        userSetup: {type: array, items: {type: string}}
+        gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, busy: {type: boolean}}}}
+    NodeInvite: {type: object, additionalProperties: false, required: [name, code, expires_in], properties: {name: {type: string}, code: {type: string}, expires_in: {type: integer, minimum: 1}}}
+    DeviceAsk: {type: object, additionalProperties: false, required: [ok, device, action, state], properties: {ok: {type: boolean}, device: {type: string}, action: {type: string, enum: [restart, sign-in]}, state: {type: string, enum: [started]}}}
+    QuotaWindow: {type: object, required: [key, percent, left, resetAt, ratePerHour, warn], properties: {key: {type: string}, percent: {type: number}, left: {type: number}, resetAt: {type: number, nullable: true}, ratePerHour: {type: number, nullable: true}, warn: {type: boolean}}}
+    QuotaAccount:
+      type: object
+      required: [id, number, plan, paused, active, state, unavailable, windows, mainWindow, warn]
+      properties:
+        id: {type: string}
+        number: {type: integer}
+        plan: {type: string}
+        paused: {type: boolean}
+        active: {type: boolean}
+        state: {type: string, enum: [ok, paused, reauth]}
+        unavailable: {type: boolean}
+        windows: {type: array, items: {$ref: '#/components/schemas/QuotaWindow'}}
+        mainWindow: {type: string, nullable: true}
+        warn: {type: boolean}
+    QuotaService: {type: object, required: [service, percent, ratePerHour, accounts], properties: {service: {type: string}, percent: {type: number, nullable: true}, ratePerHour: {type: number, nullable: true}, accounts: {type: array, items: {$ref: '#/components/schemas/QuotaAccount'}}}}
+    UsageTokens: {type: object, required: [total, input, output, cacheRead], properties: {total: {type: integer, nullable: true}, input: {type: integer, nullable: true}, output: {type: integer, nullable: true}, cacheRead: {type: integer, nullable: true}}}
+    UsageRow:
+      type: object
+      required: [requests, tokens, costUsd]
+      properties: {requests: {type: integer, nullable: true}, tokens: {$ref: '#/components/schemas/UsageTokens'}, costUsd: {type: number, nullable: true}, model: {type: string, nullable: true}, provider: {type: string, nullable: true}, account: {type: string, nullable: true}, node: {type: string}}
+    CoreUsageView:
+      type: object
+      required: [version, at, errors, range, generatedAt, requests, tokens, costUsd, byModel, byProvider, byAccount, byNode]
+      properties:
+        version: {type: integer}
+        at: {type: number}
+        errors: {$ref: '#/components/schemas/Errors'}
+        range: {type: string, enum: [today, 7d, 30d]}
+        generatedAt: {type: number, nullable: true}
+        requests: {type: integer, nullable: true}
+        tokens: {$ref: '#/components/schemas/UsageTokens'}
+        costUsd: {type: number, nullable: true}
+        byModel: {type: array, nullable: true, items: {$ref: '#/components/schemas/UsageRow'}}
+        byProvider: {type: array, nullable: true, items: {$ref: '#/components/schemas/UsageRow'}}
+        byAccount: {type: array, nullable: true, items: {$ref: '#/components/schemas/UsageRow'}}
+        byNode: {type: array, nullable: true, items: {$ref: '#/components/schemas/UsageRow'}}
+    CoreModelsState:
+      type: object
+      required: [version, at, errors, enabled, disabled, enabledModels]
+      properties:
+        version: {type: integer}
+        at: {type: number}
+        errors: {$ref: '#/components/schemas/Errors'}
+        enabled: {type: integer, nullable: true}
+        disabled: {type: integer, nullable: true}
+        enabledModels: {type: array, nullable: true, items: {type: object, required: [provider, model], properties: {provider: {type: string, nullable: true}, model: {type: string, nullable: true}}}}
+    NodesView: {type: object, additionalProperties: false, required: [version, at, nodes], properties: {version: {type: integer, enum: [1]}, at: {type: number}, nodes: {type: array, items: {$ref: '#/components/schemas/RecordNode'}}}}
+    QuotaView:
+      type: object
+      required: [version, at, errors, quota, missing]
+      properties: {version: {type: integer}, at: {type: number}, errors: {$ref: '#/components/schemas/Errors'}, quota: {type: array, nullable: true, items: {$ref: '#/components/schemas/QuotaService'}}, missing: {type: array, nullable: true, items: {type: string}}}
+    ChangeEvent:
+      type: object
+      additionalProperties: false
+      required: [source, kind, id, at]
+      properties: {source: {type: string, enum: [goals, worker, kanban, settings, talk, notices, reports, agents], description: Change stream event source.}, kind: {type: string}, id: {type: string}, message_id: {type: string}, at: {type: integer, nullable: true}}
+    ChangeBatch: {type: object, additionalProperties: false, required: [cursor, events], properties: {cursor: {type: string}, events: {type: array, items: {$ref: '#/components/schemas/ChangeEvent'}}}}
+    ChangeResync: {type: object, additionalProperties: false, required: [cursor, resync], properties: {cursor: {type: string}, resync: {type: boolean, enum: [true]}}}
+    ChangeMessage: {oneOf: [{$ref: '#/components/schemas/ChangeBatch'}, {$ref: '#/components/schemas/ChangeResync'}]}
+    StatusCheck:
+      type: object
+      additionalProperties: false
+      required: [name, ok, line, at, staleAfter, stale, state, file]
+      properties: {name: {type: string}, ok: {type: boolean}, line: {type: string}, at: {type: number}, staleAfter: {type: number, minimum: 0, nullable: true}, stale: {type: boolean}, state: {type: string, enum: [ok, failing, stale, error]}, file: {type: string}}
+    StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
+    AgentUsageView:
+      type: object
+      additionalProperties: false
+      required: [version, at, zone, refinersIncluded, agents, purposes, noAgent, total]
+      properties:
+        version: {type: integer}
+        at: {type: number}
+        zone: {type: string}
+        refinersIncluded: {type: boolean}
+        agents: {type: array, items: {$ref: '#/components/schemas/AgentUsage'}}
+        purposes: {type: array, items: {$ref: '#/components/schemas/PurposeUsage'}}
+        noAgent: {allOf: [{$ref: '#/components/schemas/UsageSums'}]}
+        total: {$ref: '#/components/schemas/UsageSums'}
+    AgentUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [agent], properties: {agent: {type: string}}}]}
+    PurposeUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [purpose], properties: {purpose: {type: string, enum: [turn, goal_turn, summary, extraction, promotion, consolidation, person, sentence, subagent, comparison]}}}]}
+    UsageSums: {type: object, required: [today, week, month], properties: {today: {type: integer, minimum: 0}, week: {type: integer, minimum: 0}, month: {type: integer, minimum: 0}}}
+    ValidationError: {type: object, additionalProperties: false, required: [detail, errors], properties: {detail: {type: string}, errors: {type: array, items: {$ref: '#/components/schemas/PathError'}}}}
+    PathError: {type: object, additionalProperties: false, required: [path, message], properties: {path: {type: string}, message: {type: string}}}
+    SettingsSourceError: {type: object, additionalProperties: false, required: [source, message], properties: {source: {type: string}, message: {type: string}}}
+    By: {type: object, nullable: true, additionalProperties: false, required: [kind, principal, device], properties: {kind: {type: string, enum: [cli, app, outside, rollback]}, principal: {type: string}, device: {type: string}}}
+    Change: {type: object, additionalProperties: false, required: [path, from, to], properties: {path: {type: string}, from: {nullable: true}, to: {nullable: true}}}
+    Revision: {type: object, additionalProperties: false, required: [id, at, by, base], properties: {id: {type: string}, at: {type: number, nullable: true}, by: {$ref: '#/components/schemas/By'}, base: {type: string, nullable: true}}}
+    AuditLine: {type: object, additionalProperties: false, required: [rev, at, by, base, changes], properties: {rev: {type: string}, at: {type: number}, by: {$ref: '#/components/schemas/By'}, base: {type: string}, changes: {type: array, items: {$ref: '#/components/schemas/Change'}}, rollback_of: {type: string}}}
+    Settings:
+      type: object
+      additionalProperties: false
+      properties:
+        channels: {type: object, additionalProperties: {type: boolean}}
+        devices: {type: object, additionalProperties: false, properties: {nodes: {type: object, additionalProperties: {$ref: '#/components/schemas/Device'}}}}
+        todos: {type: object, additionalProperties: false, properties: {ceiling: {type: integer, minimum: 1}, times: {type: array, minItems: 1, maxItems: 24, items: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}}}}
+        worker: {type: object, additionalProperties: false, properties: {default_runner: {type: string}, access: {type: object, additionalProperties: {type: string, enum: [read-only, workspace-write, full]}}, runners: {type: object, additionalProperties: {$ref: '#/components/schemas/Runner'}}, models: {type: object, additionalProperties: false, properties: {aliases: {type: object, additionalProperties: {type: object, properties: {provider: {type: string}, id: {type: string}, thinking: {type: string}}}}, defaults: {type: object, additionalProperties: {type: string}}, fallback: {type: string}}}, routing: {type: array, items: {$ref: '#/components/schemas/Rule'}}}}
+    Device:
+      type: object
+      properties:
+        host: {type: string}
+        role: {type: string, enum: [work, files, person]}
+        kind: {type: string, enum: [lina, file], default: lina}
+        deny: {type: array, default: [], items: {type: string, minLength: 1, pattern: \S}}
+        volumes: {type: array, default: [], items: {type: string, minLength: 1, pattern: \S}}
+        root: {type: string, minLength: 1, pattern: \S, default: lina-file-node}
+        model_check: {type: string, format: uri, pattern: '^https?://[^/\s?#]+(?:[/?#]|$)', default: 'http://127.0.0.1:3425/v1/models'}
+        scan_s: {type: integer, minimum: 1, default: 300}
+        cap: {type: integer, minimum: 1}
+        named_cap: {type: integer, minimum: 1}
+        last: {oneOf: [{type: boolean}, {type: integer}]}
+        fast: {type: boolean}
+        no_repo: {type: boolean}
+        'off': {type: boolean}
+        auto: {type: boolean}
+        lina: {type: string}
+    Runner:
+      type: object
+      properties: {type: {type: string}, argv: {type: array, items: {type: string}}, follow_up_argv: {type: array, items: {type: string}}, model_args: {type: array, items: {type: string}}, 'on': {type: boolean}, model: {type: string}, fallback_model: {type: string}, access: {type: string, enum: [read-only, workspace-write, full]}}
+    Rule: {type: object, required: [name, runner], properties: {name: {type: string}, when: {type: object, properties: {runner_label: {type: string}, labels_any: {type: array, items: {type: string}}, size: {type: array, items: {type: string, enum: [S, M, L]}}}}, runner: {type: string}}}
+    SettingsView:
+      type: object
+      additionalProperties: false
+      required: [version, at, revision, settings, writable, warnings, errors]
+      properties:
+        version: {type: integer}
+        at: {type: number}
+        revision: {$ref: '#/components/schemas/Revision'}
+        settings: {$ref: '#/components/schemas/Settings'}
+        writable: {type: boolean}
+        lina_agent: {type: string}
+        watch_agent: {type: string}
+        person_name: {type: string}
+        person_picture: {type: boolean, enum: [true]}
+        warnings: {type: array, items: {$ref: '#/components/schemas/PathError'}}
+        errors: {type: array, items: {$ref: '#/components/schemas/SettingsSourceError'}}
+    WriteResult: {type: object, additionalProperties: false, required: [ok, revision, changes], properties: {ok: {type: boolean}, revision: {$ref: '#/components/schemas/Revision'}, changes: {type: array, items: {$ref: '#/components/schemas/Change'}}}}
+    HistoryView: {type: object, additionalProperties: false, required: [version, at, revisions], properties: {version: {type: integer}, at: {type: number}, revisions: {type: array, items: {$ref: '#/components/schemas/AuditLine'}}}}
+    RevisionView: {type: object, additionalProperties: false, required: [version, at, revision, settings], properties: {version: {type: integer}, at: {type: number}, revision: {$ref: '#/components/schemas/Revision'}, settings: {$ref: '#/components/schemas/Settings'}}}
+    ModelState: {type: string, enum: [ok, 'off', out_of_quota, no_account, unknown]}
+    Model: {type: object, additionalProperties: false, required: [provider, id, state, left, resetAt, accounts], properties: {provider: {type: string}, id: {type: string}, state: {$ref: '#/components/schemas/ModelState'}, left: {type: number, nullable: true}, resetAt: {type: number, nullable: true}, accounts: {type: integer}}}
+    ModelCheck:
+      type: object
+      required: [model, state, usable, fallback, warning]
+      properties: {model: {type: string, nullable: true}, identity: {type: string, nullable: true}, state: {type: string, nullable: true, enum: [ok, 'off', out_of_quota, no_account, unknown, null]}, usable: {type: boolean}, fallback: {type: string, nullable: true}, warning: {type: string, nullable: true}}
+    ModelsView:
+      type: object
+      additionalProperties: false
+      required: [version, at, models, runners, modes, fallback, warnings, errors]
+      properties:
+        version: {type: integer}
+        at: {type: number}
+        models: {type: array, items: {$ref: '#/components/schemas/Model'}}
+        runners: {type: array, items: {allOf: [{$ref: '#/components/schemas/ModelCheck'}, {type: object, required: [name], properties: {name: {type: string}}}]}}
+        modes: {type: array, items: {allOf: [{$ref: '#/components/schemas/ModelCheck'}, {type: object, required: [mode], properties: {mode: {type: string}}}]}}
+        fallback: {$ref: '#/components/schemas/ModelCheck'}
+        warnings: {type: array, items: {type: string}}
+        errors: {type: array, items: {$ref: '#/components/schemas/SettingsSourceError'}}
+    RouteRequest: {type: object, properties: {labels: {type: array, items: {type: string}}, size: {type: string, nullable: true, enum: [S, M, L]}}}
+    RouteView: {type: object, additionalProperties: false, required: [version, at, runner, rule, matched], properties: {version: {type: integer}, at: {type: number}, runner: {type: string}, rule: {type: string, nullable: true}, matched: {type: boolean}}}
+    SettingsChangeEvent: {type: object, additionalProperties: false, required: [source, kind, id, at], properties: {source: {type: string, enum: [settings]}, kind: {type: string, enum: [revised, rolled_back, outside]}, id: {type: string}, at: {type: integer, nullable: true}}}
+    PushKey: {type: object, additionalProperties: false, required: [version, enabled, publicKey], properties: {version: {type: integer, enum: [1]}, enabled: {type: boolean}, publicKey: {type: string, nullable: true, pattern: '^[A-Za-z0-9_-]{87}$'}}}
+    SubscriptionRequest: {type: object, additionalProperties: false, required: [endpoint, keys], properties: {endpoint: {type: string, maxLength: 2048}, expirationTime: {type: integer, nullable: true}, keys: {type: object, required: [p256dh, auth], properties: {p256dh: {type: string}, auth: {type: string}}}}}
+    SubscriptionResult: {type: object, additionalProperties: false, required: [ok, id, created], properties: {ok: {type: boolean, enum: [true]}, id: {type: string, pattern: '^[0-9a-f]{32}$'}, created: {type: boolean}}}
+    RemoveRequest: {type: object, additionalProperties: false, required: [endpoint], properties: {endpoint: {type: string}}}
+    RemoveResult: {type: object, additionalProperties: false, required: [ok, removed], properties: {ok: {type: boolean, enum: [true]}, removed: {type: boolean}}}
+    PushMessage: {oneOf: [{$ref: '#/components/schemas/ShowMessage'}, {$ref: '#/components/schemas/CloseMessage'}]}
+    ShowMessage:
+      type: object
+      additionalProperties: false
+      required: [v, type, tag, kind, target, at, title, body]
+      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}}
+      # `worded`: the title is the core's words for an approval (lina#323), shown as written. `recommend`: a question's
+      # recommended option, shown under the title.
+    CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}}}
+    CoreError: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

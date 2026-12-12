@@ -460,7 +460,7 @@ mod tests {
                 if let Some(prev) = found.insert(tool.name, step.clone()) { assert_eq!(prev, step); }
             }
         }
-        let yaml: Value = serde_norway::from_str(include_str!("../../../docs/api/talk-client.yaml")).unwrap();
+        let yaml: Value = serde_norway::from_str(include_str!("../../../docs/api/talk.yaml")).unwrap();
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);

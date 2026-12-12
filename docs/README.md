@@ -7,13 +7,13 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 ## Work, knowledge, and client contract
 
 - **Primary:** [docs/core/goals.md](core/goals.md), [docs/core/pages.md](core/pages.md), [docs/core/storage.md](core/storage.md)
-- **Supplementary:** [docs/core/channels.md](core/channels.md), [docs/api/desk-client.yaml](api/desk-client.yaml), [docs/api/push-client.yaml](api/push-client.yaml)
+- **Supplementary:** [docs/core/channels.md](core/channels.md), [docs/api/goals.yaml](api/goals.yaml), [docs/api/platform.yaml](api/platform.yaml)
 - Product loop across goals, Desk, Brain, Forge, automations, external channel ingestion, and proactive notices.
 
 ## Client-core UX contract
 
 - **Primary:** [docs/design/cards.md](design/cards.md), [docs/design/chat.md](design/chat.md)
-- **Supplementary:** [docs/core/goals.md#questions-nobody-answers](core/goals.md#questions-nobody-answers), [docs/core/talk.md](core/talk.md), [docs/core/README.md#telegram-bridge-lina-telegram](core/README.md#telegram-bridge-lina-telegram), [docs/api/board-client.yaml](api/board-client.yaml), [docs/api/desk-client.yaml](api/desk-client.yaml), [docs/api/goals-client.yaml](api/goals-client.yaml), [docs/api/talk-client.yaml](api/talk-client.yaml), [docs/api/push-client.yaml](api/push-client.yaml)
+- **Supplementary:** [docs/core/goals.md#questions-nobody-answers](core/goals.md#questions-nobody-answers), [docs/core/talk.md](core/talk.md), [docs/core/README.md#telegram-bridge-lina-telegram](core/README.md#telegram-bridge-lina-telegram), [docs/api/talk.yaml](api/talk.yaml), [docs/api/goals.yaml](api/goals.yaml), [docs/api/world.yaml](api/world.yaml), [docs/api/permissions.yaml](api/permissions.yaml), [docs/api/platform.yaml](api/platform.yaml)
 - Visual card and chat layout rules in `docs/design/`; core-side completion, unanswered-question, kind-label, and input-normalization contracts in `docs/core/` and `docs/api/`.
 
 ## Runtime layout
@@ -42,13 +42,13 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 ## Core domains
 
 - **Primary:** [docs/core/talk.md](core/talk.md), [docs/core/goals.md](core/goals.md), [docs/core/pages.md](core/pages.md), [docs/core/channels.md](core/channels.md), [docs/core/world.md](core/world.md), [docs/core/permissions.md](core/permissions.md)
-- **Supplementary:** [docs/store.md#schemas](store.md#schemas), [docs/core/voice.md](core/voice.md), [docs/api/talk-client.yaml](api/talk-client.yaml), [docs/api/goals-client.yaml](api/goals-client.yaml)
+- **Supplementary:** [docs/store.md#schemas](store.md#schemas), [docs/core/voice.md](core/voice.md), [docs/api/talk.yaml](api/talk.yaml), [docs/api/goals.yaml](api/goals.yaml), [docs/api/world.yaml](api/world.yaml), [docs/api/permissions.yaml](api/permissions.yaml)
 - Logical module and schema contracts for `talk`, `goals`, `memory` (`pages.md`, `channels.md`), `world`, and `permissions`.
 
 ## Core domain rules
 
 - **Primary:** [docs/core/permissions.md](core/permissions.md), [docs/core/secrets.md](core/secrets.md), [docs/core/channels.md](core/channels.md)
-- **Supplementary:** [docs/core/README.md#shared-core-platform](core/README.md#shared-core-platform), [docs/core/pages.md](core/pages.md), [docs/design/cards.md#questions-and-approvals](design/cards.md#questions-and-approvals), [docs/api/settings-client.yaml](api/settings-client.yaml), [docs/api/push-client.yaml](api/push-client.yaml)
+- **Supplementary:** [docs/core/README.md#shared-core-platform](core/README.md#shared-core-platform), [docs/core/pages.md](core/pages.md), [docs/design/cards.md#questions-and-approvals](design/cards.md#questions-and-approvals), [docs/api/platform.yaml](api/platform.yaml), [docs/api/permissions.yaml](api/permissions.yaml)
 - Shared core platform separation, approval-floor and snapshot/undo rules, secret isolation and redaction, memory trust grades, lineage cascade, and `leave-out`/`roster` rules.
 
 ## Sessions and execution flow
@@ -60,7 +60,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 ## Nodes and workers
 
 - **Primary:** [docs/core/nodes.md](core/nodes.md)
-- **Supplementary:** [docs/api/nodes.yaml](api/nodes.yaml), [docs/core/secrets.md#worker-runs-and-current-limits](core/secrets.md#worker-runs-and-current-limits)
+- **Supplementary:** [docs/api/platform-node.yaml](api/platform-node.yaml), [docs/core/secrets.md#worker-runs-and-current-limits](core/secrets.md#worker-runs-and-current-limits)
 - `lina-node` join/poll protocol, placement, worker runs, confinement, leases, and pre-egress secret scanning.
 
 ## Built-in library

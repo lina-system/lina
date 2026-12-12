@@ -1,5 +1,5 @@
 openapi: 3.0.3
-info: {title: LINA work API, version: 0.1.0, description: LINA work API}
+info: {title: LINA goals API, version: 0.1.0, description: LINA goals API}
 servers: [{url: /api/lina}]
 paths:
   /goals/items:
@@ -50,26 +50,6 @@ paths:
       operationId: cancelSilentRun
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /decisions/{id}/undo:
-    post:
-      operationId: undoDecision
-      parameters: [{name: id, in: path, required: true, schema: {type: integer, format: int64}}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Undone'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /notices:
-    get:
-      operationId: listNotices
-      parameters: [{name: before, in: query, required: false, schema: {type: string, format: uuid}}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NoticeList'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /notices/read:
-    post:
-      operationId: markNoticesRead
-      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [through], properties: {through: {type: string, format: uuid}}}}}}
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NoticeUnread'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /notices/{id}/read:
-    post:
-      operationId: markNoticeRead
-      parameters: [{$ref: '#/components/parameters/Id'}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Notice'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /reports:
     servers: [{url: /api/lina}]
     get:
@@ -82,31 +62,6 @@ paths:
       operationId: getReport
       parameters: [{$ref: '#/components/parameters/Id'}, {name: version, in: query, required: false, schema: {type: integer, minimum: 1}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreReport'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /agents/{agent}/automations:
-    get:
-      operationId: listAutomations
-      parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
-      responses: {'200': {content: {application/json: {schema: {type: object, required: [automations], properties: {automations: {type: array, items: {$ref: '#/components/schemas/Automation'}}}}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
-  /agents/{agent}/automations/{id}:
-    delete:
-      operationId: removeAutomation
-      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
-      responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
-  /agents/{agent}/automations/{id}/pause:
-    post:
-      operationId: pauseAutomation
-      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
-  /agents/{agent}/automations/{id}/resume:
-    post:
-      operationId: resumeAutomation
-      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
-  /agents/{agent}/automations/{id}/run:
-    post:
-      operationId: runAutomation
-      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
   /runs/{run}/artifacts/{name}:
     servers: [{url: /api/lina}]
     get:
@@ -119,16 +74,100 @@ paths:
         '500': {$ref: '#/components/responses/ErrorResponse'}
         '502': {$ref: '#/components/responses/ErrorResponse'}
         '503': {$ref: '#/components/responses/ErrorResponse'}
+  /desk/tree:
+    get: {operationId: getDeskTree, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskTree'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}}
+  /desk/file:
+    get:
+      operationId: getDeskFile
+      parameters: [{$ref: '#/components/parameters/Repo'}, {$ref: '#/components/parameters/Path'}, {name: commit, in: query, required: false, schema: {type: string}}]
+      responses:
+        '200': {content: {'*/*': {schema: {type: string, format: binary}}, application/vnd.lina.large-file+json: {schema: {$ref: '#/components/schemas/LargeFile'}}}}
+        '400': {$ref: '#/components/responses/ForgeError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/UnknownRepoOrFile'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/ForgeError'}
+        '503': {$ref: '#/components/responses/ForgeError'}
+    put:
+      operationId: putDeskFile
+      parameters: [{$ref: '#/components/parameters/Repo'}, {$ref: '#/components/parameters/Path'}]
+      requestBody: {required: true, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+      responses:
+        '200': {$ref: '#/components/responses/Committed'}
+        '400': {$ref: '#/components/responses/ForgeError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '404': {$ref: '#/components/responses/UnknownRepo'}
+        '413': {$ref: '#/components/responses/ForgeError'}
+        '422': {$ref: '#/components/responses/ForgeError'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/ForgeError'}
+  /desk/large-file:
+    post:
+      operationId: saveDeskLargeFile
+      parameters: [{$ref: '#/components/parameters/Repo'}, {$ref: '#/components/parameters/Path'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/LargeFileAsk'}}}}
+      responses:
+        '200': {$ref: '#/components/responses/Committed'}
+        '202': {content: {application/json: {schema: {$ref: '#/components/schemas/Upload'}}}}
+        '400': {$ref: '#/components/responses/ForgeError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '404': {$ref: '#/components/responses/UnknownRepo'}
+        '413': {$ref: '#/components/responses/ForgeError'}
+        '422': {$ref: '#/components/responses/ForgeError'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/ForgeError'}
+        '503': {$ref: '#/components/responses/ForgeError'}
+  /desk/history:
+    get:
+      operationId: getDeskHistory
+      parameters: [{$ref: '#/components/parameters/Repo'}, {$ref: '#/components/parameters/Path'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskHistory'}}}}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/UnknownRepoOrFile'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
+  /desk/diff:
+    get:
+      operationId: getDeskDiff
+      parameters: [{$ref: '#/components/parameters/Repo'}, {$ref: '#/components/parameters/Path'}, {name: from, in: query, required: true, schema: {type: string}}, {name: to, in: query, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskDiff'}}}}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/UnknownRepoOrFile'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
+  /desk/accept:
+    post:
+      operationId: acceptDeskFile
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeskAccept'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ArtifactLookup'}}}}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/UnknownRepo'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /desk/lookup:
+    get:
+      operationId: getDeskLookup
+      parameters: [{$ref: '#/components/parameters/Repo'}, {$ref: '#/components/parameters/Path'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ArtifactLookup'}}}}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/UnknownRepo'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /desk/restore:
+    post:
+      operationId: restoreDeskFile
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeskRestore'}}}}
+      responses: {'200': {$ref: '#/components/responses/Committed'}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/UnknownRepoOrFile'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
+  /desk/search:
+    get:
+      operationId: searchDesk
+      parameters: [{name: q, in: query, required: true, schema: {type: string, minLength: 1}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskSearch'}}}}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
 components:
   parameters:
     Id: {name: id, in: path, required: true, schema: {type: string}}
     Client: {name: X-Lina-Client, in: header, required: true, description: 'The client that sends the words the owner typed. A client names itself once per build.', schema: {type: string, enum: [web, desktop, mobile, glasses, telegram, terminal]}}
     Board: {name: board, in: query, required: false, schema: {type: string}}
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
+    Path: {name: path, in: query, required: true, schema: {type: string}}
+    Repo: {name: repo, in: query, required: true, schema: {type: string}}
   headers:
     ETag: {schema: {type: string}}
   responses:
     ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    Committed: {content: {application/json: {schema: {$ref: '#/components/schemas/DeskCommit'}}}}
+    ForgeError: {description: 'A forge failure. On 502 the code is missing_repository when the forge has no repository of that name and the core cannot make one there, and forge_error when the forge cannot be reached.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    NotOwnerDevice: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    UnknownRepoOrFile: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    UnknownRepo: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
     LargeFile: {type: object, additionalProperties: false, required: [sha256, size, url, expires_at], properties: {sha256: {type: string}, size: {type: integer}, url: {type: string}, expires_at: {type: integer}}}
     CoreReportSummary:
@@ -137,13 +176,6 @@ components:
       required: [id, title, summary, agent, item_id, private, version, createdAt, updatedAt]
       properties: {id: {type: string}, title: {type: string}, summary: {type: string}, agent: {type: string}, item_id: {type: string, nullable: true}, private: {type: boolean}, version: {type: integer}, createdAt: {type: integer}, updatedAt: {type: integer}}
     CoreReportList: {type: object, additionalProperties: false, required: [reports], properties: {reports: {type: array, items: {$ref: '#/components/schemas/CoreReportSummary'}}}}
-    Notice:
-      type: object
-      additionalProperties: false
-      required: [id, agent, kind, sentence, data, item_id, at, read]
-      properties: {id: {type: string, format: uuid}, agent: {type: string}, kind: {type: string, enum: [word, secret_write, tool_failing, channel_failing, channel_silent]}, sentence: {type: string}, data: {type: object, nullable: true}, item_id: {type: string, format: uuid, nullable: true}, at: {type: integer}, read: {type: boolean}}
-    NoticeList: {type: object, additionalProperties: false, required: [notices, unread], properties: {notices: {type: array, items: {$ref: '#/components/schemas/Notice'}}, unread: {type: integer}}}
-    NoticeUnread: {type: object, additionalProperties: false, required: [unread], properties: {unread: {type: integer}}}
     ReportVersion: {type: object, additionalProperties: false, required: [version, at, title, summary], properties: {version: {type: integer}, at: {type: integer}, title: {type: string}, summary: {type: string}}}
     CoreReport:
       type: object
@@ -162,18 +194,6 @@ components:
         body: {type: string}
         shownVersion: {type: integer}
         versions: {type: array, items: {$ref: '#/components/schemas/ReportVersion'}}
-    Automation:
-      type: object
-      required: [id, kind, name, when, state, next_run, fires]
-      properties:
-        id: {type: string, format: uuid}
-        kind: {type: string, enum: [routine]}
-        name: {type: string}
-        when: {type: string}
-        state: {type: string, enum: ['on', 'off']}
-        next_run: {type: integer, nullable: true}
-        fires: {type: array, items: {type: object, required: [slot, missed, turn, at], properties: {slot: {type: integer}, missed: {type: integer}, turn: {type: string, format: uuid}, at: {type: integer}}}}
-    Undone: {type: object, additionalProperties: false, required: [decision, undone_by], properties: {decision: {type: integer, format: int64}, undone_by: {type: integer, format: int64}}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     Items: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Item'}}}}
     NewItem: {type: object, additionalProperties: false, required: [text], properties: {agent: {type: string}, text: {type: string}, due: {type: string, format: date, nullable: true}}}
@@ -298,3 +318,29 @@ components:
         at: {type: integer}
         pull_request: {type: string, nullable: true}
         artifacts: {type: array, items: {type: string}}
+    Artifact:
+      type: object
+      additionalProperties: false
+      required: [run, task, goal, repo, path, commit, kind]
+      properties: {run: {type: string, format: uuid}, task: {type: string, format: uuid}, goal: {type: string, format: uuid}, repo: {type: string}, path: {type: string}, commit: {type: string, nullable: true}, kind: {type: string, enum: [draft, final]}}
+    ArtifactLookup:
+      type: object
+      additionalProperties: false
+      required: [repo, path, artifacts, runs, tasks, goals]
+      properties: {repo: {type: string}, path: {type: string}, artifacts: {type: array, items: {$ref: '#/components/schemas/Artifact'}}, runs: {type: array, items: {type: string, format: uuid}}, tasks: {type: array, items: {type: string, format: uuid}}, goals: {type: array, items: {type: string, format: uuid}}}
+    DeskAccept: {type: object, additionalProperties: false, required: [repo, path], properties: {repo: {type: string}, path: {type: string}}}
+    DeskArea: {type: object, additionalProperties: false, required: [area, repos], properties: {area: {type: string}, repos: {type: array, items: {$ref: '#/components/schemas/DeskRepo'}}}}
+    DeskAuthor: {type: object, additionalProperties: false, required: [kind, name], properties: {kind: {type: string, enum: [person, agent]}, name: {type: string}}}
+    DeskCommit: {type: object, additionalProperties: false, required: [commit], properties: {commit: {type: string}}}
+    DeskDiff: {type: object, additionalProperties: false, required: [diff], properties: {diff: {type: string}}}
+    DeskEntry: {type: object, additionalProperties: false, required: [path, kind, changed_at], properties: {path: {type: string}, kind: {type: string, enum: [folder, file]}, changed_at: {type: integer}, size: {type: integer}, changed_by: {$ref: '#/components/schemas/DeskAuthor'}, goal: {$ref: '#/components/schemas/DeskGoal'}}}
+    DeskGoal: {type: object, additionalProperties: false, required: [id, title, started_at, state], properties: {id: {type: string, format: uuid}, title: {type: string}, started_at: {type: integer}, state: {type: string, enum: [open, done]}}}
+    DeskHistory: {type: object, additionalProperties: false, required: [versions], properties: {versions: {type: array, items: {$ref: '#/components/schemas/DeskVersion'}}}}
+    DeskHit: {type: object, additionalProperties: false, required: [repo, path, line, text], properties: {repo: {type: string}, path: {type: string}, line: {type: integer, nullable: true}, text: {type: string, nullable: true}}}
+    DeskRepo: {type: object, additionalProperties: false, required: [repo, entries], properties: {repo: {type: string}, entries: {type: array, items: {$ref: '#/components/schemas/DeskEntry'}}}}
+    DeskRestore: {type: object, additionalProperties: false, required: [repo, path, commit], properties: {repo: {type: string}, path: {type: string}, commit: {type: string}}}
+    DeskSearch: {type: object, additionalProperties: false, required: [hits], properties: {hits: {type: array, maxItems: 200, items: {$ref: '#/components/schemas/DeskHit'}}}}
+    DeskTree: {type: object, additionalProperties: false, required: [areas, inbox], properties: {areas: {type: array, items: {$ref: '#/components/schemas/DeskArea'}}, inbox: {$ref: '#/components/schemas/DeskRepo'}, brain: {$ref: '#/components/schemas/DeskRepo'}}}
+    DeskVersion: {type: object, additionalProperties: false, required: [commit, at, author, message], properties: {commit: {type: string}, at: {type: integer}, author: {$ref: '#/components/schemas/DeskAuthor'}, message: {type: string}}}
+    LargeFileAsk: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
+    Upload: {type: object, additionalProperties: false, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
