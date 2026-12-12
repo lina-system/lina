@@ -1,0 +1,158 @@
+{
+  "secret-delete": {
+    "target": "mail",
+    "code": "secret_delete",
+    "data": {
+      "title": "mail",
+      "vault": "test-vault"
+    },
+    "words": {
+      "action": "비밀 정보 삭제",
+      "about": "mail",
+      "command": false,
+      "beside": [
+        "test-vault"
+      ],
+      "text": "비밀 정보 삭제 · mail · test-vault"
+    }
+  },
+  "secret-share": {
+    "target": "mail",
+    "code": "secret_share",
+    "data": {
+      "title": "mail",
+      "vault": "test-vault",
+      "addresses": [
+        "mira.ops"
+      ],
+      "expires_in": 604800,
+      "once": true
+    },
+    "words": {
+      "action": "비밀 정보 공유",
+      "about": "mail",
+      "command": false,
+      "beside": [
+        "test-vault",
+        "mira.ops",
+        "7일 유효",
+        "한 번만 열림"
+      ],
+      "text": "비밀 정보 공유 · mail · test-vault · mira.ops · 7일 유효 · 한 번만 열림"
+    }
+  },
+  "find-delete": {
+    "target": "find . -maxdepth 1 -name no-such-file -delete; echo approved-run",
+    "code": "find_delete",
+    "words": {
+      "action": "찾은 파일 삭제",
+      "about": "find . -maxdepth 1 -name no-such-file -delete; echo approved-run",
+      "command": true,
+      "beside": [],
+      "text": "찾은 파일 삭제 · find . -maxdepth 1 -name no-such-file -delete; echo approved-run"
+    }
+  },
+  "ssh-delete": {
+    "target": "ssh build-host 'rm -rf ~/work/tmp/x'",
+    "code": "recursive_delete",
+    "data": {
+      "host": "build-host",
+      "lasts": "conversation",
+      "codes": [
+        "recursive_delete"
+      ]
+    },
+    "words": {
+      "action": "폴더째 삭제",
+      "about": "ssh build-host 'rm -rf ~/work/tmp/x'",
+      "command": true,
+      "beside": [
+        "build-host",
+        "이 대화 동안"
+      ],
+      "text": "폴더째 삭제 · ssh build-host 'rm -rf ~/work/tmp/x' · build-host · 이 대화 동안"
+    }
+  },
+  "ssh-delete-restart": {
+    "target": "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'",
+    "code": "recursive_delete",
+    "data": {
+      "host": "build-host",
+      "lasts": "conversation",
+      "codes": [
+        "recursive_delete",
+        "system_service"
+      ]
+    },
+    "words": {
+      "action": "폴더째 삭제",
+      "about": "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'",
+      "command": true,
+      "beside": [
+        "서비스 중지",
+        "build-host",
+        "이 대화 동안"
+      ],
+      "text": "폴더째 삭제 · ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web' · 서비스 중지 · build-host · 이 대화 동안"
+    }
+  },
+  "old-key": {
+    "target": "old-key",
+    "code": "secret_delete",
+    "data": {
+      "title": "old-key",
+      "vault": "home"
+    },
+    "words": {
+      "action": "비밀 정보 삭제",
+      "about": "old-key",
+      "command": false,
+      "beside": [
+        "home"
+      ],
+      "text": "비밀 정보 삭제 · old-key · home"
+    }
+  },
+  "backup-key": {
+    "target": "backup-key",
+    "code": "secret_share",
+    "data": {
+      "title": "backup-key",
+      "vault": "home",
+      "addresses": [
+        "backup.example.com"
+      ],
+      "once": true
+    },
+    "words": {
+      "action": "비밀 정보 공유",
+      "about": "backup-key",
+      "command": false,
+      "beside": [
+        "home",
+        "backup.example.com",
+        "한 번만 열림"
+      ],
+      "text": "비밀 정보 공유 · backup-key · home · backup.example.com · 한 번만 열림"
+    }
+  },
+  "family-mail": {
+    "target": "가족",
+    "code": "mail_send",
+    "data": {
+      "title": "백업 점검 결과",
+      "addresses": [
+        "가족"
+      ]
+    },
+    "words": {
+      "action": "메일 보내기",
+      "about": "백업 점검 결과",
+      "command": false,
+      "beside": [
+        "가족"
+      ],
+      "text": "메일 보내기 · 백업 점검 결과 · 가족"
+    }
+  }
+}

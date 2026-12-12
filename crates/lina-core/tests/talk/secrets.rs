@@ -248,7 +248,8 @@ async fn secrets_share_reject_and_delete_approve_cards() {
         assert!(
             cards[0]["title"] == "secret_delete"
                 && cards[0]["todo"]["approval"]
-                    == json!({"target": "mail", "code": "secret_delete", "data": data})
+                    == json!({"target": "mail", "code": "secret_delete", "data": data,
+                        "words": {"action": "비밀 정보 삭제", "about": "mail", "command": false, "beside": [VAULT], "text": format!("비밀 정보 삭제 · mail · {VAULT}")}})
         );
         assert!(uses(&db).await.is_empty());
         ans_ok(&core, vs(&cards[0], "id"), json!({"option": "approve"})).await;

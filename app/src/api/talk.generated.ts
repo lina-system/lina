@@ -165,6 +165,7 @@ export interface components {
                 text?: string;
                 timestamp: number | null;
                 tools?: components["schemas"]["UsedTool"][];
+                words?: components["schemas"]["ApprovalWords"];
             }[];
             reply?: {
                 content: string;
@@ -182,6 +183,13 @@ export interface components {
             };
             /** @enum {string} */
             event: "talk.started";
+        };
+        ApprovalWords: {
+            about?: string;
+            action: string;
+            beside: string[];
+            command: boolean;
+            text: string;
         };
         AssistantCompletedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
