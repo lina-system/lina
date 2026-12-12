@@ -857,6 +857,53 @@ async fn a_failed_wake_keeps_the_persons_words_for_the_next() {
     check_single_tell(&m, &s, conv, 4, &["failed", "complete"]).await;
 }
 
+/// A goal's turn fails as a chat turn does: a refusal that repeats the request keeps its status and its cause, and
+/// the repeated text reaches no stored error, not the reason of the question a stuck goal opens, and no later request.
+#[tokio::test]
+async fn a_refused_goal_turn_keeps_its_status_and_not_the_providers_text() {
+    const SAID: &str = "MADE-UP-REPEATED-VALUE";
+    let statuses = [401u16, 404, 422];
+    let (db, s) = store("goal_wake_refused").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
+    let mut wakes = statuses.into_iter();
+    let m = Magpie::answering(move |req| match (session(req), wakes.next()) {
+        ("goal", Some(status)) => {
+            let body = json!({"error": {"message": format!("Refused the value {SAID}")}});
+            Reply::Status(status, body.to_string())
+        }
+        _ => text("The search for chair vendors made no progress."),
+    });
+    let _core = driver(&db, &m);
+    // Three wakes that changed nothing leave the goal stuck, and its question gives the last failure as the reason.
+    let q = "SELECT what, why FROM goals.todos WHERE goal_id = $1 AND what = 'stuck'";
+    until("the stuck goal asked nothing", async || {
+        !srows2::<String, String>(&s, "alpha", q, &[&goal.0])
+            .await
+            .is_empty()
+    })
+    .await;
+    let asked_of_the_person: Vec<(String, String)> = srows2(&s, "alpha", q, &[&goal.0]).await;
+    let (_, why) = &asked_of_the_person[0];
+    assert!(why.contains("HTTP 422") && !why.contains(SAID), "{why}");
+    let q = "SELECT error, cause FROM talk.turns WHERE conversation_id = $1 ORDER BY seq";
+    let kept: Vec<(String, String)> = srows2(&s, "alpha", q, &[&conv]).await;
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    for ((error, cause), status) in kept.iter().zip(statuses) {
+        assert!(
+            cause == "refused"
+                && error.contains(&format!("HTTP {status}"))
+                && !error.contains(SAID),
+            "{cause} {error}"
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        m.requests()
+            .iter()
+            .all(|r| !r.body.to_string().contains(SAID))
+    );
+}
+
 #[tokio::test]
 async fn words_wake_a_failing_goal_three_times_then_wait_for_the_next() {
     let (_db, s, _g, conv, m, core) = tell_init("goal_tell_tries", |g| {
