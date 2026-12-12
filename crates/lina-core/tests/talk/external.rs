@@ -94,7 +94,7 @@ fn ext_line(page: Option<&str>, who: Option<&str>, text: &str, u: &str) -> Line 
 }
 
 fn keep_msgs(db_name: &str, msgs: &[Value]) -> (Database, PathBuf) {
-    let (db, sp) = (support::database(db_name), spool(db_name));
+    let (db, sp) = (database(db_name), spool(db_name));
     if !msgs.is_empty() {
         for (i, m) in msgs.iter().enumerate() {
             append(&sp, (i + 1) as u32, m.clone());
