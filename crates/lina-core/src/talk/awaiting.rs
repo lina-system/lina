@@ -5,7 +5,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Opener, Turn, queue, words};
+use super::{Opener, Said, Turn, queue, words};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 
@@ -113,9 +113,7 @@ pub(crate) async fn extra(
                 &row,
                 conversation,
                 Uuid::new_v4(),
-                Opener::Note,
-                WORDS,
-                &[],
+                Said::Core(Opener::Note, WORDS),
                 native,
             )
             .await?;
