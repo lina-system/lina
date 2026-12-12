@@ -1,18 +1,28 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { W } from "../words";
 
 export type Content = Blob | string;
-export const PreviewStatus = ({ state }: { state: "loading" | "drawn" | "failed" }) =>
-  state === "loading" ? <p class="empty">{W.loading}</p> : state === "failed" ? <p class="empty">{W.readFailed()}</p> : null;
+export const RetryPreview = createContext<(() => void) | null>(null);
+export type PreviewState = "loading" | "drawn" | "failed" | "missing" | "no-url";
 
-export class ContentError extends Error {
-  constructor(readonly status: number) { super(String(status)); }
+export function readFailure(error: unknown): "missing" | "failed" {
+  const status = error && typeof error === "object" && "status" in error ? error.status : null;
+  return status === 404 || status === 410 ? "missing" : "failed";
+}
+
+export function PreviewStatus({ state }: { state: PreviewState }) {
+  const reload = useContext(RetryPreview);
+  if (state === "drawn") return null;
+  if (state === "loading") return <p class="empty">{W.loading}</p>;
+  const message = state === "no-url" ? W.missingFileUrl : state === "missing" ? W.notFound : W.readFailed();
+  return <p class="empty">{message} {reload && <button type="button" class="text-button" onClick={reload}>{W.retry}</button>}</p>;
 }
 
 export async function fetchContent(content: Content): Promise<Blob | Response> {
   if (typeof content !== "string") return content;
-  const response = await fetch(content);
-  if (!response.ok) throw new ContentError(response.status);
+  const response = await fetch(content, { credentials: "omit" });
+  if (!response.ok) throw Object.assign(new Error(String(response.status)), { status: response.status });
   return response;
 }
 

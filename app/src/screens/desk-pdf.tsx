@@ -1,10 +1,10 @@
 import type { PDFDocumentLoadingTask } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { PreviewStatus } from "./desk-media";
+import { PreviewStatus, readFailure, type PreviewState } from "./desk-media";
 
 export function PdfPages({ content }: { content: Blob | string }) {
-  const pages = useRef<HTMLDivElement>(null), [state, setState] = useState<"loading" | "drawn" | "failed">("loading");
+  const pages = useRef<HTMLDivElement>(null), [state, setState] = useState<PreviewState>("loading");
   useEffect(() => {
     const holder = pages.current!;
     let live = true, task: PDFDocumentLoadingTask | null = null;
@@ -23,7 +23,7 @@ export function PdfPages({ content }: { content: Blob | string }) {
         if (live) holder.append(canvas);
       }
     };
-    void draw().then(() => live && setState("drawn"), () => live && setState("failed"));
+    void draw().then(() => live && setState("drawn"), (error: unknown) => live && setState(readFailure(error)));
     return () => { live = false; void task?.destroy(); holder.replaceChildren(); };
   }, [content]);
   return <><div class="desk-pdf" ref={pages} /><PreviewStatus state={state} /></>;

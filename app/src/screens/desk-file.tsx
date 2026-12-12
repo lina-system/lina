@@ -5,7 +5,7 @@ import { kindLabel, previewOf, sizeLabel } from "../model/desk";
 import { blockFence } from "../report/blocks";
 import { useApp } from "../ui/parts";
 import { SEP, W } from "../words";
-import { AudioPreview, ContentError, fetchContent, PreviewStatus, useAddress, VideoPreview, type Content } from "./desk-media";
+import { AudioPreview, fetchContent, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
 import { Header } from "./details";
@@ -36,24 +36,19 @@ function FileView({ path, read, reload }: FileProps & { reload: () => void }) {
   return (
     <article class="detail desk-file" data-testid="screen-file">
       <Header title={name} line={file?.ok ? [sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP) : null} />
-      <FilePreview file={file} name={name} reload={reload} />
+      <RetryPreview.Provider value={reload}><FilePreview file={file} name={name} /></RetryPreview.Provider>
     </article>
   );
 }
 
-function ReadError({ status, reload }: { status: number | "no-url"; reload: () => void }) {
-  const message = status === "no-url" ? W.missingFileUrl : status === 404 || status === 410 ? W.notFound : W.readFailed();
-  return <p class="empty">{message} <button type="button" class="text-button" onClick={reload}>{W.retry}</button></p>;
-}
-
-function FilePreview({ file, name, reload }: { file: DeskFile | null; name: string; reload: () => void }) {
+function FilePreview({ file, name }: { file: DeskFile | null; name: string }) {
   if (!file) return <PreviewStatus state="loading" />;
-  if (!file.ok) return <ReadError status={file.status} reload={reload} />;
+  if (!file.ok) return <PreviewStatus state={readFailure(file)} />;
   const preview = previewOf(name);
   if (!preview) return <p class="empty">{W.unsupportedPreview}</p>;
   const content = file.kind === "bytes" ? file.blob : file.url;
-  if (!content) return <ReadError status="no-url" reload={reload} />;
-  if (preview === "text" || preview === "markdown") return <TextPreview content={content} markdown={preview === "markdown"} reload={reload} />;
+  if (!content) return <PreviewStatus state="no-url" />;
+  if (preview === "text" || preview === "markdown") return <TextPreview content={content} markdown={preview === "markdown"} />;
   if (preview === "image") return <ImagePreview name={name} content={content} />;
   if (preview === "pdf") return <PdfPages content={content} />;
   if (preview === "audio") return <AudioPreview content={content} />;
@@ -63,18 +58,17 @@ function FilePreview({ file, name, reload }: { file: DeskFile | null; name: stri
 
 const RULES: DocRules = { fence: blockFence((l) => docBlocks(l, RULES)), image: (i, k) => <span key={k}>{i.alt}</span>, gallery: (imgs, k) => <span key={k}>{imgs}</span> };
 
-function TextPreview({ content, markdown, reload }: { content: Content; markdown: boolean; reload: () => void }) {
-  const [read, setRead] = useState<{ text: string } | { status: number } | null>(null);
+function TextPreview({ content, markdown }: { content: Content; markdown: boolean }) {
+  const [read, setRead] = useState<{ text: string } | { state: "loading" | "missing" | "failed" }>({ state: "loading" });
   useEffect(() => {
     let live = true;
     void fetchContent(content).then((r) => r.text()).then(
       (text) => live && setRead({ text }),
-      (error: unknown) => live && setRead({ status: error instanceof ContentError ? error.status : 0 }),
+      (error: unknown) => live && setRead({ state: readFailure(error) }),
     );
     return () => { live = false; };
   }, [content]);
-  if (!read) return <PreviewStatus state="loading" />;
-  if ("status" in read) return <ReadError status={read.status} reload={reload} />;
+  if ("state" in read) return <PreviewStatus state={read.state} />;
   return markdown ? <div class="md report-body">{docBlocks(read.text, RULES)}</div> : <pre class="desk-text">{read.text}</pre>;
 }
 

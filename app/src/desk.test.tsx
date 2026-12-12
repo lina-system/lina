@@ -66,6 +66,18 @@ test.each([404, 410, 403, 503])("retry gets a fresh address after a temporary te
   await view.findByText("Fresh text");
 });
 
+test("an unavailable Office download can be retried without app credentials", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  source.deskFile = async () => ({ ok: true, kind: "large", size: 42, url: "/download" });
+  const download = vi.fn(async () => new Response("", { status: 410 }));
+  vi.stubGlobal("fetch", download);
+  const view = await openApp("#/desk/inbox/sheet.xlsx", { source });
+  await view.findByText("찾을 수 없음");
+  expect(download).toHaveBeenCalledExactlyOnceWith("/download", { credentials: "omit" });
+  fireEvent.click(await view.findByRole("button", { name: "다시 시도" }));
+  await waitFor(() => expect(download).toHaveBeenCalledTimes(2));
+});
+
 test("a temporary address is expired only when the response date confirms it", async () => {
   const expires = 1_750_000_000;
   for (const offset of [-1, 0, 1, null]) {
