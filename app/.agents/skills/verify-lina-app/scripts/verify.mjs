@@ -1929,6 +1929,40 @@ const drivers = {
     });
   },
 
+  async search(page, step) {
+    const wide = page.viewportSize().width >= 900, palette = page.getByTestId("search-palette");
+    const find = async (query, expected) => {
+      await openApp(page, "");
+      const field = page.getByTestId("chat-search");
+      await field.waitFor({ state: "visible" });
+      if (wide) await page.keyboard.press("Meta+k"); else await field.click();
+      const input = palette.getByRole("textbox", { name: "검색" });
+      await input.waitFor({ state: "visible" });
+      check(await input.evaluate((el) => document.activeElement === el), "the search field has no focus");
+      await input.fill(query);
+      for (const [kind, title] of expected) {
+        const heading = palette.locator('[data-testid=work-group][data-kind="' + kind + '"]');
+        await heading.waitFor({ state: "visible" });
+        check((await heading.innerText()).trim(), "empty " + kind + " heading");
+        await row(kind, title).waitFor({ state: "visible" });
+      }
+      return palette.getByTestId("search-row").allInnerTexts();
+    };
+    const row = (kind, title) => palette.locator('[data-testid=search-row][data-kind="' + kind + '"]').filter({ hasText: title });
+    const backup = [["goal", "백업 주기 점검"], ["task", "백업: 지난 기록 살펴보기"], ["task", "백업: 복구 연습 준비하기"], ["result", "지난 한 달 기록을 살펴봄"], ["file", "백업 기록 요약"]];
+    for (const [query, kind, title, id] of [["백업", "task", "백업: 지난 기록 살펴보기", "k-105"], ["검색", "goal", "검색 속도 개선", "G5"], ["검색", "card", "자주 쓰는 검색어 열 개 확인 필요", "T12"], ["문구 확인", "todo", "공지 문구 확인", "T3"]]) {
+      await step("search for " + query + " and open the " + kind, async () => {
+        await find(query, [[kind, title]]);
+        await row(kind, title).click();
+        await palette.waitFor({ state: "detached" });
+        await page.waitForFunction((item) => location.hash.includes(item), id);
+        await page.getByTestId(kind === "goal" ? "screen-goal" : "screen-item").filter({ hasText: title }).waitFor({ state: "visible" });
+        return hashOf(page);
+      });
+    }
+    await step("check the groups for 백업", async () => (await find("백업", backup)).join(" / "));
+  },
+
   async install(page, step) {
     await step("open the app", async () => {
       await openApp(page, "#/");
