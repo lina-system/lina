@@ -36,12 +36,13 @@ const GRACE: Duration = Duration::from_secs(5);
 const PIPE: usize = 64 * 1024;
 const RESULT_MAX: usize = 64 * 1024;
 const LOG_TAIL: u64 = 16 * 1024;
-const PUSH_LIMIT: Duration = Duration::from_secs(600);
 const LIMIT_WAIT_SECS: i64 = 3600;
 
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub push_every: Duration,
+    /// A push the core allowed ends or is given up within this, so the core knows when it can no longer land.
+    pub push_within: Duration,
     pub wall: Duration,
     pub disk: u64,
 }
@@ -295,10 +296,11 @@ enum Ending {
 }
 
 /// Pushes only while the core answers that the run holds its branch (lina#600): not after the person took it over,
-/// and not while the core cannot be asked. The core is told each commit pushed.
+/// and not while the core cannot be asked. An allowed push ends or is killed within `push_within`, and the core is told
+/// it ended and the commit pushed; a push dropped with the run (a stop) tells nothing, and its window runs out.
 async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File, secrets: &[Handed]) -> Option<Leak> {
     let before = checkout.pushed();
-    match gate.core.may_push(gate.held, before.as_deref()).await {
+    match gate.core.may_push(gate.held, before.as_deref(), gate.within).await {
         Ok(true) => {}
         Ok(false) => {
             note(log, "the push was not made: the run does not hold its branch any more");
@@ -309,12 +311,14 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File, secrets: &[Handed
             return None;
         }
     }
-    let leak = checkout.push(log, secrets).await;
-    let after = checkout.pushed();
-    if after != before
-        && let Err(e) = gate.core.may_push(gate.held, after.as_deref()).await
-    {
-        note(log, format_args!("the core was not told the commit pushed: {e}"));
+    let leak = time::timeout(gate.within, checkout.push(log, secrets))
+        .await
+        .unwrap_or_else(|_| {
+            note(log, "the push did not end in its time; it is given up");
+            None
+        });
+    if let Err(e) = gate.core.pushed(gate.held, checkout.pushed().as_deref()).await {
+        note(log, format_args!("the core was not told the push ended: {e}"));
     }
     leak
 }
@@ -323,6 +327,7 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File, secrets: &[Handed
 struct Gate<'a> {
     core: &'a Core,
     held: Held,
+    within: Duration,
 }
 
 async fn pushes(
@@ -712,7 +717,6 @@ async fn watch(
         if report.leak.is_none() {
             tokio::select! {
                 leak = push(gate, checkout, &folder.log, secrets) => report.leak = leak,
-                () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
                 _ = &mut *stop => return None,
             }
         }
@@ -777,7 +781,11 @@ pub async fn drive(
         run: given.run,
         claim: given.claim,
     };
-    let gate = Gate { core, held };
+    let gate = Gate {
+        core,
+        held,
+        within: limits.push_within,
+    };
     let mut report = watch(
         gate,
         &folder,

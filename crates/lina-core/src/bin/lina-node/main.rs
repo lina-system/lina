@@ -39,12 +39,13 @@ const USAGE: &str = "\
 usage: lina-node --version
        lina-node join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
                         [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
-       lina-node run [<folder>] [--push-every <seconds>] [--wall <seconds>]
+       lina-node run [<folder>] [--push-every <seconds>] [--push-within <seconds>] [--wall <seconds>]
                         [--update-every <seconds>] [--retry-every <seconds>] [--disk <GiB>]
        lina-node fetch [--disk <GiB>] <pointer path | sha256>";
 
 const DEFAULT_LIMITS: Limits = Limits {
     push_every: Duration::from_secs(600),
+    push_within: Duration::from_secs(600),
     wall: Duration::from_secs(12 * 60 * 60),
     disk: 50,
 };
@@ -489,6 +490,7 @@ async fn dispatch(args: &[String]) -> Result<(), Error> {
                 match flag.as_str() {
                     "--disk" => limits.disk = gib(val).ok_or(Error::Usage)?,
                     "--push-every" => limits.push_every = seconds(val).ok_or(Error::Usage)?,
+                    "--push-within" => limits.push_within = seconds(val).ok_or(Error::Usage)?,
                     "--wall" => limits.wall = seconds(val).ok_or(Error::Usage)?,
                     "--update-every" => every.update = seconds(val).ok_or(Error::Usage)?,
                     "--retry-every" => every.retry = seconds(val).ok_or(Error::Usage)?,

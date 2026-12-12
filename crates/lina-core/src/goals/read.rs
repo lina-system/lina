@@ -62,7 +62,9 @@ macro_rules! item_select {
                         FROM goals.tasks WHERE goal_id = g.goal_id) n
                     WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
-                    'branch_holder', t.branch_holder,
+                    -- A push the core allowed before the person took the branch may still land: theirs once it ended.
+                    'branch_holder', CASE WHEN t.branch_holder = 'owner' AND EXISTS (SELECT FROM goals.runs p
+                            WHERE p.task_id = t.task_id AND p.push_until > now()) THEN 'taking' ELSE t.branch_holder END,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', r.line,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name,

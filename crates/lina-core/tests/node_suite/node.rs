@@ -896,8 +896,8 @@ async fn a_run_that_names_its_result_as_an_artifact_keeps_no_artifact_of_that_na
 }
 
 #[tokio::test]
-async fn a_run_pushes_nothing_once_the_person_holds_its_branch_and_the_run_after_starts_from_their_commit() {
-    const WORK: &str = "if [ -f owner.txt ]; then\n  test ! -f left.txt; echo two > two.txt; git add two.txt; git commit -qm two\nelse\n  echo first > first.txt; git add first.txt; git commit -qm first\n  while [ ! -f ../go ]; do sleep 0.1; done\n  echo left > left.txt; git add left.txt; git commit -qm left; touch ../left; sleep 20\nfi\n";
+async fn a_push_under_way_when_the_person_takes_the_branch_never_lands_and_the_run_after_starts_from_their_commit() {
+    const WORK: &str = "if [ -f owner.txt ]; then\n  test ! -f left.txt; echo two > two.txt; git add two.txt; git commit -qm two\nelse\n  echo first > first.txt; git add first.txt; git commit -qm first\n  while [ ! -f ../go ]; do sleep 0.1; done\n  echo left > left.txt; git add left.txt; git commit -qm left; sleep 20\nfi\n";
     let h = Harness::with_args("runner_branch_held", &["--lease", LEASE]).await;
     let origin = lina_node::origin(&h.scratch.0);
     let kind = TaskKind::Code {
@@ -906,26 +906,39 @@ async fn a_run_pushes_nothing_once_the_person_holds_its_branch_and_the_run_after
     };
     let (_, task, first) = queued_task(&h, kind, WORK).await;
     let (_, token) = h.join("here").await;
-    let _runner = h.runner("here", &token, 1, &["--push-every", "1"]);
+    let _runner = h.runner("here", &token, 1, &["--push-every", "1", "--push-within", "3"]);
     let branch = format!("lina/{}", task.0);
     let pushed = eventually("branch not pushed", async || {
         lina_node::tip(&origin, &branch)
     })
     .await;
-    // Pushes that reach the origin while it is closed are turned away, so none is on its way when the person takes
-    // the branch; every push after that is the node's own choice.
-    let closed = h.dir("closed");
+    // The origin holds the next push until it is told, so that push is under way when the person takes the branch.
+    let (folder, hold) = (h.task_dir("here", task), h.dir("hold"));
     let receive = origin.join("hooks/pre-receive");
-    fs::write(&receive, format!("#!/bin/sh\n! test -f '{}'\n", closed.display())).unwrap();
+    fs::write(&hold, "").unwrap();
+    fs::write(
+        &receive,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nwhile [ -f '{}' ]; do sleep 0.1; done\n",
+            folder.join("hook.pid").display(),
+            hold.display()
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&receive, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(&closed, "").unwrap();
-    let folder = h.task_dir("here", task);
     fs::write(folder.join("go"), "").unwrap();
-    eventually("nothing left unpushed", async || folder.join("left").exists().then_some(())).await;
+    pid_from(&folder.join("hook.pid")).await;
 
-    let taken = h.shared(async |tx| goals::branch_take_over(tx, task).await).await;
-    assert_eq!(taken, goals::Moved::Moved);
-    fs::remove_file(&closed).unwrap();
+    let holder = async || {
+        let item = h.shared(async |tx| goals::item(tx, task.0, Duration::ZERO).await).await.unwrap();
+        serde_json::to_value(item).unwrap()["task"]["branch_holder"].clone()
+    };
+    let take = h.shared(async |tx| goals::branch_take_over(tx, task).await).await;
+    assert_eq!((take, holder().await), (goals::Moved::Moved, json!("taking")));
+    let early = h.shared(async |tx| goals::branch_hand_back(tx, task).await).await;
+    assert_eq!(early, goals::Moved::Refused);
+    eventually("the person never holds the branch", async || (holder().await == json!("owner")).then_some(())).await;
+    fs::remove_file(&hold).unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(lina_node::tip(&origin, &branch), Some(pushed.clone()));
     assert_eq!(run_info(&h.store, first).await.0, "cancelled");

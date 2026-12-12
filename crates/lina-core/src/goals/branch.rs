@@ -1,6 +1,8 @@
 //! A code task's branch as the person's client reads it (lina#600): its repository, its name, the commit a run last
 //! pushed, and the command that opens that commit on the person's own Mac.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -17,12 +19,18 @@ const LIVE: &str = "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state I
 const HANDABLE: &str = "SELECT t.brief, t.tool FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $1 AND t.branch_holder = 'owner' AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
       AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id
-                      AND r.state IN ('queued', 'running', 'checking', 'unverified'))";
+                      AND (r.state IN ('queued', 'running', 'checking', 'unverified') OR r.push_until > now()))";
 const HAND: &str = "UPDATE goals.tasks SET branch_holder = 'run' WHERE task_id = $1";
-const PUSHING: &str = "SELECT r.head FROM goals.runs r JOIN goals.tasks t USING (task_id)
+const PUSHING: &str = "SELECT r.head, t.goal_id FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND t.branch_holder = 'run' FOR UPDATE OF r";
-const PUSHED: &str = "UPDATE goals.runs SET head = $2 WHERE run_id = $1 RETURNING (SELECT goal_id FROM goals.tasks t
-    WHERE t.task_id = goals.runs.task_id)";
+const WINDOW: &str = "UPDATE goals.runs SET head = coalesce($2, head), push_claim = claim,
+    push_until = now() + make_interval(secs => $3) WHERE run_id = $1";
+/// The claim of the window, not of the run: a run the person took the branch from was cancelled and has no claim.
+const PUSHED: &str = "WITH ended AS (SELECT r.run_id, r.head FROM goals.runs r WHERE r.run_id = $1 AND r.push_claim = $2
+        FOR UPDATE)
+    UPDATE goals.runs r SET head = coalesce($3, r.head), push_until = NULL, push_claim = NULL
+    FROM ended, goals.tasks t WHERE r.run_id = ended.run_id AND t.task_id = r.task_id
+    RETURNING t.goal_id, t.task_id, t.branch_holder = 'owner', ended.head IS DISTINCT FROM r.head";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Moved {
@@ -73,23 +81,45 @@ pub async fn branch_hand_back(tx: &Transaction<'_>, task: TaskId) -> Result<Move
     Ok(Moved::Moved)
 }
 
-/// Whether the run that holds `claim` may push to its branch now. `head` is the commit the run pushed last, kept as
-/// the run's head. A run the person took the branch from was cancelled, so its claim answers `false`.
+/// Whether the run that holds `claim` may push to its branch now; if so it opens a push window of `window`, within
+/// which the node ends or gives up the push. `head` is the commit the run pushed last, kept as the run's head. A run
+/// the person took the branch from was cancelled, so its claim answers `false`.
 pub async fn run_may_push(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    head: Option<&str>,
+    window: Duration,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let Some(row) = tx.query_opt(PUSHING, &[&run.0, &claim.0]).await? else {
+        return Ok(false);
+    };
+    tx.execute(WINDOW, &[&run.0, &head, &window.as_secs_f64()]).await?;
+    if head.is_some_and(|h| row.get::<_, Option<&str>>(0) != Some(h)) {
+        emit(tx, Kind::Run, run.0, Some(row.get(1))).await?;
+    }
+    Ok(true)
+}
+
+/// The node's word that the push of the window given to `claim` ended, landed or not, with the commit the run's
+/// branch is at as far as the node knows. It closes the window, so the person's hold of the branch is settled.
+pub async fn run_pushed(
     tx: &Transaction<'_>,
     run: RunId,
     claim: Claim,
     head: Option<&str>,
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
-    let Some(row) = tx.query_opt(PUSHING, &[&run.0, &claim.0]).await? else {
+    let Some(row) = tx.query_opt(PUSHED, &[&run.0, &claim.0, &head]).await? else {
         return Ok(false);
     };
-    if let Some(head) = head
-        && row.get::<_, Option<&str>>(0) != Some(head)
-    {
-        let goal: Uuid = tx.query_one(PUSHED, &[&run.0, &head]).await?.get(0);
+    let (goal, task): (Uuid, Uuid) = (row.get(0), row.get(1));
+    if row.get::<_, bool>(3) {
         emit(tx, Kind::Run, run.0, Some(goal)).await?;
+    }
+    if row.get::<_, bool>(2) {
+        emit(tx, Kind::Task, task, Some(goal)).await?;
     }
     Ok(true)
 }

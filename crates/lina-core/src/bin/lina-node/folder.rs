@@ -215,6 +215,34 @@ async fn git(dir: &Path, log: &File, name: &str, args: &[&str]) -> Result<(), Se
     wait_git_logged(spawned, name).await
 }
 
+/// A push the core allowed must not land after the window it was given (lina#600): the node kills it at the end of
+/// the window, and on Linux the kernel kills it when the node itself dies.
+async fn git_push(dir: &Path, log: &File, args: &[&str]) -> Result<(), SetUp> {
+    let mut cmd = command(dir);
+    dies_with_node(&mut cmd);
+    let spawned = cmd
+        .arg("push")
+        .args(args)
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .spawn();
+    wait_git_logged(spawned, "push").await
+}
+
+#[cfg(target_os = "linux")]
+fn dies_with_node(cmd: &mut Command) {
+    // SAFETY: the closure makes one system call and allocates nothing between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))
+                .map_err(io::Error::from)
+        })
+    };
+}
+
+#[cfg(not(target_os = "linux"))]
+fn dies_with_node(_: &mut Command) {}
+
 async fn wait_git_output(child: io::Result<tokio::process::Child>) -> io::Result<Output> {
     let child = child?;
     let mut group = Group::of(&child);
@@ -586,7 +614,7 @@ impl Checkout {
             }
         };
         let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
-        if let Err(e) = git(seal.dir(), log, "push", &args).await {
+        if let Err(e) = git_push(seal.dir(), log, &args).await {
             note(log, e);
             return None;
         }

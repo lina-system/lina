@@ -2,14 +2,22 @@
 -- 'owner' after the person took it over to work on it on their own Mac. While the person holds it no run is queued for
 -- the task and no run may push to it; handing it back sets 'run' again and queues a run started by the person
 -- (started_by 'person'), which starts from the branch as the person left it.
+-- A push the core allowed may still land after the person took the branch, so it holds the person off until it ends:
+-- push_until is the end of the window the node was given for its push (the node gives up the push by then) and
+-- push_claim the claim it was given to; the node's report that the push ended clears both, also after the run was
+-- cancelled. While a task's run has an open window the person's hold reads 'taking', not 'owner'.
 -- A goal whose task the person holds waits on them: goal_stand lists that task with the kind 'owner', and a held task
 -- that never ran is not ready to start.
--- Rollback: recreate goals.goal_stand as in 0213_todo_default.sql; put runs_started_by_check back without 'person' once
+-- Rollback: recreate goals.goal_stand as in 0213_todo_default.sql; ALTER TABLE goals.runs DROP COLUMN push_until,
+--     DROP COLUMN push_claim; put runs_started_by_check back without 'person' once
 --     no run has it; ALTER TABLE goals.tasks DROP COLUMN branch_holder;
 
 ALTER TABLE goals.tasks ADD COLUMN branch_holder text NOT NULL DEFAULT 'run'
     CHECK (branch_holder IN ('run', 'owner'));
 ALTER TABLE goals.tasks ADD CONSTRAINT tasks_owner_holds_code CHECK (branch_holder = 'run' OR repo IS NOT NULL);
+
+ALTER TABLE goals.runs ADD COLUMN push_until timestamptz, ADD COLUMN push_claim uuid,
+    ADD CONSTRAINT runs_push_window CHECK ((push_until IS NULL) = (push_claim IS NULL));
 
 ALTER TABLE goals.runs DROP CONSTRAINT runs_started_by_check;
 ALTER TABLE goals.runs ADD CONSTRAINT runs_started_by_check CHECK (started_by IN ('plan', 'rule', 'agent', 'person'));

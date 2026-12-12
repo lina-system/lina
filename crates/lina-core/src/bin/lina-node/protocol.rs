@@ -271,13 +271,24 @@ impl Core {
         Ok(())
     }
 
-    /// Whether the run may push its branch now; `head` is the commit it pushed last (lina#600).
-    pub async fn may_push(&self, held: Held, head: Option<&str>) -> Result<bool, CallError> {
+    /// Whether the run may push its branch now, ending or giving up the push `within` (lina#600); `head` is the
+    /// commit it pushed last.
+    pub async fn may_push(&self, held: Held, head: Option<&str>, within: Duration) -> Result<bool, CallError> {
         let url = Url::parse(&format!("{}/runs/{}/push", self.base, held.run))?;
+        let req = self.req(Method::POST, url).json(
+            &json!({"claim": held.claim, "head": head, "within": within.as_secs_f64()}),
+        );
+        Ok(check_status(req, true).await?.status().is_success())
+    }
+
+    /// Tells the core an allowed push ended, landed or not, and the commit the branch is at as far as the node knows.
+    pub async fn pushed(&self, held: Held, head: Option<&str>) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/pushed", self.base, held.run))?;
         let req = self
             .req(Method::POST, url)
             .json(&json!({"claim": held.claim, "head": head}));
-        Ok(check_status(req, true).await?.status().is_success())
+        check_status(req, false).await?;
+        Ok(())
     }
 
     pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {
