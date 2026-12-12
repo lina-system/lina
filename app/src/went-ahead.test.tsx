@@ -43,6 +43,22 @@ describe("a card that went ahead on its recommendation", () => {
     expect(cardOf(endedByDefault({ goal_id: "g-1" }), { ...context, rows: [first, second] }).rest).toBe(false);
   });
 
+  test("only another question that can take a recommendation enables the bulk answer", () => {
+    const first = question({ goal_id: "g-1", on_person: false, todo: { went_ahead: true } });
+    const others = [
+      question({ id: "plain", goal_id: "g-1", todo: { recommend: undefined } }),
+      question({ id: "gate", goal_id: "g-1", todo: { options: ["approve", "reject"], recommend: undefined, approval: approvalOf("secret-share") } }),
+      question({ id: "held", goal_id: "g-1", on_person: false, todo: { judgement: true } }),
+      question({ id: "shown", goal_id: "g-1", todo: { judgement: true } }),
+      question({ id: "elsewhere", goal_id: "g-2" }),
+      endedByDefault({ id: "ended", goal_id: "g-1" }),
+    ];
+    const rows = [first, ...others];
+    expect(rows.filter((row) => cardOf(row, { ...context, rows }).rest)).toEqual([]);
+    rows.push(question({ id: "second", goal_id: "g-1" }));
+    expect(rows.filter((row) => cardOf(row, { ...context, rows }).rest).map((row) => row.id)).toEqual([first.id, "second"]);
+  });
+
   test("answered by the person, or never gone ahead, it does not", () => {
     expect(cardOf(question({ state: "done", on_person: false, todo: { answer: "월요일", answered_by: "person" } }), context)).toMatchObject({ folded: true, status: "월요일" });
     expect(cardOf(question(), context).status).not.toContain(W.byDefault);
@@ -113,8 +129,10 @@ describe("a card that went ahead on its recommendation", () => {
   test("two that went ahead in one goal are both answered by the rest as recommended, as the core does", async () => {
     const src = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     const first = question({ id: "q-a", goal_id: "G1", on_person: false, todo: { went_ahead: true } }), second = question({ id: "q-b", goal_id: "G1", on_person: false, todo: { went_ahead: true } });
-    src.scene.rows.push(first, second);
+    const judgement = question({ id: "q-c", goal_id: "G1", todo: { judgement: true } });
+    src.scene.rows.push(first, second, judgement);
     expect((await src.answer("q-a", { rest: "as_recommended" })).ok).toBe(true);
+    expect([judgement.state, judgement.todo.answer]).toEqual(["waiting", null]);
     expect([first, second].map((row) => [row.state, row.todo.answer, row.todo.answered_by])).toEqual([["done", "금요일", "person"], ["done", "금요일", "person"]]);
   });
 
