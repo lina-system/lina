@@ -275,13 +275,19 @@ describe.skipIf(!CORE || !DIR)("views on a real #26 core", () => {
   test("11 a source whose file is gone takes no write; the screen says so and keeps the typed text", async () => {
     begin("11-source-missing");
     await show(QUEUE);
+    const kept = bytes(ITEMS)!;
     outside("Remove the queue's data", (d) => fs.rmSync(path.join(d, ITEMS)));
-    fireEvent.input(field(), { target: { value: "Nowhere" } });
-    add();
-    await waitFor(() => expect(posts()[0]?.status).toBe(409));
-    expect((posts()[0].answer as { error: { code: string } }).error.code).toBe("source_missing");
-    await waitFor(() => expect(states()).toContain("new_item:missing"));
-    expect(bytes(ITEMS)).toBeNull();
+    try {
+      fireEvent.input(field(), { target: { value: "Nowhere" } });
+      add();
+      await waitFor(() => expect(posts()[0]?.status).toBe(409));
+      expect((posts()[0].answer as { error: { code: string } }).error.code).toBe("source_missing");
+      await waitFor(() => expect(states()).toContain("new_item:missing"));
+      expect(bytes(ITEMS)).toBeNull();
+    } finally {
+      // The cases after this one use the queue: its data goes back, as a file of its own at the same path.
+      outside("Put the queue's data back", (d) => { fs.mkdirSync(path.dirname(path.join(d, ITEMS)), { recursive: true }); fs.writeFileSync(path.join(d, ITEMS), `${kept}\n`); });
+    }
   });
 
   test("12 the owner lets beta edit chosen files and takes it back, for the files shown; nothing else changes", async () => {
