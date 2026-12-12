@@ -1,6 +1,6 @@
 import { createContext } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
-import type { Answer } from "../api/client";
+import type { Answer, BranchMove } from "../api/client";
 import type { Source, WriteResult } from "../data/source";
 import type { Store } from "../data/store";
 import type { DecisionTarget, Pending } from "../model";
@@ -94,6 +94,7 @@ export class Actions {
   }
 
   async reopen(id: string) { await this.guarded(cardKey(id), (s) => s.reopen(id), (r) => (r.ok ? this.hiddenKeys.delete(`decide:${id}`) : this.errors.set(cardKey(id), { line: writeError("reopen", r) }))); }
+  async moveBranch(id: string, move: BranchMove) { await this.guarded(cardKey(id), (s) => s.moveBranch(id, move), (r) => { if (!r.ok) this.errors.set(cardKey(id), { line: writeError("branch", r) }); }); }
   rename(id: string, title: string): Promise<boolean> { return this.guarded(`title:${id}`, (s) => s.rename(id, { title }), (r) => { if (!r.ok) this.errors.set(`title:${id}`, { line: (r.code && W.renameRefused[r.code]) || W.renameFailed }); }); }
   async choose(id: string, body: Answer) { await this.guarded(cardKey(id), (s) => s.answer(id, body), (r) => { if (!r.ok) this.errors.set(cardKey(id), { line: writeError("answer", r) }); }); }
 

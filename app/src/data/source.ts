@@ -1,4 +1,4 @@
-import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Answer, BranchMove, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -25,6 +25,7 @@ export interface Source {
   read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>>;
   answer(id: string, body: Answer): Promise<WriteResult<Items>>;
   reopen(id: string): Promise<WriteResult<Item>>;
+  moveBranch(id: string, move: BranchMove): Promise<WriteResult<Item>>;
   rename(id: string, body: NewTitle): Promise<WriteResult<Item>>;
   markNoticeRead(id: string): Promise<WriteResult<Notice>>;
   markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>>;

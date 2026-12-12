@@ -21,7 +21,7 @@ export const runningAgents = (goals: AgentGoals): ReadonlySet<string> => new Set
 
 const WORK_STATES: Partial<Record<Item["state"], WorkState>> = { not_started: "planned", running: "in_progress", waiting: "waiting", done: "done" };
 export const workState = (state: Item["state"]): WorkState => WORK_STATES[state] ?? "stopped";
-const latestRun = (task: TaskItem) => [...task.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
+export const latestRun = (task: TaskItem) => [...task.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
 
 export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkState; reason: string | null } {
   if (item.kind === "task" && item.state === "running") {

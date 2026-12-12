@@ -1,4 +1,4 @@
-import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type BranchMove, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
@@ -432,6 +432,23 @@ export class SyntheticSource implements Source {
     Object.assign(row, { state: "waiting", on_person: true, since: Math.floor(nowSeconds()) });
     Object.assign(row.todo, { answer: null, answered_by: null });
     this.changed(work("todo", row.id));
+    return okData(row);
+  }
+
+  async moveBranch(id: string, move: BranchMove): Promise<WriteResult<Item>> {
+    const row = this.scene.rows.find((e) => e.id === id);
+    if (!row || row.kind !== "task") return fail(404, "no task has this id", "unknown_item");
+    const coded = row.task.runs.some((r) => r.branch), holder = row.task.branch_holder, open = row.state !== "done" && row.state !== "dropped";
+    if (!coded || !open || holder !== (move === "take-over" ? "run" : "owner")) return fail(409, "the branch cannot move now", "branch_not_held");
+    const at = Math.floor(nowSeconds()), runs = row.task.runs, last = runs[runs.length - 1];
+    if (move === "take-over") {
+      for (const r of runs) if (r.state === "queued" || r.state === "running") Object.assign(r, { state: "cancelled", at });
+    } else {
+      runs.push({ ...last, run: `${row.id}-run-${last.attempt + 1}`, attempt: last.attempt + 1, state: "queued", line: null, node: null, at, silent_since: null, artifacts: [], branch: last.branch && { ...last.branch, head: null, open_command: null } });
+    }
+    row.task.branch_holder = move === "take-over" ? "owner" : "run";
+    row.since = at;
+    this.changed(work("task", row.id));
     return okData(row);
   }
 
