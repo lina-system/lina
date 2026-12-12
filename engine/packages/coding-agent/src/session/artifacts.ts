@@ -100,7 +100,11 @@ export interface ArtifactManagerApi {
 	readonly streams: boolean;
 	readonly media?: SessionMedia;
 	/** Check the input before a member or row changes. The returned callback sees the encoded output. */
-	beforeContainerWrite?: (agent: string, call: string, file: string) => Promise<((output: string) => Promise<void>) | undefined>;
+	beforeContainerWrite?: (
+		agent: string,
+		call: string,
+		file: string,
+	) => Promise<((output: string) => Promise<void>) | undefined>;
 	/** Claim the next spill id and its file without writing content. Refused when the folder does not stream. */
 	allocatePath(): Promise<{ id: string; path: string }>;
 	/** Save `content` as a new spill, as {@link keep} answers it; its id, or undefined when it is not kept. */
