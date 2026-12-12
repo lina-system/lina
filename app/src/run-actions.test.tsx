@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { TaskItem } from "./api/client";
-import { SyntheticSource } from "./data/synthetic-source";
+import { HAND_BACK_FOUND_MS, SyntheticSource } from "./data/synthetic-source";
 import { openApp } from "./test/helpers";
 import { CODE_WORD, W } from "./words";
 
@@ -47,11 +47,11 @@ describe("a run's branch on the person's Mac (lina#600)", () => {
     expect(plain.getByTestId("screen-item").querySelector(".box:empty")).toBeNull();
   });
 
-  test("taking the branch over gives the person a branch of their own to start, and handing it back queues a run on it", async () => {
+  test("taking the branch over gives the person a branch of their own to start, and handing it back at their commit keeps it theirs until a run found it", async () => {
     const written: string[] = [];
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: (text: string) => { written.push(text); return Promise.resolve(); } } });
     const source = new SyntheticSource({});
-    const head = task(source, "k-102").task.runs[0].branch!.head!;
+    const head = task(source, "k-102").task.runs[0].branch!.head!, pushed = "c0ffee".padEnd(40, "0");
     const view = await openApp("#/items/k-102", { source });
     await waitFor(() => view.getByTestId("branch-move"));
     fireEvent.click(view.getByTestId("branch-move"));
@@ -64,13 +64,33 @@ describe("a run's branch on the person's Mac (lina#600)", () => {
     await waitFor(() => expect(written).toEqual([mine.start_command]));
     expect([view.getByTestId("branch-move").textContent, view.getByTestId("branch-hand-back-note").textContent]).toEqual([W.handBack, W.handBackAfterPush]);
 
-    fireEvent.click(view.getByTestId("branch-move"));
-    await waitFor(() => expect(view.queryByTestId("branch-yours")).toBeNull());
+    const field = view.getByTestId("branch-hand-back-commit") as HTMLInputElement, button = view.getByTestId("branch-move") as HTMLButtonElement;
+    for (const typed of ["", "main", pushed.slice(0, 39)]) {
+      fireEvent.input(field, { target: { value: typed } });
+      expect(button.disabled).toBe(true);
+    }
+    fireEvent.input(field, { target: { value: ` ${pushed}\n` } });
+    expect(button.disabled).toBe(false);
+    const handBack = vi.spyOn(source, "handBack");
+    fireEvent.click(button);
+    await waitFor(() => expect(view.getByTestId("branch-yours").textContent).toBe(W.handingBack));
+    expect([handBack.mock.calls, task(source, "k-102").task.branch_holder, view.queryByTestId("branch-move")]).toEqual([[["k-102", pushed]], "owner", null]);
+    await waitFor(() => expect(view.queryByTestId("branch-yours")).toBeNull(), { timeout: HAND_BACK_FOUND_MS * 5 });
     const runs = task(source, "k-102").task.runs;
-    expect([runs.length, runs[1].state, runs[1].branch!.name, runs[0].branch!.name]).toEqual([2, "queued", mine.name, task(new SyntheticSource({}), "k-102").task.runs[0].branch!.name]);
+    expect([runs.length, runs[1].state, runs[1].branch!.name, runs[1].branch!.head, runs[0].branch!.name]).toEqual([2, "running", mine.name, pushed, task(new SyntheticSource({}), "k-102").task.runs[0].branch!.name]);
 
-    vi.spyOn(source, "moveBranch").mockResolvedValueOnce({ ok: false, status: 409, detail: "the branch cannot move now", code: "branch_not_held" });
+    vi.spyOn(source, "takeOver").mockResolvedValueOnce({ ok: false, status: 409, detail: "the branch cannot move now", code: "branch_not_held" });
     fireEvent.click(view.getByTestId("branch-move"));
     await waitFor(() => expect(view.getByTestId("write-error").textContent).toBe(W.errBranchNotHeld));
+  });
+
+  test("a commit origin may hold but no run reported is named beside where the person starts", async () => {
+    const source = new SyntheticSource({});
+    const row = task(source, "k-102"), unconfirmed = "abcdef1".padEnd(40, "2");
+    Object.assign(row.task, { branch_holder: "owner", owner_branch: { name: "lina/k-102-2", start: row.task.runs[0].branch!.head, unconfirmed, start_command: "git fetch origin lina/k-102" } });
+    row.task.runs[0].state = "cancelled";
+    const view = await openApp("#/items/k-102", { source });
+    await waitFor(() => view.getByTestId("branch-unconfirmed"));
+    expect(view.getByTestId("branch-unconfirmed").textContent).toBe(W.branchUnconfirmed("abcdef1"));
   });
 });

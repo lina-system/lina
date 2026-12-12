@@ -54,9 +54,10 @@ paths:
   /goals/items/{id}/hand-back:
     post:
       operationId: handBackBranch
-      description: 'The person hands a branch they hold back (lina#600): one new run is queued, started by the person, and starts from the branch as the person pushed it. 409 branch_not_held when the person does not hold it, or the task is no longer planned or its goal not open.'
+      description: 'The person hands a branch they hold back at head, the commit they pushed it at (lina#600): one new run is queued, started by the person. The branch stays theirs until that run finds it on origin at exactly head; at any other commit the run ends and they hand it back again. 400 invalid_head unless head is 40 or 64 hex digits; 409 branch_not_held when the person does not hold it, a run of the task is still live, or the task is no longer planned or its goal not open.'
       parameters: [{$ref: '#/components/parameters/Id'}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [head], properties: {head: {type: string, pattern: '^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$'}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /runs/{run}/cancel:
     post:
       operationId: cancelSilentRun
@@ -356,16 +357,19 @@ components:
         head: {type: string, nullable: true}
         open_command: {type: string, nullable: true}
     # The branch the person holds (lina#600), null while runs hold it. start is the last commit a run of the branch they
-    # took reported pushed. start_command, made by the core, makes the branch at start in a new folder beside the
-    # person's clone and writes nothing to the remote; it is null when start or the repository cannot be shown.
+    # took reported pushed, or the commit they handed it back at; unconfirmed is a commit the last run was let to push and
+    # never reported, which origin may hold. start_command, made by the core, makes the branch in a new folder beside the
+    # person's clone, at unconfirmed when the branch they took holds it on origin and at start otherwise, and writes
+    # nothing to the remote; it is null when neither is known or the repository cannot be shown.
     OwnerBranch:
       type: object
       nullable: true
       additionalProperties: false
-      required: [name, start, start_command]
+      required: [name, start, unconfirmed, start_command]
       properties:
         name: {type: string}
         start: {type: string, nullable: true}
+        unconfirmed: {type: string, nullable: true}
         start_command: {type: string, nullable: true}
     Artifact:
       type: object

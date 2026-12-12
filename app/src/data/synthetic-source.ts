@@ -1,4 +1,4 @@
-import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type BranchMove, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
@@ -11,6 +11,9 @@ import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, se
 export const SYNTHETIC_CORE_VERSION = "0.0.1-alpha.1+dev.0.synthetic", SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
 export const TALK_FRAME_MS = 400, AGENT_REPLY_DELTAS = ["네, 보고 있어요. ", "지금 하는 일을 ", "정리해서 바로 ", "알려 드릴게요."] as const, APP_FIRST_LINE = "[LINA app]";
 export const NODE_INVITE_CODE = "k7m2-p9x4", NODE_INVITE_S = 600, NODE_JOIN_MS = 2_500;
+/** A run that still holds the task: a take-over cancels these, and a hand-back waits for none (lina#600). */
+const LIVE_RUN: readonly Run["state"][] = ["queued", "running", "checking", "unverified"];
+export const HAND_BACK_FOUND_MS = 400;
 export const STREAM_TICK_MS = 300, STREAM_HISTORY = 200, STREAM_DROP_AFTER_MS = 3_000, STREAM_RESYNC_AFTER_MS = 2_000, STREAM_RESTART_AFTER_MS = 3_000, STREAM_TALK_AFTER_MS = 3_000;
 export const OTHER_DEVICE_ITEM = "청구서 보내기", OTHER_DEVICE_MESSAGE = "배포 순서는 정해졌어요?";
 export const SYNTHETIC_PUSH_KEY = "BPkTOtYKP-jDfBYNqtOrQaKFX_KfJI3EtwD82LPKIPadvD4wW3jXqRXfGTDYvnX9VdTs8mJIRKCvV_80hq2OkUc";
@@ -435,23 +438,37 @@ export class SyntheticSource implements Source {
     return okData(row);
   }
 
-  async moveBranch(id: string, move: BranchMove): Promise<WriteResult<Item>> {
+  async takeOver(id: string): Promise<WriteResult<Item>> {
     const row = this.scene.rows.find((e) => e.id === id);
     if (!row || row.kind !== "task") return fail(404, "no task has this id", "unknown_item");
-    const runs = row.task.runs, last = runs[runs.length - 1], branch = last?.branch, mine = row.task.owner_branch;
-    if (!branch || row.state === "done" || row.state === "dropped" || (move === "take-over") !== (mine === null)) return fail(409, "the branch cannot move now", "branch_not_held");
+    const runs = row.task.runs, branch = runs[runs.length - 1]?.branch;
+    if (!branch || row.state === "done" || row.state === "dropped" || row.task.branch_holder === "owner") return fail(409, "the branch cannot move now", "branch_not_held");
     const at = Math.floor(nowSeconds());
-    if (move === "take-over") {
-      for (const r of runs) if (["queued", "running", "checking", "unverified"].includes(r.state)) Object.assign(r, { state: "cancelled", at });
-      const start = [...runs].reverse().find((r) => r.branch?.head)?.branch?.head ?? null, name = `${branch.name}-${runs.length + 1}`;
-      row.task.owner_branch = { name, start, start_command: start && branch.repository ? `git fetch origin && git worktree add -b ${name} ../${row.id}-mine ${start}` : null };
-    } else {
-      runs.push({ ...last, run: `${row.id}-run-${last.attempt + 1}`, attempt: last.attempt + 1, state: "queued", line: null, node: null, at, silent_since: null, artifacts: [], branch: { ...branch, name: mine!.name, head: null, open_command: null } });
-      row.task.owner_branch = null;
-    }
-    row.task.branch_holder = move === "take-over" ? "owner" : "run";
+    for (const r of runs) if (LIVE_RUN.includes(r.state)) Object.assign(r, { state: "cancelled", at });
+    const start = [...runs].reverse().find((r) => r.branch?.head)?.branch?.head ?? null, name = `${branch.name}-${runs.length + 1}`;
+    const startCommand = start && branch.repository ? `git fetch origin ${branch.name} && git worktree add -b ${name} ../${row.id}-mine ${start}` : null;
+    Object.assign(row.task, { branch_holder: "owner", owner_branch: { name, start, unconfirmed: null, start_command: startCommand } });
     row.since = at;
     this.changed(work("task", row.id));
+    return okData(row);
+  }
+
+  /** The run of a hand-back finds the person's commit a moment later; until then the branch stays theirs. */
+  async handBack(id: string, head: string): Promise<WriteResult<Item>> {
+    const row = this.scene.rows.find((e) => e.id === id);
+    if (!row || row.kind !== "task") return fail(404, "no task has this id", "unknown_item");
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(head)) return fail(400, "head is the commit id the person pushed their branch at", "invalid_head");
+    const runs = row.task.runs, last = runs[runs.length - 1], mine = row.task.owner_branch;
+    if (!mine || !last?.branch || row.state === "done" || row.state === "dropped" || runs.some((r) => LIVE_RUN.includes(r.state))) return fail(409, "the branch cannot move now", "branch_not_held");
+    const at = Math.floor(nowSeconds()), run: Run = { ...last, run: `${row.id}-run-${last.attempt + 1}`, attempt: last.attempt + 1, state: "queued", line: null, node: null, at, silent_since: null, artifacts: [], branch: { ...last.branch, name: mine.name, head: null, open_command: null } };
+    runs.push(run);
+    row.since = at;
+    this.changed(work("task", row.id));
+    window.setTimeout(() => {
+      Object.assign(run, { state: "running", branch: { ...run.branch!, head } });
+      Object.assign(row.task, { branch_holder: "run", owner_branch: null });
+      this.changed(work("task", row.id));
+    }, HAND_BACK_FOUND_MS);
     return okData(row);
   }
 

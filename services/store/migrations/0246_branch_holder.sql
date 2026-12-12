@@ -2,23 +2,30 @@
 -- 'owner' after the person took it over to work on it on their own Mac. Each take-over starts a new branch name:
 -- branch_n counts them (the branch is lina/<task id> for 1 and lina/<task id>-<n> after), and a run pushes only to the
 -- name of the branch_n it was queued with (goals.runs.branch_n). So a run stopped by the take-over can never write to
--- the branch the person holds, whenever its last push lands. branch_start is the commit the person's branch starts
--- from: the last commit a run reported pushed when they took it over. While the person holds it no run is queued for
--- the task; handing it back sets 'run' again and queues a run started by the person (started_by 'person') on their
--- branch.
--- A goal whose task the person holds waits on them: goal_stand lists that task with the kind 'owner', and a held task
--- that never ran is not ready to start.
+-- the branch the person holds, whenever its last push lands. branch_start is the last commit known of the branch the
+-- person took: the last one a run reported pushed, or the commit that branch was handed back at. While the person holds
+-- it no run is queued for the task, except the one a hand-back queues (started_by 'person') on their branch.
+-- handed_head is the commit the person says they handed back at: their branch goes back to the runs ('run') only once
+-- that run's node saw the branch on origin at exactly that commit, and stays theirs when it did not.
+-- goals.runs.pushing is the commit a run was last let to push: the core cannot read origin, so a push origin took after
+-- the node's last report is known only by it. A take-over keeps it as branch_pushing when its run never reported it
+-- pushed, and the person's start command starts from it when origin's earlier branch holds it.
+-- A goal whose task the person holds waits on them: goal_stand lists that task with the kind 'owner' unless the run
+-- of their hand-back is live, and a held task that never ran is not ready to start.
 -- Rollback: recreate goals.goal_stand as in 0213_todo_default.sql; put runs_started_by_check back without 'person'
---     once no run has it; ALTER TABLE goals.runs DROP COLUMN branch_n; ALTER TABLE goals.tasks DROP COLUMN
---     branch_holder, DROP COLUMN branch_n, DROP COLUMN branch_start;
+--     once no run has it; ALTER TABLE goals.runs DROP COLUMN branch_n, DROP COLUMN pushing; ALTER TABLE goals.tasks
+--     DROP COLUMN branch_holder, DROP COLUMN branch_n, DROP COLUMN branch_start, DROP COLUMN branch_pushing,
+--     DROP COLUMN handed_head;
 
 ALTER TABLE goals.tasks ADD COLUMN branch_holder text NOT NULL DEFAULT 'run'
         CHECK (branch_holder IN ('run', 'owner')),
     ADD COLUMN branch_n integer NOT NULL DEFAULT 1 CHECK (branch_n > 0),
     ADD COLUMN branch_start text,
+    ADD COLUMN branch_pushing text,
+    ADD COLUMN handed_head text,
     ADD CONSTRAINT tasks_owner_holds_code CHECK (branch_holder = 'run' OR repo IS NOT NULL);
 
-ALTER TABLE goals.runs ADD COLUMN branch_n integer NOT NULL DEFAULT 1 CHECK (branch_n > 0);
+ALTER TABLE goals.runs ADD COLUMN branch_n integer NOT NULL DEFAULT 1 CHECK (branch_n > 0), ADD COLUMN pushing text;
 
 ALTER TABLE goals.runs DROP CONSTRAINT runs_started_by_check;
 ALTER TABLE goals.runs ADD CONSTRAINT runs_started_by_check CHECK (started_by IN ('plan', 'rule', 'agent', 'person'));
@@ -64,6 +71,7 @@ WITH ceiling AS (
            'owner', t.title, NULL::text, NULL::text, NULL::text
     FROM goals.tasks t
     WHERE t.state = 'planned' AND t.branch_holder = 'owner'
+      AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking'))
     UNION ALL
     SELECT goal_id, NULL::int, created_at, what,
            'todo', NULL::text, what, NULL::text, NULL::text

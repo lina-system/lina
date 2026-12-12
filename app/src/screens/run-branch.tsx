@@ -6,7 +6,8 @@ import { Box, ErrorLine } from "../ui/parts";
 import { CODE_WORD, W } from "../words";
 import type { RunActionProps } from "./run-actions";
 
-const SHORT = 7;
+const SHORT = 7, COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+const LIVE: readonly Run["state"][] = ["queued", "running", "checking", "unverified"];
 
 /** The newest run that pushed shows the branch: a run queued after a hand-back has pushed nothing yet. */
 const pushedBranch = (runs: readonly Run[], latest: Run) =>
@@ -23,25 +24,38 @@ function CopyCommand({ command, label, testid }: { command: string; label: strin
   );
 }
 
-/** A code task's branch (lina#600): open a run's branch on the person's Mac, take it over to a branch of their own, or hand that back. */
+/**
+ * A code task's branch (lina#600): open a run's branch on the person's Mac, take it over to a branch of their own, or
+ * hand that back at the commit they pushed it at. While the run of a hand-back looks for that commit, the branch is theirs.
+ */
 export function BranchAction({ item, run }: RunActionProps) {
-  const actions = useActions(), branch = pushedBranch(item.task.runs, run), mine = item.task.owner_branch;
+  const actions = useActions(), [handed, setHanded] = useState(""), branch = pushedBranch(item.task.runs, run), mine = item.task.owner_branch;
   if (!branch) return null;
-  const head = mine ? mine.start : branch.head;
+  const head = mine ? mine.start : branch.head, looking = mine !== null && LIVE.includes(run.state), commit = handed.trim();
+  const open = itemOpen(item), busy = actions.cardBusy(item.id);
   return (
     <Box title={W.branch} testid="run-branch">
       <p class="box-text branch-name" data-testid="branch-name">{mine ? mine.name : branch.name}</p>
       {branch.repository ? <span class="sub" data-testid="branch-repository">{branch.repository}</span> : null}
       <span class="sub" data-testid="branch-head">{head ? W.branchHead(head.slice(0, SHORT)) : W.branchNoHead}</span>
-      {mine ? <span class="sub" data-testid="branch-yours">{W.branchYours}</span> : null}
+      {mine?.unconfirmed ? <span class="sub" data-testid="branch-unconfirmed">{W.branchUnconfirmed(mine.unconfirmed.slice(0, SHORT))}</span> : null}
+      {mine ? <span class="sub" data-testid="branch-yours">{looking ? W.handingBack : W.branchYours}</span> : null}
       {mine?.start_command ? <CopyCommand command={mine.start_command} label={W.branchStartCopy} testid="branch-start" />
         : !mine && branch.open_command ? <CopyCommand command={branch.open_command} label={W.branchCopy} testid="branch" /> : null}
-      {itemOpen(item) ? (
-        <button type="button" class="text-button" disabled={actions.cardBusy(item.id)} onClick={() => void actions.moveBranch(item.id, mine ? "hand-back" : "take-over")} data-testid="branch-move">
-          {mine ? W.handBack : W.takeOver}
-        </button>
+      {open && !mine ? (
+        <button type="button" class="text-button" disabled={busy} onClick={() => void actions.takeOver(item.id)} data-testid="branch-move">{W.takeOver}</button>
       ) : null}
-      {mine ? <span class="sub" data-testid="branch-hand-back-note">{W.handBackAfterPush}</span> : null}
+      {open && mine && !looking ? (
+        <>
+          <label class="note is-inline">
+            <span class="visually-hidden">{W.handBackCommit}</span>
+            <input type="text" value={handed} placeholder={W.handBackCommit} autoComplete="off" autoCapitalize="none" spellcheck={false} disabled={busy}
+              onInput={(e) => setHanded(e.currentTarget.value)} data-testid="branch-hand-back-commit" />
+          </label>
+          <button type="button" class="text-button" disabled={busy || !COMMIT.test(commit)} onClick={() => void actions.handBack(item.id, commit)} data-testid="branch-move">{W.handBack}</button>
+          <span class="sub" data-testid="branch-hand-back-note">{W.handBackAfterPush}</span>
+        </>
+      ) : null}
       <ErrorLine line={actions.cardError(item.id)} />
     </Box>
   );

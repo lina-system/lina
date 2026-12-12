@@ -63,6 +63,7 @@ macro_rules! item_select {
                     WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
                     'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
+                    'branch_pushing', t.branch_pushing,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', r.line,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name,
@@ -204,15 +205,31 @@ impl Item {
     /// it (lina#600).
     fn branches(task: &mut Value, id: Uuid) {
         let repo = take_str(task, "repo");
-        let start = take_str(task, "branch_start");
+        let (start, unconfirmed) = (
+            take_str(task, "branch_start"),
+            take_str(task, "branch_pushing"),
+        );
         let n = take_n(task, "branch_n");
-        for run in task.get_mut("runs").and_then(Value::as_array_mut).into_iter().flatten() {
+        for run in task
+            .get_mut("runs")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
             let (run_n, head) = (take_n(run, "branch_n"), take_str(run, "head"));
             run["branch"] = branch::of(id, run_n, repo.as_deref(), head.as_deref()).into();
         }
         let held = task.get("branch_holder").and_then(Value::as_str) == Some("owner");
         task["owner_branch"] = held
-            .then(|| branch::owner(id, n, repo.as_deref(), start.as_deref()))
+            .then(|| {
+                branch::owner(
+                    id,
+                    n,
+                    repo.as_deref(),
+                    start.as_deref(),
+                    unconfirmed.as_deref(),
+                )
+            })
             .into();
     }
 }

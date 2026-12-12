@@ -78,6 +78,9 @@ pub struct Given {
     /// The branch was the person's: the run starts only from it on origin, as the person pushed it.
     #[serde(default)]
     pub branch_pushed: bool,
+    /// The commit the person handed their branch back at: the run starts only when origin's branch is there.
+    #[serde(default)]
+    pub branch_at: Option<String>,
 }
 
 /// Vault secret handed to a run. No Debug, Clone, or Serialize so values never leak via formatting.
@@ -103,10 +106,12 @@ pub struct Leak {
 }
 
 #[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Cause {
     Exit,
     Timeout,
+    /// The person's branch was not on origin at the commit they handed it back at (lina#600).
+    NotHanded,
 }
 
 #[derive(Serialize)]
@@ -273,12 +278,18 @@ impl Core {
         Ok(())
     }
 
-    /// Whether the run may push its branch now; `head` is the commit it pushed last (lina#600).
-    pub async fn may_push(&self, held: Held, head: Option<&str>) -> Result<bool, CallError> {
+    /// Whether the run may push `pushing` to its branch now; `head` is the commit origin's branch was at last
+    /// (lina#600).
+    pub async fn may_push(
+        &self,
+        held: Held,
+        head: Option<&str>,
+        pushing: Option<&str>,
+    ) -> Result<bool, CallError> {
         let url = Url::parse(&format!("{}/runs/{}/push", self.base, held.run))?;
         let req = self
             .req(Method::POST, url)
-            .json(&json!({"claim": held.claim, "head": head}));
+            .json(&json!({"claim": held.claim, "head": head, "pushing": pushing}));
         Ok(check_status(req, true).await?.status().is_success())
     }
 

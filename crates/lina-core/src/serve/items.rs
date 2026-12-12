@@ -373,27 +373,23 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
 }
 
 /// The person takes a code task's branch to work on it on their own Mac, or hands it back (lina#600).
-async fn branch_move(
-    app: &App,
-    id: &str,
-    hand_back: bool,
-) -> JsonRes<Item> {
+/// `handed` is the commit a hand-back says the person pushed their branch at; `None` takes the branch over.
+async fn branch_move(app: &App, id: &str, handed: Option<&str>) -> JsonRes<Item> {
     let unknown_task = || unknown("task");
     let id = parse_uuid(id, unknown_task)?;
     let item = app
         .shared(async |tx| {
-            let moved = if hand_back {
-                goals::branch_hand_back(tx, TaskId(id)).await?
-            } else {
-                goals::branch_take_over(tx, TaskId(id)).await?
+            let moved = match handed {
+                Some(head) => goals::branch_hand_back(tx, TaskId(id), head).await?,
+                None => goals::branch_take_over(tx, TaskId(id)).await?,
             };
             Ok(match moved {
                 Moved::Moved => Ok(load_item(tx, id, app.hold).await?),
                 Moved::Unknown => Err(unknown_task()),
-                Moved::Refused if hand_back => Err(Refusal::conflict(
+                Moved::Refused if handed.is_some() => Err(Refusal::conflict(
                     "branch_not_held",
                     "the person does not hold the branch, the task is no longer planned, its goal is not open, \
-                     or a run of the task still waits for its check",
+                     or a run of the task is still live",
                 )),
                 Moved::Refused => Err(Refusal::conflict(
                     "branch_not_held",
@@ -406,11 +402,24 @@ async fn branch_move(
 }
 
 async fn take_over(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
-    branch_move(&app, &id, false).await
+    branch_move(&app, &id, None).await
 }
 
-async fn hand_back(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
-    branch_move(&app, &id, true).await
+async fn hand_back(
+    State(app): AppState,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> JsonRes<Item> {
+    let head = json_trimmed(Ok(body), "head")
+        .filter(|h| goals::branch::commit(h))
+        .ok_or_else(|| {
+            Refusal::bad_request(
+                "invalid_head",
+                "head is the commit id the person pushed their branch at, 40 or 64 hex digits",
+            )
+        })?;
+    branch_move(&app, &id, Some(&head)).await
 }
 
 async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {

@@ -24,8 +24,6 @@ export type SettingsHistory = Platform["schemas"]["HistoryView"]; export type Se
 export type SettingsChange = Platform["schemas"]["Change"]; export type SettingsModels = Platform["schemas"]["ModelsView"];
 export type SettingsModel = Platform["schemas"]["Model"]; export type SettingsModelCheck = Platform["schemas"]["ModelCheck"];
 export type SettingsWritten = Platform["schemas"]["WriteResult"]; export type SettingsChangeEvent = Platform["schemas"]["SettingsChangeEvent"];
-/** The person takes a code task's branch to their own Mac, or hands it back (lina#600). */
-export type BranchMove = "take-over" | "hand-back";
 export type SettingsPatch = { readonly [key: string]: unknown };
 export type DeskTree = Goals["schemas"]["DeskTree"]; export type DeskRepo = Goals["schemas"]["DeskRepo"];
 export type NodesView = Platform["schemas"]["NodesView"];
@@ -52,7 +50,7 @@ export const PUSH_KEY_PATH = `${BOARD_BASE}/push/key`, PUSH_SUBSCRIPTIONS_PATH =
 const itemAction = (id: string, action: string) => `${ITEMS_PATH}/${encodeURIComponent(id)}/${action}`;
 export const finalItems = (limit: number = FINAL_LIMIT) => `final:${limit}`, conversationItems = (id: string) => `conversation:${id}`;
 export const noticeReadPath = (id: string) => `${BOARD_BASE}/notices/${encodeURIComponent(id)}/read`, noticesBefore = (id: string) => `before:${id}`;
-export const answerPath = (id: string) => itemAction(id, "answer"), reopenPath = (id: string) => itemAction(id, "reopen"), branchPath = (id: string, move: BranchMove) => itemAction(id, move), titlePath = (id: string) => itemAction(id, "title");
+export const answerPath = (id: string) => itemAction(id, "answer"), reopenPath = (id: string) => itemAction(id, "reopen"), takeOverPath = (id: string) => itemAction(id, "take-over"), handBackPath = (id: string) => itemAction(id, "hand-back"), titlePath = (id: string) => itemAction(id, "title");
 export type EventsTicket = { ticket: string; expires_in: number };
 export type TalkRequest = JsonBody<TalkPaths["/goals/items/{item_id}/talk"]["post"]>;
 export type ClientName = Talk["parameters"]["Client"];

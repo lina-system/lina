@@ -295,26 +295,37 @@ enum Ending {
 }
 
 /// Pushes only while the core answers that the run holds its branch (lina#600): not after the person took it over,
-/// and not while the core cannot be asked. The core is told each commit pushed.
+/// and not while the core cannot be asked. The core is told each commit before it is pushed, so it knows what origin
+/// may hold when the person takes the branch before the node reported the push, and the commit origin is at after it.
 async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File, secrets: &[Handed]) -> Option<Leak> {
     let before = checkout.pushed();
-    match gate.core.may_push(gate.held, before.as_deref()).await {
-        Ok(true) => {}
+    let may = async |commit: &str| match gate
+        .core
+        .may_push(gate.held, before.as_deref(), Some(commit))
+        .await
+    {
+        Ok(true) => true,
         Ok(false) => {
-            note(log, "the push was not made: the run does not hold its branch any more");
-            return None;
+            note(
+                log,
+                "the push was not made: the run does not hold its branch any more",
+            );
+            false
         }
         Err(e) => {
             note(log, format_args!("the push was not made: {e}"));
-            return None;
+            false
         }
-    }
-    let leak = checkout.push(log, secrets).await;
+    };
+    let leak = checkout.push(log, secrets, may).await;
     let after = checkout.pushed();
     if after != before
-        && let Err(e) = gate.core.may_push(gate.held, after.as_deref()).await
+        && let Err(e) = gate.core.may_push(gate.held, after.as_deref(), None).await
     {
-        note(log, format_args!("the core was not told the commit pushed: {e}"));
+        note(
+            log,
+            format_args!("the core was not told the commit pushed: {e}"),
+        );
     }
     leak
 }
@@ -769,7 +780,8 @@ pub async fn drive(
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
-                return Some(failed(Cause::Exit));
+                let handed = matches!(e, SetUp::NotHanded { .. });
+                return Some(failed(if handed { Cause::NotHanded } else { Cause::Exit }));
             }
         },
     };
@@ -777,6 +789,23 @@ pub async fn drive(
         run: given.run,
         claim: given.claim,
     };
+    // The run found the person's branch where they handed it back, which gives it back to runs.
+    if let Some(at) = given.branch_at.as_deref() {
+        match core.may_push(held, Some(at), None).await {
+            Ok(true) => note(
+                &folder.log,
+                format_args!("the person's branch is on origin at {at}; runs hold it again"),
+            ),
+            Ok(false) => note(
+                &folder.log,
+                "the core did not give the branch back: the run's claim answers nothing any more",
+            ),
+            Err(e) => note(
+                &folder.log,
+                format_args!("the core was not told the branch was found: {e}"),
+            ),
+        }
+    }
     let gate = Gate { core, held };
     let mut report = watch(
         gate,
