@@ -369,7 +369,17 @@ export class SyntheticSource implements Source {
 
   async talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
     const row = this.scene.rows.find((e) => e.id === id);
-    return row ? this.startTalk(row.doer ?? row.agent, body, signal, this.talkRefusal, `-${id}`) : { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
+    if (!row) return { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
+    const agent = row.doer ?? row.agent, result = await this.startTalk(agent, body, signal, this.talkRefusal, `-${id}`);
+    // As the core reads it: the person's message to a goal is a line of the agent's chat that points at the goal; the
+    // goal's reply stays in the goal (lina#793).
+    const checked = checkTalkBody(body);
+    if (result.ok && row.kind === "goal" && checked.ok) {
+      const at = nowSeconds(), userId = body.id === undefined ? `user-${agent}-${at}-${id}` : sentMessageId(agent, body.id);
+      this.agentHistory(agent).push({ ...sentMsg(userId, checked.message, at, keptParts(checked.parts)), ref: { kind: "item", id } });
+      this.talked(agent);
+    }
+    return result;
   }
 
   async agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {

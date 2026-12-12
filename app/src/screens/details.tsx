@@ -14,7 +14,9 @@ import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse } from "../
 import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { CardMark, useCards } from "../ui/card";
-import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp, useDismiss } from "../ui/parts";
+import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp, useDismiss, useMedia } from "../ui/parts";
+import { useSideNav } from "../ui/side-nav";
+import { setTalkTarget } from "../ui/talk-target";
 import { CRUMB, DETAIL_WORD, SEP, W } from "../words";
 import { SendButton } from "./comments";
 import { StoryBoxes } from "./item-detail";
@@ -138,11 +140,27 @@ function TodoKeeper({ item }: { item: Item }) {
   return <><span class="sub" data-testid="item-keeper">{W.kept(name)}</span>{!(route.name === "talk" && route.id === keeper) && <div><button type="button" class="text-button" onClick={go} data-testid="item-chat">{W.talkTo(name)}</button></div>}</>;
 }
 
+/** The goal takes the next message of its agent's chat, from the chat's one write field (lina#793). */
+function GoalTalk({ item }: { item: GoalItem }) {
+  const { model, store } = useApp(), side = useSideNav(), wide = useMedia("(min-width: 900px)", window.innerWidth >= 900), agent = item.agent;
+  if (item.state === "dropped" || !model.agents.some((each) => each.id === agent)) return null;
+  const go = () => {
+    setTalkTarget(store, agent, { kind: "goal", id: item.id });
+    const route = parse(window.location.hash || "#/");
+    const inChat = (route.name === "talk" && route.id === agent) || (route.name === "todos" && route.panel?.kind === "chat" && route.panel.agent === agent);
+    if (inChat) { if (!wide) side.close(agent); }
+    else if (route.name === "todos") openTodoPanel({ kind: "chat", agent });
+    else navigate({ name: "talk", id: agent });
+    window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea")?.focus());
+  };
+  return <div><button type="button" class="text-button" onClick={go} data-testid="goal-talk">{W.talkToGoal}</button></div>;
+}
+
 function GoalBody({ item }: { item: GoalItem }) {
   const { model } = useApp(), actions = useActions(), { rows } = goalCards(model, item);
   return (
     <article class="detail" data-testid="screen-goal">
-      <Header title={<GoalTitle key={item.id} item={item} shown={itemHead(model, item)} />}><ErrorLine line={actions.error(titleKey(item.id))?.line} /><DoneHead item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}</Header>
+      <Header title={<GoalTitle key={item.id} item={item} shown={itemHead(model, item)} />}><ErrorLine line={actions.error(titleKey(item.id))?.line} /><DoneHead item={item} />{WORK_ONLY ? null : <><TodoKeeper item={item} /><GoalTalk item={item} /></>}</Header>
       <StoryBoxes id={item.id} />
       {!WORK_ONLY && rows.length ? <Box title={W.cards}><ul class="rows" aria-label={W.cards}>{rows.map((card) => <CardRowView key={card.key} card={card} />)}</ul></Box> : null}
     </article>

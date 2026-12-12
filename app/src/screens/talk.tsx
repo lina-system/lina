@@ -15,6 +15,7 @@ import { ItemCard } from "../ui/card";
 import { PanelIcon } from "../ui/icons";
 import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useResize } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
+import { setTalkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
 import { SEP, STATE_WORD, STEP_WORD, W } from "../words";
 import { DoingLine } from "./doing-line";
 import { type Attached, hasAttached, NO_ATTACHED, partsOf, SentAttachments, type Shown, shownOfHistory, shownOfSent } from "./talk-attach";
@@ -303,6 +304,7 @@ function Thread({ lines, agent, after, mark, inPage = false, onResend }: { lines
                     {line.attached?.length ? <SentAttachments agent={agent} shown={line.attached} /> : null}
                     {line.state === "unsent" && <div class="talk-unsent" data-testid="talk-unsent"><span class="sub">{W.talkUnsent}</span><button type="button" class="text-button" data-testid="talk-resend" onClick={() => onResend?.(line.key)}>{W.talkResend}</button></div>}
                     {line.state === "stopped" && <span class="sub" data-testid="talk-stopped-turn">{STATE_WORD.stopped}</span>}
+                    {line.ref?.kind === "item" ? <GoalPointer id={line.ref.id} /> : null}
                   </div>
                 ) : (
                   <div key={line.key} class={`talk-turn is-agent${fresh(line) ? " is-arrived" : ""}`} data-testid="talk-reply" aria-busy={line.state === "streaming" ? "true" : undefined}>
@@ -743,11 +745,46 @@ export function TalkPanelButton({ agent }: { agent: string }) {
   return <button type="button" class="tool panel-button" aria-label={W.panel} aria-pressed={open} onClick={() => (open ? side.close(agent) : side.open(agent, { kind: "agent" }, "chat"))} data-testid="talk-panel"><PanelIcon /></button>;
 }
 
+interface GoalSend {
+  readonly key: string; readonly goal: string; readonly message: string; readonly attached: Attached; request: TalkRequest;
+  state: "sending" | "sent" | "unsent"; readonly at: number;
+}
+
+function goalLine(sent: GoalSend): ThreadLine {
+  const shown = shownOfSent(sent.attached);
+  return { key: sent.key, mine: true, text: sent.message, at: sent.at, state: sent.state === "sent" ? "done" : sent.state, ref: { kind: "item", id: sent.goal }, ...(shown.length ? { attached: shown } : {}) };
+}
+
+function goalName(item: Item | undefined): string {
+  return item ? (storedTitle(item.title) ?? item.title) : W.goal;
+}
+
+/** Under the person's message to one goal: that goal, which opens it. Its reply is read there. */
+function GoalPointer({ id }: { id: string }) {
+  const { store } = useApp(), open = useOpen(), item = store.listed().find((row) => row.id === id) ?? store.get("item", id);
+  return <button type="button" class="talk-to-goal one-line" data-testid="talk-to-goal" onClick={() => open({ kind: "item", id })}>{goalName(item)}</button>;
+}
+
+/** Where the next message goes when it is not the agent, and the one way to take that back. */
+function TargetLine({ agent, target }: { agent: string; target: TalkTarget }) {
+  const { store } = useApp(), name = goalName(store.listed().find((row) => row.id === target.id) ?? store.get("item", target.id));
+  return (
+    <p class="talk-target" data-testid="talk-target">
+      <span class="talk-target-label">{W.sendTo}</span>
+      <span class="talk-target-name one-line">{name}</span>
+      <button type="button" class="talk-target-clear" aria-label={W.clearTalkTarget} onClick={() => setTalkTarget(store, agent, null)}><TalkSvg d="M6 6l12 12M18 6L6 18" /></button>
+    </p>
+  );
+}
+
 export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   const { model, store } = useApp(), drew = useContext(SeenCtx);
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null), [flight, setFlight] = useState(NO_FLIGHT);
   const [historyError, setHistoryError] = useState(false), [loaded, setLoaded] = useState(false);
   const [text, setText] = useState(""), [attached, setAttached] = useState<Attached>(NO_ATTACHED), [afterThis, setAfterThis] = useState(false), [error, setError] = useState<string | null>(null), [, redraw] = useState(0);
+  // A message to one goal (lina#793): drawn here until the history holds it, its reply kept in the goal.
+  const target = useTalkTarget(store, agent), goalSends = useRef<readonly GoalSend[]>([]);
+  useEffect(() => () => setTalkTarget(store, agent, null), [agent, store]);
   // A refused message comes back only into an empty field, judged by what the field holds when the core answers.
   const typed = useRef(text), held = useRef(attached);
   typed.current = text; held.current = attached;
@@ -812,7 +849,33 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
     return () => { live = false; window.clearTimeout(timer); };
   }, [agent, store, flight.streaming, pageStreams]);
 
+  const deliverToGoal = async (sent: GoalSend) => {
+    let result = await store.source.talk(sent.goal, sent.request);
+    if (!result.ok && result.code === "id_in_use") result = await store.source.talk(sent.goal, (sent.request = { ...sent.request, id: newMessageId() }));
+    if (!result.ok) {
+      if (result.status === 0) { sent.state = "unsent"; redraw((c) => c + 1); return; }
+      // Refused, nothing reached the goal: the words and their target come back to an empty field, never to the agent.
+      goalSends.current = goalSends.current.filter((each) => each !== sent);
+      setError(talkError(result));
+      if (!typed.current.trim() && !hasAttached(held.current)) { setText(sent.message); setAttached(sent.attached); setTalkTarget(store, agent, { kind: "goal", id: sent.goal }); }
+      redraw((c) => c + 1); return;
+    }
+    sent.state = "sent"; redraw((c) => c + 1);
+    try { for await (const _event of result.events) { /* The goal's session answers in the goal, not here. */ } }
+    catch (reason) { console.warn("goal talk stream ended early", reason); }
+    void read(false);
+  };
+  const sendToGoal = (to: TalkTarget) => {
+    const message = text.trim(), sentAttached = attached;
+    if ((!message && !hasAttached(sentAttached)) || goalSends.current.some((each) => each.state === "sending")) return;
+    showComplete(); setError(null); setText(""); setAttached(NO_ATTACHED); setAfterThis(false); setTalkTarget(store, agent, null);
+    const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId() }, state: "sending", at: Date.now() / 1000 };
+    goalSends.current = [...goalSends.current, sent];
+    redraw((c) => c + 1);
+    return deliverToGoal(sent);
+  };
   const send = () => {
+    if (target) return sendToGoal(target);
     const message = text.trim(), sentAttached = attached, queue = afterThis, boxNow = outbox(store.source, agent);
     if ((!message && !hasAttached(sentAttached)) || boxNow.turns.some((t) => t.state === "sending")) return;
     showComplete(); setError(null); setText(""); setAttached(NO_ATTACHED); setAfterThis(false);
@@ -822,6 +885,8 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
     return deliver(store.source, agent, boxNow, turn, request);
   };
   const resend = (key: string) => {
+    const toGoal = goalSends.current.find((each) => each.key === key && each.state === "unsent");
+    if (toGoal) { toGoal.state = "sending"; setError(null); redraw((c) => c + 1); void deliverToGoal(toGoal); return; }
     const turn = box.turns.find((t) => t.state === "unsent" && mineKey(t) === key);
     if (!turn?.request || posting) return;
     showComplete(); setError(null); turn.state = "sending"; redraw((c) => c + 1);
@@ -835,7 +900,8 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   if (pacing.current?.agent !== agent) { const openedPace = flush(queue, { shown: new Set(), at: now }, now); pacing.current = { agent, atOpen: openedPace.shown, paced: openedPace, queue }; }
   const step = pace(queue, pacing.current.paced, now);
   pacing.current = { ...pacing.current, paced: step.paced, queue };
-  const shown = pacedLines(all, queue, step.paced.shown, pacing.current.atOpen), newest = shown.filter((l) => l.text && !l.asked).at(-1);
+  goalSends.current = goalSends.current.filter((each) => !kept.some((line) => line.mine && line.ref?.kind === "item" && line.ref.id === each.goal && (line.id === sentMessageId(agent, each.request.id ?? "") || line.text === each.message)));
+  const shown = [...pacedLines(all, queue, step.paced.shown, pacing.current.atOpen), ...goalSends.current.map(goalLine)], newest = shown.filter((l) => l.text && !l.asked).at(-1);
   const newestLine = newest ? (newest.mine ? firstLine(newest.text) : plainLine(referencesAsSummaries(newest.text))) : "";
   useLayoutEffect(() => { if (newestLine || loaded) keepLastLine(store.source, agent, newestLine, true); }, [agent, loaded, newestLine]);
   useEffect(() => { if (step.wake === null) return; const t = window.setTimeout(() => redraw((c) => c + 1), step.wake - Date.now()); return () => window.clearTimeout(t); }, [step.wake]);
@@ -850,7 +916,8 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
       </div>
       <TalkField agent={agent} className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => setAfterThis((on) => !on)} onSend={() => void send()} onStop={stop}>
         {/* Keep inside field bar: sticky phone bar covers siblings below it (lina-app#158). */}
-        <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />
+        {/* One row above the field: while a goal is the target it takes the doing line's place, so no other goal's name sits beside it (lina#793). */}
+        {target ? <TargetLine agent={agent} target={target} /> : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
         <ErrorLine line={error ?? undefined} />
         <Glass radius={20} />
       </TalkField>
