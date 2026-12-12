@@ -154,6 +154,7 @@ import {
 	NON_VISION_IMAGE_PLACEHOLDER,
 } from "./vision-guard";
 import { createInitialAssistantMessage, failStream, finishStream } from "./assistant-stream";
+import { reportedCounts, tokenCount as count } from "./token-counts";
 
 export { applyOpenRouterRoutingVariant } from "./openai-shared";
 
@@ -2569,7 +2570,6 @@ export function parseChunkUsage(
 	const cachedContentTokenCount = usageLike.cachedContentTokenCount;
 	const completionReasoningTokens = completionTokenDetails?.reasoning_tokens;
 	const cacheWriteTokens = promptTokenDetails?.cache_write_tokens;
-	const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 	const outputTokens = count(completionTokens) ? completionTokens : 0;
 	// droid CLI parity: the Factory completions route can report prompt-cache
 	// hits only through the `fireworks-cached-prompt-tokens` response header
@@ -2587,16 +2587,15 @@ export function parseChunkUsage(
 		cacheWriteDeepSeek: undefined,
 		hasDeepSeekCacheHitAndMiss: false,
 	});
-	const provided: NonNullable<AssistantMessage["usage"]["provided"]> = [];
-	if (count(promptTokens)) provided.push("input");
-	if (count(completionTokens)) provided.push("output");
-	if (reads.length > 0 || count(cachedTokensHeader)) provided.push("cache_read");
-	if (count(cacheWriteTokens)) provided.push("cache_write");
 	const usage: AssistantMessage["usage"] = {
 		...accounting,
 		...(count(promptTokens) && { promptTokens, totalTokens: promptTokens + outputTokens }),
-		provided,
-		measured: provided.length > 0,
+		...reportedCounts({
+			input: promptTokens,
+			output: completionTokens,
+			cache_read: reads[0] ?? cachedTokensHeader,
+			cache_write: cacheWriteTokens,
+		}),
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		...(premiumRequests !== undefined ? { premiumRequests } : {}),
 	};

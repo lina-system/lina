@@ -217,6 +217,17 @@ describe("OpenAI-compatible usage attribution", () => {
 });
 
 describe("openai-responses usage attribution", () => {
+	it("keeps only supplied counts, including zero", () => {
+		const output = assistant([], { api: "openai-responses", provider: "openai", model: "scripted" });
+		populateResponsesUsageFromResponse(output, { total_tokens: 42 });
+		expect(output.usage).toMatchObject({ measured: false, provided: [] });
+		populateResponsesUsageFromResponse(output, { input_tokens: 0, input_tokens_details: { cached_tokens: 0 } });
+		expect(output.usage).toMatchObject({ measured: true, promptTokens: 0, provided: ["input", "cache_read"] });
+		populateResponsesUsageFromResponse(output, { output_tokens: 0, input_tokens_details: { cache_write_tokens: 0 } });
+		expect(output.usage).toMatchObject({ measured: true, provided: ["output", "cache_write"] });
+		expect(output.usage.promptTokens).toBeUndefined();
+	});
+
 	it("separates Responses orchestration tokens from conversation usage", () => {
 		const output = assistant([], {
 			api: "openai-responses",
