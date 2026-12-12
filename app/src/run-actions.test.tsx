@@ -40,6 +40,13 @@ describe("a run's branch on the person's Mac (lina#600)", () => {
     expect(["branch-repository", "branch-command", "branch-copy"].map((id) => view.queryByTestId(id))).toEqual([null, null, null]);
     view.unmount();
 
+    const taking = new SyntheticSource({});
+    task(taking, "k-102").task.branch_holder = "taking";
+    const held = await openApp("#/items/k-102", { source: taking });
+    await waitFor(() => expect(held.getByTestId("branch-yours").textContent).toBe(W.branchTaking));
+    expect(held.queryByTestId("branch-move")).toBeNull();
+    held.unmount();
+
     const plain = await openApp("#/items/k-103", { source: new SyntheticSource({}) });
     await waitFor(() => plain.getByTestId("item-history"));
     expect(plain.queryByTestId("run-branch")).toBeNull();

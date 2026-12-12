@@ -17,18 +17,18 @@ export function BranchAction({ item, run }: RunActionProps) {
   const actions = useActions(), [copied, setCopied] = useState(false);
   const branch = pushedBranch(item.task.runs, run);
   if (!branch) return null;
-  const yours = item.task.branch_holder === "owner", command = branch.open_command;
+  const holder = item.task.branch_holder, yours = holder === "owner", command = branch.open_command;
   const copy = (text: string) => void navigator.clipboard?.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); });
   return (
     <Box title={W.branch} testid="run-branch">
       <p class="box-text branch-name" data-testid="branch-name">{branch.name}</p>
       {branch.repository ? <span class="sub" data-testid="branch-repository">{branch.repository}</span> : null}
       <span class="sub" data-testid="branch-head">{branch.head ? W.branchHead(branch.head.slice(0, SHORT)) : W.branchNoHead}</span>
-      {yours ? <span class="sub" data-testid="branch-yours">{W.branchYours}</span> : null}
+      {holder === "run" ? null : <span class="sub" data-testid="branch-yours">{yours ? W.branchYours : W.branchTaking}</span>}
       {command ? <pre class="md-code node-command" data-testid="branch-command"><code>{command}</code></pre> : null}
       <div class="branch-actions">
         {command ? <button type="button" class="text-button" onClick={() => copy(command)} data-testid="branch-copy">{copied ? CODE_WORD.copied : W.branchCopy}</button> : null}
-        {itemOpen(item) ? (
+        {itemOpen(item) && holder !== "taking" ? (
           <button type="button" class="text-button" disabled={actions.cardBusy(item.id)} onClick={() => void actions.moveBranch(item.id, yours ? "hand-back" : "take-over")} data-testid="branch-move">
             {yours ? W.handBack : W.takeOver}
           </button>
