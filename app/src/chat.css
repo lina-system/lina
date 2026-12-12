@@ -121,6 +121,7 @@
 .talk-mention > li { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border-radius: var(--r-block); color: var(--label); font-size: var(--text-small); cursor: pointer; }
 .talk-mention > li.is-active { background: var(--fill); }
 .talk-mention svg { width: 16px; height: 16px; }
+.agent-talk:has(.talk-mention) .talk-jump-bar { visibility: hidden; }
 
 /* A sent message's pictures and references sit under its words, on the right like the bubble. */
 .talk-turn.is-mine { flex-direction: column; align-items: flex-end; gap: 8px; }
