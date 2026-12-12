@@ -95,7 +95,7 @@ async fn a_page_titled_as_the_person_is_not_the_persons() {
     let alpha = agent(&db, "alpha").await;
     exec(&owner, "INSERT INTO memory.pages (slug, path, type, title, compiled_truth) VALUES ('owner', 'owner.md', 'person', 'Owner', '')").await;
     check! {
-        one::<Option<String>>(&alpha, "SELECT memory.person_page('owner', false)", &[]).await.as_deref() => Some("person:owner");
+        one::<Option<String>>(&alpha, "SELECT memory.page_of('person:owner', false)", &[]).await.as_deref() => Some("person:owner");
         count(&owner).await => 2;
     }
 }

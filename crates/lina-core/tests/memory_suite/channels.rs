@@ -85,7 +85,7 @@ async fn a_page_and_its_line_carry_the_roster_id_and_a_gone_page_leaves_the_rost
         rows(&c, "memory.person_links").await,
     );
     ex! { c, "SELECT memory.index('head', $1)", pages(Some(&format!("roster:{mira}"))) };
-    ex! { c, "SELECT memory.person_page('owner', false)" };
+    ex! { c, "SELECT memory.page_of('person:owner', false)" };
     eq! { carried(&c, "mira-solen").await, Some((Some(mira), Some(vec![mira]))) };
     let own: i64 = q1! { c, "SELECT person_id FROM memory.people WHERE owner" };
     eq! { carried(&c, "person:owner").await, Some((Some(own), None)) };

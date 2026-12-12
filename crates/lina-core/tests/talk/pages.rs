@@ -238,6 +238,80 @@ async fn shared_page_discovery_and_indexed_file_search() {
 }
 
 #[tokio::test]
+async fn a_remark_about_agent_b_lands_on_its_shared_page_and_is_found_by_agent_c() {
+    const FACT: &str = "By the way, agent b keeps my calendar, my cousin B lives in Lisbon, and I like short answers.";
+    const CALENDAR: &str = "Agent b keeps the owner's calendar";
+    const COUSIN: &str = "The owner's cousin B lives in Lisbon";
+    const SHORT: &str = "The owner likes short answers";
+    const ROSTER: &str = "Other agents (id to name): {\"b\":\"b\",\"c\":\"c\"}";
+    let c1 = conc(&[
+        (CALENDAR, 1, "b"),
+        (SHORT, 1, "nobody-by-this-id"),
+        (COUSIN, 1, "person"),
+    ]);
+    let (db, m, c) = start_agents(
+        "talk_brain_about_agent",
+        &["a", "b", "c"],
+        rs! { says("Noted."), c1, sup(&[1, 2, 3]) },
+    );
+    post(
+        &c,
+        "a",
+        &told_in(FACT, " I will write the rest of the day slowly.", 1_600),
+    )
+    .await;
+    refined(&db).await;
+    drop(c);
+    let sent = m.requests();
+    let ex = sent
+        .iter()
+        .find(|r| is_extract(r))
+        .expect("extract request");
+    has! { &user_text(ex); ROSTER };
+    has! { sys(ex); "exact id", "A name alone does not identify an agent" };
+
+    let [fact] = &told_to_a(&db).await[..] else {
+        panic!("expected 1 message")
+    };
+    let stored = lines(&db).await;
+    let kept: Vec<_> = stored
+        .iter()
+        .map(|(_, p, g, t, s)| (p.as_str(), g.as_str(), t.as_str(), s.as_slice()))
+        .collect();
+    let src = std::slice::from_ref(fact);
+    assert!(
+        kept == [
+            ("agent:b", "agent", CALENDAR, src),
+            ("person:owner@a", "agent", SHORT, src),
+            ("person:owner", "agent", COUSIN, src),
+        ],
+        "{stored:?}"
+    );
+
+    let line = format!("line:{}", stored[0].0);
+    let cs = rcalls! { "call_search" => search {"query": "calendar"}; "call_line" => open {"ref": line}; "call_message" => open {"ref": format!("msg:{fact}")}; };
+    let (m2, c2) = run(&db, rs! { cs, says("Found it.") });
+    post(&c2, "c", "Who takes care of my appointments?").await;
+    let res = results_parsed(&m2.requests()[1].body);
+    let [(_, found), (_, opened), (_, msg)] = &res[..] else {
+        panic!("{res:?}")
+    };
+    let [hit] = arr(&found["hits"]) else {
+        panic!("{found:?}")
+    };
+    assert_eq!(hit["ref"], line);
+    assert_eq!(hit["page"], "page:agent:b");
+    assert_eq!(hit["whose"], "shared");
+    assert_eq!(hit["excerpt"], CALENDAR);
+    assert!(
+        opened["page"] == "page:agent:b"
+            && opened["text"] == CALENDAR
+            && opened["sources"] == json!([])
+    );
+    has! { vs(msg, "error"); "not readable" };
+}
+
+#[tokio::test]
 async fn person_refiner_filtering_routing_and_already_kept() {
     // 1. Token conclusion dropped, valid kept.
     {
