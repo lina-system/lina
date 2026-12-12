@@ -8,5 +8,5 @@
 .agent-settings dd, .agent-settings input { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: var(--text-body); color: var(--label); }
 .agent-settings input { background: var(--bg); padding-inline: var(--gap); min-height: var(--hit, var(--row-dense)); border: var(--line) solid var(--separator); border-radius: var(--r-ctl); }
 .agent-settings [role=alert] { color: var(--red-text); overflow-wrap: anywhere; }
-.agent-settings [type=submit] { justify-self: end; min-height: var(--hit, var(--row-dense)); padding-inline: var(--inset); background: var(--fill); }
+.agent-settings [type=submit] { justify-self: end; min-height: var(--hit, var(--row-dense)); padding-inline: var(--inset); border-radius: var(--r-ctl); font-weight: 600; color: var(--label-2); background: var(--fill); }
 .agent-settings [type=submit]:enabled { color: var(--on-accent); background: var(--accent-fill); }

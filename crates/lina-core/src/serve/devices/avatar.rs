@@ -3,7 +3,7 @@ use std::io::{BufReader, Cursor};
 
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 
-use super::MAX_AVATAR_BYTES;
+use super::MAX_AGENT_AVATAR_BYTES;
 
 const MAX_THUMBNAIL_SIDE: u32 = 480;
 
@@ -30,5 +30,5 @@ pub(super) fn fit(file: File) -> Option<(&'static str, Vec<u8>)> {
     let mut output = Cursor::new(Vec::new());
     image.write_to(&mut output, format).ok()?;
     let bytes = output.into_inner();
-    (bytes.len() as u64 <= MAX_AVATAR_BYTES).then_some((media, bytes))
+    (bytes.len() as u64 <= MAX_AGENT_AVATAR_BYTES).then_some((media, bytes))
 }

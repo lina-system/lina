@@ -5,6 +5,7 @@ paths:
   /agents/{agent}/avatar:
     get:
       operationId: getAgentAvatar
+      description: Returns a private PNG or JPEG of at most 1,000,000 bytes.
       parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}, Cache-Control: {schema: {type: string, enum: [private, max-age=3600]}}}, content: {image/png: {schema: {type: string, format: binary}}, image/jpeg: {schema: {type: string, format: binary}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /person/avatar:

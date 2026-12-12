@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AgentCard, AgentChange, AgentSettings } from "../api/client";
 import type { ReadResult } from "../data/source";
 import { AgentMark, useApp } from "../ui/parts";
@@ -45,6 +45,10 @@ function Editor({ card, settings }: { card: AgentCard; settings: AgentSettings }
   const { store } = useApp(), side = useSideNav();
   const [saved, setSaved] = useState(() => values(card, settings.timezone));
   const [draft, setDraft] = useState(saved), [save, setSave] = useState<Save>({ kind: "idle" });
+  const saveButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (save.kind === "refused") saveButton.current?.scrollIntoView?.({ block: "nearest" });
+  }, [save]);
   const patch: AgentChange = {};
   for (const [key] of fields) if (draft[key] !== saved[key]) patch[key] = draft[key];
   const disabled = save.kind === "saving" || !Object.keys(patch).length;
@@ -75,6 +79,6 @@ function Editor({ card, settings }: { card: AgentCard; settings: AgentSettings }
     </label>)}
     <datalist id="agent-effort">{[...Object.keys(W.effortWord), "max"].map((value) => <option key={value} value={value}>{W.effortWord[value]}</option>)}</datalist>
     {save.kind === "refused" && <div role="alert">{save.detail}</div>}
-    <button class="text-button" type="submit" disabled={disabled}>{W.save}</button>
+    <button ref={saveButton} type="submit" disabled={disabled}>{W.save}</button>
   </form>;
 }

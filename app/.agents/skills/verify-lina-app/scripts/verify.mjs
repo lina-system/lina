@@ -684,7 +684,19 @@ const drivers = {
       const color = side().getByLabel("얼굴 색"), save = side().getByRole("button", { name: "저장" });
       await color.fill("#12");
       await save.click();
-      await side().getByText("color: the color must be # and six hexadecimal digits, as #1a2b3c").waitFor();
+      const refusal = side().getByText("color: the color must be # and six hexadecimal digits, as #1a2b3c");
+      await refusal.waitFor();
+      if (!wide) {
+        await side().getByTestId("side-body").evaluate((body) => body.scrollTop = body.scrollHeight);
+        for (const control of [save, refusal]) check(await control.evaluate((node) => {
+          const rect = node.getBoundingClientRect(), body = node.closest(".side-body").getBoundingClientRect();
+          return rect.top >= body.top && rect.bottom <= Math.min(body.bottom, innerHeight);
+        }), "the refused edit cannot be reviewed and saved at the bottom");
+        await save.click();
+        await refusal.waitFor();
+        check(await color.inputValue() === "#12", "lost the refused colour");
+        check(await save.evaluate((node) => getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)"), "save lost its background after a tap");
+      }
       await color.fill(edits["얼굴 색"]);
       await save.click();
       await page.getByTestId("agent-talk-name").filter({ hasText: "Elm" }).waitFor();

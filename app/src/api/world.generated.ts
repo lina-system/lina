@@ -44,6 +44,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description Returns a private PNG or JPEG of at most 1,000,000 bytes. */
         get: operations["getAgentAvatar"];
         put?: never;
         post?: never;
