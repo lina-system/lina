@@ -118,11 +118,13 @@ fn sizes(folder: &Path) -> Vec<u64> {
         .collect()
 }
 
+/// A Desk write that makes a new file.
 fn desk_write(core: &Core, method: Method, path: &str) -> reqwest::RequestBuilder {
     reqwest::Client::new()
         .request(method, format!("{}/api/lina{path}", lina_node::base(core)))
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", OWNER_ADDRESS)
+        .header("if-none-match", "*")
 }
 
 async fn desk_read(core: &Core, path: &str) -> reqwest::Response {
@@ -558,6 +560,8 @@ async fn a_desk_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
         assert_eq!(held.stdout, pointer.as_bytes());
 
         let read = desk_read(&core, &format!("/desk/file?repo={repo}&path={path}")).await;
+        let version = git(&bare, &["rev-parse", &format!("HEAD:{path}")]);
+        assert_eq!(read.headers()["etag"], format!("\"{version}\"").as_str());
         assert_large_read(read, &sha256, size, Some(&signed), &bytes).await;
     }
 

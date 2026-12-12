@@ -739,6 +739,28 @@ async fn an_unreadable_cursor_gets_one_resync_and_the_stream_goes_on() {
 }
 
 #[tokio::test]
+async fn a_cursor_more_than_500_events_behind_gets_a_resync_not_the_backlog() {
+    let e = Env::alpha("events_backlog", Vec::new(), &[]);
+    let store = Store::connect(&e.db.app_dsn(), 1).await.unwrap();
+    let add = "INSERT INTO public.events (source, kind, id) SELECT 'talk', 'message', 'alpha' FROM generate_series(1, 501)";
+    let alpha = AgentId::new("alpha");
+    let r = store.scoped(&alpha, async |tx| {
+        tx.execute(add, &[]).await.map_err(Into::into)
+    });
+    r.await.unwrap();
+    let last: i64 = scalar(&store, "SELECT max(seq) FROM public.events").await;
+
+    let mut behind = e.ws(Some(&(last - 501).to_string())).await;
+    assert!(next_ws(&mut behind).await == json!({"cursor": last.to_string(), "resync": true}));
+    let mut within = e.ws(Some(&(last - 500).to_string())).await;
+    let batch = next_ws(&mut within).await;
+    assert!(
+        batch["cursor"] == json!(last.to_string())
+            && batch["events"].as_array().unwrap().len() == 500
+    );
+}
+
+#[tokio::test]
 async fn a_report_is_one_reports_event_among_its_turns_talk_events() {
     let plan = json!({
         "title": "Plan for the calendar move", "summary": "Three steps move the calendar to the new server.",
@@ -1045,12 +1067,7 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
     let api = format!("http://{}/api/lina", listener.local_addr().unwrap());
     let dsn = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(dsn, 2).await.unwrap();
-    let owner = lina_core::serve::Owner {
-        agents: Vec::new(),
-        devices: Vec::new(),
-        login: String::new(),
-        tailscale: "tailscale".into(),
-    };
+    let owner = lina_core::serve::Owner::local();
     let core = lina_core::serve::Core {
         app: None,
         cors: None,

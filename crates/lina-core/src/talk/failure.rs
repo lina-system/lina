@@ -10,6 +10,7 @@ pub enum Cause {
     Unreachable,
     Limit { resets: Option<SystemTime> },
     EndedEarly,
+    Repeated,
     Store,
 }
 
@@ -20,6 +21,7 @@ impl Cause {
             Self::Unreachable => "unreachable",
             Self::Limit { .. } => "limit",
             Self::EndedEarly => "ended_early",
+            Self::Repeated => "repeated",
             Self::Store => "store",
         }
     }

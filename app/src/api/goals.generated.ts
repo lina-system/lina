@@ -950,6 +950,7 @@ export interface components {
     responses: {
         Committed: {
             headers: {
+                ETag: components["headers"]["FileVersion"];
                 [name: string]: unknown;
             };
             content: {
@@ -976,6 +977,25 @@ export interface components {
         };
         NotOwnerDevice: {
             headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description Code precondition_required: the write named neither If-Match nor If-None-Match. */
+        PreconditionRequired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description Code stale: the file is not the version the write named, and nothing was written. The ETag is the version it is now, absent when there is no such file. Read the file again before writing; sending the same precondition again is refused again. */
+        StaleFile: {
+            headers: {
+                ETag: components["headers"]["FileVersion"];
                 [name: string]: unknown;
             };
             content: {
@@ -1037,6 +1057,10 @@ export interface components {
         Board: string;
         /** @description The client that sends the words the owner typed. A client names itself once per build. */
         Client: "web" | "desktop" | "mobile" | "glasses" | "telegram" | "terminal";
+        /** @description The ETag of the file as the writer read it, to replace that file. A write sends this or If-None-Match; a malformed one is 400 invalid_precondition. */
+        FileIfMatch: string;
+        /** @description * to make a file that does not exist yet. */
+        FileIfNoneMatch: "*";
         Id: string;
         IfNoneMatch: string;
         Path: string;
@@ -1045,6 +1069,8 @@ export interface components {
     requestBodies: never;
     headers: {
         ETag: string;
+        /** @description The version of the file: its git blob id, quoted. Another file of the same repository changing leaves it alone. */
+        FileVersion: string;
     };
     pathItems: never;
 }
@@ -1122,6 +1148,7 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    ETag: components["headers"]["FileVersion"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -1143,7 +1170,12 @@ export interface operations {
                 path: components["parameters"]["Path"];
                 repo: components["parameters"]["Repo"];
             };
-            header?: never;
+            header?: {
+                /** @description The ETag of the file as the writer read it, to replace that file. A write sends this or If-None-Match; a malformed one is 400 invalid_precondition. */
+                "If-Match"?: components["parameters"]["FileIfMatch"];
+                /** @description * to make a file that does not exist yet. */
+                "If-None-Match"?: components["parameters"]["FileIfNoneMatch"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -1158,8 +1190,10 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["NotOwnerDevice"];
             404: components["responses"]["UnknownRepo"];
+            412: components["responses"]["StaleFile"];
             413: components["responses"]["ForgeError"];
             422: components["responses"]["ForgeError"];
+            428: components["responses"]["PreconditionRequired"];
             500: components["responses"]["StoreError"];
             502: components["responses"]["ForgeError"];
         };
@@ -1197,7 +1231,12 @@ export interface operations {
                 path: components["parameters"]["Path"];
                 repo: components["parameters"]["Repo"];
             };
-            header?: never;
+            header?: {
+                /** @description The ETag of the file as the writer read it, to replace that file. A write sends this or If-None-Match; a malformed one is 400 invalid_precondition. */
+                "If-Match"?: components["parameters"]["FileIfMatch"];
+                /** @description * to make a file that does not exist yet. */
+                "If-None-Match"?: components["parameters"]["FileIfNoneMatch"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -1220,8 +1259,10 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["NotOwnerDevice"];
             404: components["responses"]["UnknownRepo"];
+            412: components["responses"]["StaleFile"];
             413: components["responses"]["ForgeError"];
             422: components["responses"]["ForgeError"];
+            428: components["responses"]["PreconditionRequired"];
             500: components["responses"]["StoreError"];
             502: components["responses"]["ForgeError"];
             503: components["responses"]["ForgeError"];
@@ -1256,7 +1297,12 @@ export interface operations {
     restoreDeskFile: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The ETag of the file as the writer read it, to replace that file. A write sends this or If-None-Match; a malformed one is 400 invalid_precondition. */
+                "If-Match"?: components["parameters"]["FileIfMatch"];
+                /** @description * to make a file that does not exist yet. */
+                "If-None-Match"?: components["parameters"]["FileIfNoneMatch"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -1271,6 +1317,8 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["NotOwnerDevice"];
             404: components["responses"]["UnknownRepoOrFile"];
+            412: components["responses"]["StaleFile"];
+            428: components["responses"]["PreconditionRequired"];
             500: components["responses"]["StoreError"];
             502: components["responses"]["ForgeError"];
         };

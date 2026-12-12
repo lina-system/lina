@@ -43,6 +43,9 @@ pub enum ForgeError {
     Missing,
     #[error("the forge has no repository named {0}, and the core cannot make one there")]
     NoRepository(String),
+    /// The file is no longer the version the writer read: its version now, or `None` when it is gone.
+    #[error("the file changed since it was read")]
+    Stale(Option<String>),
 }
 
 /// True when git reports that the target repository does not exist (as opposed to transport/auth failures).
@@ -235,6 +238,164 @@ impl Git {
             ForgeError::NoRepository(repo.to_owned())
         })?;
         Ok(())
+    }
+
+    /// One commit, with the version each file of it now has. With `expect`, the file at its path must still be the
+    /// version the writer read (`None`: no such file), or nothing is written and `Stale` names the version it is now.
+    async fn write(
+        &self,
+        repo: &str,
+        change: Change<'_>,
+        author: &Author,
+        message: &str,
+        expect: Option<(&str, Option<&str>)>,
+    ) -> Result<(String, Option<String>), ForgeError> {
+        let url = self.url(repo);
+        let mut written = None;
+        let commit = {
+            let (scratch, dir, head) = match self.open_clone(repo, "--depth=1").await {
+                Err(error) if repository_absent(&error) => {
+                    self.make_repository(repo).await?;
+                    self.open_clone(repo, "--depth=1").await?
+                }
+                opened => opened?,
+            };
+            let idx = scratch.0.join("index");
+            if let Some((path, was)) = expect {
+                let now = match &head {
+                    Some(h) => line(
+                        &dir,
+                        &["rev-parse", "--quiet", "--verify", &format!("{h}:{path}")],
+                    )
+                    .await
+                    .ok(),
+                    None => None,
+                };
+                if now.as_deref() != was {
+                    return Err(ForgeError::Stale(now));
+                }
+            }
+            let branch = line(&dir, &["symbolic-ref", "HEAD"]).await?;
+            let tree_arg = head.as_deref().unwrap_or("--empty");
+            git_idx(&dir, &idx, &["read-tree", tree_arg]).await?;
+            let (files, add) = match change {
+                Change::Write(files) => (files, false),
+                Change::Add(files) => (files, true),
+                Change::Remove(files) => {
+                    if let Some(h) = &head {
+                        for (path, bytes) in files {
+                            let hash = ["hash-object", "--stdin"];
+                            let oid = trim_lossy(&git_in(&dir, &hash, Some(bytes), &[]).await?);
+                            let at = format!("{h}:{path}");
+                            let rev = ["rev-parse", "--quiet", "--verify", &at];
+                            if line(&dir, &rev).await.ok() == Some(oid) {
+                                git_idx(&dir, &idx, &["rm", "-q", "--cached", "--", path]).await?;
+                            }
+                        }
+                    }
+                    (&[][..], false)
+                }
+            };
+            for (path, bytes) in files {
+                let hash = ["hash-object", "-w", "--stdin"];
+                let oid = trim_lossy(&git_in(&dir, &hash, Some(bytes), &[]).await?);
+                if expect.is_some_and(|(at, _)| at == path) {
+                    written = Some(oid.clone());
+                }
+                let listed = match &head {
+                    Some(h) => line(&dir, &["ls-tree", h, "--", path]).await?,
+                    None => String::new(),
+                };
+                if add && !listed.is_empty() {
+                    continue;
+                }
+                let mode = if listed.starts_with("100755 ") {
+                    "100755"
+                } else {
+                    "100644"
+                };
+                let entry = format!("{mode},{oid},{path}");
+                let upd = ["update-index", "--add", "--cacheinfo", &entry];
+                git_idx(&dir, &idx, &upd).await?;
+            }
+            let tree = trim_lossy(&git_idx(&dir, &idx, &["write-tree"]).await?);
+            let mut args = vec!["commit-tree", &tree, "-m", message];
+            if let Some(h) = head.as_deref()
+                && line(&dir, &["rev-parse", &format!("{h}^{{tree}}")]).await? == tree
+            {
+                h.to_owned()
+            } else {
+                if let Some(h) = &head {
+                    args.extend(["-p", h]);
+                }
+                let by = [
+                    ("GIT_AUTHOR_NAME", OsStr::new(&author.name)),
+                    ("GIT_AUTHOR_EMAIL", OsStr::new(&author.email)),
+                ];
+                let commit = trim_lossy(&git_in(&dir, &args, None, &by).await?);
+                // Non-forced push: if the branch moved, fail so the next pass retries on the new head.
+                let refspec = format!("{commit}:{branch}");
+                git(&dir, &["push", "--quiet", "--", &url, &refspec]).await?;
+                commit
+            }
+        };
+        if repo == INBOX
+            && let Err(error) = self.check_out().await
+        {
+            eprintln!("lina-core: checking out the inbox: {error}");
+        }
+        Ok((commit, written))
+    }
+
+    /// Writes one file only when it is still `was`, the version its writer read (`None`: the writer makes it).
+    /// Returns the commit and the file's new version. Another file of the repository changing meanwhile is no conflict.
+    pub async fn replace(
+        &self,
+        repo: &str,
+        path: &str,
+        bytes: Vec<u8>,
+        was: Option<&str>,
+        author: &Author,
+        message: &str,
+    ) -> Result<(String, String), ForgeError> {
+        let _writes = self.lock().await;
+        let files = [(path.to_owned(), bytes)];
+        let (commit, version) = self
+            .write(
+                repo,
+                Change::Write(&files),
+                author,
+                message,
+                Some((path, was)),
+            )
+            .await?;
+        Ok((commit, version.expect("the replaced file was written")))
+    }
+
+    /// A file's bytes and its version (the git blob id) at `commit`, or at the head.
+    pub async fn read_version(
+        &self,
+        repo: &str,
+        commit: Option<&str>,
+        path: &str,
+    ) -> Result<(Vec<u8>, String), ForgeError> {
+        let wanted = commit.unwrap_or("HEAD");
+        let (_s, dir) = self.open_fetch(repo, wanted, true).await?;
+        let version = line(
+            &dir,
+            &[
+                "rev-parse",
+                "--quiet",
+                "--verify",
+                &format!("FETCH_HEAD:{path}"),
+            ],
+        )
+        .await
+        .map_err(|_| ForgeError::Missing)?;
+        let bytes = git(&dir, &["cat-file", "blob", &version])
+            .await
+            .map_err(|_| ForgeError::Missing)?;
+        Ok((bytes, version))
     }
 
     pub async fn check_out_inbox(&self) -> Result<(), ForgeError> {
@@ -671,82 +832,7 @@ impl Forge for Git {
         author: &Author,
         message: &str,
     ) -> Result<String, ForgeError> {
-        let url = self.url(repo);
-        let commit = {
-            let (scratch, dir, head) = match self.open_clone(repo, "--depth=1").await {
-                Err(error) if repository_absent(&error) => {
-                    self.make_repository(repo).await?;
-                    self.open_clone(repo, "--depth=1").await?
-                }
-                opened => opened?,
-            };
-            let idx = scratch.0.join("index");
-            let branch = line(&dir, &["symbolic-ref", "HEAD"]).await?;
-            let tree_arg = head.as_deref().unwrap_or("--empty");
-            git_idx(&dir, &idx, &["read-tree", tree_arg]).await?;
-            let (files, add) = match change {
-                Change::Write(files) => (files, false),
-                Change::Add(files) => (files, true),
-                Change::Remove(files) => {
-                    if let Some(h) = &head {
-                        for (path, bytes) in files {
-                            let hash = ["hash-object", "--stdin"];
-                            let oid = trim_lossy(&git_in(&dir, &hash, Some(bytes), &[]).await?);
-                            let at = format!("{h}:{path}");
-                            let rev = ["rev-parse", "--quiet", "--verify", &at];
-                            if line(&dir, &rev).await.ok() == Some(oid) {
-                                git_idx(&dir, &idx, &["rm", "-q", "--cached", "--", path]).await?;
-                            }
-                        }
-                    }
-                    (&[][..], false)
-                }
-            };
-            for (path, bytes) in files {
-                let hash = ["hash-object", "-w", "--stdin"];
-                let oid = trim_lossy(&git_in(&dir, &hash, Some(bytes), &[]).await?);
-                let listed = match &head {
-                    Some(h) => line(&dir, &["ls-tree", h, "--", path]).await?,
-                    None => String::new(),
-                };
-                if add && !listed.is_empty() {
-                    continue;
-                }
-                let mode = if listed.starts_with("100755 ") {
-                    "100755"
-                } else {
-                    "100644"
-                };
-                let entry = format!("{mode},{oid},{path}");
-                let upd = ["update-index", "--add", "--cacheinfo", &entry];
-                git_idx(&dir, &idx, &upd).await?;
-            }
-            let tree = trim_lossy(&git_idx(&dir, &idx, &["write-tree"]).await?);
-            let mut args = vec!["commit-tree", &tree, "-m", message];
-            if let Some(h) = head.as_deref()
-                && line(&dir, &["rev-parse", &format!("{h}^{{tree}}")]).await? == tree
-            {
-                h.to_owned()
-            } else {
-                if let Some(h) = &head {
-                    args.extend(["-p", h]);
-                }
-                let by = [
-                    ("GIT_AUTHOR_NAME", OsStr::new(&author.name)),
-                    ("GIT_AUTHOR_EMAIL", OsStr::new(&author.email)),
-                ];
-                let commit = trim_lossy(&git_in(&dir, &args, None, &by).await?);
-                // Non-forced push: if the branch moved, fail so the next pass retries on the new head.
-                let refspec = format!("{commit}:{branch}");
-                git(&dir, &["push", "--quiet", "--", &url, &refspec]).await?;
-                commit
-            }
-        };
-        if repo == INBOX
-            && let Err(error) = self.check_out().await
-        {
-            eprintln!("lina-core: checking out the inbox: {error}");
-        }
+        let (commit, _) = self.write(repo, change, author, message, None).await?;
         Ok(commit)
     }
 

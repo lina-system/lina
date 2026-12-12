@@ -98,7 +98,7 @@ paths:
       operationId: getDeskFile
       parameters: [{$ref: '#/components/parameters/Repo'}, {$ref: '#/components/parameters/Path'}, {name: commit, in: query, required: false, schema: {type: string}}]
       responses:
-        '200': {content: {'*/*': {schema: {type: string, format: binary}}, application/vnd.lina.large-file+json: {schema: {$ref: '#/components/schemas/LargeFile'}}}}
+        '200': {headers: {ETag: {$ref: '#/components/headers/FileVersion'}}, content: {'*/*': {schema: {type: string, format: binary}}, application/vnd.lina.large-file+json: {schema: {$ref: '#/components/schemas/LargeFile'}}}}
         '400': {$ref: '#/components/responses/ForgeError'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/UnknownRepoOrFile'}
@@ -107,7 +107,7 @@ paths:
         '503': {$ref: '#/components/responses/ForgeError'}
     put:
       operationId: putDeskFile
-      parameters: [{$ref: '#/components/parameters/Repo'}, {$ref: '#/components/parameters/Path'}]
+      parameters: [{$ref: '#/components/parameters/Repo'}, {$ref: '#/components/parameters/Path'}, {$ref: '#/components/parameters/FileIfMatch'}, {$ref: '#/components/parameters/FileIfNoneMatch'}]
       requestBody: {required: true, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
       responses:
         '200': {$ref: '#/components/responses/Committed'}
@@ -115,14 +115,16 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/NotOwnerDevice'}
         '404': {$ref: '#/components/responses/UnknownRepo'}
+        '412': {$ref: '#/components/responses/StaleFile'}
         '413': {$ref: '#/components/responses/ForgeError'}
         '422': {$ref: '#/components/responses/ForgeError'}
+        '428': {$ref: '#/components/responses/PreconditionRequired'}
         '500': {$ref: '#/components/responses/StoreError'}
         '502': {$ref: '#/components/responses/ForgeError'}
   /desk/large-file:
     post:
       operationId: saveDeskLargeFile
-      parameters: [{$ref: '#/components/parameters/Repo'}, {$ref: '#/components/parameters/Path'}]
+      parameters: [{$ref: '#/components/parameters/Repo'}, {$ref: '#/components/parameters/Path'}, {$ref: '#/components/parameters/FileIfMatch'}, {$ref: '#/components/parameters/FileIfNoneMatch'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/LargeFileAsk'}}}}
       responses:
         '200': {$ref: '#/components/responses/Committed'}
@@ -131,8 +133,10 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/NotOwnerDevice'}
         '404': {$ref: '#/components/responses/UnknownRepo'}
+        '412': {$ref: '#/components/responses/StaleFile'}
         '413': {$ref: '#/components/responses/ForgeError'}
         '422': {$ref: '#/components/responses/ForgeError'}
+        '428': {$ref: '#/components/responses/PreconditionRequired'}
         '500': {$ref: '#/components/responses/StoreError'}
         '502': {$ref: '#/components/responses/ForgeError'}
         '503': {$ref: '#/components/responses/ForgeError'}
@@ -159,8 +163,9 @@ paths:
   /desk/restore:
     post:
       operationId: restoreDeskFile
+      parameters: [{$ref: '#/components/parameters/FileIfMatch'}, {$ref: '#/components/parameters/FileIfNoneMatch'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeskRestore'}}}}
-      responses: {'200': {$ref: '#/components/responses/Committed'}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/UnknownRepoOrFile'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
+      responses: {'200': {$ref: '#/components/responses/Committed'}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/UnknownRepoOrFile'}, '412': {$ref: '#/components/responses/StaleFile'}, '428': {$ref: '#/components/responses/PreconditionRequired'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
   /desk/search:
     get:
       operationId: searchDesk
@@ -172,13 +177,18 @@ components:
     Client: {name: X-Lina-Client, in: header, required: true, description: 'The client that sends the words the owner typed. A client names itself once per build.', schema: {type: string, enum: [web, desktop, mobile, glasses, telegram, terminal]}}
     Board: {name: board, in: query, required: false, schema: {type: string}}
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
+    FileIfMatch: {name: If-Match, in: header, required: false, description: 'The ETag of the file as the writer read it, to replace that file. A write sends this or If-None-Match; a malformed one is 400 invalid_precondition.', schema: {type: string, pattern: '^"[0-9a-f]{40}([0-9a-f]{24})?"$'}}
+    FileIfNoneMatch: {name: If-None-Match, in: header, required: false, description: '* to make a file that does not exist yet.', schema: {type: string, enum: ['*']}}
     Path: {name: path, in: query, required: true, schema: {type: string}}
     Repo: {name: repo, in: query, required: true, schema: {type: string}}
   headers:
     ETag: {schema: {type: string}}
+    FileVersion: {description: 'The version of the file: its git blob id, quoted. Another file of the same repository changing leaves it alone.', schema: {type: string, pattern: '^"[0-9a-f]{40}([0-9a-f]{24})?"$'}}
   responses:
     ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    Committed: {content: {application/json: {schema: {$ref: '#/components/schemas/DeskCommit'}}}}
+    Committed: {headers: {ETag: {$ref: '#/components/headers/FileVersion'}}, content: {application/json: {schema: {$ref: '#/components/schemas/DeskCommit'}}}}
+    StaleFile: {description: 'Code stale: the file is not the version the write named, and nothing was written. The ETag is the version it is now, absent when there is no such file. Read the file again before writing; sending the same precondition again is refused again.', headers: {ETag: {$ref: '#/components/headers/FileVersion'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    PreconditionRequired: {description: 'Code precondition_required: the write named neither If-Match nor If-None-Match.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     ForgeError: {description: 'A forge failure. On 502 the code is missing_repository when the forge has no repository of that name and the core cannot make one there, and forge_error when the forge cannot be reached.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     NotOwnerDevice: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
