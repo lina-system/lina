@@ -9,13 +9,11 @@ use crate::tools::decision;
 
 macro_rules! records {
     () => {
-        "(SELECT g.goal_id, p.path, l.line_id, l.text
-          FROM goals.goals g JOIN memory.pages p
-            ON p.path = 'areas/area-' || encode(sha256(convert_to(g.area, 'UTF8')), 'hex') || '.md'
-            AND p.agent_id = '*' AND p.type = 'concept' AND p.title = normalize(g.area, NFC)
-          JOIN memory.lines l ON l.page_slug = p.slug AND l.agent_id = '*' AND l.in_file
-            AND l.grade = 'owner' AND l.state = 'current'
-          WHERE EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = l.line_id AND s.agent_id = '*'))"
+        concat!(
+            "(SELECT g.goal_id, l.path, l.line_id, l.text FROM goals.goals g CROSS JOIN LATERAL ",
+            $crate::memory::pages::area_records!("g.area"),
+            " l)"
+        )
     };
 }
 pub(super) use records;
@@ -55,7 +53,9 @@ const CHECK: &str = concat!(
     records!(),
     " l USING (goal_id)
      WHERE g.state = 'open' AND d.origin IN ('agent', 'default') AND d.sentence IS NOT NULL
-         AND EXISTS (SELECT FROM world.person WHERE watch_agent = public.lina_current_agent())
+         AND ",
+    crate::world::current_agent_watches!(),
+    "
      ORDER BY d.decision_id, l.line_id"
 );
 
@@ -65,22 +65,19 @@ const UNDO: &str = concat!(
     " d
      JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND g.state = 'open'
          AND d.correction = $2 AND d.applied IS NOT NULL
-         AND EXISTS (SELECT FROM world.person WHERE watch_agent = public.lina_current_agent())"
+         AND ",
+    crate::world::current_agent_watches!()
 );
 
 fn evidence(rows: &[Row]) -> Option<&Row> {
-    let choice = rows[0].get::<_, &str>("choice");
-    let mut found = None;
-    for r in rows {
-        let text = r.get::<_, &str>("text");
-        if text == choice || r.get::<_, Option<bool>>("seen") == Some(true) {
-            return None;
-        }
-        if claim::contradicts(text, choice) && found.replace(r).is_some() {
-            return None;
-        }
+    if rows
+        .iter()
+        .any(|r| r.get::<_, Option<bool>>("seen") == Some(true))
+    {
+        return None;
     }
-    found
+    let index = claim::correction(rows[0].get("choice"), rows.iter().map(|r| r.get("text")))?;
+    rows.get(index)
 }
 
 pub(super) async fn check(tx: &Transaction<'_>) -> Result<(), StoreError> {

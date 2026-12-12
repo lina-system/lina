@@ -1,8 +1,13 @@
+#[derive(PartialEq)]
 enum Claim<'a> {
     Only(&'a str, &'a str),
     Require(&'a str),
     Forbid(&'a str),
-    Replace { from: &'a str, scope: &'a str },
+    Replace {
+        from: &'a str,
+        to: &'a str,
+        scope: &'a str,
+    },
 }
 
 fn single(value: &str) -> bool {
@@ -48,7 +53,7 @@ fn claim(s: &str) -> Option<Claim<'_>> {
         if let Some((to, rest)) = rest.split_once(" instead of ") {
             let (from, scope) = rest.split_once(" for ")?;
             return (single(to) && single(from) && to != from && !scope.is_empty())
-                .then_some(Claim::Replace { from, scope });
+                .then_some(Claim::Replace { from, to, scope });
         }
         return Some(Claim::Require(s));
     }
@@ -77,26 +82,70 @@ fn claim(s: &str) -> Option<Claim<'_>> {
     None
 }
 
-pub(super) fn contradicts(owner: &str, decision: &str) -> bool {
+pub(super) fn correction<'a>(
+    decision: &str,
+    lines: impl Iterator<Item = &'a str>,
+) -> Option<usize> {
     use Claim::*;
-    let owner = owner.trim().to_ascii_lowercase();
-    let decision = decision.trim().to_ascii_lowercase();
-    match (claim(&owner), claim(&decision)) {
-        (Some(Only(a, x)), Some(Only(b, y))) => a == b && x != y,
-        (Some(Require(a)), Some(Forbid(b))) | (Some(Forbid(a)), Some(Require(b))) => a == b,
-        (Some(Replace { from, scope }), Some(Require(command))) => {
-            command
-                .strip_prefix("use ")
-                .and_then(|rest| rest.split_once(" for "))
-                == Some((from, scope))
+    let choice = decision.trim().to_ascii_lowercase();
+    let decision = claim(&choice)?;
+    let mut found = None;
+    for (index, text) in lines.enumerate() {
+        let text = text.trim().to_ascii_lowercase();
+        let Some(owner) = claim(&text) else { continue };
+        if owner == decision {
+            return None;
         }
-        _ => false,
+        let conflicts = match (owner, &decision) {
+            (Only(a, _), Only(b, _)) => a == *b,
+            (Require(a), Forbid(b)) | (Forbid(a), Require(b)) => a == *b,
+            (Replace { from, to, scope }, Require(command)) => {
+                let target = command
+                    .strip_prefix("use ")
+                    .and_then(|rest| rest.split_once(" for "));
+                if target == Some((to, scope)) {
+                    return None;
+                }
+                target == Some((from, scope))
+            }
+            _ => false,
+        };
+        if conflicts && found.replace(index).is_some() {
+            return None;
+        }
     }
+    found
 }
 
 #[cfg(test)]
 mod tests {
-    use super::contradicts;
+    use super::correction;
+
+    #[test]
+    fn a_matching_claim_blocks_another_lines_correction_in_either_order() {
+        for (decision, matching, conflict) in [
+            (
+                "the only output format is png.",
+                "The only output format is PNG.",
+                "The only output format is PDF.",
+            ),
+            (
+                "  Use PDF for exports ",
+                "Always use PDF for exports.",
+                "Never use PDF for exports.",
+            ),
+            ("배포하지 마세요.", "배포하지 마십시오.", "배포하세요."),
+            (
+                "Use PDF for exports.",
+                "Use PDF instead of PNG for exports.",
+                "Never use PDF for exports.",
+            ),
+        ] {
+            assert_eq!(correction(decision, [conflict].into_iter()), Some(0));
+            assert_eq!(correction(decision, [matching, conflict].into_iter()), None);
+            assert_eq!(correction(decision, [conflict, matching].into_iter()), None);
+        }
+    }
 
     #[test]
     fn flags_explicit_conflicts_in_both_languages() {
@@ -120,7 +169,11 @@ mod tests {
                 "Always use PDF for exports.",
             ),
         ] {
-            assert!(contradicts(owner, decision), "{owner} / {decision}");
+            assert_eq!(
+                correction(decision, [owner].into_iter()),
+                Some(0),
+                "{owner} / {decision}"
+            );
         }
     }
 
@@ -175,7 +228,11 @@ mod tests {
                 "Use PNG for exports.",
             ),
         ] {
-            assert!(!contradicts(owner, decision), "{owner} / {decision}");
+            assert_eq!(
+                correction(decision, [owner].into_iter()),
+                None,
+                "{owner} / {decision}"
+            );
         }
     }
 }
