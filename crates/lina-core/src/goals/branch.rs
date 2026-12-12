@@ -163,8 +163,9 @@ fn shown_repository(repo: &str) -> Option<&str> {
     (plain && !signed_in).then_some(repo)
 }
 
+/// A commit id as the public contract names one: 40 or 64 lowercase hex digits, as git prints it.
 pub fn commit(head: &str) -> bool {
-    matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit())
+    matches!(head.len(), 40 | 64) && head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A run's branch. `None` for a task with no repository. `open_command`, run in the person's clone, fetches the
@@ -306,7 +307,14 @@ mod tests {
     #[test]
     fn nothing_is_offered_before_a_push_or_for_a_head_that_is_no_commit_id() {
         assert_eq!(of(TASK, 1, None, Some(HEAD)), None);
-        for head in [None, Some("main"), Some("0123; echo"), Some(&HEAD[..39])] {
+        let upper = HEAD.to_uppercase();
+        for head in [
+            None,
+            Some("main"),
+            Some("0123; echo"),
+            Some(&HEAD[..39]),
+            Some(upper.as_str()),
+        ] {
             let branch = of(TASK, 1, Some("/srv/git/name.git"), head).unwrap();
             let held = owner(TASK, 2, Some("/srv/git/name.git"), head, head);
             assert_eq!(

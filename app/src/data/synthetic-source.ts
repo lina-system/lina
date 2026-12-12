@@ -474,7 +474,7 @@ export class SyntheticSource implements Source {
   async handBack(id: string, head: string): Promise<WriteResult<Item>> {
     const row = this.scene.rows.find((e) => e.id === id);
     if (!row || row.kind !== "task") return fail(404, "no task has this id", "unknown_item");
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(head)) return fail(400, "head is the commit id the person pushed their branch at", "invalid_head");
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) return fail(400, "head is the commit id the person pushed their branch at", "invalid_head");
     const runs = row.task.runs, last = runs[runs.length - 1], mine = row.task.owner_branch;
     if (!mine || !last?.branch || row.state === "done" || row.state === "dropped" || runs.some((r) => LIVE_RUN.includes(r.state))) return fail(409, "the branch cannot move now", "branch_not_held");
     const at = Math.floor(nowSeconds()), run: Run = { ...last, run: `${row.id}-run-${last.attempt + 1}`, attempt: last.attempt + 1, state: "queued", line: null, node: null, at, silent_since: null, artifacts: [], branch: { ...last.branch, name: mine.name, head: null, open_command: null } };

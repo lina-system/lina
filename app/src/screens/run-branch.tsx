@@ -7,7 +7,7 @@ import { Box, ErrorLine } from "../ui/parts";
 import { CODE_WORD, W } from "../words";
 import type { RunActionProps } from "./run-actions";
 
-const SHORT = 7, COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+const SHORT = 7, COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const LIVE: readonly Run["state"][] = ["queued", "running", "checking", "unverified"];
 
 /** The newest run that pushed shows the branch: a run queued after a hand-back has pushed nothing yet. */

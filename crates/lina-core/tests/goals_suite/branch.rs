@@ -155,7 +155,8 @@ async fn the_person_takes_a_branch_over_and_has_it_back_only_once_a_run_found_th
     }
     let (st, body) = post(&core, other.0, "hand-back", Some(MINE)).await;
     eq! { (st, &body["error"]["code"]), (409, &json!("branch_not_held")), "{body}" };
-    for bad in [None, Some("main"), Some(&MINE[..39])] {
+    let upper = MINE.to_uppercase();
+    for bad in [None, Some("main"), Some(&MINE[..39]), Some(upper.as_str())] {
         let (st, body) = post(&core, task.0, "hand-back", bad).await;
         eq! { (st, &body["error"]["code"]), (400, &json!("invalid_head")), "{bad:?} {body}" };
     }

@@ -23,7 +23,7 @@ paths:
       operationId: nodePush
       description: 'Asked before each push of a run''s branch with the commit it pushes, and told the commit origin is at after it (lina#600). 204 while the claim holds the running run and the person does not hold the branch; 409 otherwise, and the node does not push. head is the commit origin''s branch is at as the node saw it last and pushing the commit it pushes next; the core keeps them as the run''s head and pushing. The run of a hand-back asks first with branch_at as head, which gives the branch back to runs.'
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [claim, head], properties: {claim: {type: string, format: uuid}, head: {type: string, nullable: true, pattern: '^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$'}, pushing: {type: string, nullable: true, pattern: '^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$'}}}}}}
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [claim, head], properties: {claim: {type: string, format: uuid}, head: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}, pushing: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}}}}}}
       responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/artifacts/{name}:
     put:

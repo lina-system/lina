@@ -65,7 +65,7 @@ describe("a run's branch on the person's Mac (lina#600)", () => {
     expect([view.getByTestId("branch-move").textContent, view.getByText(W.handBackCommit).tagName]).toEqual([W.handBack, "SPAN"]);
 
     const field = view.getByLabelText(W.handBackCommit) as HTMLTextAreaElement, button = view.getByTestId("branch-move") as HTMLButtonElement;
-    for (const typed of ["", "main", pushed.slice(0, 39), pushed + "0", "g".repeat(40)]) {
+    for (const typed of ["", "main", pushed.slice(0, 39), pushed + "0", "g".repeat(40), pushed.toUpperCase()]) {
       fireEvent.input(field, { target: { value: typed } });
       expect(button.disabled).toBe(true);
     }

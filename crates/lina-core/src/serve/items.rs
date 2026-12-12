@@ -416,7 +416,7 @@ async fn hand_back(
         .ok_or_else(|| {
             Refusal::bad_request(
                 "invalid_head",
-                "head is the commit id the person pushed their branch at, 40 or 64 hex digits",
+                "head is the commit id the person pushed their branch at, 40 or 64 lowercase hex digits",
             )
         })?;
     branch_move(&app, &id, Some(&head)).await

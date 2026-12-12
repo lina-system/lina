@@ -725,7 +725,7 @@ async fn push(
     {
         return Err(Refusal::unprocessable(
             "invalid_head",
-            "head and pushing must be commit ids of 40 or 64 hex digits",
+            "head and pushing must be commit ids of 40 or 64 lowercase hex digits",
         ));
     }
     let (head, pushing) = (push.head.as_deref(), push.pushing.as_deref());

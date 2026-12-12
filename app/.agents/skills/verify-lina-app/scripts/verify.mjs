@@ -611,7 +611,7 @@ const drivers = {
       const field = box.getByRole("textbox", { name: "올린 커밋 ID" });
       const handBack = box.getByRole("button", { name: "돌려주기" });
       check((await box.getByTestId("branch-hand-back-note").count()) === 0 && !(await box.innerText()).includes("push한 뒤"), "a note on pushing is drawn beside 돌려주기");
-      for (const typed of ["", "main", "c0ffee", "c0ffee".padEnd(41, "0"), "g".repeat(40)]) {
+      for (const typed of ["", "main", "c0ffee", "c0ffee".padEnd(41, "0"), "g".repeat(40), "C0FFEE".padEnd(40, "0")]) {
         await field.fill(typed);
         check(await handBack.isDisabled(), "돌려주기 is enabled for " + JSON.stringify(typed));
       }
