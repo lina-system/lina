@@ -18,6 +18,8 @@ use harness::*;
 
 #[path = "talk/act_grant.rs"]
 mod act_grant;
+#[path = "talk/agent_first.rs"]
+mod agent_first;
 #[path = "talk/briefing.rs"]
 mod briefing;
 #[path = "talk/call_records.rs"]
@@ -40,6 +42,8 @@ mod external;
 mod failure;
 #[path = "talk/images.rs"]
 mod images;
+#[path = "talk/input.rs"]
+mod input;
 #[path = "talk/kept.rs"]
 mod kept;
 #[path = "talk/mcp_servers.rs"]

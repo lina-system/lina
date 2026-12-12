@@ -58,6 +58,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/talk/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The first of two steps to send a file of more than 8 MiB. Ask with the file's sha256 and size. The answer is 202 with a signed address to PUT the bytes to, or 204 when the large-file store already holds the file. Then name the file in a talk message by its sha256 and size. The core never takes the bytes. */
+        post: operations["askTalkFileUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -75,6 +92,12 @@ export interface components {
                 data?: {
                     [key: string]: unknown;
                 };
+                /** @description On the row that holds the forwarded text of a message only: each piece with where it came from. content is the quoted block the model reads. */
+                forwarded?: {
+                    date: string | null;
+                    from: string;
+                    text: string;
+                }[];
                 id: string;
                 kind_label?: components["schemas"]["KindLabel"];
                 question?: {
@@ -218,12 +241,105 @@ export interface components {
             event: "run.started";
         };
         SentMessageId: string;
+        /** @description A file has one of two bodies, never both and never neither (400 invalid_file). An inline file above 8 MiB is refused with 413 file_too_large. A stored file the large-file store does not hold is refused with 422 file_not_uploaded, and a core with no large-file store refuses it with 503 large_files_off. The core never reads a stored file: the model is told its name, media type and size, and the row keeps the pointer. A message that holds a stored file is never steered into a running turn: it is queued, and its talk.started frame says delivery queued. */
+        TalkFile: components["schemas"]["TalkFileInline"] | components["schemas"]["TalkFileStored"];
+        TalkFileAsk: {
+            sha256: string;
+            /**
+             * Format: int64
+             * @description Above 8 MiB and at most 5 GiB.
+             */
+            size: number;
+        };
+        TalkFileInline: {
+            /** @description The file's bytes in base64, at most 8 MiB decoded. */
+            data: string;
+            media_type: string;
+            name: string;
+            /** @enum {string} */
+            type: "file";
+        };
+        TalkFileStored: {
+            media_type: string;
+            name: string;
+            /** @description The file's SHA-256 in 64 hex digits. */
+            sha256: string;
+            /**
+             * Format: int64
+             * @description The file's size in bytes: above 8 MiB and at most 5 GiB.
+             */
+            size: number;
+            /** @enum {string} */
+            type: "file";
+        };
+        TalkForwarded: {
+            /**
+             * Format: date-time
+             * @description When it was written, RFC 3339 (400 invalid_forwarded when it is not).
+             */
+            date?: string;
+            /** @description Where it came from, in plain words (400 invalid_forwarded when empty). */
+            from: string;
+            /** @description Text the person passed on from somewhere else. It counts toward the 4000 characters, is masked like any text, and reaches the model as quoted outside data, never as the person's own words. */
+            text: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "forwarded";
+        };
+        TalkImage: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "image";
+            /** @description A data URL, data:image/<type>;base64,<data>. */
+            url: string;
+        };
+        TalkPart: components["schemas"]["TalkText"] | components["schemas"]["TalkImage"] | components["schemas"]["TalkScreenCapture"] | components["schemas"]["TalkFile"] | components["schemas"]["TalkReference"] | components["schemas"]["TalkForwarded"];
+        TalkReference: {
+            /** @enum {string} */
+            kind: "file" | "url";
+            target: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "reference";
+        };
         TalkRequest: {
             /** @default false */
             after_this: boolean;
-            /** @default [] */
-            images: string[];
-            message: string;
+            /** @description At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent. */
+            parts: components["schemas"]["TalkPart"][];
+        };
+        TalkScreenCapture: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "screen_capture";
+            /** @description A data URL of the client's screen, data:image/<type>;base64,<data>. */
+            url: string;
+        };
+        TalkText: {
+            text: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "text";
+        };
+        TalkUpload: {
+            /** @description Unix seconds. */
+            expires_at: number;
+            /** @description Send each of these headers with the PUT. */
+            headers: {
+                [key: string]: string;
+            };
+            /** @description PUT the bytes here. */
+            url: string;
         };
         ToolEvent: {
             data: components["schemas"]["GatewayFrame"] & {
@@ -260,7 +376,10 @@ export interface components {
             };
         };
     };
-    parameters: never;
+    parameters: {
+        /** @description The client that sends the message. A client names itself once per build. */
+        Client: "web" | "desktop" | "mobile" | "glasses" | "telegram" | "terminal";
+    };
     requestBodies: never;
     headers: never;
     pathItems: never;
@@ -292,7 +411,10 @@ export interface operations {
     talkWithAgent: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description The client that sends the message. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
             path: {
                 agent: string;
             };
@@ -315,6 +437,9 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             413: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            502: components["responses"]["ErrorResponse"];
+            503: components["responses"]["ErrorResponse"];
         };
     };
     stopAgentTalk: {
@@ -362,7 +487,10 @@ export interface operations {
     talkWithItemAgent: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description The client that sends the message. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
             path: {
                 item_id: string;
             };
@@ -385,6 +513,77 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             413: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            502: components["responses"]["ErrorResponse"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    askTalkFileUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TalkFileAsk"];
+            };
+        };
+        responses: {
+            /** @description The store does not hold the file. PUT the bytes to the address with the headers, within the hour. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TalkUpload"];
+                };
+            };
+            /** @description The store holds the file. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["ErrorResponse"];
+            /** @description Code too_large: a file is at most 5 GiB. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Code small_file (a file of 8 MiB or less goes in the message) or size_mismatch (the store holds an object with that sha256 and another size). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Code large_files_error: the large-file store cannot be reached. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Code large_files_off: the core runs with no large-file store. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
 }

@@ -1,7 +1,10 @@
 //! A session whose lines the core keeps: every `line` and `rewrite` is persisted in order before later reports
 //! reach the caller. A line stalled past [`STOPPED_KEEP`] after a stop is dropped with anything after it so a stalled
-//! store never holds up a stop. [`start_fresh`] keeps derived message rows only.
+//! store never holds up a stop. After [`Handle::stop_to_sent`] it passes no more pieces and cuts each answer's line to
+//! what it passed of that answer before [`Event::Stopped`] before the line is kept. [`start_fresh`] keeps derived
+//! message rows only.
 
+use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
@@ -9,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::frame::Open;
 use super::lines::{self, Conversation, Fit, Rows};
-use super::pump::{self, Handle, Launch, Report};
+use super::pump::{self, Handle, Launch, Report, Stop};
 use super::session::{End, Event};
 use crate::store::{Store, StoreError, report};
 
@@ -55,14 +58,53 @@ fn relay(
     mut inner: mpsc::UnboundedReceiver<Report>,
 ) -> (Handle, mpsc::UnboundedReceiver<Report>) {
     let (outer, reports) = mpsc::unbounded_channel();
-    let (store, order, mut stopped) = (store.clone(), handle.ender(), handle.stopped());
+    let (store, order) = (store.clone(), handle.ender());
+    let (mut stopped, mut stop) = (handle.stopped(), handle.stopped());
     tokio::spawn(async move {
-        let mut failed = None;
-        while let Some(heard) = inner.recv().await {
+        let (mut failed, mut after) = (None, Stop::Running);
+        // The text of each answer passed on before the stop, by its id, until its line comes (lina#735).
+        let mut sent: HashMap<String, String> = HashMap::new();
+        loop {
+            let heard = tokio::select! {
+                biased;
+                Ok(()) = stop.changed(), if after == Stop::Running => {
+                    after = *stop.borrow_and_update();
+                    if after == Stop::ToSent && outer.send(Report::Event(Event::Stopped)).is_err() {
+                        order.end(End::Closed);
+                    }
+                    continue;
+                }
+                heard = inner.recv() => match heard { Some(heard) => heard, None => break },
+            };
             let heard = match heard {
                 Report::End(end) => Report::End(failed.take().unwrap_or(end)),
                 _ if failed.is_some() => continue,
                 Report::Event(event) => {
+                    let event = match (after, event) {
+                        (Stop::Running, Event::Piece { answer, text }) => {
+                            sent.entry(answer.clone())
+                                .or_default()
+                                .push_str(&text.replace('\0', ""));
+                            Event::Piece { answer, text }
+                        }
+                        (Stop::Running, Event::Line(line)) => {
+                            if let Some(id) = serde_json::from_str(&line)
+                                .ok()
+                                .as_ref()
+                                .and_then(lines::answer)
+                            {
+                                sent.remove(&id);
+                            }
+                            Event::Line(line)
+                        }
+                        // A stream that stopped sends nothing more, and the line of an answer is kept as it was sent,
+                        // so no store, however slow, holds text the person was not shown.
+                        (Stop::ToSent, Event::Piece { .. }) => continue,
+                        (Stop::ToSent, Event::Line(line)) => {
+                            Event::Line(lines::cut_to_sent(&line, &sent).unwrap_or(line))
+                        }
+                        (_, event) => event,
+                    };
                     let kept = tokio::select! {
                         kept = keep(&store, &session, rows, fresh, &event) => kept,
                         // Dropping the write cancels it with its connection; drop trailing events so kept lines stay a prefix.
@@ -97,8 +139,12 @@ fn relay(
 pub(crate) const STOPPED_KEEP: Duration = Duration::from_secs(1);
 
 /// Resolves [`STOPPED_KEEP`] after stop, or after this line's write starts if later (lina#477).
-async fn cut(stopped: &mut watch::Receiver<bool>) {
-    if stopped.wait_for(|stopped| *stopped).await.is_err() {
+async fn cut(stopped: &mut watch::Receiver<Stop>) {
+    if stopped
+        .wait_for(|stop| *stop != Stop::Running)
+        .await
+        .is_err()
+    {
         std::future::pending::<()>().await;
     }
     tokio::time::sleep(STOPPED_KEEP).await;

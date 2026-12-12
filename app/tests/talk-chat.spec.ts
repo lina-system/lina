@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
-import { agentTalkPath, routePath, type AgentTalkHistory, type Item, type Items, type TodoItem } from "../src/api/client";
+import { agentTalkPath, routePath, talkText, type AgentTalkHistory, type Item, type Items, type TalkRequest, type TodoItem } from "../src/api/client";
 import { AGENT_REPLY_DELTAS, TALK_FRAME_MS } from "../src/data/synthetic-source";
 import { APP, LIST_ROUTES, expectCounts, expectTexts, expectVisible, gotoSynthetic, phoneViewport, sendChat, serveCore } from "./helpers";
 
@@ -34,7 +34,7 @@ async function openTalkCore(page: Page, ids = false, at = Date.now()): Promise<C
       if (url.pathname === agentTalkPath("ag-1") && route.request().method() === "POST") {
         if (core.refuse) { await route.fulfill({ status: 429, json: { detail: "busy" } }); return true; }
         const ts = Math.floor(Date.now() / 1000);
-        const frames = core.send ? core.send((route.request().postDataJSON() as { message: string }).message, ts) : (await held, [["talk.started", { agent: "ag-1", session_id: "app-ag-1" }], ["assistant.delta", { session_id: "app-ag-1", run_id: "run-1", seq: 1, ts, message_id: "m1", delta: "네, **확인**했어요." }], ["assistant.completed", { session_id: "app-ag-1", run_id: "run-1", seq: 2, ts, message_id: "m1", content: "네, **확인**했어요." }], ["done", { session_id: "app-ag-1", run_id: "run-1", seq: 3, ts }]]);
+        const frames = core.send ? core.send(talkText(route.request().postDataJSON() as TalkRequest), ts) : (await held, [["talk.started", { agent: "ag-1", session_id: "app-ag-1" }], ["assistant.delta", { session_id: "app-ag-1", run_id: "run-1", seq: 1, ts, message_id: "m1", delta: "네, **확인**했어요." }], ["assistant.completed", { session_id: "app-ag-1", run_id: "run-1", seq: 2, ts, message_id: "m1", content: "네, **확인**했어요." }], ["done", { session_id: "app-ag-1", run_id: "run-1", seq: 3, ts }]]);
         await route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream" }, body: frames.map(([e, d]) => `event: ${e}\ndata: ${JSON.stringify(d)}\n\n`).join("") });
         return true;
       }
