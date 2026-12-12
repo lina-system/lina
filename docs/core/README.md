@@ -24,7 +24,7 @@ Run `lina-core migrate` to apply pending SQL files from `services/store/migratio
 
 ## Owner-client gate
 
-Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/{agent}`, device pairing mutations, Desk and Brain direct edits, and approval-card answers) require the owner's Tailscale login on a device listed in `--owner-devices` when `--owner-login` and `--owner-devices` are set. With neither set, every client with the app token writes, and `serve` says so at start. Unadmitted callers see `writable: false` on reads and receive `403` on writes. Settings writes also require `If-Match` against the current `ETag`.
+Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/{agent}`, device pairing mutations, Desk and Brain direct edits, and approval-card answers) require the owner's Tailscale login on a device listed in `--owner-devices` when `--owner-login` and `--owner-devices` are set. With neither set, the app talks and reads, every owner-only write is refused with `403`, and `serve` says so at start. Unadmitted callers see `writable: false` on reads and receive `403` on writes. Settings writes also require `If-Match` against the current `ETag`.
 
 ## Telegram bridge (`lina-telegram`)
 

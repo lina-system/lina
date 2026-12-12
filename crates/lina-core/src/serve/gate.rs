@@ -35,7 +35,7 @@ pub struct Owner {
 pub struct HalfOwner;
 
 impl Owner {
-    /// No owner flags: nobody is asked who they are, every client with the app token writes (a fresh install, a test).
+    /// No owner flags (a fresh install, a test): no device is the owner's, so every owner-only write is refused.
     pub fn local() -> Self {
         Self {
             devices: Vec::new(),
