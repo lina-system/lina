@@ -13,7 +13,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk;
 use crate::talk::frames::{Found, Page};
 use crate::talk::split::{self, Cut, Splitter};
-use crate::world::voice::checks::{Language, tongue};
+use crate::world::voice::checks::Language;
 
 #[derive(Clone, Debug)]
 pub struct Conversation {
@@ -245,7 +245,7 @@ pub fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> Strin
 /// The language of the turn's own message, which `Stream` reads from the same row's content (talk::Turn::content).
 async fn person(tx: &Transaction<'_>, turn: Uuid) -> Result<Option<Language>, StoreError> {
     let said = tx.query_opt(PERSON, &[&turn]).await?;
-    Ok(said.and_then(|row| tongue(talk::words(row.get(0)))))
+    Ok(said.and_then(|row| split::person(talk::words(row.get(0)))))
 }
 
 #[rustfmt::skip]

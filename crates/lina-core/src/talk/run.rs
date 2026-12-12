@@ -32,7 +32,7 @@ use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
 use crate::talk::running::Running;
-use crate::talk::split::{Cut, Piece, Splitter};
+use crate::talk::split::{self, Cut, Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
 use crate::wire::before;
 use crate::wire::frame::{
@@ -44,7 +44,7 @@ use crate::wire::lines::{self, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
-use crate::world::voice::checks::{Language, tongue};
+use crate::world::voice::checks::Language;
 
 pub struct Engine {
     pub program: PathBuf,
@@ -311,7 +311,7 @@ impl<'a> Stream<'a> {
             running,
             turn,
             talk: false,
-            person: tongue(super::words(&turn.content)),
+            person: split::person(super::words(&turn.content)),
             scope: None,
             answer: None,
             started: HashSet::new(),

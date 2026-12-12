@@ -16,6 +16,12 @@ pub struct Cut {
     pub(crate) person: Option<Language>,
 }
 
+/// The person's language for [`Cut::person`], read only from a script that names it (Hangul, Kana, Cyrillic): a short
+/// Latin message such as "ok" or a bare link does not show which language the person speaks.
+pub(crate) fn person(message: &str) -> Option<Language> {
+    tongue(message).filter(|l| !matches!(l, Language::English | Language::Spanish))
+}
+
 pub enum Piece {
     Start,
     Text(String),
@@ -407,7 +413,7 @@ mod tests {
     use super::*;
 
     fn cut(blank: bool, deltas: &[&str], person: &str, calls: bool) -> Vec<String> {
-        let person = Cut { blank, person: tongue(person) };
+        let person = Cut { blank, person: self::person(person) };
         let mut s = Splitter::new(person);
         let mut pieces: Vec<Piece> = deltas.iter().flat_map(|d| s.push(d)).collect();
         pieces.extend(s.finish(calls));
@@ -518,6 +524,8 @@ mod tests {
             (HANGUL, true, "[read]", &[]),
             (HANGUL, true, "👍", &["👍"]),
             ("", true, narration, &[narration]),
+            ("ok", true, "다른 말로 찾아볼게요.", &["다른 말로 찾아볼게요."]),
+            ("https://example.com/menu", true, "메뉴를 열어 볼게요.", &["메뉴를 열어 볼게요."]),
         ];
         for &(person, calls, reply, expected) in cases {
             assert_eq!(heard(person, calls, reply), expected, "{person:?} calls={calls} {reply:?}");
