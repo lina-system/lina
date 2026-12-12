@@ -796,10 +796,10 @@ async fn woken_goal_plans_and_refuses_unknown_needs() {
     async fn goal_run(db: &str, tp: (&str, &str), args: Value, fb: &'static str) -> Served {
         let m = Magpie::answering(move |req| {
             let goals = req.body.to_string().contains("\"name\":\"plan\"");
-            if goals && tool_results(req).is_empty() {
-                call_reply("call-plan", "plan", args.clone())
-            } else {
-                stream_ok(fb)
+            match (goals, tool_results(req).len()) {
+                (true, 0) => call_reply("call-plan", "plan", args.clone()),
+                (true, 1) => call_reply("find-note", "tool_search", json!({"query": "run_note"})),
+                _ => stream_ok(fb),
             }
         });
         let s = Served::start(db, m, server::GOAL_DRIVER_ON).await;
@@ -824,11 +824,29 @@ async fn woken_goal_plans_and_refuses_unknown_needs() {
     let q = "SELECT count(*) FROM goals.tasks WHERE title = 'Collect vendors'";
     let ok = async || s1.one::<i64>(q).await == 1;
     until("the goal did not plan", ok).await;
-    let first = s1.m.requests().remove(0).body.to_string();
-    for o in ["goal_set", "plan", "run_note", "search", "verify"] {
-        assert!(first.contains(&format!("\"name\":\"{o}\"")));
+    until("the goal did not find run_note", async || {
+        s1.m.requests().iter().any(|r| tool_results(r).len() == 2)
+    })
+    .await;
+    let requests = s1.m.requests();
+    let tools = requests[0].body["tools"].as_array().unwrap();
+    let offered = |name: &str| tools.iter().find(|t| t["function"]["name"] == name);
+    for name in ["goal_set", "open", "plan", "search", "todo_open", "verify"] {
+        assert!(offered(name).is_some(), "{name}");
     }
-    assert!(!first.contains("\"name\":\"skills_list\""));
+    let catalog = offered("tool_search").unwrap()["function"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(offered("run_note").is_none() && catalog.contains("run_note"));
+    assert!(offered("skills_list").is_none() && !catalog.contains("skills_list"));
+    let after = requests
+        .iter()
+        .find(|r| tool_results(r).len() == 2)
+        .unwrap();
+    assert_eq!(after.body["tools"], requests[0].body["tools"]);
+    let schema: Value = serde_json::from_str(&tool_results(after)[1]).unwrap();
+    assert_eq!(schema["name"], "run_note");
+    assert!(schema["parameters"].is_object());
 
     let p2 = ("Render a clip", "A clip to watch.");
     let s2 = goal_run("contract_goal_needs", p2, a2, "Nothing.").await;
