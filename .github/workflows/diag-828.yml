@@ -43,13 +43,13 @@ jobs:
       - name: Install Chromium and WebKit
         run: npx playwright install --with-deps chromium webkit
 
-      - name: The App job's Playwright suite once with one worker, with WebKit's process log kept on the runner
+      - name: The minimal scrolling page in WebKit, twelve pages in one browser, with WebKit's process log kept on the runner
         run: |
           start=$(date +%s.%N)
           (prev=""; while :; do cur=$(ps -eo pid=,comm= | awk '$2 ~ /GPUProc/ {print $1}' | sort | tr '\n' ' '); if [ "$cur" != "$prev" ]; then echo "$(date +%s%3N) $cur" >> "$RUNNER_TEMP/gpu-sample.txt"; prev="$cur"; fi; sleep 0.1; done) &
           sampler=$!
           set +e
-          WEBKIT_DEBUG=Process DEBUG=pw:browser DEBUG_COLORS=0 npx playwright test --workers=1 > "$RUNNER_TEMP/suite-raw.log" 2>&1
+          WEBKIT_DEBUG=Process DEBUG=pw:browser DEBUG_COLORS=0 npx playwright test tests/min-scroll-chat-layout.spec.ts --project=layout-webkit > "$RUNNER_TEMP/suite-raw.log" 2>&1
           status=$?
           set -e
           kill "$sampler" || true

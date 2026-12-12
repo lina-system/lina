@@ -57,6 +57,16 @@ for line in open(raw, errors="replace"):
         at = d.pop("at", None)
         keep = {k: d[k] for k in ("now", "scroll", "jump", "raf", "rafCount", "lastRafBefore") if k in d}
         events.append((at / 1000 if at else start, f"TEST {m[1]} {m[2]} {json.dumps(keep)}"))
+    m = re.search(r"MINPAGE (\d+) (\{.*\})", line)
+    if m:
+        try:
+            d = json.loads(m[2])
+        except ValueError:
+            continue
+        at = d.pop("at", None)
+        keep = {k: d[k] for k in ("arrived", "scroll", "raf", "rafCount", "lastRafBefore") if k in d}
+        page_kind = "first page of the browser" if m[1] == "1" else "later page"
+        events.append((at / 1000 if at else start, f"MIN page {m[1]} ({page_kind}) {json.dumps(keep)}"))
     m = re.match(r"\s+(\d+) (passed|failed|flaky|skipped)\b", line)
     if m:
         counts.append(f"{m[1]} {m[2]}")
