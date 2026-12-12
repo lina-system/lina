@@ -148,7 +148,7 @@ async fn every_part(name: &str, client: &str) -> EveryPart {
                "sha256": format!("{:x}", Sha256::digest(bytes)), "data": b64(bytes)})
     };
     let kept = json!({"client": client, "parts": [
-        {"type": "text"},
+        text_part("Take these in. See @file:notes.txt"),
         {"type": "reference", "kind": "file", "target": "notes.txt"},
         {"type": "image"},
         {"type": "screen_capture"},
@@ -190,7 +190,7 @@ async fn a_message_is_stored_with_the_client_that_sent_it() {
     }
     let kept: Vec<Value> = clients
         .iter()
-        .map(|client| json!({"client": client, "parts": [{"type": "text"}]}))
+        .map(|client| json!({"client": client, "parts": [text_part("Hello.")]}))
         .collect();
     assert_eq!(kept_input(&db).await, kept);
 }
@@ -202,7 +202,7 @@ async fn a_steered_message_keeps_every_part_and_its_client() {
     let (m, core) = run(&db, replies);
     steered_by(&core, &release, "desktop", &body).await;
 
-    let first = json!({"client": "web", "parts": [{"type": "text"}]});
+    let first = json!({"client": "web", "parts": [text_part("First.")]});
     assert_eq!(kept_input(&db).await, [first, kept]);
     let content: String = db_one(
         &db,
@@ -567,7 +567,7 @@ async fn a_message_in_a_goals_conversation_keeps_its_client() {
     .await;
     assert_eq!(
         in_goal,
-        [json!({"client": "mobile", "parts": [{"type": "text"}]})]
+        [json!({"client": "mobile", "parts": [text_part("Where does it stand?")]})]
     );
 }
 
@@ -596,7 +596,9 @@ async fn an_answered_to_do_starts_a_turn_from_the_client_that_answered() {
     let kept = kept_input(&db).await;
     assert_eq!(
         kept,
-        [json!({"client": "glasses", "parts": [{"type": "text"}]})]
+        [json!({"client": "glasses", "parts": [text_part(
+            "My answer to \"Call the plumber\": Tomorrow morning\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer."
+        )]})]
     );
     let said = last_said(m.requests().last().unwrap());
     assert!(said.contains("Tomorrow morning"), "{said}");
@@ -695,7 +697,9 @@ async fn an_answer_with_a_secret_is_stored_returned_and_sent_masked() {
     assert!(said.contains(&masked), "{said}");
     assert_eq!(
         kept_input(&db).await,
-        [json!({"client": "mobile", "parts": [{"type": "text"}]})]
+        [json!({"client": "mobile", "parts": [text_part(&format!(
+            "My answer to \"Which key?\": {masked}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer."
+        ))]})]
     );
 }
 
@@ -799,7 +803,7 @@ async fn forwarded_text_is_its_own_part_and_reaches_the_model_as_quoted_outside_
     assert!(!own.contains("Meet at noon."), "{own:?}");
     assert_eq!(
         own_native["input"],
-        json!({"client": "telegram", "parts": [{"type": "text"}, {"type": "forwarded", "from": FROM, "date": WHEN}]})
+        json!({"client": "telegram", "parts": [text_part(OWN), {"type": "forwarded", "from": FROM, "date": WHEN}]})
     );
     assert_eq!(*outer, block("Meet at noon."));
     assert_eq!(
@@ -1091,7 +1095,7 @@ async fn a_stored_file_stays_in_the_store_while_a_message_holds_its_pointer() {
     let sha = part["sha256"].as_str().unwrap();
     let pointer = json!({"type": "file", "name": "film.mp4", "media_type": "video/mp4",
         "size": bytes.len(), "sha256": sha});
-    let kept = json!({"client": "web", "parts": [{"type": "text"}, pointer]});
+    let kept = json!({"client": "web", "parts": [text_part("Watch this."), pointer]});
     assert_eq!(kept_input(&db).await, [kept]);
     let (app, connection) = tokio_postgres::connect(&db.app_dsn(), tokio_postgres::NoTls)
         .await
@@ -1256,7 +1260,7 @@ async fn a_stored_file_sent_while_a_turn_runs_is_queued_and_not_steered() {
     assert_eq!(frames(&b2)[0].data["delivery"], "queued");
     let pointer = json!({"type": "file", "name": "film.mp4", "media_type": "video/mp4",
         "size": part["size"], "sha256": part["sha256"]});
-    let queued = json!({"client": "web", "parts": [{"type": "text"}, pointer]});
+    let queued = json!({"client": "web", "parts": [text_part("The film."), pointer]});
     assert_eq!(
         kept_input(&db).await[1],
         queued,

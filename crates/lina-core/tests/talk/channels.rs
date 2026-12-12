@@ -563,8 +563,8 @@ async fn telegram_messages_are_stored_with_the_client_telegram() {
     assert_eq!(
         kept_input(&db).await,
         [
-            json!({"client": "telegram", "parts": [{"type": "text"}]}),
-            json!({"client": "telegram", "parts": [{"type": "text"}, {"type": "image"}]}),
+            json!({"client": "telegram", "parts": [json!({"type": "text", "text": "Plan the week."})]}),
+            json!({"client": "telegram", "parts": [json!({"type": "text", "text": "What is this?"}), {"type": "image"}]}),
         ]
     );
 }
