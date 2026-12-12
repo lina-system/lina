@@ -818,3 +818,62 @@ async fn a_reused_view_starts_with_the_behaviour_alone_and_a_removed_one_leaves_
     assert_eq!(desk.bytes(&mixes[0]).as_deref(), Some("a"));
     assert!(desk.open(Actor::Owner, &id_of(&reused)).await.is_ok());
 }
+
+/// Notes whether the forge's lock for writes is held at the moment an edit's access is asked.
+struct AskedInLock<'a> {
+    desk: &'a Desk,
+    held: std::sync::atomic::AtomicBool,
+}
+
+impl Access for AskedInLock<'_> {
+    async fn may(&self, agent: &str, file: &FileRef, can: Can) -> bool {
+        if can == Can::Edit {
+            let wait = std::time::Duration::from_millis(200);
+            let free = tokio::time::timeout(wait, self.desk.forge.lock())
+                .await
+                .is_ok();
+            self.held.store(!free, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.desk.allowed.may(agent, file, can).await
+    }
+    async fn made(&self, agent: &str, file: &FileRef) {
+        self.desk.allowed.made(agent, file).await;
+    }
+}
+
+#[tokio::test]
+async fn an_edits_access_is_asked_while_no_other_write_can_replace_the_source() {
+    let desk = Desk::new("in_lock");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let (base, _) = records(&made, "items");
+    let access = AskedInLock {
+        desk: &desk,
+        held: std::sync::atomic::AtomicBool::new(false),
+    };
+    let by = Author {
+        name: "alpha".into(),
+        email: "alpha".into(),
+    };
+    let write = Write {
+        source: "items",
+        base: &base,
+        request: "req-1",
+        edit: add(json!({"title": "Contract draft", "state": "waiting"})),
+    };
+    let id = id_of(&made);
+    views::edit(
+        &desk.forge,
+        &access,
+        Actor::Agent("alpha"),
+        &by,
+        &REPOS,
+        &id,
+        write,
+    )
+    .await
+    .unwrap();
+    assert!(
+        access.held.load(std::sync::atomic::Ordering::SeqCst),
+        "between the check and the write another write could put a different file at the source's path"
+    );
+}

@@ -1094,11 +1094,6 @@ pub async fn edit(
             format!("the view offers no {}", action.word()),
         ));
     }
-    if !may(access, actor, file, Can::Edit).await {
-        return Err(Refused::NotAllowed {
-            of: Some(name.to_owned()),
-        });
-    }
     for (key, value) in values.into_iter().flatten() {
         let field = fields
             .get(key)
@@ -1107,6 +1102,12 @@ pub async fn edit(
     }
 
     let writes = forge.lock().await;
+    // Asked under the lock: the file that is allowed is the file that is written, with no write in between.
+    if !may(access, actor, file, Can::Edit).await {
+        return Err(Refused::NotAllowed {
+            of: Some(name.to_owned()),
+        });
+    }
     let bytes = current(forge, file)
         .await?
         .ok_or_else(|| Refused::SourceMissing(name.to_owned()))?;
