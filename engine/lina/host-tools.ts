@@ -271,11 +271,14 @@ class Writers {
 
 	// All gates in a batch can run before its first command. Check the actual file when the writer opens it.
 	readonly #beforeContainerWrite: ArtifactManagerApi["beforeContainerWrite"] = async (agent, call, file) => {
-		if (this.#running.get(`${agent}\0${call}`) !== "masked" || !file.startsWith(this.#folder + path.sep)) return;
+		if (this.#running.get(`${agent}\0${call}`) !== "masked") return;
+		// The writer names the file by its real path, and the listing by the folder as the session names it.
+		const within = path.relative(await fs.realpath(this.#folder), file);
+		if (within.startsWith("..") || path.isAbsolute(within)) return;
 		const listing = this.#listing!;
 		const earlier = await listing;
 		const stamp = await fileStamp(file);
-		if (stamp !== undefined && earlier.get(file) !== stamp && !this.kept.has(digest(await Bun.file(file).bytes()))) return;
+		if (stamp !== undefined && earlier.get(path.join(this.#folder, within)) !== stamp && !this.kept.has(digest(await Bun.file(file).bytes()))) return;
 		return async (output: string) => {
 			const bytes = await Bun.file(output).bytes();
 			if (this.#listing === listing && !isUtf8(bytes)) this.kept.add(digest(bytes));
