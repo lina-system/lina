@@ -422,14 +422,14 @@ const PLATFORM_ROWS: &str = "
     INSERT INTO world.agents (agent_id, model) VALUES ('ada', 'test-model');
     INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
         VALUES ('00000000-0000-4000-8000-000000000001', 'ada', 'app', '');
-    INSERT INTO goals.nodes (node_id, name, keeper) VALUES ('00000000-0000-4000-8000-000000000002', 'box', 'ada');
-    INSERT INTO goals.node_asks (ask_id, node_id, action, target)
+    INSERT INTO public.nodes (node_id, name, keeper) VALUES ('00000000-0000-4000-8000-000000000002', 'box', 'ada');
+    INSERT INTO public.node_asks (ask_id, node_id, action, target)
         VALUES ('00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000002', 'restart', 'codex');
-    INSERT INTO goals.routines (routine_id, keeper, conversation_id, name, cron, zone, prompt, next_due)
+    INSERT INTO public.routines (routine_id, keeper, conversation_id, name, cron, zone, prompt, next_due)
         VALUES ('00000000-0000-4000-8000-000000000004', 'ada', '00000000-0000-4000-8000-000000000001', 'tea', '0 9 * * *',
             'UTC', 'Tea?', '2026-12-01T09:00:00Z');
-    INSERT INTO goals.fires (routine_id, slot, turn_id)
-        SELECT routine_id, next_due, '00000000-0000-4000-8000-000000000005' FROM goals.routines WHERE name = 'tea';";
+    INSERT INTO public.fires (routine_id, slot, turn_id)
+        SELECT routine_id, next_due, '00000000-0000-4000-8000-000000000005' FROM public.routines WHERE name = 'tea';";
 
 /// Each scheduler and node table in `schema`: its rows, the digest of its rows, its constraints, indexes and grants.
 async fn platform_tables(c: &Client, schema: &str) -> Vec<String> {

@@ -80,7 +80,7 @@ async fn night(db: &Database, core: &Core) -> String {
         .count();
     db_batch(
         db,
-        "UPDATE public.routines SET next_due = now() WHERE job = 'nightly'",
+        "UPDATE public.routines SET state = 'on', next_due = now() WHERE job = 'nightly'",
     )
     .await;
     let dl = Instant::now() + WAIT;
@@ -91,6 +91,12 @@ async fn night(db: &Database, core: &Core) -> String {
             .filter(|l| l.starts_with(ENDED))
             .collect();
         if ended.len() > before {
+            // Off again, so the batch runs only when a test asks for it: the clock must not start one between steps.
+            db_batch(
+                db,
+                "UPDATE public.routines SET state = 'off' WHERE job = 'nightly'",
+            )
+            .await;
             return ended[before].clone();
         }
         assert!(Instant::now() < dl, "nightly did not end");
@@ -328,7 +334,7 @@ async fn nightly_confirmation_by_person_and_sources() {
 async fn nightly_routine_keep_and_budgets() {
     // 1. keep runs from its routine row.
     {
-        let (db, sp) = (support::database("nightly_keep"), spool("nightly_keep"));
+        let (db, sp) = (database("nightly_keep"), spool("nightly_keep"));
         alpha(&db);
         append(
             &sp,
