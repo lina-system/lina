@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { DeskFile, Source } from "../data/source";
 import { docBlocks, type DocRules } from "../markdown";
-import { kindLabel, previewOf, sizeLabel } from "../model/desk";
+import { kindLabel, previewOf, sizeLabel, type Preview } from "../model/desk";
 import { blockFence } from "../report/blocks";
 import { useApp } from "../ui/parts";
 import { SEP, W } from "../words";
@@ -48,6 +48,10 @@ function FilePreview({ file, name }: { file: DeskFile | null; name: string }) {
   if (!preview) return <p class="empty">{W.unsupportedPreview}</p>;
   const content = file.kind === "bytes" ? file.blob : file.url;
   if (!content) return <PreviewStatus state="no-url" />;
+  return <Contents preview={preview} name={name} content={content} />;
+}
+
+export function Contents({ preview, name, content }: { preview: Preview; name: string; content: Content }) {
   if (preview === "text" || preview === "markdown") return <TextPreview content={content} markdown={preview === "markdown"} />;
   if (preview === "image") return <ImagePreview name={name} content={content} />;
   if (preview === "pdf") return <PdfPages content={content} />;

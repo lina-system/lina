@@ -5,12 +5,13 @@ import { areaKey, deskAncestors, deskNodes, folderKey, repoKey, type DeskNode } 
 import { href, linkClick, parse } from "../router";
 import { FileIcon, FolderIcon } from "../ui/icons";
 import { useApp } from "../ui/parts";
-import { W } from "../words";
+import { useViews, ViewRows } from "../views/view-route";
+import { VIEW_WORD, W } from "../words";
 
 export function DeskScreen() {
   const { store, selected } = useApp(), [open, setOpen] = useState<ReadonlySet<string>>(new Set()), lastRevealedSelection = useRef<string | null>(null);
   useEffect(() => { if (store.status("desk") !== "pending") void store.invalidate([["desk"]]); }, [store]);
-  const tree = store.get("desk");
+  const tree = store.get("desk"), views = useViews();
   useLayoutEffect(() => {
     const route = selected ? parse(selected) : null;
     if (route?.name !== "file") { lastRevealedSelection.current = null; return; }
@@ -25,6 +26,7 @@ export function DeskScreen() {
   const nodes = (repo: DeskRepo, depth: number) => <Nodes repo={repo.repo} nodes={deskNodes(repo)} depth={depth} open={open} toggle={toggle} />;
   return (
     <div class="list desk" data-testid="screen-desk">
+      {views?.length ? <section class="list-section" data-testid="desk-views"><h2 class="section-head"><span>{VIEW_WORD.views}</span></h2><ViewRows views={views} /></section> : null}
       <section class="list-section"><h2 class="section-head"><span>{W.deskInbox}</span></h2>{tree.inbox.entries.length ? <ul class="rows desk-tree">{nodes(tree.inbox, 0)}</ul> : <p class="empty">{W.empty}</p>}</section>
       {tree.areas.length ? (
         <section class="list-section">
