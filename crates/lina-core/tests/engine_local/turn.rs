@@ -519,7 +519,11 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
 async fn an_approval_survives_failed_writes_and_lets_only_one_racing_call_through() {
     let c = TurnCtx::new("approval_race").await;
     let ask = |id| command(id, "chmod 777 example");
-    c.post(&awaiting(&json!([ask("original")]))).await;
+    c.post(&awaiting(&json!([
+        tool_call("occupied", "work_list", json!({})),
+        ask("original")
+    ])))
+    .await;
     let card = &c.on_person().await[0];
     let url = format!(
         "{}/goals/items/{}/answer",
@@ -546,7 +550,7 @@ async fn an_approval_survives_failed_writes_and_lets_only_one_racing_call_throug
     assert_eq!(approve().await.0, 200);
     c.settled(2).await;
     let mut reused = ask("reused");
-    reused["call"] = json!("original");
+    reused["call"] = json!("occupied");
     c.post(&awaiting(&json!([
         reused,
         ask("failed"),

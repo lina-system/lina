@@ -31,7 +31,7 @@ async fn approved(name: &str, then: Vec<Reply>) -> (Database, Magpie, Core) {
 
 #[tokio::test]
 async fn an_approval_survives_a_restart_and_runs_the_same_command_once() {
-    let then = rs! { call1("call_first", "bash", asking()), call1("call_second", "bash", asking()), says("Done.") };
+    let then = rs! { call1("call_run", "bash", asking()), call1("call_second", "bash", asking()), says("Done.") };
     let (db, m, core) = approved("approval_retry_restart", then).await;
     let aged = "UPDATE permissions.call_grants SET granted_at = now() - interval '23 hours'";
     assert_eq!(db_exec(&db, aged, &[]).await, 1);
@@ -39,14 +39,13 @@ async fn an_approval_survives_a_restart_and_runs_the_same_command_once() {
     drop(core);
     let core = core_at(&db, &m, &home);
     say_ok(&core, "Go on.").await;
-    assert!(
-        !result(&m, "call_first").contains(CARD)
-            && result(&m, "call_second").contains(CARD)
-            && ran(&core) == 1
-    );
+    assert_eq!(ran(&core), 1);
+    assert!(result(&m, "call_second").contains(CARD));
     second_card(&core).await;
-    let finished = "talk.tool_calls WHERE call_id = 'call_first' AND state = 'done'";
-    assert_eq!(db_cnt(&db, finished).await, 1);
+    let card = "talk.tool_calls WHERE call_id = 'call_run' AND question IS NOT NULL";
+    let retry = "talk.tool_calls WHERE tool_name = 'bash' AND question IS NULL AND state = 'done'";
+    assert_eq!(db_cnt(&db, card).await, 1);
+    assert_eq!(db_cnt(&db, retry).await, 1);
 }
 
 #[tokio::test]
