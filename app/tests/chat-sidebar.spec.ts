@@ -359,6 +359,27 @@ test("a window too narrow for the chat and the sidebar shows the sheet form", as
   await expect(side(page)).toHaveAttribute("data-form", "aside");
 });
 
+test("agent settings follow the shared control radius on every corner", async ({ page }) => {
+  await page.goto(CHAT);
+  await byId(page, "talk-panel").click();
+  const entry = side(page).getByRole("button", { name: "에이전트 설정", exact: true });
+  await expect(entry).toBeVisible();
+  const radius = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--r-ctl").trim());
+  expect(radius).toMatch(/^[456]px$/);
+  await expect(entry).toHaveCSS("border-radius", radius);
+  const alternate = radius === "6px" ? "4px" : "6px";
+  const setRadius = (value: string) => page.evaluate((r) => document.documentElement.style.setProperty("--r-ctl", r), value);
+  await setRadius(alternate);
+  await expect(entry).toHaveCSS("border-radius", alternate);
+  await entry.click();
+  const controls = side(page).getByTestId("side-body").locator("input, button");
+  await expect(controls).toHaveCount(8);
+  for (const value of [alternate, radius]) {
+    await setRadius(value);
+    for (const control of await controls.all()) await expect(control).toHaveCSS("border-radius", value);
+  }
+});
+
 test("screen text: the list, the search, the chat's head and the sidebar's agent page and activity add no sentence", async ({ page }, info) => {
   const LABELS = new Set(["할 일", "에이전트", "검색", "활동", "닫기", "목표", "보고서", "데스크", "노드", "설정", "에이전트 설정", "LINA"]);
   const STATE = /^(진행 중|예정|대기|결정 필요|결정 대기|문제 생김|중단됨|완료)( · .+)?$/;

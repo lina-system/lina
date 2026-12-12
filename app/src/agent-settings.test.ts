@@ -4,19 +4,11 @@ import { HttpSource } from "./data/http-source";
 import { SyntheticSource } from "./data/synthetic-source";
 import { openApp, openGate } from "./test/helpers";
 import { navigate } from "./router";
-import { readFileSync } from "node:fs";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   localStorage.clear();
-});
-
-test("the settings controls use the shared radii", () => {
-  const css = readFileSync("src/screens/agent-settings.css", "utf8");
-  const radii = Array.from(css.matchAll(/border-[\w-]*radius\s*:\s*([^;}]+)/gi), (match) => match[1].trim());
-  expect(radii.length).toBeGreaterThan(0);
-  for (const radius of radii) expect(radius).toMatch(/^var\(--r-(ctl|row|box)\)$/);
 });
 
 test("an owner sends only changed fields, retains a refused edit, and sees the resulting colour and initial", async () => {
