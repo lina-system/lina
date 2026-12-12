@@ -1,0 +1,200 @@
+import { act, cleanup, fireEvent, within } from "@testing-library/preact";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import type { AgentTalkEvent, AgentTalkHistory, TalkRequest } from "./api/client";
+import type { AgentTalkResult } from "./data/source";
+import { SyntheticSource } from "./data/synthetic-source";
+import { keptLines, threadOf } from "./screens/talk";
+import { bubbleFrames, FAKE_TIMERS, openFakeApp, sendTalk, talkFrame, typeText } from "./test/helpers";
+import { W } from "./words";
+
+afterEach(async () => {
+  await act(async () => cleanup());
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  document.body.innerHTML = "";
+  localStorage.clear();
+});
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const session = { session_id: "app-ag-1", run_id: "run-test", seq: 1, ts: 1 };
+const NO_ANSWER: AgentTalkResult = { ok: false, status: 0, code: null };
+const sameId: AgentTalkResult = { ok: false, status: 409, code: "id_in_use" };
+const streamOf = (events: () => AsyncGenerator<AgentTalkEvent>): AgentTalkResult => ({ ok: true, events: events() });
+const answered = (messageId: string, reply: string) => streamOf(async function* () {
+  yield talkFrame("talk.started", { agent: "ag-1", session_id: session.session_id, message_id: `u-${messageId}` });
+  yield talkFrame("run.started", session);
+  yield* bubbleFrames(session, `a-${messageId}`, reply);
+  yield talkFrame("run.completed", { ...session, message_id: `a-${messageId}` });
+  yield talkFrame("done", session);
+});
+
+// Each call of the source's agentTalk takes the next scripted answer and records the body it was given.
+async function open(script: readonly AgentTalkResult[] = [], source = new SyntheticSource()) {
+  vi.useFakeTimers(FAKE_TIMERS);
+  const bodies: TalkRequest[] = [], next = [...script], real = source.agentTalk.bind(source);
+  vi.spyOn(source, "agentTalk").mockImplementation(async (agent, body, signal) => { bodies.push(body); return next.shift() ?? real(agent, body, signal); });
+  const view = await openFakeApp("#/talk/ag-1", source);
+  const root = view.getByTestId("agent-talk"), box = within(root);
+  const flush = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const mine = () => box.getAllByTestId("talk-mine"), mineTexts = () => mine().map((each) => each.querySelector(".talk-bubble")?.textContent);
+  const field = box.getByRole("textbox", { name: W.talkField }) as HTMLTextAreaElement;
+  const resend = () => fireEvent.click(box.getByRole("button", { name: W.talkResend }));
+  return { source, bodies, root, box, field, flush, mine, mineTexts, resend };
+}
+
+describe("a message carries an id the client made, and a send again reuses it", () => {
+  test("every send posts a UUID, a new one for each message, also when the same words are sent twice", async () => {
+    const { root, bodies, flush } = await open([answered("1", "첫 답"), answered("2", "둘째 답")]);
+    sendTalk(root, "같은 말"); await flush(3_000);
+    sendTalk(root, "같은 말"); await flush(3_000);
+    expect(bodies).toHaveLength(2);
+    expect(bodies.map((body) => body.id)).toEqual([expect.stringMatching(UUID), expect.stringMatching(UUID)]);
+    expect(bodies[0].id).not.toBe(bodies[1].id);
+  });
+
+  test("a send with no answer stays where it was, marked not sent with a button, and the field stays free", async () => {
+    const { root, box, bodies, field, flush, mine, mineTexts } = await open([NO_ANSWER, answered("2", "둘째 답")]);
+    sendTalk(root, "첫 글"); await flush();
+    expect(mineTexts()).toEqual(["어디까지 왔어요?", "첫 글"]);
+    const unsent = mine().at(-1)!;
+    expect(unsent.getAttribute("data-state")).toBe("unsent");
+    expect(unsent.getAttribute("aria-label")).toBe(W.talkUnsentTurn);
+    expect(within(unsent).getByText(W.talkUnsent)).toBeTruthy();
+    expect(within(unsent).getByRole("button", { name: W.talkResend })).toBeTruthy();
+    expect([field.value, field.disabled, box.queryByTestId("write-error")]).toEqual(["", false, null]);
+
+    sendTalk(root, "다음 글"); await flush(3_000);
+    expect(mineTexts()).toEqual(["어디까지 왔어요?", "첫 글", "다음 글"]);
+    expect(mine().filter((each) => each.getAttribute("data-state") === "unsent")).toHaveLength(1);
+    expect(bodies[1].id).not.toBe(bodies[0].id);
+  });
+
+  test("sending again posts the same id and the same parts, pictures and references too, and the reply streams as for any send", async () => {
+    const { box, bodies, field, flush, mine, mineTexts, resend } = await open([NO_ANSWER, answered("1", "다시 온 답")]);
+    fireEvent.change(box.getByTestId("talk-picker"), { target: { files: [new File([new Uint8Array(8)], "a.png", { type: "image/png" })] } });
+    await flush();
+    typeText(field, "이 파일 봐 주세요 @README"); field.setSelectionRange(field.value.length, field.value.length); fireEvent.keyUp(field);
+    await flush(200);
+    fireEvent.click(box.getAllByTestId("mention-option")[0]);
+    fireEvent.click(box.getByRole("button", { name: W.send })); await flush();
+    expect(mine().at(-1)!.getAttribute("data-state")).toBe("unsent");
+    expect([field.value, box.queryAllByTestId("attach-picture").length]).toEqual(["", 0]);
+
+    resend(); await flush(3_000);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bodies[0].id).toMatch(UUID);
+    expect(bodies[0].parts.map((part) => part.type)).toEqual(["text", "image", "reference"]);
+    expect(mineTexts()).toEqual(["어디까지 왔어요?", "이 파일 봐 주세요"]);
+    expect(mine().at(-1)!.getAttribute("data-state")).toBeNull();
+    expect(box.queryByTestId("talk-resend")).toBeNull();
+    expect(box.getAllByTestId("talk-reply").at(-1)!.textContent).toContain("다시 온 답");
+    expect(box.getAllByTestId("talk-mine").at(-1)!.querySelector("[data-testid=talk-picture]")).toBeTruthy();
+  });
+
+  test("when the first attempt had arrived the core answers duplicate: the message shows once with the reply the history gives", async () => {
+    const { source, root, box, bodies, flush, mineTexts, resend } = await open([], new SyntheticSource({ talk: "lost" }));
+    sendTalk(root, "오늘 어디까지 했어요?"); await flush();
+    expect(box.getByTestId("talk-unsent")).toBeTruthy();
+
+    resend(); await flush(3_000);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1].id).toBe(bodies[0].id);
+    expect(mineTexts()).toEqual(["어디까지 왔어요?", "오늘 어디까지 했어요?"]);
+    expect([box.queryByTestId("talk-unsent"), box.queryByTestId("write-error"), box.queryByTestId("talk-live")]).toEqual([null, null, null]);
+    expect(box.getAllByTestId("talk-reply").map((each) => each.textContent).at(-1)).toContain("알려 드릴게요.");
+    expect(box.getAllByTestId("talk-reply")).toHaveLength(2);
+    expect(source.agentTalks.get("ag-1")?.filter((each) => each.role === "user" && each.text === "오늘 어디까지 했어요?")).toHaveLength(1);
+  });
+
+  test("an id the core says names something else is replaced once and the message goes out by itself", async () => {
+    const { root, box, bodies, field, flush, mineTexts } = await open([sameId, answered("1", "답")]);
+    sendTalk(root, "한 번 더"); await flush(3_000);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1].id).toMatch(UUID);
+    expect(bodies[1].id).not.toBe(bodies[0].id);
+    expect(bodies[1].parts).toEqual(bodies[0].parts);
+    expect(mineTexts()).toEqual(["어디까지 왔어요?", "한 번 더"]);
+    expect([box.queryByTestId("talk-unsent"), box.queryByTestId("write-error"), field.value]).toEqual([null, null, ""]);
+  });
+
+  test("a second refusal of the id is a refusal like any other: two posts, then the words are back in the field", async () => {
+    const { root, box, bodies, field, flush, mineTexts } = await open([sameId, sameId]);
+    sendTalk(root, "안 들어가요"); await flush();
+    expect(bodies).toHaveLength(2);
+    expect(box.getByTestId("write-error")).toBeTruthy();
+    expect([field.value, mineTexts()]).toEqual(["안 들어가요", ["어디까지 왔어요?"]]);
+  });
+
+  test("a refusal with a code puts the words back and marks nothing not sent", async () => {
+    const { root, box, field, flush, mineTexts } = await open([{ ok: false, status: 429, code: null }]);
+    sendTalk(root, "바쁠 때 보낸 말"); await flush();
+    expect(box.getByTestId("write-error").textContent).toBe(W.talkBusy);
+    expect([field.value, box.queryByTestId("talk-unsent"), mineTexts()]).toEqual(["바쁠 때 보낸 말", null, ["어디까지 왔어요?"]]);
+  });
+
+  test("text typed while a send waits for its answer is kept, also when that send ends not sent", async () => {
+    let answer!: (result: AgentTalkResult) => void;
+    const { source, root, box, field, flush, mine } = await open();
+    vi.spyOn(source, "agentTalk").mockImplementation(() => new Promise<AgentTalkResult>((resolve) => { answer = resolve; }));
+    sendTalk(root, "기다리는 글"); await flush();
+    typeText(field, "그 사이에 쓴 글");
+    answer(NO_ANSWER); await flush();
+    expect(field.value).toBe("그 사이에 쓴 글");
+    expect(mine().at(-1)!.getAttribute("data-state")).toBe("unsent");
+    expect(box.getByRole("button", { name: W.send }).hasAttribute("disabled")).toBe(false);
+  });
+});
+
+describe("a stream that ends", () => {
+  test("after talk.started is no unsent message: the core has it", async () => {
+    const cut = streamOf(async function* () { yield talkFrame("talk.started", { agent: "ag-1", session_id: session.session_id, message_id: "u-cut" }); throw new Error("stream cut"); });
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { root, box, flush, mine } = await open([cut]);
+    sendTalk(root, "끊기는 말"); await flush();
+    expect(box.getByTestId("write-error").textContent).toBe(W.talkFailed);
+    expect([box.queryByTestId("talk-unsent"), box.queryByTestId("talk-resend")]).toEqual([null, null]);
+    expect(mine().at(-1)!.getAttribute("data-state")).toBeNull();
+  });
+
+  test("before any frame leaves the message not sent, and sending again posts it unchanged", async () => {
+    const { root, box, bodies, flush, mineTexts, resend } = await open([streamOf(async function* () { /* closed with nothing sent */ }), answered("1", "받았어요")]);
+    sendTalk(root, "아무 소식 없는 말"); await flush();
+    expect(box.getByTestId("talk-unsent")).toBeTruthy();
+    resend(); await flush(3_000);
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect([box.queryByTestId("talk-unsent"), mineTexts().filter((text) => text === "아무 소식 없는 말")]).toEqual([null, ["아무 소식 없는 말"]]);
+  });
+});
+
+describe("the card a message starts", () => {
+  test("is drawn right under that message, before the reply, while it streams and from the history", async () => {
+    const source = new SyntheticSource(), todo = source.scene.rows.find((row) => row.kind === "todo")!.id;
+    const card = streamOf(async function* () {
+      yield talkFrame("talk.started", { agent: "ag-1", session_id: session.session_id, message_id: "u-card" });
+      yield talkFrame("run.started", session);
+      yield talkFrame("message.started", { ...session, message: { id: "a-card", role: "assistant", ref: { kind: "item", id: todo } } });
+      yield talkFrame("assistant.completed", { ...session, message_id: "a-card", content: "" });
+      yield* bubbleFrames(session, "a-text", "올려 뒀어요.");
+      yield talkFrame("run.completed", { ...session, message_id: "a-text" });
+      yield talkFrame("done", session);
+    });
+    const { root, flush } = await open([card], source);
+    sendTalk(root, "할 일로 남겨 주세요");
+    // The reply shows bubble by bubble as the clock moves.
+    for (let step = 0; step < 20; step += 1) await flush(500);
+    const rows = [...root.querySelectorAll("ol.talk > li")], own = rows.findIndex((row) => row.textContent?.includes("할 일로 남겨 주세요"));
+    expect(rows[own].classList.contains("is-mine")).toBe(true);
+    expect(rows[own + 1].classList.contains("talk-card")).toBe(true);
+    expect(rows[own + 1].querySelector(`[data-item="${todo}"]`)).toBeTruthy();
+    expect(rows[own + 2].textContent).toContain("올려 뒀어요.");
+
+    const kept = keptLines({ agent: "ag-1", session_id: "s", messages: [
+      { id: "m_u", role: "user", content: "할 일로 남겨 주세요", timestamp: 100 },
+      { id: "m_c", role: "assistant", content: "", timestamp: 101, ref: { kind: "item", id: todo } },
+      { id: "m_a", role: "assistant", content: "올려 뒀어요.", timestamp: 102 },
+    ] } as unknown as AgentTalkHistory);
+    expect(threadOf(kept, 200).map((part) => part.kind).filter((kind) => kind !== "day")).toEqual(["group", "card", "group"]);
+  });
+});
