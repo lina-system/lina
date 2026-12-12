@@ -7,7 +7,7 @@ fn image() -> Value {
 }
 
 async fn show(core: &Core, msg: &str) -> Vec<Frame> {
-    frames(&whole(talk(core, "alpha", json!({"message": msg, "images": [url()]})).await).await)
+    frames(&whole(talk(core, "alpha", typed_with(msg, &[url()])).await).await)
 }
 
 fn files_under(dir: &Path) -> Vec<PathBuf> {
@@ -37,7 +37,7 @@ async fn images_validation_storage_and_replay() {
         let (st, body) = post_json(
             &core,
             "/agents/alpha/talk",
-            &json!({"message": "Look at this.", "images": [large]}),
+            &typed_with("Look at this.", &[large]),
         )
         .await;
         assert!(
@@ -58,7 +58,7 @@ async fn images_validation_storage_and_replay() {
             let (st, body) = post_json(
                 &core,
                 "/agents/alpha/talk",
-                &json!({"message": "What is this?", "images": [url(), entry]}),
+                &typed_with("What is this?", &[url(), entry.to_owned()]),
             )
             .await;
             assert!(
@@ -231,12 +231,7 @@ async fn engine_images_blobs_steers_refusals_and_lines() {
             rs! { bad, Reply::Gated(vec!["I cannot".into()], gate), says("A red dot.") },
         );
         let (mut turn, mut body) = (
-            talk(
-                &core,
-                "alpha",
-                json!({"message": "What is this?", "images": [url()]}),
-            )
-            .await,
+            talk(&core, "alpha", typed_with("What is this?", &[url()])).await,
             String::new(),
         );
         read(&mut turn, &mut body, Some("event: assistant.delta")).await;

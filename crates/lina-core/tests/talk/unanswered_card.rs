@@ -93,14 +93,14 @@ async fn unanswered_cards_and_clarify_flows() {
         );
     }
     {
-        let a = json!({"question": "Pay the deposit?", "judgement": true});
+        let a = json!({"question": "Pay the deposit?", "recommend": "Pay it", "judgement": true});
         let (_db, _m, core) = start_alpha(
             "unanswered_card_judgement",
             rs! { call1("call_clarify", "clarify", a), says("I asked.") },
         );
         assert!(left_unanswered(&core).await.1["todo"]["judgement"] == true);
     }
-    // 2. Answering as_recommended or typing later answers todo and opens turn.
+    // 2. Answering as_recommended answers the todo and opens a turn; typing something else lets it go ahead.
     {
         let (_db, m, core) = start_alpha("unanswered_card_answer", clarifies());
         let (_, todo) = left_unanswered(&core).await;
@@ -114,29 +114,29 @@ async fn unanswered_cards_and_clarify_flows() {
     {
         let (_db, m, core) = start_alpha("unanswered_card_typed", clarifies());
         let (_, todo) = left_unanswered(&core).await;
+        // Words that are not one of its options do not answer the card (lina#112): it goes ahead on its
+        // recommendation, and the turn of those words is told so.
         let typed = say(&core, "Friday, please.").await;
         ev_end(&typed, "run.completed done");
         let sent = m.requests();
-        assert!(sent.len() == 3 && last_said(&sent[2]).ends_with("\n\nFriday, please."));
+        let told = sent[2].body.to_string();
+        assert!(
+            sent.len() == 3 && told.contains("Friday, please."),
+            "{told}"
+        );
+        assert!(last_said(&sent[2]).contains("went ahead on your recommendation: Friday"));
         assert_done_item(
             &item_json(&core, vs(&todo, "id")).await,
-            "person",
-            json!("Friday, please."),
+            "core",
+            json!("Friday"),
         );
     }
     // 3. Clarify options, recommend, limits, stop withdrawal, and multi-sentence refusal.
-    for (db, args_str, rec) in [
-        (
-            "talk_clarify",
-            r#"{"question": "Which day?", "choices": ["Monday", "Friday"]}"#,
-            None,
-        ),
-        (
-            "talk_clarify_recommend",
-            r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}"#,
-            Some("Friday"),
-        ),
-    ] {
+    for (db, args_str, rec) in [(
+        "talk_clarify_recommend",
+        r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}"#,
+        Some("Friday"),
+    )] {
         let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", args_str)]), says("I asked."), says("Friday it is.") };
         let (_db, m, core) = start_alpha(db, r);
         let (_, todo) = left_unanswered(&core).await;
@@ -159,7 +159,12 @@ async fn unanswered_cards_and_clarify_flows() {
         (
             "talk_clarify_recommend_refused",
             r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Sunday"}"#,
-            "recommend must be one of the choices, or be left out.",
+            "recommend must be one of the choices.",
+        ),
+        (
+            "talk_clarify_no_recommend",
+            r#"{"question": "Which day?", "choices": ["Monday", "Friday"]}"#,
+            "recommend is needed: the answer the work goes on with when nobody answers.",
         ),
     ] {
         let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", args_str)]), says("I will pick.") };
@@ -171,7 +176,7 @@ async fn unanswered_cards_and_clarify_flows() {
         assert!(on_person(&core).await.is_empty());
     }
     {
-        let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", r#"{"question": "Which day?"}"#)]), Reply::Hold(vec!["I asked.".into()]), says("Noted.") };
+        let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", r#"{"question": "Which day?", "recommend": "Friday"}"#)]), Reply::Hold(vec!["I asked.".into()]), says("Noted.") };
         let (_db, m, core) = start_alpha("talk_clarify_stop", r);
         let (mut stream, mut body) = (
             send(&core, "alpha", "Book the meeting.").await,
@@ -259,7 +264,7 @@ async fn approvals_yes_persistence_summary_and_agent_todos() {
     }
     {
         let cmd = asking();
-        let r = rs! { call1("call_run", "bash", cmd.clone()), says("I asked."), call1("call_clarify", "clarify", json!({"question": "Which day?"})), says("I asked."), call1("call_third", "bash", cmd), says("Sent.") };
+        let r = rs! { call1("call_run", "bash", cmd.clone()), says("I asked."), call1("call_clarify", "clarify", json!({"question": "Which day?", "recommend": "Monday"})), says("I asked."), call1("call_third", "bash", cmd), says("Sent.") };
         let (_db, m, core) = start_alpha("unanswered_card_kept", r);
         say(&core, "Send the report.").await;
         let app = opened(&core).await;
@@ -267,7 +272,7 @@ async fn approvals_yes_persistence_summary_and_agent_todos() {
         until_requests(&m, 4).await;
         let q = opened(&core).await;
         assert!(
-            q["title"] == "Which day?" && q["todo"].get("recommend").is_none() && ran(&core) == 0
+            q["title"] == "Which day?" && q["todo"]["recommend"] == "Monday" && ran(&core) == 0
         );
         ans_ok(&core, vs(&q, "id"), json!({"text": "Friday"})).await;
         let sent = until_requests(&m, 6).await;
@@ -286,10 +291,11 @@ async fn approvals_yes_persistence_summary_and_agent_todos() {
                 json!({"path": "AGENTS.md", "content": "new\n"}),
             )
         };
-        let (m, core) = run(
-            &db,
+        let m = Magpie::start(
             rs! { wr("call_write"), says("I asked."), wr("call_again"), says("I asked again.") },
         );
+        // A write to an instruction file runs on a kept copy (lina#613); a core that can keep nothing asks.
+        let core = Core::start_with(&db, &m, &[("LINA_KEEP_MOST_FILES", "0")]);
         say(&core, "Write the rules.").await;
         let todo = opened(&core).await;
         let named = folder.canonicalize().unwrap().join("AGENTS.md");
@@ -407,8 +413,9 @@ async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
         let app = &item["todo"]["approval"];
         assert!(
             app["code"] == "world_writable"
-                && app.as_object().unwrap().len() == 2
+                && app.as_object().unwrap().len() == 3
                 && vs(app, "target").starts_with("chmod 777 no-such-file; echo ")
+                && app["words"]["text"] == format!("모두에게 쓰기 권한 · {}", vs(app, "target"))
         );
         lacks! { &item.to_string(); TOKEN_IN_CMD };
     }
@@ -443,9 +450,12 @@ async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
         ];
         assert!(listed == exp);
     }
-    // 3. Secret delete and share approval cards carry code/target/data and no password.
-    let share_app = json!({"target": "mail", "code": "secret_share", "data": {"title": "mail", "vault": VAULT, "addresses": ["friend@example.com"], "expires_in": 604_800, "once": true}});
-    let del_app = json!({"target": "mail", "code": "secret_delete", "data": {"title": "mail", "vault": VAULT}});
+    // 3. Secret delete and share approval cards carry code/target/data, the core's words for them (lina#323), and no password.
+    let share_app = json!({"target": "mail", "code": "secret_share", "data": {"title": "mail", "vault": VAULT, "addresses": ["friend@example.com"], "expires_in": 604_800, "once": true},
+        "words": {"action": "비밀 정보 공유", "about": "mail", "command": false, "beside": [VAULT, "friend@example.com", "7일 유효", "한 번만 열림"],
+            "text": format!("비밀 정보 공유 · mail · {VAULT} · friend@example.com · 7일 유효 · 한 번만 열림")}});
+    let del_app = json!({"target": "mail", "code": "secret_delete", "data": {"title": "mail", "vault": VAULT},
+        "words": {"action": "비밀 정보 삭제", "about": "mail", "command": false, "beside": [VAULT], "text": format!("비밀 정보 삭제 · mail · {VAULT}")}});
     for (db, call_args, exp_approval) in [
         (
             "engine_approval_card_secret",

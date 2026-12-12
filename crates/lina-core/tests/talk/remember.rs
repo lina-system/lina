@@ -227,6 +227,32 @@ async fn remember_refusals_and_page_scope() {
         has! { vs(&res(&m.requests()[1], "call_keep"), "error"); "no message of the person's" };
         assert!(db_cnt(&db, "memory.lines").await == 0);
     }
+    {
+        const FACT: &str = "Ann's cat is named Biscuit.";
+        let forwarded = json!({"type": "forwarded", "text": FACT, "from": "telegram user Ann Lee (@ann)", "date": "2026-03-04T05:06:07Z"});
+        let r = rs! { rcall!("call_own", remember {"text": FACT}), says("Noted."), rcall!("call_alone", remember {"text": FACT}), says("Noted.") };
+        let (db, m, core) = start_alpha("talk_remember_forwarded", r);
+        let (own, alone) = (
+            json!({"parts": [{"type": "text", "text": "I like Ann's cat."}, forwarded.clone()]}),
+            json!({"parts": [forwarded]}),
+        );
+        for body in [own, alone] {
+            done(&frames(&whole(talk(&core, "alpha", body).await).await));
+        }
+        let sent = m.requests();
+        assert!(res(&sent[1], "call_own").get("kept").is_some());
+        has! { vs(&res(&sent[3], "call_alone"), "error"); "no message of the person's" };
+        let q = "SELECT m.speaker, m.content FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id)";
+        let sources: Vec<(String, String)> = db_rows(&db, q)
+            .await
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        assert!(
+            sources.len() == 1 && sources[0].0 == "owner" && !sources[0].1.contains(FACT),
+            "{sources:?}"
+        );
+    }
     // 2. Page scope in search & open.
     const SHARED_LINE: &str = "Rowan keeps bees on the roof.";
     const OWN_LINE: &str = "Rowan uses the nickname Pip.";

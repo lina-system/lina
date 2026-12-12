@@ -6,7 +6,7 @@ import { CRUMB, KIND_TITLE, NOW_WORD, SEP, SOURCE_WORD, STOP_WAIT, STOP_WORD, W,
 import { holdsRefsOnly, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutRefs } from "./fold";
 import { buildRecordLists, readingOf, runningAgents, stopResult, todoList, type AgentGoals, type TodoList } from "./items";
 import { cardKind, type CardKind } from "./kind";
-import { choices, todoTitle } from "./todos";
+import { choices, goalAsk, todoTitle } from "./todos";
 
 export interface ModelInput { readonly items?: readonly Item[]; readonly agents?: readonly AgentCard[]; readonly cardsAt?: number; readonly finalMore?: boolean; readonly failed: readonly string[]; readonly pending?: Pending; readonly seen?: ReadonlyMap<string, number>; }
 export interface Pending { readonly hidden: ReadonlySet<string>; }
@@ -50,6 +50,11 @@ export function itemContext(items: ReadonlyMap<string, Item>, item: Pick<Item, "
   const parent = item.goal_id ? items.get(item.goal_id) : undefined;
   if (item.kind === "todo") return todoTitle(item as TodoItem, parent?.kind === "goal" ? (storedTitle(parent.title) ?? parent.title) : undefined);
   return [parent?.kind === "goal" ? parent.title : null, item.title].map(storedTitle).filter(Boolean).join(CRUMB);
+}
+/** A to-do's own name after its goal's in the item detail's head: an approval in the core's words (lina#323) and a goal's
+ * question in its words, else its title as stored. */
+export function ownTitle(item: Item): string {
+  return item.kind === "todo" && (goalAsk(item) || item.todo.approval) ? todoTitle(item, undefined) : (storedTitle(item.title) ?? item.title);
 }
 
 export const ROW_REASON_MAX = 30;

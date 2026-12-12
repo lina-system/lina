@@ -3,11 +3,10 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact
 import type { AgentTalkEvent, AgentTalkHistory, Item, ToolStep } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
 import { readJson, writeJson } from "../data/storage";
-import { KoreanInput } from "../korean-input";
 import { Markdown, plainLine } from "../markdown";
 import { storedTitle } from "../model";
 import { type Arrival, flush, type Paced, pace } from "../model/pace";
-import { approvalLabel, openTodos } from "../model/todos";
+import { openTodos } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { href, linkClick } from "../router";
@@ -18,6 +17,8 @@ import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useResize } from "../
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { SEP, STATE_WORD, STEP_WORD, W } from "../words";
 import { DoingLine } from "./doing-line";
+import { type Attached, hasAttached, NO_ATTACHED, partsOf, SentAttachments, type Shown, shownOfHistory, shownOfSent } from "./talk-attach";
+import { TalkField, TalkSvg } from "./talk-field";
 import { useStickToBottom } from "../kit/stick-to-bottom";
 import { Glass } from "../kit/glass";
 import { keptStep, type StepView, ToolSteps, withStep } from "../kit/steps";
@@ -93,7 +94,7 @@ export interface ThreadLine {
   readonly state: "kept" | "sending" | "streaming" | "done" | "failed" | "stopped";
   readonly agent?: string; readonly id?: string; readonly ref?: MessageRef; readonly draft?: DraftReport;
   readonly asked?: Asked; readonly pace?: { readonly key: string; readonly ready: boolean }; readonly arrived?: boolean;
-  readonly steps?: readonly StepView[]; readonly label?: string;
+  readonly steps?: readonly StepView[]; readonly label?: string; readonly attached?: readonly Shown[];
 }
 type MessageRef = NonNullable<AgentTalkHistory["messages"][number]["ref"]>;
 export type ThreadPart =
@@ -141,7 +142,7 @@ export function threadOf(lines: readonly ThreadLine[], now: number): ThreadPart[
       parts.push(line.asked ? { kind: "asked", key: `asked-${line.key}`, line, asked: line.asked } : line.draft ? { kind: "draft", key: `draft-${line.key}`, line, draft: line.draft } : { kind: "card", key: `card-${line.key}`, line: line as ThreadLine & { readonly ref: MessageRef } });
       group = null; continue;
     }
-    if (line.mine && !line.text) { group = null; continue; }
+    if (line.mine && !line.text && !line.attached?.length) { group = null; continue; }
     if (!group || group.mine !== line.mine || group.agent !== line.agent || (line.at !== null && group.at !== null && line.at - group.at > GROUP_GAP_S)) {
       parts.push((group = { kind: "group", key: `group-${line.key}`, mine: line.mine, agent: line.agent, lines: [], at: null }));
     }
@@ -159,45 +160,6 @@ function scrollerOf(element: Element): HTMLElement {
 }
 const atBottom = (scroller: HTMLElement) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX;
 const scrollerEdge = (scroller: HTMLElement) => (scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top);
-
-const TalkSvg = ({ d, rect }: { d?: string; rect?: boolean }) => (
-  <svg viewBox="0 0 24 24" aria-hidden="true">{rect ? <rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" /> : <path d={d} fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />}</svg>
-);
-
-const coarsePointer = () => typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
-function focusFree(field: Element): boolean {
-  const held = document.activeElement;
-  if (!held || held === document.body) return true;
-  if (held.closest("input, textarea, select, [contenteditable], [role=dialog], dialog")) return false;
-  const pane = held.closest(".card-pane, .detail-pane");
-  return !pane || pane.contains(field);
-}
-
-function TalkField({ className, text, onText, onEnter, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, children }: { className?: string; text: string; onText: (value: string) => void; onEnter: () => void; posting: boolean; streaming: boolean; open: boolean; afterThis: boolean; onAfterThis: () => void; onSend: () => void; onStop: () => void; children?: ComponentChildren }) {
-  const form = useRef<HTMLDivElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
-  useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, []);
-  useEffect(() => {
-    const el = form.current, host = el?.closest<HTMLElement>(".agent-talk"), turns = host?.querySelector<HTMLElement>(".agent-talk-turns");
-    if (!el || !host || !turns || typeof ResizeObserver === "undefined") return;
-    const read = () => {
-      host.style.setProperty("--composer-h", `${el.offsetHeight}px`);
-      host.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
-    };
-    read();
-    const observer = new ResizeObserver(read);
-    observer.observe(el); observer.observe(turns);
-    return () => observer.disconnect();
-  }, []);
-  return (
-    <div ref={form} class={className ? `comment-form talk-form ${className}` : "comment-form talk-form"}>
-      <KoreanInput label={W.talkField} value={text} onValue={onText} onEnter={onEnter} inline multiline />
-      {streaming && !posting && text.trim().length > 0 ? <button type="button" class="talk-after" aria-pressed={afterThis} data-testid="after-this" onClick={onAfterThis}>{W.afterThis}</button> : null}
-      {open ? <button type="button" class="talk-stop" aria-label={W.talkStop} data-testid="talk-stop" onClick={onStop}><TalkSvg rect /></button> : null}
-      <button type="button" class="talk-send" aria-label={W.send} disabled={posting || !text.trim()} onClick={() => { onSend(); focusField(); }}><TalkSvg d="M12 19V5M5 12l7-7 7 7" /></button>
-      {children}
-    </div>
-  );
-}
 
 // The kind of request the agent took on, above what it committed to; display only (docs/design/cards.md, Kind label).
 const KindLabel = ({ text }: { text: string }) => <span class="kind-label" data-testid="kind-label">{text}</span>;
@@ -239,16 +201,21 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
     const edge = scrollerEdge(scroller), el = [...list.current.children].find((child) => child.getBoundingClientRect().bottom > edge + 1);
     topMessage.current = el ? { element: el, gap: el.getBoundingClientRect().top - edge } : null;
   };
+  // Where the owner has scrolled, read from the scroller itself: a size change can be handled before the scroll event
+  // that moved it, and must not take the old place for the owner's (lina#745).
+  const moved = (scroller: HTMLElement) => {
+    noteTop();
+    const up = scroller.scrollTop < lastTop.current, end = atBottom(scroller);
+    lastTop.current = scroller.scrollTop;
+    if (up) { follow.stopScroll(); springing.current = false; }
+    if (!end && !up) return;
+    atEnd.current = end; setAway(!end); if (end) setUnseen(0);
+  };
   useEffect(() => {
     const scrolled = (event: Event) => {
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || (event.target === document ? document.scrollingElement : event.target) !== scroller) return;
-      noteTop();
-      const up = scroller.scrollTop < lastTop.current, end = atBottom(scroller);
-      lastTop.current = scroller.scrollTop;
-      if (up) { follow.stopScroll(); springing.current = false; }
-      if (!end && !up) return;
-      atEnd.current = end; setAway(!end); if (end) setUnseen(0);
+      moved(scroller);
     };
     document.addEventListener("scroll", scrolled, true);
     return () => document.removeEventListener("scroll", scrolled, true);
@@ -259,6 +226,7 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
   }, () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !seen.current.lines.length) return;
+    if (scroller.scrollTop !== lastTop.current) moved(scroller);
     if (atEnd.current && !springing.current) pin(scroller);
     else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
   });
@@ -327,7 +295,8 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
                 {!part.mine && <span class="talk-name" data-testid="talk-name">{part.agent ? agentName(model, part.agent) : name}</span>}
                 {part.lines.map((line) => line.mine ? (
                   <div key={line.key} class="talk-turn is-mine" data-testid="talk-mine" data-state={line.state === "sending" || line.state === "stopped" ? line.state : undefined}>
-                    <div class="talk-bubble">{line.text}</div>
+                    {line.text ? <div class="talk-bubble">{line.text}</div> : null}
+                    {line.attached?.length ? <SentAttachments agent={agent} shown={line.attached} /> : null}
                     {line.state === "stopped" && <span class="sub" data-testid="talk-stopped-turn">{STATE_WORD.stopped}</span>}
                   </div>
                 ) : (
@@ -365,7 +334,9 @@ function arrivedAfter(before: readonly ThreadLine[], lines: readonly ThreadLine[
   return 0;
 }
 
-export const ownText = (content: string) => content.replace(/^\[LINA app\][^\n]*\n*/, "");
+const ownText = (content: string) => content.replace(/^\[LINA app\][^\n]*\n*/, "");
+/** What a user entry says: the forwarded text with its source, else the words the owner typed (`text`, which holds nothing the core added), else the content without its first line. Never the quoted block the model reads. */
+export const userText = (m: AgentTalkHistory["messages"][number]) => m.forwarded ? m.forwarded.map((f) => `${W.forwardedFrom(f.from)}\n${f.text}`).join("\n\n") : (m.text ?? ownText(m.content));
 const firstLine = (text: string) => text.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
 const lastLineWatchers = new Set<() => void>(), tellRows = () => { for (const w of lastLineWatchers) w(); };
 function useLastLineRedraw(): void {
@@ -395,7 +366,7 @@ function lastLineOf(history: AgentTalkHistory, brokenOff: readonly string[] = []
     const m = history.messages[at];
     if ((m.ref && !m.content.trim()) || m.role === "approval") continue;
     if (m.role !== "user") return plainLine(referencesAsSummaries(m.content));
-    if (brokenOff.includes(ownText(m.content))) return firstLine(ownText(m.content));
+    if (brokenOff.includes(userText(m))) return firstLine(userText(m));
   }
   return "";
 }
@@ -462,11 +433,12 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
   const lines = history.messages.map((m, index): ThreadLine => {
     const id = typeof m.id === "string" ? { id: m.id } : {};
     if (m.answers) return { key: `h${index}`, mine: true, text: "", at: m.timestamp, state: "kept", ...id, ref: { kind: "item", id: m.answers } };
-    const words = m.role === "approval" ? approvalLabel(m) ?? (m.target || W.approvalAsked) : m.content;
+    const words = m.role === "approval" ? m.words?.text ?? (m.target || W.approvalAsked) : m.content;
     const asked: Asked | null = m.question && (m.role === "clarify" || m.role === "approval") ? { approval: m.role === "approval", question: words, content: m.content, state: m.question.state, answer: m.question.answer } : null;
     const steps = m.role === "assistant" && m.tools?.length ? { steps: m.tools.map(keptStep) } : {};
     const label = m.role !== "user" && m.kind_label ? { label: m.kind_label } : {};
-    return { key: `h${index}`, mine: m.role === "user", text: m.role === "user" ? ownText(m.content) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(asked ? { asked } : {}), ...steps, ...label };
+    const shown = m.role === "user" ? shownOfHistory(m) : [], attached = shown.length ? { attached: shown } : {};
+    return { key: `h${index}`, mine: m.role === "user", text: m.role === "user" ? userText(m) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(asked ? { asked } : {}), ...steps, ...label, ...attached };
   });
   const carded = new Set(lines.flatMap((line, i) => (!history.messages[i].answers && drawnAsCard(line) && line.ref.kind === "item" ? [line.ref.id] : [])));
   const kept = lines.map((line, i) => {
@@ -506,14 +478,14 @@ function withKeptDraft(lines: ThreadLine[], history: AgentTalkHistory, agent: st
 const drawsOwnDraft = (turns: readonly Sent[]) => turns.some((t) => t.state === "streaming" || t.bubbles.some((b) => b.draft));
 
 export interface Sent {
-  readonly key: string; readonly message: string; error?: string; bubbles: readonly TalkBubble[];
+  readonly key: string; readonly message: string; readonly attached?: Attached; error?: string; bubbles: readonly TalkBubble[];
   state: "sending" | "streaming" | "queued" | "done" | "failed" | "stopped"; id: string | null;
   readonly after: string | null; readonly prior: string | null; readonly base: number | null; from: number | null;
   readonly at: number; replyAt: number; told: boolean; replyTaken?: boolean;
   tools?: readonly { readonly call: string; readonly step: string }[]; restored?: boolean;
 }
-interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(error: string, message: string): void; }
-interface Outbox { readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: { readonly line: string; readonly message: string } | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; }
+interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(error: string, message: string, attached: Attached): void; }
+interface Outbox { readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: { readonly line: string; readonly message: string; readonly attached: Attached } | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
@@ -549,7 +521,8 @@ function bubbleLine(turn: Sent, bubble: TalkBubble, index: number): ThreadLine {
   return { key: turn.bubbles.length === 1 ? turn.key : `${turn.key}-${bubble.id ?? index}`, mine: false, text: bubble.text, at: turn.replyAt, state: shownState(bubble.open, turn.state), ...(bubble.ref ? { ref: bubble.ref } : {}), ...(bubble.draft ? { draft: bubble.draft } : {}), ...(bubble.steps?.length ? { steps: bubble.steps } : {}), ...(bubble.label ? { label: bubble.label } : {}), ...pace };
 }
 function sentLines(turn: Sent): ThreadLine[] {
-  const mine: ThreadLine = { key: `${turn.key}-mine`, mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" ? "sending" : turn.state === "stopped" ? "stopped" : "done" };
+  const shown = turn.attached ? shownOfSent(turn.attached) : [];
+  const mine: ThreadLine = { key: `${turn.key}-mine`, mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" ? "sending" : turn.state === "stopped" ? "stopped" : "done", ...(shown.length ? { attached: shown } : {}) };
   return turn.state === "sending" ? [mine] : [mine, ...turn.bubbles.map((b, i) => bubbleLine(turn, b, i))];
 }
 
@@ -734,7 +707,10 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   const { model, store } = useApp(), drew = useContext(SeenCtx);
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null), [flight, setFlight] = useState(NO_FLIGHT);
   const [historyError, setHistoryError] = useState(false), [loaded, setLoaded] = useState(false);
-  const [text, setText] = useState(""), [afterThis, setAfterThis] = useState(false), [error, setError] = useState<string | null>(null), [, redraw] = useState(0);
+  const [text, setText] = useState(""), [attached, setAttached] = useState<Attached>(NO_ATTACHED), [afterThis, setAfterThis] = useState(false), [error, setError] = useState<string | null>(null), [, redraw] = useState(0);
+  // A refused message comes back only into an empty field, judged by what the field holds when the core answers.
+  const typed = useRef(text), held = useRef(attached);
+  typed.current = text; held.current = attached;
   useEffect(() => { if (loaded) drew(agent); }, [loaded, agent, drew]);
   const pacing = useRef<{ agent: string; atOpen: ReadonlySet<string>; paced: Paced; queue: readonly Arrival[] } | null>(null), heldByPace = useRef(false);
   const talkChanges = store.talkWindowChanges(agent), readAt = useRef(talkChanges), readSeq = useRef(0), readApplied = useRef(0), opened = useRef(0);
@@ -770,9 +746,9 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
 
   useEffect(() => {
     const boxNow = outbox(store.source, agent);
-    const open: TalkWindow = { redraw: () => redraw((c) => c + 1), failed: (line) => setError(line ?? W.talkFailed), reread: () => read(boxNow.applied === 0), refused: (line, msg) => { setError(line); setText((t) => (t.trim() ? t : msg)); } };
+    const open: TalkWindow = { redraw: () => redraw((c) => c + 1), failed: (line) => setError(line ?? W.talkFailed), reread: () => read(boxNow.applied === 0), refused: (line, msg, kept) => { setError(line); if (!typed.current.trim() && !hasAttached(held.current)) { setText(msg); setAttached(kept); } } };
     boxNow.window = open; tellRows(); opened.current += 1;
-    if (boxNow.refusal) { open.refused(boxNow.refusal.line, boxNow.refusal.message); boxNow.refusal = null; }
+    if (boxNow.refusal) { open.refused(boxNow.refusal.line, boxNow.refusal.message, boxNow.refusal.attached); boxNow.refusal = null; }
     if (boxNow.turns.some((t) => t.state === "failed" && !t.told)) {
       for (const t of boxNow.turns) if (t.state === "failed") t.told = true;
       open.failed(boxNow.turns.find((t) => t.state === "failed" && t.error)?.error);
@@ -795,20 +771,20 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   }, [agent, store, flight.streaming, pageStreams]);
 
   const send = async () => {
-    const message = text.trim(), queue = afterThis, boxNow = outbox(store.source, agent);
-    if (!message || boxNow.turns.some((t) => t.state === "sending")) return;
-    showComplete(); setError(null); setText(""); setAfterThis(false);
+    const message = text.trim(), sentAttached = attached, queue = afterThis, boxNow = outbox(store.source, agent);
+    if ((!message && !hasAttached(sentAttached)) || boxNow.turns.some((t) => t.state === "sending")) return;
+    showComplete(); setError(null); setText(""); setAttached(NO_ATTACHED); setAfterThis(false);
     const sentAt = Date.now() / 1000;
-    const turn: Sent = { key: `t${++sentKeys}`, message, bubbles: [], state: "sending", id: null, after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
+    const turn: Sent = { key: `t${++sentKeys}`, message, ...(hasAttached(sentAttached) ? { attached: sentAttached } : {}), bubbles: [], state: "sending", id: null, after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
     boxNow.turns.push(turn); boxNow.window?.redraw();
     const held = boxNow.hasHeld ? boxNow.heldLine : boxNow.lastLine;
-    keepLastLine(store.source, agent, firstLine(message));
-    const rowAt = boxNow.revision, result = await store.source.agentTalk(agent, { message, after_this: queue, images: [] });
+    if (message) keepLastLine(store.source, agent, firstLine(message));
+    const rowAt = boxNow.revision, result = await store.source.agentTalk(agent, { parts: partsOf(message, sentAttached), after_this: queue });
     if (!result.ok) {
       boxNow.turns.splice(boxNow.turns.indexOf(turn), 1);
       if (boxNow.revision === rowAt) keepLastLine(store.source, agent, held);
       const refusal = talkError(result);
-      if (boxNow.window) boxNow.window.refused(refusal, message); else boxNow.refusal = { line: refusal, message };
+      if (boxNow.window) boxNow.window.refused(refusal, message, sentAttached); else boxNow.refusal = { line: refusal, message, attached: sentAttached };
       boxNow.window?.redraw(); return;
     }
     turn.from = boxNow.started + 1;
@@ -840,7 +816,7 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
         {lines === null && <p class="empty" data-testid="talk-loading">{W.loading}</p>}
         {shown.length ? <Thread lines={shown} agent={agent} mark={card} /> : historyError ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p> : null}
       </div>
-      <TalkField className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => setAfterThis((on) => !on)} onSend={() => void send()} onStop={stop}>
+      <TalkField agent={agent} className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => setAfterThis((on) => !on)} onSend={() => void send()} onStop={stop}>
         {/* Keep inside field bar: sticky phone bar covers siblings below it (lina-app#158). */}
         <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />
         <ErrorLine line={error ?? undefined} />

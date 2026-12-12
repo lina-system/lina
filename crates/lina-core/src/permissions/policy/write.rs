@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::read::{agent_roots, is_device, normalize, resolve};
 use crate::permissions::redact;
 
-/// `.ssh/config` holds no key, so it is allowed here and gated by `asks` instead.
+/// `.ssh/config` holds no key, so it is allowed here and kept first by [`gate`] instead.
 #[rustfmt::skip]
 const HOME_CREDENTIALS: &[&str] = &[
     ".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".ssh", ".aws", ".gnupg",
@@ -35,7 +35,6 @@ const HOME_STORES: &[&str] = &[
 
 #[rustfmt::skip]
 const INSTRUCTION_FILES: &[&str] = &["agents.md", "claude.md", "soul.md", "soul.overlay.md", ".cursorrules"];
-const ASKING_FOLDERS: &[&str] = &[".git", ".ssh"];
 
 pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(), Value> {
     let display = redact::file_content(raw, false);
@@ -83,18 +82,54 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(), V
     Ok(())
 }
 
-/// Checks both given and settled paths so symlinks to or from protected names ask.
-pub fn asks(raw: &str, workdir: Option<&Path>) -> bool {
-    let Some(path) = resolve(raw, workdir) else {
-        return false;
-    };
-    [normalize(&path), settle(&path)].iter().any(|p| {
-        p.components().any(|c| {
-            ASKING_FOLDERS.contains(&c.as_os_str().to_string_lossy().to_lowercase().as_str())
-        }) || p.file_name().is_some_and(|n| {
-            INSTRUCTION_FILES.contains(&n.to_string_lossy().to_lowercase().as_str())
-        })
-    })
+/// How a write the file tools may make is gated (lina#613).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    /// It runs once the core has kept the old file; the reason names why it is kept.
+    Kept(&'static str),
+    /// It asks. A file of `.git` other than a hook, such as its `config`, or a git config of the user (`.gitconfig`,
+    /// `.config/git/`) can name a program a later git command runs, which a copy cannot undo.
+    Asks,
+}
+
+/// The gate of a write: an instruction file, a hook of `.git` or a file of `.ssh` is kept, any other file of `.git`
+/// and a git config of the user asks, and `None` for a write that needs neither. Both the given and the settled path count, the stricter winning,
+/// so a symlink to or from such a name is gated too.
+pub fn gate(raw: &str, workdir: Option<&Path>) -> Option<Gate> {
+    let path = resolve(raw, workdir)?;
+    let gates = [normalize(&path), settle(&path)].map(|p| {
+        let names: Vec<String> = p
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        if let Some(at) = names.iter().position(|n| n == ".git") {
+            return Some(match names.get(at + 1).map(String::as_str) {
+                Some("hooks") if names.len() > at + 2 => Gate::Kept("git_hook"),
+                _ => Gate::Asks,
+            });
+        }
+        if names.last().is_some_and(|n| n == ".gitconfig")
+            || names.windows(2).any(|w| w == [".config", "git"])
+        {
+            return Some(Gate::Asks);
+        }
+        if names
+            .last()
+            .is_some_and(|n| INSTRUCTION_FILES.contains(&n.as_str()))
+        {
+            return Some(Gate::Kept("instruction_file"));
+        }
+        names
+            .iter()
+            .any(|n| n == ".ssh")
+            .then_some(Gate::Kept("ssh_folder"))
+    });
+    gates
+        .iter()
+        .find(|g| **g == Some(Gate::Asks))
+        .or_else(|| gates.iter().find(|g| g.is_some()))
+        .copied()
+        .flatten()
 }
 
 /// Walk path as the OS does for a file that may not exist yet: follow symlinks before folding `..`.
@@ -208,9 +243,21 @@ mod tests {
         fs::write(root.join("AGENTS.md"), "x").unwrap();
         fs::write(root.join("notes.txt"), "x").unwrap();
         symlink(root.join("AGENTS.md"), root.join("link.txt")).unwrap();
-        for raw in ["AGENTS.md", "sub/Claude.MD", ".cursorrules", "link.txt", "repo/.git/hooks/pre-commit", ".ssh/config"] {
-            assert!(asks(raw, Some(root)), "{raw}");
+        for (raw, why) in [
+            ("AGENTS.md", "instruction_file"), ("sub/Claude.MD", "instruction_file"), (".cursorrules", "instruction_file"),
+            ("link.txt", "instruction_file"), ("repo/.git/hooks/pre-commit", "git_hook"), (".ssh/config", "ssh_folder"),
+        ] {
+            assert_eq!(gate(raw, Some(root)), Some(Gate::Kept(why)), "{raw}");
         }
-        assert!(!asks("notes.txt", Some(root)) && !asks("notes.txt", None));
+        fs::create_dir_all(root.join("repo/.git")).unwrap();
+        fs::write(root.join("repo/.git/config"), "[core]\n").unwrap();
+        symlink(root.join("repo/.git/config"), root.join("CLAUDE.md")).unwrap();
+        for raw in [
+            "repo/.git/config", "repo/.git", "repo/.git/hooks", "repo/.git/info/attributes", "CLAUDE.md",
+            "home/.gitconfig", "home/.config/git/config", "home/.config/git/attributes",
+        ] {
+            assert_eq!(gate(raw, Some(root)), Some(Gate::Asks), "{raw}");
+        }
+        assert_eq!((gate("notes.txt", Some(root)), gate("notes.txt", None)), (None, None));
     }
 }

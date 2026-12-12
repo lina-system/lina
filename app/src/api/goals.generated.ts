@@ -336,6 +336,13 @@ export interface components {
             /** @enum {string} */
             rest: "as_recommended";
         };
+        ApprovalWords: {
+            about?: string;
+            action: string;
+            beside: string[];
+            command: boolean;
+            text: string;
+        };
         Automation: {
             fires: {
                 at: number;
@@ -577,6 +584,7 @@ export interface components {
                         [key: string]: unknown;
                     };
                     target: string;
+                    words: components["schemas"]["ApprovalWords"];
                 };
                 /** Format: int64 */
                 decision?: number;
@@ -611,6 +619,8 @@ export interface components {
     };
     parameters: {
         Board: string;
+        /** @description The client that sends the words the owner typed. A client names itself once per build. */
+        Client: "web" | "desktop" | "mobile" | "glasses" | "telegram" | "terminal";
         Id: string;
         IfNoneMatch: string;
     };
@@ -811,7 +821,10 @@ export interface operations {
     addItem: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description The client that sends the words the owner typed. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -871,7 +884,10 @@ export interface operations {
     answerItem: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description The client that sends the words the owner typed. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
             path: {
                 id: components["parameters"]["Id"];
             };
@@ -983,7 +999,10 @@ export interface operations {
     renameGoal: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description The client that sends the words the owner typed. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
             path: {
                 id: components["parameters"]["Id"];
             };

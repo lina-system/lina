@@ -14,6 +14,9 @@
 <output>
 {{preview}}
 </output>
+{% if cut %}
+<output-cut>The answer is longer than the engine keeps, so only its end is shown. Its start is not available.</output-cut>
+{% endif %}
 {% endif %}
 {% if mergeSummary %}
 <merge-summary>

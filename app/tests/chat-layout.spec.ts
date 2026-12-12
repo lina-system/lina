@@ -112,6 +112,41 @@ test.describe("chat layout", () => {
   }
 });
 
+test.describe("reading up while the thread changes size (lina#745)", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const size of [SIZES[0], SIZES[2]]) {
+    test(`${size.name}: a size change that lands before the scroll event does not pull the owner back to the bottom`, async ({ page }) => {
+      await page.setViewportSize(size.viewport);
+      await openLayout(page, false);
+      const scroller = size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns";
+      const after = await page.locator(scroller).evaluate(async (el) => {
+        const frame = () => new Promise((done) => requestAnimationFrame(() => done(null)));
+        // Hold the scroll events back: a capture listener on the window runs before the chat's own on the document.
+        let held = 0;
+        const hold = (event: Event) => { held += 1; event.stopImmediatePropagation(); };
+        window.addEventListener("scroll", hold, true);
+        el.scrollTo({ top: 0, behavior: "instant" });
+        // A size change of the thread (a font that loads, an image) is handled first.
+        const thread = document.querySelector<HTMLElement>("ol.talk")!;
+        thread.style.minHeight = `${thread.getBoundingClientRect().height + 24}px`;
+        await frame(); await frame(); await frame();
+        const sized = el.scrollTop;
+        // Then the scroll event comes.
+        window.removeEventListener("scroll", hold, true);
+        el.dispatchEvent(new Event("scroll"));
+        await frame();
+        thread.style.minHeight = "";
+        await frame(); await frame();
+        return { held, sized, top: el.scrollTop };
+      });
+      expect(after.held, "the scroll event was held back").toBeGreaterThan(0);
+      expect(after.sized, JSON.stringify(after)).toBeLessThanOrEqual(30);
+      expect(after.top, JSON.stringify(after)).toBeLessThanOrEqual(30);
+      await expect(page.getByTestId("talk-jump")).toBeVisible();
+    });
+  }
+});
+
 test.describe("phone screen change and arrivals (lina#665)", () => {
   test.use({ serviceWorkers: "block" });
 
@@ -204,6 +239,28 @@ test.describe("agent parts (lina#668)", () => {
   }
   for (const size of [SIZES[1], SIZES[2]]) {
     for (const colorScheme of ["light", "dark"] as const) {
+      test(`${size.name} ${colorScheme}: a search and a page read open to what they found, one line per page (lina#686)`, async ({ page }, info) => {
+        await page.setViewportSize(size.viewport);
+        await page.emulateMedia({ colorScheme });
+        await openLayout(page, false);
+        const steps = page.getByTestId("talk-reply").filter({ hasText: "결과는 가족 메일로 보낼게요." }).getByTestId("tool-steps");
+        await steps.scrollIntoViewIfNeeded();
+        await expect(steps.getByTestId("step-found")).toHaveCount(0);
+        await steps.getByRole("button").click();
+        const found = steps.getByTestId("step-found");
+        await expect(found).toHaveCount(2);
+        // At most three pages, each its site and title; a page read, which has no title, shows where a redirect took it.
+        await expect(found.first().locator("li")).toHaveText(["restic.readthedocs.io · Troubleshooting - restic documentation", "forum.restic.net · Retry a failed backup", "example.com · restic check and prune on a schedule"]);
+        await expect(found.last().locator("li")).toHaveText(["restic.readthedocs.io/en/stable/045_working_with_repos.html"]);
+        // Plain text, never a link, and each one line inside the column.
+        await expect(found.locator("a")).toHaveCount(0);
+        const lines = await found.locator("li").evaluateAll((items) => items.map((li) => ({ tall: li.getBoundingClientRect().height, right: li.getBoundingClientRect().right, edge: li.closest(".steps")!.getBoundingClientRect().right })));
+        for (const line of lines) {
+          expect(line.tall).toBeLessThanOrEqual(19);
+          expect(line.right).toBeLessThanOrEqual(line.edge);
+        }
+        await steps.screenshot({ path: info.outputPath(`found-${size.name}-${colorScheme}.png`) });
+      });
       test(`${size.name} ${colorScheme}: steps from the history, a kind label 8 px above what it labels, code and question chips`, async ({ page, browserName }, info) => {
         await page.setViewportSize(size.viewport);
         await page.emulateMedia({ colorScheme });

@@ -585,6 +585,12 @@ pub fn url_credentials(text: &str) -> String {
     URL_USERINFO.replace_all(&text, "//***:***@").into_owned()
 }
 
+/// Masks text before storing or sending to a model (shared by owner input and the memory spool).
+/// Strips NUL bytes first because Postgres text columns reject them and a NUL must not split a secret.
+pub fn stored(text: &str) -> String {
+    url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true))
+}
+
 fn form_decoded(text: &str) -> String {
     // Escape decoded `&` and `=` so the form parser treats them as characters of the text.
     let escaped = text.replace('&', "%26").replace('=', "%3D");
@@ -667,6 +673,55 @@ fn assigned(name: &str, value: &str) -> String {
     format!("{quote}{SECRET}{rest}")
 }
 
+/// The lines of a file's private key blocks (lina#297): a range between the markers, or a search that matches one
+/// line of a block, is plain base64 to [`file_content`], so a result is masked by what the whole file it came from
+/// holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    key_lines: Vec<String>,
+}
+
+impl Held {
+    /// What `text`, a whole file, holds.
+    pub fn of(text: &str) -> Self {
+        let masked = key_blocks(text);
+        let key_lines = text
+            .split('\n')
+            .zip(masked.split('\n'))
+            .filter(|(line, mask)| *mask == KEY_MASK && *line != KEY_MASK)
+            .map(|(line, _)| line.trim().to_owned())
+            .filter(|line| !line.is_empty())
+            .collect();
+        Self { key_lines }
+    }
+
+    pub fn join(&mut self, other: Self) {
+        self.key_lines.extend(other.key_lines);
+        // Longest first, so a line that ends another is not masked in its place.
+        self.key_lines.sort_by_key(|v| Reverse(v.len()));
+        self.key_lines.dedup();
+    }
+
+    /// `text`, shown from these files, with each line ending in a key block's line as [`KEY_MASK`] after its gutter
+    /// (a line number, a file name).
+    pub fn mask(&self, text: &str) -> String {
+        text.split('\n')
+            .map(|line| {
+                let end = line.trim_end();
+                match self.key_lines.iter().find(|k| end.ends_with(k.as_str())) {
+                    Some(k) => format!(
+                        "{}{KEY_MASK}{}",
+                        &end[..end.len() - k.len()],
+                        &line[end.len()..]
+                    ),
+                    None => line.to_owned(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 fn closing_quote(value: &str, quote: char) -> Option<usize> {
     let mut chars = value.char_indices().skip(1);
     while let Some((i, ch)) = chars.next() {
@@ -683,6 +738,46 @@ fn closing_quote(value: &str, quote: char) -> Option<usize> {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_leaves_text_without_a_secret_as_it_is() {
+        for text in [
+            "Plan the week, then book the dentist for Tuesday.",
+            "한국어 문장도 그대로 남아야 합니다. 비밀번호를 바꾸는 방법을 알려 주세요.",
+            "let x = 1;\nlet total = x + 2;\nPATH=/usr/bin\nHOME=/home/lina\nexport EDITOR=vim",
+            "See https://example.com/docs/page?lang=en#top for the details.",
+            "The call is at 12:30, and the next one at 9:05:30.",
+            "git clone https://github.com/lina-system/lina.git && cd lina",
+        ] {
+            assert_eq!(stored(text), text);
+        }
+    }
+
+    #[test]
+    fn stored_masks_what_the_memory_spool_masks() {
+        let key = format!("sk-{}", "a".repeat(30));
+        let masked = stored(&format!("use {key} on https://user:pw@example.com/x?token={key}"));
+        assert!(!masked.contains(&key) && !masked.contains("user:pw"), "{masked}");
+    }
+
+    #[test]
+    fn stored_drops_a_nul_before_it_can_split_a_secret() {
+        let (head, tail) = ("a".repeat(15), "a".repeat(15));
+        let masked = stored(&format!("use sk-{head}\0{tail} now\0"));
+        assert!(!masked.contains('\0') && !masked.contains(&head) && masked.starts_with("use ") && masked.ends_with(" now"), "{masked:?}");
+        assert_eq!(stored("Plan\0 the week."), "Plan the week.");
+    }
+
+    #[test]
+    fn a_part_of_a_file_is_masked_by_the_key_blocks_the_whole_file_holds() {
+        let pem = ["-----BEGIN ", "PRIVATE KEY-----\nc3ludGhldGljIGJvZHkgb25l\nQUJD\n-----END ", "PRIVATE KEY-----\nplain\n"].concat();
+        let mut held = Held::default();
+        held.join(Held::of(&pem));
+        assert_eq!(held.mask("3|c3ludGhldGljIGJvZHkgb25l\n4|QUJD\n5|plain"), format!("3|{KEY_MASK}\n4|{KEY_MASK}\n5|plain"));
+        assert_eq!(held.mask("notes.txt:3:c3ludGhldGljIGJvZHkgb25l"), format!("notes.txt:3:{KEY_MASK}"));
+        let open = ["-----BEGIN ", "PRIVATE KEY-----\nc3ludGhldGljIGJvZHkgb25l\n"].concat();
+        assert_eq!(Held::of(&open), Held::default(), "an unclosed BEGIN is not a block");
+    }
 
     #[test]
     fn exact_masks_every_occurrence_of_each_value() {

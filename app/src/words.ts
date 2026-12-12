@@ -2,24 +2,6 @@ import type { ToolStep, WorkState } from "./api/client";
 
 export const STATE_WORD: Record<WorkState, string> = { planned: "예정", in_progress: "진행 중", waiting: "대기", stopped: "중단됨", done: "완료" };
 
-export const APPROVAL_RULE: Readonly<Record<string, string>> = {
-  delete_in_root: "루트 경로 삭제", recursive_delete: "폴더째 삭제", world_writable: "모두에게 쓰기 권한",
-  chown_root: "소유자를 root로 변경", format_filesystem: "디스크 포맷", disk_copy: "디스크 복사",
-  block_device: "디스크에 직접 쓰기", sql_drop: "테이블 삭제", sql_delete: "데이터 전체 삭제",
-  sql_truncate: "테이블 비우기", system_config: "시스템 설정 변경", system_service: "서비스 중지",
-  kill_all: "모든 프로세스 종료", force_kill: "프로세스 강제 종료", kill_by_regex: "패턴으로 프로세스 종료",
-  fork_bomb: "포크 폭탄", pipe_to_shell: "받은 스크립트 실행", process_substitution: "받은 스크립트 실행",
-  command_substitution: "받은 명령 실행", cloud_metadata: "클라우드 인증 정보 읽기", obfuscated_shell: "숨긴 명령 실행",
-  secret_upload: "비밀 정보 업로드", hidden_unicode: "숨은 문자", overwrite_system_file: "시스템 파일 덮어쓰기",
-  overwrite_project_config: "프로젝트 설정 덮어쓰기", xargs_rm: "여러 파일 삭제", find_exec_rm: "찾은 파일 삭제",
-  find_dynamic: "찾기 명령의 변수 옵션", find_delete: "찾은 파일 삭제", dynamic_exec: "변수로 정한 프로그램 실행",
-  kill_expansion: "찾은 프로세스 종료", copy_system_config: "시스템 설정에 파일 넣기", sensitive_path: "인증 파일에 파일 넣기",
-  edit_sensitive: "인증 파일 수정", edit_system_config: "시스템 설정 수정", shell_heredoc: "셸 스크립트 실행",
-  git_reset_hard: "Git 변경 사항 버리기", git_force_push: "Git 강제 푸시", git_clean: "Git 추적 안 된 파일 삭제",
-  git_branch_force: "Git 브랜치 강제 삭제", chmod_execute: "실행 권한 주고 실행", sudo_privilege: "관리자 권한",
-  package_uninstall: "패키지 제거", mail_send: "메일 보내기", secret_delete: "비밀 정보 삭제", secret_share: "비밀 정보 공유",
-};
-
 export const SECRET_WRITE: Readonly<Record<string, string>> = { add: "비밀 정보 추가", change: "비밀 정보 변경", archive: "비밀 정보 보관" };
 
 export const REASON_WORD: Readonly<Record<string, string>> = {
@@ -65,12 +47,15 @@ export const W = {
   errNotReopenable: "직접 완료한 할 일만 다시 열 수 있음", errNoDecision: "열린 결정 없음", errClosed: "이미 닫힌 항목",
   errNoText: "글 없음", errTextLength: "글은 2000자까지", errTooMany: "쓰기가 너무 많음", errSignInRunning: "로그인 진행 중",
   approvalReject: "거절", approvalApprove: "승인", approvalAsked: "승인",
-  linkFor: (span: string) => `${span} 유효`, opensOnce: "한 번만 열림", duringConversation: "이 대화 동안", restorable: "복원 가능",
+  restorable: "복원 가능",
   talk: "대화", talkField: "메시지", talkStop: "중단", afterThis: "이 다음에", replying: "답하는 중",
   toLatest: (unseen: number) => (unseen ? `맨 아래로 ${unseen}` : "맨 아래로"),
   talkDate: (month: number, date: number, year: number | null) => (year ? `${year}년 ${month}월 ${date}일` : `${month}월 ${date}일`),
   talkBusy: "에이전트가 바쁨", talkDown: "에이전트 연결 안 됨", talkNoAgent: "맡은 에이전트 없음",
-  assignedBot: (name: string) => `맡은 에이전트${SEP}${name}`, talkTooLong: "글은 4000자까지", talkFailed: "답을 받지 못함",
+  assignedBot: (name: string) => `맡은 에이전트${SEP}${name}`, forwardedFrom: (from: string) => `전달됨${SEP}${from}`, talkTooLong: "글은 4000자까지", talkFailed: "답을 받지 못함",
+  talkPicturesTooLarge: "사진은 20MB까지", talkAttachPicture: "사진 붙이기", talkAttached: "붙인 것", talkReferenceList: "파일과 주소",
+  talkPictureNo: (n: number) => `사진 ${n}`, talkRemovePicture: (n: number) => `사진 ${n} 빼기`, talkRemoveReference: (target: string) => `${target} 빼기`,
+  talkSentPicture: (n: number) => `보낸 사진 ${n}`, talkPictureFailed: "사진을 불러오지 못함",
   talkFailedCause: {
     refused: "모델이 요청을 거절함", unreachable: "모델에 연결 안 됨", limit: "사용 한도 도달",
     ended_early: "답이 중간에 끊김", store: "대화를 저장하지 못함",
@@ -157,6 +142,7 @@ export const REPORT_WORD = {
 } as const;
 
 export const PUSH_LINE = { ask: "결정 필요", reply: "답글", blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" } as const;
+export const PUSH_RECOMMEND = "추천";
 export const KIND_TITLE = { code: "코드 작업", docs: "문서 작업", research: "조사", device: "기기 작업" } as const;
 export const SERVICE_NAME: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "ChatGPT", google: "Gemini", xai: "Grok" };
 export const serviceName = (service: string) => wordIn(SERVICE_NAME, service) ?? service;

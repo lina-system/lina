@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
@@ -11,9 +11,13 @@ use uuid::Uuid;
 use super::run::tool_call;
 use super::{AGENT, CONVERSATION};
 use crate::model::Call;
+use crate::permissions::words::{self, Words};
 use crate::services::Services;
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::talk::frames::Found;
 use crate::talk::point::Pointer;
+use crate::talk::references::Kind;
+use crate::talk::running::Running;
 use crate::tools::Tools;
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
@@ -31,17 +35,19 @@ use crate::tools::Tools;
 /// carries the state of its turn, of a failed one its cause and when its usage limit resets, and the one of a to-do's
 /// answer turn the item it answers.
 const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, pointer, question, state, target, code, data, answers,
-        cause, resets_at
+        cause, resets_at, forwarded, input
     FROM (
         SELECT place, message_id, turn_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
             CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
             NULL::jsonb AS data, answers,
-            CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at
+            CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at,
+            forwarded, input
         FROM (
             SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
                 turns.cause, floor(extract(epoch FROM turns.resets_at))::bigint AS resets_at,
                 extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
-                messages.native ->> 'answers' AS answers,
+                messages.native ->> 'answers' AS answers, messages.native -> 'forwarded' AS forwarded,
+                messages.native -> 'input' AS input,
                 coalesce(messages.native ? 'note', false) AS note,
                 coalesce(turns.seq, asked.seq,
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
@@ -65,7 +71,7 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                 'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
                 'answered_at', extract(epoch FROM calls.answered_at)::float8),
             NULL, calls.question ->> 'target', calls.question ->> 'code', calls.question -> 'data', NULL,
-            NULL, NULL
+            NULL, NULL, NULL, NULL
         FROM talk.tool_calls AS calls JOIN talk.turns ON turns.turn_id = calls.turn_id
             CROSS JOIN LATERAL (SELECT message_id FROM talk.messages
                 WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
@@ -78,7 +84,8 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
 /// order they were stored: a call row is stored when the engine makes the call and its result row when the result
 /// comes back, so the two times give how long the call took.
 const USED: &str = "SELECT messages.message_id, messages.turn_id, messages.role, messages.tool_calls, messages.tool_call_id,
-        coalesce((messages.native ->> 'failed')::boolean, false) AS failed, extract(epoch FROM messages.ts)::float8 AS ts
+        coalesce((messages.native ->> 'failed')::boolean, false) AS failed, messages.native -> 'found' AS found,
+        extract(epoch FROM messages.ts)::float8 AS ts
     FROM talk.messages JOIN talk.turns ON turns.turn_id = messages.turn_id
     WHERE messages.agent_id = $1 AND messages.session_id = $2 AND turns.state IN ('complete', 'interrupted')
         AND ((messages.role = 'assistant' AND messages.tool_calls IS NOT NULL) OR messages.role = 'tool')
@@ -129,6 +136,62 @@ struct Used {
     /// How long the call took, when its result came back.
     #[serde(skip_serializing_if = "Option::is_none")]
     ms: Option<u64>,
+    /// What a web search or a page read found, untrusted (lina#686).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    found: Option<Found>,
+}
+
+/// A part of the owner's message as its row keeps it (`input::Input::native`) and as the history shows it: a picture
+/// is fetched by its position among the pictures (`talk::picture`), and a file is never handed out.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Part {
+    Text {
+        text: Option<String>,
+    },
+    Forwarded,
+    Image,
+    ScreenCapture,
+    File {
+        name: String,
+        media_type: String,
+        size: u64,
+    },
+    Reference {
+        kind: Kind,
+        target: String,
+    },
+}
+
+/// What the history shows of the input a row kept.
+struct Sent {
+    text: String,
+    parts: Vec<Part>,
+}
+
+impl Sent {
+    /// None for a row stored before its text parts kept their text, whose words cannot be told from what the core added.
+    fn of(input: Value) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Kept {
+            parts: Vec<Part>,
+        }
+        let Kept { parts } = serde_json::from_value(input).ok()?;
+        let mut typed = Vec::new();
+        let mut shown = Vec::new();
+        for part in parts {
+            match part {
+                Part::Text { text: Some(text) } => typed.push(text),
+                Part::Text { text: None } => return None,
+                Part::Forwarded => {}
+                part => shown.push(part),
+            }
+        }
+        Some(Self {
+            text: typed.join("\n\n"),
+            parts: shown,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -152,6 +215,9 @@ pub(crate) struct Entry {
     code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     data: Option<Value>,
+    /// On an approval only: what it asks, in the owner's words (lina#323).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    words: Option<Words>,
     /// On the owner's message only: the state of the turn it opened or steered.
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<String>,
@@ -164,6 +230,17 @@ pub(crate) struct Entry {
     /// With a usage limit whose end is known: that time, in Unix seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     resets_at: Option<i64>,
+    /// On the row of a message's forwarded text only: where each piece came from. Its `content` is the quoted block the
+    /// model reads, which a client shows from these instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forwarded: Option<Value>,
+    /// On the owner's message only, and not on one stored before the core kept its text: what the person typed, masked,
+    /// without the first line and what the core added.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    /// With `text`: the pictures, files and references of the message in the order sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parts: Option<Vec<Part>>,
     /// On an assistant message only: the tool calls its turn made before it, which the history shows as steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<Used>>,
@@ -191,7 +268,8 @@ pub async fn history(services: &Services, agent: &AgentId) -> Result<Option<Hist
                 .map(|row| row.get(0));
             let (session_id, messages, reply) = match conversation {
                 Some(id) => {
-                    let (messages, reply) = shown(transaction, agent, id, &tools).await?;
+                    let (messages, reply) =
+                        shown(transaction, agent, id, &tools, &services.running).await?;
                     (Some(id.to_string()), messages, reply)
                 }
                 None => (None, entries(transaction, agent, None).await?, None),
@@ -215,7 +293,8 @@ pub async fn history_of(
     services
         .store
         .scoped(agent, async |transaction| {
-            let (messages, reply) = shown(transaction, agent, conversation, &tools).await?;
+            let (messages, reply) =
+                shown(transaction, agent, conversation, &tools, &services.running).await?;
             Ok(History {
                 agent: agent.as_str().to_owned(),
                 session_id: Some(conversation.to_string()),
@@ -228,23 +307,28 @@ pub async fn history_of(
 
 /// The messages, with the steps of their turns, and `reply` of one conversation. When the messages say the turn is
 /// running and it has ended before `reply` was read, the read is done once more and that read sees the stored rows.
+/// What the turn streamed and has not stored is read before the store, so a bubble whose rows are stored in between is
+/// in both and [`draft`] shows it once.
 async fn shown(
     transaction: &Transaction<'_>,
     agent: &AgentId,
     conversation: Uuid,
     tools: &Tools,
+    running: &Running,
 ) -> Result<(Vec<Entry>, Option<Vec<Draft>>), StoreError> {
     let session = conversation.to_string();
+    let mut streamed = running.said(conversation);
     let mut messages = entries(transaction, agent, Some(&session)).await?;
-    let mut reply = draft(transaction, &session).await?;
+    let mut reply = draft(transaction, &session, &messages, streamed).await?;
     if says_running(&messages)
         && transaction
             .query_opt(STILL_RUNNING, &[&conversation])
             .await?
             .is_none()
     {
+        streamed = running.said(conversation);
         messages = entries(transaction, agent, Some(&session)).await?;
-        reply = draft(transaction, &session).await?;
+        reply = draft(transaction, &session, &messages, streamed).await?;
     }
     with_tools(transaction, agent, &session, tools, &mut messages).await?;
     Ok((messages, reply))
@@ -256,11 +340,15 @@ fn says_running(messages: &[Entry]) -> bool {
         .any(|entry| entry.state.as_deref() == Some("running"))
 }
 
+/// The stored text of the running turn, then what it has streamed since, which is shown only while `messages` say the
+/// turn runs: a failed turn shows no text, and a turn that has ended has stored what it kept.
 async fn draft(
     transaction: &Transaction<'_>,
     session: &str,
+    messages: &[Entry],
+    streamed: Vec<(String, String)>,
 ) -> Result<Option<Vec<Draft>>, StoreError> {
-    let reply: Vec<Draft> = transaction
+    let mut reply: Vec<Draft> = transaction
         .query(RUNNING_REPLY, &[&session])
         .await?
         .iter()
@@ -269,6 +357,19 @@ async fn draft(
             content: row.get("content"),
         })
         .collect();
+    if says_running(messages) {
+        let shown: HashSet<String> = reply
+            .iter()
+            .map(|draft| draft.id.clone())
+            .chain(messages.iter().map(|entry| entry.id.clone()))
+            .collect();
+        reply.extend(
+            streamed
+                .into_iter()
+                .filter(|(id, _)| !shown.contains(id))
+                .map(|(id, content)| Draft { id, content }),
+        );
+    }
     Ok((!reply.is_empty()).then_some(reply))
 }
 
@@ -281,29 +382,53 @@ pub(crate) async fn entries(
         .query(HISTORY, &[&agent.as_str(), &session_id])
         .await?
         .iter()
-        .map(|row| Entry {
-            message_id: row.get("message_id"),
-            turn_id: row.get("turn_id"),
-            id: row.get("uid"),
-            role: row.get("role"),
-            content: row.get("content"),
-            timestamp: row.get("ts"),
-            pointer: row
-                .get::<_, Option<Json<Pointer>>>("pointer")
-                .map(|Json(pointer)| pointer),
-            question: row
-                .get::<_, Option<Json<Value>>>("question")
-                .map(|Json(question)| question),
-            target: row.get("target"),
-            code: row.get("code"),
-            data: row
+        .map(|row| {
+            let sent = row
+                .get::<_, Option<Json<Value>>>("input")
+                .and_then(|Json(input)| Sent::of(input));
+            let (role, target, code): (String, Option<String>, Option<String>) =
+                (row.get("role"), row.get("target"), row.get("code"));
+            let data = row
                 .get::<_, Option<Json<Value>>>("data")
-                .map(|Json(data)| data),
-            state: row.get("state"),
-            answers: row.get("answers"),
-            cause: row.get("cause"),
-            resets_at: row.get("resets_at"),
-            tools: None,
+                .map(|Json(data)| data);
+            let words = target
+                .as_deref()
+                .filter(|_| role == "approval")
+                .map(|target| {
+                    words::words(
+                        code.as_deref(),
+                        target,
+                        data.as_ref().unwrap_or(&Value::Null),
+                    )
+                });
+            Entry {
+                message_id: row.get("message_id"),
+                turn_id: row.get("turn_id"),
+                id: row.get("uid"),
+                role,
+                content: row.get("content"),
+                timestamp: row.get("ts"),
+                pointer: row
+                    .get::<_, Option<Json<Pointer>>>("pointer")
+                    .map(|Json(pointer)| pointer),
+                question: row
+                    .get::<_, Option<Json<Value>>>("question")
+                    .map(|Json(question)| question),
+                target,
+                code,
+                data,
+                words,
+                state: row.get("state"),
+                answers: row.get("answers"),
+                cause: row.get("cause"),
+                resets_at: row.get("resets_at"),
+                forwarded: row
+                    .get::<_, Option<Json<Value>>>("forwarded")
+                    .map(|Json(forwarded)| forwarded),
+                text: sent.as_ref().map(|sent| sent.text.clone()),
+                parts: sent.map(|sent| sent.parts),
+                tools: None,
+            }
         })
         .collect())
 }
@@ -337,6 +462,9 @@ async fn with_tools(
             {
                 used.state = if row.get("failed") { "failed" } else { "done" };
                 used.ms = Some(((at - *started).max(0.0) * 1000.0).round() as u64);
+                used.found = row
+                    .get::<_, Option<Json<Found>>>("found")
+                    .map(|Json(found)| found);
             }
             continue;
         }
@@ -359,6 +487,7 @@ async fn with_tools(
                     preview: named.preview,
                     state: "failed",
                     ms: None,
+                    found: None,
                 },
             ));
         }

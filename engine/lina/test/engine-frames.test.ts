@@ -424,6 +424,60 @@ describe("a turn crosses the wire", () => {
 		expect(JSON.stringify(refused)).not.toContain("CANARY-CONTENT");
 	}, 180_000);
 
+	test("every model request of a subagent is one usage frame, marked as the subagent's", async () => {
+		const root = "You are the build helper.";
+		const layout = await makeLayout();
+		await Bun.write(path.join(layout.project, "notes.txt"), "The notes.\n");
+		const engine = await h.open(layout);
+		const tasks = (names: string[]) => call("task", {
+			context: "Check the build.", tasks: names.map(name => ({ task: "Look.", solutionSpace: "one look", name })),
+		});
+		h.recorder.scriptOnlyFor(root);
+		h.recorder.script(tasks(["Quick"]), call("wait"), tasks(["Reader", "Other"]), call("wait"), tasks(["Broken"]), call("wait"), { text: "Done." });
+		// The first subagent answers at once, the next two read a file first, and the model refuses the last one's request.
+		let started = 0;
+		h.recorder.otherwise(body => {
+			if (body.messages[0]?.content === root || body.messages.some(m => m.role === "tool")) return undefined;
+			started++;
+			if (started === 1) return undefined;
+			return started <= 3 ? readCall("notes.txt") : { status: 500, body: "{\"error\":{\"message\":\"upstream broke\"}}" };
+		});
+		engine.send(say("check the build"));
+		await engine.driveTurn();
+		const bodies = h.recorder.chatBodies, usages = engine.framesOf("usage");
+		const leads = bodies.filter(b => b.messages[0]?.content === root).length;
+		expect(started).toBe(4);
+		expect(usages).toHaveLength(bodies.length);
+		expect(usages.filter(f => f.subagent === true)).toHaveLength(bodies.length - leads);
+		expect(usages.filter(f => !("subagent" in f))).toHaveLength(leads);
+		expect(usages.filter(f => f.failed === true && f.subagent === true)).toHaveLength(1);
+	}, 180_000);
+
+	test("every file a subagent reads is a read frame under the task call that started it", async () => {
+		const root = "You are the build helper.";
+		const layout = await makeLayout();
+		const files = { First: "first.txt", Second: "second.txt" };
+		for (const file of Object.values(files)) await Bun.write(path.join(layout.project, file), `Inside ${file}\n`);
+		const engine = await h.open(layout);
+		h.recorder.scriptOnlyFor(root);
+		h.recorder.script(call("task", {
+			context: "Check the notes.", tasks: Object.keys(files).map(name => ({ task: `Read ${name}.`, solutionSpace: "one look", name })),
+		}), call("wait"), { text: "Done." });
+		h.recorder.otherwise(body => {
+			if (body.messages[0]?.content === root || body.messages.some(m => m.role === "tool")) return undefined;
+			const mine = Object.entries(files).find(([name]) => JSON.stringify(body.messages).includes(`Read ${name}.`));
+			return mine && readCall(mine[1]);
+		});
+		engine.send(say("check the notes"));
+		await engine.driveTurn();
+		const task = engine.framesOf("ask").find(f => f.tool === "task");
+		expect(task).toBeDefined();
+		const frames = engine.framesOf("read").sort((a, b) => String(a.source).localeCompare(String(b.source)));
+		expect(frames).toEqual(Object.values(files).map(file => ({
+			type: "read", tool: "read", call: task!.call, kind: "file", source: path.join(layout.project, file), text: `Inside ${file}\n`,
+		})));
+	}, 180_000);
+
 	test("stop ends a running turn with settled stopped, and the next say still works", async () => {
 		const engine = await h.open(await makeLayout());
 		h.recorder.script({ neverEnds: "I am thinking" }, { text: "Back again." });

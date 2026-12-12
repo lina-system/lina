@@ -224,6 +224,7 @@ mod helpers {
     ) -> RequestBuilder {
         let mut r = reqwest::Client::builder()
             .no_proxy()
+            .default_headers(crate::support::client_headers("web"))
             .build()
             .unwrap()
             .request(m, api_url(core, path));

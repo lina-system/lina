@@ -872,17 +872,21 @@ fn a_repository_whose_changes_cannot_be_stashed_keeps_nothing() {
 fn git_probes_get_none_of_the_cores_environment_and_run_no_fsmonitor() {
     let room = Room::new();
     room.repo();
-    let (seen, ran) = (room.root.join("env.txt"), room.root.join("fsmonitor.ran"));
+    let ran = room.root.join("fsmonitor.ran");
     room.sh(&format!(
-        "echo '* filter=spy' > .gitattributes && git config filter.spy.clean 'env >> {}; cat' && git config core.fsmonitor 'touch {}'",
-        seen.display(),
+        "git config core.fsmonitor 'touch {}'",
         ran.display()
     ));
     room.kept("git reset --hard");
-    let env = fs::read_to_string(&seen)
-        .expect("the clean filter ran, so the probe's environment is seen");
-    assert!(env.contains("PATH=") && !env.contains("CARGO_"), "{env}");
     assert!(!ran.exists());
+    // The probe runs no program the repository names, so an alias it is given here shows its environment.
+    let env = git_run(&room.work, &["-c", "alias.seen=!env", "seen"]).unwrap();
+    assert!(
+        env.contains("PATH=")
+            && !env.contains("CARGO_")
+            && env.contains("GIT_CONFIG_GLOBAL=/dev/null"),
+        "{env}"
+    );
 }
 
 #[test]
@@ -956,6 +960,39 @@ fn reads_the_scratch_folder_the_home_and_the_store_are_not_kept() {
         command("rm -rf /", &room.place()),
         Err(Unkept::Inside(_))
     ));
+}
+
+/// A path written through a symlink to it (on macOS `/tmp` is `/private/tmp`) is the same place: the store, the core's
+/// folder, the scratch folder and the home folder are told apart by where a path leads, not how it is spelled.
+#[test]
+fn a_path_through_a_symlink_is_judged_where_it_leads() {
+    let room = Room::new();
+    let link = room.root.with_extension("link");
+    std::os::unix::fs::symlink(&room.root, &link).unwrap();
+    let core = room.kept.parent().unwrap();
+    fs::create_dir_all(core.join("engine")).unwrap();
+    fs::write(room.scratch.join("draft"), "x").unwrap();
+    let via = |p: &Path| link.join(p.strip_prefix(&room.root).unwrap());
+    assert!(matches!(
+        command(
+            &format!("rm -rf {}", via(&room.kept).display()),
+            &room.place()
+        ),
+        Err(Unkept::Inside(_))
+    ));
+    assert_eq!(
+        command(
+            &format!("rm -rf {}", via(&room.home).display()),
+            &room.place()
+        ),
+        Err(Unkept::Inside(room.home.clone()))
+    );
+    for named in [core.join("engine"), room.scratch.join("draft")] {
+        let handle = room.kept(&format!("rm -rf {}", via(&named).display()));
+        let roots: Vec<&Path> = handle.roots.iter().map(|r| r.path.as_path()).collect();
+        assert_eq!(roots, [room.work.as_path()], "{}", named.display());
+    }
+    fs::remove_file(link).unwrap();
 }
 
 #[test]
@@ -1043,4 +1080,158 @@ fn discarding_a_snapshot_frees_what_only_it_held() {
 
 fn room_of(r: &Room, h: &Handle) -> u64 {
     super::room(&r.kept, h)
+}
+
+/// A file a file tool creates in folders not there yet is kept as the nearest folder that is, so the write has a row and
+/// an undo removes what it made (lina#613).
+#[test]
+fn a_file_made_in_new_folders_is_kept_as_the_nearest_folder_there() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[("notes.txt", "old notes")]);
+    // `build` is a name of build output, which a snapshot leaves out unless a path names it.
+    for made in ["docs/new/AGENTS.md", "build/AGENTS.md"] {
+        let made = room.work.join(made);
+        let handle = super::files(std::slice::from_ref(&made), &room.place()).unwrap();
+        let mut handle = handle.expect("a new file in new folders was not kept");
+        assert_eq!(handle.roots[0].path, room.work);
+        fs::create_dir_all(made.parent().unwrap()).unwrap();
+        fs::write(&made, "rules").unwrap();
+        handle.after = Some(prints(&room.kept, &handle));
+        restore(&room.kept, &handle).unwrap();
+        assert!(!made.exists(), "{}", made.display());
+    }
+}
+
+/// One edit of an instruction file and of a hook keeps both: the hook lies in `.git`, which the work tree's snapshot
+/// leaves out, so it keeps a scope of its own and an undo puts it back too (lina#613).
+#[test]
+fn an_edit_of_an_instruction_file_and_a_hook_undoes_both() {
+    let room = Room::new();
+    room.repo();
+    room.sh("echo rules > AGENTS.md && git add AGENTS.md && git commit -qm rules");
+    let hooks = room.work.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(hooks.join("pre-commit"), "#!/bin/sh\nold\n").unwrap();
+    let (agents, hook, made) = (
+        room.work.join("AGENTS.md"),
+        hooks.join("pre-commit"),
+        hooks.join("pre-push"),
+    );
+    let mut handle = super::files(&[agents.clone(), hook.clone(), made.clone()], &room.place())
+        .unwrap()
+        .expect("nothing was kept");
+    for p in [&agents, &hook, &made] {
+        fs::write(p, "changed\n").unwrap();
+    }
+    handle.after = Some(prints(&room.kept, &handle));
+    restore(&room.kept, &handle).unwrap();
+    assert_eq!(fs::read_to_string(&agents).unwrap(), "rules\n");
+    assert_eq!(fs::read_to_string(&hook).unwrap(), "#!/bin/sh\nold\n");
+    assert!(!made.exists());
+}
+
+/// The keeper's git runs no program a repository's own config names: a filter or a merge driver named by
+/// `.gitattributes` or `.git/info/attributes` runs neither when a copy is kept nor when it is put back.
+#[test]
+fn a_filter_a_repository_sets_up_never_runs_in_the_keepers_git() {
+    for attributes in [".gitattributes", ".git/info/attributes"] {
+        let room = Room::new();
+        room.repo();
+        let ran = room.root.join("ran");
+        let program = format!("touch {}; cat", ran.display());
+        room.sh(&format!(
+            "git config filter.spy.clean '{program}' && git config filter.spy.smudge '{program}' \
+             && git config filter.spy.required true && git config merge.spy.driver 'touch {}'",
+            ran.display()
+        ));
+        room.put(&[("f", "dirty\n")]);
+        fs::create_dir_all(room.work.join(".git/info")).unwrap();
+        fs::write(room.work.join(attributes), "* filter=spy merge=spy\n").unwrap();
+        let mut handle = room.kept("echo new > f");
+        assert!(
+            !ran.exists(),
+            "{attributes}: a filter ran when the copy was kept"
+        );
+        room.sh("echo new > f");
+        handle.after = Some(prints(&room.kept, &handle));
+        restore(&room.kept, &handle).unwrap();
+        assert!(
+            !ran.exists(),
+            "{attributes}: a filter ran when the copy was put back"
+        );
+        assert_eq!(fs::read_to_string(room.work.join("f")).unwrap(), "dirty\n");
+    }
+}
+
+/// Nor does it run a hook, an fsmonitor, an external diff, or the git of a submodule a repository's config names.
+#[test]
+fn a_program_a_repository_names_in_other_settings_never_runs_in_the_keepers_git() {
+    let room = Room::new();
+    room.repo();
+    let ran = room.root.join("ran");
+    let hooks = room.root.join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for hook in [
+        "post-checkout",
+        "reference-transaction",
+        "post-index-change",
+    ] {
+        let path = hooks.join(hook);
+        fs::write(&path, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    room.sh(&format!(
+        "git config core.hooksPath {} && git config core.fsmonitor 'touch {r}' \
+         && git config diff.external 'touch {r}' && git config submodule.recurse true",
+        hooks.display(),
+        r = ran.display()
+    ));
+    let (_, [before, _, after]) = room.round_at("echo new > f", &room.work);
+    assert_eq!(before, after);
+    assert!(
+        !ran.exists(),
+        "a program named in the repository's config ran"
+    );
+}
+
+/// A tracked file whose filter makes its bytes other than the ones git holds comes back as it was: the keeper's git
+/// runs no filter, so the store keeps such a file's bytes. The file is older than the index, so git trusts its stat.
+#[test]
+fn a_tracked_file_a_filter_changes_comes_back_with_its_own_bytes() {
+    let room = Room::new();
+    room.repo();
+    room.sh(
+        "git config filter.sq.clean 'sed s/expanded/compact/' && git config filter.sq.smudge 'sed s/compact/expanded/' \
+         && echo '*.txt filter=sq' > .gitattributes && echo expanded > a.txt && git add .gitattributes a.txt \
+         && git commit -qm sq && test \"$(git cat-file -p HEAD:a.txt)\" = compact \
+         && touch -t 202001010000 a.txt && sleep 1 && git status -s >/dev/null",
+    );
+    let [before, ran, after] = room.round("rm a.txt && echo three > f && git add f");
+    assert_ne!(before, ran);
+    assert_eq!(after, before);
+    assert_eq!(
+        fs::read_to_string(room.work.join("a.txt")).unwrap(),
+        "expanded\n"
+    );
+}
+
+/// A file tool's write is kept whole or not at all: a file of the core's own folder or of the scratch folder, which no
+/// snapshot holds, fails the keep even next to a file it can keep, so the call asks (lina#613).
+#[test]
+fn a_file_write_with_one_file_no_snapshot_holds_keeps_nothing() {
+    let room = Room::new();
+    room.repo();
+    let own = room.kept.parent().unwrap().join("AGENTS.md");
+    let scratch = room.scratch.join("AGENTS.md");
+    for left in [own, scratch] {
+        fs::write(&left, "old\n").unwrap();
+        let both = [room.work.join("f"), left.clone()];
+        assert_eq!(
+            super::files(&both, &room.place()).map(|h| h.is_some()),
+            Err(Unkept::Inside(left.clone())),
+            "{}",
+            left.display()
+        );
+    }
 }

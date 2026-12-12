@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::response::sse::{KeepAlive, Sse};
 use axum::routing::{delete, get, post};
@@ -24,22 +24,24 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::gate::Device;
-use super::{App, AppState, JsonRes, Refusal, Res, items};
+use super::large_files::{self, Ask, check_or_upload, store_for};
+use super::{App, AppState, JsonRes, Refusal, Res, etag_hash, items, query, tagged_bytes};
 use crate::goals::drive;
 use crate::goals::tick;
 use crate::goals::{self, Automation, Job, Move, RoutineId};
+use crate::large_files::{Bucket, For, POINTER_LIMIT, UsingGuard};
 use crate::store::AgentId;
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Delivery, Envelope, Frame};
 use crate::talk::history::History;
+use crate::talk::input::{self, Client, Input, Refused, Sent};
 use crate::talk::references::{self, Scope};
 use crate::talk::steer::Steer;
-use crate::talk::{self, Admission, Opener, Target, Turn};
+use crate::talk::{self, Admission, Opener, Said, Target, Turn};
 
-const MAX_CHARS: usize = 4000;
-/// Room for a message of MAX_CHARS with every character escaped as a surrogate pair, 12 bytes each.
+/// Room for the `input::MAX_CHARS` characters of the text, names and targets of a message with every character escaped
+/// as a surrogate pair, 12 bytes each; the route adds `input::MAX_BYTES` for the images and files.
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
-const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const KEEPALIVE: Duration = Duration::from_secs(10);
 pub(super) const STOPS: usize = 16;
 const TICK: Duration = Duration::from_secs(10);
@@ -49,23 +51,29 @@ const GAP: Duration = Duration::from_millis(300);
 const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id
     FROM goals.items i LEFT JOIN goals.goals g ON g.conversation_id = i.conversation_id WHERE i.item_id = $1";
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TalkRequest {
-    message: Option<String>,
+    #[serde(default)]
+    parts: Vec<Sent>,
     #[serde(default)]
     after_this: bool,
-    #[serde(default)]
-    images: Vec<String>,
 }
 
 type Waiting = (Turn, UnboundedSender<Frame>, broadcast::Receiver<AgentId>);
 pub(super) type Queues = HashMap<Uuid, VecDeque<Waiting>>;
 
 pub(super) fn routes() -> Router<Arc<App>> {
-    let limit = DefaultBodyLimit::max(MAX_BODY_BYTES + MAX_IMAGE_BYTES);
+    let limit = DefaultBodyLimit::max(MAX_BODY_BYTES + input::MAX_BYTES);
     Router::new()
         .route("/agents/{agent}/talk", post(talk).layer(limit).get(history))
         .route("/agents/{agent}/talk/stop", post(stop))
+        .route("/agents/{agent}/talk/references", get(references))
+        .route(
+            "/agents/{agent}/talk/messages/{message}/images/{position}",
+            get(picture),
+        )
+        .route("/talk/files", post(ask_file))
         .route(
             "/goals/items/{id}/talk",
             post(item_talk).layer(limit).get(item_history),
@@ -90,22 +98,74 @@ fn too_large() -> Refusal {
     Refusal::too_large(
         "image_too_large",
         format!(
-            "the images are larger than {} MiB together",
-            MAX_IMAGE_BYTES / 1024 / 1024
+            "the images and files are larger than {} MiB together",
+            input::MAX_BYTES / 1024 / 1024
         ),
     )
 }
 
-fn is_image(url: &str) -> bool {
-    url.strip_prefix("data:image/")
-        .and_then(|rest| rest.split_once(";base64,"))
-        .is_some_and(|(kind, data)| {
-            !kind.is_empty() && !kind.contains([';', ',']) && !data.is_empty()
-        })
+fn refusal(refused: Refused) -> Refusal {
+    match refused {
+        Refused::Empty => Refusal::bad_request("empty_message", "message is empty"),
+        Refused::TooLong => Refusal::too_large(
+            "message_too_long",
+            format!("message is longer than {} characters", input::MAX_CHARS),
+        ),
+        Refused::InvalidImage => Refusal::bad_request(
+            "invalid_image",
+            "each image is a data URL, data:image/<type>;base64,<data>",
+        ),
+        Refused::TooLarge => too_large(),
+        Refused::ReferencesTooLarge { limit } => Refusal::too_large(
+            "references_too_large",
+            format!(
+                "the references and files in the message hold more than half of the model's context window, {limit} tokens"
+            ),
+        ),
+        Refused::InvalidFile => Refusal::bad_request(
+            "invalid_file",
+            format!(
+                "each file is its name, its media type and either its bytes in base64, at most {} MiB, or the sha256 \
+                 and size of a file of more than {} MiB and at most 5 GiB that POST /talk/files took",
+                POINTER_LIMIT / 1024 / 1024,
+                POINTER_LIMIT / 1024 / 1024
+            ),
+        ),
+        Refused::InvalidForwarded => Refusal::bad_request(
+            "invalid_forwarded",
+            "each forwarded part names where it came from, and its date, when it has one, is RFC 3339",
+        ),
+        Refused::FileTooLarge => Refusal::too_large(
+            "file_too_large",
+            format!(
+                "a file sent in the message is at most {} MiB; send a larger file to the large-file store with POST \
+                 /talk/files, then name it in the message by its sha256 and size",
+                POINTER_LIMIT / 1024 / 1024
+            ),
+        ),
+        Refused::FileNotUploaded => Refusal::unprocessable(
+            "file_not_uploaded",
+            "the large-file store does not hold this file; ask POST /talk/files for an upload address, put the bytes there, \
+             and send the message again",
+        ),
+        Refused::LargeFilesOff => large_files::off(),
+        Refused::SizeMismatch => large_files::size_mismatch(),
+        Refused::StoreFailed => large_files::unreachable(),
+    }
+}
+
+async fn ask_file(State(app): AppState, Json(ask): Json<Ask>) -> Res {
+    let large_files = store_for(&app, ask.size)?;
+    let _pin = large_files.using(ask.sha256).await;
+    match check_or_upload(large_files, Bucket::Files, &ask, For::App, "").await? {
+        Some(upload) => Ok(upload),
+        None => Ok(StatusCode::NO_CONTENT.into_response()),
+    }
 }
 
 async fn talk(
     State(app): AppState,
+    client: Client,
     Path(agent): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
@@ -113,11 +173,12 @@ async fn talk(
         conversation: None,
         item: None,
     };
-    said(&app, AgentId::new(agent), target, body).await
+    said(&app, AgentId::new(agent), target, client, body).await
 }
 
 async fn item_talk(
     State(app): AppState,
+    client: Client,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
@@ -126,7 +187,7 @@ async fn item_talk(
         conversation,
         item: Some(item),
     };
-    said(&app, agent, target, body).await
+    said(&app, agent, target, client, body).await
 }
 
 async fn item_history(State(app): AppState, Path(id): Path<String>) -> JsonRes<History> {
@@ -160,44 +221,35 @@ async fn said(
     app: &Arc<App>,
     agent: AgentId,
     target: Target,
+    client: Client,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
-    // The limit admits every message the contract allows with the largest images, so only images make a body over it.
+    // The limit admits every message the contract allows, with its images and files at the most `input::MAX_BYTES`
+    // allows, so a body over it is too large whatever its parts.
     let body = body.map_err(|_| too_large())?;
-    let Json(request) = Json::<TalkRequest>::from_bytes(&body).unwrap_or_default();
-    let message = request.message.unwrap_or_default();
-    let words = message.trim();
-    if words.is_empty() {
-        return Err(Refusal::bad_request("empty_message", "message is empty"));
-    }
-    if message.chars().count() > MAX_CHARS {
-        return Err(Refusal::too_large(
-            "message_too_long",
-            format!("message is longer than {MAX_CHARS} characters"),
-        ));
-    }
-    if request.images.iter().map(String::len).sum::<usize>() > MAX_IMAGE_BYTES {
-        return Err(too_large());
-    }
-    if !request.images.iter().all(|url| is_image(url)) {
-        return Err(Refusal::bad_request(
-            "invalid_image",
-            "each image is a data URL, data:image/<type>;base64,<data>",
-        ));
-    }
-    // Before expansion, so the turn hears a stop sent once its request began.
+    let Json(request) = Json::<TalkRequest>::from_bytes(&body).map_err(|_| {
+        Refusal::bad_request(
+            "invalid_talk_body",
+            "the body is {\"parts\": [...]} with an optional \"after_this\"; each part has a \"type\" of text, image, \
+             screen_capture, file or reference",
+        )
+    })?;
+    // Before the input is taken, so the turn hears a stop sent once its request began.
     let stops = app.stops.subscribe();
-    let words = expand(app, &agent, words).await?;
-    let (receiver, envelope) = enqueue(
-        app,
-        agent,
-        target,
-        &words,
-        request.images,
-        request.after_this,
-        stops,
-    )
-    .await?;
+    let (workdir, window) = talk::workspace(&app.services.store, &agent)
+        .await
+        .map_err(Refusal::store)?
+        .ok_or_else(|| Refusal::unknown_agent(&agent))?;
+    let scope = Scope {
+        home: &app.services.home,
+        workdir,
+        window,
+    };
+    let (input, pin) = Input::take(client, request.parts, &scope, app.large_files.as_ref())
+        .await
+        .map_err(refusal)?;
+    let (receiver, envelope) =
+        enqueue(app, agent, target, input, pin, request.after_this, stops).await?;
     let events = stream::unfold((receiver, envelope), |(mut rx, mut env)| async move {
         let frame = rx.recv().await?;
         Some((Ok::<_, Infallible>(env.seal(frame)), (rx, env)))
@@ -210,30 +262,6 @@ async fn said(
         .into_response())
 }
 
-async fn expand(app: &App, agent: &AgentId, words: &str) -> Result<String, Refusal> {
-    if references::parse(words).is_empty() {
-        return Ok(words.to_owned());
-    }
-    let (workdir, window) = talk::workspace(&app.services.store, agent)
-        .await
-        .map_err(Refusal::store)?
-        .ok_or_else(|| Refusal::unknown_agent(agent))?;
-    let scope = Scope {
-        home: &app.services.home,
-        workdir,
-        window,
-    };
-    references::expand(words, &scope).await.map_err(|too| {
-        Refusal::too_large(
-            "references_too_large",
-            format!(
-                "the references in the message hold more than half of the model's context window, {} tokens",
-                too.limit
-            ),
-        )
-    })
-}
-
 /// Stops all turns for the agent without taking a lock or hitting the store.
 async fn stop(State(app): AppState, Path(agent): Path<String>) -> StatusCode {
     let _ = app.stops.send(AgentId::new(agent));
@@ -241,18 +269,20 @@ async fn stop(State(app): AppState, Path(agent): Path<String>) -> StatusCode {
 }
 
 /// Steers or queues a message. The lock is held from before admission to push so queue order matches `seq`, and
-/// admission runs detached so a disconnect after commit still pushes the turn.
+/// admission runs detached so a disconnect after commit still pushes the turn. The pin of a stored file moves into
+/// the detached task: a client that disconnects drops `said` before the row commits, and the pin must outlive that.
 async fn enqueue(
     app: &Arc<App>,
     agent: AgentId,
     target: Target,
-    words: &str,
-    images: Vec<String>,
+    input: Input,
+    pin: Option<UsingGuard>,
     after_this: bool,
     stops: broadcast::Receiver<AgentId>,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
-    let (app, words) = (Arc::clone(app), words.to_owned());
+    let app = Arc::clone(app);
     tokio::spawn(async move {
+        let _pin = pin;
         let mut waiting = app.waiting.lock().await;
         let conversation = match target.conversation {
             Some(c) => c,
@@ -270,14 +300,14 @@ async fn enqueue(
         };
         let (frames, receiver) = mpsc::unbounded_channel();
         let alive = waiting.contains_key(&conversation);
-        if !after_this && alive {
+        // A message with a stored file is never steered: its row commits here, under the pin.
+        if !after_this && alive && !input.holds_stored_file() {
             let id = Uuid::new_v4();
             let steer = Steer {
                 agent: agent.clone(),
                 target,
                 id,
-                words,
-                images,
+                input,
                 frames,
                 stops,
             };
@@ -290,7 +320,7 @@ async fn enqueue(
             return Ok((receiver, envelope));
         }
         let id = Uuid::new_v4();
-        let turn = match talk::admit(&app.services.store, &agent, target, id, &words, &images)
+        let turn = match talk::admit(&app.services.store, &agent, target, id, &input)
             .await
             .map_err(Refusal::store)?
         {
@@ -446,8 +476,7 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
         &steer.agent,
         steer.target,
         steer.id,
-        &steer.words,
-        &steer.images,
+        &steer.input,
     )
     .await;
     let failure = match admitted {
@@ -468,6 +497,52 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
 
 async fn stopped(mut stops: broadcast::Receiver<AgentId>, agent: AgentId) {
     while stops.recv().await.is_ok_and(|stopped| stopped != agent) {}
+}
+
+/// A message's picture never changes, so the browser may keep it for as long as it keeps an agent's avatar.
+const PICTURE_CACHE: &str = "private, max-age=3600";
+
+async fn picture(
+    State(app): AppState,
+    Path((agent, message, position)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Res {
+    let missing =
+        || Refusal::not_found("unknown_image", "no such picture in this agent's messages");
+    let position = position.parse().map_err(|_| missing())?;
+    let agent = AgentId::new(agent);
+    let picture = talk::picture::of(&app.services.store, &agent, &message, position)
+        .await
+        .map_err(Refusal::store)?
+        .ok_or_else(missing)?;
+    Ok(tagged_bytes(
+        &headers,
+        etag_hash(picture.bytes.as_slice()),
+        picture.media,
+        picture.bytes,
+        Some(PICTURE_CACHE),
+    ))
+}
+
+async fn references(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> JsonRes {
+    let agent = AgentId::new(agent);
+    let (workdir, _) = talk::workspace(&app.services.store, &agent)
+        .await
+        .map_err(Refusal::store)?
+        .ok_or_else(|| Refusal::unknown_agent(&agent))?;
+    let q = query(&uri, "q").unwrap_or_default();
+    let home = app.services.home.clone();
+    let files = match workdir {
+        Some(workdir) => {
+            tokio::task::spawn_blocking(move || references::files(&workdir, &home, &q))
+                .await
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    Ok(Json(
+        json!({"files": files.iter().map(|path| json!({"path": path})).collect::<Vec<_>>()}),
+    ))
 }
 
 async fn history(State(app): AppState, Path(agent): Path<String>) -> JsonRes<History> {
@@ -584,9 +659,7 @@ async fn automation_run(
                 &row,
                 conversation,
                 turn_id,
-                Opener::Routine,
-                &prompt,
-                &[],
+                Said::Core(Opener::Routine, &prompt),
                 None,
             )
             .await?;
