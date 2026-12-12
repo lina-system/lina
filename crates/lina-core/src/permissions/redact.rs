@@ -667,6 +667,55 @@ fn assigned(name: &str, value: &str) -> String {
     format!("{quote}{SECRET}{rest}")
 }
 
+/// The lines of a file's private key blocks (lina#297): a range between the markers, or a search that matches one
+/// line of a block, is plain base64 to [`file_content`], so a result is masked by what the whole file it came from
+/// holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    key_lines: Vec<String>,
+}
+
+impl Held {
+    /// What `text`, a whole file, holds.
+    pub fn of(text: &str) -> Self {
+        let masked = key_blocks(text);
+        let key_lines = text
+            .split('\n')
+            .zip(masked.split('\n'))
+            .filter(|(line, mask)| *mask == KEY_MASK && *line != KEY_MASK)
+            .map(|(line, _)| line.trim().to_owned())
+            .filter(|line| !line.is_empty())
+            .collect();
+        Self { key_lines }
+    }
+
+    pub fn join(&mut self, other: Self) {
+        self.key_lines.extend(other.key_lines);
+        // Longest first, so a line that ends another is not masked in its place.
+        self.key_lines.sort_by_key(|v| Reverse(v.len()));
+        self.key_lines.dedup();
+    }
+
+    /// `text`, shown from these files, with each line ending in a key block's line as [`KEY_MASK`] after its gutter
+    /// (a line number, a file name).
+    pub fn mask(&self, text: &str) -> String {
+        text.split('\n')
+            .map(|line| {
+                let end = line.trim_end();
+                match self.key_lines.iter().find(|k| end.ends_with(k.as_str())) {
+                    Some(k) => format!(
+                        "{}{KEY_MASK}{}",
+                        &end[..end.len() - k.len()],
+                        &line[end.len()..]
+                    ),
+                    None => line.to_owned(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 fn closing_quote(value: &str, quote: char) -> Option<usize> {
     let mut chars = value.char_indices().skip(1);
     while let Some((i, ch)) = chars.next() {
@@ -683,6 +732,17 @@ fn closing_quote(value: &str, quote: char) -> Option<usize> {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_of_a_file_is_masked_by_the_key_blocks_the_whole_file_holds() {
+        let pem = ["-----BEGIN ", "PRIVATE KEY-----\nc3ludGhldGljIGJvZHkgb25l\nQUJD\n-----END ", "PRIVATE KEY-----\nplain\n"].concat();
+        let mut held = Held::default();
+        held.join(Held::of(&pem));
+        assert_eq!(held.mask("3|c3ludGhldGljIGJvZHkgb25l\n4|QUJD\n5|plain"), format!("3|{KEY_MASK}\n4|{KEY_MASK}\n5|plain"));
+        assert_eq!(held.mask("notes.txt:3:c3ludGhldGljIGJvZHkgb25l"), format!("notes.txt:3:{KEY_MASK}"));
+        let open = ["-----BEGIN ", "PRIVATE KEY-----\nc3ludGhldGljIGJvZHkgb25l\n"].concat();
+        assert_eq!(Held::of(&open), Held::default(), "an unclosed BEGIN is not a block");
+    }
 
     #[test]
     fn exact_masks_every_occurrence_of_each_value() {

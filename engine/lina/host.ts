@@ -99,7 +99,9 @@ export class Engine {
 		if (!model) throw new FrameError("failed", `open.model "${open.model}" is not in open.models`);
 
 		const [results, verdicts, masks] = [new Replies<ToolResultFrame>("c"), new Replies<VerdictFrame>("a"), new Replies<MaskedFrame>("m")];
-		setSearchGate(createSearchGate(verdicts));
+		// The files each search shows, by call, so its result is masked by what they hold.
+		const searched = new Map<string, Set<string>>();
+		setSearchGate(createSearchGate(verdicts, searched));
 		const hostToolNames = new Set(open.tools.map(t => t.name)), cwd = process.cwd();
 		const storage = new FrameSessionStorage(), sessionDir = path.join(agentDir, "sessions");
 		let sessionManager: SessionManager;
@@ -127,7 +129,7 @@ export class Engine {
 				systemPrompt: open.system_prompt, thinkingLevel: THINKING[open.effort], customTools: createHostTools(open.tools, results),
 				extensions: [
 					createAskExtension(hostToolNames, verdicts), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
-					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0),
+					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
 				sessionManager, ...DISKLESS_SESSION_OPTIONS, ...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
