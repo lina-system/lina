@@ -224,7 +224,7 @@ fn holds_language(class: &Regex, answer: &str) -> bool {
     of_class * 2 > letters
 }
 
-fn tongue(text: &str) -> Option<Language> {
+pub(crate) fn tongue(text: &str) -> Option<Language> {
     let text = aside(text);
     if let Some(lang) = non_latin(&text) {
         return Some(lang);

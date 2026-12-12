@@ -32,7 +32,7 @@ use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
 use crate::talk::running::Running;
-use crate::talk::split::{Piece, Splitter};
+use crate::talk::split::{Cut, Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
 use crate::wire::before;
 use crate::wire::frame::{
@@ -44,6 +44,7 @@ use crate::wire::lines::{self, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
+use crate::world::voice::checks::{Language, tongue};
 
 pub struct Engine {
     pub program: PathBuf,
@@ -247,6 +248,8 @@ struct Stream<'a> {
     running: &'a Running,
     turn: &'a Turn,
     talk: bool,
+    /// The language of the turn's own message ([`lines::derived`] reads the same row for the stored bubbles).
+    person: Option<Language>,
     scope: Option<Uuid>,
     answer: Option<Answering>,
     started: HashSet<String>,
@@ -308,12 +311,20 @@ impl<'a> Stream<'a> {
             running,
             turn,
             talk: false,
+            person: tongue(super::words(&turn.content)),
             scope: None,
             answer: None,
             started: HashSet::new(),
             calls: HashMap::new(),
             said: HashMap::new(),
             late: None,
+        }
+    }
+
+    fn cut(&self) -> Cut {
+        Cut {
+            blank: self.talk,
+            person: self.person,
         }
     }
 
@@ -355,7 +366,7 @@ impl<'a> Stream<'a> {
                 self.finish_answer(earlier, false);
                 Answering {
                     id: answer,
-                    splitter: Splitter::new(self.talk),
+                    splitter: Splitter::new(self.cut()),
                     bubbles: 0,
                 }
             }
@@ -369,7 +380,7 @@ impl<'a> Stream<'a> {
         if let Some(late) = &mut self.late {
             late.push(line.to_owned());
         }
-        let rows = lines::derive(line, Some(self.talk));
+        let rows = lines::derive(line, Some(self.cut()));
         let (mut calls, mut answer) = (Vec::new(), false);
         for row in &rows {
             match row {

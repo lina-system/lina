@@ -1,7 +1,20 @@
 //! Splits a streamed reply into messages at `[next]` outside code and, in a turn the person opened, at a blank line
-//! between two blocks. Holds back a reply that may be only a bare marker such as `[read]` before tool calls.
+//! between two blocks. Holds back a reply that may be only a bare marker such as `[read]` before tool calls, and in a
+//! turn the person opened, a message in another language than theirs until a message in their own shows it is a reply.
+
+use crate::world::voice::checks::{Language, tongue};
 
 pub const MARKER: &str = "[next]";
+
+/// How a reply is cut into messages. The live stream and the stored rows cut with the same value, so they agree.
+#[derive(Clone, Copy)]
+pub struct Cut {
+    /// Blank lines between blocks end a message.
+    pub blank: bool,
+    /// The language of the person's own message. Text in another language before tool calls is narration that does not
+    /// reach them. Only a turn the person opened (`blank`) is cut so.
+    pub(crate) person: Option<Language>,
+}
 
 pub enum Piece {
     Start,
@@ -34,6 +47,7 @@ pub struct Splitter {
     bare: Option<String>,
     /// Whether a blank line between blocks ends the message.
     blank: bool,
+    narration: Option<Narration>,
     line: String,
     fence: Option<(char, usize)>,
     /// Backtick count of the open inline code span, or 0 outside one.
@@ -52,10 +66,11 @@ pub struct Splitter {
 }
 
 impl Splitter {
-    pub fn new(blank: bool) -> Self {
+    pub fn new(cut: Cut) -> Self {
         Self {
             bare: Some(String::new()),
-            blank,
+            blank: cut.blank,
+            narration: cut.person.filter(|_| cut.blank).map(Narration::new),
             ..Default::default()
         }
     }
@@ -73,7 +88,11 @@ impl Splitter {
             }
         }
         self.flush();
-        std::mem::take(&mut self.pieces)
+        let pieces = std::mem::take(&mut self.pieces);
+        match &mut self.narration {
+            Some(narration) => narration.push(pieces),
+            None => pieces,
+        }
     }
 
     /// Ends the reply. A reply that ended with tool calls and said only a bare marker says nothing.
@@ -99,7 +118,14 @@ impl Splitter {
         let mark = std::mem::take(&mut self.mark);
         self.pass(&mark);
         self.flush();
-        self.pieces
+        match self.narration.take() {
+            Some(mut narration) => {
+                let mut pieces = narration.push(self.pieces);
+                pieces.extend(narration.finish(calls));
+                pieces
+            }
+            None => self.pieces,
+        }
     }
 
     fn release(&mut self) {
@@ -261,6 +287,69 @@ impl Splitter {
     }
 }
 
+/// Holds each message until its text so far is in the person's language. A message in another language is narration
+/// when tool calls follow the reply, so it is dropped there; a later message in the person's language shows the text
+/// goes on as a reply, and releases the ones before it. The decision reads the text one character at a time, so it
+/// does not depend on how the engine cut the stream.
+struct Narration {
+    person: Language,
+    /// Text of the messages not yet sent, oldest first.
+    held: Vec<String>,
+    /// The open message is in the person's language and streams as it comes.
+    shown: bool,
+}
+
+impl Narration {
+    fn new(person: Language) -> Self {
+        Self {
+            person,
+            held: Vec::new(),
+            shown: false,
+        }
+    }
+
+    fn push(&mut self, pieces: Vec<Piece>) -> Vec<Piece> {
+        let mut out = Vec::new();
+        for piece in pieces {
+            match piece {
+                Piece::Start => {
+                    self.shown = false;
+                    self.held.push(String::new());
+                }
+                Piece::Text(text) if self.shown => out.push(Piece::Text(text)),
+                Piece::Text(text) => {
+                    let open = self.held.last_mut().expect("text follows a start");
+                    let before = open.len();
+                    open.push_str(&text);
+                    // Whitespace never changes the language of the text before it.
+                    self.shown = text.char_indices().any(|(at, ch)| {
+                        !ch.is_whitespace()
+                            && tongue(&open[..before + at + ch.len_utf8()]) == Some(self.person)
+                    });
+                    if self.shown {
+                        out.extend(self.release(|_| true));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Ends the reply. With tool calls after it, a message still in another language was narration.
+    fn finish(mut self, calls: bool) -> Vec<Piece> {
+        let person = self.person;
+        self.release(|text| !calls || tongue(text).is_none_or(|language| language == person))
+    }
+
+    fn release(&mut self, keep: impl Fn(&str) -> bool) -> Vec<Piece> {
+        self.held
+            .drain(..)
+            .filter(|text| keep(text))
+            .flat_map(|text| [Piece::Start, Piece::Text(text)])
+            .collect()
+    }
+}
+
 fn carries_on(block: Block, after: &str) -> Option<bool> {
     let start = after.len() - after.trim_start().len();
     let text = &after[start..];
@@ -317,11 +406,16 @@ fn could_be_bare(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn messages(blank: bool, deltas: &[&str]) -> Vec<String> {
-        let mut s = Splitter::new(blank);
+    fn cut(blank: bool, deltas: &[&str], person: &str, calls: bool) -> Vec<String> {
+        let person = Cut { blank, person: tongue(person) };
+        let mut s = Splitter::new(person);
         let mut pieces: Vec<Piece> = deltas.iter().flat_map(|d| s.push(d)).collect();
-        pieces.extend(s.finish(false));
+        pieces.extend(s.finish(calls));
         collect(pieces)
+    }
+
+    fn messages(blank: bool, deltas: &[&str]) -> Vec<String> {
+        cut(blank, deltas, "", false)
     }
 
     fn split(blank: bool, reply: &str) -> Vec<String> {
@@ -390,6 +484,43 @@ mod tests {
             let chars: Vec<&str> = chars.iter().map(String::as_str).collect();
             let whole = messages(true, &[reply]);
             assert!(whole.len() > 1 && messages(true, &chars) == whole, "{reply:?}");
+        }
+    }
+
+    const HANGUL: &str = "근처 맛집 찾아줘";
+
+    /// What reaches a person who wrote `person` when the model writes `reply`, before tool calls or not, however the
+    /// engine cut the stream: a character at a time gives the bubbles the whole reply gives.
+    fn heard(person: &str, calls: bool, reply: &str) -> Vec<String> {
+        let whole = cut(true, &[reply], person, calls);
+        let chars: Vec<String> = reply.chars().map(String::from).collect();
+        let chars: Vec<&str> = chars.iter().map(String::as_str).collect();
+        assert_eq!(cut(true, &chars, person, calls), whole, "{reply:?}");
+        for (at, _) in reply.char_indices().skip(1) {
+            assert_eq!(cut(true, &[&reply[..at], &reply[at..]], person, calls), whole, "cut at {at} of {reply:?}");
+        }
+        whole
+    }
+
+    #[test]
+    fn narration_in_another_language_than_the_persons_does_not_reach_them() {
+        let narration = "Let me try a few other words.";
+        let fenced = "```\nA quiet street at dusk, soft light, 35mm\n```";
+        let cases: &[(&str, bool, &str, &[&str])] = &[
+            (HANGUL, true, narration, &[]),
+            (HANGUL, false, narration, &[narration]),
+            ("find a cafe near me", true, narration, &[narration]),
+            (HANGUL, true, "다른 말로 찾아볼게요.", &["다른 말로 찾아볼게요."]),
+            (HANGUL, true, &format!("{narration}\n\n다른 말로 찾아볼게요."), &[narration, "다른 말로 찾아볼게요."]),
+            (HANGUL, true, &format!("다른 말로 찾아볼게요.\n\n{narration}"), &["다른 말로 찾아볼게요."]),
+            (HANGUL, true, fenced, &[fenced]),
+            (HANGUL, true, &format!("이미지를 만들게요.\n\n{fenced}"), &["이미지를 만들게요.", fenced]),
+            (HANGUL, true, "[read]", &[]),
+            (HANGUL, true, "👍", &["👍"]),
+            ("", true, narration, &[narration]),
+        ];
+        for &(person, calls, reply, expected) in cases {
+            assert_eq!(heard(person, calls, reply), expected, "{person:?} calls={calls} {reply:?}");
         }
     }
 }
