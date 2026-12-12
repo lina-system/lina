@@ -147,6 +147,28 @@ REMOVES_DATA = [
         2,
         "TRUNCATE",
     ),
+    (
+        "truncate after a trigger on truncate",
+        "CREATE TRIGGER stay BEFORE TRUNCATE ON memory.notes EXECUTE FUNCTION memory.stay();\n"
+        "TRUNCATE memory.notes;\n",
+        2,
+        "TRUNCATE",
+    ),
+    (
+        "truncate in a do block that makes a trigger on truncate",
+        "DO $$\nBEGIN\n"
+        "    CREATE TRIGGER stay BEFORE TRUNCATE ON memory.notes EXECUTE FUNCTION memory.stay();\n"
+        "    TRUNCATE memory.notes;\nEND $$;\n",
+        4,
+        "TRUNCATE",
+    ),
+    (
+        "truncate past the events of a trigger",
+        "CREATE TRIGGER stay BEFORE DELETE ON memory.notes EXECUTE FUNCTION memory.stay()\n"
+        "TRUNCATE memory.notes;\n",
+        2,
+        "TRUNCATE",
+    ),
 ]
 
 
@@ -186,6 +208,13 @@ KEEPS_DATA = [
     (
         "revoke truncate",
         "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON t FROM lina_app;\n",
+    ),
+    (
+        "trigger on truncate",
+        "CREATE TRIGGER stay BEFORE TRUNCATE ON memory.notes\n"
+        "    FOR EACH STATEMENT EXECUTE FUNCTION memory.stay();\n"
+        "CREATE OR REPLACE TRIGGER told AFTER INSERT OR TRUNCATE OR UPDATE OF body, grade ON memory.notes\n"
+        "    FOR EACH STATEMENT EXECUTE FUNCTION memory.told();\n",
     ),
     (
         "default privileges",
