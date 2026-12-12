@@ -10,7 +10,7 @@ use std::{
 };
 
 use lina_core::{
-    goals::{self, EndedBy, NewRun, StartedBy},
+    goals::{self, EndedBy, NewRun, NewTask, StartedBy, TaskKind},
     nodes, permissions,
     scheduler::{RoutineChange, cron},
     store::{AgentId, Store},
@@ -165,7 +165,16 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     database.lina_core(&["person", "set", "--lina-agent", "alpha"]);
     let (packed, _) = goal(&store, "alpha", "Pack the bags").await;
     let (goal, conv) = goal(&store, "alpha", "Plan the trip").await;
-    let book = plan(&store, goal, &[task("Book the train", None)]).await[0];
+    // A code task the person takes over and hands back (lina#600).
+    let site = NewTask {
+        kind: TaskKind::Code {
+            repo: "/srv/git/site.git".into(),
+            base: None,
+        },
+        ..task("Fix the site", None)
+    };
+    let planned = plan(&store, goal, &[task("Book the train", None), site]).await;
+    let (book, site) = (planned[0], planned[1]);
     let open_todo = todo(&store, "alpha", Some(goal), "Which day suits you?").await;
     let reopen = todo(&store, "alpha", None, "Buy stamps").await;
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
@@ -287,6 +296,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
     let (g, p, t, ro, s) = (goal.0, packed.0, open_todo.0, reopen.0, silent.0);
     let (r, n, y, z) = (run.0, notice.0, yearly.0, NO_ITEM);
+    let (code, plain, pushed) = (site.0, book.0, "0123456789abcdef0123456789abcdef01234567");
     let (dp, f1, f2, bus) = (desk::PLAN, &forge.first, &forge.second, b"Take the bus.\n");
     // An allowance names the file the owner's screen showed, so the row sends what the read answered.
     let shown = get(
@@ -326,6 +336,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "POST /goals/items/{id}/done" => to(format!("/goals/items/{p}/done")), to(format!("/goals/items/{g}/done"));
         "goals" "POST /goals/items/{id}/title" => with(format!("/goals/items/{p}/title"), json!({"title": "Bags are packed"})), with(format!("/goals/items/{z}/title"), json!({"title": "A title"}));
         "goals" "POST /goals/items/{id}/reopen" => to(format!("/goals/items/{ro}/reopen")), to(format!("/goals/items/{z}/reopen"));
+        "goals" "POST /goals/items/{id}/take-over" => to(format!("/goals/items/{code}/take-over")), to(format!("/goals/items/{plain}/take-over"));
+        "goals" "POST /goals/items/{id}/hand-back" => with(format!("/goals/items/{code}/hand-back"), json!({"head": pushed})), with(format!("/goals/items/{code}/hand-back"), json!({"head": "main"}));
         "goals" "POST /runs/{run}/cancel" => to(format!("/runs/{s}/cancel")), to(format!("/runs/{r}/cancel"));
         "permissions" "POST /decisions/{id}/undo" => to(format!("/decisions/{undone}/undo")), to(format!("/decisions/{undone}/undo"));
         "talk" "GET /notices" => to("/notices"), to(format!("/notices?before={z}"));
