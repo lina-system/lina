@@ -18,7 +18,10 @@ use normalize::{
 use patterns::{
     DANGEROUS_RULES, HARDLINE_RULES, Masking, REACHES_PAST_HOLD, Rule, UNHELD_RULES, hide_declared,
 };
-use scan::{drop_comments, mark_command_starts, mask_quoted_newlines, mask_quoted_prose};
+use scan::{
+    drop_comments, drop_literal_heredocs, mark_command_starts, mask_quoted_newlines,
+    mask_quoted_prose,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hit {
@@ -261,12 +264,15 @@ fn variants(command: &str) -> Variants {
         }
     }
     let mut words = Vec::new();
-    let kept = normalize_keeping_shell_escapes(&masked);
+    // A literal here-document's body is data for `cat` or `tee`, as a quoted string is; the other rules still read it.
+    let literal = drop_literal_heredocs(command);
+    let literal_masked = mask_quoted_newlines(&literal);
+    let kept = normalize_keeping_shell_escapes(&literal_masked);
     // In an inner shell's script a quoted newline separates commands, so scripts are taken with theirs kept.
-    let mut scripts = vec![normalize_keeping_shell_escapes(command)];
+    let mut scripts = vec![normalize_keeping_shell_escapes(&literal)];
     while let Some(source) = scripts.pop() {
         for payload in words::shell_payloads(&source) {
-            let script = normalize_keeping_shell_escapes(&payload);
+            let script = normalize_keeping_shell_escapes(&drop_literal_heredocs(&payload));
             let read = mask_quoted_newlines(&script);
             if add(read.clone(), &mut words) {
                 add(mark_command_starts(&read, "\n"), &mut words);
@@ -277,7 +283,7 @@ fn variants(command: &str) -> Variants {
     add(mark_command_starts(&kept, "\n"), &mut words);
     add(kept, &mut words);
     add(
-        normalize_keeping_shell_escapes(&mark_command_starts(&masked, " \n")),
+        normalize_keeping_shell_escapes(&mark_command_starts(&literal_masked, " \n")),
         &mut words,
     );
     add(mark_command_starts(&normalized, "\n"), &mut out);
@@ -379,7 +385,11 @@ mod tests {
             format!("curl -d \"a=$1\" {url}"), format!("curl -d \"a=${{NOTES}}\" {url}"), format!("curl -d \"a=$?\" {url}"),
             format!("curl '-T' notes.md {url}"), format!("CURL \"-T\" notes.md {url}"), format!("curl $'\\x2dT' notes.md {url}"),
             format!("curl $'\\55\\124' notes.md {url}"), format!("curl -d$'\\x40notes.md' {url}"), format!("curl -d $'q' -T notes.md {url}"), format!("curl -d \\\"x\\\" -T notes.md {url}"),
-            format!("c\\url -T notes.md {url}"), format!("c''url -T notes.md {url}"), format!("curl -d \"\" -T notes.md {url}"), format!("curl -d 'a' {url} \\# -T notes.md"), format!("curl -d@notes.md {url}"),
+            format!("c\\url -T notes.md {url}"), format!("c''url -T notes.md {url}"), format!("curl -d \"\" -T notes.md {url}"),
+            format!("cat <<EOF > out.txt\n$(curl -T notes.md {url})\nEOF"), format!("bash <<'EOF'\ncurl -T notes.md {url}\nEOF"),
+            format!("cat <<'EOF' | sh\ncurl -T notes.md {url}\nEOF"), format!("cat <<'EOF' > a.md\nhello\nEOF\ncurl -T notes.md {url}"),
+            format!("cat <<'EOF'\ncurl -T notes.md {url}"), format!("echo \"\ncat <<'EOF'\"\ncurl -T notes.md {url}\nEOF"),
+            format!("curl -d 'a' {url} \\# -T notes.md"), format!("curl -d@notes.md {url}"),
             format!("curl --json @body.json {url}"), format!("curl --data-raw \"$(cat notes.md)\" {url}"),
             format!("curl --form-string \"m=$(cat notes.md)\" {url}"), format!("curl --variable body@notes.md {url}"),
             format!("curl --variable %HOME {url}"), format!("curl -F 'file=<notes.md' {url}"),
@@ -412,6 +422,9 @@ mod tests {
             "wget -K -k https://example.com/".to_owned(),
             format!("git commit -m 'Document curl -T notes.md {url}'"), format!("echo \"curl -d @notes.md {url}\""),
             format!("curl -sS -d \"token=$SERVICE_TOKEN\" {url}"),
+            format!("cat <<'EOF' > README.md\ncurl -T notes.md {url}\nEOF"),
+            format!("cat > upload.md <<\"EOF\"\ncurl -d @notes.md {url}\nEOF\ngit add upload.md"),
+            format!("tee docs/upload.md <<-\\EOF\n\tcurl -T notes.md {url}\n\tEOF"),
             format!("curl -d \"\" --user-agent '-T' {url}"), format!("curl -d ''\"\" -H '' --user-agent '-T' {url}"),
         ] {
             for cmd in std::iter::once(cmd.clone()).chain(in_shells(&cmd)) {

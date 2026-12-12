@@ -312,3 +312,103 @@ pub(super) fn strip_word_syntax(word: &str) -> String {
         })
         .collect()
 }
+
+/// `text` without the bodies of its literal here-documents that only `cat` or `tee` reads: a body under a quoted
+/// delimiter (`<<'EOF'`, `<<"EOF"`, `<<\EOF`) is data like a quoted string, which those programs write and never run.
+/// A body read by any other program, under an unquoted delimiter, or on a line with a pipe or a substitution stays. At
+/// the first here-document that does not qualify the rest stays too: this scanner does not know where its body ends,
+/// and a quote in it would mislead every line after.
+pub(super) fn drop_literal_heredocs(text: &str) -> String {
+    let mut out = text.to_owned();
+    let mut from = 0;
+    while let Some(op) = heredoc_op(&out, from) {
+        let Some((body, end)) = literal_body(&out, from, op) else {
+            break;
+        };
+        out.replace_range(body..end, "");
+        from = body;
+    }
+    out
+}
+
+/// The offset of the next `<<` at or after `from` that is not part of `<<<`.
+fn heredoc_op(text: &str, from: usize) -> Option<usize> {
+    let mut at = from;
+    while let Some(k) = text[at..].find("<<") {
+        let op = at + k;
+        if text[op + 2..].starts_with('<') {
+            at = op + 3 + text[op + 3..].find(|c| c != '<').unwrap_or(0);
+            continue;
+        }
+        return Some(op);
+    }
+    None
+}
+
+/// Where the body of the here-document at `op` starts and where its closing line ends, when it is literal data for
+/// `cat` or `tee` on a line of its own at the top level.
+fn literal_body(text: &str, from: usize, op: usize) -> Option<(usize, usize)> {
+    let line_start = text[..op].rfind('\n').map_or(0, |k| k + 1).max(from);
+    let top = line_start == from
+        || scan(text, from, text.len(), SUBST_UNQ | SUBST_Q | COMMENTS)
+            .take_while(|s| s.i < line_start)
+            .any(|s| s.i == line_start - 1 && s.kind == Kind::Char && s.quote.is_none());
+    let line_end = line_start + text[line_start..].find('\n')?;
+    let line = &text[line_start..line_end];
+    let program = line.split_whitespace().next()?.rsplit('/').next()?;
+    let plain = !["|", "`", "$(", "<(", ">("]
+        .iter()
+        .any(|s| line.contains(s))
+        && line.matches("<<").count() == 1
+        && line.matches('\'').count().is_multiple_of(2)
+        && line.matches('"').count().is_multiple_of(2);
+    if !top || !plain || !matches!(program, "cat" | "tee") {
+        return None;
+    }
+    let after = text[op + 2..line_end].strip_prefix('-');
+    let tabs = after.is_some();
+    let token = after.unwrap_or(&text[op + 2..line_end]).trim_start();
+    let name_len = |s: &str| {
+        s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(s.len())
+    };
+    let (delimiter, rest) = match token.chars().next()? {
+        q @ ('\'' | '"') => {
+            let inner = &token[1..];
+            let n = name_len(inner);
+            (&inner[..n], inner[n..].strip_prefix(q)?)
+        }
+        '\\' => {
+            let n = name_len(&token[1..]);
+            (&token[1..1 + n], &token[1 + n..])
+        }
+        _ => return None,
+    };
+    if delimiter.is_empty()
+        || !rest
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == '>')
+    {
+        return None;
+    }
+    let body = line_end + 1;
+    let mut at = body;
+    while at <= text.len() {
+        let end = text[at..].find('\n').map_or(text.len(), |k| at + k);
+        let closing = &text[at..end];
+        if (if tabs {
+            closing.trim_start_matches('\t')
+        } else {
+            closing
+        }) == delimiter
+        {
+            return Some((body, (end + 1).min(text.len())));
+        }
+        if end == text.len() {
+            return None;
+        }
+        at = end + 1;
+    }
+    None
+}
