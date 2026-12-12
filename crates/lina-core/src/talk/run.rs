@@ -731,7 +731,7 @@ async fn launch(
     let window = u64::try_from(setup.window).unwrap_or(0);
     let open = Open {
         system_prompt: setup.prompt.clone(),
-        tools: tools.engine_tools(),
+        tools: tools.engine_tools(setup.kind),
         models: vec![services.model.engine_model(&setup.model, window, true)],
         model: setup.model.clone(),
         effort,
