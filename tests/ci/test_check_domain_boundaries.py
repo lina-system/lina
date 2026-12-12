@@ -104,50 +104,23 @@ def test_a_removed_crossing_cannot_come_back(tmp_path: Path) -> None:
     assert code == 1 and f"new crossing: {GOALS} use crate::talk::Turn" in out
 
 
-@pytest.mark.parametrize(("later", "expected"), [
-    ("", ["services/store/migrations table goals.routines"]),
-    ("ALTER TABLE goals.routines SET SCHEMA public;", []),
-    ("ALTER TABLE goals.routines RENAME TO plans;", []),
-    ("DROP TABLE IF EXISTS goals.routines CASCADE;", []),
+def crossings(out: str) -> list[str]:
+    return [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")]
+
+
+@pytest.mark.parametrize(("migration", "query", "expected"), [
+    ("ALTER TABLE talk.messages RENAME TO lines;", "SELECT 1 FROM talk.lines", ["read talk.lines"]),
+    ('CREATE SCHEMA early; CREATE TABLE early.notes (id bigint); ALTER TABLE early.notes SET SCHEMA "talk";',
+     "SELECT 1 FROM talk.notes", ["read talk.notes"]),
+    ("SET LOCAL search_path TO talk, public; CREATE TABLE notes (id bigint);", "SELECT 1 FROM talk.notes",
+     ["read talk.notes"]),
+    ("CREATE FUNCTION goals.f() RETURNS void LANGUAGE plpgsql AS $b$ BEGIN CREATE TABLE talk.notes (id bigint); END $b$;",
+     "INSERT INTO talk.notes VALUES (1)", ["write talk.notes"]),
+    ("", "SELECT 1 FROM talk.notes", []),
 ])
-def test_shared_platform_tables_end_in_public(tmp_path: Path, later: str, expected: list[str]) -> None:
-    repo = tree(tmp_path, {}, migrations={
-        "0001_a.sql": "CREATE SCHEMA early; CREATE TABLE IF NOT EXISTS early.routines (id bigint);",
-        "0002_b.sql": "CREATE SCHEMA goals; ALTER TABLE early.routines SET SCHEMA goals; DROP SCHEMA early;\n"
-                      "-- Rollback: DROP TABLE goals.routines;",
-        "0003_c.sql": later,
-    })
-    out = run(repo)[1]
-    assert [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")] == expected
-
-
-def test_sql_follows_a_renamed_table(tmp_path: Path) -> None:
-    repo = tree(tmp_path, {GOALS: 'const Q: &str = "SELECT 1 FROM talk.lines";\n'}, migrations={
-        "0001_a.sql": MIGRATION, "0002_b.sql": "ALTER TABLE talk.messages RENAME TO lines;"})
-    assert f"new crossing: {GOALS} read talk.lines" in run(repo)[1]
-
-
-def test_unqualified_tables_follow_the_migrations_search_path(tmp_path: Path) -> None:
-    repo = tree(tmp_path, {}, migrations={
-        "0001_a.sql": (
-            "CREATE SCHEMA goals; SET search_path TO goals, public;\n"
-            "CREATE FUNCTION goals.f() RETURNS int LANGUAGE sql SET search_path = pg_catalog AS $$ SELECT 1 $$;\n"
-            "CREATE TABLE fires (id bigint);"
-        ),
-        "0002_b.sql": "CREATE TABLE nodes (id bigint); SET LOCAL search_path TO goals, public; CREATE TABLE routines (id bigint);",
-    })
-    out = run(repo)[1]
-    assert [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")] == [
-        "services/store/migrations table goals.fires", "services/store/migrations table goals.routines"]
-
-
-def test_ddl_inside_a_function_body_is_not_replayed_but_a_do_block_is(tmp_path: Path) -> None:
-    repo = tree(tmp_path, {}, migrations={"0001_a.sql": (
-        "CREATE SCHEMA goals; CREATE TABLE goals.fires (id bigint); CREATE TABLE goals.nodes (id bigint);\n"
-        "CREATE FUNCTION goals.later() RETURNS void LANGUAGE plpgsql AS $body$\n"
-        "BEGIN ALTER TABLE goals.fires SET SCHEMA public; END $body$;\n"
-        "DO $$ BEGIN ALTER TABLE goals.nodes SET SCHEMA public; END $$;"
-    )})
-    out = run(repo)[1]
-    assert [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")] == [
-        "services/store/migrations table goals.fires"]
+def test_sql_names_any_object_a_migration_gave_a_domain_schema(tmp_path: Path, migration: str, query: str,
+                                                                expected: list[str]) -> None:
+    memory = "crates/lina-core/src/memory.rs"
+    repo = tree(tmp_path, {memory: f'const Q: &str = "{query}";\n'},
+                migrations={"0001_a.sql": MIGRATION, "0002_b.sql": migration})
+    assert crossings(run(repo)[1]) == [f"{memory} {line}" for line in expected]

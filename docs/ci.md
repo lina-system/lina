@@ -65,14 +65,15 @@ The `dev` merge queue verifies every merge commit before it lands on `dev`, so `
 
 - **Directions.** Production code under `crates/lina-core/src/<domain>` names another domain (`crate::<domain>::…`) only along an arrow: `talk` uses `goals`, `memory`, `world` and `permissions`; `goals` uses `memory`, `world` and `permissions`; `memory` and `world` use `permissions`. `world → permissions` has no arrow in the diagram; it is allowed because every risky call passes `permissions` first.
 - **Schemas.** An SQL string in a domain's production code names tables, views and functions of its own schema and `public` only, also along an arrow, and the check tells reads, writes and function calls apart.
-- **Shared platform.** After every migration has run, in file order, following `CREATE`, `ALTER … SET SCHEMA`, `RENAME TO`, `DROP` and each file's `search_path`, the event stream, model ledger, settings, push, scheduler and node tables sit in `public`.
+- **Shared platform.** Not in this script: `memory_suite::migrate` runs every migration on a real store and requires the event stream, model ledger, settings, push, scheduler and node tables in `public`. Only Postgres knows which statements of a migration ran.
 
-A crossing is known by its file, its rule and its target (a `crate::` path, a schema-qualified object, or a table), and an SQL crossing also by how many string literals name it, so moving lines changes nothing. `.github/domain-boundary-allowlist.txt` lists the crossings that were already there. The check fails on a crossing the list lacks or exceeds, even when another one is removed in the same change, and on a listed crossing the code no longer has: `--shrink` drops it, so a removed crossing cannot come back. A moved file is a new path, and its lines move with it.
+A crossing is known by its file, its rule and its target (a `crate::` path or a schema-qualified object), and an SQL crossing also by how many string literals name it, so moving lines changes nothing. `.github/domain-boundary-allowlist.txt` lists the crossings that were already there. The check fails on a crossing the list lacks or exceeds, even when another one is removed in the same change, and on a listed crossing the code no longer has: `--shrink` drops it, so a removed crossing cannot come back. A moved file is a new path, and its lines move with it.
 
 Not checked, and why:
 
 - Code outside the five domain modules (`tools`, `serve`, `wire`, `forge`, `voice` and the rest) names domain tables directly. ARCHITECTURE.md gives these modules no direction yet.
 - Database function bodies. A function moved with `ALTER FUNCTION … SET SCHEMA` keeps its old text, so only a migrated database holds its final body.
+- Whether a migration statement ran. SQL strings are matched against everything a migration creates, renames or moves into a domain schema, read from the migration text whether or not it ran. A name that never existed only widens that list; the list only tells SQL from prose such as `talk.md`.
 - SQL assembled at run time, and test code (`#[cfg(test)]` items, `tests.rs`, `tests/` folders). The core sets no `search_path`, so its SQL names every schema.
 - A domain that reaches another through a module outside the domains that re-exports it.
 

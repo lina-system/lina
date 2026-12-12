@@ -5,17 +5,19 @@
     python3 scripts/ci/check_domain_boundaries.py --shrink   # drop allowlist entries the code no longer has
 
 ARCHITECTURE.md (Core domains) gives each of talk, goals, memory, world and permissions its own code and schema,
-and the arrows of its diagram the only directions one domain may use another. Three rules follow:
+and the arrows of its diagram the only directions one domain may use another. Two rules follow:
 
 - use:   production code under crates/lina-core/src/<domain> names `crate::<other domain>` only along an arrow
          (talk -> goals, memory, world, permissions; goals -> memory, world, permissions; memory -> permissions;
          world -> permissions, since every risky call passes permissions first).
 - read / write / call: an SQL string in a domain's production code names only its own schema's tables, views and
          functions, and `public`. Even along an arrow it goes through the owning domain's code.
-- table: a shared-platform table (PLATFORM_TABLES) ends up in `public` once every migration has run, not in a domain.
 
-Each finding has an identity that survives line moves: the file, the rule and the target (a `crate::` path, a
-schema-qualified object, or a table), and for SQL the number of string literals that name it. The allowlist holds
+Where tables end up once every migration has run is held by a test on a migrated store, not here: only Postgres knows
+which statements of a migration ran.
+
+Each finding has an identity that survives line moves: the file, the rule and the target (a `crate::` path or a
+schema-qualified object), and for SQL the number of string literals that name it. The allowlist holds
 the debt that existed when the check began. The check fails on a finding the allowlist lacks or exceeds, so a new
 crossing is caught even when an old one is removed in the same change, and on an allowlist entry the code no longer
 has, so a crossing once removed cannot come back unnoticed.
@@ -37,14 +39,10 @@ ARROWS = {
     "world": {"permissions"},
     "permissions": set(),
 }
-# ARCHITECTURE.md, core domain rules: event streams, the model usage ledger, install settings, push notifications,
-# the scheduler and the node registry.
-PLATFORM_TABLES = {"events", "model_calls", "settings", "pushes", "push_subscriptions",
-                   "routines", "fires", "nodes", "node_asks"}
 SRC = "crates/lina-core/src"
 MIGRATIONS = "services/store/migrations"
 ALLOWLIST = ".github/domain-boundary-allowlist.txt"
-RULES = ("use", "read", "write", "call", "table")
+RULES = ("use", "read", "write", "call")
 
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])'")
@@ -57,73 +55,45 @@ QUALIFIED = re.compile(rf"(?<![A-Za-z0-9_.:@\"])\"?({'|'.join(DOMAINS)})\"?\s*\.
                        re.I)
 WRITE_BEFORE = re.compile(r"(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE(?:\s+TABLE)?)\s+(?:ONLY\s+)?$",
                           re.I)
-NAME = rf"(?:\"?{IDENT}\"?\.)?\"?{IDENT}\"?"
-DDL = re.compile(
-    rf"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:UNLOGGED\s+)?(?P<ckind>TABLE|VIEW|MATERIALIZED\s+VIEW|FUNCTION|PROCEDURE|"
-    rf"SEQUENCE|TYPE|DOMAIN)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<cname>{NAME})"
-    rf"|\bALTER\s+(?P<akind>TABLE|VIEW|MATERIALIZED\s+VIEW|FUNCTION|PROCEDURE|SEQUENCE|TYPE|DOMAIN)\s+"
-    rf"(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?P<aname>{NAME})\s*(?:\([^)]*\))?\s+"
-    rf"(?:SET\s+SCHEMA\s+(?P<schema>{IDENT})|RENAME\s+TO\s+(?P<rename>{IDENT}))"
-    rf"|\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?P<dropped>{NAME}(?:\s*,\s*{NAME})*)"
-    rf"|\bDROP\s+SCHEMA\s+(?:IF\s+EXISTS\s+)?(?P<dschema>{IDENT})"
-    # A statement of its own, not a function's `SET search_path` clause. The runner runs each file in one
-    # transaction, so `SET LOCAL` lasts as long as `SET` does.
-    r"|(?:\A|;)\s*SET\s+(?:(?:SESSION|LOCAL)\s+)?search_path\s*(?:TO|=)\s*(?P<path>[^;]+)",
+NAME = rf"(?:\"?{IDENT}\"?\s*\.\s*)?\"?{IDENT}\"?"
+# Every way a migration gives a domain schema an object name. Function bodies, strings and conditional blocks are read
+# too: a name that never existed only widens the inventory, and the inventory only tells SQL from prose.
+NAMING = re.compile(
+    rf"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:UNLOGGED\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW|FUNCTION|PROCEDURE|SEQUENCE|"
+    rf"TYPE|DOMAIN)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<created>{NAME})"
+    rf"|\bALTER\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW|FUNCTION|PROCEDURE|SEQUENCE|TYPE|DOMAIN)\s+(?:IF\s+EXISTS\s+)?"
+    rf"(?:ONLY\s+)?(?P<altered>{NAME})\s*(?:\([^)]*\))?\s+"
+    rf"(?:SET\s+SCHEMA\s+\"?(?P<schema>{IDENT})\"?|RENAME\s+TO\s+\"?(?P<renamed>{IDENT})\"?)"
+    rf"|\bSET\s+(?:(?:SESSION|LOCAL)\s+)?search_path\s*(?:TO|=)\s*(?P<path>[^;$]+)",
     re.I,
 )
 
 
-def qualified(name: str, path: list[str], existing: dict | None = None) -> tuple[str, str]:
-    """A schema-qualified name; an unqualified one resolves along the migration's search_path, as Postgres does."""
-    parts = name.replace('"', "").lower().split(".")
-    if len(parts) == 2:
-        return parts[0], parts[1]
-    found = [schema for schema in path if existing is not None and (schema, parts[0]) in existing]
-    return (found or path)[0], parts[0]
+def split_name(name: str) -> list[str]:
+    return [part.strip().strip('"').lower() for part in name.split(".")]
 
 
-DOLLAR_QUOTED = re.compile(r"(\$[A-Za-z_]*\$).*?\1", re.S)
-
-
-def executed_sql(sql: str) -> str:
-    """A migration without its comments and without the bodies of the functions it defines: only a `DO` block's body
-    runs while the migration runs."""
-    sql = re.sub(r"/\*.*?\*/", " ", sql, flags=re.S)
-    sql = re.sub(r"--[^\n]*", "", sql)
-    return DOLLAR_QUOTED.sub(lambda m: m[0] if re.search(r"\bDO\s*$", sql[:m.start()], re.I) else " ", sql)
-
-
-def replay(repo: Path) -> tuple[dict[tuple[str, str], str], set[tuple[str, str]]]:
-    """Where each table sits after every migration (table -> the migration that put it there), and every object
-    name a domain schema has held, which tells an SQL reference from prose such as `talk.md`."""
-    tables: dict[tuple[str, str], str] = {}
+def inventory(repo: Path) -> set[tuple[str, str]]:
+    """Every (schema, name) a domain schema may have held after any migration: what tells an SQL reference such as
+    `talk.messages` from prose such as `talk.md`. An unqualified name counts in every schema of the file's search
+    paths, since the file may have set one before it."""
     objects: set[tuple[str, str]] = set()
     for path in sorted((repo / MIGRATIONS).glob("*.sql")):
-        rel = path.relative_to(repo).as_posix()
-        search = ["public"]  # each migration runs in a fresh session
-        for m in DDL.finditer(executed_sql(path.read_text(encoding="utf-8"))):
+        sql = path.read_text(encoding="utf-8")
+        schemas = {"public"} | {part.strip(" '\"").lower() for m in NAMING.finditer(sql) if m["path"]
+                                 for part in m["path"].split(",")}
+        for m in NAMING.finditer(sql):
             if m["path"]:
-                search = [part.strip(" '\"").lower() for part in m["path"].split(",")]
-            elif m["cname"]:
-                name = qualified(m["cname"], search)
-                objects.add(name)
-                if m["ckind"].upper() == "TABLE":
-                    tables[name] = rel
-            elif m["aname"]:
-                old = qualified(m["aname"], search, tables)
-                new = (m["schema"].lower(), old[1]) if m["schema"] else (old[0], m["rename"].lower())
-                objects.add(new)
-                if m["akind"].upper() == "TABLE" and old in tables:
-                    del tables[old]
-                    tables[new] = rel
-            elif m["dropped"]:
-                for name in re.split(r"\s*,\s*", m["dropped"]):
-                    tables.pop(qualified(name, search, tables), None)
-            else:
-                schema = m["dschema"].lower()
-                for name in [t for t in tables if t[0] == schema]:
-                    del tables[name]
-    return tables, objects
+                continue
+            parts = split_name(m["created"] or m["altered"])
+            homes = [parts[0]] if len(parts) == 2 else sorted(schemas)
+            name = parts[-1]
+            if m["schema"]:
+                homes = [m["schema"].lower()]
+            elif m["renamed"]:
+                name = m["renamed"].lower()
+            objects.update((home, name) for home in homes)
+    return {o for o in objects if o[0] in DOMAINS}
 
 
 def lex(src: str) -> tuple[str, list[tuple[int, str]]]:
@@ -280,13 +250,8 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
     return found
 
 
-def table_findings(tables: dict[tuple[str, str], str]) -> Counter:
-    return Counter({(MIGRATIONS, "table", f"{s}.{t}"): 1 for (s, t) in tables if t in PLATFORM_TABLES and s in DOMAINS})
-
-
 def findings(repo: Path) -> Counter:
-    tables, objects = replay(repo)
-    return rust_findings(repo, objects) + table_findings(tables)
+    return rust_findings(repo, inventory(repo))
 
 
 def read_allowlist(path: Path) -> Counter:
@@ -339,7 +304,7 @@ def main() -> int:
         print(f"gone from the code, remove from {ALLOWLIST}: {entry(key, count)}")
     if new:
         print("A domain may reach another only along ARCHITECTURE.md's arrows and only through that domain's code, "
-              "never its tables; shared-platform tables live in public. Call the owning domain's function instead.")
+              "never its tables. Call the owning domain's function instead.")
     if gone:
         print("Run `python3 scripts/ci/check_domain_boundaries.py --shrink`, so the removed crossing cannot return. "
               "A moved file is a new path: its entries move with it.")

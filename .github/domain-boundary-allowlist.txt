@@ -1,8 +1,7 @@
 # Core domain crossings that existed when scripts/ci/check_domain_boundaries.py began. Each is debt, not a rule.
-# One crossing per line: <path> <use|read|write|call|table> <target> [<count>], as the script's docstring defines.
+# One crossing per line: <path> <use|read|write|call> <target> [<count>], as the script's docstring defines.
 # The list only shrinks: when code stops crossing, run the script with --shrink, so the crossing cannot come back.
 # An added line accepts a new crossing; the pull request says why the owning domain's code cannot serve it.
-# The four `table` lines are the shared-platform tables still in goals (lina#650).
 crates/lina-core/src/goals/cron.rs use crate::talk
 crates/lina-core/src/goals/drive.rs read talk.notices
 crates/lina-core/src/goals/drive.rs read talk.turns 3
@@ -93,7 +92,3 @@ crates/lina-core/src/talk/point.rs write goals.report_versions
 crates/lina-core/src/talk/point.rs write goals.reports
 crates/lina-core/src/talk/run.rs read world.agents
 crates/lina-core/src/talk/run.rs read world.person
-services/store/migrations table goals.fires
-services/store/migrations table goals.node_asks
-services/store/migrations table goals.nodes
-services/store/migrations table goals.routines

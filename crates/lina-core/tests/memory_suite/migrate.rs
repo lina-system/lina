@@ -364,6 +364,35 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
     eq! { schemas, ["goals", "memory", "permissions", "public", "talk", "world"] };
 }
 
+/// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,
+/// the scheduler and the node registry are the shared core platform, not a domain.
+const PLATFORM_TABLES: [&str; 9] = [
+    "events",
+    "fires",
+    "model_calls",
+    "node_asks",
+    "nodes",
+    "push_subscriptions",
+    "pushes",
+    "routines",
+    "settings",
+];
+
+#[tokio::test]
+async fn a_store_migrated_from_empty_keeps_the_shared_platform_tables_in_public() {
+    let store = support::unmigrated();
+    let c = connect_pg(&store.owner_dsn("lina")).await;
+    store.migrate("lina");
+    let names: Vec<String> = PLATFORM_TABLES.iter().map(|t| (*t).to_owned()).collect();
+    let placed: Vec<String> = rows! { c, "SELECT n.nspname || '.' || c.relname FROM pg_class AS c
+    JOIN pg_namespace AS n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND c.relname = ANY ($1) ORDER BY c.relname", names };
+    let expected: Vec<String> = PLATFORM_TABLES
+        .iter()
+        .map(|t| format!("public.{t}"))
+        .collect();
+    eq! { placed, expected };
+}
+
 #[tokio::test]
 async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_loses_the_dropped_objects()
  {
