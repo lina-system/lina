@@ -199,7 +199,7 @@ async fn skills_notes_incremental_adds_and_machine_isolation() {
 async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
     // 1. Each role lists only its skills; role arg ignored; role notes match.
     {
-        let db = support::database("talk_roles_listed");
+        let db = database("talk_roles_listed");
         let r: Vec<_> = OFFERED
             .iter()
             .flat_map(|_| [rcall!("call_list", skills_list {}), says("Listed.")])
@@ -215,7 +215,7 @@ async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
         }
     }
     {
-        let db = support::database("talk_roles_viewed");
+        let db = database("talk_roles_viewed");
         let r: Vec<_> = OFFERED
             .iter()
             .flat_map(|_| {
@@ -249,7 +249,7 @@ async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
         }
     }
     {
-        let db = support::database("talk_roles_arguments");
+        let db = database("talk_roles_arguments");
         let m = Magpie::start(
             rs! { rcall!("call_list", skills_list {"role": "checker"}), says("Listed.") },
         );
@@ -258,7 +258,7 @@ async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
         assert!(listed(&parsed(&m, "call_list")) == OFFERED[0].2.iter().copied().collect());
     }
     {
-        let db = support::database("talk_roles_told");
+        let db = database("talk_roles_told");
         let m = Magpie::start(OFFERED.iter().map(|_| says("Hello.")).collect());
         let core = start_roles(&db, &m);
         for (role, agent, offered) in OFFERED {
@@ -290,7 +290,7 @@ async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
     }
     // 2. Engine read and grep respect role on skill files.
     {
-        let db = support::database("engine_skills");
+        let db = database("engine_skills");
         db.lina_core(&[
             "agent",
             "set",
