@@ -81,8 +81,8 @@ pub enum Frame {
         id: String,
         pointer: Option<Pointer>,
         call_id: Option<String>,
-        /// The kind's phrase, shown above this message (lina#522).
-        label: Option<&'static str>,
+        /// The label of the pair the turn named, shown above this message (lina#522).
+        label: Option<String>,
     },
     AssistantDelta {
         message_id: String,

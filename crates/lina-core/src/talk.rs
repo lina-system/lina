@@ -151,7 +151,7 @@ pub(crate) fn pointed(
     pointer: Pointer,
     content: &str,
     call_id: Option<String>,
-    label: Option<&'static str>,
+    label: Option<&str>,
 ) {
     send(
         frames,
@@ -159,7 +159,7 @@ pub(crate) fn pointed(
             id: message.clone(),
             pointer: Some(pointer),
             call_id,
-            label,
+            label: label.map(str::to_owned),
         },
     );
     send(

@@ -1,30 +1,36 @@
-//! The kinds of request (lina#522): the table the core reads from `library/kinds.yaml` at build time, and where the
-//! kind a turn named is stored.
+//! How a request is sorted (lina#522, lina#537): the table the core reads from `library/workflows/index.yaml` and the
+//! part files beside it at build time, and where the pair a turn named is stored.
 
+use std::collections::BTreeMap;
 use std::iter;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::Turn;
 use crate::store::{StoreError, Transaction};
+use crate::world::voice::checks::{Language, language};
 
-/// Embedded, never read from the home: a file written at runtime cannot change a kind.
-const SOURCE: &str = include_str!("../../../../library/kinds.yaml");
+/// Embedded, never read from the home: a file written at runtime cannot change a part.
+const SOURCE: &str = include_str!("../../../../library/workflows/index.yaml");
+
+/// `(key, file text)` of each part file, by key.
+const HOW: &[(&str, &str)] = &include!(concat!(env!("OUT_DIR"), "/how_parts.rs"));
+const WHAT: &[(&str, &str)] = &include!(concat!(env!("OUT_DIR"), "/what_parts.rs"));
 
 /// On the person's message of the turn, like `goal_open` stores what it opened. A second call replaces the first.
 const NAME: &str = "UPDATE talk.messages SET native = coalesce(native, '{}')
-        || jsonb_build_object('kind', jsonb_strip_nulls(jsonb_build_object('key', $2::text, 'reading', $3::text)))
+        || jsonb_build_object('kind', jsonb_build_object('how', $2::text, 'what', $3::text)
+            || jsonb_strip_nulls(jsonb_build_object('reading', $4::text)))
     WHERE message_id = (SELECT message_id FROM talk.messages
                         WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
                         ORDER BY message_id DESC LIMIT 1)";
 
-/// What `name` stored, read by the core where a commitment needs the kind (lina#522). No row: the turn holds no message
-/// of the person.
-const NAMED: &str = "SELECT native #>> '{kind,key}' FROM talk.messages
+/// What `name` stored, read by the core where a commitment needs the pair (lina#522).
+const NAMED: &str = "SELECT native #>> '{kind,how}', native #>> '{kind,what}' FROM talk.messages
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
     ORDER BY message_id DESC LIMIT 1";
 
@@ -32,19 +38,19 @@ const NAMED: &str = "SELECT native #>> '{kind,key}' FROM talk.messages
 const LABEL: &str = "UPDATE talk.messages SET native = coalesce(native, '{}')
         || jsonb_build_object('kind_label', $2::text) WHERE uid = $1";
 
-/// The words of the person's newest message of the turn: the one `NAME` marks.
+/// The person's newest message of the turn: the one `NAME` marks.
 const MINE: &str = "SELECT uid, content FROM talk.messages
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner' ORDER BY message_id DESC LIMIT 1";
 
-/// The person's message of the newest earlier turn of the conversation, and the kind it was sorted under.
-const BEFORE: &str = "SELECT m.uid, m.native #>> '{kind,key}' FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id)
+/// The person's message of the newest earlier turn of the conversation, and the pair it was sorted under.
+const BEFORE: &str = "SELECT m.uid, m.native #>> '{kind,how}', m.native #>> '{kind,what}'
+    FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id)
     WHERE t.conversation_id = $2 AND t.seq < (SELECT seq FROM talk.turns WHERE turn_id = $1)
         AND m.role = 'user' AND m.speaker = 'owner'
     ORDER BY t.seq DESC, m.message_id DESC LIMIT 1";
 
-/// A turn holds one row: another call of the turn only changes the kind the person meant.
-const REWRITE: &str =
-    "UPDATE memory.corrections SET detail = jsonb_set(detail, '{to}', to_jsonb($2::text))
+/// A turn holds one row: another call of the turn only changes what the person meant.
+const REWRITE: &str = "UPDATE memory.corrections SET detail = jsonb_set(detail, '{to}', $2::jsonb)
     WHERE about = 'sorting' AND message_uid IN (SELECT uid FROM talk.messages WHERE turn_id = $1)";
 
 const CORRECT: &str = "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
@@ -56,7 +62,7 @@ const TOLD: &str = "SELECT jsonb_array_elements_text(native -> 'kinds') FROM tal
 
 /// The agent's own rows only: the row policy of the table keeps the others out.
 const RECENT: &str =
-    "SELECT c.correction_id::text, c.said, c.detail ->> 'from', c.detail ->> 'to', m.content
+    "SELECT c.correction_id::text, c.said, c.detail -> 'from', c.detail -> 'to', m.content
     FROM memory.corrections AS c LEFT JOIN talk.messages AS m ON m.uid = c.detail ->> 'request'
     WHERE c.about = 'sorting' ORDER BY c.at DESC, c.correction_id DESC LIMIT 5";
 
@@ -66,79 +72,207 @@ const SHOWN: usize = 160;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Table {
-    pub kinds: Vec<Kind>,
+    pub how: Vec<How>,
+    pub what: Vec<What>,
     pub rules: Vec<String>,
+}
+
+/// A method: what the person wants done, whatever it is done to.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct How {
+    pub key: String,
+    pub when: String,
+    /// By language code. `with` holds `{what}` where the target's piece goes.
+    pub label: BTreeMap<String, Phrases>,
+    #[serde(skip)]
+    pub part: &'static str,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Kind {
-    pub key: String,
-    pub phrase: String,
-    pub route: Route,
-    pub when: String,
-    pub skills: Vec<String>,
-    /// What the kind tool hands back for this kind instead of the usual sentence.
-    pub next: Option<String>,
+pub struct Phrases {
+    pub with: String,
+    pub alone: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Route {
-    Answer,
-    Chat,
-    Goal,
+/// A target: what the method is done to.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct What {
+    pub key: String,
+    pub when: String,
+    /// The piece a method's `with` phrase takes, by language code.
+    pub label: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub part: &'static str,
+}
+
+/// The text after a part file's front matter.
+fn part(folder: &str, parts: &'static [(&str, &'static str)], key: &str) -> &'static str {
+    let (_, file) = parts
+        .iter()
+        .find(|(name, _)| *name == key)
+        .unwrap_or_else(|| panic!("library/workflows/{folder}/{key}.md is missing"));
+    file.strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .unwrap_or_else(|| {
+            panic!(
+                "library/workflows/{folder}/{key}.md starts with no front matter between --- lines"
+            )
+        })
+        .1
+        .trim()
 }
 
 pub fn table() -> &'static Table {
     static TABLE: LazyLock<Table> = LazyLock::new(|| {
-        serde_norway::from_str(SOURCE).expect("library/kinds.yaml holds the table of kinds")
+        let mut table: Table = serde_norway::from_str(SOURCE)
+            .expect("library/workflows/index.yaml holds the table of methods and targets");
+        for how in &mut table.how {
+            assert!(
+                how.label.contains_key("en"),
+                "method {} has no en label",
+                how.key
+            );
+            how.part = part("how", HOW, &how.key);
+        }
+        for what in &mut table.what {
+            assert!(
+                what.label.contains_key("en"),
+                "target {} has no en label",
+                what.key
+            );
+            what.part = part("what", WHAT, &what.key);
+        }
+        table
     });
     &TABLE
 }
 
-pub fn get(key: &str) -> Option<&'static Kind> {
-    table().kinds.iter().find(|kind| kind.key == key)
+/// The method and the target a request is sorted by. The two are chosen on their own, so any pair is one.
+#[derive(Clone, Copy)]
+pub struct Pair {
+    pub how: &'static How,
+    pub what: Option<&'static What>,
+}
+
+impl Pair {
+    /// `None` when a key is not in the table.
+    pub fn of(how: &str, what: Option<&str>) -> Option<Self> {
+        let table = table();
+        Some(Self {
+            how: table.how.iter().find(|how_of| how_of.key == how)?,
+            what: match what {
+                Some(key) => Some(table.what.iter().find(|what_of| what_of.key == key)?),
+                None => None,
+            },
+        })
+    }
+
+    /// The short phrase a client shows, in the person's language; one the table has no words for reads as English.
+    pub fn label(&self, language: Language) -> String {
+        let code = match language {
+            Language::Korean => "ko",
+            Language::English => "en",
+            Language::Spanish => "es",
+            Language::Russian => "ru",
+            Language::Japanese => "ja",
+        };
+        let phrases = self.how.label.get(code).unwrap_or(&self.how.label["en"]);
+        match self.what {
+            Some(what) => {
+                let piece = what.label.get(code).unwrap_or(&what.label["en"]);
+                phrases.with.replace("{what}", piece)
+            }
+            None => phrases.alone.clone(),
+        }
+    }
+
+    /// What the `kind` tool hands the agent: the target's part and the method's part, the turn's playbook.
+    pub fn playbook(&self) -> String {
+        let target = self.what.map_or_else(String::new, |what| {
+            format!("Target: {}\n{}\n\n", what.key, what.part)
+        });
+        format!(
+            "[LINA playbook]\n\n{target}Method: {}\n{}",
+            self.how.key, self.how.part
+        )
+    }
+
+    fn json(&self) -> Value {
+        json!({"how": self.how.key, "what": self.what.map(|what| &what.key)})
+    }
 }
 
 pub async fn name(
     tx: &Transaction<'_>,
     turn_id: Uuid,
-    key: &str,
+    pair: &Pair,
     reading: Option<&str>,
 ) -> Result<(), StoreError> {
-    tx.execute(NAME, &[&turn_id, &key, &reading]).await?;
+    let what = pair.what.map(|what| what.key.as_str());
+    tx.execute(NAME, &[&turn_id, &pair.how.key, &what, &reading])
+        .await?;
     Ok(())
 }
 
-/// Where a turn stands on sorting its request.
-pub enum Sorted {
-    /// The turn holds no message of the person (a routine, a todo that went ahead, the end of a goal opened it), so
-    /// there is no request to sort.
-    NoRequest,
-    /// The person's request has no kind yet: none named, or a key the table no longer holds.
-    Unnamed,
-    Named(&'static Kind),
-}
-
-pub async fn named(tx: &Transaction<'_>, turn_id: Uuid) -> Result<Sorted, StoreError> {
+/// The pair the turn named, if it did. A key the table no longer holds names nothing.
+async fn named(tx: &Transaction<'_>, turn_id: Uuid) -> Result<Option<Pair>, StoreError> {
     let Some(row) = tx.query_opt(NAMED, &[&turn_id]).await? else {
-        return Ok(Sorted::NoRequest);
+        return Ok(None);
     };
-    let key: Option<String> = row.get(0);
-    Ok(key
-        .and_then(|key| get(&key))
-        .map_or(Sorted::Unnamed, Sorted::Named))
+    let (how, what): (Option<String>, Option<String>) = (row.get(0), row.get(1));
+    Ok(how.and_then(|how| Pair::of(&how, what.as_deref())))
 }
 
-/// Writes the person's correction of this turn's sorting: what the previous request was sorted as, and the kind they
+/// The language of the person's newest message of the turn; a turn that holds none reads as English.
+pub async fn spoken(tx: &Transaction<'_>, turn_id: Uuid) -> Result<Language, StoreError> {
+    let words = tx.query_opt(MINE, &[&turn_id]).await?;
+    Ok(language(
+        words
+            .as_ref()
+            .map_or("", |row| super::words(row.get::<_, &str>(1))),
+    ))
+}
+
+/// The label of the pair the turn named, in the person's language, for a card that opens before any reply: none when
+/// the turn named nothing.
+pub async fn named_label(
+    tx: &Transaction<'_>,
+    turn_id: Uuid,
+) -> Result<Option<String>, StoreError> {
+    let Some(pair) = named(tx, turn_id).await? else {
+        return Ok(None);
+    };
+    Ok(Some(pair.label(spoken(tx, turn_id).await?)))
+}
+
+/// A pair as the note reads it: the method's key, then `of` and the target's key when there is one.
+#[derive(Deserialize, PartialEq)]
+struct Sorted {
+    how: String,
+    what: Option<String>,
+}
+
+impl Sorted {
+    fn read(&self) -> String {
+        match &self.what {
+            Some(what) => format!("{} of {what}", self.how),
+            None => self.how.clone(),
+        }
+    }
+}
+
+/// Writes the person's correction of this turn's sorting: what the previous request was sorted as, and the pair they
 /// meant. Runs after `name`, whose update of the message row makes two calls of one turn take turns.
 pub async fn correct(
     tx: &Transaction<'_>,
     turn_id: Uuid,
     conversation: Uuid,
-    to: &str,
+    to: &Pair,
 ) -> Result<(), StoreError> {
+    let to = Json(to.json());
     if tx.execute(REWRITE, &[&turn_id, &to]).await? > 0 {
         return Ok(());
     }
@@ -152,9 +286,17 @@ pub async fn correct(
         return Ok(());
     }
     let before = tx.query_opt(BEFORE, &[&turn_id, &conversation]).await?;
-    let (request, from): (Option<String>, Option<String>) =
-        before.map_or((None, None), |row| (row.get(0), row.get(1)));
-    let detail = Json(json!({"from": from, "to": to, "request": request}));
+    let (request, from): (Option<String>, Option<Value>) = match before {
+        Some(row) => {
+            let (how, what): (Option<String>, Option<String>) = (row.get(1), row.get(2));
+            (
+                Some(row.get(0)),
+                how.map(|how| json!({"how": how, "what": what})),
+            )
+        }
+        None => (None, None),
+    };
+    let detail = Json(json!({"from": from, "to": to.0, "request": request}));
     tx.execute(CORRECT, &[&conversation, &uid, &said, &detail])
         .await?;
     Ok(())
@@ -177,14 +319,25 @@ pub async fn note(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     let ids: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
     let lines = rows.iter().map(|row| {
         let said = short(row.get(1));
-        let to: &str = row.get(3);
+        let (from, to) = (sorted(row.get(2)), sorted(row.get(3)));
+        let to = to.expect("a correction names what the person meant");
+        let meant = match from
+            .as_ref()
+            .map(|from| (from.how != to.how, from.what != to.what))
+        {
+            Some((true, false)) => format!("They meant {} (only the method changed).", to.read()),
+            Some((false, true)) => format!("They meant {} (only the target changed).", to.read()),
+            _ => format!("They meant {}.", to.read()),
+        };
         match row.get::<_, Option<&str>>(4) {
             Some(content) => {
-                let from = row.get::<_, Option<&str>>(2).unwrap_or("no kind");
+                let from = from.map_or_else(|| "plain talk".to_owned(), |from| from.read());
                 let request = short(super::words(content));
-                format!("- \"{request}\" was sorted as {from}. The person said: \"{said}\". They meant {to}.")
+                format!(
+                    "- \"{request}\" was sorted as {from}. The person said: \"{said}\". {meant}"
+                )
             }
-            None => format!("- The person said: \"{said}\". They meant {to}."),
+            None => format!("- The person said: \"{said}\". {meant}"),
         }
     });
     let content = iter::once(NOTE.to_owned())
@@ -192,6 +345,11 @@ pub async fn note(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
         .collect::<Vec<_>>()
         .join("\n");
     super::insert_note(tx, turn, &content, json!({"kinds": ids})).await
+}
+
+/// A pair of a correction's `detail`; JSON null (no earlier request, or one that named nothing) is none.
+fn sorted(detail: Option<Json<Value>>) -> Option<Sorted> {
+    detail.and_then(|Json(value)| serde_json::from_value(value).ok())
 }
 
 /// One line of at most `SHOWN` characters.
@@ -212,34 +370,96 @@ pub async fn label(tx: &Transaction<'_>, uid: &str, phrase: &str) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::fs;
     use std::path::Path;
 
     use super::*;
 
+    const PART_MAX: usize = 1_500;
+
+    fn files(folder: &str) -> BTreeSet<String> {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../library/workflows")
+            .join(folder);
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+            .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
+            .collect()
+    }
+
     #[test]
-    fn the_table_loads_with_unique_keys_and_skills_that_exist() {
-        let kinds = &table().kinds;
-        assert_eq!(kinds.len(), 18);
-        let keys: BTreeSet<_> = kinds.iter().map(|k| k.key.as_str()).collect();
-        assert_eq!(keys.len(), kinds.len());
-        let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills");
-        for kind in kinds {
-            assert!(!kind.phrase.is_empty(), "{}", kind.key);
+    fn keys_are_unique_and_every_key_has_a_part_and_every_part_a_key() {
+        let table = table();
+        let how: BTreeSet<_> = table.how.iter().map(|how| how.key.clone()).collect();
+        let what: BTreeSet<_> = table.what.iter().map(|what| what.key.clone()).collect();
+        assert_eq!(how.len(), table.how.len());
+        assert_eq!(what.len(), table.what.len());
+        assert!(
+            how.is_disjoint(&what),
+            "a key names a method or a target, not both"
+        );
+        assert_eq!(how, files("how"));
+        assert_eq!(what, files("what"));
+        let parts = table
+            .how
+            .iter()
+            .map(|how| (&how.key, how.part))
+            .chain(table.what.iter().map(|what| (&what.key, what.part)));
+        for (key, part) in parts {
+            assert!(!part.is_empty(), "{key} has no text after its front matter");
             assert!(
-                kind.route != Route::Answer || kind.skills.is_empty(),
-                "{} answers under the base rules and holds no skills",
-                kind.key
+                part.chars().count() <= PART_MAX,
+                "{key} is longer than {PART_MAX} characters"
             );
-            for skill in &kind.skills {
-                let file = skills.join(skill).join("SKILL.md");
+        }
+    }
+
+    #[test]
+    fn every_method_and_target_has_english_and_korean_words() {
+        let table = table();
+        for how in &table.how {
+            for code in ["en", "ko"] {
+                let phrases = &how.label[code];
+                assert_eq!(
+                    phrases.with.matches("{what}").count(),
+                    1,
+                    "{} {code}",
+                    how.key
+                );
                 assert!(
-                    file.is_file(),
-                    "{} names {skill}, which has no SKILL.md",
-                    kind.key
+                    !phrases.alone.is_empty() && !phrases.alone.contains("{what}"),
+                    "{} {code}",
+                    how.key
                 );
             }
         }
-        assert_eq!(get("tidy-up").map(|k| k.phrase.as_str()), Some("Tidy up"));
-        assert!(get("not-a-kind").is_none());
+        for what in &table.what {
+            for code in ["en", "ko"] {
+                assert!(!what.label[code].is_empty(), "{} {code}", what.key);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pair_is_built_from_keys_and_read_in_the_language_of_the_person() {
+        let table = table();
+        let (how, what) = (&table.how[0], &table.what[0]);
+        assert!(Pair::of("not-a-method", None).is_none());
+        assert!(Pair::of(&how.key, Some("not-a-target")).is_none());
+        let pair = Pair::of(&how.key, Some(&what.key)).unwrap();
+        assert_eq!(
+            pair.label(Language::English),
+            how.label["en"].with.replace("{what}", &what.label["en"])
+        );
+        assert_eq!(
+            pair.label(Language::Korean),
+            how.label["ko"].with.replace("{what}", &what.label["ko"])
+        );
+        // A language the table has no words for reads as English.
+        assert_eq!(pair.label(Language::Russian), pair.label(Language::English));
+        let alone = Pair::of(&how.key, None).unwrap();
+        assert_eq!(alone.label(Language::Korean), how.label["ko"].alone);
     }
 }

@@ -457,7 +457,7 @@ mod tests {
             let tools = Tools::host(&needs);
             if kind == Kind::App { assert_eq!(tools.step("not_a_tool"), Step::Other); }
             assert_eq!(tools.hosts("kind"), kind == Kind::App);
-            if kind == Kind::App { assert!(tools.run("kind", &json!({"kind": "mend-socks"}), "c").await["error"].as_str().unwrap().contains("mend-socks")); }
+            if kind == Kind::App { assert!(tools.run("kind", &json!({"how": "mend-socks"}), "c").await["error"].as_str().unwrap().contains("mend-socks")); }
             for tool in tools.engine_tools() {
                 let step = tools.step(&tool.name).as_str().to_owned();
                 if let Some(prev) = found.insert(tool.name, step.clone()) { assert_eq!(prev, step); }

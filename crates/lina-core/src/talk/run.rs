@@ -31,7 +31,7 @@ use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
-use crate::talk::kinds::{self, Kind as RequestKind, Route as KindRoute};
+use crate::talk::kinds::{self, Pair};
 use crate::talk::running::Running;
 use crate::talk::split::{Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
@@ -45,6 +45,7 @@ use crate::wire::lines::{self, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
+use crate::world::voice::checks::{Language, language};
 
 pub struct Engine {
     pub program: PathBuf,
@@ -259,32 +260,30 @@ struct Stream<'a> {
     label: Label,
 }
 
-/// Whether and where the turn's reply carries its kind's label (lina#522): at most one reply of a turn does, and only
-/// where the agent commits. A goal card and an approval-floor card carry their own, and after a goal opened no later
+/// Whether and where the turn's reply carries the label of its pair (lina#522): at most one reply of a turn does, and
+/// only where the agent commits. A goal card and an approval-floor card carry their own, and after a goal opened no later
 /// reply of the turn carries one.
 enum Label {
     Pending {
-        /// The kind the turn named last, and whether a reading came with it.
-        named: Option<(&'static RequestKind, bool)>,
+        /// The pair the turn named last, and whether a reading came with it.
+        named: Option<(Pair, bool)>,
         /// A call that does more than look something up started.
         worked: bool,
     },
     Carded,
     Given {
         uid: String,
-        phrase: &'static str,
+        phrase: String,
     },
 }
 
 impl Label {
-    fn owed(&self) -> Option<&'static str> {
+    fn owed(&self, said: Language) -> Option<String> {
         match self {
             Self::Pending {
-                named: Some((kind, reading)),
+                named: Some((pair, reading)),
                 worked,
-            } if *reading || (*worked && kind.route != KindRoute::Answer) => {
-                Some(kind.phrase.as_str())
-            }
+            } if *reading || *worked => Some(pair.label(said)),
             _ => None,
         }
     }
@@ -303,11 +302,14 @@ impl Label {
         };
         if call.name == "kind" {
             let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
-            if let Some(kind) = args["kind"].as_str().and_then(kinds::get) {
+            if let Some(pair) = args["how"]
+                .as_str()
+                .and_then(|how| Pair::of(how, args["what"].as_str()))
+            {
                 let reading = args["reading"]
                     .as_str()
                     .is_some_and(|r| !r.trim().is_empty());
-                *named = Some((kind, reading));
+                *named = Some((pair, reading));
             }
         }
     }
@@ -549,11 +551,12 @@ impl<'a> Stream<'a> {
                         self.running
                             .start(self.turn.conversation, answer, id.clone());
                     }
-                    let label = self.label.owed().filter(|_| self.scope.is_none());
-                    if let Some(phrase) = label {
+                    let said = language(super::words(&self.turn.content));
+                    let label = self.label.owed(said).filter(|_| self.scope.is_none());
+                    if let Some(phrase) = &label {
                         self.label = Label::Given {
                             uid: id.clone(),
-                            phrase,
+                            phrase: phrase.clone(),
                         };
                     }
                     msg_started(id, label)
@@ -1414,7 +1417,7 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
     }
 }
 
-fn msg_started(id: String, label: Option<&'static str>) -> Frame {
+fn msg_started(id: String, label: Option<String>) -> Frame {
     Frame::MessageStarted {
         id,
         pointer: None,

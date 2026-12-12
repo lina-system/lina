@@ -29,7 +29,7 @@ use crate::permissions::keep::{self, Place, Unkept};
 use crate::permissions::policy::{self, Roots, Rule, command, write};
 use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
-use crate::talk::kinds::{self, Sorted};
+use crate::talk::kinds;
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
 use crate::wire::landlock;
@@ -42,10 +42,6 @@ pub const CARD: &str = "This call did not run: it needs the person's yes. A card
 
 pub const ASKED: &str = "The question is now a card for the person, and their answer comes as a new message. Do not \
                          ask again. End the turn now.";
-
-/// An act on the approval floor asks first under every kind (lina#522), and the card shows which kind, so the card
-/// waits until the turn that holds a request of the person has named one.
-const NEEDS_KIND: &str = "This call did not run and no card was opened: an act on the approval floor needs the kind of the request first. Name it with kind, then make the same call again.";
 
 const UNKEPT: &str = "This call did not run: the core could not store its record of it.";
 
@@ -71,12 +67,10 @@ const DONE: &str = "UPDATE talk.tool_calls SET state = 'done'
 const UNKNOWN: &str =
     "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
 
-/// What the stored grants and the turn's kind decide for a call that asks the person.
+/// What the stored grants decide for a call that asks the person.
 enum Granted {
     Yes,
     Carded,
-    /// On the approval floor, in a turn that holds a request of the person and has named no kind: no card is opened.
-    NeedsKind,
 }
 
 pub struct Host<'a> {
@@ -376,9 +370,6 @@ impl Host<'_> {
             Ok(Granted::Carded) => Verdict::Block {
                 reason: CARD.to_owned(),
             },
-            Ok(Granted::NeedsKind) => Verdict::Block {
-                reason: NEEDS_KIND.to_owned(),
-            },
             Err(error) => {
                 report(&error);
                 Verdict::Block {
@@ -411,7 +402,6 @@ impl Host<'_> {
                 {
                     Ok(Granted::Yes) => self.tools.run(&call.tool, &arguments, &call.call).await,
                     Ok(Granted::Carded) => json!({"error": CARD}),
-                    Ok(Granted::NeedsKind) => json!({"error": NEEDS_KIND}),
                     Err(error) => unkept(&error),
                 }
             }
@@ -441,9 +431,8 @@ impl Host<'_> {
     /// Yes when stored grants let the call through: one that lasts the conversation for each rule that asks about it
     /// on its `ssh` machine, one for this call, or, off the approval floor, one a yes to a question about this act
     /// gave (crate::permissions::ask::Act); either of the last two is used up. Else the call's card is opened, in the
-    /// same transaction, with the label of the kind the turn named when the card is on the approval floor. A turn that
-    /// holds a request of the person and has not named a kind gets no card. A turn that holds none (a routine, a todo
-    /// that went ahead, the end of a goal opened it) has nothing to sort, and its card carries no label.
+    /// same transaction, with the label of the pair the turn named when the card is on the approval floor and one is
+    /// named. Naming a pair never lets a call through or skips its card.
     async fn granted(
         &self,
         call: &str,
@@ -478,15 +467,11 @@ impl Host<'_> {
                     return Ok(Granted::Yes);
                 }
             }
-            let label = match on_floor && self.tools.hosts("kind") {
-                true => match kinds::named(tx, self.turn).await? {
-                    Sorted::Named(kind) => Some(kind.phrase.as_str()),
-                    Sorted::NoRequest => None,
-                    Sorted::Unnamed => return Ok(Granted::NeedsKind),
-                },
+            let label = match on_floor {
+                true => kinds::named_label(tx, self.turn).await?,
                 false => None,
             };
-            self.card(tx, call, name, arguments, question, label)
+            self.card(tx, call, name, arguments, question, label.as_deref())
                 .await?;
             Ok(Granted::Carded)
         })
