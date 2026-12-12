@@ -2,28 +2,34 @@
 
 use std::time::SystemTime;
 
-use tokio_postgres::types::ToSql;
+use serde_json::{Value, json};
+use tokio_postgres::types::{Json, ToSql};
 
+use crate::permissions::words;
 use crate::store::{StoreError, Transaction};
 
+/// What waits on the owner, one push for each: its tag, its item, since when, and what the message says of it.
+const ASKED: &str = "SELECT 'todo:' || i.item_id, i.item_id::text, floor(extract(epoch FROM i.since))::bigint, i.title,
+        coalesce(a.name, i.agent) || coalesce(' · ' || g.title, ''), w.approval, w.recommend
+    FROM goals.items i
+    LEFT JOIN world.agent_list a ON a.id = i.agent
+    LEFT JOIN goals.goals g ON g.goal_id = i.goal_id
+    LEFT JOIN goals.todos w ON w.todo_id = i.item_id
+    WHERE i.on_person
+    ORDER BY 1";
+/// The messages owed now, as `wanted(tag, message)` from the arrays `$1` and `$2`.
 macro_rules! wanted {
-    () => {
-        "WITH asked AS (
-            SELECT 'todo:' || i.item_id AS tag, i.item_id::text AS target,
-                   floor(extract(epoch FROM i.since))::bigint AS at, i.title,
-                   coalesce(a.name, i.agent) || coalesce(' · ' || g.title, '') AS body
-            FROM goals.items i
-            LEFT JOIN world.agent_list a ON a.id = i.agent
-            LEFT JOIN goals.goals g ON g.goal_id = i.goal_id
-            WHERE i.on_person),
-        wanted AS (
-            SELECT tag, json_build_object('v', 1, 'type', 'show', 'tag', tag, 'kind', 'ask', 'target', target,
-                'at', at,
-                'title', CASE WHEN length(title) <= 300 THEN title ELSE left(title, 299) || '…' END,
-                'body', CASE WHEN length(body) <= 300 THEN body ELSE left(body, 299) || '…' END)::text AS message
-            FROM asked) "
+    ($tags:literal, $messages:literal) => {
+        concat!(
+            "WITH wanted AS (SELECT * FROM unnest(",
+            $tags,
+            "::text[], ",
+            $messages,
+            "::text[]) AS w(tag, message)) "
+        )
     };
 }
+const MOST: usize = 300;
 
 const SUBSCRIBE: &str =
     "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth, expires_at)
@@ -34,13 +40,13 @@ const REFRESH: &str =
     WHERE endpoint = $1 RETURNING subscription_id";
 /// Seed a new device with already-open items so it only gets changes from now on.
 const SEED: &str = concat!(
-    wanted!(),
+    wanted!("$2", "$3"),
     "INSERT INTO public.pushes (subscription_id, tag, message) SELECT $1, tag, message FROM wanted"
 );
 const UNSUBSCRIBE: &str = "DELETE FROM public.push_subscriptions WHERE endpoint = $1";
 const EXPIRE: &str = "DELETE FROM public.push_subscriptions WHERE expires_at <= now()";
 const OWED: &str = concat!(
-    wanted!(),
+    wanted!("$1", "$2"),
     "SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, w.tag, w.message, false AS close
     FROM public.push_subscriptions s CROSS JOIN wanted w
     LEFT JOIN public.pushes p ON p.subscription_id = s.subscription_id AND p.tag = w.tag
@@ -72,6 +78,37 @@ pub struct Owed {
     pub close: bool,
 }
 
+/// The push each open item owes, by tag. An approval's title is its words (lina#323), which the device shows as
+/// written (`worded`); a question's title is the question, and its recommended option comes with it.
+async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), StoreError> {
+    let cut = |text: String| match text.char_indices().nth(MOST) {
+        Some(_) => text.chars().take(MOST - 1).chain(['\u{2026}']).collect(),
+        None => text,
+    };
+    let mut wanted = (Vec::new(), Vec::new());
+    for row in tx.query(ASKED, &[]).await? {
+        let (tag, target, at, title, body): (String, String, i64, String, String) =
+            (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
+        let words = row
+            .get::<_, Option<Json<Value>>>(5)
+            .and_then(|Json(a)| words::of_approval(&a));
+        let recommend = row
+            .get::<_, Option<String>>(6)
+            .filter(|r| !r.is_empty() && words.is_none());
+        let mut message = json!({"v": 1, "type": "show", "tag": tag, "kind": "ask", "target": target, "at": at,
+            "title": cut(words.as_ref().map_or(title, |w| w.text.clone())), "body": cut(body)});
+        if words.is_some() {
+            message["worded"] = json!(true);
+        }
+        if let Some(recommend) = recommend {
+            message["recommend"] = json!(cut(recommend));
+        }
+        wanted.0.push(tag);
+        wanted.1.push(message.to_string());
+    }
+    Ok(wanted)
+}
+
 pub async fn push_subscribe(
     tx: &Transaction<'_>,
     endpoint: &str,
@@ -82,7 +119,8 @@ pub async fn push_subscribe(
     let values: [&(dyn ToSql + Sync); 4] = [&endpoint, &p256dh, &auth, &expires];
     if let Some(row) = tx.query_opt(SUBSCRIBE, &values).await? {
         let id: String = row.get(0);
-        tx.execute(SEED, &[&id]).await?;
+        let (tags, messages) = wanted(tx).await?;
+        tx.execute(SEED, &[&id, &tags, &messages]).await?;
         return Ok((id, true));
     }
     Ok((tx.query_one(REFRESH, &values).await?.get(0), false))
@@ -94,8 +132,9 @@ pub async fn push_unsubscribe(tx: &Transaction<'_>, endpoint: &str) -> Result<bo
 
 pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
     tx.execute(EXPIRE, &[]).await?;
+    let (tags, messages) = wanted(tx).await?;
     Ok(tx
-        .query(OWED, &[])
+        .query(OWED, &[&tags, &messages])
         .await?
         .iter()
         .map(|row| Owed {
