@@ -243,6 +243,8 @@ flowchart LR
 
 ## 노드와 워커
 
+The current design fixes the number of slots per tier on each container-slot node. The core picks the smallest free slot that fits each task. When the server hardware is upgraded, review whether the core should allocate a slot of the required tier on demand. The core would use only unreserved resources within the limits the owner approved for that node.
+
 ```mermaid
 flowchart LR
   subgraph own["소유자 기기 · 노드 아님"]
