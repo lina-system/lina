@@ -25,9 +25,13 @@ impl Options {
                 .map_or((long, None), |(n, v)| (n, Some(v)));
             return self.no_action_long.contains(&name) && value.is_none_or(|v| v != "false");
         }
+        // Up to the letter that takes a value, whose rest of the cluster is that value.
         let letters = word.strip_prefix('-').unwrap_or_default();
-        letters.chars().any(|c| self.no_action_short.contains(c))
-            && letters
+        let options = letters
+            .find(|c| self.short_values.contains(c))
+            .map_or(letters, |i| &letters[..i]);
+        options.chars().any(|c| self.no_action_short.contains(c))
+            && options
                 .chars()
                 .all(|c| self.short_flags.contains(c) || self.no_action_short.contains(c))
     }
@@ -62,7 +66,8 @@ impl Options {
 
     /// Whether the option `word` takes the next word as its value: `None` when the table does not know it. `--name=value`
     /// takes none, and neither does a `--no-name` the table does not name, which turns a flag off. A cluster of one-letter options (`-vv`, `-rC`)
-    /// is read letter by letter: its letters before the last are flags, and the last says whether it takes the value.
+    /// is read letter by letter: flags, up to a letter that takes a value, which takes the rest of the cluster or else
+    /// the next word.
     pub(super) fn takes_value(&self, word: &str) -> Option<bool> {
         if let Some(long) = word.strip_prefix("--") {
             return if long.contains('=') {
@@ -74,16 +79,17 @@ impl Options {
             };
         }
         let letters = word.strip_prefix('-')?;
-        let last = letters.chars().last()?;
-        let head = &letters[..letters.len() - last.len_utf8()];
-        if !head.chars().all(|c| self.short_flags.contains(c)) {
-            return None;
+        let mut chars = letters.chars().peekable();
+        while let Some(c) = chars.next() {
+            if self.short_values.contains(c) {
+                // The rest of the cluster, if any, is the value (`-C/tmp/project`).
+                return Some(chars.peek().is_none());
+            }
+            if !self.short_flags.contains(c) {
+                return None;
+            }
         }
-        if self.short_values.contains(last) {
-            Some(true)
-        } else {
-            self.short_flags.contains(last).then_some(false)
-        }
+        Some(false)
     }
 }
 
@@ -102,6 +108,10 @@ pub(super) fn of(program: &str) -> &'static Options {
         "poetry" => &POETRY,
         "docker" => &DOCKER,
         "podman" => &PODMAN,
+        "gem" => &GEM,
+        "twine" => &TWINE,
+        "flit" => &FLIT,
+        "hatch" => &HATCH,
         "aws" => &AWS,
         "gcloud" => &GCLOUD,
         "az" => &AZ,
@@ -437,6 +447,66 @@ static PODMAN: Options = Options {
     short_flags: "Dhrv",
     no_action_long: &["help", "version"],
     no_action_short: "hv",
+};
+
+#[rustfmt::skip]
+static GEM: Options = Options {
+    long_values: &[
+        "config-file", "host", "key", "otp",
+    ],
+    long_flags: &[
+        "backtrace", "debug", "help", "norc", "quiet", "silent", "verbose", "version",
+    ],
+    short_values: "k",
+    short_flags: "Vhqv",
+    no_action_long: &["help", "version"],
+    no_action_short: "h",
+};
+
+#[rustfmt::skip]
+static TWINE: Options = Options {
+    long_values: &[
+        "cert", "client-cert", "comment", "config-file", "identity", "password", "repository", "repository-url",
+        "sign-with", "username",
+    ],
+    long_flags: &[
+        "attestations", "disable-progress-bar", "help", "no-color", "non-interactive", "sign", "skip-existing",
+        "verbose", "version",
+    ],
+    short_values: "cipru",
+    short_flags: "hsv",
+    no_action_long: &["help", "version"],
+    no_action_short: "h",
+};
+
+#[rustfmt::skip]
+static FLIT: Options = Options {
+    long_values: &[
+        "format", "ini-file", "pypirc", "repository",
+    ],
+    long_flags: &[
+        "debug", "help", "logo", "no-setup-py", "no-use-vcs", "setup-py", "use-vcs", "version",
+    ],
+    short_values: "f",
+    short_flags: "h",
+    no_action_long: &["help", "version"],
+    no_action_short: "h",
+};
+
+#[rustfmt::skip]
+static HATCH: Options = Options {
+    long_values: &[
+        "auth", "ca-cert", "cache-dir", "client-cert", "client-key", "config", "data-dir", "env", "option", "project",
+        "publisher", "repo", "user",
+    ],
+    long_flags: &[
+        "color", "help", "initialize-auth", "interactive", "no-color", "no-interactive", "no-prompt", "quiet",
+        "verbose", "version", "yes",
+    ],
+    short_values: "aeopru",
+    short_flags: "nqvy",
+    no_action_long: &["help", "version"],
+    no_action_short: "",
 };
 
 #[rustfmt::skip]

@@ -594,6 +594,10 @@ mod own_tests {
             ("poetry", "publish", "run publish"),
             ("docker", "push example/app:1", "ps push"),
             ("podman", "push example/app:1", "ps push"),
+            ("gem", "push app-1.0.gem", "list push"),
+            ("twine", "upload dist/app.whl", "check upload"),
+            ("flit", "publish", "build publish"),
+            ("hatch", "publish", "run publish"),
         ] {
             for r in reports(program) {
                 check(format!("{program} {publish} {r}"), "package_publish", false);
