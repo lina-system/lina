@@ -86,9 +86,12 @@ async function openLayout(page: Page, panel: boolean): Promise<void> {
 
 test.describe("chat layout", () => {
   test.use({ serviceWorkers: "block" });
-  for (const size of SIZES) {
-    for (const colorScheme of ["dark", "light"] as const) {
-      for (const panel of [false, true]) {
+  // lina#828 diagnostic only: the same cases in the same order, except that the first and the last trade places.
+  const cases = SIZES.flatMap((size) => (["dark", "light"] as const).flatMap((colorScheme) => [false, true].map((panel) => ({ size, colorScheme, panel }))));
+  [cases[0], cases[cases.length - 1]] = [cases[cases.length - 1], cases[0]];
+  {
+    {
+      for (const { size, colorScheme, panel } of cases) {
         test(`${size.name} ${colorScheme} panel ${panel ? "open" : "closed"}: one column, one agent edge, no overlap, the approval card docked above the composer`, async ({ page }, info) => {
           // lina#828 diagnostic only (branch test/828-diag, never merged): frame, scroll and button times after the scroll.
           await page.addInitScript(() => {
