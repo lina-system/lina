@@ -1,5 +1,7 @@
 # Built-in library
 
+> Architecture: [Built-in library](../ARCHITECTURE.md#built-in-library)
+
 `library/` holds LINA's certified built-in assets admitted through repository review and checks ([ARCHITECTURE.md](../ARCHITECTURE.md#built-in-library)). Nothing in `library/` is created or modified at runtime; owner settings and custom skills live in core storage.
 
 | Path | Contents |
@@ -11,7 +13,7 @@
 ## How assets load today
 
 - **Base rules.** Prepended by `lina-core` to the fixed leading prompt of conversation and goal sessions. Worker runs do not receive them today: the node builds the worker brief from the task, its guidance and the work kit (#163 moves workers onto a `lina-engine` bundle).
-- **Playbooks (conversation and goal sessions).** Conversation playbooks are scoped by agent role; routed playbooks load when the router picks their label (#537).
+- **Playbooks.** Today the core lists skills by agent role for conversations and supplies the library index to goal sessions. The [routing design](../docs/core/talk.md#two-axis-request-routing-and-kind-labels) uses the same playbook parts for all agents. On routed conversation turns only, `talk` combines the work target with the execution method and attaches the matching parts to the turn. The fixed prompt stays unchanged.
 - **Work kits (worker runs).** A work kit is assigned to a worker run from `library/skills/` by task kind (#538). No agent role rule applies to it, and `disable-model-invocation` is ignored on work-kit skills.
 - **Tools.** Ask the owner with `clarify` in conversation; in a worker run, blocking questions or unapproved approval-floor actions stop with `result: blocked`. Open sibling skills with `skill_view` (or a local path inside a run), track steps with `checklist`, and search transcripts with `search`/`open`.
 - **Subagents.** Subagent findings are data only; `lina-core` enforces limits and judges completion.

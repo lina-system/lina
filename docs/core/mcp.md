@@ -1,5 +1,7 @@
 # MCP servers
 
+> Architecture: [Optional extensions (connectors, plugins, and custom skills)](../../ARCHITECTURE.md#optional-extensions-connectors-plugins-and-custom-skills)
+
 MCP servers are optional external tool extensions ([ARCHITECTURE.md](../../ARCHITECTURE.md#optional-extensions-connectors-plugins-and-custom-skills)). Today, `crates/lina-core/src/wire/servers.rs` loads server definitions from `LINA_HOME/mcp.json` (`mcpServers` object) and passes only the servers listed on the agent (`lina-core agent set --mcp-servers <name,name>`) in the engine `open` frame. Malformed or missing entries are logged and omitted without aborting the turn.
 
 ## Configuration fields (`LINA_HOME/mcp.json`)
