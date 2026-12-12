@@ -403,3 +403,54 @@ async fn a_runs_line_in_the_item_read_is_its_state_and_its_line_in_the_persons_l
         }
     }
 }
+
+// The person's message to a goal reaches the goal's session at its next turn; the session changes the plan from it, and
+// the next run is given the changed brief, not the one before it (lina#793).
+#[tokio::test]
+async fn a_message_to_the_goal_changes_the_brief_its_next_run_is_given() {
+    const FIRST: &str = "Collect five chair vendors.";
+    const SAID: &str = "Only vendors that ship to Berlin, please.";
+    const REVISED: &str = "Collect five chair vendors that ship to Berlin.";
+    let add = |brief: &str| json!({"title": "Collect vendors", "purpose": "Collect the vendors the person asked for", "done_when": "RESULT.md names notes.md", "kind": "other", "brief": brief});
+    let narrowed = json!({"drop": [{"task": 1, "why": "The person narrowed it to Berlin."}], "add": [add(REVISED)]});
+    let m = keyed(vec![
+        ("goal", call("plan", json!({"add": [add(FIRST)]}))),
+        ("goal", text("The plan is set.")),
+        ("goal", call("plan", narrowed)),
+        ("goal", text("The next run looks only at Berlin.")),
+    ]);
+    let (db, s) = store("brief_goal_talk").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
+    let core = driver(&db, &m);
+    let r = Runner::new(&core, &tok);
+    answered(&m, &s, conv, 2).await;
+
+    talk_item(&core, goal.0, SAID).await;
+    answered(&m, &s, conv, 4).await;
+    let turn = messages(&asked(&m, "goal")[2]);
+    assert!(turn.iter().any(|x| content(x).contains(SAID)), "{turn:?}");
+
+    let given = r.take().await;
+    assert!(
+        given.brief.contains(REVISED) && !given.brief.contains(FIRST),
+        "{}",
+        given.brief
+    );
+    assert!(
+        r.poll().await.is_none(),
+        "the dropped task's run was cancelled"
+    );
+    assert!(
+        asked(&m, "app").is_empty(),
+        "the chat's model never read it"
+    );
+    let chat = history(&core, "/agents/alpha/talk").await;
+    let lines: Vec<&Value> = chat.iter().filter(|x| x["text"] == SAID).collect();
+    assert_eq!(lines.len(), 1, "{chat:?}");
+    let to_goal = json!({"kind": "item", "id": goal.0.to_string()});
+    assert_eq!(
+        (&lines[0]["role"], &lines[0]["ref"]),
+        (&json!("user"), &to_goal)
+    );
+}
