@@ -428,6 +428,28 @@ struct Planned {
 }
 /// A goal whose session planned one task with FIRST and said so; no run is taken yet.
 async fn planned(name: &str, later: impl FnOnce(GoalId) -> Vec<(&'static str, Reply)>) -> Planned {
+    planned_by(name, session, later).await
+}
+/// Replies of the goal's session to a request that carries the person's message, kept apart from its other wakes.
+fn said_key(req: &Request) -> &'static str {
+    match session(req) {
+        "goal" if req.body["messages"].to_string().contains(SAID) => "said",
+        other => other,
+    }
+}
+fn said_asks(m: &Magpie) -> Vec<String> {
+    let last = |r: &Request| messages(r).last().map(content).unwrap_or_default();
+    m.requests()
+        .iter()
+        .filter(|r| said_key(r) == "said")
+        .map(last)
+        .collect()
+}
+async fn planned_by(
+    name: &str,
+    key: fn(&Request) -> &'static str,
+    later: impl FnOnce(GoalId) -> Vec<(&'static str, Reply)>,
+) -> Planned {
     let (db, s) = store(name).await;
     let (_, tok) = invite_join(&s, "box").await;
     let (goal, conv, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
@@ -436,7 +458,7 @@ async fn planned(name: &str, later: impl FnOnce(GoalId) -> Vec<(&'static str, Re
         ("goal", text("The plan is set.")),
     ];
     replies.extend(later(goal));
-    let m = keyed(replies);
+    let m = Magpie::keyed(key, replies);
     let core = driver(&db, &m);
     let r = Runner::new(&core, &tok);
     answered(&m, &s, conv, 2).await;
@@ -612,12 +634,12 @@ async fn tasks_now(s: &Store, goal: GoalId) -> Vec<(i32, String, String)> {
 async fn resent_after_a_failed_turn_the_same_id_opens_nothing_and_a_repeated_plan_queues_the_task_twice()
  {
     let later = |_| {
-        let mut r = vec![("goal", call("plan", narrowed()))];
-        r.extend((0..4).map(|_| ("goal", text(""))));
-        r.extend([("goal", call("plan", narrowed())), ("goal", text(ANSWER))]);
+        let mut r = vec![("said", call("plan", narrowed()))];
+        r.extend((0..4).map(|_| ("said", text(""))));
+        r.extend([("said", call("plan", narrowed())), ("said", text(ANSWER))]);
         r
     };
-    let p = planned("evidence_resend", later).await;
+    let p = planned_by("evidence_resend", said_key, later).await;
     let id = Uuid::new_v4();
     let first = talk_item_stream(&p.core, p.goal.0, SAID, Some(id)).await;
     assert!(first.contains("event: error"), "{first}");
@@ -643,8 +665,8 @@ async fn resent_after_a_failed_turn_the_same_id_opens_nothing_and_a_repeated_pla
     assert_eq!(one, [(1, "dropped"), (2, "planned")]);
 
     talk_item_stream(&p.core, p.goal.0, SAID, None).await;
-    answered(&p.m, &p.s, p.conv, 9).await;
-    let digest = content(&messages(&asked(&p.m, "goal")[7])[0]);
+    wait_settled(&p.s, p.conv).await;
+    let digest = said_asks(&p.m).join("\n---\n");
     let tasks = tasks_now(&p.s, p.goal).await;
     let states: Vec<_> = tasks.iter().map(|(n, st, _)| (*n, st.as_str())).collect();
     assert_eq!(
