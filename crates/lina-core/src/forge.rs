@@ -1233,6 +1233,7 @@ fn cause(error: &CommitError) -> String {
         CommitError::Forge(ForgeError::Io(error)) => format!("git did not run: {}", error.kind()),
         CommitError::Forge(ForgeError::Missing) => "the repository has no such version".to_owned(),
         CommitError::Forge(ForgeError::NoRepository(_)) => "repository missing".to_owned(),
+        CommitError::Forge(ForgeError::Stale(_)) => "the file changed since it was read".to_owned(),
         CommitError::Staged(error) => format!("a staged file cannot be read: {}", error.kind()),
         CommitError::Store(_) => "the store did not take the commit".to_owned(),
     }
