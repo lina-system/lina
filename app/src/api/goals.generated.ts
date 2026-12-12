@@ -4,14 +4,30 @@
  */
 
 export interface paths {
-    "/agents/{agent}/automations": {
+    "/desk/accept": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["listAutomations"];
+        get?: never;
+        put?: never;
+        post: operations["acceptDeskFile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/desk/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getDeskDiff"];
         put?: never;
         post?: never;
         delete?: never;
@@ -20,39 +36,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/agents/{agent}/automations/{id}": {
+    "/desk/file": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["getDeskFile"];
+        put: operations["putDeskFile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/desk/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getDeskHistory"];
         put?: never;
         post?: never;
-        delete: operations["removeAutomation"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/agents/{agent}/automations/{id}/pause": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["pauseAutomation"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/agents/{agent}/automations/{id}/resume": {
+    "/desk/large-file": {
         parameters: {
             query?: never;
             header?: never;
@@ -61,30 +77,30 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["resumeAutomation"];
+        post: operations["saveDeskLargeFile"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/agents/{agent}/automations/{id}/run": {
+    "/desk/lookup": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["getDeskLookup"];
         put?: never;
-        post: operations["runAutomation"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/decisions/{id}/undo": {
+    "/desk/restore": {
         parameters: {
             query?: never;
             header?: never;
@@ -93,7 +109,39 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["undoDecision"];
+        post: operations["restoreDeskFile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/desk/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["searchDesk"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/desk/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getDeskTree"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -212,54 +260,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/notices": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["listNotices"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/notices/{id}/read": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["markNoticeRead"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/notices/read": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["markNoticesRead"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/reports": {
         parameters: {
             query?: never;
@@ -343,23 +343,26 @@ export interface components {
             command: boolean;
             text: string;
         };
-        Automation: {
-            fires: {
-                at: number;
-                missed: number;
-                slot: number;
-                /** Format: uuid */
-                turn: string;
-            }[];
+        Artifact: {
+            commit: string | null;
             /** Format: uuid */
-            id: string;
+            goal: string;
             /** @enum {string} */
-            kind: "routine";
-            name: string;
-            next_run: number | null;
-            /** @enum {string} */
-            state: "on" | "off";
-            when: string;
+            kind: "draft" | "final";
+            path: string;
+            repo: string;
+            /** Format: uuid */
+            run: string;
+            /** Format: uuid */
+            task: string;
+        };
+        ArtifactLookup: {
+            artifacts: components["schemas"]["Artifact"][];
+            goals: string[];
+            path: string;
+            repo: string;
+            runs: string[];
+            tasks: string[];
         };
         CoreReport: {
             agent: string;
@@ -388,6 +391,74 @@ export interface components {
             title: string;
             updatedAt: number;
             version: number;
+        };
+        DeskAccept: {
+            path: string;
+            repo: string;
+        };
+        DeskArea: {
+            area: string;
+            repos: components["schemas"]["DeskRepo"][];
+        };
+        DeskAuthor: {
+            /** @enum {string} */
+            kind: "person" | "agent";
+            name: string;
+        };
+        DeskCommit: {
+            commit: string;
+        };
+        DeskDiff: {
+            diff: string;
+        };
+        DeskEntry: {
+            changed_at: number;
+            changed_by?: components["schemas"]["DeskAuthor"];
+            goal?: components["schemas"]["DeskGoal"];
+            /** @enum {string} */
+            kind: "folder" | "file";
+            path: string;
+            size?: number;
+        };
+        DeskGoal: {
+            /** Format: uuid */
+            id: string;
+            started_at: number;
+            /** @enum {string} */
+            state: "open" | "done";
+            title: string;
+        };
+        DeskHistory: {
+            versions: components["schemas"]["DeskVersion"][];
+        };
+        DeskHit: {
+            line: number | null;
+            path: string;
+            repo: string;
+            text: string | null;
+        };
+        DeskRepo: {
+            entries: components["schemas"]["DeskEntry"][];
+            repo: string;
+        };
+        DeskRestore: {
+            commit: string;
+            path: string;
+            repo: string;
+        };
+        DeskSearch: {
+            hits: components["schemas"]["DeskHit"][];
+        };
+        DeskTree: {
+            areas: components["schemas"]["DeskArea"][];
+            brain?: components["schemas"]["DeskRepo"];
+            inbox: components["schemas"]["DeskRepo"];
+        };
+        DeskVersion: {
+            at: number;
+            author: components["schemas"]["DeskAuthor"];
+            commit: string;
+            message: string;
         };
         Error: {
             error: {
@@ -462,6 +533,10 @@ export interface components {
             size: number;
             url: string;
         };
+        LargeFileAsk: {
+            sha256: string;
+            size: number;
+        };
         NewArea: {
             area: string;
         };
@@ -473,26 +548,6 @@ export interface components {
         };
         NewTitle: {
             title: string;
-        };
-        Notice: {
-            agent: string;
-            at: number;
-            data: Record<string, unknown> | null;
-            /** Format: uuid */
-            id: string;
-            /** Format: uuid */
-            item_id: string | null;
-            /** @enum {string} */
-            kind: "word" | "secret_write" | "tool_failing" | "channel_failing" | "channel_silent";
-            read: boolean;
-            sentence: string;
-        };
-        NoticeList: {
-            notices: components["schemas"]["Notice"][];
-            unread: number;
-        };
-        NoticeUnread: {
-            unread: number;
         };
         ReportVersion: {
             at: number;
@@ -597,18 +652,78 @@ export interface components {
                 options: string[];
                 reason: string;
                 recommend?: string;
+                /** @description It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal's session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts. */
+                went_ahead: boolean;
             };
         };
-        Undone: {
-            /** Format: int64 */
-            decision: number;
-            /** Format: int64 */
-            undone_by: number;
+        Upload: {
+            expires_at: number;
+            headers: {
+                [key: string]: string;
+            };
+            url: string;
         };
     };
     responses: {
+        Committed: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["DeskCommit"];
+            };
+        };
         /** @description Error */
         ErrorResponse: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description A forge failure. On 502 the code is missing_repository when the forge has no repository of that name and the core cannot make one there, and forge_error when the forge cannot be reached. */
+        ForgeError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        NotOwnerDevice: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        StoreError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        Unauthorized: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        UnknownRepo: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        UnknownRepoOrFile: {
             headers: {
                 [name: string]: unknown;
             };
@@ -623,6 +738,8 @@ export interface components {
         Client: "web" | "desktop" | "mobile" | "glasses" | "telegram" | "terminal";
         Id: string;
         IfNoneMatch: string;
+        Path: string;
+        Repo: string;
     };
     requestBodies: never;
     headers: {
@@ -632,13 +749,44 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    listAutomations: {
+    acceptDeskFile: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                agent: string;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeskAccept"];
             };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactLookup"];
+                };
+            };
+            400: components["responses"]["ForgeError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["UnknownRepo"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getDeskDiff: {
+        parameters: {
+            query: {
+                from: string;
+                path: components["parameters"]["Path"];
+                repo: components["parameters"]["Repo"];
+                to: string;
+            };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -648,46 +796,25 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        automations: components["schemas"]["Automation"][];
-                    };
+                    "application/json": components["schemas"]["DeskDiff"];
                 };
             };
-            401: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
+            400: components["responses"]["ForgeError"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["UnknownRepoOrFile"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
         };
     };
-    removeAutomation: {
+    getDeskFile: {
         parameters: {
-            query?: never;
+            query: {
+                commit?: string;
+                path: components["parameters"]["Path"];
+                repo: components["parameters"]["Repo"];
+            };
             header?: never;
-            path: {
-                agent: string;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: components["responses"]["ErrorResponse"];
-            403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
-        };
-    };
-    pauseAutomation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                agent: string;
-                id: string;
-            };
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -697,22 +824,53 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Automation"];
+                    "*/*": string;
+                    "application/vnd.lina.large-file+json": components["schemas"]["LargeFile"];
                 };
             };
-            401: components["responses"]["ErrorResponse"];
-            403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
+            400: components["responses"]["ForgeError"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["UnknownRepoOrFile"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+            503: components["responses"]["ForgeError"];
         };
     };
-    resumeAutomation: {
+    putDeskFile: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                agent: string;
-                id: string;
+            query: {
+                path: components["parameters"]["Path"];
+                repo: components["parameters"]["Repo"];
             };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            200: components["responses"]["Committed"];
+            400: components["responses"]["ForgeError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["UnknownRepo"];
+            413: components["responses"]["ForgeError"];
+            422: components["responses"]["ForgeError"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+        };
+    };
+    getDeskHistory: {
+        parameters: {
+            query: {
+                path: components["parameters"]["Path"];
+                repo: components["parameters"]["Repo"];
+            };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -722,22 +880,60 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Automation"];
+                    "application/json": components["schemas"]["DeskHistory"];
                 };
             };
-            401: components["responses"]["ErrorResponse"];
-            403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
+            400: components["responses"]["ForgeError"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["UnknownRepoOrFile"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
         };
     };
-    runAutomation: {
+    saveDeskLargeFile: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                agent: string;
-                id: string;
+            query: {
+                path: components["parameters"]["Path"];
+                repo: components["parameters"]["Repo"];
             };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LargeFileAsk"];
+            };
+        };
+        responses: {
+            200: components["responses"]["Committed"];
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Upload"];
+                };
+            };
+            400: components["responses"]["ForgeError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["UnknownRepo"];
+            413: components["responses"]["ForgeError"];
+            422: components["responses"]["ForgeError"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+            503: components["responses"]["ForgeError"];
+        };
+    };
+    getDeskLookup: {
+        parameters: {
+            query: {
+                path: components["parameters"]["Path"];
+                repo: components["parameters"]["Repo"];
+            };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -747,21 +943,44 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Automation"];
+                    "application/json": components["schemas"]["ArtifactLookup"];
                 };
             };
-            401: components["responses"]["ErrorResponse"];
-            403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
+            400: components["responses"]["ForgeError"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["UnknownRepo"];
+            500: components["responses"]["StoreError"];
         };
     };
-    undoDecision: {
+    restoreDeskFile: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                id: number;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeskRestore"];
             };
+        };
+        responses: {
+            200: components["responses"]["Committed"];
+            400: components["responses"]["ForgeError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["UnknownRepoOrFile"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+        };
+    };
+    searchDesk: {
+        parameters: {
+            query: {
+                q: string;
+            };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -771,14 +990,35 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Undone"];
+                    "application/json": components["schemas"]["DeskSearch"];
                 };
             };
-            401: components["responses"]["ErrorResponse"];
-            403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
-            500: components["responses"]["ErrorResponse"];
+            400: components["responses"]["ForgeError"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+        };
+    };
+    getDeskTree: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskTree"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
         };
     };
     listItems: {
@@ -1025,83 +1265,6 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
-            500: components["responses"]["ErrorResponse"];
-        };
-    };
-    listNotices: {
-        parameters: {
-            query?: {
-                before?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NoticeList"];
-                };
-            };
-            401: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
-            500: components["responses"]["ErrorResponse"];
-        };
-    };
-    markNoticeRead: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Notice"];
-                };
-            };
-            401: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
-            500: components["responses"]["ErrorResponse"];
-        };
-    };
-    markNoticesRead: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    /** Format: uuid */
-                    through: string;
-                };
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NoticeUnread"];
-                };
-            };
-            401: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };

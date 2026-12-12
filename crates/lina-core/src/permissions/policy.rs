@@ -470,7 +470,7 @@ mod tests {
     fn asked(tool: &str, args: Value, tier: Tier, targets: Option<&[String]>) -> Ask {
         Ask {
             id: "a1".into(), call: "call_1".into(), tool: tool.into(),
-            arguments: args.as_object().unwrap().clone(), tier, targets: targets.map(<[String]>::to_vec), server: None,
+            arguments: args.as_object().unwrap().clone(), tier, targets: targets.map(<[String]>::to_vec), server: None, subagent: false,
         }
     }
     fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }

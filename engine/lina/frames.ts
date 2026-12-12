@@ -23,14 +23,19 @@ export type McpServerSpec = { name: string; timeout_ms?: number } & (
 	| { url: string; headers?: Record<string, string> }
 );
 
+/** The core's limits on the subagents of one turn: how deep they nest, how many run at once, and how many model requests one and all may make. */
+export interface SubagentLimits { depth: number; at_once: number; answers: number; turn_requests: number }
+/** An agent the core gives for `task` to offer: its prompt is the role text of the subagent's block. */
+export interface AgentSpec { name: string; description: string; prompt: string }
+
 export interface OpenFrame {
 	type: "open"; version: number; system_prompt: string; tools: HostToolSpec[]; models: ModelSpec[];
 	model: string; effort: Effort; session: string; mcp_servers: McpServerSpec[]; tool_limit: number;
-	env: Record<string, string>; ended_lines: number;
+	env: Record<string, string>; ended_lines: number; subagents: SubagentLimits; agents: AgentSpec[];
 }
 
-export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[] }
-export interface RetryFrame { type: "retry"; images?: false }
+export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[]; may_end_empty?: boolean }
+export interface RetryFrame { type: "retry"; images?: false; may_end_empty?: boolean }
 export interface ToolResultFrame { type: "tool_result"; id: string; text: string; is_error: boolean }
 export interface VerdictFrame { type: "verdict"; id: string; verdict: "allow" | "block"; reason?: string }
 export interface MaskedFrame { type: "masked"; id: string; texts: string[] }
@@ -39,7 +44,7 @@ export type CoreFrame =
 	| { type: "line"; line: string } | OpenFrame | SayFrame | { type: "stop" } | RetryFrame | { type: "hold" }
 	| ToolResultFrame | VerdictFrame | MaskedFrame;
 
-export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string }
+export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string; subagent?: true }
 export interface SettledError { message: string; status?: number; retry_after_ms?: number; model_call?: false; images?: true }
 
 /** The first `count` texts of a mask are outside text from `source`, which the core returns quoted (lina#575). */
@@ -52,7 +57,7 @@ export type EngineFrame =
 	| { type: "hello"; version: number }
 	| { type: "line"; line: string }
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
-	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown> }
+	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown>; subagent?: true }
 	| AskFrame
 	| { type: "mask"; id: string; texts: string[]; quote?: MaskQuote; files?: string[] }
 	| { type: "piece"; answer: string; text: string }
@@ -93,6 +98,27 @@ function wholeOrZero(open: JsonObject, key: string, unit: string): number {
 	if (value === undefined) return 0;
 	if (!Number.isInteger(value) || value < 0) throw malformed("open", `"${key}" must be ${unit}`);
 	return value;
+}
+
+function parseSubagents(open: JsonObject): SubagentLimits {
+	const limits = req(open, "subagents", isObject, "an object");
+	const count = (key: keyof SubagentLimits): number => {
+		const value = limits[key];
+		if (!isNumber(value) || !Number.isInteger(value) || value < 1) throw malformed("open", `in "subagents", "${key}" must be a whole number above 0`);
+		return value;
+	};
+	return { depth: count("depth"), at_once: count("at_once"), answers: count("answers"), turn_requests: count("turn_requests") };
+}
+
+function parseAgents(open: JsonObject): AgentSpec[] {
+	const names = new Set<string>();
+	return req(open, "agents", isObjList, "a list of objects").map(entry => {
+		const f = { ...entry, type: "open" }, p = 'in "agents", ';
+		const name = req(f, "name", isString, "a string", p);
+		if (names.has(name)) throw malformed("open", `two agents are named "${name}"`);
+		names.add(name);
+		return { name, description: req(f, "description", isString, "a string", p), prompt: req(f, "prompt", isString, "a string", p) };
+	});
 }
 
 function imagesField(frame: JsonObject): ImageContent[] | undefined {
@@ -143,6 +169,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		model: str(frame, "model"), effort: effort as Effort, session: req(frame, "session", isFolderName, "a name of letters, digits and hyphens that starts with a letter or digit"),
 		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"),
 		env: { ...opt(frame, "env", isStringMap, "an object of strings") }, ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
+		subagents: parseSubagents(frame), agents: parseAgents(frame),
 	};
 }
 
@@ -157,13 +184,14 @@ export function parseCoreFrame(line: string): CoreFrame {
 		case "say": {
 			const when = str(frame, "when");
 			if (when !== "now" && when !== "after") throw malformed("say", `"when" is "now" or "after"`);
-			return { type: "say", text: str(frame, "text"), when, notes: opt(frame, "notes", isString, "a string"), images: imagesField(frame) };
+			return { type: "say", text: str(frame, "text"), when, notes: opt(frame, "notes", isString, "a string"), images: imagesField(frame), may_end_empty: opt(frame, "may_end_empty", isBool, "a boolean") };
 		}
 		case "stop": case "hold": return { type: frame.type };
-		case "retry":
-			if (frame.images === undefined) return { type: "retry" };
-			if (frame.images !== false) throw malformed("retry", `"images" is false when present`);
-			return { type: "retry", images: false };
+		case "retry": {
+			if (frame.images !== undefined && frame.images !== false) throw malformed("retry", `"images" is false when present`);
+			const may_end_empty = opt(frame, "may_end_empty", isBool, "a boolean");
+			return { type: "retry", ...(frame.images === false && { images: false as const }), ...(may_end_empty !== undefined && { may_end_empty }) };
+		}
 		case "tool_result": return { type: "tool_result", id: str(frame, "id"), text: str(frame, "text"), is_error: bool(frame, "is_error") };
 		case "verdict": {
 			const verdict = str(frame, "verdict");

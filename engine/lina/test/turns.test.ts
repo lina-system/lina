@@ -4,12 +4,14 @@ import type { AgentSession, AgentSessionEvent } from "../../packages/coding-agen
 import type { EngineFrame, MaskedFrame, SayFrame, ToolResultFrame, VerdictFrame } from "../frames";
 import { Engine } from "../host";
 import { Replies } from "../host-tools";
+import { SubagentGate } from "../subagents";
 
 type Listener = (event: AgentSessionEvent) => void;
 const say = (text: string): SayFrame => ({ type: "say", text, when: "now" });
 
 class ScriptedSession {
 	readonly prompted: string[] = [];
+	readonly accepted: Array<boolean | undefined> = [];
 	readonly prompts: Array<PromiseWithResolvers<boolean>> = [];
 	readonly aborts: Array<PromiseWithResolvers<void>> = [];
 	isRunActive = false;
@@ -21,8 +23,8 @@ class ScriptedSession {
 	retries = false;
 
 	subscribe(l: Listener): () => void { this.#listeners.push(l); return () => {}; }
-	prompt(text: string): Promise<boolean> { this.prompted.push(text); const c = Promise.withResolvers<boolean>(); this.prompts.push(c); return c.promise; }
-	async retry(): Promise<boolean> { return this.retries; }
+	prompt(text: string, options?: { acceptTerminalEmptyStop?: boolean }): Promise<boolean> { this.prompted.push(text); this.accepted.push(options?.acceptTerminalEmptyStop); const c = Promise.withResolvers<boolean>(); this.prompts.push(c); return c.promise; }
+	async retry(options?: { acceptTerminalEmptyStop?: boolean }): Promise<boolean> { this.accepted.push(options?.acceptTerminalEmptyStop); return this.retries; }
 	async waitForIdle(): Promise<void> {}
 	abort(): Promise<void> { const c = Promise.withResolvers<void>(); this.aborts.push(c); return c.promise; }
 	clearQueue(): void {}
@@ -41,13 +43,34 @@ class ScriptedSession {
 function setup() {
 	const session = new ScriptedSession();
 	const frames: EngineFrame[] = [];
-	const engine = new Engine(session as unknown as AgentSession, new Replies<ToolResultFrame>("c"), new Replies<VerdictFrame>("a"), new Replies<MaskedFrame>("m"), f => frames.push(f));
+	const engine = new Engine(session as unknown as AgentSession, new Replies<ToolResultFrame>("c"), new Replies<VerdictFrame>("a"), new Replies<MaskedFrame>("m"),
+		new SubagentGate({ depth: 1, at_once: 4, answers: 30, turn_requests: 120 }), f => frames.push(f));
 	const settled = () => frames.filter(f => f.type === "settled");
 	const until = async (done: () => boolean) => { while (!done()) await Bun.sleep(1); };
 	return { session, engine, settled, until };
 }
 
 describe("one settled for each turn, whatever order the frames and the awaits come in", () => {
+	test("only a say that may end empty lets its turn end on an empty stop", async () => {
+		const { session, engine, settled, until } = setup();
+		engine.handle({ ...say("first"), may_end_empty: true });
+		session.startRun();
+		session.endRun("stop");
+		await until(() => settled().length === 1);
+		engine.handle(say("second"));
+		expect(session.accepted).toEqual([true, undefined]);
+	});
+
+	test("a retry that may end empty passes that on, and a plain retry does not", async () => {
+		const { session, engine, settled, until } = setup();
+		session.retries = true;
+		engine.handle({ type: "retry", may_end_empty: true });
+		await until(() => settled().length === 1);
+		engine.handle({ type: "retry" });
+		await until(() => settled().length === 2);
+		expect(session.accepted).toEqual([true, undefined]);
+	});
+
 	test("stop, say, stop in one write settles once, drops the say, and a later say runs", async () => {
 		const { session, engine, settled, until } = setup();
 		engine.handle(say("first"));

@@ -20,7 +20,7 @@ const BUDGET: usize = 4_000;
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
-const PROVEN: &str = "SELECT DISTINCT k FROM goals.nodes m,
+const PROVEN: &str = "SELECT DISTINCT k FROM public.nodes m,
         jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
     WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
     ORDER BY k";
@@ -103,7 +103,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.add(
         "plan",
-        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A subagent task names no skills and no needs. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided or line.",
+        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided or line.",
         obj!({
             "add": {
                 "type": "array",
@@ -116,13 +116,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                     "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
-                    "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from the [LINA skills] note. A subagent task names none. A name that is not in that note is refused, and no run is made"},
-                    "tool": {"type": "string", "description": "The tool that must run it, one a joined machine offers as proven, e.g. 'claude'; 'subagent' for a short look-up; left out, the machine that takes it chooses"},
+                    "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from the [LINA skills] note. A name that is not in that note is refused, and no run is made"},
+                    "tool": {"type": "string", "description": "The tool that must run it, one a joined machine offers as proven, e.g. 'claude'; left out, the machine that takes it chooses"},
                     "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after"},
                     "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
                     "needs": {
                         "type": "object",
-                        "description": "What the machine that runs it must have; left out, any machine. Not on a subagent task or a handed part",
+                        "description": "What the machine that runs it must have; left out, any machine. Not on a handed part",
                         "properties": {
                             "os": {"type": "string", "enum": ["linux", "macos"]},
                             "memory": {"type": "integer", "description": "The least memory of the machine, in MiB"},
@@ -135,7 +135,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     },
                     "secrets": {
                         "type": "array",
-                        "description": "The vault items the run needs, by name; its tool reads each value from a variable. Not on a subagent task or a part handed to an agent",
+                        "description": "The vault items the run needs, by name; its tool reads each value from a variable. Not on a part handed to an agent",
                         "items": obj!({
                             "item": {"type": "string", "description": "The item's title in the vault"},
                             "field": {"type": "string", "description": "The field's label in the item, e.g. 'password'"},
@@ -177,10 +177,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let miss_why = arguments.decided.iter().any(|d| d.by == By::Agent && d.tier == 3 && d.why.as_deref().is_none_or(|w| w.trim().is_empty()));
             ensure!(!miss_why, "a decided entry on the approval floor or on what a thing is needs why: what the decision rests on and what changes if it is wrong, in one or two sentences");
             ensure!(arguments.drop.iter().all(|r| !r.why.trim().is_empty()), "every dropped task needs a why");
-            for t in add.iter().filter(|t| t.tool.as_deref() == Some("subagent")) {
-                ensure!(t.skills.is_empty(), format!("the task '{}' is a subagent and does not load skills", t.title));
-                ensure!(t.needs.own.is_empty(), format!("the task '{}' is a subagent, which the core runs, and takes no needs", t.title));
-            }
             let names: Vec<&str> = add.iter().flat_map(|t| t.skills.iter().map(String::as_str)).collect();
             if let Some(name) = skills::missing(&home, &role, &names) {
                 return Err(err(format!("the skill {name} is not in the index")));
@@ -223,13 +219,10 @@ async fn change(
     }
     // Validate everything before mutating so a refused call commits no partial plan changes.
     let named: Vec<_> = add.iter().filter_map(|t| t.tool.as_deref()).collect();
-    if named.iter().any(|t| *t != "subagent") {
+    if !named.is_empty() {
         let rows = tx.query(PROVEN, &[]).await?;
         let proven: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
-        if let Some(tool) = named
-            .into_iter()
-            .find(|t| *t != "subagent" && !proven.iter().any(|o| o == t))
-        {
+        if let Some(tool) = named.into_iter().find(|t| !proven.iter().any(|o| o == t)) {
             let offered = if proven.is_empty() {
                 "none".to_owned()
             } else {
@@ -344,6 +337,7 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
     add.iter().map(|task| {
         let has_req = !task.title.trim().is_empty() && !task.purpose.trim().is_empty() && !task.done_when.trim().is_empty();
         ensure!(has_req, "every task needs a title, a purpose and a done_when");
+        ensure!(task.tool.as_deref() != Some("subagent"), format!("the task '{}' names the tool subagent, which no longer exists: for a short look-up, call the task tool in this goal session; for longer work, plan a run on a machine, leaving tool out or naming one of the proven tools", task.title));
         let bad_n = |m: String| err(format!("the needs of '{}': {m}", task.title));
         let needs = match &task.needs {
             Value::Null => goals::Needs::default(),
@@ -354,8 +348,7 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             ensure!(task.tool.is_none() && task.after.is_empty(), "a handed part takes no tool or after; hand a part when it can start: plan it in a later stage");
             ensure!(needs.is_empty(), format!("the part '{}' is handed to an agent and takes no needs", task.title));
         }
-        let sec_ok = task.secrets.is_empty() || (task.agent.is_none() && task.tool.as_deref() != Some("subagent"));
-        ensure!(sec_ok, format!("the task '{}' is a subagent or a handed part and takes no secrets", task.title));
+        ensure!(task.secrets.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no secrets", task.title));
         if let Some(e) = task.secrets.iter().find(|e| bad_env(e)) {
             return Err(err(format!("a secret's env is a variable name of capital letters, digits and _, and '{}' is not", e.env)));
         }

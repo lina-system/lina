@@ -1,5 +1,7 @@
 # Permissions (`permissions`)
 
+> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains), [Core domain rules](../../ARCHITECTURE.md#core-domain-rules)
+
 `crates/lina-core/src/permissions/` decides, before each call of the engine's own tools, whether it runs, is blocked, or waits for the person's answer on an approval card (`host.rs` asks `policy::rule`). This page covers what it does around a terminal command that deletes or writes over files.
 
 ## Rules for a terminal command
@@ -22,6 +24,8 @@ A command over `ssh` to one of the person's own machines is judged as the same c
 Before these answers, a command is refused when it names a path in the store of kept copies ([The store](#snapshots)), and when it may write (it is not read-only, see below) and runs in or names a path in the engine's folder (`LINA_HOME/engine`, with `$LINA_ENGINE_HOME` and `$LINA_HOME` put in), whose database and write-ahead log change while the command runs. A write of the file tools there is refused too. Each refusal of the engine's folder is a `refused` decision row.
 
 ## Writes of the file tools
+
+A write or an edit of the file tools is refused when its path leads into a credential store, the session history or a skill folder of the LINA home or of an agent's folder under it (`LINA_HOME/skills`, `LINA_HOME/agents/<name>/skills`, also for an agent whose folder is not made yet). A skill is the owner's: an agent reads it and never writes it ([ARCHITECTURE.md](../../ARCHITECTURE.md#optional-extensions-connectors-plugins-and-custom-skills)). A folder named `skills` anywhere else is written like any other.
 
 A write or an edit of the file tools to an instruction file (`AGENTS.md`, `CLAUDE.md`, `SOUL.md`, `soul.overlay.md`, `.cursorrules`), to a hook in a `.git` folder, or to a file in a `.ssh` folder answers Keep (`policy/write.rs`): it runs with no card once the core has kept a snapshot of the file, and asks with its card when none can be kept, also when one file it writes lies where no snapshot reaches (the core's own folder outside its work folders, or the scratch folder). A write to any other file of `.git`, such as its `config`, or to a git config of the user (`.gitconfig`, `.config/git/`) is a card: a config can name a program that a later git command runs, which no copy undoes. The keeper's own git runs none of them (see below). The scope is the file itself, widened to the top of its git work tree like a command's path, so a tracked file is kept as the stash commit of its tree as it was; a file not there yet is kept as the nearest folder above it that is there, so an undo removes what the write made. Its decision row names the tool and the file, and the reason (`instruction_file`, `git_hook`, `ssh_folder`) as its rule. The engine reads no instruction file into an agent's own instructions (`noContextFiles`), so such a write changes no agent's rules (ARCHITECTURE.md principle 9).
 

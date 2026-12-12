@@ -108,7 +108,7 @@ pub enum Stop {
 
 #[rustfmt::skip]
 enum Order {
-    Say(Words, When, Option<String>), Stop, Retry(Option<bool>), Hold,
+    Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold,
     ToolResult(String, String, bool), Verdict(String, Verdict), End(End),
 }
 
@@ -124,6 +124,8 @@ impl Handle {
     pub fn say(&self, words: impl Into<Words>, when: When, notes: Option<String>) {
         let _ = self.commands.send(Order::Say(words.into(), when, notes));
     }
+    /// The turn the next `say` opens may end with no words.
+    pub fn may_end_empty(&self) { let _ = self.commands.send(Order::MayEndEmpty); }
     pub fn retry(&self) { let _ = self.commands.send(Order::Retry(None)); }
     pub fn retry_without_images(&self) { let _ = self.commands.send(Order::Retry(Some(false))); }
     pub fn hold(&self) { let _ = self.commands.send(Order::Hold); }
@@ -344,6 +346,7 @@ async fn run_pump(
             () = reports.closed() => session.hang_up(),
             cmd = commands.recv() => match cmd {
                 Some(Order::Say(w, when, notes)) => session.say(w, when, notes),
+                Some(Order::MayEndEmpty) => session.may_end_empty(),
                 Some(Order::Stop) => session.stop(),
                 Some(Order::Retry(images)) => session.retry(images),
                 Some(Order::Hold) => session.hold(),
@@ -536,6 +539,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, env: frame::CommandEnv::default(), ended_lines: 0,
+            subagents: crate::talk::subagent::LIMITS, agents: vec![],
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();

@@ -1,5 +1,7 @@
 # Core database
 
+> Architecture: [Storage layout](../ARCHITECTURE.md#storage-layout)
+
 All structured persistent state lives in PostgreSQL with `pgvector` under `services/store/` (Docker Compose project `lina-server`, service `db`, volume `lina-server-pgdata`, init script `services/store/initdb/10-lina-store.sh`). Applied migrations in `services/store/migrations/` are immutable.
 
 ## Schemas
@@ -9,11 +11,11 @@ One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), plus `public` fo
 | Schema | Holds |
 | --- | --- |
 | `talk` | conversations, turns, `session_lines`, messages, message parts, tool calls, summaries, notices |
-| `goals` | goals, tasks, runs, artifacts, todos, decisions, retros, routines and their fires, reports and their versions, and `nodes` (currently in `goals` while [ARCHITECTURE.md](../ARCHITECTURE.md#core-domain-rules) places the node registry in the shared platform) |
+| `goals` | goals, tasks, runs, artifacts, todos, decisions (the goal plan's own; approval decisions are in `permissions`), retros, reports and their versions |
 | `memory` | raw sources and spans, `standing_rules`, Brain pages, aliases, lines, and line sources ([pages.md](core/pages.md)), embeddings (`qwen3-embedding-8b`, 1,024 dims) and chunks, external channel intake (`channel_*`), people and their links, and the search function |
 | `world` | agents, the owner, tastes |
 | `permissions` | call grants, decisions, pairings, secret store connections and uses |
-| `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, and web push (`push_subscriptions`, `pushes`) |
+| `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, web push (`push_subscriptions`, `pushes`), the scheduler (`routines`, `fires`) and the node registry (`nodes`, `node_asks`); migration `0220` moved the last four out of `goals` |
 
 - [`services/store/renames.tsv`](../services/store/renames.tsv) maps every object name before migration `0206` to its current name (tables, views, sequences, functions, domain types, indexes). `data report --before` reads it to match old reports against renamed tables.
 

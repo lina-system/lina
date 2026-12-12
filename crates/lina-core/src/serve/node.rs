@@ -1,6 +1,5 @@
-//! The node protocol (docs/api/nodes.yaml): a node joins with its join code, polls for a run (renewing
-//! its leases), and reports each run's end under its claim. A silent node's run is held for it; the lost-run rule
-//! handles running subagent runs whose lease ran out.
+//! The node protocol (docs/api/platform-node.yaml): a node joins with its join code, polls for a run (renewing
+//! its leases), and reports each run's end under its claim. A silent node's run is held for it.
 
 use std::path::Path as FsPath;
 use std::sync::Arc;
@@ -14,7 +13,6 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
-use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
@@ -23,10 +21,7 @@ use crate::artifacts::{self, KeepError};
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
 use crate::goals::run_skills::{self, Folder, Skills};
-use crate::goals::{
-    self, AfterRow, Claim, Claimed, End, MachineId, NewRun, RunId, StartedBy, guidance, subagent,
-    verify,
-};
+use crate::goals::{self, AfterRow, Claim, Claimed, End, MachineId, RunId, guidance, verify};
 use crate::large_files::Pointer;
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
 use crate::permissions::{self, SecretAction, SecretBy, SecretUse};
@@ -731,47 +726,6 @@ async fn upload(
         return Err(stale_claim());
     }
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Applies the lost-run rule every TICK after one lease, matching silent-run take delay.
-pub(super) async fn leases(app: Arc<App>) {
-    let mut interval = tokio::time::interval_at(Instant::now() + app.lease, TICK);
-    loop {
-        interval.tick().await;
-        let lost = app
-            .services
-            .store
-            .shared(async |tx| {
-                for lapsed in goals::runs_lapsed(tx).await? {
-                    if goals::run_lost(tx, lapsed.run).await? {
-                        let next = NewRun {
-                            brief: &lapsed.brief,
-                            started_by: StartedBy::Rule,
-                            tool: lapsed.tool.as_deref(),
-                        };
-                        goals::run_queue(tx, lapsed.task, next).await?;
-                    }
-                }
-                Ok(())
-            })
-            .await;
-        if let Err(error) = lost {
-            store::report(&error);
-        }
-    }
-}
-
-pub(super) async fn verifying(app: Arc<App>) {
-    let mut interval = tokio::time::interval(TICK);
-    loop {
-        interval.tick().await;
-        for claimed in subagent::claim(&app.services.store, app.lease).await {
-            let app = Arc::clone(&app);
-            tokio::spawn(async move {
-                subagent::run(&app.services, &app.engine, claimed, app.lease).await
-            });
-        }
-    }
 }
 
 #[cfg(test)]

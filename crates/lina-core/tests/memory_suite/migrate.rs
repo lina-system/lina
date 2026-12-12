@@ -9,7 +9,7 @@ use std::path::Path;
 
 use tokio_postgres::Client;
 
-use crate::{connect_pg, support};
+use crate::{cli_ok, connect_pg, lina_cli, read_json, support};
 
 /// The last migration of v0.0.1-alpha.1.
 const ALPHA_1: &str = "0203";
@@ -267,6 +267,90 @@ async fn the_events_migration_renames_the_source_work_to_goals_and_leaves_other_
     eq! { events, want };
 }
 
+/// Two goals of an agent. The first holds a plain subagent task each in the states a run can be left in, a task of a
+/// machine's tool with a run waiting, and a finished plain task. The second holds only plain subagent tasks.
+const PLAIN_RUNS: &str = "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.'),
+        ('00000000-0000-0000-0000-0000000000c2', 'alpha', 'goal', 'You drive one goal.');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+        ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Mixed', 'd'),
+        ('00000000-0000-0000-0000-0000000000a2', 'alpha', '00000000-0000-0000-0000-0000000000c2', 'Plain only', 'd');
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, tool, state, state_why) VALUES
+        ('00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-0000000000a1', 1, 'Queued look-up', 'w', 'other', 'b', 'subagent', 'planned', ''),
+        ('00000000-0000-0000-0000-000000000b02', '00000000-0000-0000-0000-0000000000a1', 2, 'Running look-up', 'w', 'other', 'b', 'subagent', 'planned', ''),
+        ('00000000-0000-0000-0000-000000000b03', '00000000-0000-0000-0000-0000000000a1', 3, 'Unstarted look-up', 'w', 'other', 'b', 'subagent', 'planned', ''),
+        ('00000000-0000-0000-0000-000000000b04', '00000000-0000-0000-0000-0000000000a1', 4, 'Chairs', 'w', 'other', 'b', 'claude', 'planned', ''),
+        ('00000000-0000-0000-0000-000000000b05', '00000000-0000-0000-0000-0000000000a1', 5, 'Finished look-up', 'w', 'other', 'b', 'subagent', 'done', ''),
+        ('00000000-0000-0000-0000-000000000b06', '00000000-0000-0000-0000-0000000000a2', 1, 'Only look-up', 'w', 'other', 'b', 'subagent', 'planned', '');
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, state, claim, lease_until, verified_by) VALUES
+        ('00000000-0000-0000-0000-000000000d01', '00000000-0000-0000-0000-000000000b01', 1, 'b', 'plan', NULL, 'queued', NULL, NULL, NULL),
+        ('00000000-0000-0000-0000-000000000d02', '00000000-0000-0000-0000-000000000b02', 1, 'b', 'plan', 'subagent', 'running', gen_random_uuid(), now() + interval '1 minute', NULL),
+        ('00000000-0000-0000-0000-000000000d04', '00000000-0000-0000-0000-000000000b04', 1, 'b', 'plan', 'claude', 'queued', NULL, NULL, NULL),
+        ('00000000-0000-0000-0000-000000000d05', '00000000-0000-0000-0000-000000000b05', 1, 'b', 'plan', 'subagent', 'proven', NULL, NULL, 'core'),
+        ('00000000-0000-0000-0000-000000000d06', '00000000-0000-0000-0000-000000000b06', 1, 'b', 'plan', 'subagent', 'queued', NULL, NULL, NULL);
+    INSERT INTO public.events (source, kind, id) VALUES ('goals', 'run', 'before');";
+
+#[tokio::test]
+async fn the_migration_ends_the_plain_subagent_runs_and_tasks_and_leaves_the_goal_the_move() {
+    let (_store, c) = migrated_from_below("0217", PLAIN_RUNS, false).await;
+    let runs: Vec<(String, String, String, Option<String>, bool)> = rows! { c, "SELECT task.title, r.state, r.cause, r.verified_by, r.claim IS NULL AND r.lease_until IS NULL
+    FROM goals.runs r JOIN goals.tasks task USING (task_id) ORDER BY task.title" => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)) };
+    let lost = |title: &str| {
+        (
+            title.to_owned(),
+            "rejected".to_owned(),
+            "lost".to_owned(),
+            Some("core".to_owned()),
+            true,
+        )
+    };
+    let kept = |title: &str, state: &str, by: Option<&str>| {
+        (
+            title.to_owned(),
+            state.to_owned(),
+            String::new(),
+            by.map(str::to_owned),
+            true,
+        )
+    };
+    eq! { runs, [kept("Chairs", "queued", None), kept("Finished look-up", "proven", Some("core")), lost("Only look-up"), lost("Queued look-up"), lost("Running look-up")] };
+
+    let tasks: Vec<(String, String, bool)> = rows! { c, "SELECT title, state, state_why <> '' FROM goals.tasks ORDER BY title" => |r| (r.get(0), r.get(1), r.get(2)) };
+    let task = |title: &str, state: &str, why: bool| (title.to_owned(), state.to_owned(), why);
+    eq! { tasks, [task("Chairs", "planned", false), task("Finished look-up", "done", false), task("Only look-up", "dropped", true),
+    task("Queued look-up", "dropped", true), task("Running look-up", "dropped", true), task("Unstarted look-up", "dropped", true)] };
+
+    let live: i64 = q1!(
+        c,
+        "SELECT count(*) FROM goals.runs WHERE state IN ('queued', 'running') AND tool = 'subagent'"
+    );
+    eq! { live, 0 };
+
+    let readings: Vec<(String, String, Vec<String>)> = rows! { c, "SELECT g.title, s.reading, s.detail FROM goals.goal_stand s JOIN goals.goals g USING (goal_id) ORDER BY g.title"
+    => |r| (r.get(0), r.get(1), r.get(2)) };
+    let stand = |title: &str, reading: &str, detail: &[&str]| {
+        (
+            title.to_owned(),
+            reading.to_owned(),
+            detail.iter().map(|d| (*d).to_owned()).collect(),
+        )
+    };
+    eq! { readings, [stand("Mixed", "waiting", &["queued: Chairs"]), stand("Plain only", "running", &["decide what is next"])] };
+
+    let events: Vec<(String, String)> = rows! { c, "SELECT kind, id FROM public.events WHERE id <> 'before' ORDER BY kind, id" => |r| (r.get(0), r.get(1)) };
+    let said = |kind: &str, n: u8| {
+        (
+            kind.to_owned(),
+            format!(
+                "00000000-0000-0000-0000-000000000{}{n:02}",
+                if kind == "run" { "d" } else { "b" }
+            ),
+        )
+    };
+    eq! { events, [said("run", 1), said("run", 2), said("run", 6), said("task", 1), said("task", 2), said("task", 3), said("task", 6)] };
+}
+
 #[tokio::test]
 async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_dropped_objects() {
     let store = support::unmigrated();
@@ -322,7 +406,7 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .partition(|(table, _)| stays.contains_key(table));
     ok! { made.values().all(|&rows| rows == 0), "{made:?}" };
     eq! { after, stays };
-    eq! { (after["talk.messages"], after["memory.pages"], after["public.settings"], after["talk.conversations"], after["goals.nodes"]), (2, 2, 2, 2, 1) };
+    eq! { (after["talk.messages"], after["memory.pages"], after["public.settings"], after["talk.conversations"], after["public.nodes"]), (2, 2, 2, 2, 1) };
     eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["memory.channel_accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
     // The settings keep their revisions, and each names the machines as nodes: in the settings and in its changes.
     let settings: Vec<String> = rows! { c, "SELECT jsonb_build_array(settings, changes)::text FROM public.settings ORDER BY rev" };
@@ -331,6 +415,82 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         r#"[{"theme": "dark", "devices": {"nodes": {"box": {"cap": 2}}}}, [{"to": 2, "from": 1, "path": "devices.nodes.box.cap"}, {"to": {"nodes": {"box": {"cap": 1}}}, "from": null, "path": "devices"}, {"to": "dark", "from": null, "path": "theme"}]]"#,
     ] };
     eq! { left(&c).await, Vec::<String>::new() };
+}
+
+/// A node, its ask, a routine and its fire, as a store held them before migration 0220 moved them out of goals.
+const PLATFORM_ROWS: &str = "
+    INSERT INTO world.agents (agent_id, model) VALUES ('ada', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES ('00000000-0000-4000-8000-000000000001', 'ada', 'app', '');
+    INSERT INTO goals.nodes (node_id, name, keeper) VALUES ('00000000-0000-4000-8000-000000000002', 'box', 'ada');
+    INSERT INTO goals.node_asks (ask_id, node_id, action, target)
+        VALUES ('00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000002', 'restart', 'codex');
+    INSERT INTO goals.routines (routine_id, keeper, conversation_id, name, cron, zone, prompt, next_due)
+        VALUES ('00000000-0000-4000-8000-000000000004', 'ada', '00000000-0000-4000-8000-000000000001', 'tea', '0 9 * * *',
+            'UTC', 'Tea?', '2026-12-01T09:00:00Z');
+    INSERT INTO goals.fires (routine_id, slot, turn_id)
+        SELECT routine_id, next_due, '00000000-0000-4000-8000-000000000005' FROM goals.routines WHERE name = 'tea';";
+
+/// Each scheduler and node table in `schema`: its rows, the digest of its rows, its constraints, indexes and grants.
+async fn platform_tables(c: &Client, schema: &str) -> Vec<String> {
+    let mut tables = Vec::new();
+    for table in ["fires", "node_asks", "nodes", "routines"] {
+        let shape: String = q1! { c, "SELECT concat_ws(' | ', c.relname,
+                (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname) FROM pg_constraint WHERE conrelid = c.oid),
+                (SELECT string_agg(i.relname, ', ' ORDER BY i.relname) FROM pg_index AS x JOIN pg_class AS i ON i.oid = x.indexrelid
+                    WHERE x.indrelid = c.oid),
+                c.relacl::text, 'row security ' || c.relrowsecurity)
+            FROM pg_class AS c WHERE c.relnamespace = $1::text::regnamespace AND c.relname = $2", schema, table };
+        let rows: String = q1! { c, &format!("SELECT count(*) || ' rows ' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '')
+        FROM {schema}.{table} AS t") };
+        tables.push(format!("{shape} | {rows}"));
+    }
+    tables
+}
+
+#[tokio::test]
+async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_with_every_row_key_and_grant()
+ {
+    let store = support::unmigrated();
+    let c = connect_pg(&store.owner_dsn("lina")).await;
+    batch! { c, ALPHA_1_FIRST_START };
+    migrate_below(&c, "0220").await;
+    // Where `lina-core migrate` keeps its ledger since 0206, so the binary below runs only what follows 0219.
+    batch! { c, &format!("ALTER TABLE memory.schema_migrations SET SCHEMA public; {PLATFORM_ROWS}") };
+    let before = platform_tables(&c, "goals").await;
+    let reports = Path::new(env!("CARGO_TARGET_TMPDIR")).join("platform_migration");
+    fs::create_dir_all(&reports).unwrap();
+    let (taken, compared) = (reports.join("before.json"), reports.join("after.json"));
+    for report in [&taken, &compared] {
+        let _ = fs::remove_file(report);
+    }
+    let dsn = store.owner_dsn("lina");
+    cli_ok(&lina_cli(
+        &[("LINA_STORE_OWNER_DSN", &dsn)],
+        &["data", "report", taken.to_str().unwrap()],
+    ));
+
+    store.migrate("lina");
+
+    eq! { platform_tables(&c, "public").await, before };
+    let left: i64 = q1! { c, "SELECT count(*) FROM pg_class WHERE relnamespace = 'goals'::regnamespace
+    AND relname IN ('nodes', 'node_asks', 'routines', 'fires')" };
+    eq! { left, 0 };
+    let stand: i64 = q1! { c, "SELECT count(*) FROM goals.goal_stand" };
+    eq! { stand, 0, "the goal stand view reads the node table where it is now" };
+    let out = cli_ok(&lina_cli(
+        &[("LINA_STORE_OWNER_DSN", &dsn)],
+        &[
+            "data",
+            "report",
+            compared.to_str().unwrap(),
+            "--before",
+            taken.to_str().unwrap(),
+        ],
+    ));
+    ok! { out.contains("verdict: only additions"), "{out}" };
+    let cmp = &read_json(&compared)["compared"];
+    eq! { (&cmp["missing"], &cmp["changed"]), (&serde_json::json!([]), &serde_json::json!([])) };
 }
 
 #[test]

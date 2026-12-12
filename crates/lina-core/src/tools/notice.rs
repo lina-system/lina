@@ -20,7 +20,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         |ctx, args, _| async move {
             let line = arg_str(&args, "line").trim();
             ensure!(!line.is_empty(), "a notice needs a line: one sentence for the person");
-            ensure!(crate::world::voice::checks::sole_sentence(line), "a notice is one line and one sentence");
+            ensure!(crate::voice::checks::sole_sentence(line), "a notice is one line and one sentence");
             Ok(ctx.tx(async |tx| {
                 let g = session::of_conversation(tx, ctx.conv).await?;
                 let id = talk::notice_add(tx, &ctx.agent, Notice::Word(line), g.map(|g| g.id.0)).await?;

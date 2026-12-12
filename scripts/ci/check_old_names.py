@@ -43,8 +43,8 @@ RULES = [
          "the routes are /api/lina/node, /goals/items, /settings and /api/lina/nodes"),
     Rule("field", re.compile(r"\b(no_machine|MachinesView|RecordMachine|byMachine)\b"),
          "the API names a node: no_node, NodesView, RecordNode, byNode"),
-    Rule("file", re.compile(r"\bwork-client\.yaml\b|\bapi/runner\.yaml\b|\bcore/runner\.md\b|\bcore/work\.md\b|\bcore/brain\.md\b|\bwork-machines\.md\b"),
-         "the files are goals-client.yaml, api/nodes.yaml, core/nodes.md, core/goals.md and core/pages.md"),
+    Rule("file", re.compile(r"\b(?:board|desk|goals|push|settings|talk|work)-client\.yaml\b|\bapi/nodes\.yaml\b|\bapi/runner\.yaml\b|\bcore/runner\.md\b|\bcore/work\.md\b|\bcore/brain\.md\b|\bwork-machines\.md\b"),
+         "the files are api/{talk,goals,world,permissions,platform}.yaml, api/platform-node.yaml, core/nodes.md, core/goals.md and core/pages.md"),
     Rule("settings key", re.compile(r"devices\??\.workers\b"), "the settings key is devices.nodes"),
     Rule("module", re.compile(r"\b(crate|lina_core)::(work|brain|refine|policy|ask|keep|roster)\b"),
          "the module is under its domain: talk, goals, memory, world or permissions", ("engine/",)),
@@ -93,6 +93,9 @@ ALLOWED = {
     "docs/core/README.md": {"agent folder"},
     # The migration renames the events' source, and its test seeds the old one.
     "services/store/migrations/0212_events_source_goals.sql": {"events source"},
+    # An applied migration names the node table where it was, and 0220 moves the platform tables to public.
+    "services/store/migrations/0213_todo_default.sql": {"store"},
+    "services/store/migrations/0220_platform_tables.sql": {"store"},
     # The upgrade notes name what an installed server still holds and what its clients still send.
     "docs/upgrade-domain-names.md": {"program", "settings key", "header", "route", "agent folder", "events source", "tool field",
                                       "placeholder", "home"},

@@ -329,7 +329,8 @@ export class SyntheticSource implements Source {
   async answer(id: string, body: Answer): Promise<WriteResult<Items>> {
     const row = this.scene.rows.find((each) => each.id === id);
     if (!row || row.kind !== "todo") return fail(404, `no wait ${id}`);
-    if (!row.on_person) return fail(409, `${id} is not waiting on the person`);
+    // A question that went ahead on its recommendation can still be answered: another option corrects it (lina#709).
+    if (!row.on_person && !row.todo.went_ahead) return fail(409, `${id} is not waiting on the person`);
     if (["option", "text", "rest"].filter((k) => k in body).length !== 1) return fail(400, "answer takes exactly one of option, text and rest");
     const at = Math.floor(nowSeconds()), closing: [TodoItem, string][] = [];
     if ("option" in body) {
@@ -344,7 +345,7 @@ export class SyntheticSource implements Source {
       if (!open.includes(row)) return fail(400, `${id} recommends nothing`);
       closing.push(...open.map((e): [TodoItem, string] => [e, e.todo.recommend ?? ""]));
     }
-    for (const [wait, answer] of closing) Object.assign(wait, { state: "done", on_person: false, since: at }) && Object.assign(wait.todo, { answer, answered_by: "person" });
+    for (const [wait, answer] of closing) Object.assign(wait, { state: "done", on_person: false, since: at }) && Object.assign(wait.todo, { answer, answered_by: "person", went_ahead: false });
     this.changed(...closing.map(([wait]) => work("answered", wait.id)));
     return okData(itemsBody(this.scene.rows));
   }
@@ -360,7 +361,7 @@ export class SyntheticSource implements Source {
     const id = `T${Math.max(0, ...this.scene.rows.flatMap((r) => (/^T\d+$/.test(r.id) ? [Number(r.id.slice(1))] : []))) + 1}`;
     const row: TodoItem = {
       id, kind: "todo", title: text, state: "waiting", detail: [], since: Math.floor(nowSeconds()), line: "", agent: keeper, doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: body.due ?? null,
-      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, endable: true },
+      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, went_ahead: false, endable: true },
     };
     this.scene.rows.push(row); this.changed(work("created", id));
     return okData(row);
@@ -377,7 +378,8 @@ export class SyntheticSource implements Source {
     return this.startTalk(agent, body, signal, refusal, "", async (message) => {
       if (!this.cardsDemo || body.parts.some((part) => part.type !== "text")) return;
       const carded = new Set(this.agentHistory(agent).flatMap((m) => (m.ref?.kind === "item" ? [m.ref.id] : [])));
-      const q = this.scene.rows.filter((r): r is TodoItem => r.kind === "todo" && r.state === "waiting" && r.todo.options.length > 0 && carded.has(r.id)).sort((a, b) => b.since - a.since)[0];
+      // An approval card ends only on its own approve or reject, never on a chat message (lina#772).
+      const q = this.scene.rows.filter((r): r is TodoItem => r.kind === "todo" && r.state === "waiting" && r.todo.options.length > 0 && !r.todo.approval && carded.has(r.id)).sort((a, b) => b.since - a.since)[0];
       if (q) await this.answer(q.id, { text: message });
     }, true);
   }

@@ -57,7 +57,7 @@ fn validator() -> &'static jsonschema::Validator {
     static V: OnceLock<jsonschema::Validator> = OnceLock::new();
     V.get_or_init(|| {
         let c: Value =
-            serde_norway::from_str(include_str!("../../../../docs/api/talk-client.yaml")).unwrap();
+            serde_norway::from_str(include_str!("../../../../docs/api/talk.yaml")).unwrap();
         let s =
             json!({"$ref": "#/components/schemas/AgentTalkEvent", "components": c["components"]});
         jsonschema::draft7::new(&s).unwrap()
@@ -302,8 +302,20 @@ pub fn alpha(db: &Database) {
     ]);
 }
 
-pub fn alpha_db(name: &str) -> Database {
+/// A test database with its nightly batch off. That batch is the one refiner run no turn causes: its job row falls due
+/// at the first 03:00 UTC after the store was migrated, so a run that crosses that hour starts it between two steps of
+/// a test, and it asks the scripted model for lines of its own. A test that is about the batch turns it on with
+/// `nightly.rs`'s `night`.
+pub fn database(name: &str) -> Database {
     let d = crate::support::database(name);
+    d.sh(&format!(
+        "psql --quiet --dbname {name} --command \"UPDATE public.routines SET state = 'off', state_at = now() WHERE job = 'nightly'\""
+    ));
+    d
+}
+
+pub fn alpha_db(name: &str) -> Database {
+    let d = database(name);
     alpha(&d);
     d
 }
@@ -674,7 +686,7 @@ pub async fn ask_wd(
 }
 
 pub fn start_agents(db: &str, names: &[&str], replies: Vec<Reply>) -> (Database, Magpie, Core) {
-    let database = crate::support::database(db);
+    let database = database(db);
     for a in names {
         database.lina_core(&["agent", "set", a, "--model", "test-model"]);
     }
@@ -739,6 +751,16 @@ pub fn printed(m: &Magpie, id: &str) -> String {
 }
 pub fn sys(r: &Request) -> &str {
     vs(&r.body["messages"][0], "content")
+}
+/// The first words of the block the engine puts after the turn's prompt for a subagent (engine/lina/subagent-block.md).
+pub const SUBAGENT: &str = "You are a subagent. The session whose instructions are above";
+/// Whether the request is a subagent's: the turn's own prompt is in both, the subagent block only in a subagent's.
+pub fn subagent(r: &Request) -> bool {
+    r.body["messages"].as_array().is_some_and(|ms| {
+        ms.iter().any(|m| {
+            m["role"] == "system" && m["content"].as_str().is_some_and(|c| c.contains(SUBAGENT))
+        })
+    })
 }
 pub fn tool<'a>(body: &'a Value, name: &str) -> &'a Value {
     &arr(&body["tools"])

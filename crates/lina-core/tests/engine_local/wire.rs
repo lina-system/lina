@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lina_core::wire::frame::{
-    CommandEnv, Effort, FromEngine, McpServer, Model, Open, Outcome, Tier, ToEngine, Tool,
-    Transport, Verdict, When, decode,
+    Agent, CommandEnv, Effort, FromEngine, McpServer, Model, Open, Outcome, Subagents, Tier,
+    ToEngine, Tool, Transport, Verdict, When, decode,
 };
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
@@ -83,6 +83,17 @@ fn core_frame(kind: &str) -> ToEngine {
                     "invented-token".into(),
                 )])),
                 ended_lines: 12,
+                subagents: Subagents {
+                    depth: 1,
+                    at_once: 4,
+                    answers: 30,
+                    turn_requests: 120,
+                },
+                agents: vec![Agent {
+                    name: "checker".into(),
+                    description: "Checks one claim against the notes.".into(),
+                    prompt: "You check one claim.".into(),
+                }],
             },
         },
         "say" => ToEngine::Say {
@@ -90,6 +101,7 @@ fn core_frame(kind: &str) -> ToEngine {
             images: vec!["data:image/png;base64,aGVsbG8=".into()],
             when: When::Now,
             notes: Some("Today: Thu 2026-01-01.".into()),
+            may_end_empty: false,
         },
         "line" => ToEngine::Line {
             line: "{\"type\":\"message\"}".into(),
@@ -97,6 +109,7 @@ fn core_frame(kind: &str) -> ToEngine {
         "stop" => ToEngine::Stop,
         "retry" => ToEngine::Retry {
             images: Some(false),
+            may_end_empty: false,
         },
         "hold" => ToEngine::Hold,
         "tool_result" => ToEngine::ToolResult {

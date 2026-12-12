@@ -6,7 +6,7 @@ use serde_json::Value;
 
 const SEP: &str = " · ";
 
-/// Every rule code an approval names (`docs/api/talk-client.yaml`), in words.
+/// Every rule code an approval names (`docs/api/talk.yaml`), in words.
 const RULES: [(&str, &str); 52] = [
     ("delete_in_root", "루트 경로 삭제"),
     ("recursive_delete", "폴더째 삭제"),
@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn every_rule_code_of_the_talk_contract_has_words() {
-        let contract = include_str!("../../../../docs/api/talk-client.yaml");
+        let contract = include_str!("../../../../docs/api/talk.yaml");
         let enum_at = contract
             .find("code: {type: string, enum: [")
             .expect("the contract lists the rule codes");

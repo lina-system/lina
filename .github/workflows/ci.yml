@@ -112,6 +112,9 @@ jobs:
       - name: Agent-facing text is short and names files that exist
         run: bash scripts/ci/check_agent_text.sh
 
+      - name: Architecture sections and detailed docs stay linked
+        run: python3 scripts/ci/check_arch_doc_links.py
+
       - name: Every inherited source has a row and a notice
         run: python3 scripts/ci/check_ported_notices.py
 
@@ -593,11 +596,11 @@ jobs:
       - name: Build
         run: npm run build
 
-      # WebKit too: the chat layout checks run in both engines (docs/design/chat.md).
+      # WebKit too: the chat layout checks and the chat spec run in both engines (docs/design/chat.md, lina#753).
       - name: Install Chromium and WebKit
         run: npx playwright install --with-deps chromium webkit
 
-      - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390
+      - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390, chat in WebKit at 1280 and 390
         run: npx playwright test
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,5 +1,6 @@
 //! Conversation rows, turn queue, lifecycle state transitions, and history.
 
+pub(crate) mod awaiting;
 mod compact;
 pub mod failure;
 pub(crate) mod frames;
@@ -15,6 +16,7 @@ pub(crate) mod shells;
 pub(crate) mod speech;
 pub(crate) mod split;
 pub(crate) mod steer;
+pub mod subagent;
 pub(crate) mod tool_notice;
 
 pub(crate) use notice::notice_reference;

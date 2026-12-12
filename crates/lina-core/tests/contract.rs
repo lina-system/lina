@@ -50,16 +50,15 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
-const FILES: [(&str, &str); 6] = [
-    ("board", include_str!("../../../docs/api/board-client.yaml")),
-    ("desk", include_str!("../../../docs/api/desk-client.yaml")),
-    ("push", include_str!("../../../docs/api/push-client.yaml")),
+const FILES: [(&str, &str); 5] = [
+    ("talk", include_str!("../../../docs/api/talk.yaml")),
+    ("goals", include_str!("../../../docs/api/goals.yaml")),
+    ("world", include_str!("../../../docs/api/world.yaml")),
     (
-        "settings",
-        include_str!("../../../docs/api/settings-client.yaml"),
+        "permissions",
+        include_str!("../../../docs/api/permissions.yaml"),
     ),
-    ("talk", include_str!("../../../docs/api/talk-client.yaml")),
-    ("work", include_str!("../../../docs/api/goals-client.yaml")),
+    ("platform", include_str!("../../../docs/api/platform.yaml")),
 ];
 const NO_ITEM: &str = "00000000-0000-4000-8000-000000000000";
 const WAIT: Duration = Duration::from_secs(10);
@@ -524,12 +523,12 @@ async fn a_goal_and_its_tasks_read_as_items_and_an_unchanged_read_is_304() {
 fn goal_missing_the_counts_fails(item: &Value) {
     let mut broken = item.clone();
     let g = broken.get_mut("goal").unwrap().as_object_mut().unwrap();
-    let resp = declared("work", "GET /goals/items/{id}", 200).unwrap();
+    let resp = declared("goals", "GET /goals/items/{id}", 200).unwrap();
     let mut s = resp["content"]["application/json"]["schema"]
         .as_object()
         .unwrap()
         .clone();
-    seq! { assert!(g.remove("tasks_verified").is_some() && g.remove("tasks_planned").is_some()); s.insert("components".into(), contract("work")["components"].clone()); assert!(jsonschema::draft7::new(&Value::Object(s)).unwrap().validate(&broken).is_err()); }
+    seq! { assert!(g.remove("tasks_verified").is_some() && g.remove("tasks_planned").is_some()); s.insert("components".into(), contract("goals")["components"].clone()); assert!(jsonschema::draft7::new(&Value::Object(s)).unwrap().validate(&broken).is_err()); }
 }
 
 fn counts(item: &Value) -> (Option<i64>, Option<i64>) {

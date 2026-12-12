@@ -67,7 +67,7 @@ import { AgentOutputManager } from "./output-manager";
 import { ovnfsWorkspace } from "./ovnfs";
 import { spawnRootSessionId } from "./root-session";
 import { resolveSpawnPolicy, spawnDenial } from "./spawn-policy";
-import type { AgentDefinition } from "./types";
+import { type AgentDefinition, offeredAgents } from "./types";
 import type {
 	AgentProgress,
 	SingleResult,
@@ -503,7 +503,7 @@ export async function resolveEffectiveSubagentPolicy(
 
 	const discovery = await discoverAgentsShared(request.session.cwd, request.session.effectiveExtensionRoots?.());
 	const sessionAgents = request.session.getSessionAgents?.() ?? [];
-	const agents = [...discovery.agents, ...sessionAgents];
+	const agents = [...offeredAgents(discovery.agents, request.session.hostedSubagents), ...sessionAgents];
 	const agent = getAgent(agents, agentName);
 	if (!agent) {
 		const available = agents.map(candidate => candidate.name).join(", ") || "none";
@@ -814,6 +814,7 @@ function buildExecutorOptions(
 		mcpToolScope: session.mcpToolScope,
 		enableMCP,
 		customTools: request.customTools,
+		hostedSubagents: session.hostedSubagents,
 		workPoolYieldItems: request.workPoolYieldItems,
 		contextFiles: session.contextFiles,
 		noContextFiles: session.noContextFiles,

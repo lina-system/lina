@@ -1,6 +1,8 @@
 # Goals, driver loop, and run verification
 
-Goals and tasks live in the `goals` schema (`crates/lina-core/src/goals.rs`, shared across agents without agent RLS; see [docs/api/goals-client.yaml](../api/goals-client.yaml) and [docs/api/board-client.yaml](../api/board-client.yaml)). Every committed state change appends an event to `public.events`.
+> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains), [Work, knowledge, and client contract](../../ARCHITECTURE.md#work-knowledge-and-client-contract)
+
+Goals and tasks live in the `goals` schema (`crates/lina-core/src/goals.rs`, shared across agents without agent RLS; see [docs/api/goals.yaml](../api/goals.yaml) and [docs/api/platform.yaml](../api/platform.yaml)). Every committed state change appends an event to `public.events`.
 
 ## Goal sessions and the driver loop
 
@@ -16,6 +18,8 @@ A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}
    - **Wake:** wake the goal session when `reading == running`.
    - **Stuck:** `3` consecutive wakes with no record change mark the goal `stuck` and open a `stuck:<goal>` to-do (`change`/`stop`, `change` recommended).
 
+A goal session does a short look-up itself with a `task` call, which starts a subagent held to reads like the session. Longer work is a task planned as a run on a machine. `plan` refuses a task with the tool `subagent`. Migration `0217` ended the runs and dropped the unstarted tasks of that tool that an older core left.
+
 ## Questions nobody answers
 
 Every question an agent asks outside the gate carries a recommendation (lina#112). `clarify` refuses a question without one, and `todo_open` refuses a decision with options without one, judgements included. A to-do that asks the person to do something and offers no options needs none. When nobody answers, the work goes on with the recommendation:
@@ -27,6 +31,7 @@ Every question an agent asks outside the gate carries a recommendation (lina#112
 | An approval card, or a matching of people's accounts (`linking`) | never | The question waits for the person; the store refuses an `auto_at` on it (`todos_gated_wait`). | None. |
 
 - **The next message.** A clarification card is answered by a message sent as a reply to it, or one whose whole text is one of its options by label or number when no other open card has that option. Any other next message ends the wait: the question goes ahead on its recommendation, and the turn of that message is told so, to follow the message if it means another answer.
+- **An approval card** ends only on its own `approve` or `reject` (lina#772). The next message leaves it open, whatever it says and whichever card it replies to, and words typed on the card are refused with `400 not_an_option`. Only `approve` grants the call.
 - **One card at a time.** A conversation shows one open clarification card at a time; a second is held (`shown_at IS NULL`) and shown when the first ends, its wait starting then.
 - **A later answer** that differs from the default ends or reopens the question with the person's answer and reaches the session that went ahead as a new turn. On a goal the decision row of that answer says `corrects the default: <recommendation>` in `why`; without a goal the to-do's `note` says it.
 - **Restarts.** A due question is ended once: the core ends only open to-dos, so a pass after a restart finds it done.
@@ -47,7 +52,3 @@ Every question an agent asks outside the gate carries a recommendation (lina#112
 - **`TaskKind::Code`.** `blocked` transitions here; `done` waits on Forge checks.
 - **`TaskKind::Other`.** Non-`"exit"` ending, non-zero exit code, or missing/unparseable `RESULT.md` -> `unverified`. `done` with a missing artifact upload -> `rejected`. `done` with all artifacts uploaded -> `proven` (marking the task `done` atomically).
 - **Forge commit.** `crates/lina-core/src/forge.rs` commits `proven`/`accepted` non-code artifacts to `<goal id>/<name>` on the goal's `area` repo (or `inbox`), storing files above 8 MiB as `lina-large-file 1` pointers ([storage.md](storage.md)). `goals::goal_area` moves files byte-for-byte when a goal changes area.
-
-## Plain subagents
-
-Tasks with `tool: subagent` run on `lina-engine` (`crates/lina-core/src/goals/subagent.rs`), claimed via `goals::run_start` with the goal agent's model, a max of `8` reply turns (`REPLIES = 8`), the `artifact` host tool, and read-only engine tools. Their final reply uses the same `RESULT.md` contract and passes through `verify::one`.

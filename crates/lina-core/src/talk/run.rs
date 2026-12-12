@@ -17,7 +17,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{Kind, Turn, compact, end_frames, send, steer};
+use super::{Kind, Turn, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
@@ -54,7 +54,8 @@ const SETUP: &str =
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
         conversations.system_prompt, agents.timezone,
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
-        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting')
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -67,7 +68,7 @@ const NOTES: &str = "SELECT content FROM talk.messages
     WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note'] ORDER BY message_id";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
-const NO_OWN_TOOLS: &str = "This tool is not available here.";
+pub(super) const NO_OWN_TOOLS: &str = "This tool is not available here.";
 const READ_ROW: &str = "SELECT message_id FROM talk.messages
     WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
 const SAID: &str = "SELECT uid, content FROM talk.messages
@@ -237,6 +238,8 @@ struct Setup {
     prompt: String,
     timezone: String,
     talk: bool,
+    /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
+    awaiting: bool,
     notes: String,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
@@ -503,6 +506,9 @@ pub async fn run(
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
         Some(Ok((setup, tools, servers, handle, mut reports, base))) => {
+            if setup.awaiting {
+                handle.may_end_empty();
+            }
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
             stream.talk = setup.talk;
             stream.scope = (setup.kind == Kind::Goal).then_some(turn.id);
@@ -707,6 +713,8 @@ async fn launch(
         tool_limit: services.tool_limit.as_secs(),
         env: CommandEnv(services.shells.given(turn.conversation)),
         ended_lines: base,
+        subagents: subagent::LIMITS,
+        agents: Vec::new(),
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
         eprintln!("lina-core: making {}: {e}", setup.folder.display());
@@ -807,6 +815,7 @@ async fn setup(
     );
     if kind == Kind::App {
         notes.extend(crate::permissions::ask::todo::withdrawn(tx, turn.id).await?);
+        notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     Ok(Setup {
         kind,
@@ -822,6 +831,7 @@ async fn setup(
         prompt: row.get(5),
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
+        awaiting: row.get(11),
         notes: notes.join("\n\n"),
         mcp: row.get(10),
         servers: Vec::new(),
@@ -904,7 +914,7 @@ impl<'a> Conversing<'a, '_> {
                 },
                 () = tokio::time::sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
                     again = None;
-                    self.handle.retry();
+                    self.retry(false);
                     pending += 1;
                 }
                 covered = length.covered() => {
@@ -946,13 +956,18 @@ impl<'a> Conversing<'a, '_> {
                     }
                     Some(Report::Event(Event::Ask(ask))) => {
                         let refused = match (self.setup.kind, self.services.app_tools) {
+                            (kind, app) if ask.subagent => subagent::refusal(kind, app, &host.tools, &ask),
                             (Kind::App, AppTools::All) => None,
                             (Kind::App, AppTools::Cards) => Some(NO_OWN_TOOLS),
-                            (Kind::Goal, _) => (ask.tier != Tier::Read).then_some(GOAL_WORK),
+                            // `task` starts a subagent, whose own calls are asked here as the session's are and held to reads.
+                            (Kind::Goal, _) => (ask.tier != Tier::Read && ask.tool != "task").then_some(GOAL_WORK),
                         };
+                        // Only a subagent asks about a host tool, which its `tool_call` holds to its own rules.
+                        let hosted = host.tools.hosts(&ask.tool);
                         self.push_answer(&mut answers, &mut length, async move {
                             let verdict = match refused {
                                 Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
+                                None if hosted => frame::Verdict::Allow,
                                 None => host.ask(&ask).await,
                             };
                             Answer::Verdict { id: ask.id, call: ask.call, verdict }
@@ -993,7 +1008,7 @@ impl<'a> Conversing<'a, '_> {
                             self.services.model.refuse(&self.setup.model);
                         }
                         if course == Course::Running && pending == 0 && retries.without_images(&outcome) {
-                            self.handle.retry_without_images();
+                            self.retry(true);
                             pending += 1;
                         } else if course == Course::Running && pending == 0 && let Some(wait) = retries.wait(&outcome) {
                             again = Some(Instant::now() + wait);
@@ -1109,6 +1124,18 @@ impl<'a> Conversing<'a, '_> {
         Ok(true)
     }
 
+    /// Runs the turn again, on this engine or a fresh one; a turn that may end without a reply still may (lina#599).
+    fn retry(&self, without_images: bool) {
+        if self.setup.awaiting {
+            self.handle.may_end_empty();
+        }
+        if without_images {
+            self.handle.retry_without_images();
+        } else {
+            self.handle.retry();
+        }
+    }
+
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
         let mut heard = compact::heard(self.services, self.turn, self.base)
             .await
@@ -1122,11 +1149,7 @@ impl<'a> Conversing<'a, '_> {
             self.base,
         )
         .await?;
-        if stripped {
-            self.handle.retry_without_images();
-        } else {
-            self.handle.retry();
-        }
+        self.retry(stripped);
         let mut said = 1;
         for steer in &self.steered {
             if !take_heard(&mut heard, &steer.text) {
@@ -1510,6 +1533,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
+            super::awaiting::stopped(tx, turn).await?;
             if super::interrupted(tx, turn).await? {
                 events::append(tx, &turn.agent).await?;
             }

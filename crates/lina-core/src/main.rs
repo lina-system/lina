@@ -21,9 +21,9 @@ use lina_core::model::Magpie;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
+use lina_core::voice::{self, VoiceError};
 use lina_core::wire::{before, lines};
 use lina_core::world::agent;
-use lina_core::world::voice::{self, VoiceError};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
@@ -825,6 +825,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
             tool_limit: 60, env: CommandEnv::default(), ended_lines: 0,
+            subagents: lina_core::talk::subagent::LIMITS, agents: vec![],
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_pid = i32::try_from(handle.pid().expect("engine pid")).unwrap();

@@ -432,11 +432,11 @@ async fn a_turn_that_read_outside_text_says_which_call_first_did() {
 }
 
 /// The lead hands each `(name, path)` to a subagent of one `task` call and answers when they are back. A subagent
-/// reads its path and then answers; the lead's system prompt tells the two apart.
+/// reads its path and then answers; the subagent block tells the two apart.
 fn readers(items: Vec<(&'static str, &'static str)>) -> Magpie {
     Magpie::answering(move |req| {
         let first = results(&req.body).is_empty();
-        if sys(req).contains("How LINA works") {
+        if !subagent(req) {
             if !first {
                 return says("Done.");
             }

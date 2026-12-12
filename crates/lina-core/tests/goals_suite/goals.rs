@@ -348,15 +348,15 @@ async fn reading_the_record_changes_no_row() {
         .await
         .unwrap();
     let tables = [
-        "goals.nodes",
+        "public.nodes",
         "goals.goals",
         "goals.tasks",
         "goals.runs",
         "goals.artifacts",
         "goals.todos",
         "goals.retros",
-        "goals.routines",
-        "goals.fires",
+        "public.routines",
+        "public.fires",
         "public.events",
     ];
     let fp = async || {
@@ -566,7 +566,7 @@ async fn a_silent_machine_s_run_is_held_until_its_hold_is_over() {
         .await;
     let (run, cl) = (r.q0(ts[0]).await, r.c(first, "codex").await);
     r.age(run, "1 minute", "20 minutes").await;
-    eq! { (r.take(second, "codex").await, sh! { &r.s, |tx| goals::runs_lapsed(tx).await }), (None, vec![]) };
+    eq! { r.take(second, "codex").await, None };
     r.age(run, "5 hours", "40 minutes").await;
     eq! { r.take(second, "codex").await, None, "hold grew with runtime" };
     ok! { r.end(run, cl.claim).await };
@@ -612,7 +612,7 @@ async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
     let ss = async |h: Duration| r.item(task.0, h).await["task"]["runs"][0]["silent_since"].clone();
     let cancel = async |h: Duration| sh! { &r.s, |tx| goals::run_cancel_silent(tx, run, h).await };
     eq! { (ss(HOLD).await, cancel(HOLD).await, r.rst(run).await), (Value::Null, false, "running".into()) };
-    let seen = r.one("SELECT floor(extract(epoch FROM seen_at))::bigint::text FROM goals.nodes WHERE node_id = $1", m.0).await;
+    let seen = r.one("SELECT floor(extract(epoch FROM seen_at))::bigint::text FROM public.nodes WHERE node_id = $1", m.0).await;
     eq! { ss(Duration::ZERO).await.to_string(), seen };
     ok! { cancel(Duration::ZERO).await };
     eq! { r.one("SELECT state || ' ' || cause FROM goals.runs WHERE run_id = $1", run.0).await, "cancelled lost" };

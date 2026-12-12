@@ -485,3 +485,46 @@ async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
         lacks! { &item.to_string(); PASSWORD };
     }
 }
+
+#[tokio::test]
+async fn an_approval_card_ends_only_on_its_own_approve_or_reject() {
+    let cmd = asking();
+    // Each message to the conversation and the card's answer start a turn of their own.
+    let r = rs! {
+        call1("call_run", "bash", cmd.clone()), says("I asked."),
+        says("Noted."),
+        says("Noted again."),
+        call1("call_again", "bash", cmd), says("Sent."),
+    };
+    let (db, m, core) = start_alpha("approval_explicit_only", r);
+    say(&core, "Send the report.").await;
+    let card = opened(&core).await;
+    let id = vs(&card, "id").to_owned();
+    // A chat message, even one that reads as a yes, and a message sent as a reply to the card leave it open.
+    ev_end(&say(&core, "approve").await, "run.completed done");
+    settled(&db, &m, 3).await;
+    ev_end(
+        &reply_to(&core, &id, "yes, go ahead").await,
+        "run.completed done",
+    );
+    settled(&db, &m, 4).await;
+    // Words typed on the card are not an approve or a reject.
+    let (st, res) = answer_card(&core, &id, json!({"text": "fine by me"})).await;
+    assert_eq!(
+        (st, res["error"]["code"].clone()),
+        (400, json!("not_an_option")),
+        "{res}"
+    );
+    let still = opened(&core).await;
+    assert!(
+        still["id"] == card["id"]
+            && still["state"] != "done"
+            && still["todo"]["answer"].is_null()
+            && ran(&core) == 0,
+        "{still}"
+    );
+    // The card's own approve ends it and lets the act run.
+    ans_ok(&core, &id, json!({"option": "approve"})).await;
+    settled(&db, &m, 6).await;
+    assert!(ran(&core) == 1 && on_person(&core).await.is_empty());
+}
