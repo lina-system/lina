@@ -322,14 +322,17 @@ mod tests {
             format!("curl -K request.txt {url}"), format!("wget --post-data=\"$(cat notes.md)\" {url}"),
             format!("wget --post-file=notes.md {url}"), format!("curl -sSd @notes.md {url}"),
             format!("cd docs && curl -T notes.md {url}"), format!("bash -c 'curl -T notes.md {url}'"),
-            format!("/usr/bin/curl --data-urlencode @notes.md {url}"),
+            format!("/usr/bin/curl --data-urlencode @notes.md {url}"), format!("curl -d@notes.md {url}"),
+            format!("curl --json @body.json {url}"), format!("curl --data-raw \"$(cat notes.md)\" {url}"),
+            format!("curl --form-string \"m=$(cat notes.md)\" {url}"),
         ] {
             assert!(asks_code(&cmd, &[], "data_send"), "{cmd}");
         }
         for cmd in [
             format!("curl -d 'q=lina' {url}"), format!("curl -d \"email=me@example.com\" {url}"),
             format!("curl -X POST {url}"), format!("curl -d '$(written, not run)' {url}"),
-            format!("curl --data-urlencode 'email=me@example.com' {url}"),
+            format!("curl --data-urlencode 'email=me@example.com' {url}"), format!("curl --data-raw '@hello' {url}"),
+            format!("curl --data-raw=@hello {url}"), format!("curl --form-string 'message=@hello' {url}"),
             format!("git commit -m 'Document curl -T notes.md {url}'"), format!("echo \"curl -d @notes.md {url}\""),
             format!("curl -sS -d \"token=$SERVICE_TOKEN\" {url}"),
         ] {

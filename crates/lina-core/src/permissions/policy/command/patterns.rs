@@ -124,8 +124,9 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     // Content of this machine sent out (lina#574): a file (`-T`, `@file`, `@-` from a pipe or a redirect, `name=<file`,
     // `--data-urlencode name@file`, `-H @file`, a `-K` config), or anything the shell puts in the data: `$(...)`, a
     // backtick or a variable. A declared secret is hidden before the rules run, so a sign-in with one passes; data
-    // written in the command itself passes too. Single quotes expand nothing.
-    (DeclaredHidden, r#"%CMDPOS%(?:\S*/)?(?:curl|wget)\b[^;|&\n]*[^\S\n](?:(?-i:-[a-zA-Z]*[TK])(?:\s|$)|--upload-file\b|--post-file\b|--body-file\b|--config\b|--variable\b|--data-urlencode[\s=]+["']?[^\s"'=]*@|(?:(?-i:-H)|--header)[\s=]*["']?@|%UPLOAD_FLAG%[\s=]*(?:["']?@|["']?[^\s"'=]*=[@<]|"[^"]*[$`]|[^\s"']*[$`]))"#, "send content of this machine to an address", "data_send"),
+    // written in the command itself passes too, as do `--data-raw` and `--form-string`, which curl sends as written.
+    // Single quotes expand nothing.
+    (DeclaredHidden, r#"%CMDPOS%(?:\S*/)?(?:curl|wget)\b[^;|&\n]*[^\S\n](?:(?-i:-[a-zA-Z]*[TK])(?:\s|$)|--upload-file\b|--post-file\b|--body-file\b|--config\b|--variable\b|--data-urlencode[\s=]+["']?[^\s"'=]*@|(?:(?-i:-H)|--header)[\s=]*["']?@|(?:(?-i:-[a-zA-Z]*[dF])[\s=]*|(?:--data(?:-binary|-ascii)?|--form|--json)[\s=]+)(?:["']?@|["']?[^\s"'=]*=[@<])|%UPLOAD_FLAG%[\s=]*(?:"[^"]*[$`]|[^\s"']*[$`]))"#, "send content of this machine to an address", "data_send"),
     (Plain, r"%CMDPOS%(?:\S*/)?(?:npm|pnpm|yarn|bun)\s+%PKG_OPTS%(?:npm\s+)?publish\b|%CMDPOS%(?:cargo|poetry|flit|hatch)\s+%PKG_OPTS%publish\b|%CMDPOS%twine\s+upload\b|%CMDPOS%gem\s+push\b|%CMDPOS%(?:docker|podman)\s+%PKG_OPTS%(?:image\s+)?push\b", "publish a package", "package_publish"),
     // The last operand is on another machine (`host:path`, `rsync://`): a copy there, not a copy from there.
     (Plain, r"%CMDPOS%(?:\S*/)?(?:scp|rsync)\b[^;|&\n]*\s(?:[\w.-]+@)?(?:[\w.-]+:[^\s;|&]*|rsync://\S+)[^\S\n]*(?:$|[;|&\n)])", "copy files to another machine", "remote_copy"),
