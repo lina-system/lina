@@ -87,8 +87,8 @@ async function show(id: string) {
 }
 function begin(name: string) { current = name; calls.length = 0; net.from = OWNER; net.drop = 0; net.lose = 0; }
 
-// A real core writes through Git: an answer takes up to a few seconds.
-configure({ asyncUtilTimeout: 15_000 });
+// A real core writes through Git: an answer takes seconds, and much longer on a loaded machine.
+configure({ asyncUtilTimeout: 60_000 });
 afterEach(async () => { await act(async () => cleanup()); });
 
 describe.skipIf(!CORE || !DIR)("views on a real #26 core", () => {

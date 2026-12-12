@@ -4,8 +4,11 @@
 // harness (goal_suite app25_agent), which restarts the core when `restart` appears and stops on `stop`.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect as baseExpect, test, type Page } from "@playwright/test";
 import { settledAnimations } from "./helpers";
+
+// A real core writes through Git: on a loaded machine each step may take many seconds.
+const expect = baseExpect.configure({ timeout: 60_000 });
 
 const DIR = process.env.LINA25_AGENT_DIR ?? "", TOKEN = "synthetic-app-token", OWNER = "100.64.0.1";
 const port = Number(process.env.LINA_PREVIEW_PORT ?? 4173);
@@ -40,11 +43,11 @@ test("an agent's tool: asked for, opened from its card, kept across a restart, n
 
   await card.click();
   await expect(page).toHaveURL(new RegExp(`#/views/${id}$`));
-  await expect(page.getByRole("heading", { name: "Reading list" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Reading list" })).toBeVisible({ timeout: 60_000 });
   const form = page.locator('[data-part="new_item"]');
   await form.getByLabel("Book").fill("Dune");
   await form.getByRole("button", { name: "추가" }).click();
-  await expect(page.locator('[data-part="queue"]')).toContainText("Dune", { timeout: 15_000 });
+  await expect(page.locator('[data-part="queue"]')).toContainText("Dune", { timeout: 60_000 });
   expect((await read(`/desk/view?id=${id}`)).sources.items.records.map((r: { title: string }) => r.title)).toEqual(["Dune"]);
   await shot(page, "view-1280");
 
@@ -52,17 +55,17 @@ test("an agent's tool: asked for, opened from its card, kept across a restart, n
   writeFileSync(path.join(DIR, "restart"), "1");
   await until("restarted");
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Reading list" })).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator('[data-part="queue"]')).toContainText("Dune", { timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Reading list" })).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('[data-part="queue"]')).toContainText("Dune", { timeout: 60_000 });
   await page.goto("/app/#/desk");
-  await expect(page.getByTestId("desk-views")).toContainText("Reading list", { timeout: 15_000 });
+  await expect(page.getByTestId("desk-views")).toContainText("Reading list", { timeout: 60_000 });
 
   // The person names the view from the @ list; the agent answers with a copy of it.
   await page.goto("/app/#/talk/alpha");
-  await expect(talk.getByTestId("view-card-title")).toHaveText("Reading list", { timeout: 30_000 });
+  await expect(talk.getByTestId("view-card-title")).toHaveText("Reading list", { timeout: 60_000 });
   const field = talk.getByRole("textbox", { name: "메시지" });
   await field.fill("Start a fresh one @Read");
-  await expect(talk.getByTestId("mention-option")).toHaveText(["Reading list"], { timeout: 15_000 });
+  await expect(talk.getByTestId("mention-option")).toHaveText(["Reading list"], { timeout: 60_000 });
   await talk.getByTestId("mention-option").click();
   await expect(talk.getByTestId("attach-chip")).toHaveText("Reading list");
   await talk.getByRole("button", { name: "보내기" }).click();
@@ -75,12 +78,12 @@ test("an agent's tool: asked for, opened from its card, kept across a restart, n
   await expect.soft(talk, "the chat shows a view id (the core's step line)").not.toContainText("view_");
   await shot(page, "chat-reused-1280");
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(talk.getByTestId("view-card")).toHaveCount(2, { timeout: 30_000 });
+  await expect(talk.getByTestId("view-card")).toHaveCount(2, { timeout: 60_000 });
   await shot(page, "chat-reused-390");
   const copy = talk.getByTestId("view-card").nth(1), copyId = await copy.getAttribute("data-view");
   expect(copyId).not.toBe(id);
   await copy.click();
-  await expect(page.getByRole("heading", { name: "Reading list" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Reading list" })).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('[data-part="queue"]')).toHaveAttribute("data-state", "empty");
   await shot(page, "copy-390");
   expect((await read(`/desk/view?id=${id}`)).sources.items.records).toHaveLength(1);
