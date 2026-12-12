@@ -1,6 +1,6 @@
 //! The nightly batch follows the person card (#132). While a page file is marked as the person's own, that file is the
-//! card's compiled part, so the batch writes no second compiled truth for the person's shared page, and a line the
-//! write tool replaced reaches no request of the batch.
+//! card's compiled part, so the batch clears the person's shared page's compiled truth and writes none until the mark
+//! is gone, and a line the write tool replaced reaches no request of the batch.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -12,13 +12,14 @@ const ASKS_COMPILED: &str = "Write the page's compiled truth";
 const SHARED: &str = "person:owner";
 const FILE: &str = "people/rowan-vale";
 const FILE_TEXT: &str = "Rowan Vale keeps bees on the roof.";
-const EARLIER: &str = "Rowan has lived in Lisbon for years.";
+const ADDED: &str = "Rowan swims at dawn.";
 const OLD: &str = "Rowan lives in Lisbon.";
 const NEW: &str = "Rowan moved to Porto in December.";
 const FERN: &str = "person:Fern Ashby";
 const FERN_OLD: &str = "Fern lives in Lisbon.";
 const FERN_NEW: &str = "Fern lives in Porto.";
-const WRITTEN: &str = "Lives in Porto now.";
+const WRITTEN: &str = "Lives in Porto now, by the harbour.";
+const ONLY_WRITTEN: &str = "harbour";
 
 type Turns = Arc<Mutex<VecDeque<Reply>>>;
 
@@ -103,16 +104,21 @@ async fn compiled(db: &Database, slug: &str) -> String {
     .await
 }
 
-/// A store whose person has a marked page file and a shared page, and Fern's page with a line replaced and one
-/// standing. With no `earlier` compiled truth, the write tool replaces a line of the shared page. With one, the shared
-/// page gets a new standing line only: a replacement would clear that compiled truth as stale (`memory.stale_compiled`).
-async fn marked(name: &str, earlier: &str) -> (Database, Magpie, Core) {
+async fn set_marked(db: &Database, person: Option<&str>) {
+    let sql = "UPDATE memory.pages SET marked_person = $2 WHERE slug = $1";
+    db_exec(db, sql, &[&FILE, &person]).await;
+}
+
+/// A store whose person has a marked page file and an empty shared page, and Fern's page with a line replaced and one
+/// standing. With `replace`, the write tool replaces a line of the shared page with `NEW`. Without, the shared page
+/// gets `NEW` as a plain line.
+async fn marked(name: &str, replace: bool) -> (Database, Magpie, Turns, Core) {
     let db = database(name);
     for a in ["alpha", "beta"] {
         db.lina_core(&["agent", "set", a, "--model", "test-model"]);
     }
     page(&db, FILE, Some("people/rowan-vale.md"), "owner", FILE_TEXT).await;
-    page(&db, SHARED, None, "owner", earlier).await;
+    page(&db, SHARED, None, "owner", "").await;
     page(&db, FERN, None, "Fern Ashby", "").await;
     let fern_old = line(&db, FERN, FERN_OLD).await;
     let fern_new = line(&db, FERN, FERN_NEW).await;
@@ -124,9 +130,9 @@ async fn marked(name: &str, earlier: &str) -> (Database, Magpie, Core) {
     .await;
     let (m, turns) = model();
     let core = Core::start(&db, &m);
-    if !earlier.is_empty() {
+    if !replace {
         line(&db, SHARED, NEW).await;
-        return (db, m, core);
+        return (db, m, turns, core);
     }
     let old = line(&db, SHARED, OLD).await;
     turns.lock().unwrap().extend(rs! {
@@ -141,7 +147,7 @@ async fn marked(name: &str, earlier: &str) -> (Database, Magpie, Core) {
     )
     .await;
     assert_eq!(state, "replaced");
-    (db, m, core)
+    (db, m, turns, core)
 }
 
 /// Runs one night and returns the bodies of the batch's requests that ask for a compiled truth, after checking that
@@ -161,12 +167,50 @@ async fn asked_tonight(db: &Database, core: &Core, m: &Magpie) -> Vec<String> {
         .collect()
 }
 
+/// Asks alpha to open the shared page and search the word only the batch's compiled truth holds, and returns the
+/// opened text and whether the search hit the shared page.
+async fn open_and_search(core: &Core, m: &Magpie, turns: &Turns) -> (String, bool) {
+    turns.lock().unwrap().extend(rs! {
+        rcalls! {
+            "call_open" => open {"ref": format!("page:{SHARED}")};
+            "call_search" => search {"query": ONLY_WRITTEN};
+        },
+        says("Done."),
+    });
+    say(core, "What do you know of me?").await;
+    let sent = m.requests();
+    let with = sent
+        .iter()
+        .rfind(|r| results(&r.body).iter().any(|(c, _)| c == "call_open"))
+        .expect("the request with the tool results");
+    let opened = vs(&result_of(&with.body, "call_open"), "text").to_owned();
+    let found = result_of(&with.body, "call_search")["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h["ref"] == format!("page:{SHARED}"));
+    (opened, found)
+}
+
+async fn shared_events(db: &Database) -> Vec<(String, String)> {
+    let sql = "SELECT before, after FROM memory.line_events WHERE page_slug = $1 AND line_id IS NULL ORDER BY event_id";
+    q2(db, sql, &[&SHARED]).await
+}
+
+async fn shared_vectors(db: &Database) -> i64 {
+    db_cnt(
+        db,
+        "memory.embeddings WHERE kind = 'page' AND item_id = (SELECT page_id FROM memory.pages WHERE slug = 'person:owner')",
+    )
+    .await
+}
+
 #[tokio::test]
 async fn marked_file_holds_the_compiled_truth_and_replaced_lines_stay_out() {
     // 1. While the file is marked, the night writes the shared page no compiled truth; the next new conversation's
     //    card holds the file and the new line; once the mark is gone, the next night writes it from standing lines.
     {
-        let (db, m, core) = marked("talk_marked_file", "").await;
+        let (db, m, _, core) = marked("talk_marked_file", true).await;
         let asked = asked_tonight(&db, &core, &m).await;
         let [fern] = &asked[..] else {
             panic!("one compiled truth asked for, Fern's: {asked:?}")
@@ -183,12 +227,7 @@ async fn marked_file_holds_the_compiled_truth_and_replaced_lines_stay_out() {
         has! { &card; &top };
         lacks! { &card; OLD };
 
-        db_exec(
-            &db,
-            "UPDATE memory.pages SET marked_person = NULL WHERE slug = $1",
-            &[&FILE],
-        )
-        .await;
+        set_marked(&db, None).await;
         let asked = asked_tonight(&db, &core, &m).await;
         let [shared] = &asked[..] else {
             panic!("one compiled truth asked for, the shared page's: {asked:?}")
@@ -197,11 +236,60 @@ async fn marked_file_holds_the_compiled_truth_and_replaced_lines_stay_out() {
         lacks! { shared; FILE_TEXT };
         assert_eq!(compiled(&db, SHARED).await, WRITTEN);
     }
-    // 2. A compiled truth the shared page held before the mark stays as it was.
+    // 2. The batch wrote the shared page before the mark, and a line was only added since. The first marked night
+    //    clears that compiled truth once, as any rewrite does, so neither open, search nor the page's vector carries
+    //    it; later marked nights leave it cleared; once the mark is gone, the next night writes it again, even from
+    //    the very lines it last read.
     {
-        let (db, m, core) = marked("talk_marked_file_earlier", EARLIER).await;
+        let (db, m, turns, core) = marked("talk_marked_file_earlier", false).await;
+        set_marked(&db, None).await;
         let asked = asked_tonight(&db, &core, &m).await;
-        assert!(asked.len() == 1 && asked[0].contains(FERN_NEW), "{asked:?}");
-        assert_eq!(compiled(&db, SHARED).await, EARLIER);
+        assert!(asked.iter().any(|b| b.contains(NEW)), "{asked:?}");
+        assert_eq!(compiled(&db, SHARED).await, WRITTEN);
+        line(&db, SHARED, ADDED).await;
+        let vector = "INSERT INTO memory.embeddings (kind, item_id, agent_id, model, dim, embedding)
+            SELECT 'page', page_id, '*', 'm', 1024, ('[1' || repeat(',0', 1023) || ']')::vector FROM memory.pages WHERE slug = $1";
+        db_exec(&db, vector, &[&SHARED]).await;
+        let (opened, found) = open_and_search(&core, &m, &turns).await;
+        assert!(opened.starts_with(WRITTEN) && found, "{opened:?}");
+        let events = shared_events(&db).await.len();
+
+        set_marked(&db, Some("owner")).await;
+        let asked = asked_tonight(&db, &core, &m).await;
+        assert!(asked.is_empty(), "{asked:?}");
+        assert_eq!(compiled(&db, SHARED).await, "");
+        assert_eq!(shared_vectors(&db).await, 0);
+        let cleared = shared_events(&db).await;
+        assert_eq!(cleared.len(), events + 1);
+        assert_eq!(cleared[events], (WRITTEN.to_owned(), String::new()));
+        let (opened, found) = open_and_search(&core, &m, &turns).await;
+        has! { &opened; NEW, ADDED };
+        lacks! { &opened; ONLY_WRITTEN };
+        assert!(!found);
+        post(&core, "beta", "hi").await;
+        let card = sys(m.requests().last().unwrap()).to_owned();
+        has! { &card; FILE_TEXT, &format!("- {ADDED} (") };
+        lacks! { &card; ONLY_WRITTEN };
+
+        let asked = asked_tonight(&db, &core, &m).await;
+        assert!(asked.is_empty(), "{asked:?}");
+        assert_eq!(compiled(&db, SHARED).await, "");
+        assert_eq!(shared_events(&db).await.len(), events + 1);
+
+        for round in ["after the added line", "from the lines it last read"] {
+            set_marked(&db, None).await;
+            let asked = asked_tonight(&db, &core, &m).await;
+            let [shared] = &asked[..] else {
+                panic!("{round}: one compiled truth asked for, the shared page's: {asked:?}")
+            };
+            has! { shared; NEW, ADDED };
+            assert_eq!(compiled(&db, SHARED).await, WRITTEN, "{round}");
+            set_marked(&db, Some("owner")).await;
+            assert!(asked_tonight(&db, &core, &m).await.is_empty(), "{round}");
+            assert_eq!(compiled(&db, SHARED).await, "", "{round}");
+        }
+        assert_eq!(compiled(&db, FILE).await, FILE_TEXT);
+        let standing = "memory.lines WHERE page_slug = 'person:owner' AND state = 'current'";
+        assert_eq!(db_cnt(&db, standing).await, 2);
     }
 }
