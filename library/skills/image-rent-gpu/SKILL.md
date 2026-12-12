@@ -1,0 +1,19 @@
+---
+name: image-rent-gpu
+disable-model-invocation: true
+description: "Run an image step on a rented GPU so the rental is released at the end of the run, also when the step fails, is stopped or runs past its approved minutes."
+---
+# Rent a GPU
+
+Run one command on a rented GPU through `scripts/lease.mjs`. Never rent or release a GPU any other way: the script is what asks the spend gate first, writes the rental record, and releases the rental however the command ends.
+
+## Workflow
+
+1. **Run under a lease.** `node scripts/lease.mjs --config <config.json> --record <run folder>/rental.json -- <command...>`. The config names the rental service's `rent`, `release` and `status` commands (`{lease}` stands for the lease id), the spend gate command, the paid tool's name, the GPU and `max_minutes`. The command gets the lease id in `LEASE_ID`.
+2. **Read the exit code.** `0` done; the command's own code when it failed; `2` the spend gate did not start the call, so nothing was rented (end the run as blocked and name the gate's answer); `3` a rental is not confirmed released; `124` past `max_minutes`; `143` stopped.
+3. **After exit 3, or when a run was killed,** run `node scripts/lease.mjs --config <config.json> --record <run folder>/rental.json --release-only` before anything else. A normal run does the same first. Do not finish the run while `rental.json` holds a rental that is not `released`.
+
+## Rules
+
+- The spend gate is asked before every rental with the approved minutes, and told the real cost after the release. A cost the service does not report is recorded as `null`, never as zero.
+- `rental.json` is evidence the core reads. Do not edit it by hand.
