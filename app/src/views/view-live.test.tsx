@@ -323,4 +323,84 @@ describe.skipIf(!CORE || !DIR)("views on a real #26 core", () => {
     net.from = OWNER;
     expect(await can(PICK)).toBeNull();
   });
+
+  // be00e20f: what the core now refuses that a person can make from the app: a file of the view written through the
+  // Desk's own file route (an owner device), by hand. The view's screen never writes a definition.
+  async function deskPut(p: string, body: string) {
+    const headers = { "X-Lina-Token": TOKEN, "X-Lina-Client": "web", "X-Forwarded-For": OWNER };
+    const read = await fetch(`${CORE}/api/lina/desk/file?${new URLSearchParams({ repo: "inbox", path: p })}`, { headers });
+    const tag = read.headers.get("ETag") ?? "";
+    const put = await fetch(`${CORE}/api/lina/desk/file?${new URLSearchParams({ repo: "inbox", path: p })}`, { method: "PUT", headers: { ...headers, "If-Match": tag, "Content-Type": "application/octet-stream" }, body });
+    return put.status;
+  }
+
+  /** The view drawn again, whether it opens or the screen says it cannot. */
+  async function reopen(id: string): Promise<"open" | "gone"> {
+    await act(async () => cleanup());
+    render(<ViewScreen id={id} io={host} />);
+    await waitFor(() => expect(screen.queryByTestId("view-gone") ?? screen.queryByRole("heading")).not.toBeNull());
+    return screen.queryByTestId("view-gone") ? "gone" : "open";
+  }
+
+  test("13 records that share an id, saved by hand through the Desk while the view is open: the save is refused and not shown as saved, nothing is written, the view no longer opens; fixed, it takes edits again", async () => {
+    begin("13-shared-record-id");
+    const good = bytes(ITEMS)!;
+    try {
+      await show(QUEUE);
+      expect(await deskPut(ITEMS, `${JSON.stringify([{ id: "r_same", title: "One" }, { id: "r_same", title: "Two" }], null, 2)}\n`)).toBe(200);
+      const stored = bytes(ITEMS);
+      fireEvent.input(field(), { target: { value: "Third" } });
+      add();
+      await waitFor(() => expect(alert("new_item")).not.toBeNull());
+      const answer = posts()[0].answer as { error?: { code: string } };
+      console.log("CASE 13 edit", posts()[0].status, answer.error?.code, "| notice", alert("new_item"));
+      expect([posts()[0].status, answer.error?.code]).toEqual([400, "invalid_edit"]);
+      expect(alert("new_item")).toBe(VIEW_WORD.invalid);
+      expect(field().value).toBe("Third");
+      expect(within(part("queue")).queryByText("Third")).toBeNull();
+      expect(bytes(ITEMS)).toBe(stored);
+      const opened = await other("GET", `/desk/view?id=${QUEUE}`);
+      console.log("CASE 13 open", opened.status, opened.body.error?.code);
+      expect(await reopen(QUEUE)).toBe("gone");
+      expect(screen.getByTestId("view-gone").textContent).toBe(VIEW_WORD.gone);
+    } finally {
+      expect(await deskPut(ITEMS, good)).toBe(200);
+    }
+    expect(await reopen(QUEUE)).toBe("open");
+    fireEvent.input(field(), { target: { value: "After the fix" } });
+    add();
+    await waitFor(() => expect(within(part("queue")).getByText("After the fix")).toBeTruthy());
+  });
+
+  test("14 a definition of the wrong shape or with a source name that is no plain name, saved by hand while the view is open: no edit is taken or shown as saved, the view no longer opens, the other view still does", async () => {
+    begin("14-bad-definition");
+    const DEF = "views/view_7c2e91a04b6d/view.json", good = bytes(DEF)!;
+    const renamed = JSON.parse(good);
+    renamed.sources = { "../items": renamed.sources.items };
+    try {
+      for (const [what, doc] of [["actions as a list", { ...JSON.parse(good), actions: ["add"] }], ["a source named ../items", renamed]] as const) {
+        calls.length = 0;
+        expect(await reopen(QUEUE)).toBe("open");
+        const items = bytes(ITEMS);
+        expect(await deskPut(DEF, `${JSON.stringify(doc, null, 2)}\n`)).toBe(200);
+        fireEvent.input(field(), { target: { value: `Through ${what}` } });
+        add();
+        await waitFor(() => expect(alert("new_item")).not.toBeNull());
+        const answer = posts()[0].answer as { error?: { code: string } };
+        const listed = await other("GET", "/desk/views"), opened = await other("GET", `/desk/view?id=${QUEUE}`);
+        console.log(`CASE 14 ${what}: edit ${posts()[0].status} ${answer.error?.code} | notice ${alert("new_item")} | list ${JSON.stringify(listed.body.views?.map((v: { id: string }) => v.id))} | open ${opened.status} ${opened.body.error?.code}`);
+        expect(posts()[0].status).not.toBe(200);
+        expect(alert("new_item")).not.toBe(null);
+        expect(field().value).toBe(`Through ${what}`);
+        expect(bytes(ITEMS)).toBe(items);
+        expect(await reopen(QUEUE)).toBe("gone");
+        expect(listed.body.views?.map((v: { id: string }) => v.id)).toContain(COMPARE);
+        expect((await other("GET", `/desk/view?id=${COMPARE}`)).status).toBe(200);
+        expect(await deskPut(DEF, good)).toBe(200);
+      }
+    } finally {
+      if (bytes(DEF) !== good) await deskPut(DEF, good);
+    }
+    expect(await reopen(QUEUE)).toBe("open");
+  });
 });
