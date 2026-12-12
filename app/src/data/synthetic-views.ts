@@ -86,8 +86,14 @@ export class SyntheticViews {
   async edit(e: ViewEdit): Promise<ViewEditResult> {
     if (this.hold) await this.hold;
     if (this.drop > 0) { this.drop -= 1; throw new Error("request lost"); }
+    // Sent again: the first answer as the core gives it now (#26), the source's current version and the record as it is.
     const first = this.answered.get(e.request_id);
-    if (first) return first.answer;
+    if (first) {
+      const now = this.kept.get(e.id)?.data[e.source];
+      if (!first.answer.ok || now?.state !== "ok") return first.answer;
+      const id = first.answer.record?.id;
+      return { ok: true, version: now.version ?? "", record: ((now.records ?? []) as ViewRecord[]).find((r) => r.id === id) ?? null };
+    }
     this.edits.push(e);
     const v = this.kept.get(e.id), verb = Object.keys(e.change)[0] as Action;
     let r: ViewEditResult;

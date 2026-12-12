@@ -70,9 +70,8 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
     if (r.ok) {
       PENDING.delete(pending);
       setNotices((n) => ({ ...n, [part.id]: null }));
-      // A request sent again may have been written over data older than the screen shows: read what the core has.
-      const shown = base?.state === "ok" ? base.version ?? "" : "";
-      if (request.base !== shown) return (await reread(source)) ?? { state: "ok", version: r.version, records: [] };
+      // A request sent again is answered with the source as it is now, which may hold others' writes since: read it.
+      if (again) return (await reread(source)) ?? { state: "ok", version: r.version, records: [] };
       const next = confirmed(base, change, r); setData(source, next); return next;
     }
     if (r.code !== "failed") PENDING.delete(pending);

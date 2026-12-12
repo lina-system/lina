@@ -121,6 +121,21 @@ describe("views from the #26 examples", () => {
     expect(records(core, QUEUE.id, "items").map((r) => r.title)).toEqual(["Invoice"]);
   });
 
+  test("a save written with its answer lost, then another device's add, then sent again without reopening: both show", async () => {
+    const core = queueCore();
+    core.lose = 1;
+    await opened(core, QUEUE);
+    const form = within(part("new_item"));
+    fireEvent.input(form.getByLabelText("What to review"), { target: { value: "Invoice" } });
+    fireEvent.click(form.getByRole("button", { name: VIEW_WORD.add }));
+    await waitFor(() => expect(within(part("new_item")).getByRole("alert").textContent).toBe(VIEW_WORD.saveFailed));
+    core.other(QUEUE.id, "items", { add: { values: { title: "Lease", state: "waiting" } } });
+    fireEvent.click(form.getByRole("button", { name: VIEW_WORD.add }));
+    await waitFor(() => expect(within(part("queue")).getByText("Invoice")).toBeTruthy());
+    await waitFor(() => expect(within(part("queue")).getByText("Lease")).toBeTruthy());
+    expect(core.edits).toHaveLength(1);
+  });
+
   test("a save whose answer was lost is sent again with the same request id and written once", async () => {
     const core = queueCore();
     core.lose = 1;

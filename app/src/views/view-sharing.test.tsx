@@ -113,3 +113,18 @@ test("a chosen file whose access could not be read is never counted as done: tak
   expect(rows(panel)[3]).toBe(`notes.json:${VIEW_WORD.unchecked}!${VIEW_WORD.unchecked}`);
   expect([access.writes.length, access.now(notes, "beta")]).toEqual([0, "edit"]);
 });
+
+test("the agent cannot be changed while a change of access is on its way", async () => {
+  const access = new SyntheticAccess(files);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; }), allow = access.allow.bind(access);
+  access.allow = async (...args) => { await gate; return allow(...args); };
+  const panel = await opened(access);
+  await waitFor(() => expect(within(panel).getAllByTestId("share-now").some((n) => n.textContent === VIEW_WORD.unchecked)).toBe(false));
+  tick(panel, "pick.json");
+  fireEvent.click(within(panel).getByRole("button", { name: VIEW_WORD.allowRead }));
+  await waitFor(() => expect((within(panel).getByRole("combobox") as HTMLSelectElement).disabled).toBe(true));
+  await act(async () => release());
+  await waitFor(() => expect(within(panel).getByTestId("share-summary").textContent).toBe(VIEW_WORD.shareAll));
+  expect((within(panel).getByRole("combobox") as HTMLSelectElement).disabled).toBe(false);
+});

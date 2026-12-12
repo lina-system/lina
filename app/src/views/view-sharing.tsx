@@ -55,7 +55,7 @@ export function Sharing({ def, view, hidden, io, agents }: { def: ViewDefinition
     <details class="view-sharing" data-testid="view-sharing">
       <summary>{VIEW_WORD.share}</summary>
       <label class="view-field"><span>{VIEW_WORD.agent}</span>
-        <select value={agent} onChange={(e) => { setAgent(e.currentTarget.value); setChosen(new Set()); }}>{others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
+        <select value={agent} disabled={busy} onChange={(e) => { setAgent(e.currentTarget.value); setChosen(new Set()); }}>{others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
       </label>
       <ul class="rows view-share-files">
         {files.map((s) => {
