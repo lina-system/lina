@@ -146,6 +146,7 @@ async fn a_refusal_that_repeats_the_request_keeps_its_status_and_not_its_text() 
             let mut rest = message.clone();
             let own = rest.as_object_mut().unwrap();
             if message["role"] == "user" {
+                has(&message["content"].to_string(), &[SAID]);
                 own.remove("content");
                 own.remove("text");
             }

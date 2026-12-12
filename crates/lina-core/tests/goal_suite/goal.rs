@@ -857,6 +857,42 @@ async fn a_failed_wake_keeps_the_persons_words_for_the_next() {
     check_single_tell(&m, &s, conv, 4, &["failed", "complete"]).await;
 }
 
+/// A goal's turn fails as a chat turn does: a refusal that repeats the request keeps its status and its cause, and
+/// the repeated text reaches neither the stored error nor a later request.
+#[tokio::test]
+async fn a_refused_goal_turn_keeps_its_status_and_not_the_providers_text() {
+    const SAID: &str = "MADE-UP-REPEATED-VALUE";
+    let refused = |status: u16| {
+        let body = json!({"error": {"message": format!("Refused the value {SAID}")}});
+        ("goal", Reply::Status(status, body.to_string()))
+    };
+    let replies = vec![
+        refused(400),
+        refused(413),
+        ("goal", text("Delivery times go into the next brief.")),
+    ];
+    let (_db, s, _g, conv, m, core) = tell_init("goal_tell_refused", |_| replies).await;
+    talk(&core, DELIVERY).await;
+    wait_asked(&m, "goal", 3).await;
+    wait_settled(&s, conv).await;
+    let q = "SELECT error, cause FROM talk.turns WHERE conversation_id = $1 AND state = 'failed' ORDER BY seq";
+    let kept: Vec<(String, String)> = srows2(&s, "alpha", q, &[&conv]).await;
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    for ((error, cause), status) in kept.iter().zip([400, 413]) {
+        assert!(
+            cause == "refused"
+                && error.contains(&format!("HTTP {status}"))
+                && !error.contains(SAID),
+            "{cause} {error}"
+        );
+    }
+    assert!(
+        m.requests()
+            .iter()
+            .all(|r| !r.body.to_string().contains(SAID))
+    );
+}
+
 #[tokio::test]
 async fn words_wake_a_failing_goal_three_times_then_wait_for_the_next() {
     let (_db, s, _g, conv, m, core) = tell_init("goal_tell_tries", |g| {
