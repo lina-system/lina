@@ -142,6 +142,8 @@ pub enum SetUp {
     Git(String),
     #[error("the tool {0:?} is not on this machine")]
     Missing(String),
+    #[error("the branch {0} is not on origin; the person pushes it before handing it back")]
+    NotPushed(String),
 }
 
 pub struct Folder {
@@ -214,34 +216,6 @@ async fn git(dir: &Path, log: &File, name: &str, args: &[&str]) -> Result<(), Se
         .spawn();
     wait_git_logged(spawned, name).await
 }
-
-/// A push the core allowed must not land after the window it was given (lina#600): the node kills it at the end of
-/// the window, and on Linux the kernel kills it when the node itself dies.
-async fn git_push(dir: &Path, log: &File, args: &[&str]) -> Result<(), SetUp> {
-    let mut cmd = command(dir);
-    dies_with_node(&mut cmd);
-    let spawned = cmd
-        .arg("push")
-        .args(args)
-        .stdout(log.try_clone()?)
-        .stderr(log.try_clone()?)
-        .spawn();
-    wait_git_logged(spawned, "push").await
-}
-
-#[cfg(target_os = "linux")]
-fn dies_with_node(cmd: &mut Command) {
-    // SAFETY: the closure makes one system call and allocates nothing between fork and exec.
-    unsafe {
-        cmd.pre_exec(|| {
-            rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))
-                .map_err(io::Error::from)
-        })
-    };
-}
-
-#[cfg(not(target_os = "linux"))]
-fn dies_with_node(_: &mut Command) {}
 
 async fn wait_git_output(child: io::Result<tokio::process::Child>) -> io::Result<Output> {
     let child = child?;
@@ -483,13 +457,13 @@ impl Folder {
             Some(repo) => {
                 let checkout = Checkout {
                     work: self.work.clone(),
-                    branch: format!("lina/{}", given.task),
+                    branch: given.branch.clone().unwrap_or_else(|| format!("lina/{}", given.task)),
                     repo: repo.clone(),
                 };
-                if continued && given.fresh {
+                if continued && !checkout.on_branch().await {
                     note(
                         &self.log,
-                        "the person held the branch of the task; the run starts from a new clone of it",
+                        "the folder holds another branch of the task, the one before the person took it over; the run starts from a new clone",
                     );
                     fs::remove_dir_all(&self.work)?;
                     continued = false;
@@ -505,7 +479,7 @@ impl Folder {
                     let partial = self.root.join("work.partial");
                     let _ = disk::present(fs::remove_dir_all(&partial))?;
                     checkout
-                        .make(&partial, given.base.as_deref(), &self.log)
+                        .make(&partial, given.base.as_deref(), given.branch_pushed, &self.log)
                         .await?;
                     fs::rename(&partial, &self.work)?;
                 }
@@ -536,7 +510,11 @@ impl Folder {
 }
 
 impl Checkout {
-    async fn make(&self, into: &Path, base: Option<&str>, log: &File) -> Result<(), SetUp> {
+    async fn on_branch(&self) -> bool {
+        read_git(&self.work, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await.as_deref() == Some(self.branch.as_str())
+    }
+
+    async fn make(&self, into: &Path, base: Option<&str>, pushed_only: bool, log: &File) -> Result<(), SetUp> {
         fs::create_dir(into)?;
         git(
             into,
@@ -549,6 +527,8 @@ impl Checkout {
         let has_pushed = read_git(into, &["rev-parse", "--verify", "--quiet", &pushed]).await;
         let start = if has_pushed.is_some() {
             format!("origin/{}", self.branch)
+        } else if pushed_only {
+            return Err(SetUp::NotPushed(self.branch.clone()));
         } else {
             base.map_or_else(|| "HEAD".to_owned(), |b| format!("origin/{b}"))
         };
@@ -614,7 +594,7 @@ impl Checkout {
             }
         };
         let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
-        if let Err(e) = git_push(seal.dir(), log, &args).await {
+        if let Err(e) = git(seal.dir(), log, "push", &args).await {
             note(log, e);
             return None;
         }

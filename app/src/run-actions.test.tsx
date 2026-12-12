@@ -40,12 +40,6 @@ describe("a run's branch on the person's Mac (lina#600)", () => {
     expect(["branch-repository", "branch-command", "branch-copy"].map((id) => view.queryByTestId(id))).toEqual([null, null, null]);
     view.unmount();
 
-    const taking = new SyntheticSource({});
-    task(taking, "k-102").task.branch_holder = "taking";
-    const held = await openApp("#/items/k-102", { source: taking });
-    await waitFor(() => expect(held.getByTestId("branch-yours").textContent).toBe(W.branchTaking));
-    expect(held.queryByTestId("branch-move")).toBeNull();
-    held.unmount();
 
     const plain = await openApp("#/items/k-103", { source: new SyntheticSource({}) });
     await waitFor(() => plain.getByTestId("item-history"));
@@ -53,19 +47,27 @@ describe("a run's branch on the person's Mac (lina#600)", () => {
     expect(plain.getByTestId("screen-item").querySelector(".box:empty")).toBeNull();
   });
 
-  test("taking the branch over stops the run, handing it back queues one, and a refusal is shown in words", async () => {
+  test("taking the branch over gives the person a branch of their own to start, and handing it back queues a run on it", async () => {
+    const written: string[] = [];
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: (text: string) => { written.push(text); return Promise.resolve(); } } });
     const source = new SyntheticSource({});
+    const head = task(source, "k-102").task.runs[0].branch!.head!;
     const view = await openApp("#/items/k-102", { source });
     await waitFor(() => view.getByTestId("branch-move"));
     fireEvent.click(view.getByTestId("branch-move"));
     await waitFor(() => expect(view.getByTestId("branch-yours").textContent).toBe(W.branchYours));
-    expect([task(source, "k-102").task.branch_holder, task(source, "k-102").task.runs[0].state]).toEqual(["owner", "cancelled"]);
-    expect(view.getByTestId("branch-move").textContent).toBe(W.handBack);
+    const mine = task(source, "k-102").task.owner_branch!;
+    expect([task(source, "k-102").task.runs[0].state, view.getByTestId("branch-name").textContent, view.getByTestId("branch-head").textContent])
+      .toEqual(["cancelled", mine.name, W.branchHead(head.slice(0, 7))]);
+    expect([view.queryByTestId("branch-copy"), view.getByTestId("branch-start-command").textContent]).toEqual([null, mine.start_command]);
+    fireEvent.click(view.getByTestId("branch-start-copy"));
+    await waitFor(() => expect(written).toEqual([mine.start_command]));
+    expect([view.getByTestId("branch-move").textContent, view.getByTestId("branch-hand-back-note").textContent]).toEqual([W.handBack, W.handBackAfterPush]);
 
     fireEvent.click(view.getByTestId("branch-move"));
     await waitFor(() => expect(view.queryByTestId("branch-yours")).toBeNull());
     const runs = task(source, "k-102").task.runs;
-    expect([runs.length, runs[1].state, view.getByTestId("branch-head").textContent]).toEqual([2, "queued", W.branchHead(runs[0].branch!.head!.slice(0, 7))]);
+    expect([runs.length, runs[1].state, runs[1].branch!.name, runs[0].branch!.name]).toEqual([2, "queued", mine.name, task(new SyntheticSource({}), "k-102").task.runs[0].branch!.name]);
 
     vi.spyOn(source, "moveBranch").mockResolvedValueOnce({ ok: false, status: 409, detail: "the branch cannot move now", code: "branch_not_held" });
     fireEvent.click(view.getByTestId("branch-move"));

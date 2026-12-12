@@ -42,15 +42,7 @@ async fn claim(s: &Store, m: MachineId) -> Claimed {
 }
 
 async fn may_push(s: &Store, c: &Claimed, head: Option<&str>) -> bool {
-    sh! { s, |tx| goals::run_may_push(tx, c.run, c.claim, head, LEASE).await }
-}
-
-async fn pushed(s: &Store, c: &Claimed, head: Option<&str>) -> bool {
-    sh! { s, |tx| goals::run_pushed(tx, c.run, c.claim, head).await }
-}
-
-async fn holder(s: &Store, task: TaskId) -> Value {
-    item(s, task).await["task"]["branch_holder"].clone()
+    sh! { s, |tx| goals::run_may_push(tx, c.run, c.claim, head).await }
 }
 
 async fn item(s: &Store, task: TaskId) -> Value {
@@ -105,7 +97,7 @@ async fn the_person_takes_a_branch_over_and_no_run_works_on_it_until_they_hand_i
     let m = node(&s).await;
     queue(&s, task, None).await.unwrap();
     let running = claim(&s, m).await;
-    ok! { !running.fresh && may_push(&s, &running, Some(HEAD)).await && pushed(&s, &running, Some(HEAD)).await };
+    ok! { !running.branch_pushed && may_push(&s, &running, Some(HEAD)).await };
     let (core, _) = start_gated(&db, &magpie, "branch-hold");
 
     let (st, taken) = post(&core, task.0, "take-over").await;
@@ -129,37 +121,51 @@ async fn the_person_takes_a_branch_over_and_no_run_works_on_it_until_they_hand_i
     let (st, back) = post(&core, task.0, "hand-back").await;
     eq! { (st, &back["task"]["branch_holder"], &back["task"]["runs"][1]["state"]), (200, &json!("run"), &json!("queued")), "{back}" };
     let next = claim(&s, m).await;
-    eq! { (next.task, next.fresh, started_by(&s, next.run).await.as_str()), (task, true, "person") };
+    eq! { (next.task, next.branch.as_deref(), next.branch_pushed, started_by(&s, next.run).await.as_str()), (task, Some(format!("lina/{}-2", task.0).as_str()), true, "person") };
     let (st, body) = post(&core, task.0, "hand-back").await;
     eq! { (st, &body["error"]["code"]), (409, &json!("branch_not_held")), "{body}" };
 }
 
 #[tokio::test]
-async fn the_person_holds_the_branch_only_once_every_push_the_core_allowed_has_ended() {
-    let db = db_init("branch_taking", &["alpha"]);
+async fn each_take_over_gives_the_person_a_new_branch_that_no_earlier_run_can_reach() {
+    let db = db_init("branch_generations", &["alpha"]);
     let s = store(&db, 1).await;
     let goal = open_goal(&s, "alpha", "Ship the site", None).await;
     let task = plan(&s, goal, &[code("Build", REPO)]).await[0];
     let m = node(&s).await;
-    queue(&s, task, None).await.unwrap();
-    let running = claim(&s, m).await;
-    ok! { may_push(&s, &running, Some(HEAD)).await };
-
     let take = async || sh! { &s, |tx| goals::branch_take_over(tx, task).await };
     let hand = async || sh! { &s, |tx| goals::branch_hand_back(tx, task).await };
-    eq! { take().await, goals::Moved::Moved };
-    eq! { (holder(&s, task).await, hand().await), (json!("taking"), goals::Moved::Refused) };
-    ok! { !may_push(&s, &running, Some(HEAD)).await };
-    ok! { pushed(&s, &running, Some(LATER)).await };
-    let held = item(&s, task).await;
-    eq! { (&held["task"]["branch_holder"], &held["task"]["runs"][0]["branch"]["head"]), (&json!("owner"), &json!(LATER)) };
+    let name = |n: i32| if n == 1 { format!("lina/{}", task.0) } else { format!("lina/{}-{n}", task.0) };
 
-    // A node that stopped mid-push or lost the core never reports: the window runs out instead.
-    eq! { hand().await, goals::Moved::Moved };
-    let next = claim(&s, m).await;
-    ok! { may_push(&s, &next, None).await };
+    // A run being checked when the person takes the branch: its verdict never lands, and its commit is where they start.
+    queue(&s, task, None).await.unwrap();
+    let first = claim(&s, m).await;
+    ok! { may_push(&s, &first, Some(HEAD)).await };
+    let end = End { cause: "exit", exit_code: Some(0), result: Some("done"), head: Some(HEAD) };
+    ok! { sh! { &s, |tx| goals::run_end(tx, first.run, first.claim, end).await } };
     eq! { take().await, goals::Moved::Moved };
-    eq! { holder(&s, task).await, json!("taking") };
-    ex! { &s, "UPDATE goals.runs SET push_until = now() - interval '1 second' WHERE run_id = $1", next.run.0 };
-    eq! { (holder(&s, task).await, hand().await), (json!("owner"), goals::Moved::Moved) };
+    let proven = sh! { &s, |tx| goals::run_check(tx, first.run, goals::Check::Proven).await };
+    let held = item(&s, task).await;
+    eq! { (proven, &held["state"], &held["task"]["runs"][0]["state"]), (false, &json!("running"), &json!("cancelled")) };
+    eq! { (&held["task"]["owner_branch"]["name"], &held["task"]["owner_branch"]["start"], &held["task"]["runs"][0]["branch"]["name"]), (&json!(name(2)), &json!(HEAD), &json!(name(1))) };
+
+    // Handed back, taken again before its run pushed: the person starts where they left the branch.
+    eq! { hand().await, goals::Moved::Moved };
+    let second = claim(&s, m).await;
+    eq! { second.branch, Some(name(2)) };
+    eq! { take().await, goals::Moved::Moved };
+    ok! { !may_push(&s, &second, Some(LATER)).await };
+    let again = item(&s, task).await;
+    eq! { (&again["task"]["owner_branch"]["name"], &again["task"]["owner_branch"]["start"]), (&json!(name(3)), &json!(HEAD)) };
+
+    // A run of the third branch that pushes sets where the fourth starts; earlier runs keep their own names.
+    eq! { hand().await, goals::Moved::Moved };
+    let third = claim(&s, m).await;
+    ok! { may_push(&s, &third, Some(LATER)).await };
+    eq! { take().await, goals::Moved::Moved };
+    let last = item(&s, task).await;
+    let names: Vec<&Value> = last["task"]["runs"].as_array().unwrap().iter().map(|r| &r["branch"]["name"]).collect();
+    eq! { names, vec![&json!(name(1)), &json!(name(2)), &json!(name(3))] };
+    eq! { (&last["task"]["owner_branch"]["name"], &last["task"]["owner_branch"]["start"]), (&json!(name(4)), &json!(LATER)) };
+    ok! { last["task"]["owner_branch"]["start_command"].as_str().is_some_and(|c| !c.contains("push")), "{last}" };
 }

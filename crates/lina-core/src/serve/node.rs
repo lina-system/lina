@@ -100,7 +100,8 @@ struct Given {
     after_rows: Vec<AfterRow>,
     secrets: Vec<Handed>,
     gpu: Option<u32>,
-    fresh: bool,
+    branch: Option<String>,
+    branch_pushed: bool,
 }
 
 #[derive(Serialize)]
@@ -255,7 +256,8 @@ async fn give(
         after: Vec::new(),
         after_rows,
         gpu: claimed.gpu,
-        fresh: claimed.fresh,
+        branch: claimed.branch,
+        branch_pushed: claimed.branch_pushed,
     };
     Ok(Some((given, entries)))
 }
@@ -506,7 +508,6 @@ pub(super) fn routes(artifact_limit: usize) -> Router<Arc<App>> {
         .route("/poll", post(poll))
         .route("/runs/{run}/end", post(end))
         .route("/runs/{run}/push", post(push))
-        .route("/runs/{run}/pushed", post(pushed))
         .route(
             "/runs/{run}/artifacts/{*name}",
             put(upload).layer(DefaultBodyLimit::max(artifact_limit)),
@@ -682,67 +683,31 @@ async fn end(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The longest push window a node may ask for.
-const PUSH_WITHIN: Duration = Duration::from_secs(60 * 60);
-
 #[derive(Deserialize)]
 struct Push {
     claim: Uuid,
     head: Option<String>,
-    /// Seconds within which the node ends or gives up the push.
-    within: f64,
 }
 
-#[derive(Deserialize)]
-struct Pushed {
-    claim: Uuid,
-    head: Option<String>,
-}
-
-fn commit_or_refused(head: Option<&str>) -> Result<(), Refusal> {
-    if head.is_some_and(|h| !goals::branch::commit(h)) {
-        return Err(Refusal::unprocessable(
-            "invalid_head",
-            "head must be a commit id of 40 or 64 hex digits",
-        ));
-    }
-    Ok(())
-}
-
-/// Asked before each push of a run's branch (lina#600): 204 while the claim holds the running run and the person
-/// does not hold the branch, else 409 and the node does not push. The window is the node's `within` and one lease,
-/// the longest its answer can take to arrive.
+/// Asked before each push of a run's branch, and after it with the commit pushed (lina#600): 204 while the claim
+/// holds the running run and runs hold the branch, else 409 and the node does not push.
 async fn push(
     State(app): AppState,
     Machine(_machine): Machine,
     Path(run): Path<Uuid>,
     Json(push): Json<Push>,
 ) -> Res<StatusCode> {
-    commit_or_refused(push.head.as_deref())?;
-    let within = Duration::try_from_secs_f64(push.within)
-        .ok()
-        .filter(|w| !w.is_zero() && *w <= PUSH_WITHIN)
-        .ok_or_else(|| Refusal::unprocessable("invalid_within", "within must be more than 0 and at most 3600 seconds"))?;
-    let (head, window) = (push.head.as_deref(), within + app.lease);
+    if push.head.as_deref().is_some_and(|h| !goals::branch::commit(h)) {
+        return Err(Refusal::unprocessable(
+            "invalid_head",
+            "head must be a commit id of 40 or 64 hex digits",
+        ));
+    }
+    let head = push.head.as_deref();
     let may = app
-        .shared(async |tx| goals::run_may_push(tx, RunId(run), Claim(push.claim), head, window).await)
+        .shared(async |tx| goals::run_may_push(tx, RunId(run), Claim(push.claim), head).await)
         .await?;
     if may { Ok(StatusCode::NO_CONTENT) } else { Err(stale_claim()) }
-}
-
-/// The node's word that an allowed push ended, landed or not: it closes the push window, also of a cancelled run.
-async fn pushed(
-    State(app): AppState,
-    Machine(_machine): Machine,
-    Path(run): Path<Uuid>,
-    Json(pushed): Json<Pushed>,
-) -> Res<StatusCode> {
-    commit_or_refused(pushed.head.as_deref())?;
-    let head = pushed.head.as_deref();
-    let ended = app
-        .shared(async |tx| goals::run_pushed(tx, RunId(run), Claim(pushed.claim), head).await)
-        .await?;
-    if ended { Ok(StatusCode::NO_CONTENT) } else { Err(stale_claim()) }
 }
 
 async fn upload(

@@ -47,7 +47,7 @@ export const W = {
   errNotReopenable: "직접 완료한 할 일만 다시 열 수 있음", errNoDecision: "열린 결정 없음", errClosed: "이미 닫힌 항목",
   errNoText: "글 없음", errTextLength: "글은 2000자까지", errTooMany: "쓰기가 너무 많음", errSignInRunning: "로그인 진행 중",
   branch: "브랜치", branchHead: (commit: string) => `마지막 커밋 ${commit}`, branchNoHead: "올린 커밋 없음", branchCopy: "열기 명령 복사",
-  branchYours: "내가 맡는 중 · 실행 없음", branchTaking: "넘겨받는 중 · 보내던 커밋 정리 대기", takeOver: "내가 넘겨받기", handBack: "돌려주기", errBranchNotHeld: "지금은 넘기거나 돌려줄 수 없음",
+  branchYours: "내가 맡는 중 · 실행 없음", branchStartCopy: "시작 명령 복사", handBackAfterPush: "내 브랜치를 push한 뒤 돌려주기", takeOver: "내가 넘겨받기", handBack: "돌려주기", errBranchNotHeld: "지금은 넘기거나 돌려줄 수 없음",
   approvalReject: "거절", approvalApprove: "승인", approvalAsked: "승인",
   restorable: "복원 가능",
   talk: "대화", talkField: "메시지", talkStop: "중단", afterThis: "이 다음에", replying: "답하는 중",

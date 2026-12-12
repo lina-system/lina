@@ -18,8 +18,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 const CORE: &str = "core";
 
-const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool)
-    SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5
+const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, branch_n)
+    SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5,
+        t.branch_n
     FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $2 AND t.state = 'planned' AND t.doer IS NULL AND t.branch_holder = 'run' AND g.state = 'open'
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
@@ -49,8 +50,7 @@ fn claim_sql() -> &'static str {
         ORDER BY q.state_at FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id AND m.node_id = $1
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
-        task.skills, task.secrets, r.gpu,
-        EXISTS (SELECT FROM goals.runs p WHERE p.task_id = r.task_id AND p.started_by = 'person')"
+        task.skills, task.secrets, r.gpu, r.branch_n"
         )
     });
     SQL.as_str()
@@ -195,8 +195,10 @@ pub struct Claimed {
     pub skills: Vec<String>,
     pub secrets: Vec<secrets::Entry>,
     pub gpu: Option<u32>,
-    /// A run of a task whose branch the person held once (lina#600).
-    pub fresh: bool,
+    /// The branch of a code task's run (lina#600).
+    pub branch: Option<String>,
+    /// The person held the branch before: the run starts only from it on origin, as the person pushed it.
+    pub branch_pushed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -341,6 +343,13 @@ pub(super) async fn cancel(tx: &Transaction<'_>, run: RunId) -> Result<(), Store
     Ok(())
 }
 
+/// Ends a live run of a task whose branch the person took over (lina#600).
+pub(super) async fn cancel_taken(tx: &Transaction<'_>, run: RunId) -> Result<(), StoreError> {
+    let live = [State::Queued, State::Running, State::Checking, State::Unverified];
+    move_run(tx, run, Move::to(&live, State::Cancelled).cause(Some("the person took the branch over"))).await?;
+    Ok(())
+}
+
 pub async fn run_queue(
     tx: &Transaction<'_>,
     task: TaskId,
@@ -456,7 +465,7 @@ fn indexes(gpus: &[u32]) -> Vec<i64> {
 
 async fn granted(tx: &Transaction<'_>, row: Option<Row>) -> Result<Option<Claimed>, StoreError> {
     let Some(row) = row else { return Ok(None) };
-    let claimed = Claimed {
+    let mut claimed = Claimed {
         run: RunId(row.get(0)),
         claim: Claim(row.get(1)),
         task: TaskId(row.get(2)),
@@ -469,8 +478,13 @@ async fn granted(tx: &Transaction<'_>, row: Option<Row>) -> Result<Option<Claime
         gpu: row
             .get::<_, Option<i64>>(10)
             .and_then(|g| u32::try_from(g).ok()),
-        fresh: row.get(11),
+        branch: None,
+        branch_pushed: false,
     };
+    let n: i32 = row.get(11);
+    if claimed.repo.is_some() {
+        (claimed.branch, claimed.branch_pushed) = (Some(super::branch::name(claimed.task.0, n)), n > 1);
+    }
     emit(tx, Kind::Run, claimed.run.0, Some(row.get(5))).await?;
     Ok(Some(claimed))
 }

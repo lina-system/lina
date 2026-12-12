@@ -41,7 +41,7 @@ const syntheticBranch = (task: string): Run["branch"] => ({
   repository: "https://git.example.com/home/payments.git", name: `lina/${task}`, head: BRANCH_HEAD,
   open_command: `git fetch origin lina/${task} && git worktree add --detach ../lina-${task} ${BRANCH_HEAD}`,
 });
-const taskRow = (f: Fields & { n: number; purpose?: string; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(f, false), kind: "task", task: { n: f.n, purpose: f.purpose ?? null, done_when: f.doneWhen, after: f.after ?? [], branch_holder: "run", runs: f.runs } });
+const taskRow = (f: Fields & { n: number; purpose?: string; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(f, false), kind: "task", task: { n: f.n, purpose: f.purpose ?? null, done_when: f.doneWhen, after: f.after ?? [], branch_holder: "run", owner_branch: null, runs: f.runs } });
 const todoRow = (f: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({ ...common({ ...f, state: "waiting" }, true), kind: "todo", todo: { options: f.options ?? [], recommend: f.recommend ?? "", reason: f.reason ?? "", material: f.material ?? "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: f.goal || f.options ? "agent" : "person", judgement: false, went_ahead: false, endable: !(f.goal || f.options) } });
 
 type Machine = Scene["devices"]["nodes"][number];

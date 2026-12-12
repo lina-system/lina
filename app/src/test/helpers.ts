@@ -87,7 +87,7 @@ export function makeTask(fields: Partial<Omit<TaskItem, "task">> & { task?: Part
     id: "k1", kind: "task", title: "작업", state: "running", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: false,
     goal_id: "g1", task_id: null, conversation_id: null, due: null,
     ...rest,
-    task: { n: 1, purpose: null, done_when: "끝남", after: [], branch_holder: "run", runs: [], ...task },
+    task: { n: 1, purpose: null, done_when: "끝남", after: [], branch_holder: "run", owner_branch: null, runs: [], ...task },
   };
 }
 

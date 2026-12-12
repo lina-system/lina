@@ -438,13 +438,16 @@ export class SyntheticSource implements Source {
   async moveBranch(id: string, move: BranchMove): Promise<WriteResult<Item>> {
     const row = this.scene.rows.find((e) => e.id === id);
     if (!row || row.kind !== "task") return fail(404, "no task has this id", "unknown_item");
-    const coded = row.task.runs.some((r) => r.branch), holder = row.task.branch_holder, open = row.state !== "done" && row.state !== "dropped";
-    if (!coded || !open || holder !== (move === "take-over" ? "run" : "owner")) return fail(409, "the branch cannot move now", "branch_not_held");
-    const at = Math.floor(nowSeconds()), runs = row.task.runs, last = runs[runs.length - 1];
+    const runs = row.task.runs, last = runs[runs.length - 1], branch = last?.branch, mine = row.task.owner_branch;
+    if (!branch || row.state === "done" || row.state === "dropped" || (move === "take-over") !== (mine === null)) return fail(409, "the branch cannot move now", "branch_not_held");
+    const at = Math.floor(nowSeconds());
     if (move === "take-over") {
-      for (const r of runs) if (r.state === "queued" || r.state === "running") Object.assign(r, { state: "cancelled", at });
+      for (const r of runs) if (["queued", "running", "checking", "unverified"].includes(r.state)) Object.assign(r, { state: "cancelled", at });
+      const start = [...runs].reverse().find((r) => r.branch?.head)?.branch?.head ?? null, name = `${branch.name}-${runs.length + 1}`;
+      row.task.owner_branch = { name, start, start_command: start && branch.repository ? `git fetch origin && git worktree add -b ${name} ../${row.id}-mine ${start}` : null };
     } else {
-      runs.push({ ...last, run: `${row.id}-run-${last.attempt + 1}`, attempt: last.attempt + 1, state: "queued", line: null, node: null, at, silent_since: null, artifacts: [], branch: last.branch && { ...last.branch, head: null, open_command: null } });
+      runs.push({ ...last, run: `${row.id}-run-${last.attempt + 1}`, attempt: last.attempt + 1, state: "queued", line: null, node: null, at, silent_since: null, artifacts: [], branch: { ...branch, name: mine!.name, head: null, open_command: null } });
+      row.task.owner_branch = null;
     }
     row.task.branch_holder = move === "take-over" ? "owner" : "run";
     row.since = at;

@@ -48,13 +48,13 @@ paths:
   /goals/items/{id}/take-over:
     post:
       operationId: takeOverBranch
-      description: 'The person takes a code task''s branch over (lina#600): its live run is cancelled, and while the person holds the branch no run is queued for the task and no run may push to it. The task reads branch_holder taking until every push the core allowed before ended. 409 branch_not_held when the task has no repository, is not planned, or the person holds it already.'
+      description: 'The person takes a code task''s branch over (lina#600): its live run is cancelled, and while the person holds the branch no run is queued for the task and no run may push to it. Every take-over gives the person a new branch name, so no earlier run can write to it. 409 branch_not_held when the task has no repository, is not planned, or the person holds it already.'
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/hand-back:
     post:
       operationId: handBackBranch
-      description: 'The person hands a branch they hold back (lina#600): one new run is queued, started by the person, and starts from the branch as the person pushed it. 409 branch_not_held when the person does not hold it (taking included), or the task is no longer planned or its goal not open.'
+      description: 'The person hands a branch they hold back (lina#600): one new run is queued, started by the person, and starts from the branch as the person pushed it. 409 branch_not_held when the person does not hold it, or the task is no longer planned or its goal not open.'
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /runs/{run}/cancel:
@@ -301,7 +301,7 @@ components:
         task_id: {type: string, format: uuid, nullable: true}
         conversation_id: {type: string, format: uuid, nullable: true}
         due: {type: string, format: date, nullable: true}
-        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, taking, owner], description: 'taking: the person took the branch over and a push the core allowed before that may still land; it reads owner once every such push ended or its window ran out.'}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
+        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, owner_branch, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, owner]}, owner_branch: {$ref: '#/components/schemas/OwnerBranch'}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
     TodoItem:
       type: object
       additionalProperties: false
@@ -355,6 +355,18 @@ components:
         name: {type: string}
         head: {type: string, nullable: true}
         open_command: {type: string, nullable: true}
+    # The branch the person holds (lina#600), null while runs hold it. start is the last commit a run of the branch they
+    # took reported pushed. start_command, made by the core, makes the branch at start in a new folder beside the
+    # person's clone and writes nothing to the remote; it is null when start or the repository cannot be shown.
+    OwnerBranch:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [name, start, start_command]
+      properties:
+        name: {type: string}
+        start: {type: string, nullable: true}
+        start_command: {type: string, nullable: true}
     Artifact:
       type: object
       additionalProperties: false
