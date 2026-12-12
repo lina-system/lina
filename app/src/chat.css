@@ -103,6 +103,16 @@
 .talk-after[aria-pressed="true"] { background: var(--fill); color: var(--accent); }
 .agent-talk-form > .write-error { order: -1; flex-basis: 100%; margin: 0; padding: 4px 8px; }
 .agent-talk-form > .doing-line { order: -1; display: flex; flex-basis: 100%; gap: 8px; align-items: center; min-width: 0; min-height: 32px; margin: 0; padding: 0 8px; color: var(--label-2); font-size: var(--text-small); line-height: 20px; text-align: left; white-space: nowrap; }
+/* Where the next message goes when it is a goal (lina#793): one line right above the field, under the agent's doing line,
+   with the goal's name and the one way to take it back. */
+.agent-talk-form > .talk-target { order: -1; display: flex; flex-basis: 100%; gap: 8px; align-items: center; min-width: 0; min-height: 32px; margin: 0; padding: 0 0 0 8px; font-size: var(--text-small); line-height: 20px; }
+.talk-target-label { flex: none; color: var(--label-2); }
+.talk-target-name { min-width: 0; color: var(--accent); font-weight: 600; }
+.talk-target-clear { display: grid; flex: none; place-items: center; width: 32px; height: 32px; margin-left: auto; border-radius: var(--r-round); color: var(--label-2); }
+.talk-target-clear svg { width: 14px; height: 14px; }
+.stack .talk-target-clear { width: var(--hit); height: var(--hit); }
+.talk-to-goal { max-width: 100%; padding: 0; color: var(--label-2); font-size: var(--text-small); line-height: 16px; text-align: right; }
+.talk-to-goal::before { content: "→ "; }
 
 /* Attachments (docs/design/chat.md, Composer): a picture button left of the field, and above the text row one row of
    small previews and reference chips that scrolls sideways, so the composer never grows past one more row. */

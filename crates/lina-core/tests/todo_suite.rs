@@ -3010,3 +3010,73 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
     assert_eq!(waiting().await, &all[2..]);
     assert_eq!(delivered().await, [], "the answer sends nothing more");
 }
+
+async fn talk_history(url: String) -> Vec<Value> {
+    let r = authed_req(Method::GET, url, None).await;
+    assert!(r.status() == StatusCode::OK);
+    r.json::<Value>().await.unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// A message to one goal from the chat's write field (lina#793): the chat shows it as one line pointing at that goal,
+/// the goal's conversation holds it once, no turn of the chat starts, and it answers no question, the goal's own
+/// included, even in the words of one of its options.
+#[tokio::test]
+async fn a_message_to_a_goal_is_one_line_to_it_in_the_chat_and_answers_no_question() {
+    let (db, s) = store("goal_talk_line").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let wood = json!({"what": "Which wood?", "why": "The build waits on it.", "judgement": true,
+        "options": ["Oak", "Pine"], "recommend": "Oak"});
+    let day =
+        json!({"question": "Which day?", "choices": ["Pine", "Friday"], "recommend": "Friday"});
+    let rep = vec![
+        ("goal", call("call-wood", "todo_open", wood)),
+        says("Asked."),
+        ("app", call("call-day", "clarify", day)),
+        ("app", text("I asked.")),
+        says("Noted."),
+    ];
+    let m = Magpie::keyed(session, rep);
+    let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
+    asked_count(&s, 1).await;
+    post_app(&c, "Book the build.").await;
+    asked_count(&s, 2).await;
+    let chat_turns = asked(&m, "app").len();
+    post_goal(&c, goal, "Pine").await;
+    asked_count(&s, 2).await;
+
+    let sql = "SELECT state, answer, ended_by FROM goals.todos WHERE what = $1";
+    for what in ["Which wood?", "Which day?"] {
+        let row = shared(&s, async |tx| Ok(tx.query_one(sql, &[&what]).await?)).await;
+        let got: (String, Option<String>, Option<String>) = (row.get(0), row.get(1), row.get(2));
+        assert_eq!(got, ("open".to_owned(), None, None), "{what}");
+    }
+    assert_eq!(
+        asked(&m, "app").len(),
+        chat_turns,
+        "a message to a goal starts no turn of the chat"
+    );
+    let chat = talk_history(format!("{}/alpha/talk", c.agents)).await;
+    let lines: Vec<&Value> = chat.iter().filter(|m| m["text"] == "Pine").collect();
+    assert_eq!(lines.len(), 1, "{chat:?}");
+    assert_eq!(
+        (&lines[0]["role"], &lines[0]["ref"]),
+        (
+            &json!("user"),
+            &json!({"kind": "item", "id": goal.0.to_string()})
+        ),
+        "{chat:?}"
+    );
+    assert!(
+        chat.iter().all(|m| m["content"] != "Noted."),
+        "the goal's reply stays in the goal: {chat:?}"
+    );
+    let on_goal = talk_history(format!("{}/goals/items/{}/talk", api(&c), goal.0)).await;
+    assert_eq!(
+        on_goal.iter().filter(|m| m["text"] == "Pine").count(),
+        1,
+        "{on_goal:?}"
+    );
+}
