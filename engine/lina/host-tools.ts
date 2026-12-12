@@ -152,23 +152,62 @@ function sourceFiles(event: { toolName: string; toolCallId: string; details?: un
 	return files;
 }
 
+/**
+ * Every writer in the session's folder is a tool call of the session or of one of its subagents, which share the folder.
+ * The folder is rewritten only while none runs, since a rewrite would drop what a running call appends meanwhile. A
+ * `task` call writes nothing itself and runs for its subagents' whole run, whose own calls are counted, so it is not.
+ * A call is keyed by its agent as well as its id: a subagent and the session can carry the same call id.
+ */
+class Writers {
+	readonly #running = new Set<string>();
+	#listing: Promise<Map<string, string>> | undefined;
+	#folder = "";
+	#masking: Promise<void> | undefined;
+	readonly #masks: Replies<MaskedFrame>;
+	readonly #done = new Map<string, number>();
+
+	constructor(masks: Replies<MaskedFrame>) { this.#masks = masks; }
+
+	/** Registers a call that may write, after any masking pass in progress, and returns once the listing it is judged by exists. */
+	async begin(agent: string, call: string, folder: string): Promise<void> {
+		while (this.#masking) await this.#masking;
+		this.#running.add(`${agent}\0${call}`);
+		this.#listing ??= (this.#folder = folder, sessionFiles(folder));
+		await this.#listing;
+	}
+
+	/** Ends one call, or every call of an agent when `call` is undefined. The last call to end masks what changed since the quiet folder was listed. */
+	end(agent: string, call?: string): Promise<void> {
+		const before = this.#running.size;
+		for (const key of this.#running) if (call === undefined ? key.startsWith(`${agent}\0`) : key === `${agent}\0${call}`) this.#running.delete(key);
+		if (this.#running.size > 0 || before === this.#running.size) return Promise.resolve();
+		const listing = this.#listing!, folder = this.#folder;
+		this.#listing = undefined;
+		return this.#masking = (async () => {
+			try {
+				const earlier = await listing;
+				const written = [...(await sessionFiles(folder))].filter(([file, seen]) => earlier.get(file) !== seen).map(([file]) => file);
+				await maskWritten(written, this.#masks, this.#done);
+			} finally { this.#masking = undefined; }
+		})();
+	}
+}
+
 export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>, given: boolean, searched: Map<string, Set<string>>): ExtensionFactory {
-	const maskedFiles = new Map<string, number>();
-	const before = new Map<string, Map<string, string>>();
+	const writers = new Writers(masks);
 	return pi => {
 		pi.on("tool_call", async (event, ctx) => {
 			const folder = ctx.sessionManager.getArtifactsDir();
-			if (!hostToolNames.has(event.toolName) && folder !== null) before.set(event.toolCallId, await sessionFiles(folder));
+			if (!hostToolNames.has(event.toolName) && event.toolName !== "task" && folder !== null) await writers.begin(ctx.agent.id, event.toolCallId, folder);
 			return undefined;
 		});
+		// A call a later gate stops after it began has no result, and a loop that ends leaves none running.
+		pi.on("tool_execution_end", (event, ctx) => writers.end(ctx.agent.id, event.toolCallId));
+		pi.on("agent_end", (_event, ctx) => writers.end(ctx.agent.id));
 		pi.on("tool_result", async (event, ctx) => {
 			if (hostToolNames.has(event.toolName)) return undefined;
 			const files = sourceFiles(event, searched);
-			const earlier = before.get(event.toolCallId);
-			before.delete(event.toolCallId);
-			const folder = ctx.sessionManager.getArtifactsDir();
-			const written = earlier === undefined || folder === null ? [] : [...(await sessionFiles(folder))].filter(([file, seen]) => earlier.get(file) !== seen).map(([file]) => file);
-			const saved = maskWritten(written, masks, maskedFiles);
+			const saved = writers.end(ctx.agent.id, event.toolCallId);
 			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
 			if (texts.length === 0) { await saved; return undefined; }
 			const details = event.toolName === "bash" || given ? event.details : undefined;
