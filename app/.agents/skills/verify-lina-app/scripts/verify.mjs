@@ -1129,6 +1129,27 @@ const drivers = {
       else check((await box().count()) === 0, "a phone's first screen draws a chat");
       return `${new URL(page.url()).search}; ${await agentsList.getByRole("link").count()} agents; ${wide ? "chat open" : "no chat"}`;
     });
+    await step("search repeated chat text and open the oldest matching message", async () => {
+      await openApp(page, "#/talk/ag-1", "&chat=long");
+      const first = box().getByTestId("talk-mine").first();
+      const phrase = await text(first.locator(".talk-bubble"));
+      await openApp(page, "#/talk", "&chat=long");
+      await page.getByTestId("chat-search").click();
+      const palette = page.getByTestId("search-palette");
+      await palette.getByRole("textbox").fill(phrase);
+      const hits = palette.locator('[data-kind="talk"]');
+      await hits.nth(1).waitFor();
+      await hits.last().click();
+      await first.locator(".talk-bubble").waitFor();
+      await settled(page);
+      await page.waitForFunction(() => {
+        const first = document.querySelector('[data-testid="talk-mine"]');
+        if (!first?.hasAttribute("data-search-hit")) return false;
+        const { top, bottom } = first.getBoundingClientRect();
+        return top >= 0 && bottom <= document.querySelector(".agent-talk-form").getBoundingClientRect().top;
+      }, null, { timeout: 5_000 });
+      return "the first message is in view above the composer";
+    });
     await step("open an agent: the sidebar stays closed", async () => {
       await openApp(page, "", "&todos=delegated");
       await agentsList.locator('a[href="#/talk/ag-4"]').click();

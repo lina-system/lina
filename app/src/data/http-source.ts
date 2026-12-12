@@ -9,6 +9,7 @@ import {
 } from "../api/client";
 import { pointerSize } from "../model/desk";
 import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
+import type { TalkSearch } from "../api/client";
 import { readSse } from "./sse";
 import { headerToken, readToken } from "./token";
 
@@ -137,6 +138,15 @@ export class HttpSource implements Source {
   markNoticesRead = (through: string) => this.post<NoticeUnread>(NOTICES_READ_PATH, { through });
   talk = (id: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(talkPath(id), body, signal);
   agentTalk = (agent: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(agentTalkPath(agent), body, signal);
+  async searchTalk(query: string, signal?: AbortSignal): Promise<ReadResult<TalkSearch>> {
+    const result = await this.request(`${BOARD_BASE}/talk/search`, { method: "POST", accept: "application/json", body: { query }, signal });
+    const at = nowSeconds();
+    if ("err" in result) return { kind: "failed", at, offline: result.err.status === 0, denied: result.err.status === 401 };
+    const { response } = result;
+    if (!response.ok) return { kind: "failed", at, offline: false, denied: response.status === 401 || response.status === 403 };
+    try { return { kind: "data", at, data: await response.json() }; }
+    catch { return { kind: "failed", at, offline: false }; }
+  }
   itemTalkHistory = (id: string) => this.freshGet<AgentTalkHistory>(talkPath(id));
   agentTalkHistory = (agent: string) => this.freshGet<AgentTalkHistory>(agentTalkPath(agent));
   // Each @ query is its own address and is never cached: a 304 would carry no list.
