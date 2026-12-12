@@ -15,7 +15,8 @@ export class SubagentGate {
 
 	constructor(limits: SubagentLimits) { this.limits = limits; }
 
-	newTurn(): void { this.paused = false; this.#requests = 0; this.#answers.clear(); }
+	// A stop before a subagent's first request sends no answer, so its id would stay in #stopped past the turn.
+	newTurn(): void { this.paused = false; this.#requests = 0; this.#answers.clear(); this.#stopped.clear(); }
 
 	get spent(): boolean { return this.#requests >= this.limits.turn_requests; }
 
