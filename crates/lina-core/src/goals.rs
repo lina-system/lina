@@ -59,8 +59,8 @@ pub use read::{
 pub use run::{
     Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel_silent,
     run_check, run_claim, run_claim_without_skills, run_end, run_lost, run_note, run_notes_hand,
-    run_queue, run_renew, run_take, run_unjoined, run_unstarted, run_verdict, run_waits,
-    runs_running, runs_with_skills, task_needs_set,
+    run_queue, run_refused, run_renew, run_take, run_unjoined, run_unstarted, run_verdict,
+    run_waits, runs_running, runs_with_skills, task_needs_set,
 };
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Reopened, Revision, Same,

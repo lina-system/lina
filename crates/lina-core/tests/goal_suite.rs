@@ -35,6 +35,8 @@ mod goal_todos;
 mod goal_watch;
 #[path = "goal_suite/handoff.rs"]
 mod handoff;
+#[path = "goal_suite/outward.rs"]
+mod outward;
 #[path = "goal_suite/run_brief.rs"]
 mod run_brief;
 #[path = "goal_suite/tick.rs"]
