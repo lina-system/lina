@@ -76,8 +76,9 @@ pub(super) fn normalize(command: &str) -> String {
 /// As [`normalize`], for a rule that splits a command into the shell's words and asks whether the shell puts something
 /// in one (lina#574). Quoted text (`'...'`, `$'...'`, `"..."`) is left as written, since a backslash in it is literal
 /// or an escape the word reader decodes. Outside quotes, an escape of a quote, a `$`, a backtick, a blank, a `#` or a
-/// separator is kept, and any other escape and empty quotes go, so `c\url` and `c''url` read as `curl`. The other
-/// rules read [`normalize`], which an inner shell's escapes must not hide from.
+/// separator is kept, and any other escape and empty quotes in a word go, so `c\url` and `c''url` read as `curl`.
+/// Empty quotes that make a word alone stay: the shell passes them as an empty argument, which takes an option's
+/// value. The other rules read [`normalize`], which an inner shell's escapes must not hide from.
 pub(super) fn normalize_keeping_shell_escapes(command: &str) -> String {
     let text = folded(command);
     let mut out = String::with_capacity(text.len());
@@ -91,6 +92,11 @@ pub(super) fn normalize_keeping_shell_escapes(command: &str) -> String {
             },
             '\'' | '"' if chars.peek() == Some(&c) => {
                 chars.next();
+                let ends_word =
+                    |x: Option<char>| x.is_none_or(|x| x.is_whitespace() || ";|&<>()".contains(x));
+                if ends_word(out.chars().last()) && ends_word(chars.peek().copied()) {
+                    out.extend([c, c]);
+                }
             }
             '\'' | '"' => {
                 out.push(c);

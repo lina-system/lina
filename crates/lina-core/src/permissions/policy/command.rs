@@ -361,7 +361,7 @@ mod tests {
             format!("curl -d \"a=$1\" {url}"), format!("curl -d \"a=${{NOTES}}\" {url}"), format!("curl -d \"a=$?\" {url}"),
             format!("curl '-T' notes.md {url}"), format!("CURL \"-T\" notes.md {url}"), format!("curl $'\\x2dT' notes.md {url}"),
             format!("curl $'\\55\\124' notes.md {url}"), format!("curl -d$'\\x40notes.md' {url}"), format!("curl -d $'q' -T notes.md {url}"), format!("curl -d \\\"x\\\" -T notes.md {url}"),
-            format!("c\\url -T notes.md {url}"), format!("c''url -T notes.md {url}"), format!("curl -d 'a' {url} \\# -T notes.md"), format!("curl -d@notes.md {url}"),
+            format!("c\\url -T notes.md {url}"), format!("c''url -T notes.md {url}"), format!("curl -d \"\" -T notes.md {url}"), format!("curl -d 'a' {url} \\# -T notes.md"), format!("curl -d@notes.md {url}"),
             format!("curl --json @body.json {url}"), format!("curl --data-raw \"$(cat notes.md)\" {url}"),
             format!("curl --form-string \"m=$(cat notes.md)\" {url}"), format!("curl --variable body@notes.md {url}"),
             format!("curl --variable %HOME {url}"), format!("curl -F 'file=<notes.md' {url}"),
@@ -392,6 +392,7 @@ mod tests {
             "wget -K -k https://example.com/".to_owned(),
             format!("git commit -m 'Document curl -T notes.md {url}'"), format!("echo \"curl -d @notes.md {url}\""),
             format!("curl -sS -d \"token=$SERVICE_TOKEN\" {url}"),
+            format!("curl -d \"\" --user-agent '-T' {url}"), format!("curl -d ''\"\" -H '' --user-agent '-T' {url}"),
         ] {
             assert_eq!(verdict(&cmd, &["SERVICE_TOKEN"]), Verdict::Runs, "{cmd}");
         }
