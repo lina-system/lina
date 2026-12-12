@@ -1,0 +1,281 @@
+// lina#25 against a real #26 core: the app's screen and HTTP client on a core started over a forge from the #26 seed
+// script (two views, no agent made them). Runs only when LINA25_CORE (the core's base URL) and LINA25_DIR (the folder
+// that holds forge/inbox.git) are set; every call and answer goes to LINA25_DIR/calls.jsonl.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
+import { afterEach, describe, expect, test } from "vitest";
+import { HttpSource } from "../data/http-source";
+import { VIEW_WORD } from "../words";
+import { ViewScreen, type ViewHost } from "./view";
+
+const CORE = process.env.LINA25_CORE ?? "", DIR = process.env.LINA25_DIR ?? "", TOKEN = "synthetic-app-token";
+const OWNER = "100.64.0.1", STRANGER = "100.64.0.2";
+const QUEUE = "view_7c2e91a04b6d", COMPARE = "view_3f9a1c20b7de";
+const GOAL = "0f3b6c1e-5a7d-4c2b-9e10-2b7c4d5e6f70";
+const ITEMS = "views/view_7c2e91a04b6d/data/items.json", PICK = `${GOAL}/view_3f9a1c20b7de/data/pick.json`;
+
+/** The network between the screen and the core: who the device is, and the next requests or answers that get lost. */
+const net = { from: OWNER as string | null, drop: 0, lose: 0 };
+type Call = { method: string; path: string; from: string | null; body: unknown; status: number | "dropped"; answer: unknown; lost?: boolean };
+const calls: Call[] = [];
+const keep = (c: Call) => { calls.push(c); fs.appendFileSync(path.join(DIR, "calls.jsonl"), `${JSON.stringify({ case: current, ...c })}\n`); };
+let current = "";
+
+const wire = (async (input: string, init?: RequestInit) => {
+  const headers = new Headers(init?.headers);
+  headers.set("X-Lina-Client", "web");
+  if (net.from) headers.set("X-Forwarded-For", net.from);
+  const method = init?.method ?? "GET", body = init?.body ? JSON.parse(String(init.body)) : undefined;
+  if (method === "POST" && net.drop > 0) { net.drop -= 1; keep({ method, path: input, from: net.from, body, status: "dropped", answer: null }); throw new TypeError("request lost"); }
+  const res = await fetch(CORE + input, { ...init, headers });
+  const text = await res.clone().text();
+  const lost = method === "POST" && net.lose > 0;
+  keep({ method, path: input, from: net.from, body, status: res.status, answer: text ? JSON.parse(text) : null, ...(lost ? { lost } : {}) });
+  if (lost) { net.lose -= 1; throw new TypeError("answer lost"); }
+  return res;
+}) as typeof fetch;
+const http = new HttpSource("web", { fetch: wire, token: () => TOKEN });
+const host: ViewHost = { open: (id) => http.openView(id), edit: (e) => http.editView(e), file: (ref) => http.deskFile(ref.repo, ref.path) };
+
+/** A call by another device of the owner, straight to the core. */
+async function other(method: string, p: string, body?: unknown, from: string | null = OWNER) {
+  const headers: Record<string, string> = { "X-Lina-Token": TOKEN, "X-Lina-Client": "web", "Content-Type": "application/json" };
+  if (from) headers["X-Forwarded-For"] = from;
+  const res = await fetch(CORE + "/api/lina" + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: res.status, body: await res.json() as Record<string, any> };
+}
+const source = async (view: string, name: string) => (await other("GET", `/desk/view?id=${view}`)).body.sources[name];
+
+// The forge, changed beside the core as a person or a sync would change it.
+const bare = () => path.join(DIR, "forge", "inbox.git");
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Someone", "-c", "user.email=someone", ...args], { cwd, encoding: "utf8" }).trim();
+const commits = () => Number(git(bare(), "rev-list", "--count", "HEAD"));
+const bytes = (p: string): string | null => { try { return git(bare(), "show", `HEAD:${p}`); } catch { return null; } };
+function outside(message: string, change: (dir: string) => void) {
+  const tmp = fs.mkdtempSync(path.join(DIR, "outside-")), branch = git(bare(), "symbolic-ref", "--short", "HEAD");
+  git(DIR, "clone", "--quiet", bare(), tmp);
+  change(tmp);
+  git(tmp, "add", "--all");
+  git(tmp, "commit", "--quiet", "--message", message);
+  git(tmp, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+/** The file removed in one commit and written again at the same path in the next, with these bytes. */
+function remake(p: string, content: string) {
+  outside(`Remove ${p}`, (d) => fs.rmSync(path.join(d, p)));
+  outside(`Write ${p} again`, (d) => { fs.mkdirSync(path.dirname(path.join(d, p)), { recursive: true }); fs.writeFileSync(path.join(d, p), `${content}\n`); });
+}
+
+const part = (id: string) => screen.getAllByTestId("view-part").find((el) => el.dataset.part === id)!;
+const states = () => screen.getAllByTestId("view-part").map((el) => `${el.dataset.part}:${el.dataset.state}`);
+const chips = (id: string) => within(part(id)).getAllByRole("button").map((b) => `${b.textContent}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}${b.dataset.pending ? "~" : ""}`);
+const alert = (id: string) => within(part(id)).queryByRole("alert")?.textContent ?? null;
+const field = () => within(part("new_item")).getByLabelText("What to review") as HTMLInputElement;
+const add = () => fireEvent.click(within(part("new_item")).getByRole("button", { name: VIEW_WORD.add }));
+const posts = () => calls.filter((c) => c.method === "POST");
+async function show(id: string) {
+  await act(async () => cleanup());
+  render(<ViewScreen id={id} io={host} />);
+  await screen.findByRole("heading");
+}
+function begin(name: string) { current = name; calls.length = 0; net.from = OWNER; net.drop = 0; net.lose = 0; }
+
+// A real core writes through Git: an answer takes up to a few seconds.
+configure({ asyncUtilTimeout: 15_000 });
+afterEach(async () => { await act(async () => cleanup()); });
+
+describe.skipIf(!CORE || !DIR)("views on a real #26 core", () => {
+  test("1 the Desk's list and both seeded views open with their sources", async () => {
+    begin("1-list-open");
+    const list = await http.views();
+    expect(list.ok && list.views.map((v) => v.id).sort()).toEqual([COMPARE, QUEUE].sort());
+    const queue = await http.openView(QUEUE), compare = await http.openView(COMPARE);
+    expect(queue.ok && queue.view.sources.items).toMatchObject({ state: "ok", records: [] });
+    expect(queue.ok && queue.view.can.sources.items).toEqual(expect.arrayContaining(["read", "add"]));
+    expect(compare.ok && compare.view.sources.mixes.files?.every((f) => typeof f.version === "string")).toBe(true);
+    expect(compare.ok && compare.view.sources.pick).toMatchObject({ state: "ok", records: [{ id: "one" }] });
+    expect(await http.openView("view_000000000000")).toEqual({ ok: false, code: "unknown_view" });
+  });
+
+  test("2 an add shows once saved, and a fresh read and the file hold it", async () => {
+    begin("2-edit-reread");
+    const before = commits();
+    await show(QUEUE);
+    fireEvent.input(field(), { target: { value: "Invoice" } });
+    add();
+    await waitFor(() => expect(within(part("queue")).getByText("Invoice")).toBeTruthy());
+    expect(field().value).toBe("");
+    const read = await source(QUEUE, "items");
+    expect(read.records.map((r: { title: string }) => r.title)).toEqual(["Invoice"]);
+    expect(read.version).toBe((posts()[0].answer as { version: string }).version);
+    expect(JSON.parse(bytes(ITEMS)!).map((r: { title: string }) => r.title)).toEqual(["Invoice"]);
+    expect(commits()).toBe(before + 1);
+  });
+
+  test("3 typed input is there when the view opens again, and nothing was sent", async () => {
+    begin("3-typed-kept");
+    await show(QUEUE);
+    fireEvent.input(field(), { target: { value: "Not sent yet" } });
+    await show(QUEUE);
+    expect(field().value).toBe("Not sent yet");
+    expect(posts()).toHaveLength(0);
+    fireEvent.input(field(), { target: { value: "" } });
+  });
+
+  test("4 another device saved first: a conflict keeps the typed text and shows the latest; sent again it goes over it", async () => {
+    begin("4-conflict");
+    await show(QUEUE);
+    const now = await source(QUEUE, "items");
+    const theirs = await other("POST", "/desk/view/edit", { id: QUEUE, source: "items", base: now.version, request_id: crypto.randomUUID(), change: { add: { values: { title: "From the laptop" } } } });
+    expect(theirs.status).toBe(200);
+    const stored = bytes(ITEMS);
+    fireEvent.input(field(), { target: { value: "From the phone" } });
+    add();
+    await waitFor(() => expect(alert("new_item")).toBe(VIEW_WORD.conflict));
+    expect(posts()[0].status).toBe(409);
+    expect(field().value).toBe("From the phone");
+    expect(within(part("queue")).getByText("From the laptop")).toBeTruthy();
+    expect(bytes(ITEMS)).toBe(stored);
+    add();
+    await waitFor(() => expect(within(part("queue")).getByText("From the phone")).toBeTruthy());
+    expect(posts()[1].status).toBe(200);
+    expect((posts()[1].body as { request_id: string }).request_id).not.toBe((posts()[0].body as { request_id: string }).request_id);
+    expect(JSON.parse(bytes(ITEMS)!).map((r: { title: string }) => r.title)).toEqual(["Invoice", "From the laptop", "From the phone"]);
+  });
+
+  test("5 a save whose answer was lost is sent again as it was and written once", async () => {
+    begin("5-lost-answer");
+    await show(QUEUE);
+    const before = commits();
+    net.lose = 1;
+    fireEvent.input(field(), { target: { value: "Receipt" } });
+    add();
+    await waitFor(() => expect(alert("new_item")).toBe(VIEW_WORD.saveFailed));
+    expect(field().value).toBe("Receipt");
+    add();
+    await waitFor(() => expect(within(part("queue")).getByText("Receipt")).toBeTruthy());
+    const [first, again] = posts();
+    expect([first.status, first.lost, again.status]).toEqual([200, true, 200]);
+    expect(again.body).toEqual(first.body);
+    expect(JSON.parse(bytes(ITEMS)!).filter((r: { title: string }) => r.title === "Receipt")).toHaveLength(1);
+    expect(commits()).toBe(before + 1);
+  });
+
+  test("6 a save lost on the way, then the file made again with the same bytes: sent again it is a conflict, never written", async () => {
+    begin("6-remade-same-bytes");
+    await show(QUEUE);
+    net.drop = 1;
+    fireEvent.input(field(), { target: { value: "Old screen" } });
+    add();
+    await waitFor(() => expect(alert("new_item")).toBe(VIEW_WORD.saveFailed));
+    const old = await source(QUEUE, "items"), content = bytes(ITEMS)!;
+    remake(ITEMS, content);
+    const remade = await source(QUEUE, "items");
+    expect(bytes(ITEMS)).toBe(content);
+    expect(remade.version).not.toBe(old.version);
+    const before = commits();
+    await show(QUEUE);
+    add();
+    await waitFor(() => expect(alert("new_item")).toBe(VIEW_WORD.conflict));
+    const sent = posts().filter((c) => c.status !== "dropped");
+    expect(sent[0].body).toEqual(posts()[0].body);
+    expect(sent[0].status).toBe(409);
+    expect([bytes(ITEMS), commits()]).toEqual([content, before]);
+    expect(field().value).toBe("Old screen");
+    // Only a new tap, over the file shown now, writes.
+    add();
+    await waitFor(() => expect(within(part("queue")).getByText("Old screen")).toBeTruthy());
+    expect((posts().at(-1)!.body as { base: string }).base).toBe(remade.version);
+  });
+
+  test("7 a save written with its answer lost, then the file made again as before it: sent again it is a conflict", async () => {
+    begin("7-written-then-remade");
+    await show(QUEUE);
+    const content = bytes(ITEMS)!;
+    net.lose = 1;
+    fireEvent.input(field(), { target: { value: "Ghost" } });
+    add();
+    await waitFor(() => expect(alert("new_item")).toBe(VIEW_WORD.saveFailed));
+    expect(bytes(ITEMS)).toContain("Ghost");
+    remake(ITEMS, content);
+    const before = commits();
+    await show(QUEUE);
+    add();
+    await waitFor(() => expect(alert("new_item")).toBe(VIEW_WORD.conflict));
+    expect(posts()[1].body).toEqual(posts()[0].body);
+    expect(posts()[1].status).toBe(409);
+    expect([bytes(ITEMS), commits()]).toEqual([content, before]);
+    expect(field().value).toBe("Ghost");
+    fireEvent.input(field(), { target: { value: "" } });
+  });
+
+  test("8 a pick is one set on the one record; a lost move then another device's move never overwrites the later one", async () => {
+    begin("8-pick");
+    await show(COMPARE);
+    expect(chips("pick")).toEqual(["1", "2", "3"]);
+    fireEvent.click(within(part("pick")).getByRole("button", { name: "1" }));
+    await waitFor(() => expect(chips("pick")).toEqual(["1*", "2", "3"]));
+    expect(posts()[0].body).toMatchObject({ source: "pick", change: { set: { record: "one", values: { chosen: "f_a1" } } } });
+    expect(JSON.parse(bytes(PICK)!)).toEqual([{ id: "one", chosen: "f_a1" }]);
+    net.lose = 1;
+    fireEvent.click(within(part("pick")).getByRole("button", { name: "2" }));
+    await waitFor(() => expect(alert("pick")).toBe(VIEW_WORD.saveFailed));
+    const now = await source(COMPARE, "pick");
+    expect(now.records).toEqual([{ id: "one", chosen: "f_b2" }]);
+    expect((await other("POST", "/desk/view/edit", { id: COMPARE, source: "pick", base: now.version, request_id: crypto.randomUUID(), change: { set: { record: "one", values: { chosen: "f_c3" } } } })).status).toBe(200);
+    await show(COMPARE);
+    fireEvent.click(within(part("pick")).getByRole("button", { name: "2" }));
+    await waitFor(() => expect(posts()).toHaveLength(3));
+    // The move sent again is the lost one as it was; the core keeps the later move and the screen shows it.
+    expect(posts()[2].body).toEqual(posts()[1].body);
+    await waitFor(() => expect(chips("pick").find((c) => c.includes("*"))).toMatch(/^3\*/));
+    expect(JSON.parse(bytes(PICK)!)).toEqual([{ id: "one", chosen: "f_c3" }]);
+    console.log("CASE 8 resend", posts()[2].status, JSON.stringify(posts()[2].answer), "| chips", chips("pick").join(" "), "| notice", alert("pick"));
+  });
+
+  test("9 only an owner device writes: another device is refused, the typed text stays and nothing is written", async () => {
+    begin("9-owner-device");
+    await show(QUEUE);
+    const stored = bytes(ITEMS);
+    net.from = STRANGER;
+    fireEvent.input(field(), { target: { value: "From a stranger" } });
+    add();
+    await waitFor(() => expect(alert("new_item")).toBe(VIEW_WORD.noAccess));
+    expect(posts()[0].status).toBe(403);
+    expect((posts()[0].answer as { error: { code: string } }).error.code).toBe("not_owner_device");
+    expect(field().value).toBe("From a stranger");
+    expect(bytes(ITEMS)).toBe(stored);
+    net.from = null;
+    add();
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    await waitFor(() => expect(alert("new_item")).not.toBeNull());
+    console.log("CASE 9 states", states().join(" "), "| no address:", posts()[1].status, JSON.stringify(posts()[1].answer));
+    expect(bytes(ITEMS)).toBe(stored);
+    net.from = OWNER;
+    fireEvent.input(field(), { target: { value: "" } });
+  });
+
+  test("10 a mix that is gone keeps its place and cannot be opened or picked", async () => {
+    begin("10-file-gone");
+    outside("Remove a mix", (d) => fs.rmSync(path.join(d, GOAL, "mix-c.wav")));
+    const mixes = await source(COMPARE, "mixes");
+    expect(mixes.files.map((f: { id: string; version: string | null }) => [f.id, f.version === null])).toEqual([["f_a1", false], ["f_b2", false], ["f_c3", true]]);
+    await show(COMPARE);
+    expect(within(part("pick")).getByRole("button", { name: "3" }).hasAttribute("disabled")).toBe(true);
+    expect(within(part("listen")).getByRole("tab", { name: "3" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  test("11 a source whose file is gone takes no write; the screen says so and keeps the typed text", async () => {
+    begin("11-source-missing");
+    await show(QUEUE);
+    outside("Remove the queue's data", (d) => fs.rmSync(path.join(d, ITEMS)));
+    fireEvent.input(field(), { target: { value: "Nowhere" } });
+    add();
+    await waitFor(() => expect(posts()[0]?.status).toBe(409));
+    expect((posts()[0].answer as { error: { code: string } }).error.code).toBe("source_missing");
+    await waitFor(() => expect(states()).toContain("new_item:missing"));
+    expect(bytes(ITEMS)).toBeNull();
+  });
+});
