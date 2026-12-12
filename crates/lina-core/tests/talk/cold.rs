@@ -6,11 +6,12 @@ use super::*;
 const LIFE: [&str; 2] = ["--cache-life", "test-model=3600"];
 const MIDDLE: &str = "중간에만 있는 줄";
 
-/// A file whose read is over 3,000 characters and well under the result bound, with one line only its middle holds.
+/// A file whose read (its first 300 lines) is over 3,000 characters and well under the result bound, with one line
+/// only the middle of that read holds.
 fn file(name: &str) -> String {
     (0..600)
         .map(|n| {
-            if n == 300 {
+            if n == 150 {
                 format!("{MIDDLE} {name}\n")
             } else {
                 format!("가나다라 {name} {n}\n")
@@ -90,6 +91,7 @@ async fn old_results_stay_whole_while_warm_and_shorten_together_once_cold() {
     let sent = requests(&m);
     assert!(sent.len() == 7);
     let (first, second) = (&carried(&sent[1])[0], &carried(&sent[3])[1]);
+    has! { first; MIDDLE };
     lacks! { &short(first, "u"); MIDDLE };
     // Within the life: both results whole, and the request starts with the bytes of the one before.
     assert!(carried(&sent[4]) == [first.clone(), second.clone()]);
