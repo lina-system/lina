@@ -106,6 +106,7 @@ test.describe("chat layout", () => {
           await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}.png`) });
           // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
           await page.evaluate(() => { (window as unknown as { rec: { jump: number } }).rec.jump = -1; });
+          const at = Date.now();
           const sent = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el) => { const t = performance.now(); el.scrollTo({ top: 0, behavior: "instant" }); return Math.round(t); });
           const read = (t: number) => page.evaluate((t0) => {
             const r = (window as unknown as { rec: { raf: number[]; scroll: number[]; jump: number } }).rec;
@@ -116,13 +117,13 @@ test.describe("chat layout", () => {
           // Read up, the button back to the latest joins the floating layer and is measured with it.
           try {
             await expect(page.getByTestId("talk-jump")).toBeVisible();
-            console.log(`DIAG828 pass ${label} ${JSON.stringify(await read(sent))}`);
+            console.log(`DIAG828 pass ${label} ${JSON.stringify({ at, ...(await read(sent)) })}`);
           } catch (e) {
-            console.log(`DIAG828 FAIL ${label} ${JSON.stringify(await read(sent))}`);
+            console.log(`DIAG828 FAIL ${label} ${JSON.stringify({ at, ...(await read(sent)) })}`);
             await expect.poll(() => page.evaluate(() => (window as unknown as { rec: { jump: number } }).rec.jump), { timeout: 8_000 }).toBeGreaterThan(0).catch(() => {});
-            console.log(`DIAG828 LATE ${label} ${JSON.stringify(await read(sent))}`);
+            console.log(`DIAG828 LATE ${label} ${JSON.stringify({ at, ...(await read(sent)) })}`);
             await page.screenshot({ path: info.outputPath("diag-after-fail.png") });
-            console.log(`DIAG828 SHOT ${label} ${JSON.stringify(await read(sent))}`);
+            console.log(`DIAG828 SHOT ${label} ${JSON.stringify({ at, ...(await read(sent)) })}`);
             throw e;
           }
           await settledAnimations(page);

@@ -1,5 +1,7 @@
-# lina#828 diagnostic only, on branch test/828-diag, never merged: the App job's steps on its runner, with the Playwright
-# suite run up to three times per shard and stopped at the first failure. The chat layout test logs DIAG828 lines.
+# lina#828 diagnostic only, on branch test/828-diag, never merged: the App job's steps on its runner and its Playwright
+# suite once per shard, unchanged. WebKit's process log and a sample of GPU processes stay on the runner; the log shows
+# only what .github/diag-828-filter.py prints: kinds of process ends, GPU process starts and exits, and the chat layout
+# test's frame times, in seconds from the start of the suite.
 name: diag-828
 on:
   push:
@@ -10,7 +12,7 @@ jobs:
   app:
     name: App suite (diag ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -41,23 +43,24 @@ jobs:
       - name: Install Chromium and WebKit
         run: npx playwright install --with-deps chromium webkit
 
-      - name: The App job's Playwright suite, up to three times, stopping at the first failure
+      - name: The App job's Playwright suite once, with WebKit's process log kept on the runner
         run: |
-          for k in 1 2 3; do
-            echo "::group::suite run $k"
-            if npx playwright test > "run-$k.log" 2>&1; then status=pass; else status=fail; fi
-            echo "SUITE $k $status"
-            grep -E "DIAG828|[0-9]+ (passed|failed|flaky)" "run-$k.log" || true
-            echo "::endgroup::"
-            if [ "$status" = fail ]; then grep -E "DIAG828|✘|Error:|Timeout" "run-$k.log" | head -40; exit 1; fi
-            rm -rf test-results
-          done
+          start=$(date +%s.%N)
+          (prev=""; while :; do cur=$(ps -eo pid=,comm= | awk '$2 ~ /GPUProc/ {print $1}' | sort | tr '\n' ' '); if [ "$cur" != "$prev" ]; then echo "$(date +%s%3N) $cur" >> "$RUNNER_TEMP/gpu-sample.txt"; prev="$cur"; fi; sleep 0.1; done) &
+          sampler=$!
+          set +e
+          WEBKIT_DEBUG=Process DEBUG=pw:browser DEBUG_COLORS=0 npx playwright test > "$RUNNER_TEMP/suite-raw.log" 2>&1
+          status=$?
+          set -e
+          kill "$sampler" || true
+          touch "$RUNNER_TEMP/gpu-sample.txt"
+          echo "SUITE exit=$status seconds=$(python3 -c "import time; print(round(time.time() - $start, 1))")"
+          python3 ../.github/diag-828-filter.py "$start" "$RUNNER_TEMP/suite-raw.log" "$RUNNER_TEMP/gpu-sample.txt"
+          exit $status
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: diag-828-shard-${{ matrix.shard }}
-          path: |
-            app/test-results/
-            app/run-*.log
+          path: app/test-results/
           if-no-files-found: ignore
