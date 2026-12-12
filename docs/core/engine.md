@@ -66,7 +66,7 @@ A file or page that a tool of the session reads is kept as a row of `memory.sour
 | `say` | `text`, `images?`, `when` (`now\|after`), `notes?`, `may_end_empty?` | User input (with `notes` on turn opening only). Images normalize to `200..1568` px / `<= 500 KiB` when supported. `may_end_empty` lets the turn end on one empty model stop; without it the engine asks the model again for a final answer. |
 | `stop` | none | Abort active turn and queued unstarted `say` frames; settles as `stopped`. The core sends no more of the answer from the moment it stops, and ends an engine that has not settled 1 s later, so a stop ends the turn within 5 s whatever the size of the answer. The stored reply keeps only the text the stream sent: the core marks the stop's place among what the engine reported, sends nothing after it, and cuts each answer line after it to the text sent before the line is stored, so no store, however slow, holds text the person was not shown. |
 | `hold` | none | Pause before next top-level model request once background commands finish; responds `held`. |
-| `retry` | `images?` (`false`) | Retry failed turn without re-adding user row or re-running completed tool calls. |
+| `retry` | `images?` (`false`), `may_end_empty?` | Retry failed turn without re-adding user row or re-running completed tool calls. `may_end_empty` as on `say`, for a turn run again on a fresh engine. |
 | `tool_result` | `id`, `text`, `is_error` | Host tool response. |
 | `verdict` | `id`, `verdict` (`allow\|block`), `reason?` | Approval decision for `ask`. |
 | `masked` | `id`, `texts` | Redacted strings from `crate::permissions::redact` for `mask`. |
