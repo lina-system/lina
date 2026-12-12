@@ -257,4 +257,24 @@ mod tests {
             assert_eq!(address(&parts), Some(expected));
         }
     }
+
+    #[test]
+    fn only_the_owner_s_login_on_a_listed_device_writes() {
+        let owner = Owner {
+            agents: vec![],
+            devices: vec!["phone".into(), "laptop".into()],
+            login: "owner@example.com".into(),
+            tailscale: "tailscale".into(),
+        };
+        assert!(owner.anybody());
+        for (login, device, admitted) in [
+            ("owner@example.com", "phone", true),
+            ("owner@example.com", "laptop", true),
+            ("owner@example.com", "stranger", false),
+            ("other@example.com", "phone", false),
+            ("", "phone", false),
+        ] {
+            assert_eq!(owner.admits(login, device), admitted, "{login} on {device}");
+        }
+    }
 }
