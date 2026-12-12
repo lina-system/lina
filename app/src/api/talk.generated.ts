@@ -528,7 +528,7 @@ export interface components {
             event: "tool.started" | "tool.completed" | "tool.failed";
         };
         /** @enum {string} */
-        ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "other";
+        ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "making_a_view" | "opening_a_view" | "changing_a_view" | "removing_a_view" | "other";
         UsedTool: {
             call_id: string;
             found?: components["schemas"]["Found"];

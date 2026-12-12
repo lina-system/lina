@@ -40,10 +40,30 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         }, "do"),
         Step::Other,
         None,
-        |args| one_line(&format!("{} {}", arg_str(args, "do"), arg_str(args, "id"))),
+        shown,
         Desk { ctx: Ctx::new(needs), forge: needs.services.forge.clone() },
         |desk, args, call| async move { run(&desk, &args, &call).await },
     );
+    tools.step_by("view", step);
+}
+
+/// What one call does, for the person who watches the conversation.
+fn step(args: &Value) -> Step {
+    match arg_str(args, "do") {
+        "make" | "reuse" => Step::MakingAView,
+        "open" => Step::OpeningAView,
+        "revise" | "edit" => Step::ChangingAView,
+        "remove" => Step::RemovingAView,
+        _ => Step::Other,
+    }
+}
+
+/// The words beside the step. Only what the agent itself wrote for the person: the title of a definition it sends, or
+/// its sentence for a view made from another. Never an id or a place in the Desk, and no title is looked up, so a
+/// call cannot show the title of a view its agent may not open.
+fn shown(args: &Value) -> String {
+    let title = args["definition"]["title"].as_str();
+    one_line(title.unwrap_or_else(|| arg_str(args, "line")))
 }
 
 fn stored(error: StoreError) -> Value {

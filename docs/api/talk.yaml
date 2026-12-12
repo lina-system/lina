@@ -138,7 +138,7 @@ components:
     # The action phrase of the request kind, attached by the core only where the agent commits: it starts work, opens a goal,
     # shows an approval-floor card, or reads an ambiguous request one way (docs/design/cards.md, Kind label). Display only.
     KindLabel: {type: string, minLength: 1}
-    ToolStep: {type: string, enum: [searching_the_web, reading_a_page, running_a_command, reading_a_file, writing_a_file, todo_list, goal, memory, report, asking_the_person, other]}
+    ToolStep: {type: string, enum: [searching_the_web, reading_a_page, running_a_command, reading_a_file, writing_a_file, todo_list, goal, memory, report, asking_the_person, making_a_view, opening_a_view, changing_a_view, removing_a_view, other]}
     ToolEvent:
       type: object
       required: [event, data]

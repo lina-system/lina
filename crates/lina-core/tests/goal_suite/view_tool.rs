@@ -44,6 +44,18 @@ fn view(id: &str, args: Value) -> Reply {
     call_id(id, "view", args)
 }
 
+/// What the conversation shows of one call of the tool: the step it names and the words beside it.
+async fn step(core: &Core, call: &str) -> (String, String) {
+    let messages = history(core, "/agents/alpha/talk").await;
+    let used = messages
+        .iter()
+        .flat_map(|message| message["tools"].as_array().into_iter().flatten())
+        .find(|used| used["call_id"] == call)
+        .unwrap_or_else(|| panic!("the history holds no step for {call}"));
+    let said = |key: &str| used[key].as_str().unwrap().to_owned();
+    (said("step"), said("preview"))
+}
+
 #[tokio::test]
 async fn an_agent_makes_a_view_in_its_conversation_and_it_and_the_person_change_the_same_records() {
     let (db, s) = store("view_tool").await;
@@ -83,6 +95,11 @@ async fn an_agent_makes_a_view_in_its_conversation_and_it_and_the_person_change_
         .collect();
     assert_eq!(pointing.len(), 1);
     assert_eq!(pointing[0]["content"], line);
+    // The step of the call says what was done and names the view by its title.
+    assert_eq!(
+        step(&core, "call_make").await,
+        ("making_a_view".to_owned(), "Review queue".to_owned())
+    );
 
     // The person opens the same view on an owner device and adds a record.
     let shown = get_json(&core, &format!("/desk/view?id={id}")).await;
@@ -327,6 +344,19 @@ async fn a_view_over_files_that_exist_keeps_its_choice_and_its_access_rules_acro
     assert_eq!(reused["sources"]["mixes"]["files"], json!([]));
     assert_eq!(reused["sources"]["pick"]["records"], json!([{"id": "one"}]));
     assert_eq!(reused["sources"]["notes"]["records"], json!([]));
+    // What the person reads of the two calls: what was done, and for the new view the agent's own sentence. Never
+    // the id of a view or the place of a file.
+    assert_eq!(
+        step(&core, "call_pick").await,
+        ("changing_a_view".to_owned(), String::new())
+    );
+    assert_eq!(
+        step(&core, "call_reuse").await,
+        (
+            "making_a_view".to_owned(),
+            "The same comparison for the single.".to_owned()
+        )
+    );
     drop(core);
 
     // The owner allows beta the notes alone, from an owner device: not the definition, not a mix, not the choice.

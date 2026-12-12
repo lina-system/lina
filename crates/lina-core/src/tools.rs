@@ -65,6 +65,8 @@ pub struct Entry {
     pub description: String,
     pub parameters: Value,
     pub step: Step,
+    /// For a tool whose calls differ in what they do: the step of one call, from its arguments.
+    pub step_of: Option<fn(&Value) -> Step>,
     pub preview: Box<dyn Fn(&Value) -> String + Send + Sync>,
     pub budget: Option<usize>,
     pub ask: Ask,
@@ -84,6 +86,7 @@ impl Entry {
             description: description.into(),
             parameters,
             step,
+            step_of: None,
             preview: Box::new(preview),
             budget,
             ask: Box::new(|_| None),
@@ -325,6 +328,13 @@ impl Tools {
         );
     }
 
+    /// Names the step of each call of a registered tool from the call's arguments.
+    pub(super) fn step_by(&mut self, name: &str, of: fn(&Value) -> Step) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.step_of = Some(of);
+        }
+    }
+
     pub fn engine_tools(&self) -> Vec<crate::wire::frame::Tool> {
         self.entries
             .iter()
@@ -342,8 +352,10 @@ impl Tools {
         self.entries.contains_key(name)
     }
 
-    pub fn step(&self, name: &str) -> Step {
-        self.entries.get(name).map_or(Step::Other, |e| e.step)
+    pub fn step(&self, name: &str, arguments: &Value) -> Step {
+        self.entries.get(name).map_or(Step::Other, |e| {
+            e.step_of.map_or(e.step, |of| of(arguments))
+        })
     }
     pub fn preview(&self, name: &str, arguments: &Value) -> String {
         self.entries
@@ -457,10 +469,10 @@ mod tests {
         for kind in [Kind::App, Kind::Goal] {
             let needs = Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn };
             let tools = Tools::host(&needs);
-            if kind == Kind::App { assert_eq!(tools.step("not_a_tool"), Step::Other); }
+            if kind == Kind::App { assert_eq!(tools.step("not_a_tool", &Value::Null), Step::Other); }
             assert_eq!(tools.hosts("view"), kind == Kind::App, "a goal session has no tool for views");
             for tool in tools.engine_tools() {
-                let step = tools.step(&tool.name).as_str().to_owned();
+                let step = tools.step(&tool.name, &Value::Null).as_str().to_owned();
                 if let Some(prev) = found.insert(tool.name, step.clone()) { assert_eq!(prev, step); }
             }
         }

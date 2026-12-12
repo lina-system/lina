@@ -42,6 +42,10 @@ Three routes (`docs/api/permissions.yaml`), for a file of the inbox or of an are
 
 Nothing is allowed by itself, and no agent asks for an allowance: the owner does it on a device.
 
+## What the conversation shows of a call
+
+A call of `view` shows in the conversation as a step (`ToolStep` in `docs/api/talk.yaml`): `making_a_view` for `make` and `reuse`, `opening_a_view`, `changing_a_view` for `revise` and `edit`, `removing_a_view`. The words beside it are only what the agent itself wrote for the person: the title of the definition it sends, or its `line` for a view made from another. A view's id and its place in the Desk are never shown, and no title is looked up for the step, so a call cannot show the title of a view its agent may not open.
+
 ## Calls
 
 - **App** (`docs/api/goals.yaml`): `GET /desk/views`, `GET /desk/view?id=`, and `POST /desk/view/edit` for one change to one records source, from an owner device.
