@@ -1,0 +1,12 @@
+.goal-plan { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; margin-block: 8px; }
+.goal-plan summary { cursor: pointer; }
+.goal-plan ol { margin: 0; padding: 0; list-style: none; }
+.goal-plan li + li { border-top: var(--line) solid var(--separator); }
+.plan-step { display: flex; align-items: center; justify-content: space-between; min-height: 40px; gap: 12px; }
+.plan-step .title, .plan-current a, .goal-plan .story-link { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-step .sub { flex: none; }
+.plan-step:has([data-state="in_progress"]) .title { font-weight: 600; }
+.plan-files { color: var(--accent); font-size: var(--text-small); padding-bottom: 6px; }
+.goal-plan .story-link { line-height: 2; }
+.plan-current { grid-row: 1; color: var(--accent); font-size: var(--text-small); }
+.goal-plan > details[open]:not(:has(li:nth-child(n+4) [data-state="in_progress"])) + .plan-current { display: none; }
