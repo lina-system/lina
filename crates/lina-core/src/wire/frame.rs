@@ -228,6 +228,8 @@ pub enum ToEngine {
     /// `note` follows the result of an allowed call.
     Verdict { id: String, #[serde(flatten)] verdict: Verdict, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
     Masked { id: String, texts: Vec<String> },
+    /// The core counted the call of the subagent's `unasked` frame `id`; the subagent's next model request waits for it.
+    Counted { id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -273,6 +275,9 @@ pub struct Unasked {
     pub arguments: Value,
     #[serde(default)]
     pub subagent: bool,
+    /// A subagent's frame carries one: the core answers it with `counted` (lina#844).
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -468,6 +473,13 @@ mod tests {
         assert!(u.tool == "nope" && u.arguments == serde_json::json!({"x": 1}) && u.subagent);
         let Ok(FromEngine::Ask(ask)) = decode(br#"{"type":"ask","id":"a1","call":"c1","tool":"grep","arguments":{},"tier":"read","targets":["/x"],"search":true}"#) else { panic!("search ask"); };
         assert!(ask.search && !ask.subagent);
+    }
+
+    #[test]
+    fn a_subagents_unasked_call_carries_the_id_the_cores_count_answers() {
+        let Ok(FromEngine::Unasked(u)) = decode(br#"{"type":"unasked","call":"c1","tool":"nope","arguments":{},"subagent":true,"id":"u1"}"#) else { panic!("unasked"); };
+        assert_eq!(u.id.as_deref(), Some("u1"));
+        assert_eq!(serde_json::to_value(ToEngine::Counted { id: "u1".into() }).unwrap(), serde_json::json!({"type": "counted", "id": "u1"}));
     }
 
     #[test]

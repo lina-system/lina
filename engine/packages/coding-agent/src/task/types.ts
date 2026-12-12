@@ -297,8 +297,8 @@ export interface HostedSubagents {
 	systemPrompt(role: string, context: string): string[];
 	/** The host's tools as a subagent calls them. */
 	readonly customTools: readonly CustomTool[];
-	/** Asked before each model request of subagent `id`; a stop ends its run with the stop's reason as its result. */
-	beforeRequest(id: string, agent: Agent): AgentPreModelCallStop | undefined;
+	/** Awaited before each model request of subagent `id`; a stop ends its run with the stop's reason as its result. */
+	beforeRequest(id: string, agent: Agent, signal?: AbortSignal): Promise<AgentPreModelCallStop | undefined> | AgentPreModelCallStop | undefined;
 	/** The session's last word on each tool result, a subagent's too (`CreateAgentSessionOptions.boundToolResult`). */
 	boundToolResult?(result: AgentToolResult<unknown>): AgentToolResult<unknown>;
 }
