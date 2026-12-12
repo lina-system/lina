@@ -178,6 +178,19 @@ fn labels(frames: &[Frame]) -> Vec<String> {
         .collect()
 }
 
+/// The labels the history shows again, each with the id of the message it sits above.
+async fn shown_labels(core: &Core) -> Vec<(String, String)> {
+    hist(core).await["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| {
+            let label = m["kind_label"].as_str()?;
+            Some((m["id"].as_str().unwrap().to_owned(), label.to_owned()))
+        })
+        .collect()
+}
+
 fn goal_or_app(r: &Request) -> &'static str {
     let planning = arr(&r.body["tools"])
         .iter()
@@ -249,6 +262,11 @@ async fn a_goal_opens_only_with_a_kind_and_its_card_carries_the_label() {
             .unwrap();
         assert_eq!(card["message"]["ref"]["kind"], "item");
         assert_eq!(card_labels(&db).await, [Some("Run operations".to_owned())]);
+        let id = card["message"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            shown_labels(&core).await,
+            [(id, "Run operations".to_owned())]
+        );
         let labelled: i64 = q1(
             &db,
             "SELECT count(*) FROM talk.messages WHERE native ? 'kind_label'",
@@ -277,6 +295,9 @@ async fn an_act_on_the_approval_floor_waits_for_a_kind_and_its_card_carries_the_
     assert_eq!(todos, 1);
     assert_eq!(ran(&core), 0);
     assert_eq!(card_labels(&db).await, [Some("Write a draft".to_owned())]);
+    let shown = shown_labels(&core).await;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].1, "Write a draft");
 }
 
 #[tokio::test]
@@ -388,6 +409,7 @@ async fn a_reply_carries_the_label_only_where_the_agent_commits() {
         .unwrap()
         .to_owned();
     assert_eq!(stored().await, [(labelled, "Tidy up".to_owned())]);
+    assert_eq!(shown_labels(&core).await, stored().await);
     // 2. A reading, and no other call.
     let f = say_ok(&core, "Do something with my notes.").await;
     assert_eq!(labels(&f), ["Tidy up"]);
@@ -403,6 +425,7 @@ async fn a_reply_carries_the_label_only_where_the_agent_commits() {
     let f = say_ok(&core, "What does done mean?").await;
     assert!(labels(&f).is_empty());
     assert_eq!(stored().await.len(), 2);
+    assert_eq!(shown_labels(&core).await, stored().await);
 }
 
 #[tokio::test]
@@ -553,6 +576,17 @@ async fn a_correction_is_written_once_a_turn_and_told_to_the_next_turns_once() {
     assert_eq!(sys(&sent[6]), sys(&sent[0]));
     assert_eq!(db_cnt(&db, "talk.messages WHERE native ? 'kinds'").await, 1);
     assert_eq!(corrections(&db).await.len(), 1);
+    // The note is for the model only: the person's history holds their four messages and none of it.
+    let shown = hist(&core).await;
+    let said: Vec<&str> = shown["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(said.len(), 4);
+    assert!(!shown.to_string().contains("[LINA kinds]"));
 }
 
 #[tokio::test]
