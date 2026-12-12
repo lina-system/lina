@@ -24,6 +24,9 @@ drawn page.
 - The tool-steps summary is as wide as its content, at the same left edge.
 - Other cards keep their own width, at the same left edge.
 - The owner's messages are bubbles on the right, at most 75% of the column.
+- The pictures of an owner's message are 120 px squares (96 px on a phone), cropped to fill, in a row under its words at
+  the right edge; its references are chips in a row under them. Both wrap inside the same 75%. A picture that is still
+  loading, or that cannot be loaded, holds its square, so the thread does not move when it arrives.
 
 ## Spacing
 
@@ -52,6 +55,15 @@ All spacing is on an 8 px scale.
 - A slim progress row runs across its top when an agent works on a goal: the goal's name and, once it has a plan, its
   verified tasks out of its planned ones (`13/42`). Never the goal's sentence. Below it, the text field and a 44 px send
   button share one row.
+- A picture button, 44 px, stands at the left of the text row. Pictures the owner pastes, drops or picks show above the
+  text row, inside the composer, as one row of 56 px previews with the references chosen with `@` after them as chips.
+  The row scrolls sideways, so the composer grows by one row at most; the thread's end padding follows the composer's
+  height. Every preview and chip has a remove button, a small mark with a 44 px touch area. A drop onto the composer
+  outlines it in the accent colour.
+- Typing `@` opens a list 8 px above the composer, as wide as it, with the files and the address that can be named: at
+  most six rows of 44 px, scrolling inside. It is a solid surface, not glass, and it is drawn over the thread, over the
+  docked approval card and over the button back to the latest (which hides while it is open), never over the composer.
+  The chosen row is filled; the chip it adds goes to the attachments row and the `@word` leaves the text.
 - The thread scrolls under the composer. Nothing of the thread shows at its rounded corners or in the strip below it.
 - The docked approval card with its kind label, the composer, and the button back to the latest are one floating layer.
   What scrolls under it fades out over its top edge (16 px), and the layer keeps 8 px of its own page above the docked
