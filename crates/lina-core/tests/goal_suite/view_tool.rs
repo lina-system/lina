@@ -254,10 +254,8 @@ async fn a_view_over_files_that_exist_keeps_its_choice_and_its_access_rules_acro
  {
     let (db, s) = store_agents("view_tool_files", &["alpha", "beta"]).await;
     let args = desk("files");
-    let git = Git::new(
-        &args[1],
-        &std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("view-tool-files-home"),
-    );
+    // A folder made new: one a build cache brought back holds an inbox left half made.
+    let git = Git::new(&args[1], &temp_dir("view-tool-files-home"));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (goal, _, task) = one_task(&s).await;
     let files = mixes(&s, &git, goal, task).await;
