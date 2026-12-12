@@ -51,7 +51,7 @@ USE_CRATE = re.compile(r"\buse\s+crate\s*::")
 CRATE_PATH = re.compile(rf"\bcrate\s*::\s*((?:{IDENT}\s*::\s*)*{IDENT})")
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
 SQL_TOKEN = re.compile(r"""
-    (?P<space>\s+|--[^\n]*|/\*.*?\*/)       # blanks and comments
+    (?P<space>\s+|--[^\n]*)                 # blanks and line comments
   | (?P<value>[Ee]'(?:''|\\.|[^'\\])*'|'(?:''|[^'])*'|(?P<tag>\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$).*?(?P=tag))  # a value
   | (?P<quoted>"(?:""|[^"])*")                 # a quoted identifier
   | (?P<word>[A-Za-z_][A-Za-z0-9_$]*)
@@ -61,11 +61,30 @@ SQL_WORDS = {"select", "insert", "update", "delete", "merge", "truncate", "copy"
              "values", "where", "exists"}
 
 
+def block_end(text: str, i: int) -> int:
+    """Where the block comment opening at `i` ends: PostgreSQL nests them, so each `/*` needs its own `*/`."""
+    depth = 0
+    while i < len(text):
+        if text.startswith("/*", i):
+            depth, i = depth + 1, i + 2
+        elif text.startswith("*/", i):
+            depth, i = depth - 1, i + 2
+            if not depth:
+                return i
+        else:
+            i += 1
+    return i
+
+
 def sql_tokens(text: str) -> list[tuple[str, str]]:
     """(kind, text) of each SQL token, without blanks and comments; a word lower-cased, a quoted name unquoted."""
-    out = []
-    for m in SQL_TOKEN.finditer(text):
-        kind = m.lastgroup
+    out, i = [], 0
+    while i < len(text):
+        if text.startswith("/*", i):
+            i = block_end(text, i)
+            continue
+        m = SQL_TOKEN.match(text, i)
+        i, kind = m.end(), m.lastgroup
         if kind == "space":
             continue
         if kind == "word":

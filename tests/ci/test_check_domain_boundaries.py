@@ -127,6 +127,8 @@ def test_a_commented_write_replacing_a_listed_read_fails(tmp_path: Path) -> None
     ('"COPY talk.messages (id) FROM STDIN"', ["write talk.messages"]),
     ('"COPY talk.messages TO STDOUT"', ["read talk.messages"]),
     ('"SELECT $$--$$ FROM talk.messages"', ["read talk.messages"]),
+    ('"SELECT /* outer /* inner */ -- still inside outer */ * FROM talk.messages"', ["read talk.messages"]),
+    ('"SELECT 1 /* outer /* inner */ FROM talk.messages */"', []),
     ('"SELECT $x$ talk.messages -- $x$ FROM goals.todos"', []),
 ])
 def test_sql_values_comments_and_escapes_do_not_hide_or_invent_a_crossing(tmp_path: Path, literal: str,
