@@ -36,10 +36,10 @@ export function BranchAction({ item, run }: RunActionProps) {
   return (
     <Box title={W.branch} testid="run-branch">
       <p class="box-text branch-name" data-testid="branch-name">{mine ? mine.name : branch.name}</p>
-      {branch.repository ? <span class="sub" data-testid="branch-repository">{branch.repository}</span> : null}
-      <span class="sub" data-testid="branch-head">{head ? W.branchHead(head.slice(0, SHORT)) : W.branchNoHead}</span>
-      {mine?.unconfirmed ? <span class="sub" data-testid="branch-unconfirmed">{W.branchUnconfirmed(mine.unconfirmed.slice(0, SHORT))}</span> : null}
-      {mine ? <span class="sub" data-testid="branch-yours">{looking ? W.handingBack : W.branchYours}</span> : null}
+      {branch.repository ? <span class="sub branch-line" data-testid="branch-repository">{branch.repository}</span> : null}
+      <span class="sub branch-line" data-testid="branch-head">{head ? W.branchHead(head.slice(0, SHORT)) : W.branchNoHead}</span>
+      {mine?.unconfirmed ? <span class="sub branch-line" data-testid="branch-unconfirmed">{W.branchUnconfirmed(mine.unconfirmed.slice(0, SHORT))}</span> : null}
+      {mine ? <span class="sub branch-line" data-testid="branch-yours">{looking ? W.handingBack : W.branchYours}</span> : null}
       {mine?.start_command ? <CopyCommand command={mine.start_command} label={W.branchStartCopy} testid="branch-start" />
         : !mine && branch.open_command ? <CopyCommand command={branch.open_command} label={W.branchCopy} testid="branch" /> : null}
       {open && !mine ? (
