@@ -197,6 +197,7 @@ import {
 	cfgReadSummarizeEnabled,
 	cfgReadSummarizeProse,
 } from "./settings";
+import { MEDIA_ATTACHMENT_PREFIX } from "../session/artifacts";
 import { cfgImagesNoAutoResize } from "../session/settings";
 
 /** Largest profile (`*.sample.txt`, `*.cpuprofile`) converted to a bottleneck summary; bigger files read as plain text. */
@@ -3301,11 +3302,15 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		);
 		if (typeof resource.content !== "string") {
 			const mimeType = resource.contentType.toLowerCase();
+			const image = SUPPORTED_INPUT_IMAGE_MIME_TYPES.has(mimeType);
 			// An attachment without a file must stay in memory even when its format is unsupported.
-			if (
-				this.session.getArtifactManager?.()?.streams === false &&
-				(SUPPORTED_INPUT_IMAGE_MIME_TYPES.has(mimeType) || extractUriScheme(url) === "attachment")
-			) {
+			if (this.session.getArtifactManager?.()?.streams === false && (image || extractUriScheme(url) === "attachment")) {
+				if (!image && resource.url.startsWith(MEDIA_ATTACHMENT_PREFIX)) {
+					return toolResult<ReadToolDetails>({ contentType: mimeType })
+						.text(`Only a command can open this ${mimeType} item. Pipe the bytes with cat ${resource.url} | <program>.`)
+						.sourceInternal(url)
+						.done();
+				}
 				const { content, details } = await this.#loadImageContent({
 					readPath: url,
 					absolutePath: url,

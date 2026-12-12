@@ -1,7 +1,8 @@
+import { MEDIA_ATTACHMENT_PREFIX } from "../session/artifacts";
 import { ToolError } from "../tools/tool-errors";
 import type { InternalResource, InternalUrl, ProtocolHandler, ResolveContext, SchemeSpec } from "./types";
 
-/** Canonical `attachment://<N>` form (no query/hash) as listed by `getImageAttachments`. */
+/** Questions and fragments are not part of the attachment address. */
 function attachmentUri(url: InternalUrl): string {
 	return `attachment://${url.rawHost}${url.rawPathname ?? ""}`;
 }
@@ -18,6 +19,11 @@ export class AttachmentProtocolHandler implements ProtocolHandler {
 
 	async resolve(url: InternalUrl, context?: ResolveContext): Promise<InternalResource<string | Buffer>> {
 		const uri = attachmentUri(url);
+		if (uri.startsWith(MEDIA_ATTACHMENT_PREFIX)) {
+			const item = context?.session?.getArtifactManager?.()?.media?.get(uri);
+			if (!item) throw new ToolError(`The media at ${uri} is no longer held.`);
+			return { url: uri, ...item, size: item.content.length };
+		}
 		const attachments = context?.session?.getImageAttachments?.() ?? [];
 		const attachment = attachments.find(entry => entry.uri === uri);
 		if (!attachment) {
@@ -42,6 +48,7 @@ export class AttachmentProtocolHandler implements ProtocolHandler {
 
 	async locate(url: InternalUrl, context?: ResolveContext): Promise<string | null> {
 		const uri = attachmentUri(url);
+		if (uri.startsWith(MEDIA_ATTACHMENT_PREFIX)) return null;
 		const attachments = context?.session?.getImageAttachments?.() ?? [];
 		return attachments.find(entry => entry.uri === uri)?.sourcePath ?? null;
 	}

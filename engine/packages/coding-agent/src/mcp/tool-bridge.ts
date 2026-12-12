@@ -308,36 +308,43 @@ async function inlineMedia(
 	const ext = path.extname(uri?.split(/[?#]/)[0] ?? "").toLowerCase();
 	const mime = type?.split(";")[0]?.trim().toLowerCase() || Bun.file(`media${ext}`).type || "application/octet-stream";
 	const label = uri ? `Resource: ${uri}` : mime.startsWith("audio/") ? "Audio" : "Image";
-	const unavailable: TextContent = {
-		type: "text",
-		text: `[${label} (${mime}, ${Buffer.byteLength(data, "base64")} bytes) cannot be used in this session.]`,
+	const hold = (): TextContent => {
+		const address = session.getArtifactManager().media?.hold(data, mime);
+		const description = `${label} (${mime}, ${Buffer.byteLength(data, "base64")} bytes)`;
+		return {
+			type: "text",
+			text: address
+				? `[${description} held in memory until this engine process ends. A later turn may no longer have it. Pipe the bytes with cat ${address} | <program>.]`
+				: `[${description} cannot be used in this session.]`,
+		};
 	};
-	if (/^(audio|video)\//.test(mime) || /^image\/(heic|heif|avif)$/.test(mime)) return unavailable;
+	if (/^(audio|video)\//.test(mime) || /^image\/(heic|heif|avif)$/.test(mime)) return hold();
 	const document = documentTypes.get(mime) ?? ext;
 	if (CONVERTIBLE_EXTENSIONS.has(document)) {
 		const result = await convertBufferWithMarkit(Buffer.from(data, "base64"), document, undefined, {
 			useCache: false,
 		});
-		return result.ok ? { type: "text", text: `[${label}]\n${result.content}` } : unavailable;
+		return result.ok ? { type: "text", text: `[${label}]\n${result.content}` } : hold();
 	}
 	if ((mime.startsWith("image/") && mime !== "image/svg+xml") || /\.(bmp|tiff?|ico)$/.test(ext)) {
-		return (await ensureSupportedImageInput({ type: "image", data, mimeType: mime })) ?? unavailable;
+		return (await ensureSupportedImageInput({ type: "image", data, mimeType: mime })) ?? hold();
 	}
 	if (
 		!mime.startsWith("text/") &&
 		!/[/+](json|xml|javascript|yaml|csv)$/.test(mime) &&
 		!/\.(txt|json|xml|svg|csv|md|tsv|ya?ml)$/.test(ext)
 	)
-		return unavailable;
+		return hold();
 	const saved = await saveMediaBlob(data, mime, uri, session);
-	return saved ? { type: "text", text: mediaNote(label, mime, data, saved) } : unavailable;
+	return saved ? { type: "text", text: mediaNote(label, mime, data, saved) } : hold();
 }
 
 async function formatMCPContent(
 	content: MCPContent[],
 	sessionManager: CustomToolContext["sessionManager"],
-): Promise<Array<TextContent | ImageContent>> {
+): Promise<{ content: Array<TextContent | ImageContent>; rawContent: MCPContent[] }> {
 	const blocks: Array<TextContent | ImageContent> = [];
+	const rawContent: MCPContent[] = [];
 	let text = "";
 	const flushText = () => {
 		if (!text) return;
@@ -367,9 +374,11 @@ async function formatMCPContent(
 					flushText();
 					blocks.push(block);
 				}
+				// A copy in rawContent would keep the base64 in history even when the memory limit refused it.
 				continue;
 			}
 		}
+		rawContent.push(item);
 		switch (item.type) {
 			case "text":
 				appendText(item.text);
@@ -405,7 +414,8 @@ async function formatMCPContent(
 		}
 	}
 	flushText();
-	return blocks.length > 0 ? blocks : [{ type: "text", text: "" }];
+	if (!blocks.length) blocks.push({ type: "text", text: "" });
+	return { content: blocks, rawContent };
 }
 
 /**
@@ -489,12 +499,12 @@ async function buildResult(
 	provider?: string,
 	providerName?: string,
 ): Promise<CustomToolResult<MCPToolDetails>> {
-	const content = await formatMCPContent(result.content, sessionManager);
+	const { content, rawContent } = await formatMCPContent(result.content, sessionManager);
 	const details: MCPToolDetails = {
 		serverName,
 		mcpToolName,
 		isError: result.isError,
-		rawContent: result.content,
+		rawContent,
 		mcpMeta: result._meta,
 		provider,
 		providerName,

@@ -54,6 +54,31 @@ export async function writeArtifact(path: string, content: string): Promise<numb
  */
 export type KeepText = (text: string) => Promise<string | undefined>;
 
+export const MEDIA_ATTACHMENT_PREFIX = "attachment://media/";
+const MEDIA_ITEM_BYTES = 16 << 20;
+const MEDIA_TOTAL_BYTES = 64 << 20;
+
+class SessionMedia {
+	readonly #items = new Map<string, { content: Buffer; contentType: string }>();
+	#remaining = MEDIA_TOTAL_BYTES;
+
+	hold(data: string, contentType: string): string | undefined {
+		const size = Buffer.byteLength(data, "base64");
+		// Charge even empty items for their map entry. Never evict an address a result still names.
+		const cost = Math.max(1024, size + Buffer.byteLength(contentType));
+		if (size > MEDIA_ITEM_BYTES || cost > this.#remaining) return undefined;
+		// A later process can replay the old address, so a counter starting at zero would alias a new item.
+		const uri = `${MEDIA_ATTACHMENT_PREFIX}${crypto.randomUUID()}`;
+		this.#items.set(uri, { content: Buffer.from(data, "base64"), contentType });
+		this.#remaining -= cost;
+		return uri;
+	}
+
+	get(uri: string): { content: Buffer; contentType: string } | undefined {
+		return this.#items.get(uri);
+	}
+}
+
 /**
  * Spill surface shared by a session and the subagents that adopt its manager.
  * {@link ArtifactManager} implements it on the owning thread; a subagent worker
@@ -73,6 +98,7 @@ export interface ArtifactManagerApi {
 	 * whole and as the host answers it, through {@link save} or {@link keep}, and never streams into a claimed file.
 	 */
 	readonly streams: boolean;
+	readonly media?: SessionMedia;
 	/** Claim the next spill id and its file without writing content. Refused when the folder does not stream. */
 	allocatePath(): Promise<{ id: string; path: string }>;
 	/** Save `content` as a new spill, as {@link keep} answers it; its id, or undefined when it is not kept. */
@@ -97,6 +123,7 @@ export interface ArtifactManagerApi {
  * subagent tree shares one id space, one root and one {@link KeepText}.
  */
 export class ArtifactManager implements ArtifactManagerApi {
+	readonly media?: SessionMedia;
 	#nextId = 0;
 	readonly #dir: string;
 	readonly #sessionDir: string | null;
@@ -118,6 +145,7 @@ export class ArtifactManager implements ArtifactManagerApi {
 		this.#sessionDir = sessionDir;
 		this.#ready = ready;
 		this.#keepText = keepText;
+		if (keepText) this.media = new SessionMedia();
 	}
 
 	get streams(): boolean {
