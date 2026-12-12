@@ -47,7 +47,7 @@ export function ActivityDetails({ lines, run }: { lines: readonly ActivityLine[]
   const files = latest(only(lines, "file"), (l) => l.data.path).reverse();
   const commands = only(lines, "command");
   const test = only(lines, "test").at(-1)?.data;
-  const retry = only(lines, "retry").at(-1)?.data;
+  const retries = latest(only(lines, "retry"), (l) => l.data.id ?? "");
   const sources = only(lines, "source").reverse();
   const exit = (code: number | null) => code === null && !live ? A.unknownExit : A.exit(code);
   return (
@@ -67,12 +67,12 @@ export function ActivityDetails({ lines, run }: { lines: readonly ActivityLine[]
           sub={live && at === 0 ? A.currentPage(data.address) : data.title ? data.address : null} />)}
       </Block>}
       {agents.length > 0 && <Block title={A.agents}>
-        {agents.map(({ data }) => <Row key={data.id} main={data.agent} sub={A.agentLine(data.state, data.model)} side={A.tokenCount(data.tokens)} />)}
+        {agents.map(({ data }) => <Row key={data.id} main={data.agent} failed={data.state === "failed"} sub={A.agentLine(data.state, data.model)} side={A.tokenCount(data.tokens)} />)}
       </Block>}
       {usage.length > 0 && <Block title={A.tokens}>
         {usage.map(({ data }) => <Row key={data.model} main={data.model} side={A.tokenCount(data.tokens)} />)}
       </Block>}
-      {retry && <p class="act-retry"><span class="act-title">{A.retry}</span> {A.retried(retry.from, retry.to, retry.reason)}</p>}
+      {retries.map(({ seq, data }) => <p key={seq} class="act-retry"><span class="act-title">{A.retry}</span> {A.retried(data.from, data.to, data.reason, agents.find((a) => a.data.id === data.id)?.data.agent)}</p>)}
       {(steps.length > 0 || commands.length > 0) && <details class="act-raw">
         <summary>{A.raw}</summary>
         <ol class="act-list">

@@ -5,7 +5,7 @@ type ActivityData = {
   test: { passed: number; failed: number };
   source: { title: string; address: string; read_at: number };
   subagent: { id: string; agent: string; state: string; model: string; tokens: number };
-  retry: { from: string; to: string; reason: string };
+  retry: { id?: string; from: string; to: string; reason: string };
   text: { message: string; text: string };
   usage: { model: string; tokens: number };
   end: { pull_request: string | null; branch: string | null; files: string[]; pictures: string[]; numbers: { value: string; source: string }[] };
@@ -31,7 +31,7 @@ function validLine(line: unknown): line is ActivityLine {
     case "test": return count(d.passed) && count(d.failed);
     case "source": return string(d.title) && string(d.address) && Number.isSafeInteger(d.read_at);
     case "subagent": return string(d.id) && string(d.agent) && string(d.state) && string(d.model) && count(d.tokens);
-    case "retry": return string(d.from) && string(d.to) && string(d.reason);
+    case "retry": return (d.id === undefined || string(d.id)) && string(d.from) && string(d.to) && string(d.reason);
     case "text": return string(d.message) && string(d.text);
     case "usage": return string(d.model) && count(d.tokens);
     case "end": return nullable(d.pull_request) && nullable(d.branch) && strings(d.files) && strings(d.pictures) && Array.isArray(d.numbers)

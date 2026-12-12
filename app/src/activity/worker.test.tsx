@@ -177,6 +177,27 @@ test("the last usage per model, sources and proof are visible with raw output fo
   for (const value of ["topic", "result.txt", "proof.png", "totals"]) expect(view.getByText(value)).toBeTruthy();
 });
 
+test("older retries still render and new retries name the right agent and reason", () => {
+  const { run } = scene();
+  const agent = (seq: number, id: string, state: string): ActivityLine => ({ seq, at, kind: "subagent", data: { id, agent: `editor ${id}`, model: `model ${id}`, state, tokens: 1 } });
+  const lines: ActivityLine[] = [
+    { seq: 1, at, kind: "retry", data: { from: "a", to: "b", reason: "timeout" } },
+    agent(2, "1", "start"), agent(3, "2", "start"), agent(4, "3", "start"),
+    { seq: 5, at, kind: "retry", data: { id: "1", from: "b", to: "c", reason: "unreachable" } },
+    { seq: 6, at, kind: "retry", data: { id: "2", from: "c", to: "d", reason: "check_failed" } },
+    { seq: 7, at, kind: "retry", data: { id: "3", from: "b", to: "d", reason: "low_confidence" } },
+    agent(8, "2", "end"), agent(9, "3", "failed"), agent(10, "4", "running"), agent(11, "5", "done"),
+  ];
+  expect(activityBatch(lines, 0)).toBe(true);
+  expect(activityBatch([{ seq: 1, at, kind: "retry", data: { id: 1, from: "a", to: "b", reason: "timeout" } }], 0)).toBe(false);
+  const view = render(<ActivityDetails run={run} lines={lines} />);
+  for (const value of ["a → b · timeout", "editor 1 · b → c · 모델에 연결 안 됨", "editor 2 · c → d · 검사 실패", "editor 3 · b → d · 확신 부족"]) {
+    expect(view.container.textContent).toContain(value);
+  }
+  for (const value of ["진행 중 · model 1", "완료 · model 2", "실패 · model 3", "진행 중 · model 4", "완료 · model 5"]) expect(view.getByText(value)).toBeTruthy();
+  expect(view.queryByText("진행 중 · model 2")).toBeNull();
+});
+
 test("activity corners use shared radius tokens", () => {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(css);
