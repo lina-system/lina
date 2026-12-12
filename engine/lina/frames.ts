@@ -39,10 +39,12 @@ export interface RetryFrame { type: "retry"; images?: false; may_end_empty?: boo
 export interface ToolResultFrame { type: "tool_result"; id: string; text: string; is_error: boolean; note?: string }
 export interface VerdictFrame { type: "verdict"; id: string; verdict: "allow" | "block"; reason?: string; note?: string }
 export interface MaskedFrame { type: "masked"; id: string; texts: string[] }
+/** The core counted the call of the `unasked` frame `id` (lina#844). */
+export interface CountedFrame { type: "counted"; id: string }
 
 export type CoreFrame =
 	| { type: "line"; line: string } | OpenFrame | SayFrame | { type: "stop" } | RetryFrame | { type: "hold" }
-	| ToolResultFrame | VerdictFrame | MaskedFrame;
+	| ToolResultFrame | VerdictFrame | MaskedFrame | CountedFrame;
 
 /** `search` asks about the files a running search found, not about a call: the core does not count it as a call. */
 export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string; subagent?: true; search?: true }
@@ -60,7 +62,8 @@ export type EngineFrame =
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown>; subagent?: true }
 	| AskFrame
-	| { type: "unasked"; call: string; tool: string; arguments: unknown; subagent?: true }
+	/** A subagent's carries `id`, which the core's `counted` returns. */
+	| { type: "unasked"; call: string; tool: string; arguments: unknown; subagent?: true; id?: string }
 	| { type: "mask"; id: string; texts: string[]; quote?: MaskQuote; files?: string[] }
 	| { type: "piece"; answer: string; text: string }
 	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true }
@@ -207,6 +210,7 @@ export function parseCoreFrame(line: string): CoreFrame {
 			return { type: "verdict", id: str(frame, "id"), verdict, reason: opt(frame, "reason", isString, "a string"), note: opt(frame, "note", isString, "a string") };
 		}
 		case "masked": return { type: "masked", id: str(frame, "id"), texts: req(frame, "texts", isStringList, "a list of strings") };
+		case "counted": return { type: "counted", id: str(frame, "id") };
 		default: throw new FrameError("unknown_frame", `no frame is named "${frame.type}"`);
 	}
 }

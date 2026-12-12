@@ -149,7 +149,7 @@ export class Engine {
 			agents: open.agents.map(agent => ({ name: agent.name, description: agent.description, systemPrompt: agent.prompt, source: "bundled" })),
 			systemPrompt: (role, context) => [open.system_prompt, prompt.render(subagentBlock, { role: role.trim(), context }).trim()],
 			customTools: createHostTools(open.tools, results, true),
-			beforeRequest: (id, agent) => gate.before(id, agent),
+			beforeRequest: (id, agent, signal) => gate.before(id, agent, signal),
 			boundToolResult,
 		};
 		try {
@@ -159,7 +159,7 @@ export class Engine {
 				hostedSubagents, boundToolResult,
 				extensions: [
 					createTurnBudgetExtension(() => gate.spent, open.subagents.turn_requests),
-					createAskExtension(hostToolNames, verdicts), createDepthExtension(open.subagents.depth), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
+					createAskExtension(hostToolNames, verdicts, gate), createDepthExtension(open.subagents.depth), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
@@ -181,9 +181,10 @@ export class Engine {
 			else if (frame.type === "say") this.#say(frame);
 			else this.#retry(frame);
 		} else if (frame.type === "stop") this.#stop();
-		else if (frame.type === "hold") { if (this.#turn.phase === "running") { this.#turn.hold ??= "armed"; this.#subagents.paused = true; } }
+		else if (frame.type === "hold") { if (this.#turn.phase === "running") { this.#turn.hold ??= "armed"; this.#subagents.pause(); } }
 		else if (frame.type === "tool_result") this.#results.deliver(frame.id, frame);
 		else if (frame.type === "verdict") this.#verdicts.deliver(frame.id, frame);
+		else if (frame.type === "counted") this.#subagents.counted(frame.id);
 		else this.#masks.deliver(frame.id, frame);
 	}
 
@@ -255,7 +256,7 @@ export class Engine {
 
 	async #abort(id: number): Promise<void> {
 		const err = new Error("stopped");
-		this.#results.cancelAll(err); this.#verdicts.cancelAll(err); this.#masks.cancelAll(err);
+		this.#results.cancelAll(err); this.#verdicts.cancelAll(err); this.#masks.cancelAll(err); this.#subagents.pause();
 		if (this.#queuing.size > 0) await Promise.all(this.#queuing);
 		this.#session.clearQueue();
 		await this.#session.abort();
