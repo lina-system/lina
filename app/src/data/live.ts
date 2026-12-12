@@ -129,6 +129,11 @@ export class Live {
     this.cursor = message.cursor;
     if ("resync" in message) { this.store.talkChanged(); this.store.reportsChanged(); }
     else if (fromTail || opened) this.store.talkTailed();
+    if (opened || "resync" in message) this.store.runsChanged();
+    else {
+      const runs = new Set(message.events.filter((e) => e.source === "goals" && e.kind === "run").map((e) => e.id));
+      if (runs.size) this.store.runsChanged(runs);
+    }
     if ("resync" in message || fromTail) void this.store.refresh();
     else {
       const routes = routesFor(message.events, this.store), agents = talkAgents(message.events);

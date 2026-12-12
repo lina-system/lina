@@ -4,6 +4,7 @@ import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, t
 import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
+import type { ActivityLine } from "../activity/lines";
 import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
 import { layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
 import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
@@ -288,8 +289,27 @@ export class SyntheticSource implements Source {
     return { ok: true, kind: "bytes", size: blob.size, blob };
   }
 
+  private findRun(id: string) {
+    return this.scene.rows.flatMap((item) => item.kind === "task" ? item.task.runs : []).find((r) => r.run === id);
+  }
+
+  async runActivity(run: string, _after: number, _signal: AbortSignal): Promise<ReadResult<ActivityLine[]>> {
+    const at = nowSeconds();
+    if (this.tokenRefused) return { kind: "failed", offline: false, denied: true, at };
+    return this.findRun(run) ? { kind: "data", data: [], at } : { kind: "missing", at };
+  }
+
+  async cancelRun(id: string): Promise<WriteResult<null>> {
+    if (this.tokenRefused) return { ok: false, status: 401, detail: null };
+    const run = this.findRun(id);
+    if (run?.state !== "running") return { ok: false, status: 409, detail: null };
+    run.state = "cancelled";
+    this.changed(work("run", id));
+    return okData(null);
+  }
+
   async runFile(run: string, name: string): Promise<DeskFile> {
-    const known = this.scene.rows.some((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
+    const known = this.findRun(run)?.artifacts.includes(name);
     return known ? { ok: true, kind: "large", size: 245760, url: null } : { ok: false, status: 404 };
   }
 

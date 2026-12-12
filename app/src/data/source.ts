@@ -1,3 +1,4 @@
+import type { ActivityLine } from "../activity/lines";
 import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 
 export type ReadResult<T> =
@@ -47,6 +48,8 @@ export interface Source {
   reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   deskFile(repo: string, path: string): Promise<DeskFile>;
+  runActivity(run: string, after: number, signal: AbortSignal): Promise<ReadResult<ActivityLine[]>>;
+  cancelRun(run: string): Promise<WriteResult<null>>;
   runFile(run: string, name: string): Promise<DeskFile>;
 }
 
