@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use super::scan;
 use super::send::{self, Program};
 
 #[rustfmt::skip]
@@ -63,15 +64,16 @@ enum Kind {
     /// A `curl` or `wget` call that sends content of this machine ([`send::sends`]), on the text with each declared
     /// secret hidden, so a declared secret is not what the shell brings in. The pattern finds the program's name.
     Sends,
-    /// As `Uncommented`, unless the command the match is in (up to its separators) is a dry run.
+    /// As `Plain` on the text with its shell comments taken out, unless the command the match is in (up to its
+    /// separators) is a dry run.
     UnlessDryRun,
-    /// As `Plain`, on the text with its shell comments taken out, for a row whose pattern reads past the command's
-    /// name to its arguments.
-    Uncommented,
+    /// A cloud command line tool that deletes ([`deletes_on_cloud`]), on the text with its shell comments taken out.
+    /// The pattern finds the program's name.
+    CloudDelete,
 }
 
 use Kind::{
-    DeleteWithoutWhere, Plain, ProseMasked, QuoteMasked, Sends, Uncommented, UnlessDryRun,
+    CloudDelete, DeleteWithoutWhere, Plain, ProseMasked, QuoteMasked, Sends, UnlessDryRun,
     UploadSecret,
 };
 
@@ -96,7 +98,7 @@ const HARDLINE: &[(Kind, &str, &str)] = &[
 #[rustfmt::skip]
 const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     // Ahead of the `rm` rows: `aws s3 rm --recursive` deletes on a cloud, which no copy here holds (lina#574).
-    (Uncommented, r"%CMDPOS%(?:\S*/)?(?:aws|gcloud|gsutil|az|doctl)\b[^;|&\n]*?\s(?:rm|rb|delete(?:-[\w-]+)?|destroy|purge)(?:\s|$)", "delete on a cloud service", "cloud_delete"),
+    (CloudDelete, r"%CMDPOS%(?:\S*/)?(?:aws|gcloud|gsutil|az|doctl)(?:\s|$)", "delete on a cloud service", "cloud_delete"),
     (Plain, r"\brm\s+(-[^\s]*\s+)*/", "delete in root path", "delete_in_root"),
     (Plain, r"\brm\s+-[^\s]*r", "recursive delete", "recursive_delete"),
     (Plain, r"\brm\s+--recursive\b", "recursive delete (long flag)", "recursive_delete"),
@@ -185,6 +187,37 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     (Plain, r"%CMDPOS%brew\s+%PKG_OPTS%(?:uninstall|remove|rm)\b", "package manager uninstall", "package_uninstall"),
 ];
 
+/// Whether the arguments `args` of a cloud command line tool (`aws`, `gcloud`, `gsutil`, `az`, `doctl`) name a delete
+/// (`rm`, `rb`, `delete`, `delete-*`, `destroy`, `purge`) as a subcommand. Those stand after the tool's own options and
+/// before the options of the subcommand, so `aws --region x s3 rm` and `gsutil -m rm` delete, while the value in
+/// `aws s3api get-object --key delete` names an object.
+fn deletes_on_cloud(args: &str) -> bool {
+    let (mut pos, mut after_option, mut in_path) = (0, false, false);
+    loop {
+        let (start, end) = scan::read_word(args, pos);
+        if start == end || args[pos..start].contains('\n') {
+            return false;
+        }
+        pos = end;
+        let word = scan::strip_word_syntax(&args[start..end]);
+        if word.starts_with('-') {
+            if in_path {
+                return false;
+            }
+            after_option = true;
+            continue;
+        }
+        if matches!(word.as_str(), "rm" | "rb" | "delete" | "destroy" | "purge")
+            || word.starts_with("delete-")
+        {
+            return true;
+        }
+        // A word after one of the tool's own options may be that option's value.
+        in_path |= !after_option;
+        after_option = false;
+    }
+}
+
 static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
 /// `--dry-run`, rsync's `-n` in a cluster of short options, cargo's `-n` (alone or with `-v` and `-q`, its other
 /// short options that take no value), or `--help`, which prints usage and does nothing else. Not `-h`: rsync reads it
@@ -263,7 +296,7 @@ impl Rule {
         match self.kind {
             QuoteMasked => Masking::Quotes,
             ProseMasked => Masking::QuotesUnlessShellCarrier,
-            Uncommented | UnlessDryRun => Masking::Comments,
+            CloudDelete | UnlessDryRun => Masking::Comments,
             Plain | DeleteWithoutWhere | UploadSecret | Sends => Masking::None,
         }
     }
@@ -276,7 +309,8 @@ impl Rule {
 
     fn hits_exact(&self, text: &str, values: &str) -> bool {
         match self.kind {
-            Plain | QuoteMasked | ProseMasked | Uncommented => self.regex.is_match(text),
+            Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
+            CloudDelete => self.regex.find_iter(text).any(|m| deletes_on_cloud(&text[m.end()..])),
             Sends => self.regex.captures_iter(values).any(|c| {
                 let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
                 send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])

@@ -709,7 +709,9 @@ mod tests {
             ("rsync -a --delete-after site/ me@Build-Host:/srv/www/", "unkept"),
             ("rsync -an site/ /tmp/x/ && rsync -a site/ other-host:/srv/www/", "remote_copy"),
             ("aws s3 ls s3://reports # list first\naws s3 rm s3://reports/old.txt", "cloud_delete"),
-            ("aws s3 rm 's3://reports/ #old'", "cloud_delete"), ("scp notes.md other-host:/srv/notes/ # backup", "remote_copy"),
+            ("aws s3 rm 's3://reports/ #old'", "cloud_delete"),
+            ("gsutil -m rm -r gs://reports", "cloud_delete"), ("aws --output json --region us-east-1 s3 rm s3://reports/a", "cloud_delete"),
+            ("aws s3 'rm' s3://reports/a", "cloud_delete"), ("doctl compute droplet delete 12 --force", "cloud_delete"), ("scp notes.md other-host:/srv/notes/ # backup", "remote_copy"),
         ] {
             for held in [false, true] {
                 match command_rule(text, scratch, held, &own) {
@@ -723,6 +725,8 @@ mod tests {
             "npm test", "make", "git add -A && git commit -m 'notes'", "scp other-host:/srv/a.txt .", "rsync -a src/ build/",
             "curl -fsSL https://example.com/a -o a.html", "curl -D headers.txt https://example.com/",
             "aws s3 ls s3://reports", "aws s3 ls s3://reports # delete old reports after review",
+            "aws s3api get-object --bucket reports --key delete report.json", "az storage blob list --prefix purge -c logs",
+            "gcloud compute instances list --filter name:delete",
             "scp other-host:/srv/a.txt . # then copy it to other-host:/srv/b/", "npm run publish-docs --dry-run", "npm publish --dry-run", "npm --dry-run publish",
             "cargo publish --dry-run", "cargo publish -n", "npm publish --help", "npm --help publish", "cargo publish --help", "cargo publish -vn -p lina-core", "pnpm publish --dry-run --no-git-checks", "rsync -an site/ other-host:/srv/www/",
             "rsync -a --dry-run site/ other-host:/srv/www/", "rsync -a --delete --dry-run site/ build-host:/srv/www/", "curl -d 'q=lina' https://api.example.com/search",
