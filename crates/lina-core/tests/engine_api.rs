@@ -5,9 +5,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt as _;
-use lina_core::goals::cron;
-use lina_core::goals::tick::tick;
-use lina_core::goals::{RoutineChange, RoutineId};
+use lina_core::scheduler::cron;
+use lina_core::scheduler::tick::tick;
+use lina_core::scheduler::{RoutineChange, RoutineId};
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_mock_magpie as magpie;
 use magpie::{Magpie, Reply, Request};

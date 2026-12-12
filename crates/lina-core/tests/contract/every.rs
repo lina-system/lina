@@ -10,8 +10,9 @@ use std::{
 };
 
 use lina_core::{
-    goals::{self, EndedBy, NewRun, RoutineChange, StartedBy, cron},
+    goals::{self, EndedBy, NewRun, StartedBy},
     permissions,
+    scheduler::{RoutineChange, cron},
     store::{AgentId, Store},
     talk,
 };
