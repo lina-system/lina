@@ -10,6 +10,12 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 - **Supplementary:** [docs/core/channels.md](core/channels.md), [docs/api/goals.yaml](api/goals.yaml), [docs/api/platform.yaml](api/platform.yaml)
 - Product loop across goals, Desk, Brain, Forge, automations, external channel ingestion, and proactive notices.
 
+## Scenarios
+
+- **Primary:** [library/README.md](../library/README.md#scenario-review)
+- **Supplementary:** [Two-axis routing](core/talk.md#two-axis-request-routing-and-kind-labels), [permissions](core/permissions.md)
+- Official definitions, personal combinations, and service evidence for each supported step.
+
 ## Client-core UX contract
 
 - **Primary:** [docs/design/cards.md](design/cards.md), [docs/design/chat.md](design/chat.md)
