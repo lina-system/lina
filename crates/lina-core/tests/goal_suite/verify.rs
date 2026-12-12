@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::common::*;
@@ -71,15 +71,40 @@ async fn err_code(resp: reqwest::Response) -> (StatusCode, Value) {
     (st, code)
 }
 
+async fn finish_with_notes(
+    s: &Store,
+    machine: MachineId,
+    home: &Path,
+    cause: &str,
+    exit_code: Option<i32>,
+) -> (GoalId, RunId) {
+    let (goal, _, run) = queued_with(s, NOTES_CONDITION).await;
+    let cl = claim(s, machine).await;
+    assert!(
+        artifacts::keep(s, home, run, cl.claim, "notes.md", b"Shipped".to_vec())
+            .await
+            .unwrap()
+    );
+    let report = format!("artifacts: notes.md\n{RUN_RESULT}");
+    let end = End {
+        cause,
+        exit_code,
+        result: Some(&report),
+        head: None,
+    };
+    assert!(shared(s, async |tx| goals::run_end(tx, run, cl.claim, end).await).await);
+    (goal, run)
+}
+
 #[tokio::test]
 async fn a_run_that_ended_while_the_core_was_down_is_verified_once_whatever_the_restarts() {
     let (db, s) = store("verify_w5").await;
     let (machine, _) = invite_join(&s, "box").await;
-    let (goal, _, run) = queued_with(&s, "it is shipped").await;
-    end(&s, &claim(&s, machine).await, RUN_RESULT).await;
+    let home = temp_dir("verify-w5");
+    let (goal, run) = finish_with_notes(&s, machine, &home, "exit", Some(0)).await;
     assert_eq!(states(&s, run).await, ("checking".into(), "planned".into()));
 
-    let (core, _) = start(&db, "w5");
+    let core = driver_home(&db, &Magpie::start(Vec::new()), &home);
     wait_run_state(&s, run, "proven").await;
     assert_eq!(states(&s, run).await, ("proven".into(), "done".into()));
     let one = (Some(1), Some(1));
@@ -87,9 +112,8 @@ async fn a_run_that_ended_while_the_core_was_down_is_verified_once_whatever_the_
     assert_eq!(pointing(&s, goal.0).await, 0);
 
     drop(core);
-    let (second_goal, _, second_run) = queued_with(&s, "it is shipped").await;
-    end(&s, &claim(&s, machine).await, RUN_RESULT).await;
-    let (core, _) = start(&db, "w5");
+    let (second_goal, second_run) = finish_with_notes(&s, machine, &home, "exit", Some(0)).await;
+    let core = driver_home(&db, &Magpie::start(Vec::new()), &home);
     wait_run_state(&s, second_run, "proven").await;
     assert_eq!(states(&s, run).await, ("proven".into(), "done".into()));
     assert_eq!(counts(&core, goal.0).await, one);
@@ -114,7 +138,7 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
     };
     let named = "result: done\nstands: It shipped.\nnext: Announce it.\nartifacts: notes.md\n\nSee the file.";
 
-    let (_, task, run) = queued_with(&s, "it is shipped").await;
+    let (_, task, run) = queued_with(&s, NOTES_CONDITION).await;
     end(&s, &claim(&s, machine).await, named).await;
     wait_run_state(&s, run, "rejected").await;
     let csql = "SELECT cause FROM goals.runs WHERE run_id = $1";
@@ -199,20 +223,8 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
 async fn run_verify_with_end(name: &str, cause: &str, exit_code: Option<i32>) -> (String, String) {
     let (db, s) = store(name).await;
     let (machine, _) = invite_join(&s, "box").await;
-    let (_, _, run) = queued_with(&s, "it is shipped").await;
-    let cl = claim(&s, machine).await;
-    let end = goals::End {
-        cause,
-        exit_code,
-        result: Some(RUN_RESULT),
-        head: None,
-    };
-    assert!(
-        shared(&s, async |tx| goals::run_end(tx, cl.run, cl.claim, end)
-            .await)
-        .await
-    );
-    lina_core::goals::verify::one(&s, run).await.unwrap();
+    let (_, run) = finish_with_notes(&s, machine, &temp_dir(name), cause, exit_code).await;
+    verify::one(&s, run).await.unwrap();
     let st = states(&s, run).await;
     drop(db);
     st
