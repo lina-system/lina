@@ -62,10 +62,10 @@ describe("a run's branch on the person's Mac (lina#600)", () => {
     expect([view.queryByTestId("branch-copy"), view.getByTestId("branch-start-command").textContent]).toEqual([null, mine.start_command]);
     fireEvent.click(view.getByTestId("branch-start-copy"));
     await waitFor(() => expect(written).toEqual([mine.start_command]));
-    expect([view.getByTestId("branch-move").textContent, view.getByTestId("branch-hand-back-note").textContent]).toEqual([W.handBack, W.handBackAfterPush]);
+    expect([view.getByTestId("branch-move").textContent, view.getByText(W.handBackCommit).tagName]).toEqual([W.handBack, "SPAN"]);
 
-    const field = view.getByTestId("branch-hand-back-commit") as HTMLInputElement, button = view.getByTestId("branch-move") as HTMLButtonElement;
-    for (const typed of ["", "main", pushed.slice(0, 39)]) {
+    const field = view.getByLabelText(W.handBackCommit) as HTMLTextAreaElement, button = view.getByTestId("branch-move") as HTMLButtonElement;
+    for (const typed of ["", "main", pushed.slice(0, 39), pushed + "0", "g".repeat(40)]) {
       fireEvent.input(field, { target: { value: typed } });
       expect(button.disabled).toBe(true);
     }
@@ -93,4 +93,20 @@ describe("a run's branch on the person's Mac (lina#600)", () => {
     await waitFor(() => view.getByTestId("branch-unconfirmed"));
     expect(view.getByTestId("branch-unconfirmed").textContent).toBe(W.branchUnconfirmed("abcdef1"));
   });
+});
+
+test("a 64 digit commit id handed back with Enter goes to the core whole, and Enter on a wrong one sends nothing", async () => {
+  const source = new SyntheticSource({});
+  const row = task(source, "k-102");
+  Object.assign(row.task, { branch_holder: "owner", owner_branch: { name: "lina/k-102-2", start: row.task.runs[0].branch!.head, unconfirmed: null, start_command: "git fetch origin lina/k-102" } });
+  row.task.runs[0].state = "cancelled";
+  const handBack = vi.spyOn(source, "handBack");
+  const view = await openApp("#/items/k-102", { source });
+  const field = await waitFor(() => view.getByLabelText(W.handBackCommit) as HTMLTextAreaElement);
+  fireEvent.input(field, { target: { value: "a".repeat(63) } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  const long = "ab".repeat(32);
+  fireEvent.input(field, { target: { value: "\n" + long + " " } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() => expect(handBack.mock.calls).toEqual([["k-102", long]]));
 });
