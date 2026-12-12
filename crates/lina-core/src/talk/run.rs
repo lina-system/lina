@@ -1077,7 +1077,7 @@ impl<'a> Conversing<'a, '_> {
         kept.into_iter().for_each(|a| self.answer(a));
     }
 
-    fn deliver(&self, answer: Answer, length: &mut Length<'_>) {
+    fn deliver(&mut self, answer: Answer, length: &mut Length<'_>) {
         match length {
             Length::Covering { kept, .. } => kept.push(answer),
             _ => self.answer(answer),
