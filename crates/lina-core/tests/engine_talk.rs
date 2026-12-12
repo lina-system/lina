@@ -80,6 +80,8 @@ mod steer;
 mod stop;
 #[path = "talk/subagent_calls.rs"]
 mod subagent_calls;
+#[path = "talk/subagent_rules.rs"]
+mod subagent_rules;
 #[path = "talk/terminal.rs"]
 mod terminal;
 #[path = "talk/todo_own.rs"]

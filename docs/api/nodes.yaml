@@ -79,6 +79,7 @@ components:
         slots: {type: integer, minimum: 0}
         steady: {type: boolean}
         fast_link: {type: boolean}
+        hostname: {type: string, description: "The name the machine gives itself; an ssh target naming it or the node's name is one of the person's own machines."}
     Held: {type: object, required: [run, claim], properties: {run: {type: string, format: uuid}, claim: {type: string, format: uuid}}}
     PollAnswer:
       type: object

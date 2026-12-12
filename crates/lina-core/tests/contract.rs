@@ -373,7 +373,7 @@ fn facts_with(
     fast_link: bool,
 ) -> goals::Facts {
     let gpus = mapv(gpus, |&(index, memory)| goals::Gpu { index, memory });
-    seq! { goals::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link } }
+    seq! { goals::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new() } }
 }
 #[allow(dead_code)]
 async fn join_machine(

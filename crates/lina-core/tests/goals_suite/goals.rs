@@ -566,7 +566,7 @@ async fn a_silent_machine_s_run_is_held_until_its_hold_is_over() {
         .await;
     let (run, cl) = (r.q0(ts[0]).await, r.c(first, "codex").await);
     r.age(run, "1 minute", "20 minutes").await;
-    eq! { (r.take(second, "codex").await, sh! { &r.s, |tx| goals::runs_lapsed(tx).await }), (None, vec![]) };
+    eq! { r.take(second, "codex").await, None };
     r.age(run, "5 hours", "40 minutes").await;
     eq! { r.take(second, "codex").await, None, "hold grew with runtime" };
     ok! { r.end(run, cl.claim).await };

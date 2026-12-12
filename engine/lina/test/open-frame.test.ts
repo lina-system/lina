@@ -1,12 +1,14 @@
-/** Validation tests for `open` frame fields: `mcp_servers`, `tool_limit`, and `env` (docs/core/engine.md). */
+/** Validation tests for `open` frame fields: `mcp_servers`, `tool_limit`, `env`, `subagents` and `agents` (docs/core/engine.md). */
 import { expect, test } from "bun:test";
 import * as path from "node:path";
 import { type OpenFrame, parseCoreFrame } from "../frames";
 
 const open = (extra: Record<string, unknown> = {}) =>
 	JSON.stringify({
-		type: "open", version: 1, system_prompt: "", tools: [], models: [], model: "m", effort: "none", session: "conversation-1", mcp_servers: [], ...extra,
+		type: "open", version: 1, system_prompt: "", tools: [], models: [], model: "m", effort: "none", session: "conversation-1", mcp_servers: [],
+		subagents: limits, agents: [], ...extra,
 	});
+const limits = { depth: 1, at_once: 4, answers: 30, turn_requests: 120 };
 const stdio = { name: "notes", command: "notes-mcp" };
 const http = { name: "tracker", url: "http://127.0.0.1:4100/mcp" };
 
@@ -39,6 +41,30 @@ test("the example open line of the protocol document is accepted", async () => {
 	const parsed = parseCoreFrame(doc.split("\n").find(text => text.startsWith('{"type":"open"'))!) as OpenFrame;
 	expect(parsed.mcp_servers.map(s => s.name)).toEqual(["notes", "tracker"]);
 	expect(parsed.env).toEqual({ DEPLOY_TOKEN: "invented-token" });
+	expect(parsed.subagents).toEqual({ depth: 1, at_once: 4, answers: 30, turn_requests: 120 });
+	expect(parsed.agents).toEqual([{ name: "checker", description: "Checks one claim against the notes.", prompt: "You check one claim." }]);
+});
+
+test("the subagent limits and the agents are read with what they carry", () => {
+	const agents = [{ name: "checker", description: "Checks a claim.", prompt: "You check one claim." }];
+	const parsed = parseCoreFrame(open({ subagents: { depth: 2, at_once: 1, answers: 2, turn_requests: 3 }, agents })) as OpenFrame;
+	expect(parsed.subagents).toEqual({ depth: 2, at_once: 1, answers: 2, turn_requests: 3 });
+	expect(parsed.agents).toEqual(agents);
+});
+
+test.each([
+	["no limits", { subagents: undefined }, '"subagents"'],
+	["a limit of 0", { subagents: { ...limits, at_once: 0 } }, '"at_once"'],
+	["a part of a request", { subagents: { ...limits, answers: 1.5 } }, '"answers"'],
+	["a missing limit", { subagents: { depth: 1, at_once: 4, answers: 30 } }, '"turn_requests"'],
+	["no depth", { subagents: { at_once: 4, answers: 30, turn_requests: 120 } }, '"depth"'],
+	["a depth of 0", { subagents: { ...limits, depth: 0 } }, '"depth"'],
+	["a part of a depth", { subagents: { ...limits, depth: 1.5 } }, '"depth"'],
+	["no agents", { agents: undefined }, '"agents"'],
+	["two agents of one name", { agents: [{ name: "a", description: "", prompt: "" }, { name: "a", description: "", prompt: "" }] }, "two agents"],
+	["an agent with no prompt", { agents: [{ name: "a", description: "" }] }, '"prompt"'],
+])("%s is malformed", (_name, extra, problem) => {
+	expect(() => parseCoreFrame(open(extra))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining(problem as string) }));
 });
 
 test("env is read as names to values, and none is an empty one", () => {
