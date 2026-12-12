@@ -1,20 +1,7 @@
 //! Where one `scp` or `rsync` call copies to (lina#574): its last operand, read past each option's value.
 
+use super::options;
 use super::send::words;
-
-/// rsync's long options that take their value as the next word.
-#[rustfmt::skip]
-const RSYNC_LONG_VALUES: &[&str] = &[
-    "exclude", "include", "exclude-from", "include-from", "files-from", "filter", "rsh", "rsync-path", "log-file",
-    "log-file-format", "out-format", "partial-dir", "temp-dir", "compare-dest", "copy-dest", "link-dest", "backup-dir",
-    "suffix", "chmod", "chown", "usermap", "groupmap", "timeout", "contimeout", "port", "sockopts", "password-file",
-    "bwlimit", "max-size", "min-size", "max-delete", "block-size", "checksum-choice", "compress-choice",
-    "compress-level", "skip-compress", "iconv", "modify-window", "info", "debug", "stop-at", "time-limit", "protocol",
-    "write-batch", "read-batch", "only-write-batch", "outbuf", "address", "remote-option", "checksum-seed",
-];
-/// The short options that take a value, of rsync and of scp; the rest of a cluster after one is that value.
-const RSYNC_SHORT_VALUES: &str = "BefMT@";
-const SCP_SHORT_VALUES: &str = "cDFiJloPSX";
 
 /// A call of `scp` or `rsync`: its options, each without its value, and its operands.
 #[derive(Default)]
@@ -24,12 +11,7 @@ struct Call {
 }
 
 fn read(program: &str, args: &str) -> Call {
-    let rsync = program == "rsync";
-    let short_values = if rsync {
-        RSYNC_SHORT_VALUES
-    } else {
-        SCP_SHORT_VALUES
-    };
+    let table = options::of(program);
     let (mut call, mut options_end) = (Call::default(), false);
     let mut it = words(args).into_iter().map(|w| w.plain);
     while let Some(word) = it.next() {
@@ -42,10 +24,11 @@ fn read(program: &str, args: &str) -> Call {
             continue;
         }
         let takes_value = match word.strip_prefix("--") {
-            Some(long) => rsync && RSYNC_LONG_VALUES.contains(&long),
+            Some(_) => table.takes_value(&word) == Some(true),
+            // The rest of a cluster after a letter that takes a value is that value.
             None => word[1..]
                 .char_indices()
-                .find(|(_, c)| short_values.contains(*c))
+                .find(|(_, c)| table.short_values.contains(*c))
                 .is_some_and(|(i, c)| i + c.len_utf8() == word.len() - 1),
         };
         if takes_value {

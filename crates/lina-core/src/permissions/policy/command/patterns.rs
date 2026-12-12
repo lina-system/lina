@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 
 use super::copy;
+use super::options;
 use super::send::{self, Program};
 
 #[rustfmt::skip]
@@ -190,19 +191,6 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     (Plain, r"%CMDPOS%brew\s+%PKG_OPTS%(?:uninstall|remove|rm)\b", "package manager uninstall", "package_uninstall"),
 ];
 
-/// Options of the cloud tools ([`deletes_on_cloud`]) that take their value as the next word, and ones that take none.
-#[rustfmt::skip]
-const CLOUD_OPTION_VALUES: &[&str] = &[
-    "access-token", "account", "billing-project", "ca-bundle", "cli-binary-format", "cli-connect-timeout",
-    "cli-read-timeout", "color", "config", "configuration", "context", "endpoint-url", "filter", "format", "h",
-    "impersonate-service-account", "limit", "o", "output", "profile", "project", "query", "region", "sort-by",
-    "subscription", "t", "u", "verbosity", "zone",
-];
-#[rustfmt::skip]
-const CLOUD_OPTION_FLAGS: &[&str] = &[
-    "D", "cli-auto-prompt", "d", "debug", "m", "no-cli-pager", "no-paginate", "no-sign-request", "no-verify-ssl",
-    "only-show-errors", "q", "quiet", "verbose",
-];
 /// Operations other than a delete. In gcloud, az and doctl one ends the command's path; what follows names resources.
 #[rustfmt::skip]
 const CLOUD_OTHER_OPERATIONS: &[&str] = &[
@@ -220,17 +208,19 @@ fn deletes_on_cloud(program: &str, args: &str) -> bool {
         "gsutil" => Some(1),
         _ => None,
     };
+    let table = options::of(program);
     let (mut place, mut slack, mut value_next, mut maybe_value) = (0, 0, false, false);
     for word in send::words(args).into_iter().map(|w| w.plain) {
         if std::mem::take(&mut value_next) {
             continue;
         }
-        if let Some(name) = word.strip_prefix('-').map(|o| o.trim_start_matches('-')) {
-            value_next = !name.contains('=') && CLOUD_OPTION_VALUES.contains(&name);
-            maybe_value = !name.contains('=') && !value_next && !CLOUD_OPTION_FLAGS.contains(&name);
+        if word.starts_with('-') {
+            let takes = table.takes_value(&word);
+            value_next = takes == Some(true);
+            maybe_value = takes.is_none();
             continue;
         }
-        // A word after an option neither list knows may be its value, so the operation may stand one place later.
+        // A word after an option the table does not know may be its value, so the operation may stand one place later.
         let unsure = std::mem::take(&mut maybe_value);
         place += 1;
         slack += usize::from(unsure && at.is_some_and(|n| place <= n));
@@ -247,50 +237,10 @@ fn deletes_on_cloud(program: &str, args: &str) -> bool {
     false
 }
 
-/// Options of the package tools ([`publishes`]) that take their value as the next word, and ones that take none.
-#[rustfmt::skip]
-const PACKAGE_OPTION_VALUES: &[&str] = &[
-    "C", "F", "H", "P", "Z", "c", "l", "w", "access", "cache", "config", "context", "cwd", "dir", "directory",
-    "filter", "globalconfig", "host", "log-level", "loglevel", "manifest-path", "otp", "prefix", "project", "registry",
-    "tag", "tlscacert", "tlscert", "tlskey", "userconfig", "workspace",
-];
-#[rustfmt::skip]
-const PACKAGE_OPTION_FLAGS: &[&str] = &[
-    "D", "d", "dd", "ddd", "debug", "f", "force", "foreground-scripts", "frozen", "frozen-lockfile", "g", "global",
-    "ignore-scripts", "include-workspace-root", "iwr", "json", "locked", "n", "no-interaction", "offline",
-    "prefer-offline", "q", "quiet", "r", "recursive", "s", "silent", "v", "verbose", "workspaces", "ws", "y", "yes",
-];
-
 /// Whether `program`'s arguments `args` name its publish subcommand: `publish` (`yarn npm publish` too), `twine
 /// upload`, `gem push`, `docker push` or `docker image push`. The subcommand is the first word after the tool's own
 /// options, so `npm --silent test publish` runs a script and `npm --registry <url> publish` publishes. After an option
-/// neither list knows, the next word may be its value, so the word after that is read too.
-/// Whether a package tool's option `word` takes the next word as its value: `Some(true)` for one that does,
-/// `Some(false)` for a flag or an option with its value after `=`, `None` when neither list knows it. A cluster of
-/// one-letter flags (`-vv`, `-sg`) is a flag, and takes a value when its last letter does (`-rC dir`).
-fn package_option_takes_value(word: &str) -> Option<bool> {
-    let name = word.trim_start_matches('-');
-    if name.contains('=') {
-        return Some(false);
-    }
-    let known = |n: &str| {
-        if PACKAGE_OPTION_VALUES.contains(&n) {
-            Some(true)
-        } else {
-            PACKAGE_OPTION_FLAGS.contains(&n).then_some(false)
-        }
-    };
-    if word.starts_with("--") || name.chars().count() < 2 {
-        return known(name);
-    }
-    let letters: Vec<String> = name.chars().map(String::from).collect();
-    let (last, head) = letters.split_last()?;
-    head.iter()
-        .all(|c| known(c) == Some(false))
-        .then(|| known(last))
-        .flatten()
-}
-
+/// the table does not know, the next word may be its value, so the word after that is read too.
 fn publishes(program: &str, args: &str) -> bool {
     let (verb, group) = match program {
         "twine" => ("upload", None),
@@ -305,11 +255,14 @@ fn publishes(program: &str, args: &str) -> bool {
         at += 1;
         if word.starts_with('-') {
             let takes = match word.as_str() {
-                // Alone, `--color` is a flag (npm: "always" or Boolean); it takes only a word that names a setting.
-                "--color" => Some(words.get(at).is_some_and(|v| {
-                    ["always", "auto", "never", "true", "false"].contains(&v.as_str())
-                })),
-                _ => package_option_takes_value(word),
+                // npm's and pnpm's `--color` is a flag alone ("always" or Boolean); it takes only a word that names a
+                // setting.
+                "--color" if matches!(program, "npm" | "pnpm") => {
+                    Some(words.get(at).is_some_and(|v| {
+                        ["always", "auto", "never", "true", "false"].contains(&v.as_str())
+                    }))
+                }
+                _ => options::of(program).takes_value(word),
             };
             at += usize::from(takes == Some(true));
             maybe_value = takes.is_none();

@@ -5,6 +5,7 @@
 
 mod copy;
 mod normalize;
+mod options;
 mod patterns;
 mod scan;
 pub mod scope;
@@ -351,7 +352,7 @@ mod tests {
             format!("cd docs && curl -T notes.md {url}"), format!("bash -c 'curl -T notes.md {url}'"),
             format!("/usr/bin/curl --data-urlencode @notes.md {url}"),
             format!("bash -c \"curl -d \\\"\\$(cat notes.md)\\\" {url}\""), format!("curl -T notes.md {url} # upload"), format!("curl --url-query \"+$(cat notes.md)\" {url}"),
-            format!("curl --url-query name@notes.md {url}"),
+            format!("curl --url-query name@notes.md {url}"), format!("curl --variable 'name@notes.md' {url}"),
             format!("curl {url} > out.json -T notes.md"), format!("wget -O out.html --post-file notes.md {url}"),
             format!("wget -Oout.html --post-file notes.md {url}"), format!("curl -T notes.md -- {url}"),
             format!("curl --oauth2-bearer -- -T notes.md {url}"), format!("curl -d -- -T notes.md {url}"), format!("curl {url} 2>err.txt -T notes.md"), format!("curl -T notes.md {url} 2>&1"),
@@ -374,6 +375,7 @@ mod tests {
             format!("curl --data-raw=@hello {url}"), format!("curl --form-string 'message=@hello' {url}"),
             format!("curl -d 'message=@hello' {url}"), format!("curl --data-binary 'message=<hello' {url}"),
             format!("curl --variable 'name=a@b' {url}"), format!("curl --url-query '+email@domain' {url}"),
+            format!("curl --data-urlencode 'email@domain=value' {url}"), format!("curl --url-query 'a@b=c' {url}"),
             format!("curl -d q=lina {url} > '-T'"), format!("curl -d q=lina -- -T {url}"),
             format!("curl --stderr '-T' -d q=lina {url}"), format!("wget -O --post-file {url}"), format!("wget -qO --body-file {url}"), format!("curl --request-target '-T' {url}"), format!("wget --tries -T {url}"), format!("curl -d q=lina {url} 2>&1 >'-T' notes.md"), format!("curl -d q {url} <<< -T"),
             format!("curl -T notes.md --help {url}"), format!("curl -T notes.md {url} -h"), format!("curl -sT notes.md --version {url}"),
@@ -465,6 +467,163 @@ mod own_tests {
             "studio.example.com",
         ] {
             assert!(!own_host(target, &own), "{target}");
+        }
+    }
+    /// Every option each tool defines (`options.rs`), read around a word that would ask: an option that takes a value
+    /// takes that word, and one that takes none leaves the next word to the program. Trial runs, help and version are
+    /// left out, as they ask nothing on their own (lina#574).
+    #[test]
+    fn every_option_a_tool_defines_is_read_with_its_value_or_without_one() {
+        use super::{asked_codes, options};
+        let opts = |program: &str, skip: &[&str]| {
+            let t = options::of(program);
+            let keep = |n: &str| !skip.contains(&n);
+            let long = |names: &[&str]| -> Vec<String> {
+                names
+                    .iter()
+                    .filter(|n| keep(n))
+                    .map(|n| format!("--{n}"))
+                    .collect()
+            };
+            let short = |letters: &str| -> Vec<String> {
+                letters
+                    .chars()
+                    .map(String::from)
+                    .filter(|c| keep(c))
+                    .map(|c| format!("-{c}"))
+                    .collect()
+            };
+            (
+                [long(t.long_values), short(t.short_values)].concat(),
+                [long(t.long_flags), short(t.short_flags)].concat(),
+            )
+        };
+        let check = |cmd: String, code: &str, asks: bool| {
+            assert_eq!(asked_codes(&cmd).contains(&code), asks, "{cmd}");
+        };
+        let quiet: &[&str] = &[
+            "help",
+            "version",
+            "manual",
+            "dry-run",
+            "dryrun",
+            "list-only",
+            "h",
+            "V",
+            "M",
+            "n",
+            "?",
+            "v",
+        ];
+        let url = "https://api.example.com/notes";
+
+        let (values, flags) = opts("curl", quiet);
+        for v in values
+            .iter()
+            .filter(|v| !["--upload-file", "--config", "-T", "-K"].contains(&v.as_str()))
+        {
+            check(format!("curl {v} -T {url}"), "data_send", false);
+            check(format!("curl {v} x -T notes.md {url}"), "data_send", true);
+        }
+        for f in &flags {
+            check(format!("curl {f} -d q {url}"), "data_send", false);
+            check(format!("curl {f} -T notes.md {url}"), "data_send", true);
+        }
+        let (values, flags) = opts("wget", quiet);
+        for v in values
+            .iter()
+            .filter(|v| !["--post-file", "--body-file"].contains(&v.as_str()))
+        {
+            check(format!("wget {v} --post-file {url}"), "data_send", false);
+            check(
+                format!("wget {v} x --post-file notes.md {url}"),
+                "data_send",
+                true,
+            );
+        }
+        for f in &flags {
+            check(format!("wget {f} {url}"), "data_send", false);
+            check(
+                format!("wget {f} --post-file notes.md {url}"),
+                "data_send",
+                true,
+            );
+        }
+        for program in ["rsync", "scp"] {
+            let (values, flags) = opts(program, quiet);
+            for v in &values {
+                check(
+                    format!("{program} {v} other-host:x notes.md backup/"),
+                    "remote_copy",
+                    false,
+                );
+                check(
+                    format!("{program} {v} x notes.md other-host:/srv/"),
+                    "remote_copy",
+                    true,
+                );
+            }
+            for f in &flags {
+                check(
+                    format!("{program} {f} notes.md backup/"),
+                    "remote_copy",
+                    false,
+                );
+                check(
+                    format!("{program} {f} notes.md other-host:/srv/"),
+                    "remote_copy",
+                    true,
+                );
+            }
+        }
+        for (program, publish, other) in [
+            ("npm", "publish", "test publish"),
+            ("pnpm", "publish", "test publish"),
+            ("bun", "publish", "test publish"),
+            ("yarn", "npm publish", "run publish"),
+            ("cargo", "publish", "test publish"),
+            ("poetry", "publish", "run publish"),
+            ("docker", "push example/app:1", "ps push"),
+            ("podman", "push example/app:1", "ps push"),
+        ] {
+            let (values, flags) = opts(program, quiet);
+            for v in &values {
+                check(
+                    format!("{program} {v} x {publish}"),
+                    "package_publish",
+                    true,
+                );
+                check(format!("{program} {v} x {other}"), "package_publish", false);
+            }
+            for f in &flags {
+                check(format!("{program} {f} {publish}"), "package_publish", true);
+                check(format!("{program} {f} {other}"), "package_publish", false);
+            }
+        }
+        for (program, delete, read) in [
+            ("aws", "s3 rm s3://reports/a", "s3 ls delete"),
+            ("gsutil", "rm gs://reports/a", "ls rm"),
+            (
+                "gcloud",
+                "compute instances delete vm-1",
+                "compute instances describe delete",
+            ),
+            ("az", "group delete -n app", "group show delete"),
+            (
+                "doctl",
+                "compute droplet delete 12",
+                "compute droplet get delete",
+            ),
+        ] {
+            let (values, flags) = opts(program, quiet);
+            for v in &values {
+                check(format!("{program} {v} x {delete}"), "cloud_delete", true);
+                check(format!("{program} {v} x {read}"), "cloud_delete", false);
+            }
+            for f in &flags {
+                check(format!("{program} {f} {delete}"), "cloud_delete", true);
+                check(format!("{program} {f} {read}"), "cloud_delete", false);
+            }
         }
     }
 }

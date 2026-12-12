@@ -4,6 +4,8 @@
 use std::iter::Peekable;
 use std::str::Chars;
 
+use super::options;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Program {
     Curl,
@@ -20,48 +22,6 @@ pub(super) struct Word {
     expands: bool,
 }
 
-/// Curl's short options that take a value; the rest of a cluster after one is that value.
-const CURL_SHORT_VALUES: &str = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
-/// Wget's, from `wget --help`. None of them sends a body.
-const WGET_SHORT_VALUES: &str = "aABDeiIlOoPQRtTUwX";
-
-/// The long options that take their value as the next word: curl's from `curl --help all` (with the ones newer releases
-/// add), wget's from its manual.
-#[rustfmt::skip]
-const CURL_LONG_VALUES: &[&str] = &[
-    "abstract-unix-socket", "alt-svc", "aws-sigv4", "cacert", "capath", "cert", "cert-type", "ciphers", "config",
-    "connect-timeout", "connect-to", "continue-at", "cookie", "cookie-jar", "create-file-mode", "crlfile", "curves",
-    "data", "data-ascii", "data-binary", "data-raw", "data-urlencode", "delegation", "dns-interface", "dns-ipv4-addr",
-    "dns-ipv6-addr", "dns-servers", "doh-url", "dump-header", "ech", "egd-file", "engine", "etag-compare", "etag-save",
-    "expect100-timeout", "form", "form-string", "ftp-account", "ftp-alternative-to-user", "ftp-method", "ftp-port",
-    "ftp-ssl-ccc-mode", "happy-eyeballs-timeout-ms", "haproxy-clientip", "header", "hostpubmd5", "hostpubsha256",
-    "hsts", "interface", "ip-tos", "ipfs-gateway", "json", "keepalive-time", "key", "key-type", "knownhosts", "krb",
-    "libcurl", "limit-rate", "local-port", "login-options", "mail-auth", "mail-from", "mail-rcpt", "max-filesize",
-    "max-redirs", "max-time", "netrc-file", "noproxy", "oauth2-bearer", "output", "output-dir", "parallel-max", "pass",
-    "pinnedpubkey", "preproxy", "proto", "proto-default", "proto-redir", "proxy", "proxy-cacert", "proxy-capath",
-    "proxy-cert", "proxy-cert-type", "proxy-ciphers", "proxy-crlfile", "proxy-header", "proxy-key", "proxy-key-type",
-    "proxy-pass", "proxy-pinnedpubkey", "proxy-service-name", "proxy-tls13-ciphers", "proxy-tlsauthtype",
-    "proxy-tlspassword", "proxy-tlsuser", "proxy-user", "proxy1.0", "pubkey", "quote", "random-file", "range", "rate",
-    "referer", "request", "request-target", "resolve", "retry", "retry-delay", "retry-max-time", "sasl-authzid",
-    "service-name", "sigalgs", "socks4", "socks4a", "socks5", "socks5-gssapi-service", "socks5-hostname",
-    "speed-limit", "speed-time", "ssl-sessions", "stderr", "telnet-option", "tftp-blksize", "time-cond", "tls-max",
-    "tls13-ciphers", "tlsauthtype", "tlspassword", "tlsuser", "trace", "trace-ascii", "trace-config", "unix-socket",
-    "upload-file", "upload-flags", "url", "url-query", "user", "user-agent", "variable", "vlan-priority", "write-out",
-];
-#[rustfmt::skip]
-const WGET_LONG_VALUES: &[&str] = &[
-    "accept", "accept-regex", "append-output", "base", "bind-address", "body-data", "body-file", "ca-certificate",
-    "ca-directory", "certificate", "certificate-type", "ciphers", "compression", "config", "connect-timeout",
-    "crl-file", "cut-dirs", "default-page", "directory-prefix", "dns-timeout", "domains", "egd-file",
-    "exclude-directories", "exclude-domains", "execute", "follow-tags", "ftp-password", "ftp-user", "header",
-    "http-password", "http-user", "ignore-tags", "include-directories", "input-file", "level", "limit-rate",
-    "load-cookies", "local-encoding", "max-redirect", "method", "output-document", "output-file", "password",
-    "pinnedpubkey", "post-data", "post-file", "prefer-family", "private-key", "private-key-type", "proxy-password",
-    "proxy-user", "quota", "random-file", "read-timeout", "referer", "regex-type", "reject", "reject-regex",
-    "remote-encoding", "report-speed", "restrict-file-names", "retry-on-http-error", "save-cookies", "secure-protocol",
-    "timeout", "tries", "user", "user-agent", "wait", "waitretry",
-];
-
 /// Options that print help or the version and send nothing.
 const NO_REQUEST: &[&str] = &["--help", "-h", "--manual", "-M", "--version", "-V"];
 
@@ -70,6 +30,10 @@ const NO_REQUEST: &[&str] = &["--help", "-h", "--manual", "-M", "--version", "-V
 /// call that only prints help or its version do not count.
 pub(super) fn sends(program: Program, args: &str) -> bool {
     let words = words(args);
+    let table = options::of(match program {
+        Program::Curl => "curl",
+        Program::Wget => "wget",
+    });
     let (mut at, mut found) = (0, false);
     // The word before may be an option whose value this one is (`--oauth2-bearer --help`).
     let mut may_be_value = false;
@@ -101,44 +65,35 @@ pub(super) fn sends(program: Program, args: &str) -> bool {
         if let Some(long) = raw.strip_prefix("--") {
             let (name, value) = match long.split_once('=') {
                 Some((name, value)) => (name, part(value)),
-                None if match program {
-                    Program::Curl => CURL_LONG_VALUES,
-                    Program::Wget => WGET_LONG_VALUES,
-                }
-                .contains(&long) =>
-                {
-                    (long, next())
-                }
-                None => {
-                    may_be_value = true;
-                    (long, Word::default())
-                }
+                None => match table.takes_value(raw) {
+                    Some(true) => (long, next()),
+                    Some(false) => (long, Word::default()),
+                    None => {
+                        may_be_value = true;
+                        (long, Word::default())
+                    }
+                },
             };
             found |= asks(program, name, &value);
-        } else if program == Program::Curl {
+        } else {
+            // The rest of a cluster after a letter that takes a value is that value.
             let letters = &raw[1..];
             if let Some((i, c)) = letters
                 .char_indices()
-                .find(|(_, c)| CURL_SHORT_VALUES.contains(*c))
+                .find(|(_, c)| table.short_values.contains(*c))
             {
                 let rest = &letters[i + c.len_utf8()..];
                 let value = if rest.is_empty() { next() } else { part(rest) };
-                let name = match c {
-                    'T' => "upload-file",
-                    'K' => "config",
-                    'd' => "data",
-                    'F' => "form",
-                    'H' => "header",
+                let name = match (program, c) {
+                    (Program::Curl, 'T') => "upload-file",
+                    (Program::Curl, 'K') => "config",
+                    (Program::Curl, 'd') => "data",
+                    (Program::Curl, 'F') => "form",
+                    (Program::Curl, 'H') => "header",
                     _ => continue,
                 };
                 found |= asks(program, name, &value);
             }
-        } else if raw[1..]
-            .char_indices()
-            .find(|(_, c)| WGET_SHORT_VALUES.contains(*c))
-            .is_some_and(|(i, c)| i + c.len_utf8() == raw.len() - 1)
-        {
-            next();
         }
     }
     found
@@ -146,11 +101,13 @@ pub(super) fn sends(program: Program, args: &str) -> bool {
 
 fn asks(program: Program, name: &str, value: &Word) -> bool {
     let plain = value.plain.as_str();
-    // `@` before any `=`: `name@file` or `@file`.
-    let file_named = || {
+    // `name=content` is data, and only a value with no `=` names a file (`name@file`, `@file`): curl reads `=` first.
+    let file_named = || !plain.contains('=') && plain.contains('@');
+    // `--variable`: the name is letters, digits and `_`, and the character after it says which.
+    let variable_file = || {
         plain
-            .find('@')
-            .is_some_and(|a| plain.find('=').is_none_or(|e| a < e))
+            .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            .starts_with('@')
     };
     match (program, name) {
         (Program::Curl, "upload-file" | "config") | (Program::Wget, "post-file" | "body-file") => {
@@ -169,7 +126,7 @@ fn asks(program: Program, name: &str, value: &Word) -> bool {
             plain.starts_with('@') || content.starts_with(['@', '<']) || value.expands
         }
         (Program::Curl, "header") => plain.starts_with('@'),
-        (Program::Curl, "variable") => plain.starts_with('%') || file_named(),
+        (Program::Curl, "variable") => plain.starts_with('%') || variable_file(),
         _ => false,
     }
 }
