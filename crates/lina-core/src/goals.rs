@@ -26,6 +26,7 @@ pub mod run_after;
 pub mod run_result;
 pub mod run_skills;
 pub(crate) mod session;
+pub mod spend;
 mod todo;
 pub mod verify;
 

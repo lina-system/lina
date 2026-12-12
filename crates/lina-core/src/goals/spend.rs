@@ -1,0 +1,196 @@
+mod cards;
+use crate::permissions::spend as manifest;
+mod settlement;
+
+use crate::events;
+use crate::goals::{self, GoalId, TodoId};
+use crate::store::{Store, StoreError, Transaction};
+pub use cards::{Caps, DEFAULT_BUDGET, Proposal, propose};
+pub(crate) use cards::{answered, is_card};
+pub use manifest::Manifest;
+use manifest::{Funding, Room};
+use manifest::{Kind, Quote};
+use serde_json::json;
+pub use settlement::{Charge, Receipt, ResultLink, recover};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+use uuid::Uuid;
+
+pub struct Call<'a> {
+    pub id: Uuid,
+    pub goal: GoalId,
+    pub run: Uuid,
+    pub tool: &'a str,
+    pub units: i64,
+    /// Digest of the pinned kit and exact inputs, stable across retries of the same operation.
+    pub inputs: [u8; 32],
+}
+
+impl Call<'_> {
+    fn digest(&self, quote: &Quote) -> Vec<u8> {
+        Sha256::digest(
+            json!([
+                self.goal.0,
+                self.inputs,
+                quote.service,
+                quote.tool,
+                quote.kind,
+                self.units,
+                quote.estimate
+            ])
+            .to_string(),
+        )
+        .to_vec()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Waiting(TodoId),
+    Refused(String),
+    Busy,
+    AlreadyStarted,
+    Settled(i64),
+    Paused(TodoId),
+}
+
+/// Adapters use the same call id at the service. Stopping must also release any rental and work after restart.
+pub trait PaidTool {
+    fn manifest(&self) -> &Manifest;
+    fn start(&self, call: &Call<'_>) -> impl Future<Output = Receipt> + Send;
+    fn stop(&self, id: Uuid) -> impl Future<Output = Option<Charge>> + Send;
+}
+
+pub async fn execute(
+    store: &Store,
+    call: &Call<'_>,
+    timeout: Duration,
+    tool: &impl PaidTool,
+) -> Result<Outcome, StoreError> {
+    let quote = match tool.manifest().quote(call.tool, call.units) {
+        Ok(q) => q,
+        Err(message) => return Ok(Outcome::Refused(message)),
+    };
+    let Ok(ms) = i32::try_from(timeout.as_millis()) else {
+        return Ok(Outcome::Refused("Invalid paid run timeout".into()));
+    };
+    if ms == 0 {
+        return Ok(Outcome::Refused(
+            "A paid run needs a positive timeout".into(),
+        ));
+    }
+    let zone = goals::drive::person_zone(store).await?;
+    if let Some(outcome) = store
+        .shared(async |tx| reserve_under_shared_caps(tx, call, &quote, ms, &zone).await)
+        .await?
+    {
+        return Ok(outcome);
+    }
+    let receipt = tokio::time::timeout(timeout, tool.start(call)).await.ok();
+    settlement::finish(store, call.id, receipt, tool, timeout).await
+}
+
+async fn caps(tx: &Transaction<'_>) -> Result<Caps, StoreError> {
+    let row = tx.query_opt("SELECT day_cap, month_cap, margin FROM goals.spend_cards WHERE kind = 'caps' AND approved ORDER BY answered_at DESC LIMIT 1", &[]).await?;
+    Ok(row.map_or_else(Caps::default, |r| Caps {
+        day: r.get(0),
+        month: r.get(1),
+        margin_percent: r.get(2),
+    }))
+}
+
+async fn remaining(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    service: &str,
+    zone: &str,
+) -> Result<Room, StoreError> {
+    let caps = caps(tx).await?;
+    let row = tx.query_one("WITH periods AS (SELECT date_trunc('day',now(),$3) AS day, date_trunc('month',now(),$3) AS month),
+        charges AS (SELECT coalesce(actual,estimate) AS cost, started_at, actual, standing, service, day FROM goals.paid_calls, periods WHERE started_at >= month OR actual IS NULL)
+        SELECT coalesce((SELECT budget - used - reserved FROM goals.goal_spend WHERE goal_id = $1),0)::bigint,
+            ($4::bigint - coalesce(sum(cost) FILTER (WHERE started_at >= day OR actual IS NULL),0))::bigint,
+            ($5::bigint - coalesce(sum(cost),0))::bigint,
+            (coalesce((SELECT amount FROM goals.spend_cards WHERE kind = 'standing' AND service = $2 AND approved ORDER BY answered_at DESC LIMIT 1),0)
+             - coalesce(sum(cost) FILTER (WHERE standing AND service = $2),0))::bigint FROM charges", &[&goal.0,&service,&zone,&caps.day,&caps.month]).await?;
+    Ok(Room {
+        goal: row.get(0),
+        day: row.get(1),
+        month: row.get(2),
+        standing: row.get(3),
+    })
+}
+
+async fn reserve_under_shared_caps(
+    tx: &Transaction<'_>,
+    call: &Call<'_>,
+    quote: &Quote,
+    ms: i32,
+    zone: &str,
+) -> Result<Option<Outcome>, StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    let digest = call.digest(quote);
+    let changed = Some(Outcome::Refused(
+        "This call id belongs to a different request".into(),
+    ));
+    if let Some(row) = tx
+        .query_opt(
+            "SELECT request FROM goals.paid_calls WHERE call_id = $1",
+            &[&call.id],
+        )
+        .await?
+    {
+        return Ok(if row.get::<_, Vec<u8>>(0) == digest {
+            Some(Outcome::AlreadyStarted)
+        } else {
+            changed
+        });
+    }
+    let prior = tx.query_opt("SELECT todo_id,kind,request,approved FROM goals.spend_cards WHERE call_id = $1 AND kind IN ('quote','call')", &[&call.id]).await?;
+    let mut revise = None;
+    let mut approved = false;
+    if let Some(row) = prior {
+        let mut original = quote.clone();
+        if row.get::<_, &str>(1) == "quote" {
+            original.estimate = None;
+        }
+        if row.get::<_, Vec<u8>>(2) != call.digest(&original) {
+            return Ok(changed);
+        }
+        match row.get::<_, Option<bool>>(3) {
+            Some(false) => {
+                return Ok(Some(Outcome::Refused(
+                    "The person declined this call".into(),
+                )));
+            }
+            Some(true) => approved = true,
+            None if original.estimate != quote.estimate => revise = Some(TodoId(row.get(0))),
+            None => return Ok(Some(Outcome::Waiting(TodoId(row.get(0))))),
+        }
+    }
+    if revise.is_none()
+        && let Some(todo) = cards::pending(tx, call.goal).await?
+    {
+        return Ok(Some(Outcome::Waiting(todo)));
+    }
+    if !approved && tx.query_opt("SELECT FROM goals.spend_cards c WHERE c.goal_id = $1 AND c.kind = 'call' AND c.approved
+        AND NOT EXISTS (SELECT FROM goals.paid_calls p WHERE p.call_id = c.call_id)", &[&call.goal.0]).await?.is_some() {
+        return Ok(Some(Outcome::Busy));
+    }
+    if !cards::idle(tx, call.goal).await? {
+        return Ok(Some(Outcome::Busy));
+    }
+    let left = remaining(tx, call.goal, &quote.service, zone).await?;
+    let funding = quote.funding(&left);
+    let standing = !approved && matches!(funding, Funding::Standing);
+    if !approved && (matches!(funding, Funding::Ask) || revise.is_some()) {
+        return Ok(Some(Outcome::Waiting(
+            cards::ask(tx, call, quote, &left, revise).await?,
+        )));
+    }
+    tx.execute("INSERT INTO goals.paid_calls (call_id, goal_id, run_id, request, service, tool, units, estimate, standing, deadline)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp() + $10::int * interval '1 millisecond')",
+        &[&call.id,&call.goal.0,&call.run,&digest,&quote.service,&quote.tool,&call.units,&quote.estimate,&standing,&ms]).await?;
+    super::event(tx, super::Kind::Goal, call.goal.0).await?;
+    Ok(None)
+}

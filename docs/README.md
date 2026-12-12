@@ -47,7 +47,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 ## Core domain rules
 
-- **Primary:** [docs/core/permissions.md](core/permissions.md), [docs/core/secrets.md](core/secrets.md), [docs/core/channels.md](core/channels.md)
+- **Primary:** [docs/core/permissions.md](core/permissions.md), [docs/core/spend.md](core/spend.md), [docs/core/secrets.md](core/secrets.md), [docs/core/channels.md](core/channels.md)
 - **Supplementary:** [docs/core/README.md#shared-core-platform](core/README.md#shared-core-platform), [docs/core/pages.md](core/pages.md), [docs/design/cards.md#questions-and-approvals](design/cards.md#questions-and-approvals), [docs/api/platform.yaml](api/platform.yaml), [docs/api/permissions.yaml](api/permissions.yaml)
 - Shared core platform separation, approval-floor and snapshot/undo rules, secret isolation and redaction, memory trust grades, lineage cascade, and `leave-out`/`roster` rules.
 

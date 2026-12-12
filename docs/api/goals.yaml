@@ -17,12 +17,53 @@ paths:
       operationId: getItem
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/budget:
+    post:
+      operationId: proposeBudget
+      description: An owner device can request one spending card. Only an explicit answer on that card grants a budget. Amounts use millionths of the owner's currency.
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [kind, estimate]
+                  properties:
+                    kind: {type: string, enum: [goal]}
+                    budget: {type: integer, format: int64, minimum: 1, default: 50000000}
+                    estimate: {type: integer, format: int64, minimum: 0}
+                - type: object
+                  additionalProperties: false
+                  required: [kind, service, monthly]
+                  properties:
+                    kind: {type: string, enum: [standing]}
+                    service: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'}
+                    monthly: {type: integer, format: int64, minimum: 0}
+                - type: object
+                  additionalProperties: false
+                  required: [kind, day, month, margin_percent]
+                  properties:
+                    kind: {type: string, enum: [caps]}
+                    day: {type: integer, format: int64, minimum: 0}
+                    month: {type: integer, format: int64, minimum: 0}
+                    margin_percent: {type: integer, format: int32, minimum: 0}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '404': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /goals/items/{id}/answer:
     post:
       operationId: answerItem
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}}
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/done:
     post:
       operationId: markGoalDone
@@ -263,6 +304,24 @@ components:
                   tier: { type: integer, nullable: true, enum: [1, 2, 3, null] }
             tasks_verified: { type: integer, nullable: true }
             tasks_planned: { type: integer, nullable: true }
+            spend:
+              description: The goal's approved budget, present once one exists. Amounts are decimal strings in display units; reserved counts unsettled calls and left is what remains after the reservation.
+              type: object
+              nullable: true
+              additionalProperties: false
+              required: [budget, used, left, reserved, results]
+              properties:
+                budget: { type: string }
+                used: { type: string }
+                left: { type: string }
+                reserved: { type: string }
+                results:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [label, url]
+                    properties: { label: { type: string }, url: { type: string, format: uri, pattern: '^https://' } }
             waits:
               type: array
               items:
