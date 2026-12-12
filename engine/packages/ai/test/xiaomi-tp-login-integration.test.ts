@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
-import { loginXiaomi } from "@oh-my-pi/pi-ai/registry/oauth/xiaomi";
-import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
-import { xiaomiModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import { loginXiaomi } from "@lina-engine/ai/registry/oauth/xiaomi";
+import type { FetchImpl } from "@lina-engine/ai/types";
+import { xiaomiModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
 
 const key = "tp-ci1p8t1w4e1sbxgyc8v65tnrjbzro287igmvyf25van9mt76";
 const regions = ["sgp", "ams", "cn"];

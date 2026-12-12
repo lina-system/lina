@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { type EditMode, EditTool } from "@oh-my-pi/pi-coding-agent/edit";
-import { resolveLocalUrlToPath } from "@oh-my-pi/pi-coding-agent/internal-urls";
-import { InternalUrlRouter } from "@oh-my-pi/pi-coding-agent/internal-urls/router";
-import type { ProtocolHandler } from "@oh-my-pi/pi-coding-agent/internal-urls/types";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
+import { type EditMode, EditTool } from "@lina-engine/coding-agent/edit";
+import { resolveLocalUrlToPath } from "@lina-engine/coding-agent/internal-urls";
+import { InternalUrlRouter } from "@lina-engine/coding-agent/internal-urls/router";
+import type { ProtocolHandler } from "@lina-engine/coding-agent/internal-urls/types";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { TempDir } from "@lina-engine/utils";
 
 let tmp: TempDir;
 let tmpDir: string;

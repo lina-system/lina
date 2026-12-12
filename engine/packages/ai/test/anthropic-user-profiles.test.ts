@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { AnthropicApiError } from "@oh-my-pi/pi-ai/providers/anthropic-client";
-import { AnthropicUserProfilesClient, type UserProfile } from "@oh-my-pi/pi-ai/providers/anthropic-user-profiles";
+import { AnthropicApiError } from "@lina-engine/ai/providers/anthropic-client";
+import { AnthropicUserProfilesClient, type UserProfile } from "@lina-engine/ai/providers/anthropic-user-profiles";
 import { captureRequests } from "./helpers/uai7";
 
 const profile: UserProfile = {

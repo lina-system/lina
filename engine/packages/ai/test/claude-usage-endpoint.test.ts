@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { claudeProfilePlan, claudeRankingStrategy } from "@oh-my-pi/pi-ai/usage/claude";
+import { claudeProfilePlan, claudeRankingStrategy } from "@lina-engine/ai/usage/claude";
 import {
 	CANONICAL_USAGE_URL,
 	claudeUsage,

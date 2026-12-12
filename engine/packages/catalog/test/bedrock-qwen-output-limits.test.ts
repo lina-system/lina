@@ -12,7 +12,7 @@
  * upstream-shaped specs, so they fail if a rule is dropped even while `models.json` holds a corrected value.
  */
 import { expect, test } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { buildModel } from "@lina-engine/catalog/build";
 import { modelSpec } from "./helpers/tcatalog2";
 
 test.each([

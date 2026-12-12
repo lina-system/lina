@@ -3,27 +3,27 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import { Effort } from "@oh-my-pi/pi-ai";
-import { clearCustomApis } from "@oh-my-pi/pi-ai/api-registry";
-import { createMockModel, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import type { Context } from "@oh-my-pi/pi-ai/types";
+import { Effort } from "@lina-engine/ai";
+import { clearCustomApis } from "@lina-engine/ai/api-registry";
+import { createMockModel, registerMockApi } from "@lina-engine/ai/providers/mock";
+import { streamSimple } from "@lina-engine/ai/stream";
+import type { Context } from "@lina-engine/ai/types";
 import {
 	__physicalTargetSegmentsForTesting,
 	resetSettingsForTest,
 	Settings,
 	type SettingsOptions,
-} from "@oh-my-pi/pi-coding-agent/config/settings";
-import { bindEffects, lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
+} from "@lina-engine/coding-agent/config/settings";
+import { bindEffects, lookup } from "@lina-engine/coding-agent/config/registry";
 
-import * as discovery from "@oh-my-pi/pi-coding-agent/discovery";
-import { editVariantForModel } from "@oh-my-pi/pi-coding-agent/utils/edit-mode";
-import { roleDefaultModels } from "@oh-my-pi/pi-catalog/compat/behavior";
-import { getBundledModels } from "@oh-my-pi/pi-catalog/models";
-import { resolveRoleChain } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
-import { getAgentDbPath, getProjectAgentDir, logger, TempDir } from "@oh-my-pi/pi-utils";
-import * as fileLock from "@oh-my-pi/pi-utils/file-lock";
+import * as discovery from "@lina-engine/coding-agent/discovery";
+import { editVariantForModel } from "@lina-engine/coding-agent/utils/edit-mode";
+import { roleDefaultModels } from "@lina-engine/catalog/compat/behavior";
+import { getBundledModels } from "@lina-engine/catalog/models";
+import { resolveRoleChain } from "@lina-engine/coding-agent/config/model-resolver";
+import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
+import { getAgentDbPath, getProjectAgentDir, logger, TempDir } from "@lina-engine/utils";
+import * as fileLock from "@lina-engine/utils/file-lock";
 import { YAML } from "bun";
 import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "./helpers/settings-test-state";
 import {
@@ -35,23 +35,23 @@ import {
 	cfgProviderAppendOnlyContext,
 	cfgSteeringMode,
 	cfgThemeDark,
-} from "@oh-my-pi/pi-coding-agent/session/settings";
-import { cfgExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
+} from "@lina-engine/coding-agent/session/settings";
+import { cfgExtensions } from "@lina-engine/coding-agent/extensibility/settings";
 import {
 	cfgDevAutoqa,
 	cfgDevAutoqaConsent,
 	cfgReadLineNumbers,
 	cfgTodoReminders,
 	cfgTodoRemindersMax,
-} from "@oh-my-pi/pi-coding-agent/tools/settings";
+} from "@lina-engine/coding-agent/tools/settings";
 import {
 	cfgTaskAgentModelOverrides,
 	cfgTaskEnableEffort,
 	cfgTaskMaxConcurrency,
-} from "@oh-my-pi/pi-coding-agent/task/settings";
-import { cfgEditMode } from "@oh-my-pi/pi-coding-agent/edit/settings";
-import { cfgModelRoles, cfgDisabledProviders, cfgEnabledModels } from "@oh-my-pi/pi-coding-agent/config/model-settings";
-import { cfgShellPath } from "@oh-my-pi/pi-coding-agent/exec/settings";
+} from "@lina-engine/coding-agent/task/settings";
+import { cfgEditMode } from "@lina-engine/coding-agent/edit/settings";
+import { cfgModelRoles, cfgDisabledProviders, cfgEnabledModels } from "@lina-engine/coding-agent/config/model-settings";
+import { cfgShellPath } from "@lina-engine/coding-agent/exec/settings";
 
 /** Lets microtask-coalesced setting listeners run. */
 const tick = () => Promise.resolve();

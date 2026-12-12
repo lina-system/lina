@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgEditModelVariants } from "@oh-my-pi/pi-coding-agent/edit/settings";
-import { cfgCompactionEnabled } from "@oh-my-pi/pi-coding-agent/session/context-settings";
-import { cfgProvidersMaxInFlightRequests, cfgTemperature } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { acquireFileLock, getProjectAgentDir, logger } from "@oh-my-pi/pi-utils";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { cfgEditModelVariants } from "@lina-engine/coding-agent/edit/settings";
+import { cfgCompactionEnabled } from "@lina-engine/coding-agent/session/context-settings";
+import { cfgProvidersMaxInFlightRequests, cfgTemperature } from "@lina-engine/coding-agent/session/settings";
+import { acquireFileLock, getProjectAgentDir, logger } from "@lina-engine/utils";
 import { readYaml, useSettingsSandbox, writeYaml } from "../helpers/tcodingagen35-settings";
 
 const INVALID_LIMITS = "Provider request limits must be positive numbers";

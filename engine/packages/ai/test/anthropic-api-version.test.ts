@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
 import { withEnv, withOfficialAnthropicEndpoint } from "./helpers";
 import { captureFetch, modelFixture, userContext } from "./helpers/uai9";
 

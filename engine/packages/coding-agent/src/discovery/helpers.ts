@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { FileType, glob } from "@oh-my-pi/pi-natives";
+import { FileType, glob } from "@lina-engine/natives";
 import {
 	CONFIG_DIR_NAME,
 	getAgentDir,
@@ -16,7 +16,7 @@ import {
 	pathIsWithin,
 	relativePathWithinNormalizedRoot,
 	tryParseJson,
-} from "@oh-my-pi/pi-utils";
+} from "@lina-engine/utils";
 import type { ContextFile } from "../capability/context-file";
 import { invalidate as invalidateFsCache, readDirEntries, readFile } from "../capability/fs";
 import {

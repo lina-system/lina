@@ -9,7 +9,7 @@
  * a wire axis onto a model's compat record only when the model's API maps to
  * one of the axis's declared records.
  */
-import { isRecord } from "@oh-my-pi/pi-utils/type-guards";
+import { isRecord } from "@lina-engine/utils/type-guards";
 import type { Effort } from "../effort";
 import { MODEL_KINDS, SAMPLING_PARAMETER_NAMES, type ThinkingControlMode } from "../types";
 import { FACTORY_DROID_UPSTREAMS } from "../wire/factory-droid";

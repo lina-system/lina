@@ -4,12 +4,12 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai";
-import type { OAuthCredentials } from "@oh-my-pi/pi-ai/oauth/types";
-import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import * as oauthFlow from "@oh-my-pi/pi-coding-agent/mcp/oauth-flow";
-import type { MCPServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
-import { removeWithRetries } from "@oh-my-pi/pi-utils";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/ai";
+import type { OAuthCredentials } from "@lina-engine/ai/oauth/types";
+import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
+import * as oauthFlow from "@lina-engine/coding-agent/mcp/oauth-flow";
+import type { MCPServerConfig } from "@lina-engine/coding-agent/mcp/types";
+import { removeWithRetries } from "@lina-engine/utils";
 
 const ID = "mcp_oauth_test";
 const URL_ = "https://logfire.example.com/mcp";

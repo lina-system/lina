@@ -1,5 +1,5 @@
-import type { EditStore, SummaryResult } from "@oh-my-pi/pi-natives";
-import type { LRUCache } from "@oh-my-pi/pi-utils/lru";
+import type { EditStore, SummaryResult } from "@lina-engine/natives";
+import type { LRUCache } from "@lina-engine/utils/lru";
 import type { ConflictHistory } from "./conflict-detect";
 import type { ToolSession } from "./index";
 

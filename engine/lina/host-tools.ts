@@ -2,9 +2,9 @@
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { TSchema } from "@oh-my-pi/pi-ai";
-import { normalizeSchemaForMCP } from "@oh-my-pi/pi-ai/utils/schema";
-import { isEnoent, prompt } from "@oh-my-pi/pi-utils";
+import type { TSchema } from "@lina-engine/ai";
+import { normalizeSchemaForMCP } from "@lina-engine/ai/utils/schema";
+import { isEnoent, prompt } from "@lina-engine/utils";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
 import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";

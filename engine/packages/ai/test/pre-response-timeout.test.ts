@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { armPreResponseTimeout } from "@oh-my-pi/pi-ai/utils/idle-iterator";
+import { armPreResponseTimeout } from "@lina-engine/ai/utils/idle-iterator";
 
 // Disarm the header deadline when headers arrive so it cannot abort an active body (#2422).
 describe("armPreResponseTimeout", () => {

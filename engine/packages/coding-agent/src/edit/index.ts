@@ -9,8 +9,8 @@ import type {
 	AgentToolResult,
 	AgentToolUpdateCallback,
 	ToolApprovalDecision,
-} from "@oh-my-pi/pi-agent-core";
-import type { Model, ToolExample } from "@oh-my-pi/pi-ai";
+} from "@lina-engine/agent-core";
+import type { Model, ToolExample } from "@lina-engine/ai";
 import {
 	EditSession,
 	editDescription,
@@ -24,8 +24,8 @@ import {
 	type EditUrlResolution,
 	type EditWriteRequest,
 	type EditWriteResponse,
-} from "@oh-my-pi/pi-natives";
-import { isEnoent, isRecord, logger, prompt } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/natives";
+import { isEnoent, isRecord, logger, prompt } from "@lina-engine/utils";
 import {
 	extractUriScheme,
 	InternalUrlRouter,

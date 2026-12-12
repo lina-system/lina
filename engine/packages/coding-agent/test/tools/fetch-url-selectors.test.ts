@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { type ParsedReadUrlTarget, parseReadUrlTarget } from "@oh-my-pi/pi-coding-agent/tools/fetch";
+import { type ParsedReadUrlTarget, parseReadUrlTarget } from "@lina-engine/coding-agent/tools/fetch";
 
 const url = "https://example.com/foo";
 const portUrl = "https://example.com:8080/foo";

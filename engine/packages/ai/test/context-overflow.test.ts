@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ChildProcess } from "node:child_process";
 import { execSync, spawn } from "node:child_process";
-import { isContextOverflow } from "@oh-my-pi/pi-ai/error";
-import { complete } from "@oh-my-pi/pi-ai/stream";
-import type { AssistantMessage, Context, Model } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { $which } from "@oh-my-pi/pi-utils";
+import { isContextOverflow } from "@lina-engine/ai/error";
+import { complete } from "@lina-engine/ai/stream";
+import type { AssistantMessage, Context, Model } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { $which } from "@lina-engine/utils";
 
 import { e2eApiKey, resolveApiKey } from "./oauth";
 

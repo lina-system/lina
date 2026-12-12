@@ -1,16 +1,16 @@
 import { describe, expect, it, vi } from "bun:test";
-import type { AgentTool, AgentToolContext } from "@oh-my-pi/pi-agent-core";
-import type { Judge, JudgmentRequest, JudgmentResult, Questions } from "@oh-my-pi/pi-ai";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
-import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
-import type { Tool, ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import type { AgentTool, AgentToolContext } from "@lina-engine/agent-core";
+import type { Judge, JudgmentRequest, JudgmentResult, Questions } from "@lina-engine/ai";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
+import { ExtensionToolWrapper } from "@lina-engine/coding-agent/extensibility/extensions/wrapper";
+import type { Tool, ToolSession } from "@lina-engine/coding-agent/tools";
 import {
 	cfgToolInterceptorRules,
 	DEFAULT_TOOL_INTERCEPTOR_RULES,
 	type ToolInterceptorRule,
-} from "@oh-my-pi/pi-coding-agent/tools/settings";
-import { checkToolInterception, formatInterceptionDenyReason } from "@oh-my-pi/pi-coding-agent/tools/tool-interceptor";
+} from "@lina-engine/coding-agent/tools/settings";
+import { checkToolInterception, formatInterceptionDenyReason } from "@lina-engine/coding-agent/tools/tool-interceptor";
 
 const ALL_DEDICATED_TOOLS = ["read", "write", "edit", "grep", "glob", "bash"];
 

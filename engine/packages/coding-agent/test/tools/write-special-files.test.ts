@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
-import { ToolError } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
-import { hasFsCode, removeWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { WriteTool } from "@lina-engine/coding-agent/tools/write";
+import { ToolError } from "@lina-engine/coding-agent/tools/tool-errors";
+import { hasFsCode, removeWithRetries, Snowflake } from "@lina-engine/utils";
 import { toolSession } from "../helpers/ucodingagen7";
 
 function createSession(cwd: string): ToolSession {
@@ -26,8 +26,8 @@ async function writeInChild(
 	cwd: string,
 ): Promise<{ code: number | null; signal: NodeJS.Signals | number | null; output: string }> {
 	const script = `
-		import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-		import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
+		import { Settings } from "@lina-engine/coding-agent/config/settings";
+		import { WriteTool } from "@lina-engine/coding-agent/tools/write";
 		const tool = new WriteTool({ cwd: ${JSON.stringify(cwd)}, settings: Settings.isolated() });
 		try {
 			await tool.execute("special-write", { path: ${JSON.stringify(target)}, content: "blocked\\n" });

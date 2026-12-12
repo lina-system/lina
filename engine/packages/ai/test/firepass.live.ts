@@ -10,9 +10,9 @@
  *   4. Invalid efforts are rejected with 400 by the router.
  */
 
-import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import type { Context, FetchImpl, Model } from "@oh-my-pi/pi-ai/types";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import type { Context, FetchImpl, Model } from "@lina-engine/ai/types";
+import { getBundledModel } from "@lina-engine/catalog/models";
 
 const apiKey = process.env.FIREPASS_API_KEY;
 if (!apiKey) {

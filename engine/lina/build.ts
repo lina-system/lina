@@ -15,6 +15,6 @@ async function run(command: string[], env: Record<string, string> = {}): Promise
 	if ((await proc.exited) !== 0) throw new Error(`failed: ${command.join(" ")}`);
 }
 
-await run(["bun", "run", "build:native"], release ? { OMP_NATIVE_CARGO_PROFILE: "release" } : {});
+await run(["bun", "run", "build:native"], release ? { LINA_ENGINE_NATIVE_CARGO_PROFILE: "release" } : {});
 await run(["bun", "--cwd=packages/coding-agent", "run", "build"]);
 console.log(path.join(engineDir, "packages/coding-agent/dist/lina-engine"));

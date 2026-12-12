@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { novitaModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import { novitaModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
 import { listFetch } from "./helpers/ucatalog2";
 
 test("maps Novita catalog metadata, keeping only live serverless chat rows with an output limit", async () => {

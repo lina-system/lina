@@ -1,16 +1,16 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { ImageContent, TextContent } from "@oh-my-pi/pi-ai";
-import { BlobStore, isBlobRef, parseBlobRef } from "@oh-my-pi/pi-coding-agent/session/blob-store";
-import type { SessionMessageEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import { resolveBlobRefsInEntries } from "@oh-my-pi/pi-coding-agent/session/session-loader";
+import type { AgentMessage } from "@lina-engine/agent-core";
+import type { ImageContent, TextContent } from "@lina-engine/ai";
+import { BlobStore, isBlobRef, parseBlobRef } from "@lina-engine/coding-agent/session/blob-store";
+import type { SessionMessageEntry } from "@lina-engine/coding-agent/session/session-entries";
+import { resolveBlobRefsInEntries } from "@lina-engine/coding-agent/session/session-loader";
 import {
 	forgetExternalizedBlobs,
 	prepareEntryForPersistence,
-} from "@oh-my-pi/pi-coding-agent/session/session-persistence";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/session-persistence";
+import { TempDir } from "@lina-engine/utils";
 import { assistantMsg } from "./utilities";
 
 type Block = TextContent | ImageContent;

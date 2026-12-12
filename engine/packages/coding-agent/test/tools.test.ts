@@ -4,28 +4,28 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as url from "node:url";
 import * as zlib from "node:zlib";
-import type { AgentTool, AgentToolContext } from "@oh-my-pi/pi-agent-core";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { EditTool } from "@oh-my-pi/pi-coding-agent/edit";
-import * as bashExecutor from "@oh-my-pi/pi-coding-agent/exec/bash-executor";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { BashTool } from "@oh-my-pi/pi-coding-agent/tools/bash";
-import { wrapToolWithMetaNotice } from "@oh-my-pi/pi-coding-agent/tools/output-meta";
-import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
-import { RACY_STAMP_WINDOW_MS } from "@oh-my-pi/pi-coding-agent/tools/racy-stamp";
-import * as toolTimeouts from "@oh-my-pi/pi-coding-agent/tools/tool-timeouts";
-import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
-import { $which, removeSyncWithRetries, Snowflake, spillFileName, spillUrl } from "@oh-my-pi/pi-utils";
-import { encodeArchive, openArchive, readArchiveEntries, writeArchive } from "@oh-my-pi/pi-utils/ar";
+import type { AgentTool, AgentToolContext } from "@lina-engine/agent-core";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { AsyncJobManager } from "@lina-engine/coding-agent/async";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { EditTool } from "@lina-engine/coding-agent/edit";
+import * as bashExecutor from "@lina-engine/coding-agent/exec/bash-executor";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { BashTool } from "@lina-engine/coding-agent/tools/bash";
+import { wrapToolWithMetaNotice } from "@lina-engine/coding-agent/tools/output-meta";
+import { ReadTool } from "@lina-engine/coding-agent/tools/read";
+import { RACY_STAMP_WINDOW_MS } from "@lina-engine/coding-agent/tools/racy-stamp";
+import * as toolTimeouts from "@lina-engine/coding-agent/tools/tool-timeouts";
+import { WriteTool } from "@lina-engine/coding-agent/tools/write";
+import { $which, removeSyncWithRetries, Snowflake, spillFileName, spillUrl } from "@lina-engine/utils";
+import { encodeArchive, openArchive, readArchiveEntries, writeArchive } from "@lina-engine/utils/ar";
 import { GlobTool } from "../src/tools/glob";
 import { DEFAULT_FILE_LIMIT, GrepTool, MULTI_FILE_PER_FILE_MATCHES } from "../src/tools/grep";
 
-import { cfgEditFuzzyMatch, cfgEditFuzzyThreshold } from "@oh-my-pi/pi-coding-agent/edit/settings";
-import { cfgReadDefaultLimit } from "@oh-my-pi/pi-coding-agent/tools/settings";
-import { toolWireSchema } from "@oh-my-pi/pi-ai";
+import { cfgEditFuzzyMatch, cfgEditFuzzyThreshold } from "@lina-engine/coding-agent/edit/settings";
+import { cfgReadDefaultLimit } from "@lina-engine/coding-agent/tools/settings";
+import { toolWireSchema } from "@lina-engine/ai";
 
 function getTextOutput(result: { content: ReadonlyArray<{ type: string; text?: string }> }): string {
 	return result.content

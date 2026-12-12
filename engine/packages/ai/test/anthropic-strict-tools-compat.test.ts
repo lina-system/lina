@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { buildAnthropicClientOptions, streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import type { Context, Model } from "@oh-my-pi/pi-ai/types";
+import { buildAnthropicClientOptions, streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import type { Context, Model } from "@lina-engine/ai/types";
 import { inspectPayload, modelFixture, userContext } from "./helpers/uai9";
 
 const context: Context = {

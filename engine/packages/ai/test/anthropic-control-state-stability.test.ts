@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import type { AssistantMessage, Context, Message } from "@oh-my-pi/pi-ai/types";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import type { AssistantMessage, Context, Message } from "@lina-engine/ai/types";
+import { Effort } from "@lina-engine/catalog/effort";
 import { assistantMessage, testModel, toolResultMessage } from "./helpers/uai2";
 
 const MODEL = testModel("anthropic-messages", "anthropic", "claude-fable-5-1", {

@@ -1,7 +1,7 @@
-import { type ProxyAssistantMessageEvent, type ProxyStreamOptions, streamProxy } from "@oh-my-pi/pi-agent-core/proxy";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core/types";
-import type { AssistantMessage, AssistantMessageEvent, Message, Model, ToolCall } from "@oh-my-pi/pi-ai";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { type ProxyAssistantMessageEvent, type ProxyStreamOptions, streamProxy } from "@lina-engine/agent-core/proxy";
+import type { AgentMessage } from "@lina-engine/agent-core/types";
+import type { AssistantMessage, AssistantMessageEvent, Message, Model, ToolCall } from "@lina-engine/ai";
+import { buildModel } from "@lina-engine/catalog/build";
 import { expect } from "bun:test";
 
 export const proxyModel: Model = buildModel({

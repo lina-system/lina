@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
-import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { AsyncJobManager } from "@lina-engine/coding-agent/async";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
 	PromptDroppedError,
 	type PromptOptions,
-} from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/agent-session";
+import { runSubprocess } from "@lina-engine/coding-agent/task/executor";
+import { TempDir } from "@lina-engine/utils";
 import { drive } from "../helpers/fake-clock";
 import {
 	assistantStop,

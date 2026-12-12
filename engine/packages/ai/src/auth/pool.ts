@@ -1,6 +1,6 @@
-import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
+import { authPolicyFor } from "@lina-engine/catalog/compat/auth";
 import { providerPauseReason, providerPauseRevision } from "../registry/oauth";
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger } from "@lina-engine/utils";
 import { credentialDataMatches, resolveCredentialIdentityKey, serializeCredential } from "./sqlite-credential-store";
 import type { BlockStoreHealth } from "./blocks";
 import type { AccountPolicies } from "./policy";

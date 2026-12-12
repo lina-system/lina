@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { errorMessage } from "@oh-my-pi/pi-utils";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import { errorMessage } from "@lina-engine/utils";
 import type { ToolSession } from "../sdk";
 import type { ReadToolDetails } from "./details/read";
 import { applyListLimit } from "./list-limit";

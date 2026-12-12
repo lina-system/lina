@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { recordingFetch } from "./helpers/tai12";
-import { USER_AGENT } from "@oh-my-pi/pi-utils";
+import { USER_AGENT } from "@lina-engine/utils";
 import { opencodeGoRankingStrategy, opencodeGoUsageProvider } from "../src/usage/opencode-go";
 
 const DEFAULT_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";

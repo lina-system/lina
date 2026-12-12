@@ -1,14 +1,14 @@
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { type } from "@oh-my-pi/omptype";
+import { type } from "@lina-engine/schema";
 import type {
 	AgentTool,
 	AgentToolContext,
 	AgentToolResult,
 	AgentToolUpdateCallback,
 	ToolApprovalDecision,
-} from "@oh-my-pi/pi-agent-core";
+} from "@lina-engine/agent-core";
 import {
 	BINARY_SNIFF_BYTES,
 	errorMessage,
@@ -18,7 +18,7 @@ import {
 	prompt,
 	untilAborted,
 	withFileLock,
-} from "@oh-my-pi/pi-utils";
+} from "@lina-engine/utils";
 import {
 	type ArchiveMemberContent,
 	archiveFormatFromPath,
@@ -28,8 +28,8 @@ import {
 	parseArchivePathCandidates,
 	readArchiveEntries,
 	writeArchive,
-} from "@oh-my-pi/pi-utils/ar";
-import { assertNotHeldOpen } from "@oh-my-pi/pi-utils/held-file";
+} from "@lina-engine/utils/ar";
+import { assertNotHeldOpen } from "@lina-engine/utils/held-file";
 import { detectLineEnding, normalizeToLF, restoreLineEndings } from "../edit/normalize";
 import { InternalUrlRouter, sessionResolveContext, sessionWriteContext } from "../internal-urls";
 import writeDescription from "../prompts/tools/write.md" with { type: "text" };

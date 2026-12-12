@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import type { ToolCall } from "@oh-my-pi/pi-ai/types";
-import { type ValidateToolArgumentsOptions, validateToolArguments } from "@oh-my-pi/pi-ai/utils/validation";
+import { type } from "@lina-engine/schema";
+import type { ToolCall } from "@lina-engine/ai/types";
+import { type ValidateToolArgumentsOptions, validateToolArguments } from "@lina-engine/ai/utils/validation";
 
 type Props = Record<string, unknown>;
 type Case = [title: string, schema: unknown, args: unknown, expected: unknown];

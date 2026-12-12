@@ -5,7 +5,7 @@ import {
 	SUBAGENT_WARNING_MISSING_YIELD,
 	SUBAGENT_WARNING_NULL_YIELD,
 	SUBAGENT_WARNING_SCHEMA_OVERRIDDEN,
-} from "@oh-my-pi/pi-coding-agent/task/executor";
+} from "@lina-engine/coding-agent/task/executor";
 
 function finalize(overrides: Partial<FinalizeSubprocessOutputArgs>) {
 	return finalizeSubprocessOutput({

@@ -1,4 +1,4 @@
-import { escapeXmlAttribute } from "@oh-my-pi/pi-utils";
+import { escapeXmlAttribute } from "@lina-engine/utils";
 
 const KINDS = "IMG|VID|ATT|MDL|SEC";
 const NUMBER = "[1-9][0-9]*";

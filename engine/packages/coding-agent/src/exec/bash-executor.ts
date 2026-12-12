@@ -4,7 +4,7 @@
  * Uses the embedded bash engine through native bindings for shell
  * execution.
  */
-import type { ImageContent } from "@oh-my-pi/pi-ai";
+import type { ImageContent } from "@lina-engine/ai";
 import {
 	hasSeccompTracking,
 	type HeldProcess,
@@ -17,13 +17,13 @@ import {
 	type ShellFilesystem,
 	type ShellRunResult,
 	type ShellSpeech,
-} from "@oh-my-pi/pi-natives";
-import { isShellTrace, type ShellTrace } from "@oh-my-pi/pi-wire";
-import { logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/natives";
+import { isShellTrace, type ShellTrace } from "@lina-engine/wire";
+import { logger } from "@lina-engine/utils";
 import { formatOutputIncompleteNotice, formatTimeoutNotice } from "../tools/details/bash";
 import { formatRawOutputNotice } from "../tools/output-meta-format";
-import { $env } from "@oh-my-pi/pi-utils/env";
-import { isCmdShell, isExecutable, type ShellConfig } from "@oh-my-pi/pi-utils/procmgr";
+import { $env } from "@lina-engine/utils/env";
+import { isCmdShell, isExecutable, type ShellConfig } from "@lina-engine/utils/procmgr";
 import { Settings } from "../config/settings";
 import type { MinimizedMeta } from "../tools/output-meta-format";
 import { type ArtifactAllocator, OutputSink, type OutputSummary } from "../tools/streaming-output";

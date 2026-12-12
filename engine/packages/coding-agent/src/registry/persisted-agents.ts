@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger } from "@lina-engine/utils";
 import { type AgentRef, type AgentRegistryApi, MAIN_AGENT_ID } from "./agent-registry";
 
 export interface PersistedScanOptions {

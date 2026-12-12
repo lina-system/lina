@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { removeWithRetries } from "@oh-my-pi/pi-utils";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { removeWithRetries } from "@lina-engine/utils";
 import { GrepTool } from "../../src/tools/grep";
 import { toolSession } from "../helpers/ucodingagen7";
 

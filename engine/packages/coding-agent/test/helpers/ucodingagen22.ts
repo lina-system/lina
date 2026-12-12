@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, vi } from "bun:test";
-import { resetSettingsForTest } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
-import { __saveDirsForTests, setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
+import { resetSettingsForTest } from "@lina-engine/coding-agent/config/settings";
+import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
+import { __saveDirsForTests, setAgentDir, TempDir } from "@lina-engine/utils";
 import { restoreEnvValue } from "./settings-test-state";
 
 /**

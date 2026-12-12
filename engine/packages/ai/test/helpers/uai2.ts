@@ -1,10 +1,10 @@
 import { vi } from "bun:test";
 import * as os from "node:os";
-import { AnthropicMessages } from "@oh-my-pi/pi-ai/providers/anthropic-client";
-import { OAuthCallbackFlow, type OAuthCallbackFlowOptions } from "@oh-my-pi/pi-ai/registry/oauth/callback-server";
-import type { OAuthAuthInfo, OAuthController, OAuthCredentials } from "@oh-my-pi/pi-ai/registry/oauth/types";
-import type { Api, AssistantMessage, Model, ModelSpec, ToolResultMessage } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { AnthropicMessages } from "@lina-engine/ai/providers/anthropic-client";
+import { OAuthCallbackFlow, type OAuthCallbackFlowOptions } from "@lina-engine/ai/registry/oauth/callback-server";
+import type { OAuthAuthInfo, OAuthController, OAuthCredentials } from "@lina-engine/ai/registry/oauth/types";
+import type { Api, AssistantMessage, Model, ModelSpec, ToolResultMessage } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
 import { type MockReply, toRequest } from "./tai10-anthropic";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };

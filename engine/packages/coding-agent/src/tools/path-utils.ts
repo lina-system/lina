@@ -1,4 +1,4 @@
-import type { ToolTier } from "@oh-my-pi/pi-agent-core";
+import type { ToolTier } from "@lina-engine/agent-core";
 import { extractUriScheme } from "../internal-urls/parse";
 import { type LineRange } from "./line-ranges";
 import { splitPathAndSel, isReadableUrlPath } from "./details/read";
@@ -11,7 +11,7 @@ import {
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as url from "node:url";
-import { glob } from "@oh-my-pi/pi-natives";
+import { glob } from "@lina-engine/natives";
 import {
 	expandTilde,
 	hasFsCode,
@@ -22,7 +22,7 @@ import {
 	prompt,
 	stripWindowsExtendedLengthPathPrefix,
 	windowsPathToWslMount,
-} from "@oh-my-pi/pi-utils";
+} from "@lina-engine/utils";
 import { InternalUrlRouter } from "../internal-urls";
 import rootSearchRefusedTemplate from "../prompts/tools/root-search-refused.md" with { type: "text" };
 import { type InternalUrlFilesystem, joinUrlPath, UrlFsError } from "../internal-urls/url-filesystem";

@@ -1,22 +1,22 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { clearCustomApis, registerCustomApi } from "@oh-my-pi/pi-ai/api-registry";
-import { renderDemotedThinking } from "@oh-my-pi/pi-ai/dialect";
+import { clearCustomApis, registerCustomApi } from "@lina-engine/ai/api-registry";
+import { renderDemotedThinking } from "@lina-engine/ai/dialect";
 import {
 	applyOpenRouterRoutingVariant,
 	convertMessages,
 	type OpenAICompletionsOptions,
 	parseChunkUsage,
 	streamOpenAICompletions,
-} from "@oh-my-pi/pi-ai/providers/openai-completions";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import type { Api, AssistantMessage, Context, Model, ModelSpec, OpenAICompat, Tool } from "@oh-my-pi/pi-ai/types";
-import { parseReasoningDetailsSignature } from "@oh-my-pi/pi-ai/utils/reasoning-source";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { clampThinkingLevelForModel, getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import type { ResolvedOpenAICompat } from "@oh-my-pi/pi-catalog/types";
-import { serializeAlibabaTokenPlanCredential } from "@oh-my-pi/pi-catalog/wire/alibaba-token-plan";
+} from "@lina-engine/ai/providers/openai-completions";
+import { streamSimple } from "@lina-engine/ai/stream";
+import type { Api, AssistantMessage, Context, Model, ModelSpec, OpenAICompat, Tool } from "@lina-engine/ai/types";
+import { parseReasoningDetailsSignature } from "@lina-engine/ai/utils/reasoning-source";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import { clampThinkingLevelForModel, getSupportedEfforts } from "@lina-engine/catalog/model-thinking";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import type { ResolvedOpenAICompat } from "@lina-engine/catalog/types";
+import { serializeAlibabaTokenPlanCredential } from "@lina-engine/catalog/wire/alibaba-token-plan";
 import { minimaxTokenPlanOpenAIModel } from "./helpers";
 import {
 	assistantMessage,

@@ -1,4 +1,4 @@
-import type { Usage } from "@oh-my-pi/pi-ai";
+import type { Usage } from "@lina-engine/ai";
 import type { SessionManager } from "./session-manager";
 
 /** Zero usage for imported assistant messages: foreign transcripts do not record token accounting OMP can trust. */

@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import type { PersistedSessionInit } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import type { PersistedSessionInit } from "@lina-engine/coding-agent/session/session-entries";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import {
 	FileSessionStorage,
 	MemorySessionStorage,
 	type SessionStorage,
-} from "@oh-my-pi/pi-coding-agent/session/session-storage";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/session-storage";
+import { TempDir } from "@lina-engine/utils";
 import { makeAssistantMessage } from "../session-manager/helpers";
 
 const tempDirs: TempDir[] = [];

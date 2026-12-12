@@ -11,9 +11,9 @@
  * massage shapes the LLM almost got right.
  */
 
-import { type Type, type } from "@oh-my-pi/omptype";
-import { parseLocalRefPointer } from "@oh-my-pi/omptype";
-import { isRecord, structuredCloneJSON } from "@oh-my-pi/pi-utils";
+import { type Type, type } from "@lina-engine/schema";
+import { parseLocalRefPointer } from "@lina-engine/schema";
+import { isRecord, structuredCloneJSON } from "@lina-engine/utils";
 import * as AIError from "../error";
 import type { Tool, ToolCall } from "../types";
 import { upgradeJsonSchemaTo202012 } from "./schema/draft";

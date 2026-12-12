@@ -1,6 +1,6 @@
-import type { FetchImpl } from "@oh-my-pi/pi-ai";
-import type { ReaderHeader, ReaderResponse } from "@oh-my-pi/pi-natives";
-import { AbortError } from "@oh-my-pi/pi-utils/abortable";
+import type { FetchImpl } from "@lina-engine/ai";
+import type { ReaderHeader, ReaderResponse } from "@lina-engine/natives";
+import { AbortError } from "@lina-engine/utils/abortable";
 import { HttpSession } from "../../http-session";
 import { buildBrowserNavigationHeaders } from "./browser-headers";
 import { SEARCH_HARD_TIMEOUT_MS } from "./utils";

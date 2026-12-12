@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import type { AssistantMessage, Message } from "@oh-my-pi/pi-ai/types";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import type { AssistantMessage, Message } from "@lina-engine/ai/types";
+import { Effort } from "@lina-engine/catalog/effort";
 import { inspectPayload, modelFixture } from "./helpers/uai9";
 
 const MODEL = modelFixture({

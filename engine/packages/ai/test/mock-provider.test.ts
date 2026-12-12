@@ -6,8 +6,8 @@ import {
 	type MockModel,
 	type MockResponse,
 	streamMock,
-} from "@oh-my-pi/pi-ai/providers/mock";
-import type { AssistantMessage, Context, StreamOptions } from "@oh-my-pi/pi-ai/types";
+} from "@lina-engine/ai/providers/mock";
+import type { AssistantMessage, Context, StreamOptions } from "@lina-engine/ai/types";
 
 const context = (...texts: string[]): Context => ({
 	systemPrompt: [],

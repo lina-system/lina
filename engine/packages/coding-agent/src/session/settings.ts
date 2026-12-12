@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { isRecord } from "@lina-engine/utils";
 import { combine, effect, register, type ScopeLike, type Setting, type SettingValueOf } from "../config/registry";
 import {
 	buildServiceTierByFamily,
@@ -26,10 +26,10 @@ import {
 } from "../tiny/dtype";
 import { DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS, MAX_WEB_SEARCH_TIMEOUT_SECONDS } from "../web/search/types";
 import { compileModelPatterns } from "../utils/model-patterns";
-import { DEFAULT_USAGE_RESERVE_PCT } from "@oh-my-pi/pi-ai/auth-storage";
-import { configureProviderStoreResponses } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
-import { configureProviderMaxInFlightRequests } from "@oh-my-pi/pi-ai/stream";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import { DEFAULT_USAGE_RESERVE_PCT } from "@lina-engine/ai/auth-storage";
+import { configureProviderStoreResponses } from "@lina-engine/ai/providers/openai-responses-state";
+import { configureProviderMaxInFlightRequests } from "@lina-engine/ai/stream";
+import { THINKING_EFFORTS } from "@lina-engine/catalog/effort";
 import { AUTO_THINKING, getConfiguredThinkingLevelMetadata, getThinkingLevelMetadata } from "../thinking/levels";
 import { MAGIC_KEYWORDS, type MagicKeywordId } from "./magic-keywords-table";
 

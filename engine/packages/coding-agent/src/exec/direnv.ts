@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type * as Zlib from "node:zlib";
-import { Shell } from "@oh-my-pi/pi-natives";
-import { isEnoent, logger } from "@oh-my-pi/pi-utils";
+import { Shell } from "@lina-engine/natives";
+import { isEnoent, logger } from "@lina-engine/utils";
 import { cfgBashDirenvLoadTimeoutMs } from "./settings";
 
 let zlibCache: typeof Zlib | undefined;

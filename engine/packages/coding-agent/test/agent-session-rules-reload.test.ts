@@ -6,9 +6,9 @@
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { getConfigRootDir, setAgentDir } from "@oh-my-pi/pi-utils";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { getConfigRootDir, setAgentDir } from "@lina-engine/utils";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
 
 /** Kit whose sessions discover rules from disk (`rules` left unset). */

@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import type { AgentTool, ToolApproval } from "@oh-my-pi/pi-agent-core";
-import { customToolToDefinition } from "@oh-my-pi/pi-coding-agent/sdk";
+import type { AgentTool, ToolApproval } from "@lina-engine/agent-core";
+import { customToolToDefinition } from "@lina-engine/coding-agent/sdk";
 import {
 	type ApprovalMode,
 	canToolAllowAvoidPrompt,
@@ -11,10 +11,10 @@ import {
 	resolveApproval,
 	resolveApprovalFromContext,
 	truncateForPrompt,
-} from "@oh-my-pi/pi-coding-agent/tools/approval";
-import { BashTool } from "@oh-my-pi/pi-coding-agent/tools/bash";
-import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
-import * as natives from "@oh-my-pi/pi-natives";
+} from "@lina-engine/coding-agent/tools/approval";
+import { BashTool } from "@lina-engine/coding-agent/tools/bash";
+import { WriteTool } from "@lina-engine/coding-agent/tools/write";
+import * as natives from "@lina-engine/natives";
 import { Settings } from "../../src/config/settings";
 import { EditTool } from "../../src/edit";
 import { MCPTool } from "../../src/mcp/tool-bridge";

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { type AgentMessage, filterProviderReplayMessages } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, ImageContent, Message } from "@oh-my-pi/pi-ai";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { COLLAB_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-wire";
+import { type AgentMessage, filterProviderReplayMessages } from "@lina-engine/agent-core";
+import type { AssistantMessage, ImageContent, Message } from "@lina-engine/ai";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { COLLAB_PROMPT_MESSAGE_TYPE } from "@lina-engine/wire";
 import { SecretObfuscator } from "../../src/secrets/obfuscator";
 import {
 	buildReplanTitleContext,

@@ -1,9 +1,9 @@
 import { expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import type { AgentTool } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { createMockModel, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { type } from "@lina-engine/schema";
+import type { AgentTool } from "@lina-engine/agent-core";
+import type { AssistantMessage } from "@lina-engine/ai";
+import { createMockModel, type MockResponse } from "@lina-engine/ai/providers/mock";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 const h = useSessionHarness({ mock: "test-key" });

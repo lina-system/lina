@@ -4,13 +4,13 @@
  * so a different retry candidate is not charged the active model's replayed reasoning.
  */
 import { describe, expect, it } from "bun:test";
-import { Agent, type AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, Model, ProviderSessionState } from "@oh-my-pi/pi-ai";
-import { buildResponsesInput } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { SessionMaintenance, type SessionMaintenanceHost } from "@oh-my-pi/pi-coding-agent/session/session-maintenance";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { Agent, type AgentMessage } from "@lina-engine/agent-core";
+import type { AssistantMessage, Model, ProviderSessionState } from "@lina-engine/ai";
+import { buildResponsesInput } from "@lina-engine/ai/providers/openai-shared";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { SessionMaintenance, type SessionMaintenanceHost } from "@lina-engine/coding-agent/session/session-maintenance";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 
 const active = getBundledModel<"openai-responses">("openai", "gpt-6.1-sol");
 // Same encoding, another model: it gets the turns re-encoded without their reasoning.

@@ -10,8 +10,8 @@ import type {
 	CompiledDeadGrant,
 	CompiledOAuthRequest,
 	CompiledUserinfo,
-} from "@oh-my-pi/pi-catalog/compat/types";
-import { $env, isRecord } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/compat/types";
+import { $env, isRecord } from "@lina-engine/utils";
 import * as AIError from "../../error";
 import type { FetchImpl } from "../../types";
 import { HOOKS } from "../hooks";

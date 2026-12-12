@@ -5,9 +5,9 @@
  * They can provide custom rendering for tool calls and results in the TUI.
  */
 
-import type { type as ArkType } from "@oh-my-pi/omptype";
-import type * as TypeBox from "@oh-my-pi/omptype/typebox";
-import type * as zod from "@oh-my-pi/omptype/zod";
+import type { type as ArkType } from "@lina-engine/schema";
+import type * as TypeBox from "@lina-engine/schema/typebox";
+import type * as zod from "@lina-engine/schema/zod";
 import type {
 	AgentToolContext,
 	AgentToolResult,
@@ -16,11 +16,11 @@ import type {
 	ToolApprovalDecision,
 	ToolLoadMode,
 	ToolTier,
-} from "@oh-my-pi/pi-agent-core";
-import type { CompactionResult } from "@oh-my-pi/pi-agent-core/compaction";
-import type { FetchImpl, Model, Static, TSchema } from "@oh-my-pi/pi-ai";
+} from "@lina-engine/agent-core";
+import type { CompactionResult } from "@lina-engine/agent-core/compaction";
+import type { FetchImpl, Model, Static, TSchema } from "@lina-engine/ai";
 import type { RenderResultOptions } from "../../tools/details/renderer";
-import type { logger as PiLogger } from "@oh-my-pi/pi-utils";
+import type { logger as PiLogger } from "@lina-engine/utils";
 import type { Rule } from "../../capability/rule";
 import type { ModelRegistry } from "../../config/model-registry";
 import type { Settings } from "../../config/settings";

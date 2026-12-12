@@ -1,6 +1,6 @@
-import type { CursorHistoryPayload } from "@oh-my-pi/pi-ai";
-import { isAnthropicServerToolHistoryBlock } from "@oh-my-pi/pi-ai/providers/anthropic-wire";
-import { countNewlines, isRecord, stringifyJson } from "@oh-my-pi/pi-utils";
+import type { CursorHistoryPayload } from "@lina-engine/ai";
+import { isAnthropicServerToolHistoryBlock } from "@lina-engine/ai/providers/anthropic-wire";
+import { countNewlines, isRecord, stringifyJson } from "@lina-engine/utils";
 import {
 	type BlobStore,
 	externalizeImageDataSync,

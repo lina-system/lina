@@ -2,8 +2,8 @@ import { expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import * as vcs from "@oh-my-pi/pi-natives/vcs";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import * as vcs from "@lina-engine/natives/vcs";
+import { TempDir } from "@lina-engine/utils";
 
 function linkWorktree(project: string, worktreeRoot: string): void {
 	const commonDir = path.join(project, ".git");

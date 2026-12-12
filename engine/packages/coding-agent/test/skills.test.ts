@@ -2,19 +2,19 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from "bu
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import "@oh-my-pi/pi-coding-agent/discovery";
-import { getWslWindowsHomeCandidate, runHostProbe } from "@oh-my-pi/pi-coding-agent/discovery/agents";
+import "@lina-engine/coding-agent/discovery";
+import { getWslWindowsHomeCandidate, runHostProbe } from "@lina-engine/coding-agent/discovery/agents";
 import {
 	type LoadSkillsOptions,
 	loadSkills,
 	loadSkillsFromDir,
 	parseSkillInvocation,
 	type Skill,
-} from "@oh-my-pi/pi-coding-agent/extensibility/skills";
-import { parseInternalUrl } from "@oh-my-pi/pi-coding-agent/internal-urls/parse";
-import { SkillProtocolHandler } from "@oh-my-pi/pi-coding-agent/internal-urls/skill-protocol";
-import { buildSystemPrompt } from "@oh-my-pi/pi-coding-agent/system-prompt";
-import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/extensibility/skills";
+import { parseInternalUrl } from "@lina-engine/coding-agent/internal-urls/parse";
+import { SkillProtocolHandler } from "@lina-engine/coding-agent/internal-urls/skill-protocol";
+import { buildSystemPrompt } from "@lina-engine/coding-agent/system-prompt";
+import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir, TempDir } from "@lina-engine/utils";
 import { restoreEnvValue } from "./helpers/settings-test-state";
 
 const fixturesDir = path.resolve(import.meta.dirname, "fixtures/skills");

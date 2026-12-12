@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Message } from "@oh-my-pi/pi-ai";
-import { singleLine, stripControl } from "@oh-my-pi/pi-utils/text-helpers";
+import type { Message } from "@lina-engine/ai";
+import { singleLine, stripControl } from "@lina-engine/utils/text-helpers";
 import { titleTextFromSkillPrompt } from "./transcript/skill-title-input";
 
 export interface SessionListing<T = unknown> {
@@ -19,12 +19,12 @@ import {
 	conversationStep,
 	recordText,
 } from "./conversation-tree";
-import { getSessionsDir } from "@oh-my-pi/pi-utils/dirs";
-import { hasFsCode, isEacces, isEnoent, isEnotdir } from "@oh-my-pi/pi-utils/fs-error";
-import * as logger from "@oh-my-pi/pi-utils/logger";
-import { LRUCache } from "@oh-my-pi/pi-utils/lru";
-import { parseJsonlLenient } from "@oh-my-pi/pi-utils/stream";
-import { toError } from "@oh-my-pi/pi-utils/type-guards";
+import { getSessionsDir } from "@lina-engine/utils/dirs";
+import { hasFsCode, isEacces, isEnoent, isEnotdir } from "@lina-engine/utils/fs-error";
+import * as logger from "@lina-engine/utils/logger";
+import { LRUCache } from "@lina-engine/utils/lru";
+import { parseJsonlLenient } from "@lina-engine/utils/stream";
+import { toError } from "@lina-engine/utils/type-guards";
 import {
 	parseSessionForkTrigger,
 	parseSessionOrigin,

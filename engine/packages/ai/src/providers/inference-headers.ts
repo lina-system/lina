@@ -1,9 +1,9 @@
 /** Shared inference request identity headers. */
 
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
-import { OPENAI_HEADERS } from "@oh-my-pi/pi-catalog/wire/codex";
-import { APP_NAME, APP_URL, USER_AGENT } from "@oh-my-pi/pi-utils";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import type { CatalogPolicyInputs } from "@lina-engine/catalog/types";
+import { OPENAI_HEADERS } from "@lina-engine/catalog/wire/codex";
+import { APP_NAME, APP_URL, USER_AGENT } from "@lina-engine/utils";
 
 /** Options controlling provider and protocol inference headers. */
 export interface InferenceHeaderOptions {

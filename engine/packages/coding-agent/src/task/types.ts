@@ -1,11 +1,11 @@
 import type { AgentSource } from "./task-details";
 export { TASK_SUBAGENT_PROGRESS_CHANNEL, TASK_SUBAGENT_LIFECYCLE_CHANNEL } from "./session-observer-registry";
 export type { SubagentProgressPayload, SubagentLifecyclePayload, SubagentRunEnd } from "./session-observer-registry";
-import { type BaseType, type FluentType, type } from "@oh-my-pi/omptype";
-import { $env, isRecord } from "@oh-my-pi/pi-utils";
+import { type BaseType, type FluentType, type } from "@lina-engine/schema";
+import { $env, isRecord } from "@lina-engine/utils";
 
-import type { Agent, AgentPreModelCallStop, AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import type { Tool } from "@oh-my-pi/pi-ai";
+import type { Agent, AgentPreModelCallStop, AgentToolResult } from "@lina-engine/agent-core";
+import type { Tool } from "@lina-engine/ai";
 import type { ServiceTierInheritSettingValue } from "../config/service-tier";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { AgentSessionEvent } from "../session/agent-session";

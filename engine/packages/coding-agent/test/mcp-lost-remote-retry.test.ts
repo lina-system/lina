@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { disposeLocalMcpHost } from "@oh-my-pi/pi-coding-agent/mcp/host/local";
-import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import type { McpConnectionStatusEvent } from "@oh-my-pi/pi-coding-agent/mcp/startup-events";
-import type { MCPTool } from "@oh-my-pi/pi-coding-agent/mcp/tool-bridge";
-import type { MCPHttpServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { disposeLocalMcpHost } from "@lina-engine/coding-agent/mcp/host/local";
+import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
+import type { McpConnectionStatusEvent } from "@lina-engine/coding-agent/mcp/startup-events";
+import type { MCPTool } from "@lina-engine/coding-agent/mcp/tool-bridge";
+import type { MCPHttpServerConfig } from "@lina-engine/coding-agent/mcp/types";
+import { TempDir } from "@lina-engine/utils";
 import { type FlakyHttpMcpServer, startFlakyHttpMcpServer } from "./fixtures/flaky-http-mcp";
 
 const GUARD_MS = 5_000;

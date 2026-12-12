@@ -2,47 +2,47 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { Effort } from "@lina-engine/catalog/effort";
 import {
 	disableProvider,
 	enableProvider,
 	getDisabledProviders,
 	isProviderEnabled,
 	setDisabledProviders,
-} from "@oh-my-pi/pi-coding-agent/capability";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { parseModelPattern } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { BeforeSubagentSpawnEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+} from "@lina-engine/coding-agent/capability";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { parseModelPattern } from "@lina-engine/coding-agent/config/model-resolver";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { BeforeSubagentSpawnEvent } from "@lina-engine/coding-agent/extensibility/extensions/types";
 import {
 	artifactsDirsFromRegistry,
 	resetRegisteredArtifactDirsForTests,
-} from "@oh-my-pi/pi-coding-agent/internal-urls/registry-helpers";
-import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
-import * as sdkModule from "@oh-my-pi/pi-coding-agent/sdk";
+} from "@lina-engine/coding-agent/internal-urls/registry-helpers";
+import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
+import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
+import * as sdkModule from "@lina-engine/coding-agent/sdk";
 
-import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
-import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
-import * as isolationRunner from "@oh-my-pi/pi-coding-agent/task/isolation-runner";
+import * as discoveryModule from "@lina-engine/coding-agent/task/discovery";
+import * as executorModule from "@lina-engine/coding-agent/task/executor";
+import * as isolationRunner from "@lina-engine/coding-agent/task/isolation-runner";
 import {
 	buildStructuredSubagentRecoveryHint,
 	resolveEffectiveSubagentPolicy,
 	runStructuredSubagent,
 	StructuredSubagentError,
 	type StructuredSubagentRequest,
-} from "@oh-my-pi/pi-coding-agent/task/structured-subagent";
-import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
-import type { SingleResult } from "@oh-my-pi/pi-coding-agent/task/task-details";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/task/structured-subagent";
+import type { AgentDefinition } from "@lina-engine/coding-agent/task/types";
+import type { SingleResult } from "@lina-engine/coding-agent/task/task-details";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { TempDir } from "@lina-engine/utils";
 import { liveAfterGc } from "../helpers/gc";
 
-import { cfgRetryModelFallback } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { cfgTaskEnableEffort } from "@oh-my-pi/pi-coding-agent/task/settings";
+import { cfgRetryModelFallback } from "@lina-engine/coding-agent/session/settings";
+import { cfgTaskEnableEffort } from "@lina-engine/coding-agent/task/settings";
 
 type Request = Partial<StructuredSubagentRequest>;
 type Config = Record<string, unknown>;

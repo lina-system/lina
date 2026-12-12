@@ -4,11 +4,11 @@
  * must not start a turn the assignment never reaches (#17587).
  */
 import { expect, it, vi } from "bun:test";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import { AgentRegistry, MAIN_AGENT_ID } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import type { ExtensionFactory } from "@lina-engine/coding-agent/extensibility/extensions";
+import { AgentRegistry, MAIN_AGENT_ID } from "@lina-engine/coding-agent/registry/agent-registry";
+import { runSubprocess } from "@lina-engine/coding-agent/task/executor";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { localSession } from "../helpers/local-session";
 import { quietWorkerSettings, useMockWorkspace } from "../helpers/Ucodingagen10";

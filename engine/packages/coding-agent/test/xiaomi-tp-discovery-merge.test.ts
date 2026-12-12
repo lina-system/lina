@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { Model } from "@oh-my-pi/pi-ai";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { invalidateCommandConfig } from "@oh-my-pi/pi-coding-agent/config/resolve-config-value";
-import { mergeDiscoveredModel } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import type { Model } from "@lina-engine/ai";
+import { buildModel } from "@lina-engine/catalog/build";
+import { invalidateCommandConfig } from "@lina-engine/coding-agent/config/resolve-config-value";
+import { mergeDiscoveredModel } from "@lina-engine/coding-agent/config/model-registry";
+import { TempDir } from "@lina-engine/utils";
 
 /**
  * Regression for the v15.2.4 tp- key bug: Xiaomi `tp-` token-plan keys discover models on

@@ -3,14 +3,14 @@ import { afterEach, beforeEach, type Mock, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai";
-import { clearCache as clearFsCache } from "@oh-my-pi/pi-coding-agent/capability/fs";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { reset as resetDiscoveryCache } from "@oh-my-pi/pi-coding-agent/discovery";
-import * as mcpClient from "@oh-my-pi/pi-coding-agent/mcp/client";
-import * as oauthFlow from "@oh-my-pi/pi-coding-agent/mcp/oauth-flow";
-import type { MCPStoredOAuthCredential } from "@oh-my-pi/pi-coding-agent/mcp/oauth-flow";
-import type { MCPConfigFile, MCPHttpServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/ai";
+import { clearCache as clearFsCache } from "@lina-engine/coding-agent/capability/fs";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { reset as resetDiscoveryCache } from "@lina-engine/coding-agent/discovery";
+import * as mcpClient from "@lina-engine/coding-agent/mcp/client";
+import * as oauthFlow from "@lina-engine/coding-agent/mcp/oauth-flow";
+import type { MCPStoredOAuthCredential } from "@lina-engine/coding-agent/mcp/oauth-flow";
+import type { MCPConfigFile, MCPHttpServerConfig } from "@lina-engine/coding-agent/mcp/types";
 import {
 	getConfigRootDir,
 	getMCPConfigPath,
@@ -18,7 +18,7 @@ import {
 	removeWithRetries,
 	setAgentDir,
 	setProjectDir,
-} from "@oh-my-pi/pi-utils";
+} from "@lina-engine/utils";
 import { restoreEnvValue } from "./settings-test-state";
 
 export const RAW_SERVER_URL = `https://\${MCP_HOST}/mcp`;

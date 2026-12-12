@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { instrumentedCompleteSimple } from "@oh-my-pi/pi-agent-core/telemetry";
-import type { OneshotRetryOptions } from "@oh-my-pi/pi-ai/oneshot-retry";
-import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai/types";
+import { instrumentedCompleteSimple } from "@lina-engine/agent-core/telemetry";
+import type { OneshotRetryOptions } from "@lina-engine/ai/oneshot-retry";
+import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from "@lina-engine/ai/types";
 import { createAssistantMessage } from "./helpers";
 
 // `instrumentedCompleteSimple` funnels every oneshot LLM call. A transient Anthropic failure resolves as a

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import * as vcs from "@oh-my-pi/pi-natives/vcs";
-import { $which, TempDir } from "@oh-my-pi/pi-utils";
+import * as vcs from "@lina-engine/natives/vcs";
+import { $which, TempDir } from "@lina-engine/utils";
 import { git } from "../helpers/ucodingagen14";
 
 const dirs: TempDir[] = [];

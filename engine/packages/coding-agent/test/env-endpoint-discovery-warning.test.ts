@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
 import { restoreEnvValue } from "./helpers/settings-test-state";
 

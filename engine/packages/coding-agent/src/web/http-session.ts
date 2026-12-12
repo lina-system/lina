@@ -1,8 +1,8 @@
 import * as net from "node:net";
-import type { FetchImpl } from "@oh-my-pi/pi-ai";
-import type { ReaderHeader, ReaderResponse } from "@oh-my-pi/pi-natives";
-import { errorMessage, sleepLong, untilAborted } from "@oh-my-pi/pi-utils";
-import { readBoundedBody } from "@oh-my-pi/pi-utils/bounded-json";
+import type { FetchImpl } from "@lina-engine/ai";
+import type { ReaderHeader, ReaderResponse } from "@lina-engine/natives";
+import { errorMessage, sleepLong, untilAborted } from "@lina-engine/utils";
+import { readBoundedBody } from "@lina-engine/utils/bounded-json";
 import { bareHost, isPrivateHostName, isPrivateIp, type Resolve, systemResolve } from "./private-address";
 
 const DEFAULT_TIMEOUT_MS = 20_000;

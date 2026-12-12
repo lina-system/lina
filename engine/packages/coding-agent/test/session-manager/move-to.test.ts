@@ -3,13 +3,13 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { FileEntry, SessionHeader } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import { closeSessionIndex } from "@oh-my-pi/pi-coding-agent/session/session-index";
-import { resolveResumableSession } from "@oh-my-pi/pi-coding-agent/session/session-listing";
-import { loadEntriesFromFile } from "@oh-my-pi/pi-coding-agent/session/session-loader";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { stripOuterDoubleQuotes } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
-import { getConfigRootDir, setAgentDir, spillFileName } from "@oh-my-pi/pi-utils";
+import type { FileEntry, SessionHeader } from "@lina-engine/coding-agent/session/session-entries";
+import { closeSessionIndex } from "@lina-engine/coding-agent/session/session-index";
+import { resolveResumableSession } from "@lina-engine/coding-agent/session/session-listing";
+import { loadEntriesFromFile } from "@lina-engine/coding-agent/session/session-loader";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { stripOuterDoubleQuotes } from "@lina-engine/coding-agent/tools/path-utils";
+import { getConfigRootDir, setAgentDir, spillFileName } from "@lina-engine/utils";
 import { makeAssistantMessage } from "./helpers";
 
 async function headerOf(file: string): Promise<SessionHeader | undefined> {

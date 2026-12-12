@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
 import {
 	clampThinkingLevelForModel,
 	defaultSupportedEffort,
@@ -9,8 +9,8 @@ import {
 	mapEffortToGoogleThinkingLevel,
 	minimumSupportedEffort,
 	requireSupportedEffort,
-} from "@oh-my-pi/pi-catalog/model-thinking";
-import type { Api, Model, ModelSpec, Provider, ThinkingConfig, ThinkingControlMode } from "@oh-my-pi/pi-catalog/types";
+} from "@lina-engine/catalog/model-thinking";
+import type { Api, Model, ModelSpec, Provider, ThinkingConfig, ThinkingControlMode } from "@lina-engine/catalog/types";
 
 type Extra = Partial<Pick<ModelSpec<Api>, "name" | "baseUrl" | "reasoning" | "compat" | "thinking" | "requestModelId">>;
 

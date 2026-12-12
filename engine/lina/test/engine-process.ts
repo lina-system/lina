@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, expect, onTestFinished } from "bun:test
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { readLines } from "@oh-my-pi/pi-utils/stream";
+import { readLines } from "@lina-engine/utils/stream";
 import { type ChatBody, outboundAtRecorder, type Recorder, startRecorder } from "./recorder";
 
 const CLI = path.join(import.meta.dir, "..", "bin.ts");

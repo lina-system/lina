@@ -1,11 +1,11 @@
 import { afterEach, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { createAgentSession } from "@lina-engine/coding-agent/sdk";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { TempDir } from "@lina-engine/utils";
 import { asGlobalFetch } from "../helpers/fetch-mock";
 import { bareSessionOptions } from "../helpers/session-dirs-3";
 

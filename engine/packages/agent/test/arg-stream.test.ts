@@ -1,10 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { agentLoop } from "@oh-my-pi/pi-agent-core/agent-loop";
-import type { AgentEvent, AgentTool } from "@oh-my-pi/pi-agent-core/types";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
+import { type } from "@lina-engine/schema";
+import { agentLoop } from "@lina-engine/agent-core/agent-loop";
+import type { AgentEvent, AgentTool } from "@lina-engine/agent-core/types";
+import type { AssistantMessage } from "@lina-engine/ai";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
 import { createAssistantMessage, createUserMessage } from "./helpers";
 import { toLlm } from "./helpers/uagent2";
 

@@ -11,7 +11,7 @@ import {
 	schemaNeedsDraft202012Upgrade,
 	tryEnforceStrictSchema,
 	upgradeJsonSchemaTo202012,
-} from "@oh-my-pi/pi-ai/utils/schema";
+} from "@lina-engine/ai/utils/schema";
 
 type Schema = Record<string, unknown>;
 type Case = [label: string, input: unknown, expected: unknown];

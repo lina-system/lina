@@ -1,23 +1,23 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { type } from "@oh-my-pi/omptype";
-import { type AgentTool, type AgentToolContext, type ToolApproval } from "@oh-my-pi/pi-agent-core";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { ExtensionRuntime } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
-import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
-import type { ExtensionUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
-import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import type { Tool, ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { BashTool } from "@oh-my-pi/pi-coding-agent/tools/bash";
+import { type } from "@lina-engine/schema";
+import { type AgentTool, type AgentToolContext, type ToolApproval } from "@lina-engine/agent-core";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { ExtensionRuntime } from "@lina-engine/coding-agent/extensibility/extensions/loader";
+import { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
+import type { ExtensionUIContext } from "@lina-engine/coding-agent/extensibility/extensions/types";
+import { ExtensionToolWrapper } from "@lina-engine/coding-agent/extensibility/extensions/wrapper";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import type { Tool, ToolSession } from "@lina-engine/coding-agent/tools";
+import { BashTool } from "@lina-engine/coding-agent/tools/bash";
 import {
 	dispatchToolCommand,
 	resolveToolCommand,
 	type ToolCommandState,
-} from "@oh-my-pi/pi-coding-agent/tools/tool-commands";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/tools/tool-commands";
+import { TempDir } from "@lina-engine/utils";
 import { noopContextActions, noopExtensionActions } from "../helpers/sdk-bare-session";
 import { toolSession, resultText } from "../helpers/Ucodingagen5";
 

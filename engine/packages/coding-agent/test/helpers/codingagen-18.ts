@@ -1,8 +1,8 @@
 import * as path from "node:path";
 import * as vm from "node:vm";
-import { $which } from "@oh-my-pi/pi-utils";
-import { type Document, parseHTML } from "@oh-my-pi/pi-utils/dom";
-import { Marked } from "@oh-my-pi/pi-utils/marked";
+import { $which } from "@lina-engine/utils";
+import { type Document, parseHTML } from "@lina-engine/utils/dom";
+import { Marked } from "@lina-engine/utils/marked";
 
 /** One NDJSON frame the Python eval runner writes to stdout. */
 export interface RunnerFrame {

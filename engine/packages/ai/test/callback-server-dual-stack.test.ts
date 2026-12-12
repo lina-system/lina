@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as os from "node:os";
-import type { OAuthCallbackFlowOptions } from "@oh-my-pi/pi-ai/registry/oauth/callback-server";
+import type { OAuthCallbackFlowOptions } from "@lina-engine/ai/registry/oauth/callback-server";
 import {
 	canBindIpv6Loopback,
 	freeLoopbackPort,

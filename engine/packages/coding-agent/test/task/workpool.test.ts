@@ -14,7 +14,7 @@ import type {
 } from "../../src/task/structured-subagent";
 import * as structured from "../../src/task/structured-subagent";
 import type { AgentDefinition } from "../../src/task/types";
-import type { SingleResult } from "@oh-my-pi/pi-coding-agent/task/task-details";
+import type { SingleResult } from "@lina-engine/coding-agent/task/task-details";
 import { WorkPool, WorkPoolRegistry } from "../../src/task/workpool";
 import type { ToolSession } from "../../src/tools";
 

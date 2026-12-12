@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
+import type { FetchImpl } from "@lina-engine/ai/types";
 import {
 	analyzeAuthError,
 	discoverOAuthEndpoints,
@@ -8,7 +8,7 @@ import {
 	fetchResourceMetadataScopes,
 	OAuthIssuerMismatchError,
 	rfc9728ProtectedResourceMetadataUrl,
-} from "@oh-my-pi/pi-coding-agent/mcp/oauth-discovery";
+} from "@lina-engine/coding-agent/mcp/oauth-discovery";
 import { type FetchInput, mockFetch } from "./helpers/fetch-mock";
 
 /** A fetch serving `table[url]` as JSON and 404 for anything else, recording every requested URL. */

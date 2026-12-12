@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { type AgentDefinition, TaskTool } from "@oh-my-pi/pi-coding-agent/task";
-import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { type AgentDefinition, TaskTool } from "@lina-engine/coding-agent/task";
+import * as discoveryModule from "@lina-engine/coding-agent/task/discovery";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
 
 const tagged = (name: string, selector: string): AgentDefinition => ({
 	name,

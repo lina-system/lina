@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { postmortem } from "@oh-my-pi/pi-utils";
+import { postmortem } from "@lina-engine/utils";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
 
 /** Runs `source` in a child Bun process, standing in for an embedding host; returns its exit code and stdout. */
@@ -19,7 +19,7 @@ describe("SDK import process ownership", () => {
 				process.exit(0);
 			});
 			// Dynamic import tests the host's process listener before the SDK dependency graph evaluates.
-			await import("@oh-my-pi/pi-catalog");
+			await import("@lina-engine/catalog");
 			process.kill(process.pid, "SIGTERM");
 		`);
 		expect(result).toEqual({ exitCode: 0, stdout: expect.stringContaining("host stopped cleanly") });
@@ -27,7 +27,7 @@ describe("SDK import process ownership", () => {
 
 	it("still runs registered cleanup when the embedding host exits", async () => {
 		const result = await runHost(`
-			const { postmortem } = await import("@oh-my-pi/pi-utils");
+			const { postmortem } = await import("@lina-engine/utils");
 			postmortem.register("host-probe", () => process.stdout.write("cleanup ran\\n"));
 			process.exit(0);
 		`);

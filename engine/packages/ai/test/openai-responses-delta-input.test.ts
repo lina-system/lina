@@ -1,13 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import type { ResponseInputItem } from "@oh-my-pi/pi-ai/providers/openai-responses-wire";
-import { buildResponsesDeltaInput } from "@oh-my-pi/pi-ai/providers/openai-shared";
+import type { ResponseInputItem } from "@lina-engine/ai/providers/openai-responses-wire";
+import { buildResponsesDeltaInput } from "@lina-engine/ai/providers/openai-shared";
 import {
 	kStreamingArgumentsDone,
 	kStreamingBlockIndex,
 	kStreamingBlockKind,
 	kStreamingLastParseLen,
 	kStreamingPartialJson,
-} from "@oh-my-pi/pi-ai/utils/block-symbols";
+} from "@lina-engine/ai/utils/block-symbols";
 
 // Stateful callers store the previous request/response through `structuredCloneJSON`, so the
 // baseline side is always symbol-free, while the live current input can still carry the

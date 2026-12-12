@@ -1,27 +1,27 @@
-import type { Api, AssistantMessage, ImageContent, Model } from "@oh-my-pi/pi-ai";
-import { renderDemotedThinking } from "@oh-my-pi/pi-ai/dialect/demotion";
+import type { Api, AssistantMessage, ImageContent, Model } from "@lina-engine/ai";
+import { renderDemotedThinking } from "@lina-engine/ai/dialect/demotion";
 import {
 	completionsDropsOwnThinking,
 	getReasoningOpaqueReplay,
 	isLiteLLMThinkingSignature,
-} from "@oh-my-pi/pi-ai/providers/openai-completions";
+} from "@lina-engine/ai/providers/openai-completions";
 import {
 	getNativeResponsesHistoryItems,
 	getReplayableNativeResponsesHistoryItems,
 	replaysNativeResponsesTurn,
-} from "@oh-my-pi/pi-ai/providers/openai-shared";
+} from "@lina-engine/ai/providers/openai-shared";
 import {
 	dropsForeignReasoningPayload,
 	isSameModelTurn,
 	shouldDropTruncatedThinkingOnlyAssistant,
-} from "@oh-my-pi/pi-ai/providers/transform-messages";
-import { parseReasoningDetailsSignature, replaysSignedReasoningText } from "@oh-my-pi/pi-ai/utils/reasoning-source";
-import { resolveImageTokenization, type ImageTokenization } from "@oh-my-pi/pi-catalog/compat/image-tokenization";
-import { resolveThinkingReplayTokens, type ThinkingReplayTokens } from "@oh-my-pi/pi-catalog/compat/thinking-replay";
-import type { ModelTokenizer } from "@oh-my-pi/pi-catalog/types";
-import * as natives from "@oh-my-pi/pi-natives";
-import { isRecord, materializeString, stringifyJson } from "@oh-my-pi/pi-utils";
-import { LRUCache } from "@oh-my-pi/pi-utils/lru";
+} from "@lina-engine/ai/providers/transform-messages";
+import { parseReasoningDetailsSignature, replaysSignedReasoningText } from "@lina-engine/ai/utils/reasoning-source";
+import { resolveImageTokenization, type ImageTokenization } from "@lina-engine/catalog/compat/image-tokenization";
+import { resolveThinkingReplayTokens, type ThinkingReplayTokens } from "@lina-engine/catalog/compat/thinking-replay";
+import type { ModelTokenizer } from "@lina-engine/catalog/types";
+import * as natives from "@lina-engine/natives";
+import { isRecord, materializeString, stringifyJson } from "@lina-engine/utils";
+import { LRUCache } from "@lina-engine/utils/lru";
 import { isEstimateCacheable, messageEstimateVersion } from "./compaction/message-cache";
 import { base64ImageSize, estimateImageTokens, type ImageDetail, type ImageSize } from "./image-tokens";
 import type { AgentMessage } from "./types";

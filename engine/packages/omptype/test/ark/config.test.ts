@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type } from "@oh-my-pi/omptype/ark";
+import { scope, type } from "@lina-engine/schema/ark";
 
 const writers = {
 	expected: (ctx: { description: string }) => `custom expected ${ctx.description}`,

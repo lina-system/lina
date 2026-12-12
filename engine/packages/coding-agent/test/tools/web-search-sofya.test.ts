@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import * as envApiKey from "@oh-my-pi/pi-ai/env-api-key";
-import { getSearchProvider } from "@oh-my-pi/pi-coding-agent/web/search/provider";
-import { searchSofya } from "@oh-my-pi/pi-coding-agent/web/search/providers/sofya";
+import * as envApiKey from "@lina-engine/ai/env-api-key";
+import { getSearchProvider } from "@lina-engine/coding-agent/web/search/provider";
+import { searchSofya } from "@lina-engine/coding-agent/web/search/providers/sofya";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { captureJson, searchFixture, type SearchRequest } from "../helpers/ucodingagen7";
 

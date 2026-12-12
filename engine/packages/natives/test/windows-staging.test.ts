@@ -18,7 +18,7 @@ import {
 import packageJson from "../package.json" with { type: "json" };
 import { useTempDirs } from "./helpers/tnatives1";
 
-const winNodeModulesNativeDir = "C:\\Users\\Admin\\node_modules\\@oh-my-pi\\pi-natives\\native";
+const winNodeModulesNativeDir = "C:\\Users\\Admin\\node_modules\\@lina-engine\\natives\\native";
 const tempDir = useTempDirs();
 
 describe("windows native addon staging", () => {
@@ -29,8 +29,8 @@ describe("windows native addon staging", () => {
 		// The embedded-addon extractor already populates versionedDir.
 		["a Windows compiled binary", "win32", true, winNodeModulesNativeDir, false],
 		// bun's atomic rename works elsewhere.
-		["linux", "linux", false, "/home/u/proj/node_modules/@oh-my-pi/pi-natives/native", false],
-		["darwin", "darwin", false, "/home/u/proj/node_modules/@oh-my-pi/pi-natives/native", false],
+		["linux", "linux", false, "/home/u/proj/node_modules/@lina-engine/natives/native", false],
+		["darwin", "darwin", false, "/home/u/proj/node_modules/@lina-engine/natives/native", false],
 	] as const)("staging for %s: %p", (_label, platform, isCompiledBinary, nativeDir, stage) => {
 		expect(shouldStageNodeModulesAddon({ platform, isCompiledBinary, nativeDir })).toBe(stage);
 	});
@@ -38,7 +38,7 @@ describe("windows native addon staging", () => {
 	it("probes staged candidates first, then the leaf package, then core nativeDir, never user data", () => {
 		const versionedDir = "C:\\Users\\Admin\\.omp\\natives\\15.0.1";
 		const userDataDir = "C:\\Users\\Admin\\AppData\\Local\\omp";
-		const leafPackageDir = "C:\\Users\\Admin\\node_modules\\@oh-my-pi\\pi-natives-win32-x64";
+		const leafPackageDir = "C:\\Users\\Admin\\node_modules\\@lina-engine\\natives-win32-x64";
 		const execDir = "C:\\Users\\Admin\\node_modules\\.bin";
 		const resolve = (leaf?: string) =>
 			resolveLoaderCandidates({
@@ -61,12 +61,12 @@ describe("windows native addon staging", () => {
 	});
 
 	it("classifies only Windows node_modules paths case-insensitively", () => {
-		const leafPackageDir = "/tmp/node_modules/@oh-my-pi/pi-natives-darwin-arm64";
-		const uppercaseNativeDir = "/tmp/NODE_MODULES/@oh-my-pi/pi-natives/native";
+		const leafPackageDir = "/tmp/node_modules/@lina-engine/natives-darwin-arm64";
+		const uppercaseNativeDir = "/tmp/NODE_MODULES/@lina-engine/natives/native";
 		const context = (platform: string, nativeDir: string) =>
 			initLoaderContext({ platform, isCompiledBinary: false, nativeDir, leafPackageDir });
 		const workspace = context("linux", "/tmp/oh-my-pi/packages/natives/native");
-		const installed = context("linux", "/tmp/node_modules/@oh-my-pi/pi-natives/native");
+		const installed = context("linux", "/tmp/node_modules/@lina-engine/natives/native");
 		const uppercaseWorkspace = context("linux", uppercaseNativeDir);
 		const uppercaseWindowsInstall = context("win32", uppercaseNativeDir);
 		const leafCandidate = path.join(leafPackageDir, installed.addonFilename);

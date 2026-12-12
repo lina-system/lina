@@ -1,5 +1,5 @@
 import { expect, it, mock } from "bun:test";
-import { lastDispatchOrigin, transportFetch } from "@oh-my-pi/pi-ai/utils/transport-fetch";
+import { lastDispatchOrigin, transportFetch } from "@lina-engine/ai/utils/transport-fetch";
 import { modelFixture } from "./helpers/uai9";
 
 function transportFixture(id: string, onAdmit: () => void) {

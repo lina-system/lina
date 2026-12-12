@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { jsonSchemaToTypeScript, toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
+import { type } from "@lina-engine/schema";
+import { jsonSchemaToTypeScript, toolWireSchema } from "@lina-engine/ai/utils/schema";
 
 describe("jsonSchemaToTypeScript", () => {
 	it("renders field descriptions, optionality, literals, collections and nullable values", () => {

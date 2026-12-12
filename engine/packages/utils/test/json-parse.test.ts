@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { classifyJsonPrefix, parseJsonWithRepair, parseStreamingJson, repairJson } from "@oh-my-pi/pi-utils/json-parse";
+import { classifyJsonPrefix, parseJsonWithRepair, parseStreamingJson, repairJson } from "@lina-engine/utils/json-parse";
 
 it.each([
 	[

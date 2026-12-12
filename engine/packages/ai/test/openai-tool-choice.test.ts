@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
-import type { Context, Message, Model, ModelSpec, Tool, ToolChoice } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import * as piUtils from "@oh-my-pi/pi-utils";
+import { type } from "@lina-engine/schema";
+import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
+import type { Context, Message, Model, ModelSpec, Tool, ToolChoice } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import * as piUtils from "@lina-engine/utils";
 import { type Body, capturePayload } from "./helpers/tai12";
 
 const tool = (name: string, parameters: Tool["parameters"] = type({ text: "string" })): Tool => ({

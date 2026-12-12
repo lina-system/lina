@@ -3,26 +3,26 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, test, vi } from
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Api, FetchImpl, Model } from "@oh-my-pi/pi-ai";
-import type { OAuthCredentials } from "@oh-my-pi/pi-ai/oauth/types";
-import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import { resolveOpenAIRequestSetup } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
-import * as bundledReferences from "@oh-my-pi/pi-catalog/identity/bundled";
-import { buildModelReferenceIndex } from "@oh-my-pi/pi-catalog/identity/reference";
-import { writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
-import { fingerprintStaticModels } from "@oh-my-pi/pi-catalog/model-manager";
-import { getBundledModel, getBundledModels } from "@oh-my-pi/pi-catalog/models";
+import type { Api, FetchImpl, Model } from "@lina-engine/ai";
+import type { OAuthCredentials } from "@lina-engine/ai/oauth/types";
+import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import { resolveOpenAIRequestSetup } from "@lina-engine/ai/providers/openai-shared";
+import { streamSimple } from "@lina-engine/ai/stream";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort, THINKING_EFFORTS } from "@lina-engine/catalog/effort";
+import * as bundledReferences from "@lina-engine/catalog/identity/bundled";
+import { buildModelReferenceIndex } from "@lina-engine/catalog/identity/reference";
+import { writeModelCache } from "@lina-engine/catalog/model-cache";
+import { fingerprintStaticModels } from "@lina-engine/catalog/model-manager";
+import { getBundledModel, getBundledModels } from "@lina-engine/catalog/models";
 import {
 	cursorModelManagerOptions,
 	resolveModelCacheProviderId,
 	resolveOllamaModelCacheProviderId,
-} from "@oh-my-pi/pi-catalog/provider-models";
-import type { ModelKind, ModelSpec, OpenAICompat } from "@oh-my-pi/pi-catalog/types";
-import { CODEX_CLIENT_VERSION } from "@oh-my-pi/pi-catalog/wire/codex";
-import { encodeKiroCredential } from "@oh-my-pi/pi-catalog/wire/kiro";
+} from "@lina-engine/catalog/provider-models";
+import type { ModelKind, ModelSpec, OpenAICompat } from "@lina-engine/catalog/types";
+import { CODEX_CLIENT_VERSION } from "@lina-engine/catalog/wire/codex";
+import { encodeKiroCredential } from "@lina-engine/catalog/wire/kiro";
 import {
 	DISCOVERY_DEFAULT_CONTEXT_WINDOW,
 	type DiscoveryProviderConfig,
@@ -32,14 +32,14 @@ import {
 	discoverOpenAIModelsList,
 	discoverProxyModels,
 	discoveryProbeTimeoutMs,
-} from "@oh-my-pi/pi-coding-agent/config/model-discovery";
-import { kNoAuth, ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { resolveCliModel } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { ProviderDiscoverySchema } from "@oh-my-pi/pi-coding-agent/config/models-config-schema";
-import { resetSettingsForTest } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { resolveDialect } from "@oh-my-pi/pi-coding-agent/sdk";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { logger, removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/config/model-discovery";
+import { kNoAuth, ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { resolveCliModel } from "@lina-engine/coding-agent/config/model-resolver";
+import { ProviderDiscoverySchema } from "@lina-engine/coding-agent/config/models-config-schema";
+import { resetSettingsForTest } from "@lina-engine/coding-agent/config/settings";
+import { resolveDialect } from "@lina-engine/coding-agent/sdk";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { logger, removeSyncWithRetries, Snowflake } from "@lina-engine/utils";
 
 type Json = Record<string, unknown>;
 interface FetchCall {

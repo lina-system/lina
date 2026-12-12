@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { stream } from "@oh-my-pi/pi-ai/stream";
+import { stream } from "@lina-engine/ai/stream";
 import type {
 	AnthropicServerToolContent,
 	AssistantMessage,
@@ -10,11 +10,11 @@ import type {
 	TextContent,
 	ThinkingContent,
 	ToolCall,
-} from "@oh-my-pi/pi-ai/types";
-import { getStreamingPartialJson, setStreamingPartialJson } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { wrapLeakedThinkingStream } from "@oh-my-pi/pi-ai/utils/leaked-thinking-stream";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+} from "@lina-engine/ai/types";
+import { getStreamingPartialJson, setStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { wrapLeakedThinkingStream } from "@lina-engine/ai/utils/leaked-thinking-stream";
+import { buildModel } from "@lina-engine/catalog/build";
 import { withOfficialAnthropicEndpoint } from "./helpers";
 import { sseResponse } from "./helpers/tai12";
 

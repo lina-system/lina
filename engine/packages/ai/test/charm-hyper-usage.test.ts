@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { resolveUsedFraction, type UsageFetchParams } from "@oh-my-pi/pi-ai/usage";
-import { charmHyperUsageProvider } from "@oh-my-pi/pi-ai/usage/charm-hyper";
+import { resolveUsedFraction, type UsageFetchParams } from "@lina-engine/ai/usage";
+import { charmHyperUsageProvider } from "@lina-engine/ai/usage/charm-hyper";
 import { recordingFetch } from "./helpers/tai12";
 
 const credential: UsageFetchParams["credential"] = { type: "api_key", apiKey: "sk-hyper-test-key" };

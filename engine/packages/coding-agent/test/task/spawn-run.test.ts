@@ -5,9 +5,9 @@
  * progress update and the owner's progress closures live as long as the signal.
  */
 import { expect, it } from "bun:test";
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { SpawnRun } from "@oh-my-pi/pi-coding-agent/task/spawn-run";
-import type { TaskToolDetails } from "@oh-my-pi/pi-coding-agent/task/task-details";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import { SpawnRun } from "@lina-engine/coding-agent/task/spawn-run";
+import type { TaskToolDetails } from "@lina-engine/coding-agent/task/task-details";
 import { liveAfterGc } from "../helpers/gc";
 
 const permit = { acquire: async () => {}, release: () => {} };

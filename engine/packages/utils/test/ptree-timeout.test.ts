@@ -2,7 +2,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Process, ProcessStatus } from "@oh-my-pi/pi-natives";
+import { Process, ProcessStatus } from "@lina-engine/natives";
 import {
 	AbortError,
 	ChildProcess,
@@ -11,7 +11,7 @@ import {
 	NonZeroExitError,
 	spawn,
 	TimeoutError,
-} from "@oh-my-pi/pi-utils/ptree";
+} from "@lina-engine/utils/ptree";
 
 // LINA: the test written `test(` is skipped on GitHub's hosted runners only (the engine lane sets LINA_HOSTED_RUNNER):
 // an abort's grace is 1 s, and under load the shell's trap did not write its marker inside it one run in a few (#355).

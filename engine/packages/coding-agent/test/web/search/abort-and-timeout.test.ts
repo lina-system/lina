@@ -12,25 +12,25 @@
  * helper itself is exercised directly.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { AuthStorage, FetchImpl } from "@oh-my-pi/pi-ai";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import type { AuthStorage, FetchImpl } from "@lina-engine/ai";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
 import {
 	cfgProvidersWebSearchTimeoutSeconds,
 	cfgRetryFallbackChains,
-} from "@oh-my-pi/pi-coding-agent/session/settings";
-import { ToolAbortError } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
-import { runSearchQuery } from "@oh-my-pi/pi-coding-agent/web/search";
-import * as provider from "@oh-my-pi/pi-coding-agent/web/search/provider";
-import { searchAnthropic } from "@oh-my-pi/pi-coding-agent/web/search/providers/anthropic";
-import type { SearchParams } from "@oh-my-pi/pi-coding-agent/web/search/providers/base";
-import { searchBrave } from "@oh-my-pi/pi-coding-agent/web/search/providers/brave";
-import { withHardTimeout } from "@oh-my-pi/pi-coding-agent/web/search/providers/utils";
+} from "@lina-engine/coding-agent/session/settings";
+import { ToolAbortError } from "@lina-engine/coding-agent/tools/tool-errors";
+import { runSearchQuery } from "@lina-engine/coding-agent/web/search";
+import * as provider from "@lina-engine/coding-agent/web/search/provider";
+import { searchAnthropic } from "@lina-engine/coding-agent/web/search/providers/anthropic";
+import type { SearchParams } from "@lina-engine/coding-agent/web/search/providers/base";
+import { searchBrave } from "@lina-engine/coding-agent/web/search/providers/brave";
+import { withHardTimeout } from "@lina-engine/coding-agent/web/search/providers/utils";
 import {
 	type SearchProviderId,
 	SearchProviderError,
 	type SearchResponse,
-} from "@oh-my-pi/pi-coding-agent/web/search/types";
+} from "@lina-engine/coding-agent/web/search/types";
 import { createInMemoryAuthStorage } from "../../helpers/agent-session-setup";
 
 const openAuthStorages: AuthStorage[] = [];

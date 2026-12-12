@@ -8,9 +8,9 @@ import {
 	type MCPConnectOptions,
 	subscribeToResources,
 	unsubscribeFromResources,
-} from "@oh-my-pi/pi-coding-agent/mcp/client";
-import { type MCPElicitRequest, MCPMeta } from "@oh-my-pi/pi-coding-agent/mcp/protocol";
-import type { MCPElicitHandler } from "@oh-my-pi/pi-coding-agent/mcp/types";
+} from "@lina-engine/coding-agent/mcp/client";
+import { type MCPElicitRequest, MCPMeta } from "@lina-engine/coding-agent/mcp/protocol";
+import type { MCPElicitHandler } from "@lina-engine/coding-agent/mcp/types";
 import { rejectionOf } from "../helpers/rejection";
 import { FakeHost, type FakeTunnel, type Message, metaOf, paramsOf, settled } from "./link-fake-host";
 

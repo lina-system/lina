@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { parseCopilotUsageFrame } from "@oh-my-pi/pi-ai/providers/github-copilot-billing";
-import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
-import { resolveOpenAIRequestSetup } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import type { Context } from "@oh-my-pi/pi-ai/types";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import { parseCopilotUsageFrame } from "@lina-engine/ai/providers/github-copilot-billing";
+import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
+import { resolveOpenAIRequestSetup } from "@lina-engine/ai/providers/openai-shared";
+import type { Context } from "@lina-engine/ai/types";
 import {
 	rememberCopilotTokenBilling,
 	resetCopilotTokenBillingForTesting,
-} from "@oh-my-pi/pi-catalog/wire/github-copilot";
+} from "@lina-engine/catalog/wire/github-copilot";
 import { captureFetch, copilotModel, jsonResponse, sse } from "./helpers/tai10-copilot";
 
 // The billing-mode map is process-wide and other files write to it. Forget only the tokens this file uses,

@@ -1,17 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Api, AssistantMessage, Message, Model, Tool, ToolCall } from "@oh-my-pi/pi-ai";
-import * as ai from "@oh-my-pi/pi-ai";
-import type { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { EditTool, magicEditSchema } from "@oh-my-pi/pi-coding-agent/edit";
-import { applyDescribedChange, parseMagicInput } from "@oh-my-pi/pi-coding-agent/edit/magic";
-import { applyReplace, readBufferLines } from "@oh-my-pi/pi-coding-agent/edit/magic-tools";
-import { fileViews } from "@oh-my-pi/pi-coding-agent/edit/magic-view";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import type { Api, AssistantMessage, Message, Model, Tool, ToolCall } from "@lina-engine/ai";
+import * as ai from "@lina-engine/ai";
+import type { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { EditTool, magicEditSchema } from "@lina-engine/coding-agent/edit";
+import { applyDescribedChange, parseMagicInput } from "@lina-engine/coding-agent/edit/magic";
+import { applyReplace, readBufferLines } from "@lina-engine/coding-agent/edit/magic-tools";
+import { fileViews } from "@lina-engine/coding-agent/edit/magic-view";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
 import { initWorktreeFixture } from "./helpers/git-worktree";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { TempDir } from "@lina-engine/utils";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 import { rejectionOf } from "./helpers/rejection";
 

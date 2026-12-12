@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { clearCache as clearFsCache } from "@oh-my-pi/pi-coding-agent/capability/fs";
-import { loadAllMCPConfigs } from "@oh-my-pi/pi-coding-agent/mcp/config";
+import { clearCache as clearFsCache } from "@lina-engine/coding-agent/capability/fs";
+import { loadAllMCPConfigs } from "@lina-engine/coding-agent/mcp/config";
 import { useMcpConfigFixture } from "./helpers/Ucodingagen29";
 
 const OTHER_PLATFORM: NodeJS.Platform = process.platform === "win32" ? "linux" : "win32";

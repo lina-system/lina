@@ -1,11 +1,11 @@
-import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
+import { authPolicyFor } from "@lina-engine/catalog/compat/auth";
 import {
 	discoverGitHubCopilotAccount,
 	parseGitHubCopilotApiKey,
 	rememberCopilotTokenBilling,
 	resolveCopilotTokenBilling,
-} from "@oh-my-pi/pi-catalog/wire/github-copilot";
-import { $pickenv, logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/wire/github-copilot";
+import { $pickenv, logger } from "@lina-engine/utils";
 import { getEnvApiKey } from "../env-api-key";
 import * as AIError from "../error";
 import type { OAuthCredentials } from "../registry/oauth/types";

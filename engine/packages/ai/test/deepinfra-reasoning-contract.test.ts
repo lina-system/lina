@@ -1,7 +1,7 @@
 // Wire regression from oh-my-pi#9522: the DeepInfra host, not the client, applies DeepSeek's dialect.
 import { expect, it } from "bun:test";
-import { convertMessages } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import type { AssistantMessage, ToolCall } from "@oh-my-pi/pi-ai/types";
+import { convertMessages } from "@lina-engine/ai/providers/openai-completions";
+import type { AssistantMessage, ToolCall } from "@lina-engine/ai/types";
 import { assistantMessage } from "./helpers/tai8";
 import { scriptedChat, testModel } from "./helpers/uai7";
 

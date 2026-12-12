@@ -1,18 +1,18 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
-import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import { writeModelCache } from "@lina-engine/catalog/model-cache";
+import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
 import {
 	googleModelManagerOptions,
 	googleVertexModelManagerOptions,
-} from "@oh-my-pi/pi-catalog/provider-models/google";
+} from "@lina-engine/catalog/provider-models/google";
 import {
 	MODELS_DEV_PROVIDER_DESCRIPTORS,
 	mapModelsDevToModels,
-} from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import type { Api, Model } from "@oh-my-pi/pi-catalog/types";
+} from "@lina-engine/catalog/provider-models/openai-compat";
+import type { Api, Model } from "@lina-engine/catalog/types";
 import { spec, withTempDir } from "./helpers/ucatalog2";
 
 const VERTEX = "https://{location}-aiplatform.googleapis.com";

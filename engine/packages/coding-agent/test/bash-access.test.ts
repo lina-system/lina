@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { executeBash } from "@oh-my-pi/pi-coding-agent/exec/bash-executor";
-import { InternalUrlFilesystem } from "@oh-my-pi/pi-coding-agent/internal-urls/url-filesystem";
-import { BashRunAccess } from "@oh-my-pi/pi-coding-agent/tools/bash-access";
-import type { EditToolDetails } from "@oh-my-pi/pi-coding-agent/tools/details/edit";
-import { FileChanges } from "@oh-my-pi/pi-coding-agent/tools/file-changes";
+import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
+import { executeBash } from "@lina-engine/coding-agent/exec/bash-executor";
+import { InternalUrlFilesystem } from "@lina-engine/coding-agent/internal-urls/url-filesystem";
+import { BashRunAccess } from "@lina-engine/coding-agent/tools/bash-access";
+import type { EditToolDetails } from "@lina-engine/coding-agent/tools/details/edit";
+import { FileChanges } from "@lina-engine/coding-agent/tools/file-changes";
 import { cleanupTempDirs, commitFiles, initRepo, tempDir } from "./helpers/tcodingagen38";
 import { trackedFilesPrefix } from "./helpers/tracked-files";
 

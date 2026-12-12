@@ -1,17 +1,17 @@
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import type { AgentMessage } from "@lina-engine/agent-core";
 import { customMessageEntryMessage, isUserRequestEntry, textContent } from "./transcript/transcript-entry";
 import {
 	canReplayRemoteCompaction,
 	getAnthropicCompactionPayload,
 	isTurnStartEntry,
-} from "@oh-my-pi/pi-agent-core/compaction";
+} from "@lina-engine/agent-core/compaction";
 import {
 	coerceServiceTierByFamily,
 	type Model,
 	type OpenAIResponsesHistoryPayload,
 	type ServiceTierByFamily,
-} from "@oh-my-pi/pi-ai";
-import { isRecord } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai";
+import { isRecord } from "@lina-engine/utils";
 import {
 	createBranchSummaryMessage,
 	createCompactionSummaryMessage,

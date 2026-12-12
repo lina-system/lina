@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import * as AIError from "@oh-my-pi/pi-ai/error";
+import * as AIError from "@lina-engine/ai/error";
 
 it("does not retry a context overflow because the diagnostic filename contains 503", () => {
 	const detail =

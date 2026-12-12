@@ -1,5 +1,5 @@
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import type { ImageContent, TextContent } from "@oh-my-pi/pi-ai";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import type { ImageContent, TextContent } from "@lina-engine/ai";
 import type { OutputSummary, TruncationResult } from "./streaming-output";
 import type { MinimizedMeta, OutputMeta } from "./output-meta-format";
 import type { LimitsInput, TruncationMetaInput, TruncationSummaryOptions } from "./output-meta";

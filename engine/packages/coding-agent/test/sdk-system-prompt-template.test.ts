@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { resolveDelegationBias } from "@oh-my-pi/pi-catalog/compat/delegation";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { CreateAgentSessionOptions } from "@oh-my-pi/pi-coding-agent/sdk";
-import { buildSessionContextView } from "@oh-my-pi/pi-coding-agent/session/context-view";
-import { cfgSystemPromptTemplates } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { CONFIG_DIR_NAME, getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
+import { resolveDelegationBias } from "@lina-engine/catalog/compat/delegation";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { CreateAgentSessionOptions } from "@lina-engine/coding-agent/sdk";
+import { buildSessionContextView } from "@lina-engine/coding-agent/session/context-view";
+import { cfgSystemPromptTemplates } from "@lina-engine/coding-agent/session/settings";
+import { CONFIG_DIR_NAME, getAgentDir, setAgentDir } from "@lina-engine/utils";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
 
 const MALFORMED = "{% if eagerTasks %}";

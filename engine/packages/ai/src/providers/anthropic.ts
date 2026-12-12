@@ -3,16 +3,16 @@ import {
 	isAnthropicSigningProxyUrl,
 	isOfficialAnthropicApiUrl,
 	resolveAnthropicApiVersion,
-} from "@oh-my-pi/pi-catalog/compat/anthropic";
-import { isKimiCodeEndpoint } from "@oh-my-pi/pi-catalog/compat/kimi-code";
-import { hostMatchesUrl, isVertexRawPredictUrl, modelMatchesHost } from "@oh-my-pi/pi-catalog/hosts";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { mapEffortToAnthropicAdaptiveEffort } from "@oh-my-pi/pi-catalog/model-thinking";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import { calculateCost, getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@oh-my-pi/pi-catalog/wire/github-copilot";
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
+} from "@lina-engine/catalog/compat/anthropic";
+import { isKimiCodeEndpoint } from "@lina-engine/catalog/compat/kimi-code";
+import { hostMatchesUrl, isVertexRawPredictUrl, modelMatchesHost } from "@lina-engine/catalog/hosts";
+import type { Effort } from "@lina-engine/catalog/effort";
+import { mapEffortToAnthropicAdaptiveEffort } from "@lina-engine/catalog/model-thinking";
+import { buildModel } from "@lina-engine/catalog/build";
+import type { ModelSpec } from "@lina-engine/catalog/types";
+import { calculateCost, getBundledModel } from "@lina-engine/catalog/models";
+import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@lina-engine/catalog/wire/github-copilot";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
 import {
 	$env,
 	$flag,
@@ -20,7 +20,7 @@ import {
 	parseJsonWithRepair,
 	parseStreamingJsonThrottled,
 	readSseEvents,
-} from "@oh-my-pi/pi-utils";
+} from "@lina-engine/utils";
 import { NO_AUTH_SENTINEL } from "../auth-retry";
 import { renderDemotedThinking } from "../dialect/demotion";
 import * as AIError from "../error";

@@ -1,6 +1,6 @@
-import type { Api, AssistantMessage, FetchImpl, Model, ModelSpec } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { COPILOT_API_HEADERS } from "@oh-my-pi/pi-catalog/wire/github-copilot";
+import type { Api, AssistantMessage, FetchImpl, Model, ModelSpec } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { COPILOT_API_HEADERS } from "@lina-engine/catalog/wire/github-copilot";
 
 /** One request seen by {@link captureFetch}. */
 export interface WireRequest {

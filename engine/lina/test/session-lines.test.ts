@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
+import { getAgentDir, setAgentDir } from "@lina-engine/utils";
 import { SessionManager } from "../../packages/coding-agent/src/session/session-manager";
 import type { EngineFrame } from "../frames";
 import { FrameSessionStorage } from "../session-lines";

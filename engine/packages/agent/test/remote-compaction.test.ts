@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { ThinkingLevel, Tokenizer } from "@oh-my-pi/pi-agent-core";
+import { ThinkingLevel, Tokenizer } from "@lina-engine/agent-core";
 import {
 	type CompactionPreparation,
 	compact,
@@ -11,7 +11,7 @@ import {
 	prepareCompaction,
 	type SessionEntry,
 	type SummaryOptions,
-} from "@oh-my-pi/pi-agent-core/compaction";
+} from "@lina-engine/agent-core/compaction";
 import {
 	buildCompactionV2Request,
 	buildOpenAiNativeHistory,
@@ -24,10 +24,10 @@ import {
 	shouldUseCompactionV2Streaming,
 	shouldUseOpenAiRemoteCompaction,
 	trimRemoteCompactionInputToContextWindow,
-} from "@oh-my-pi/pi-agent-core/compaction/openai";
-import * as ai from "@oh-my-pi/pi-ai";
-import { NO_AUTH_SENTINEL } from "@oh-my-pi/pi-ai/auth-retry";
-import * as AIError from "@oh-my-pi/pi-ai/error";
+} from "@lina-engine/agent-core/compaction/openai";
+import * as ai from "@lina-engine/ai";
+import { NO_AUTH_SENTINEL } from "@lina-engine/ai/auth-retry";
+import * as AIError from "@lina-engine/ai/error";
 import type {
 	AssistantMessage,
 	FetchImpl,
@@ -36,12 +36,12 @@ import type {
 	SimpleStreamOptions,
 	ToolResultMessage,
 	UserMessage,
-} from "@oh-my-pi/pi-ai/types";
-import { __resetProxyCache } from "@oh-my-pi/pi-ai/utils/proxy";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import type { Api, ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import * as piUtils from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai/types";
+import { __resetProxyCache } from "@lina-engine/ai/utils/proxy";
+import { buildModel } from "@lina-engine/catalog/build";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import type { Api, ModelSpec } from "@lina-engine/catalog/types";
+import * as piUtils from "@lina-engine/utils";
 
 const { isRecord } = piUtils;
 const TEST_INSTALLATION_ID = "00000000-0000-4000-8000-000000000001";

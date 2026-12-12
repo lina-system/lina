@@ -1,4 +1,4 @@
-import type { RichTextAtom, RichTextPart } from "@oh-my-pi/pi-wire";
+import type { RichTextAtom, RichTextPart } from "@lina-engine/wire";
 import { allowsSkillTokens, isLocalExecutionDraft, SKILL_TOKEN_RE } from "../extensibility/skill-tokens";
 import { MODEL_MENTION_RE, resolveModelMentionToken } from "../session/model-mention-syntax";
 

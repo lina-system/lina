@@ -10,7 +10,7 @@ import {
 	diffWords,
 	type PatchHunk,
 	structuredPatchHunks,
-} from "@oh-my-pi/pi-natives";
+} from "@lina-engine/natives";
 import { useTempDirs } from "./helpers/tnatives1";
 
 const tempDir = useTempDirs();

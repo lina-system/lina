@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
 	MODELS_DEV_PROVIDER_DESCRIPTORS,
 	mapModelsDevToModels,
-} from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+} from "@lina-engine/catalog/provider-models/openai-compat";
 
 const descriptors = (...ids: string[]) => MODELS_DEV_PROVIDER_DESCRIPTORS.filter(d => ids.includes(d.providerId));
 const OPENROUTER = {

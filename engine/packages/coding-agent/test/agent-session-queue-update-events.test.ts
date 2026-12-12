@@ -3,10 +3,10 @@
  * whenever the displayable steering/follow-up queue actually changes, and never repeats an unchanged snapshot.
  */
 import { afterEach, describe, expect, it } from "bun:test";
-import type { Context, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
-import type { MockHandler, MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
+import type { Context, SimpleStreamOptions } from "@lina-engine/ai";
+import type { MockHandler, MockResponse } from "@lina-engine/ai/providers/mock";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
 import { createTestSession, disposeTestSessions } from "./helpers/t-agent-session-7";
 
 interface QueueSnapshot {

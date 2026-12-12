@@ -3,8 +3,8 @@ import {
 	isInvalidThinkingSignatureError,
 	isThinkingPrefixBindingError,
 	maybeAddReplayUnsignedThinkingHint,
-} from "@oh-my-pi/pi-ai/providers/anthropic";
-import type { ModelSpec } from "@oh-my-pi/pi-ai/types";
+} from "@lina-engine/ai/providers/anthropic";
+import type { ModelSpec } from "@lina-engine/ai/types";
 import { testModel } from "./helpers/uai2";
 
 /**

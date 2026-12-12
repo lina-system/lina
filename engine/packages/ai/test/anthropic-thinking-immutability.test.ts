@@ -1,9 +1,9 @@
 import { assistant as replayedAssistant } from "./helpers/tai7";
 import { testModel } from "./helpers/uai2";
 import { describe, expect, it } from "bun:test";
-import { convertAnthropicMessages } from "@oh-my-pi/pi-ai/providers/anthropic";
-import type { AssistantMessage, Model, UserMessage } from "@oh-my-pi/pi-ai/types";
-import { removeDsmlToolMarkupLeak } from "@oh-my-pi/pi-ai/utils/dsml-leak";
+import { convertAnthropicMessages } from "@lina-engine/ai/providers/anthropic";
+import type { AssistantMessage, Model, UserMessage } from "@lina-engine/ai/types";
+import { removeDsmlToolMarkupLeak } from "@lina-engine/ai/utils/dsml-leak";
 
 const model: Model<"anthropic-messages"> = testModel("anthropic-messages", "anthropic", "claude-sonnet-4-6", {
 	name: "Claude Sonnet 4.6",

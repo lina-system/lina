@@ -2,8 +2,8 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import type { MCPStdioServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
+import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
+import type { MCPStdioServerConfig } from "@lina-engine/coding-agent/mcp/types";
 
 async function resolvedEnv(config: Omit<MCPStdioServerConfig, "type" | "command">) {
 	const resolved = await new MCPManager(process.cwd()).prepareConfig({ type: "stdio", command: "server", ...config });

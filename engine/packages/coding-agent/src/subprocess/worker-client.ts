@@ -15,8 +15,8 @@ import {
 	stripWindowsExtendedLengthPathPrefix,
 	WhichCachePolicy,
 	workerHostEntry,
-} from "@oh-my-pi/pi-utils";
-import { stripGitRepoLocationEnv } from "@oh-my-pi/pi-utils/env";
+} from "@lina-engine/utils";
+import { stripGitRepoLocationEnv } from "@lina-engine/utils/env";
 import type { Subprocess } from "bun";
 
 /**

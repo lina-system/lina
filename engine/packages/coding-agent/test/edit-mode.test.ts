@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgEditFuzzyMatch, cfgEditMode, cfgEditModelVariants } from "@oh-my-pi/pi-coding-agent/edit/settings";
-import { type EditMode } from "@oh-my-pi/pi-coding-agent/tools/details/edit";
-import { resolveEditMode } from "@oh-my-pi/pi-coding-agent/utils/edit-mode";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { cfgEditFuzzyMatch, cfgEditMode, cfgEditModelVariants } from "@lina-engine/coding-agent/edit/settings";
+import { type EditMode } from "@lina-engine/coding-agent/tools/details/edit";
+import { resolveEditMode } from "@lina-engine/coding-agent/utils/edit-mode";
 
 const ENV_KEYS = ["PI_EDIT_VARIANT", "PI_STRICT_EDIT_MODE", "PI_EDIT_FUZZY"] as const;
 const originalEnv = Object.fromEntries(ENV_KEYS.map(key => [key, Bun.env[key]]));

@@ -8,7 +8,7 @@
  * never runs (issue #1606).
  */
 import * as path from "node:path";
-import { errorMessage, getTinyModelsCacheDir, logger, setProcessName } from "@oh-my-pi/pi-utils";
+import { errorMessage, getTinyModelsCacheDir, logger, setProcessName } from "@lina-engine/utils";
 import { startParentWatchdog } from "../subprocess/parent-watchdog";
 import { lineReader } from "../utils/line-reader";
 import type {

@@ -4,7 +4,7 @@ import {
 	type FetchWithRetryOptions,
 	fetchWithRetry,
 	isUnexpectedSocketCloseMessage,
-} from "@oh-my-pi/pi-utils/fetch-retry";
+} from "@lina-engine/utils/fetch-retry";
 
 /** Await a rejection and narrow it to `Error` without asserting a shape. */
 async function rejectionOf(promise: Promise<unknown>): Promise<Error> {

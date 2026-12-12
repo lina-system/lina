@@ -17,6 +17,16 @@ From `engine/` after `bun install`:
 
 Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Each supported target (`darwin-arm64`, `linux-x64`, `linux-arm64`) builds on its own OS.
 
+Release jobs run `LINA_ENGINE_NATIVE_CARGO_PROFILE=ci bun lina/build.ts`. The `--release` flag always selects the `release` profile.
+
+## Engine state
+
+Stop the server and its engines before switching versions. Back up `LINA_ENGINE_HOME` with its permissions intact. Install the matching core and engine together.
+
+On startup the engine uses `state/lina-engine` under `LINA_ENGINE_HOME`. If that directory exists, the engine leaves `state/omp` alone. Otherwise it renames the old directory in place or creates a new directory on a fresh install. If a move fails, correct the path or permissions and retry. The engine rejects a link or file where it needs a directory.
+
+To roll back, stop the server and engines and back up the current state. If the upgrade moved the directory and the old path is absent, rename `state/lina-engine` back to `state/omp` before starting the previous core and engine. If both directories exist, preserve both and check the backups before choosing which state to restore.
+
 ## Wire protocol (v1)
 
 `lina-core` and `lina-engine` communicate solely over engine stdin/stdout as UTF-8 JSON-line frames (`<= 64 MiB` per line, `type` string). Engine `stderr` drains separately (last 4 KiB redacted into core failure logs). Protocol version is `1` (`hello` -> `open`); version mismatch aborts immediately with error `version`. Core implementation lives in `crates/lina-core/src/wire/` (`frame`, `session`, `pump`, `lines`, `kept`).
@@ -130,7 +140,7 @@ Owner input normalization, masking, `@file:`/`@url:` references, forwarded text,
 
 ## Process isolation and `lina` entry
 
-- **Cleared environment.** `wire::pump` spawns `lina-engine` in its own process group with `env_clear()`, passing only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` (`LINA_HOME/scratch/<conversation>` for app chats), `LINA_ENGINE_HOME` (`LINA_HOME/engine`), and `PI_NATIVES_DIR` (`LINA_ENGINE_HOME/natives`, plus Landlock env when held under Landlock). Core credentials (`LINA_STORE_*`, `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `LINA_LARGE_FILES_*`, `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `OP_*`) never enter the engine environment.
+- **Cleared environment.** `wire::pump` spawns `lina-engine` in its own process group with `env_clear()`, passing only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` (`LINA_HOME/scratch/<conversation>` for app chats), `LINA_ENGINE_HOME` (`LINA_HOME/engine`), and `LINA_ENGINE_NATIVES_DIR` (`LINA_ENGINE_HOME/natives`, plus Landlock env when held under Landlock). Core credentials (`LINA_STORE_*`, `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `LINA_LARGE_FILES_*`, `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `OP_*`) never enter the engine environment.
 - **Reaping and errors.** Closing stdin lets a healthy engine exit within stop grace before the core kills its entire process group (`SIGTERM`/`SIGINT` kills all live engines). Protocol/process errors: `malformed`, `unknown_frame`, `version`, `out_of_order`, `no_hello` (60s), `exited`, `unsettled` (5s), `engine`, `size`, `reopened`, `store`.
 - **Working folder.** The engine runs in its agent's folder, or else in `LINA_HOME/work/<conversation>` ([permissions.md](permissions.md#where-a-terminal-starts)), never in `LINA_ENGINE_HOME`.
 - **`lina` entry.** `engine/lina/bin.ts` bypasses the interactive CLI/TUI and requires `LINA_ENGINE_HOME` plus the `lina` subcommand. Every tool call of the engine or an MCP server emits `ask` before running, and the engine's own repeat guard is off; shell tools inherit `tool_limit`; relative `file_path` resolves under the working directory or `TMPDIR` without expanding `~`.

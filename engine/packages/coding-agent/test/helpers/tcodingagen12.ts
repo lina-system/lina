@@ -1,6 +1,6 @@
 import * as os from "node:os";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
 
 /** Minimal headless ToolSession over isolated settings; spread `overrides` for per-test fields. */
 export function toolSession(overrides: Partial<ToolSession> = {}): ToolSession {

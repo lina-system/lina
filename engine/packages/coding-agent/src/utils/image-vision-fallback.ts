@@ -18,12 +18,12 @@ import {
 	type AgentTelemetryConfig,
 	instrumentedCompleteSimple,
 	resolveTelemetry,
-} from "@oh-my-pi/pi-agent-core";
-import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
-import type { Api, Context, completeSimple, ImageContent, Message, Model, TextContent } from "@oh-my-pi/pi-ai";
-import { getEffectiveTokenCost, getModelPricingStatus } from "@oh-my-pi/pi-catalog/models";
-import { isEnoent, logger, prompt, toError, untilAborted } from "@oh-my-pi/pi-utils";
-import { LRUCache } from "@oh-my-pi/pi-utils/lru";
+} from "@lina-engine/agent-core";
+import { sendsImageInputOnWire } from "@lina-engine/ai/providers/vision-guard";
+import type { Api, Context, completeSimple, ImageContent, Message, Model, TextContent } from "@lina-engine/ai";
+import { getEffectiveTokenCost, getModelPricingStatus } from "@lina-engine/catalog/models";
+import { isEnoent, logger, prompt, toError, untilAborted } from "@lina-engine/utils";
+import { LRUCache } from "@lina-engine/utils/lru";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 
 function extractTextContent(message: { content: Array<{ type: string; text?: string }> }): string {

@@ -8,11 +8,11 @@
 //    input on the stored content block and drop the transient `partialJson`
 //    accumulation buffer, mirroring the function_call branch.
 import { describe, expect, test } from "bun:test";
-import type { ResponseStreamEvent } from "@oh-my-pi/pi-ai/providers/openai-responses-wire";
-import { processResponsesStream } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai/types";
-import { validateToolArguments } from "@oh-my-pi/pi-ai/utils/validation";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import type { ResponseStreamEvent } from "@lina-engine/ai/providers/openai-responses-wire";
+import { processResponsesStream } from "@lina-engine/ai/providers/openai-shared";
+import type { AssistantMessage, Model } from "@lina-engine/ai/types";
+import { validateToolArguments } from "@lina-engine/ai/utils/validation";
+import { buildModel } from "@lina-engine/catalog/build";
 
 type Ev = Record<string, unknown>;
 type Emitted = { type?: string } & Record<string, unknown>;

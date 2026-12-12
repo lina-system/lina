@@ -2,7 +2,7 @@
  * Resolve auth-broker connection configuration for the local omp client.
  *
  * This is a thin coding-agent wrapper around the shared resolver in
- * `@oh-my-pi/pi-ai/auth-broker/discover` that preserves the process-lifetime
+ * `@lina-engine/ai/auth-broker/discover` that preserves the process-lifetime
  * memoization expected by the CLI and injects the full `resolveConfigValue`
  * (including `!command` config indirection) from coding-agent's config layer.
  *
@@ -25,10 +25,10 @@ import {
 	type AuthAccountPolicyConfig,
 	type AuthStorageOptions,
 	DEFAULT_USAGE_RESERVE_PCT,
-} from "@oh-my-pi/pi-ai";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { setUnpausedProviders } from "@oh-my-pi/pi-ai/oauth";
-import { getAgentDbPath, getAgentDir, logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai";
+import * as AIError from "@lina-engine/ai/error";
+import { setUnpausedProviders } from "@lina-engine/ai/oauth";
+import { getAgentDbPath, getAgentDir, logger } from "@lina-engine/utils";
 import type { ModelRegistry } from "../config/model-registry";
 import { combine, effectsSettings, type ScopeLike } from "../config/registry";
 import { Settings } from "../config/settings";

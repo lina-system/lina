@@ -5,8 +5,8 @@ try {
 	delete process.env.MallocStackLoggingNoCompact;
 } catch {}
 
-import { APP_NAME, VERSION } from "@oh-my-pi/pi-utils/dirs";
-import * as postmortem from "@oh-my-pi/pi-utils/postmortem";
+import { APP_NAME, VERSION } from "@lina-engine/utils/dirs";
+import * as postmortem from "@lina-engine/utils/postmortem";
 
 async function runBin(argv: string[]): Promise<void> {
 	const command = argv[0];

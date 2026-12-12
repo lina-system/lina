@@ -42,7 +42,7 @@ export interface EmbedOptions extends NativeEmbedTarget {
  * writing the frame cannot resolve it; in-memory files bypass that lookup.
  *
  * @throws when the target's addon is missing, or when it lacks the
- * `@oh-my-pi/pi-natives@<version>` version stamp and legacy sentinel.
+ * `@lina-engine/natives@<version>` version stamp and legacy sentinel.
  */
 export async function embeddedAddonFiles({
 	platform,
@@ -67,9 +67,9 @@ export async function embeddedAddonFiles({
 	// identify their release by the legacy export, which the loader accepts.
 	if (!containsVersionStamp(bytes, version) && !containsLegacyVersionSentinel(bytes, version)) {
 		throw new Error(
-			`Native addon ${addonPath} does not carry the @oh-my-pi/pi-natives@${version} version stamp ` +
+			`Native addon ${addonPath} does not carry the @lina-engine/natives@${version} version stamp ` +
 				`\`${VERSION_STAMP_MAGIC}${version}\`. Rebuild it (installs stamp automatically), run ` +
-				`\`bun scripts/stamp-native-version.ts ${addonPath}\`, or fetch @oh-my-pi/pi-natives-${platformTag}@${version} before embedding.`,
+				`\`bun scripts/stamp-native-version.ts ${addonPath}\`, or fetch @lina-engine/natives-${platformTag}@${version} before embedding.`,
 		);
 	}
 

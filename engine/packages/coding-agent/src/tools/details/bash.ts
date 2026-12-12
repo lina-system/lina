@@ -1,6 +1,6 @@
 import { type OutputMeta } from "../output-meta-format";
 import type { RenderResultOptions } from "./renderer";
-import { type ShellTrace } from "@oh-my-pi/pi-wire";
+import { type ShellTrace } from "@lina-engine/wire";
 import { type ToolCommandRenderDispatch } from "./tool-commands";
 
 /**

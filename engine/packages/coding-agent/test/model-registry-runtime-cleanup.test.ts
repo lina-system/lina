@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import * as fs from "node:fs/promises";
-import { type AssistantMessageEventStream, clearCustomApis, getCustomApi } from "@oh-my-pi/pi-ai";
-import { getOAuthProvider } from "@oh-my-pi/pi-ai/oauth";
-import { writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
-import { resolveModelCacheProviderId, resolveOllamaModelCacheProviderId } from "@oh-my-pi/pi-catalog/provider-models";
-import { ModelRegistry, type ProviderConfigInput } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { type AssistantMessageEventStream, clearCustomApis, getCustomApi } from "@lina-engine/ai";
+import { getOAuthProvider } from "@lina-engine/ai/oauth";
+import { writeModelCache } from "@lina-engine/catalog/model-cache";
+import { resolveModelCacheProviderId, resolveOllamaModelCacheProviderId } from "@lina-engine/catalog/provider-models";
+import { ModelRegistry, type ProviderConfigInput } from "@lina-engine/coding-agent/config/model-registry";
 import { modelHeader, testModel, useRegistryFixture, writeProviders } from "./helpers/t-model-3";
 
 const sourceId = "ext://runtime-cleanup";

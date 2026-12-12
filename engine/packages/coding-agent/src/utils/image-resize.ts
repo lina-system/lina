@@ -1,13 +1,13 @@
 import type * as Zlib from "node:zlib";
-import type { BoxEdges, ImageContent } from "@oh-my-pi/pi-ai";
+import type { BoxEdges, ImageContent } from "@lina-engine/ai";
 
 let zlibCache: typeof Zlib | undefined;
 function inflateSync(buf: Zlib.InputType): Buffer {
 	if (!zlibCache) zlibCache = require("node:zlib") as typeof Zlib;
 	return zlibCache.inflateSync(buf);
 }
-import { JUDGMENT_IMAGE_PATCH_SIDE, judgmentImagePatches } from "@oh-my-pi/pi-catalog/compat/judgment-images";
-import { parseImageMetadata } from "@oh-my-pi/pi-utils/mime";
+import { JUDGMENT_IMAGE_PATCH_SIDE, judgmentImagePatches } from "@lina-engine/catalog/compat/judgment-images";
+import { parseImageMetadata } from "@lina-engine/utils/mime";
 import { encodeRawPng } from "./png-encode";
 
 export interface ImageResizeOptions {

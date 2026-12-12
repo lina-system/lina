@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "omp",
+      "name": "lina-engine",
       "devDependencies": {
         "@types/bun": "catalog:",
         "lint-staged": "catalog:",
@@ -14,59 +14,59 @@
       },
     },
     "packages/agent": {
-      "name": "@oh-my-pi/pi-agent-core",
+      "name": "@lina-engine/agent-core",
       "version": "19.4.6",
       "dependencies": {
-        "@oh-my-pi/pi-ai": "catalog:",
-        "@oh-my-pi/pi-catalog": "catalog:",
-        "@oh-my-pi/pi-natives": "catalog:",
-        "@oh-my-pi/pi-utils": "catalog:",
-        "@oh-my-pi/pi-wire": "catalog:",
+        "@lina-engine/ai": "catalog:",
+        "@lina-engine/catalog": "catalog:",
+        "@lina-engine/natives": "catalog:",
+        "@lina-engine/utils": "catalog:",
+        "@lina-engine/wire": "catalog:",
       },
       "devDependencies": {
-        "@oh-my-pi/omptype": "catalog:",
+        "@lina-engine/schema": "catalog:",
         "@types/bun": "catalog:",
       },
     },
     "packages/ai": {
-      "name": "@oh-my-pi/pi-ai",
+      "name": "@lina-engine/ai",
       "version": "19.4.6",
       "dependencies": {
-        "@oh-my-pi/omptype": "catalog:",
-        "@oh-my-pi/pi-catalog": "catalog:",
-        "@oh-my-pi/pi-natives": "catalog:",
-        "@oh-my-pi/pi-utils": "catalog:",
-        "@oh-my-pi/pi-wire": "catalog:",
+        "@lina-engine/schema": "catalog:",
+        "@lina-engine/catalog": "catalog:",
+        "@lina-engine/natives": "catalog:",
+        "@lina-engine/utils": "catalog:",
+        "@lina-engine/wire": "catalog:",
       },
       "devDependencies": {
         "@types/bun": "catalog:",
       },
     },
     "packages/catalog": {
-      "name": "@oh-my-pi/pi-catalog",
+      "name": "@lina-engine/catalog",
       "version": "19.4.6",
       "dependencies": {
-        "@oh-my-pi/omptype": "catalog:",
-        "@oh-my-pi/pi-utils": "catalog:",
+        "@lina-engine/schema": "catalog:",
+        "@lina-engine/utils": "catalog:",
       },
       "devDependencies": {
         "@bgotink/kdl": "0.4.2",
-        "@oh-my-pi/pi-ai": "catalog:",
+        "@lina-engine/ai": "catalog:",
         "@types/bun": "catalog:",
       },
     },
     "packages/coding-agent": {
-      "name": "@oh-my-pi/pi-coding-agent",
+      "name": "@lina-engine/coding-agent",
       "version": "19.4.6",
       "dependencies": {
         "@babel/parser": "catalog:",
-        "@oh-my-pi/omptype": "catalog:",
-        "@oh-my-pi/pi-agent-core": "catalog:",
-        "@oh-my-pi/pi-ai": "catalog:",
-        "@oh-my-pi/pi-catalog": "catalog:",
-        "@oh-my-pi/pi-natives": "catalog:",
-        "@oh-my-pi/pi-utils": "catalog:",
-        "@oh-my-pi/pi-wire": "catalog:",
+        "@lina-engine/schema": "catalog:",
+        "@lina-engine/agent-core": "catalog:",
+        "@lina-engine/ai": "catalog:",
+        "@lina-engine/catalog": "catalog:",
+        "@lina-engine/natives": "catalog:",
+        "@lina-engine/utils": "catalog:",
+        "@lina-engine/wire": "catalog:",
         "yaml": "catalog:",
       },
       "devDependencies": {
@@ -75,7 +75,7 @@
       },
     },
     "packages/natives": {
-      "name": "@oh-my-pi/pi-natives",
+      "name": "@lina-engine/natives",
       "version": "19.4.6",
       "devDependencies": {
         "@napi-rs/cli": "catalog:",
@@ -89,7 +89,7 @@
       },
     },
     "packages/omptype": {
-      "name": "@oh-my-pi/omptype",
+      "name": "@lina-engine/schema",
       "version": "19.4.6",
       "devDependencies": {
         "@sinclair/typebox": "^0.34.0",
@@ -97,18 +97,18 @@
       },
     },
     "packages/utils": {
-      "name": "@oh-my-pi/pi-utils",
+      "name": "@lina-engine/utils",
       "version": "19.4.6",
       "dependencies": {
-        "@oh-my-pi/omptype": "catalog:",
-        "@oh-my-pi/pi-natives": "catalog:",
+        "@lina-engine/schema": "catalog:",
+        "@lina-engine/natives": "catalog:",
       },
       "devDependencies": {
         "@types/bun": "catalog:",
       },
     },
     "packages/wire": {
-      "name": "@oh-my-pi/pi-wire",
+      "name": "@lina-engine/wire",
       "version": "19.4.6",
       "devDependencies": {
         "@types/bun": "catalog:",
@@ -124,14 +124,14 @@
     "@babel/traverse": "^8.1.3",
     "@babel/types": "^8.1.3",
     "@napi-rs/cli": "3.11.1",
-    "@oh-my-pi/omptype": "19.4.6",
-    "@oh-my-pi/pi-agent-core": "19.4.6",
-    "@oh-my-pi/pi-ai": "19.4.6",
-    "@oh-my-pi/pi-catalog": "19.4.6",
-    "@oh-my-pi/pi-coding-agent": "19.4.6",
-    "@oh-my-pi/pi-natives": "19.4.6",
-    "@oh-my-pi/pi-utils": "19.4.6",
-    "@oh-my-pi/pi-wire": "19.4.6",
+    "@lina-engine/schema": "19.4.6",
+    "@lina-engine/agent-core": "19.4.6",
+    "@lina-engine/ai": "19.4.6",
+    "@lina-engine/catalog": "19.4.6",
+    "@lina-engine/coding-agent": "19.4.6",
+    "@lina-engine/natives": "19.4.6",
+    "@lina-engine/utils": "19.4.6",
+    "@lina-engine/wire": "19.4.6",
     "@types/bun": "^1.4.5",
     "lint-staged": "^17.6.2",
     "oxfmt": "^0.80.0",
@@ -319,21 +319,21 @@
 
     "@octokit/types": ["@octokit/types@18.0.0", "", { "dependencies": { "@octokit/openapi-types": "^29.0.1" } }, "sha512-l6bAF43PNxkJp6g+W4PjoUSSkxHomXw2nOum5CTftJz1NlV3vu93NImgOYtLf6CbBUb5j+fiuzW0PPQ5JTSvZA=="],
 
-    "@oh-my-pi/omptype": ["@oh-my-pi/omptype@workspace:packages/omptype"],
+    "@lina-engine/schema": ["@lina-engine/schema@workspace:packages/omptype"],
 
-    "@oh-my-pi/pi-agent-core": ["@oh-my-pi/pi-agent-core@workspace:packages/agent"],
+    "@lina-engine/agent-core": ["@lina-engine/agent-core@workspace:packages/agent"],
 
-    "@oh-my-pi/pi-ai": ["@oh-my-pi/pi-ai@workspace:packages/ai"],
+    "@lina-engine/ai": ["@lina-engine/ai@workspace:packages/ai"],
 
-    "@oh-my-pi/pi-catalog": ["@oh-my-pi/pi-catalog@workspace:packages/catalog"],
+    "@lina-engine/catalog": ["@lina-engine/catalog@workspace:packages/catalog"],
 
-    "@oh-my-pi/pi-coding-agent": ["@oh-my-pi/pi-coding-agent@workspace:packages/coding-agent"],
+    "@lina-engine/coding-agent": ["@lina-engine/coding-agent@workspace:packages/coding-agent"],
 
-    "@oh-my-pi/pi-natives": ["@oh-my-pi/pi-natives@workspace:packages/natives"],
+    "@lina-engine/natives": ["@lina-engine/natives@workspace:packages/natives"],
 
-    "@oh-my-pi/pi-utils": ["@oh-my-pi/pi-utils@workspace:packages/utils"],
+    "@lina-engine/utils": ["@lina-engine/utils@workspace:packages/utils"],
 
-    "@oh-my-pi/pi-wire": ["@oh-my-pi/pi-wire@workspace:packages/wire"],
+    "@lina-engine/wire": ["@lina-engine/wire@workspace:packages/wire"],
 
     "@oxfmt/binding-android-arm-eabi": ["@oxfmt/binding-android-arm-eabi@0.80.0", "", { "os": "android", "cpu": "arm" }, "sha512-IKgbKL684l/0zb1yAIr7YkqmUsZmO6O02ELkb+78SLFsDJAJxCtPtLypHGUGNpeOrsdIHXIZMxYGo/9QYSHuhg=="],
 

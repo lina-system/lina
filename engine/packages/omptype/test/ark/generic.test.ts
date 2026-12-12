@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { scope, type } from "@oh-my-pi/omptype/ark";
+import { scope, type } from "@lina-engine/schema/ark";
 
 const boxScope = () => scope({ "box<t,u>": { box: "t|u" }, bitBox: "box<0,1>" });
 

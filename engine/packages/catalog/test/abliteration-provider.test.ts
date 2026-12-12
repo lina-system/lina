@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { seedModels } from "@oh-my-pi/pi-catalog/compat/providers";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { clampThinkingLevelForModel } from "@oh-my-pi/pi-catalog/model-thinking";
-import { abliterationModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import { buildModel } from "@lina-engine/catalog/build";
+import { seedModels } from "@lina-engine/catalog/compat/providers";
+import { Effort } from "@lina-engine/catalog/effort";
+import { clampThinkingLevelForModel } from "@lina-engine/catalog/model-thinking";
+import { abliterationModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
 import { discoverById, listFetch } from "./helpers/ucatalog2";
 
 const seeds = seedModels<"openai-responses">("abliteration").map(spec => buildModel(spec));

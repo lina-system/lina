@@ -4,9 +4,9 @@
  */
 import { afterEach, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import type { Api, Model, ModelSpec } from "@oh-my-pi/pi-ai/types";
-import * as buildModule from "@oh-my-pi/pi-catalog/build";
-import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
+import type { Api, Model, ModelSpec } from "@lina-engine/ai/types";
+import * as buildModule from "@lina-engine/catalog/build";
+import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
 import { spec, withTempDir } from "./helpers/ucatalog2";
 
 const UNBUILDABLE = "unbuildable-model";

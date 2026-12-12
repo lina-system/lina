@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai";
-import { resolveAgentModelSelection } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { cfgEditMode } from "@oh-my-pi/pi-coding-agent/edit/settings";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
-import { createAuthStorageSettingsSync } from "@oh-my-pi/pi-coding-agent/session/auth-broker-config";
-import { getRetryFallbackChains } from "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains";
-import { cfgRetryUsageReservePct } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { cfgTaskAgentModelOverrides } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { logger, TempDir } from "@oh-my-pi/pi-utils";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/ai";
+import { resolveAgentModelSelection } from "@lina-engine/coding-agent/config/model-resolver";
+import { cfgEditMode } from "@lina-engine/coding-agent/edit/settings";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
+import { createAuthStorageSettingsSync } from "@lina-engine/coding-agent/session/auth-broker-config";
+import { getRetryFallbackChains } from "@lina-engine/coding-agent/session/retry-fallback-chains";
+import { cfgRetryUsageReservePct } from "@lina-engine/coding-agent/session/settings";
+import { cfgTaskAgentModelOverrides } from "@lina-engine/coding-agent/task/settings";
+import { logger, TempDir } from "@lina-engine/utils";
 import { YAML } from "bun";
 import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "./helpers/settings-test-state";
 

@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { sortMCPToolsByName } from "@oh-my-pi/pi-coding-agent/mcp/manager";
+import { sortMCPToolsByName } from "@lina-engine/coding-agent/mcp/manager";
 
 it("sorts MCP tools in place so reconnect order does not invalidate the prompt cache", () => {
 	const order = ["mcp__atlassian_get_issue", "mcp__glean_chat", "mcp__nucleus_searchCode"];

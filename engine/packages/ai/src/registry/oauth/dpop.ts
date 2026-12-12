@@ -15,7 +15,7 @@
  * await fetch(TOKEN_URL, { method: "POST", headers: { DPoP: proof }, body });
  * ```
  */
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { isRecord } from "@lina-engine/utils";
 
 const ALGORITHM = { name: "ECDSA", namedCurve: "P-256" } as const;
 const SIGNATURE = { name: "ECDSA", hash: "SHA-256" } as const;

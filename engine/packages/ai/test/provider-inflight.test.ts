@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { clearCustomApis } from "@oh-my-pi/pi-ai/api-registry";
-import { createMockModel, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { clearCustomApis } from "@lina-engine/ai/api-registry";
+import { createMockModel, registerMockApi } from "@lina-engine/ai/providers/mock";
 import {
 	__providerInFlightForTesting,
 	configureProviderMaxInFlightRequests,
 	configureProviderSlotBroker,
 	stream,
 	streamSimple,
-} from "@oh-my-pi/pi-ai/stream";
-import type { Context, Model, RawSseEvent } from "@oh-my-pi/pi-ai/types";
+} from "@lina-engine/ai/stream";
+import type { Context, Model, RawSseEvent } from "@lina-engine/ai/types";
 import { textEvents } from "./helpers/tai10-anthropic";
 import { testModel } from "./helpers/uai2";
 

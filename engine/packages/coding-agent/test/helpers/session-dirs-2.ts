@@ -1,4 +1,4 @@
-import type { RedisSessionStorageClient } from "@oh-my-pi/pi-coding-agent/session/redis-session-storage";
+import type { RedisSessionStorageClient } from "@lina-engine/coding-agent/session/redis-session-storage";
 
 export interface FakeRedis extends RedisSessionStorageClient {
 	calls: { method: string; args: unknown[] }[];

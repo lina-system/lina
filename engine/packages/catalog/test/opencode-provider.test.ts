@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { seedModels } from "@oh-my-pi/pi-catalog/compat/providers";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { readModelCache, writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
-import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
-import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
-import { getBundledModels } from "@oh-my-pi/pi-catalog/models";
+import { sendsImageInputOnWire } from "@lina-engine/ai/providers/vision-guard";
+import { buildModel } from "@lina-engine/catalog/build";
+import { seedModels } from "@lina-engine/catalog/compat/providers";
+import { Effort } from "@lina-engine/catalog/effort";
+import { readModelCache, writeModelCache } from "@lina-engine/catalog/model-cache";
+import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
+import { getSupportedEfforts } from "@lina-engine/catalog/model-thinking";
+import { getBundledModels } from "@lina-engine/catalog/models";
 import {
 	fetchWellKnownModels,
 	MODELS_DEV_PROVIDER_DESCRIPTORS,
@@ -15,9 +15,9 @@ import {
 	modelsDevCatalogFallback,
 	opencodeGoModelManagerOptions,
 	opencodeZenModelManagerOptions,
-} from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import type { Model, ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import { type FetchImpl, USER_AGENT } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/provider-models/openai-compat";
+import type { Model, ModelSpec } from "@lina-engine/catalog/types";
+import { type FetchImpl, USER_AGENT } from "@lina-engine/utils";
 import { mergePreviousSnapshotModels } from "../scripts/generate-models";
 import { modelSpec, withTempDir } from "./helpers/tcatalog2";
 

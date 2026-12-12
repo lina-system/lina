@@ -1,10 +1,10 @@
 import { expect, it } from "bun:test";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import type { AnthropicMessagesClientLike } from "@oh-my-pi/pi-ai/providers/anthropic-client";
-import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
-import type { Context, Model, RawSseEvent, StreamOptions } from "@oh-my-pi/pi-ai/types";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import type { AnthropicMessagesClientLike } from "@lina-engine/ai/providers/anthropic-client";
+import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
+import type { Context, Model, RawSseEvent, StreamOptions } from "@lina-engine/ai/types";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { anthropicSonnet, mockRequest, textEvents } from "./helpers/tai10-anthropic";
 import { sse } from "./helpers/tai10-copilot";
 import { gpt4oMini } from "./helpers/tai8";

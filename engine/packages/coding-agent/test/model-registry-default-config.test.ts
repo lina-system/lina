@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
-import type { SimpleStreamOptions } from "@oh-my-pi/pi-ai";
-import type { Model } from "@oh-my-pi/pi-catalog/types";
-import { ModelRegistry, type ProviderConfigInput } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
+import type { SimpleStreamOptions } from "@lina-engine/ai";
+import type { Model } from "@lina-engine/catalog/types";
+import { ModelRegistry, type ProviderConfigInput } from "@lina-engine/coding-agent/config/model-registry";
+import { getAgentDir, setAgentDir } from "@lina-engine/utils";
 import { CacheWarmer, getPromptCacheTtlMs } from "../src/session/cache-warmer";
 import { offlineFetch, useRegistryFixture, writeProviders } from "./helpers/t-model-3";
 

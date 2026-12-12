@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "bun:test";
 import { scheduler } from "node:timers/promises";
-import { CompactionCancelledError } from "@oh-my-pi/pi-agent-core";
-import { withTimeout } from "@oh-my-pi/pi-utils";
+import { CompactionCancelledError } from "@lina-engine/agent-core";
+import { withTimeout } from "@lina-engine/utils";
 import { Settings } from "../src/config/settings";
 import { type AsyncResultEntry, buildAsyncResultBatchMessage } from "../src/session/async-job-delivery";
 import { cfgCompactionAutoContinue } from "../src/session/context-settings";

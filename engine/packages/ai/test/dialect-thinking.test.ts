@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { createInbandScanner, type Dialect, getDialectDefinition, type InbandScanEvent } from "@oh-my-pi/pi-ai/dialect";
+import { createInbandScanner, type Dialect, getDialectDefinition, type InbandScanEvent } from "@lina-engine/ai/dialect";
 
 function scan(dialect: Dialect, input: string, { fragmented = false, parseThinking = true } = {}) {
 	const scanner = createInbandScanner(dialect, { parseThinking });

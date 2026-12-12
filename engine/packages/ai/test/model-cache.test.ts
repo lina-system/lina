@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { Model, ModelSpec } from "@oh-my-pi/pi-ai/types";
-import { readModelCache, writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
-import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
-import { TempDir } from "@oh-my-pi/pi-utils/temp";
+import type { Model, ModelSpec } from "@lina-engine/ai/types";
+import { readModelCache, writeModelCache } from "@lina-engine/catalog/model-cache";
+import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
+import { TempDir } from "@lina-engine/utils/temp";
 import { testModel } from "./helpers/uai7";
 
 const TTL_MS = 24 * 60 * 60 * 1000;

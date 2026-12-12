@@ -129,7 +129,7 @@ function declarationFor(parameters: ReadonlyMap<string, boolean>, blocks: Readon
 	const params = fields.length === 0 ? "{}" : `{\n${fields.join("\n")}\n}`;
 	const blockNames = [...blocks].toSorted();
 	const blockType = blockNames.length === 0 ? "never" : blockNames.map(name => JSON.stringify(name)).join(" | ");
-	return `${GENERATED_HEADER}\nimport type { PromptTemplate } from "@oh-my-pi/pi-utils/template";\n\ndeclare const template: PromptTemplate<${params}, ${blockType}>;\n\nexport default template;\n`;
+	return `${GENERATED_HEADER}\nimport type { PromptTemplate } from "@lina-engine/utils/template";\n\ndeclare const template: PromptTemplate<${params}, ${blockType}>;\n\nexport default template;\n`;
 }
 
 async function validateJudgeAsset(file: string): Promise<void> {

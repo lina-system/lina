@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
+import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
 import { testModel, userMessage } from "./helpers/uai7";
 
 const spec = {

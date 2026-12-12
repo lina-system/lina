@@ -4,7 +4,7 @@ import {
 	normalizeSchemaForGoogle,
 	validateSchemaCompatibility,
 	validateStrictSchemaEnforcement,
-} from "@oh-my-pi/pi-ai/utils/schema";
+} from "@lina-engine/ai/utils/schema";
 
 it.each([
 	[

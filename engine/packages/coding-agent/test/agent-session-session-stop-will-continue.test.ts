@@ -4,8 +4,8 @@
  * do not emit a terminal stop before the continuation runs.
  */
 import { expect, it } from "bun:test";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 const h = useSessionHarness({ openai: "openai-test-key" });
