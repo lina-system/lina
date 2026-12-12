@@ -68,6 +68,8 @@ mod refine;
 mod remember;
 #[path = "talk/round.rs"]
 mod round;
+#[path = "talk/safe_retry.rs"]
+mod safe_retry;
 #[path = "talk/secrets.rs"]
 mod secrets;
 #[path = "talk/skills.rs"]

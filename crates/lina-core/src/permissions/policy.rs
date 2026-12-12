@@ -51,8 +51,6 @@ pub struct Roots<'a> {
 /// command runs: no command or file tool of an agent writes there (lina#692).
 pub const ENGINE: &str = "engine";
 
-pub const SCRATCH_ONLY: &str = "This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.";
-
 const FREE: [&str; 4] = ["task", "wait", "todo", "web_search"];
 /// Prefix the engine puts before a folder a search reads recursively (`approvalTreeSearchKey`).
 const TREE: &str = "tree\0";
@@ -133,18 +131,15 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
         command::Verdict::Asks(hit) => {
             let card = command_card(text, hit, LASTING);
-            match scratch {
-                Some(s) if !held && command::leaves_scratch(text, s) => Rule::Card(card),
-                _ if command::keepable(text) => Rule::Keep(card),
-                _ => Rule::Card(card),
+            if command::keepable(text) {
+                Rule::Keep(card)
+            } else {
+                Rule::Card(card)
             }
         }
-        command::Verdict::Runs => match scratch {
-            Some(s) if !held && command::leaves_scratch(text, s) => {
-                card_of(text.to_owned(), SCRATCH_ONLY.to_owned())
-            }
-            _ => Rule::Allow,
-        },
+        // With no hold, a write outside the scratch folder runs once the host has kept a copy of what it may change,
+        // and asks with the unkept card when none can be kept (lina#611).
+        command::Verdict::Runs => Rule::Allow,
     }
 }
 
@@ -585,13 +580,14 @@ mod tests {
         assert_eq!(card(cmd("git push --force origin main")), hit.why);
         assert!(matches!(cmd("ls -la"), Rule::Allow));
         blocked(p.ruled(&asked("bash", json!({"cmd": "ls"}), Tier::Exec, None)));
+        // A write outside the scratch folder runs with or without the hold: with none, on a copy the host keeps (lina#611).
         let outside = "echo x > /srv/elsewhere/note";
         let under_home = std::env::home_dir().unwrap().join(".lina/scratch/c1");
         for scratch in [under_home.as_path(), Path::new("/var/lina/scratch/c1")] {
             let inside = format!("echo x > {}/note", scratch.display());
-            assert_eq!(card(command_rule(outside, Some(scratch), false)), SCRATCH_ONLY);
-            assert!(matches!(command_rule(&inside, Some(scratch), false), Rule::Allow));
-            assert!(matches!(command_rule(outside, Some(scratch), true), Rule::Allow));
+            for (text, held) in [(outside, false), (&inside, false), (outside, true)] {
+                assert!(matches!(command_rule(text, Some(scratch), held), Rule::Allow), "{text} {held}");
+            }
         }
         assert!(matches!(command_rule(outside, None, false), Rule::Allow));
     }

@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { AgentTalkEvent, AgentTalkHistory, Item, ToolStep } from "../api/client";
+import { type AgentTalkEvent, type AgentTalkHistory, type Item, newMessageId, sentMessageId, type TalkRequest, type ToolStep } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
 import { readJson, writeJson } from "../data/storage";
 import { Markdown, plainLine } from "../markdown";
@@ -79,9 +79,9 @@ const replySettled = (bubbles: readonly TalkBubble[]) => bubblesDone(bubbles) &&
 const shownState = (open: boolean, turnState: Sent["state"]): ThreadLine["state"] =>
   turnState === "stopped" ? "stopped" : open && turnState === "streaming" ? "streaming" : turnState === "failed" ? "failed" : "done";
 
-type TalkDelivery = "steered" | "queued";
+type TalkDelivery = "steered" | "queued" | "duplicate";
 const deliveryOf = (event: AgentTalkEvent): TalkDelivery | undefined =>
-  event.event === "talk.started" && "delivery" in event.data && (event.data.delivery === "steered" || event.data.delivery === "queued") ? event.data.delivery : undefined;
+  event.event === "talk.started" && "delivery" in event.data && (event.data.delivery === "steered" || event.data.delivery === "queued" || event.data.delivery === "duplicate") ? event.data.delivery : undefined;
 export const failedLine = (frame: { readonly cause: string; readonly resets_at?: number }) =>
   frame.cause === "limit" && frame.resets_at !== undefined ? W.talkLimitUntil(clockAt(frame.resets_at, Date.now() / 1000)) : (W.talkFailedCause[frame.cause] ?? W.talkFailed);
 
@@ -91,7 +91,7 @@ export const talkError = (result: Extract<TalkResult, { ok: false }>) =>
 
 export interface ThreadLine {
   readonly key: string; readonly mine: boolean; readonly text: string; readonly at: number | null;
-  readonly state: "kept" | "sending" | "streaming" | "done" | "failed" | "stopped";
+  readonly state: "kept" | "sending" | "unsent" | "streaming" | "done" | "failed" | "stopped";
   readonly agent?: string; readonly id?: string; readonly ref?: MessageRef; readonly draft?: DraftReport;
   readonly asked?: Asked; readonly pace?: { readonly key: string; readonly ready: boolean }; readonly arrived?: boolean;
   readonly steps?: readonly StepView[]; readonly label?: string; readonly attached?: readonly Shown[];
@@ -179,7 +179,7 @@ function AgentLine({ text, streaming, steps }: { text: string; streaming: boolea
   );
 }
 
-function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; inPage?: boolean }) {
+function Thread({ lines, agent, after, mark, inPage = false, onResend }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; inPage?: boolean; onResend?: (key: string) => void }) {
   const { model, now, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
@@ -201,16 +201,21 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
     const edge = scrollerEdge(scroller), el = [...list.current.children].find((child) => child.getBoundingClientRect().bottom > edge + 1);
     topMessage.current = el ? { element: el, gap: el.getBoundingClientRect().top - edge } : null;
   };
+  // Where the owner has scrolled, read from the scroller itself: a size change can be handled before the scroll event
+  // that moved it, and must not take the old place for the owner's (lina#745).
+  const moved = (scroller: HTMLElement) => {
+    noteTop();
+    const up = scroller.scrollTop < lastTop.current, end = atBottom(scroller);
+    lastTop.current = scroller.scrollTop;
+    if (up) { follow.stopScroll(); springing.current = false; }
+    if (!end && !up) return;
+    atEnd.current = end; setAway(!end); if (end) setUnseen(0);
+  };
   useEffect(() => {
     const scrolled = (event: Event) => {
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || (event.target === document ? document.scrollingElement : event.target) !== scroller) return;
-      noteTop();
-      const up = scroller.scrollTop < lastTop.current, end = atBottom(scroller);
-      lastTop.current = scroller.scrollTop;
-      if (up) { follow.stopScroll(); springing.current = false; }
-      if (!end && !up) return;
-      atEnd.current = end; setAway(!end); if (end) setUnseen(0);
+      moved(scroller);
     };
     document.addEventListener("scroll", scrolled, true);
     return () => document.removeEventListener("scroll", scrolled, true);
@@ -221,6 +226,7 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
   }, () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !seen.current.lines.length) return;
+    if (scroller.scrollTop !== lastTop.current) moved(scroller);
     if (atEnd.current && !springing.current) pin(scroller);
     else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
   });
@@ -288,9 +294,10 @@ function Thread({ lines, agent, after, mark, inPage = false }: { lines: readonly
               <div class="talk-lines">
                 {!part.mine && <span class="talk-name" data-testid="talk-name">{part.agent ? agentName(model, part.agent) : name}</span>}
                 {part.lines.map((line) => line.mine ? (
-                  <div key={line.key} class="talk-turn is-mine" data-testid="talk-mine" data-state={line.state === "sending" || line.state === "stopped" ? line.state : undefined}>
+                  <div key={line.key} class="talk-turn is-mine" data-testid="talk-mine" data-state={line.state === "sending" || line.state === "stopped" || line.state === "unsent" ? line.state : undefined} role={line.state === "unsent" ? "group" : undefined} aria-label={line.state === "unsent" ? W.talkUnsentTurn : undefined}>
                     {line.text ? <div class="talk-bubble">{line.text}</div> : null}
                     {line.attached?.length ? <SentAttachments agent={agent} shown={line.attached} /> : null}
+                    {line.state === "unsent" && <div class="talk-unsent" data-testid="talk-unsent"><span class="sub">{W.talkUnsent}</span><button type="button" class="text-button" data-testid="talk-resend" onClick={() => onResend?.(line.key)}>{W.talkResend}</button></div>}
                     {line.state === "stopped" && <span class="sub" data-testid="talk-stopped-turn">{STATE_WORD.stopped}</span>}
                   </div>
                 ) : (
@@ -416,7 +423,8 @@ export function useTurnWord(agent: string): string | null {
 
 interface HistoryFlight { readonly streaming: boolean; readonly queued: boolean; }
 const NO_FLIGHT: HistoryFlight = { streaming: false, queued: false };
-const outboxOwns = (turns: readonly { state: string; bubbles: readonly unknown[] }[]) => turns.some((t) => t.state !== "done" || t.bubbles.length > 0);
+// A message nobody answered holds no turn of this page: what the core runs for it shows from the history.
+const outboxOwns = (turns: readonly { state: string; bubbles: readonly unknown[] }[]) => turns.some((t) => (t.state !== "done" && t.state !== "unsent") || t.bubbles.length > 0);
 function historyFlight(history: AgentTalkHistory): HistoryFlight {
   let streaming = false, queued = false;
   for (const m of history.messages) if (m.role === "user") { if (m.state === "running") streaming = true; else if (m.state === "queued") queued = true; }
@@ -473,10 +481,12 @@ const drawsOwnDraft = (turns: readonly Sent[]) => turns.some((t) => t.state === 
 
 export interface Sent {
   readonly key: string; readonly message: string; readonly attached?: Attached; error?: string; bubbles: readonly TalkBubble[];
-  state: "sending" | "streaming" | "queued" | "done" | "failed" | "stopped"; id: string | null;
+  state: "sending" | "unsent" | "streaming" | "queued" | "done" | "failed" | "stopped"; id: string | null;
   readonly after: string | null; readonly prior: string | null; readonly base: number | null; from: number | null;
   readonly at: number; replyAt: number; told: boolean; replyTaken?: boolean;
   tools?: readonly { readonly call: string; readonly step: string }[]; restored?: boolean;
+  /** The body this message posts, with the id made once for it. A send again posts it unchanged; only a refused id is replaced. */
+  request?: TalkRequest;
 }
 interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(error: string, message: string, attached: Attached): void; }
 interface Outbox { readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: { readonly line: string; readonly message: string; readonly attached: Attached } | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; }
@@ -514,9 +524,10 @@ function bubbleLine(turn: Sent, bubble: TalkBubble, index: number): ThreadLine {
   const pace = turn.state === "stopped" || turn.state === "failed" ? {} : { pace: { key: `${turn.key}:${bubble.draft?.call ?? bubble.call ?? bubble.id ?? index}`, ready: !bubble.open || bubble.draft !== undefined || index < turn.bubbles.length - 1 } };
   return { key: turn.bubbles.length === 1 ? turn.key : `${turn.key}-${bubble.id ?? index}`, mine: false, text: bubble.text, at: turn.replyAt, state: shownState(bubble.open, turn.state), ...(bubble.ref ? { ref: bubble.ref } : {}), ...(bubble.draft ? { draft: bubble.draft } : {}), ...(bubble.steps?.length ? { steps: bubble.steps } : {}), ...(bubble.label ? { label: bubble.label } : {}), ...pace };
 }
+const mineKey = (turn: Sent) => `${turn.key}-mine`;
 function sentLines(turn: Sent): ThreadLine[] {
   const shown = turn.attached ? shownOfSent(turn.attached) : [];
-  const mine: ThreadLine = { key: `${turn.key}-mine`, mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" ? "sending" : turn.state === "stopped" ? "stopped" : "done", ...(shown.length ? { attached: shown } : {}) };
+  const mine: ThreadLine = { key: mineKey(turn), mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" || turn.state === "unsent" || turn.state === "stopped" ? turn.state : "done", ...(shown.length ? { attached: shown } : {}) };
   return turn.state === "sending" ? [mine] : [mine, ...turn.bubbles.map((b, i) => bubbleLine(turn, b, i))];
 }
 
@@ -547,7 +558,7 @@ function holdOf(kept: readonly ThreadLine[], read: number, turn: Sent, used: Rea
 const unsure = (kept: readonly ThreadLine[], read: number, turn: Sent) => turn.base === null && turn.from !== null && read < turn.from && kept.some((l) => l.mine && l.text === turn.message);
 function placeOf(kept: readonly ThreadLine[], turn: Sent, held: readonly number[] | undefined): number | null {
   if (held) return turn.id !== null ? held[0] : null;
-  if (turn.state !== "failed" || turn.base === null) return null;
+  if ((turn.state !== "failed" && turn.state !== "unsent") || turn.base === null) return null;
   const anchor = turn.after === null ? (turn.base === 0 ? 0 : null) : kept.findIndex((l) => l.id === turn.after) + 1 || null, prior = turn.prior === null ? -1 : kept.findIndex((l) => l.id === turn.prior);
   if (prior < 0) return anchor;
   let end = prior + 1;
@@ -608,6 +619,11 @@ function applyStreamEvent(
   switch (event.event) {
     case "talk.started":
       turn.id = event.data.message_id ?? turn.id; state.delivery = deliveryOf(event);
+      if (state.delivery === "duplicate") {
+        // The first attempt had arrived and nothing was posted again: the history holds this message and its reply, found by this id.
+        turn.state = "done"; turn.bubbles = []; turn.replyTaken = true;
+        box.window?.redraw(); box.window?.reread(); break;
+      }
       if (state.delivery === "steered" && turn.id !== null) keepSteers(agent, [...keptSteers(agent), { id: turn.id, message, at: turn.at }]);
       if (state.delivery === "steered" || state.delivery === "queued") { turn.state = state.delivery === "steered" ? "done" : "queued"; turn.bubbles = []; } else openReply(turn);
       box.window?.redraw(); break;
@@ -683,6 +699,32 @@ function finalizeTurn(source: Source, agent: string, box: Outbox, turn: Sent, me
   box.window?.redraw();
 }
 
+/** Posts a message and follows its stream. A request that gets no answer, or a stream that ends before any frame, leaves the message in the thread, not sent. */
+async function deliver(source: Source, agent: string, box: Outbox, turn: Sent, request: TalkRequest): Promise<void> {
+  const held = box.hasHeld ? box.heldLine : box.lastLine, message = turn.message;
+  if (message) keepLastLine(source, agent, firstLine(message));
+  const rowAt = box.revision;
+  let result = await source.agentTalk(agent, request);
+  if (!result.ok && result.code === "id_in_use") result = await source.agentTalk(agent, (turn.request = { ...request, id: newMessageId() }));
+  if (!result.ok) {
+    if (result.status === 0) { turn.state = "unsent"; box.window?.redraw(); box.window?.reread(); return; }
+    box.turns.splice(box.turns.indexOf(turn), 1);
+    if (box.revision === rowAt) keepLastLine(source, agent, held);
+    const refusal = talkError(result), attached = turn.attached ?? NO_ATTACHED;
+    if (box.window) box.window.refused(refusal, message, attached); else box.refusal = { line: refusal, message, attached };
+    box.window?.redraw(); return;
+  }
+  turn.from = box.started + 1;
+  if (!box.turns.some((other) => other !== turn && (other.state === "streaming" || other.state === "queued"))) openReply(turn, true);
+  box.window?.reread();
+  const state = { failed: false, cancelled: false, delivery: undefined as TalkDelivery | undefined };
+  let heard = false;
+  try { for await (const event of result.events) { heard = true; applyStreamEvent(source, agent, box, turn, message, event, state); } }
+  catch (reason) { state.failed = true; console.warn("agent talk stream ended early", reason); }
+  if (!heard) { Object.assign(turn, { state: "unsent", bubbles: [], from: null }); box.window?.redraw(); box.window?.reread(); return; }
+  finalizeTurn(source, agent, box, turn, message, state.failed, state.cancelled);
+}
+
 export function TalkHead({ agent }: { agent: string }) {
   const { model } = useApp(), side = useSideNav(), known = model.agents.some((each) => each.id === agent);
   const parts = <>{known ? <AgentMark id={agent} /> : null}<h1 class="one-line" data-testid="screen-title"><span data-testid={known ? "agent-talk-name" : undefined}>{known ? agentName(model, agent) : W.talk}</span></h1></>;
@@ -727,6 +769,8 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
       const drop = (list: readonly Sent[]) => { for (const t of list) boxNow.turns.splice(boxNow.turns.indexOf(t), 1); };
       const dropped = nextFlight.streaming || nextFlight.queued ? [] : boxNow.turns.filter((t) => t.restored && t.id !== null && !ids.has(t.id));
       drop(dropped);
+      // A message nobody answered that the history holds did reach the core: the history's entry is the message, with the reply it has.
+      drop(boxNow.turns.filter((t) => t.state === "unsent" && t.request?.id !== undefined && ids.has(sentMessageId(agent, t.request.id))));
       keepSteers(agent, keptSteers(agent).filter((s) => !ids.has(s.id) && !dropped.some((t) => t.id === s.id)));
       const confirmed = withTurns(kept, number, boxNow.turns, stillPacing).confirmed;
       heldByPace.current = withTurns(kept, number, boxNow.turns).confirmed.length > confirmed.length;
@@ -764,30 +808,20 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
     return () => { live = false; window.clearTimeout(timer); };
   }, [agent, store, flight.streaming, pageStreams]);
 
-  const send = async () => {
+  const send = () => {
     const message = text.trim(), sentAttached = attached, queue = afterThis, boxNow = outbox(store.source, agent);
     if ((!message && !hasAttached(sentAttached)) || boxNow.turns.some((t) => t.state === "sending")) return;
     showComplete(); setError(null); setText(""); setAttached(NO_ATTACHED); setAfterThis(false);
-    const sentAt = Date.now() / 1000;
-    const turn: Sent = { key: `t${++sentKeys}`, message, ...(hasAttached(sentAttached) ? { attached: sentAttached } : {}), bubbles: [], state: "sending", id: null, after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
+    const sentAt = Date.now() / 1000, request: TalkRequest = { parts: partsOf(message, sentAttached), after_this: queue, id: newMessageId() };
+    const turn: Sent = { key: `t${++sentKeys}`, message, ...(hasAttached(sentAttached) ? { attached: sentAttached } : {}), request, bubbles: [], state: "sending", id: null, after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
     boxNow.turns.push(turn); boxNow.window?.redraw();
-    const held = boxNow.hasHeld ? boxNow.heldLine : boxNow.lastLine;
-    if (message) keepLastLine(store.source, agent, firstLine(message));
-    const rowAt = boxNow.revision, result = await store.source.agentTalk(agent, { parts: partsOf(message, sentAttached), after_this: queue });
-    if (!result.ok) {
-      boxNow.turns.splice(boxNow.turns.indexOf(turn), 1);
-      if (boxNow.revision === rowAt) keepLastLine(store.source, agent, held);
-      const refusal = talkError(result);
-      if (boxNow.window) boxNow.window.refused(refusal, message, sentAttached); else boxNow.refusal = { line: refusal, message, attached: sentAttached };
-      boxNow.window?.redraw(); return;
-    }
-    turn.from = boxNow.started + 1;
-    if (!boxNow.turns.some((other) => other !== turn && (other.state === "streaming" || other.state === "queued"))) openReply(turn, true);
-    boxNow.window?.reread();
-    const state = { failed: false, cancelled: false, delivery: undefined as TalkDelivery | undefined };
-    try { for await (const event of result.events) applyStreamEvent(store.source, agent, boxNow, turn, message, event, state); }
-    catch (reason) { state.failed = true; console.warn("agent talk stream ended early", reason); }
-    finalizeTurn(store.source, agent, boxNow, turn, message, state.failed, state.cancelled);
+    return deliver(store.source, agent, boxNow, turn, request);
+  };
+  const resend = (key: string) => {
+    const turn = box.turns.find((t) => t.state === "unsent" && mineKey(t) === key);
+    if (!turn?.request || posting) return;
+    showComplete(); setError(null); turn.state = "sending"; redraw((c) => c + 1);
+    void deliver(store.source, agent, box, turn, turn.request);
   };
   const stop = () => { showComplete(); redraw((c) => c + 1); void store.source.stopAgentTalk(agent); };
 
@@ -808,7 +842,7 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
     <section class="agent-talk" aria-label={`${name} ${W.talk}`} data-testid="agent-talk">
       <div class="agent-talk-turns">
         {lines === null && <p class="empty" data-testid="talk-loading">{W.loading}</p>}
-        {shown.length ? <Thread lines={shown} agent={agent} mark={card} /> : historyError ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p> : null}
+        {shown.length ? <Thread lines={shown} agent={agent} mark={card} onResend={resend} /> : historyError ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p> : null}
       </div>
       <TalkField agent={agent} className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => setAfterThis((on) => !on)} onSend={() => void send()} onStop={stop}>
         {/* Keep inside field bar: sticky phone bar covers siblings below it (lina-app#158). */}

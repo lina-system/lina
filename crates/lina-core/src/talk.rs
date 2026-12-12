@@ -82,7 +82,18 @@ const LAST: &str = "SELECT uid FROM talk.messages
      WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded']) IS NOT TRUE
          AND (role = 'user' OR (role = 'assistant' AND content <> ''))
      ORDER BY message_id DESC LIMIT 1";
+const SEEN: &str = "SELECT (SELECT speaker FROM talk.messages WHERE uid = $1),
+         EXISTS (SELECT FROM talk.turns WHERE turn_id = $2)";
 const KIND: &str = "SELECT kind FROM talk.conversations WHERE conversation_id = $1";
+
+/// What the store holds under a message id a client made.
+pub(crate) enum Seen {
+    Fresh,
+    /// The owner's message with this id is stored: a repeat of it.
+    Owner,
+    /// The id names a turn or a message that is not the owner's.
+    Other,
+}
 
 pub(crate) enum Admission {
     Admitted(Turn),
@@ -400,6 +411,23 @@ pub(crate) async fn insert_note(
         &Some(native),
     )
     .await
+}
+
+/// Looks for a client-made id among the agent's rows. A steer that took the id is found in memory until its row commits,
+/// so asking memory first leaves no moment in which neither holds it.
+pub(crate) async fn seen(store: &Store, agent: &AgentId, id: Uuid) -> Result<Seen, StoreError> {
+    store
+        .scoped(agent, async |tx| {
+            let row = tx.query_one(SEEN, &[&opening(agent, id), &id]).await?;
+            let speaker: Option<&str> = row.get(0);
+            Ok(match speaker {
+                Some("owner") => Seen::Owner,
+                Some(_) => Seen::Other,
+                None if row.get(1) => Seen::Other,
+                None => Seen::Fresh,
+            })
+        })
+        .await
 }
 
 /// Admits an owner turn, settling the open questions of its conversation with the words of `input` (crate::permissions::ask::todo::heard).
