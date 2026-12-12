@@ -226,6 +226,8 @@ async fn vectors_errors_too_long_and_model_checks() {
         m.models(["other-model"]);
         m.embeddings_each(counting(&calls));
         let core = Core::start(&db, &m);
+        // The core prints the startup check's line before it listens; stderr is read on a thread of its own.
+        core.logged("does not know the embedding model").await;
         let refused = lines_about(&core, "does not know the embedding model");
         assert!(refused.len() == 1);
         has! { &refused[0]; "LINA_EMBEDDING_MODEL", "qwen3-embedding-8b", "magpie knows no model" };
@@ -255,6 +257,7 @@ async fn vectors_errors_too_long_and_model_checks() {
             Some(vec![1.0; 8])
         });
         let core = Core::start(&db, &m);
+        core.logged("narrower than").await;
         let narrow = lines_about(&core, "narrower than");
         assert!(narrow.len() == 1 && narrow[0].contains("LINA_EMBEDDING_MODEL"));
         say(&core, FACT).await;
@@ -272,6 +275,7 @@ async fn vectors_errors_too_long_and_model_checks() {
             }
         });
         let core = Core::start(&db, &m);
+        core.logged("was not checked at start").await;
         assert!(
             lines_about(&core, "does not know the embedding model").is_empty()
                 && lines_about(&core, "was not checked at start").len() == 1
