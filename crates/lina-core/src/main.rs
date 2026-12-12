@@ -824,7 +824,7 @@ mod tests {
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
-            tool_limit: 60, env: CommandEnv::default(), ended_lines: 0,
+            tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), ended_lines: 0,
             subagents: lina_core::talk::subagent::LIMITS, agents: vec![],
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
