@@ -169,3 +169,26 @@ async fn a_stopped_message_is_not_carried() {
     lacks! { &told(&m, 1); FENCE, "> First." };
     quiet(&db, &m, 2).await;
 }
+
+/// A turn that fails shows the person why and gets no extra turn at once: what failed would most likely fail again.
+/// Its message still awaits, and the next turn carries it.
+#[tokio::test]
+async fn a_failed_turn_gets_no_extra_turn_and_the_next_turn_carries_its_message() {
+    let refused = Reply::Status(
+        400,
+        json!({"error": {"message": "model gpt-x is not allowed (HTTP 400)"}}).to_string(),
+    );
+    let (db, m, core) = start_alpha("talk_awaiting_failed", rs! { refused, says("Here it is.") });
+    let failed = say(&core, "First.").await;
+    ev_is(&failed, "talk.started run.started error done");
+    assert_eq!(f0(&failed, "error")["cause"], "refused");
+    quiet(&db, &m, 1).await;
+    assert_eq!(stored(&db).await.0, ["failed"]);
+
+    done(&say(&core, "Second.").await);
+    let second = told(&m, 1);
+    has! { &second; FENCE, LABEL, "> First." };
+    lacks! { &second; "> Second." };
+    quiet(&db, &m, 2).await;
+    assert_eq!(stored(&db).await.0, ["failed", "complete"]);
+}
