@@ -350,20 +350,26 @@ async fn at_lists_the_files_of_the_work_folder_that_a_reference_would_read() {
 }
 
 #[tokio::test]
-async fn a_listing_gives_the_first_fifty_paths_and_looks_at_the_first_five_thousand_entries() {
+async fn a_listing_gives_the_first_fifty_paths_and_reads_five_thousand_entries_at_most() {
     let _ = fs::remove_dir_all(tmp().join("write_field_cap"));
     let db = alpha_db("write_field_cap");
     let folder = workdir(&db, "write_field_cap");
-    for n in 0..=5000 {
-        fs::write(folder.join(format!("f{n:04}.txt")), "").unwrap();
+    for n in 0..120 {
+        put(&folder, &format!("few/f{n:04}.txt"), "");
     }
     let (_m, core) = run(&db, rs! { says("Noted.") });
-    let first = listed(&core, "alpha", "").await;
-    let want: Vec<String> = (0..50).map(|n| format!("f{n:04}.txt")).collect();
-    assert_eq!(first, want);
-    assert_eq!(listed(&core, "alpha", "f4999").await, ["f4999.txt"]);
+    let want: Vec<String> = (0..50).map(|n| format!("few/f{n:04}.txt")).collect();
+    assert_eq!(listed(&core, "alpha", "").await, want);
+    put(&folder, "zz/last.txt", "");
+    assert_eq!(listed(&core, "alpha", "last").await, ["zz/last.txt"]);
+
+    // A folder that holds the whole budget is read first, in path order: nothing is left for the one after it.
+    for n in 0..5000 {
+        put(&folder, &format!("many/m{n:04}.txt"), "");
+    }
     assert!(
-        listed(&core, "alpha", "f5000").await.is_empty(),
-        "the 5001st entry is not looked at"
+        listed(&core, "alpha", "last").await.is_empty(),
+        "the walk had no entry left to read zz"
     );
+    assert_eq!(listed(&core, "alpha", "f0119").await, ["few/f0119.txt"]);
 }
