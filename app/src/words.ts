@@ -70,7 +70,7 @@ export const W = {
   toLatest: (unseen: number) => (unseen ? `맨 아래로 ${unseen}` : "맨 아래로"),
   talkDate: (month: number, date: number, year: number | null) => (year ? `${year}년 ${month}월 ${date}일` : `${month}월 ${date}일`),
   talkBusy: "에이전트가 바쁨", talkDown: "에이전트 연결 안 됨", talkNoAgent: "맡은 에이전트 없음",
-  assignedBot: (name: string) => `맡은 에이전트${SEP}${name}`, forwardedFrom: (from: string) => `전달됨${SEP}${from}`, talkTooLong: "글은 4000자까지", talkFailed: "답을 받지 못함",
+  assignedBot: (name: string) => `맡은 에이전트${SEP}${name}`, forwardedFrom: (from: string) => `전달됨${SEP}${from}`, talkTooLong: "글은 4000자까지", talkFailed: "답을 받지 못함", talkUnsent: "보내지 못함", talkUnsentTurn: "보내지 못한 메시지", talkResend: "다시 보내기",
   talkPicturesTooLarge: "사진은 20MB까지", talkAttachPicture: "사진 붙이기", talkAttached: "붙인 것", talkReferenceList: "파일과 주소",
   talkPictureNo: (n: number) => `사진 ${n}`, talkRemovePicture: (n: number) => `사진 ${n} 빼기`, talkRemoveReference: (target: string) => `${target} 빼기`,
   talkSentPicture: (n: number) => `보낸 사진 ${n}`, talkPictureFailed: "사진을 불러오지 못함",

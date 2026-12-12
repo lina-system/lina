@@ -2,9 +2,9 @@ import { HttpSource } from "./http-source";
 import { browserPushHost, type PushHost } from "../push";
 import type { SettingsModel, SettingsPatch } from "../api/client";
 import type { Source } from "./source";
-import { SyntheticSource, type SettingsScript, type StreamScript, type TalkRefusal } from "./synthetic-source";
+import { SyntheticSource, type SettingsScript, type StreamScript, type TalkScript } from "./synthetic-source";
 
-const TALK_REFUSALS: readonly string[] = ["busy", "down", "none"] satisfies TalkRefusal[];
+const TALK_SCRIPTS: readonly string[] = ["busy", "down", "none", "lost"] satisfies TalkScript[];
 const STREAM_SCRIPTS: readonly string[] = ["down", "drop", "resync", "token", "talk"] satisfies StreamScript[];
 const SETTINGS_SCRIPTS: readonly string[] = ["readonly", "empty", "stale", "race", "models-down", "many-warnings"] satisfies SettingsScript[];
 
@@ -20,7 +20,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       delegatedTodos: params.get("todos") === "delegated",
       manyFinished: params.get("finished") === "many",
       todoList: params.get("todos") === "list",
-      talk: talk && TALK_REFUSALS.includes(talk) ? (talk as TalkRefusal) : null,
+      talk: talk && TALK_SCRIPTS.includes(talk) ? (talk as TalkScript) : null,
       live: live && STREAM_SCRIPTS.includes(live) ? (live as StreamScript) : "ok",
       pushOff: params.get("push") === "off",
       settings: settings && SETTINGS_SCRIPTS.includes(settings) ? (settings as SettingsScript) : null,

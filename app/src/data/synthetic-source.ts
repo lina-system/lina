@@ -17,6 +17,8 @@ export const SYNTHETIC_PUSH_KEY = "BPkTOtYKP-jDfBYNqtOrQaKFX_KfJI3EtwD82LPKIPadv
 
 export type SettingsScript = SettingsVariant | "stale" | "race";
 export type TalkRefusal = "busy" | "down" | "none";
+/** `lost` is no refusal: the first send of the page reaches the scene and is answered, but the page gets no answer, as when a link drops. */
+export type TalkScript = TalkRefusal | "lost";
 export type StreamScript = "ok" | "down" | "drop" | "resync" | "token" | "talk";
 
 const NOT_THE_READ: WriteResult<never> = { ok: false, status: 412, detail: null };
@@ -132,6 +134,9 @@ function sceneMap<V>(store: WeakMap<Scene, Map<string, V>>, scene: Scene): Map<s
   if (!map) store.set(scene, (map = new Map()));
   return map;
 }
+interface TakenId { readonly agent: string; readonly messageId: string; }
+const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const takenIdsOf = new WeakMap<Scene, Map<string, TakenId>>();
 const talkLanes = new WeakMap<Scene, Map<string, TalkLane>>(), agentTalksOf = new WeakMap<Scene, Map<string, Msg[]>>(), versions = new WeakMap<Scene, number>(), logs = new WeakMap<Scene, ChangeLog>();
 let epochs = 0;
 
@@ -154,6 +159,11 @@ export function syntheticAgentTalkFrames(agent: string, message: string, ts: num
     { event: "done", data: frame() },
   ];
 }
+
+const duplicateFrames = (agent: string, messageId: string, ts: number): AgentTalkEvent[] => [
+  { event: "talk.started", data: { agent, session_id: `app-${agent}`, message_id: messageId, delivery: "duplicate" } },
+  { event: "done", data: { session_id: `app-${agent}`, run_id: `duplicate-${messageId}`, seq: 1, ts } },
+];
 
 interface ChangeLog { readonly epoch: number; total: number; readonly events: ChangeEvent[]; }
 function logOf(scene: Scene): ChangeLog {
@@ -222,6 +232,7 @@ export class SyntheticSource implements Source {
   private readonly served = new Map<string, number>();
   private readonly connections = new Set<Connection>();
   private readonly talkRefusal: TalkRefusal | null;
+  private talkLost: boolean;
   private readonly reportsDemo: boolean;
   private readonly todoCards: boolean;
   private readonly cardsDemo: boolean;
@@ -243,11 +254,11 @@ export class SyntheticSource implements Source {
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean } = {}) {
+  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean } = {}) {
     this.reportsDemo = options.reports ?? false; this.todoCards = options.todoList ?? false; this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.attachedDemo = options.attached ?? false;
     this.layoutDemo = options.layout ?? false;
     this.longDemo = options.long ?? false;
-    this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; this.talkRefusal = options.talk ?? null;
+    this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; this.talkRefusal = options.talk === "lost" ? null : (options.talk ?? null); this.talkLost = options.talk === "lost";
     this.push = { enabled: !options.pushOff, subscriptions: new Map(), saves: 0, removes: 0 };
     this.script = options.live ?? "ok"; this.streamDown = this.script === "down";
     const scene = options.scene ?? generateScene(options.seed ?? SYNTHETIC_SEED, {
@@ -374,13 +385,30 @@ export class SyntheticSource implements Source {
   private async startTalk(agent: string, body: TalkRequest, signal: AbortSignal | undefined, refusal: TalkRefusal | null, suffix: string, before?: (msg: string) => Promise<void>, persist = false): Promise<AgentTalkResult> {
     const checked = checkTalkBody(body);
     if (!checked.ok) return checked;
+    const taken = this.takenIds, repeat = body.id === undefined ? undefined : taken.get(body.id);
+    if (body.id !== undefined && !MESSAGE_ID.test(body.id)) return { ok: false, status: 400, code: "invalid_talk_body", message: "id must be a UUID" };
+    if (repeat) return repeat.agent === agent ? { ok: true, events: this.repeated(agent, repeat.messageId) } : { ok: false, status: 409, code: "id_in_use", message: "id names a message of another agent" };
     if (refusal) return { ok: false, ...TALK_REFUSED[refusal] };
     await before?.(checked.message);
     const ahead = sceneMap(talkLanes, this.scene).get(agent);
-    if (ahead) return { ok: true, events: this.followAgent(agent, checked, ahead, body.after_this, signal) };
-    const at = nowSeconds(), userId = `user-${agent}-${at}`;
+    if (ahead) return { ok: true, events: this.followAgent(agent, checked, ahead, body.after_this, signal, body.id) };
+    const at = nowSeconds(), userId = `user-${agent}-${at}${suffix}`, frames = syntheticAgentTalkFrames(agent, checked.message, at, suffix);
+    if (body.id !== undefined) taken.set(body.id, { agent, messageId: userId });
     const onFrame = persist ? (frame: AgentTalkEvent) => this.keepReply(agent, userId, checked, at, frame) : undefined;
-    return { ok: true, events: this.runTurn(agent, syntheticAgentTalkFrames(agent, checked.message, at, suffix), signal, onFrame) };
+    if (persist && this.talkLost) {
+      // The core took the message and answered it in full; only the answer never reached the page, so no change is told either.
+      this.talkLost = false;
+      for (const frame of frames) onFrame?.(frame);
+      return { ok: false, status: 0, code: null };
+    }
+    return { ok: true, events: this.runTurn(agent, frames, signal, onFrame) };
+  }
+
+  private get takenIds() { return sceneMap(takenIdsOf, this.scene); }
+
+  private async *repeated(agent: string, messageId: string): AsyncGenerator<AgentTalkEvent> {
+    this.talked(agent);
+    yield* duplicateFrames(agent, messageId, nowSeconds());
   }
 
   async itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>> {
@@ -491,9 +519,10 @@ export class SyntheticSource implements Source {
     }
   }
 
-  private followAgent(agent: string, said: Said, ahead: TalkLane, afterThis: boolean, signal?: AbortSignal): AsyncGenerator<AgentTalkEvent> {
+  private followAgent(agent: string, said: Said, ahead: TalkLane, afterThis: boolean, signal?: AbortSignal, id?: string): AsyncGenerator<AgentTalkEvent> {
     const at = nowSeconds(), suffix = `-${(this.talkSerial += 1)}`, frames = syntheticAgentTalkFrames(agent, said.message, at, suffix), started = frames[0];
     const userId = started.event === "talk.started" ? started.data.message_id ?? `user-${agent}-${at}${suffix}` : `user-${agent}-${at}${suffix}`;
+    if (id !== undefined) this.takenIds.set(id, { agent, messageId: userId });
     if (!afterThis) return (async function* () {
       if (started.event === "talk.started") yield { ...started, data: { ...started.data, message_id: userId, delivery: "steered" } };
       yield { event: "done", data: { session_id: `app-${agent}`, run_id: `steer-${userId}`, seq: 1, ts: at } };
