@@ -70,3 +70,19 @@ node app/scripts/check-personal-data.ts --files README.md CHANGELOG.md
 2. Wait until every required check on the version-bump commit is green on `dev`.
 3. Fast-forward `main` to that audited `dev` commit, obtain owner approval, and tag that exact
    commit `v<version>`. Never move or delete a published tag.
+
+### 5. Install and upgrade on the candidate
+
+Before the tag, on the archives of an isolated build of the candidate commit (a manual Release run or the pull
+request's, never a live server):
+
+1. Clean install: the run's `Install` jobs pass (install.sh from the archives, a first answer, a second run changes
+   nothing). Then join one node with `lina-node join` and see it in `GET /api/lina/nodes`.
+2. Upgrade straight from the last public release (`v0.0.1-alpha.1.1` before `v0.0.1-alpha.4`): install it, write
+   synthetic data (conversations, goals, a joined node), back up, upgrade to the candidate with the steps of
+   [docs/install.md](../../../docs/install.md#upgrade) and compare `data report --before`. Then take the way back
+   (restore the backup under the old release, which must answer again) and run the upgrade a second time.
+3. Run 1 and 2 again on the final candidate commit if anything merged after the first run.
+
+After the release is published, install once more on a clean machine by following the public README and the release
+page alone.
