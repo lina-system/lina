@@ -1,5 +1,7 @@
 //! verify: records the goal session's verdict on an unverified run or retries the task.
 
+use std::path::Path;
+
 use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, goal_task, parse_args};
 use crate::events;
 use crate::goals::drive::{self, LIMITS, Rejected};
@@ -47,15 +49,20 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Step::Goal,
         Some(BUDGET),
         |args| format!("task {} {}", args["task"], args["verdict"].as_str().unwrap_or_default()),
-        Ctx::new(needs),
-        |ctx, args, _| async move {
+        (Ctx::new(needs), needs.services.home.clone()),
+        |(ctx, home), args, _| async move {
             let arguments = parse_args::<Arguments>("verify", args)?;
-            Ok(ctx.tx(async |tx| verify(tx, &ctx, &arguments).await).await)
+            Ok(ctx.tx(async |tx| verify(tx, &ctx, &arguments, &home).await).await)
         },
     );
 }
 
-async fn verify(tx: &Transaction<'_>, ctx: &Ctx, args: &Arguments) -> Result<Value, ToolErr> {
+async fn verify(
+    tx: &Transaction<'_>,
+    ctx: &Ctx,
+    args: &Arguments,
+    home: &Path,
+) -> Result<Value, ToolErr> {
     let n = args.task;
     let goal = conv_goal(tx, ctx.conv).await?;
     let task = goal_task(tx, goal.id, n).await?;
@@ -66,7 +73,7 @@ async fn verify(tx: &Transaction<'_>, ctx: &Ctx, args: &Arguments) -> Result<Val
     let verdict = match args.verdict {
         Verdict::Accept => goals::Verdict::Accepted,
         Verdict::Reject => goals::Verdict::Rejected,
-        Verdict::Retry => return retry(tx, ctx, &goal, task, unverified, args).await,
+        Verdict::Retry => return retry(tx, ctx, &goal, task, unverified, args, home).await,
     };
     let verified = match unverified {
         Some(run) => goals::run_verdict(tx, run, &ctx.agent, verdict, &args.note).await?,
@@ -89,6 +96,7 @@ async fn retry(
     task: TaskId,
     unverified: Option<RunId>,
     args: &Arguments,
+    home: &Path,
 ) -> Result<Value, ToolErr> {
     // Share the driver lock so the live-run count stays valid until commit.
     tx.execute(events::LOCK, &[]).await?;
@@ -126,12 +134,17 @@ async fn retry(
         started_by: StartedBy::Agent,
         tool: row.get(1),
     };
-    match drive::attempt(tx, goal, task, new, rejected).await? {
+    match drive::attempt(tx, goal, task, new, rejected, home).await? {
         goals::Admission::Queued(_) => {}
         goals::Admission::Unchanged(_) => {
             return Ok(
                 json!({"not_queued": n, "reason": "unchanged_conditions", "waiting_for_input": true}),
             );
+        }
+        goals::Admission::SkillsUnavailable => {
+            return super::refuse(format!(
+                "task {n} cannot use its current skills. Check the files and the agent's role before retrying."
+            ));
         }
         goals::Admission::Unavailable => {
             return super::refuse(format!(

@@ -120,8 +120,16 @@ async fn a_retry_uses_the_installed_skills_before_comparing_conditions() {
         spec.needs.own.steady = true;
         spec.needs = run_skills::join(&spec.needs.own, spec.tool.as_deref(), &kit).unwrap();
         let (_, conv, tasks) = open_goal(&s, "alpha", "Review", "Check the draft", &[spec]).await;
+        let retry = if change == "repaired" {
+            ver(1, "retry", "Check the installed skill.")
+        } else {
+            call(
+                "verify",
+                json!({"task": 1, "verdict": "retry", "note": "The list changed.", "brief": "Review the second draft."}),
+            )
+        };
         let m = keyed(vec![
-            ("goal", ver(1, "retry", "Check the installed skill.")),
+            ("goal", retry),
             ("goal", text("I checked the skill.")),
             ("goal", ver(1, "retry", "Try once more.")),
             ("goal", text("Waiting for input.")),

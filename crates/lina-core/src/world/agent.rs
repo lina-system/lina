@@ -251,6 +251,13 @@ pub async fn set(
     Ok(Committed { event })
 }
 
+pub(crate) async fn current_role(
+    tx: &crate::store::Transaction<'_>,
+) -> Result<String, crate::store::StoreError> {
+    let sql = "SELECT role FROM world.agents WHERE agent_id = public.lina_current_agent()";
+    Ok(tx.query_one(sql, &[]).await?.get(0))
+}
+
 pub(crate) async fn requested_model(
     tx: &crate::store::Transaction<'_>,
     agent: &str,

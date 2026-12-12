@@ -40,7 +40,13 @@ impl Cause {
 }
 
 static AUTH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(401|403|unauthori[sz]ed|unauthenticated|forbidden|not (?:logged|signed) in|(?:log|sign)[ -]?in (?:required|expired)|auth(?:entication)?[ _-](?:failed|failure|error|required|refused|denied)|(?:invalid|expired|revoked|missing)[ _-](?:api[ _-]?key|(?:access[ _-])?token|credentials?)|(?:token|credentials?|api[ _-]?key) (?:is |has )?(?:expired|invalid|revoked))\b").unwrap()
+    Regex::new(concat!(
+        r#"(?im)^(?:401|403)\b|\b(?:http(?:/[\d.]+)?|status["']?)\s*[:= ]\s*(?:401|403)\b|"#,
+        r"\b(?:unauthori[sz]ed|unauthenticated|forbidden|not (?:logged|signed) in|",
+        r"(?:log|sign)[ -]?in (?:required|expired)|auth(?:entication)?[ _-](?:failed|failure|error|required|refused|denied)|",
+        r"(?:invalid|expired|revoked|missing)[ _-](?:api[ _-]?key|(?:access[ _-])?token|credentials?)|",
+        r"(?:token|credentials?|api[ _-]?key) (?:is |has )?(?:expired|invalid|revoked))\b",
+    )).unwrap()
 });
 static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b429\b|usage[ _-]limit|rate[ _-]limit|too many requests|exceeded your current quota|quota exceeded").unwrap()
@@ -108,11 +114,16 @@ mod tests {
             (Some(429), "invalid_api_key"),
             (None, "authentication failed, too many requests"),
             (None, "429: access token has expired"),
+            (None, "HTTP 401 despite quota exceeded"),
         ] {
             assert_eq!(classify(status, text), Cause::Authentication, "{text}");
         }
         assert_eq!(classify(Some(429), ""), Cause::Limit);
         assert_eq!(classify(None, "quota exceeded"), Cause::Limit);
+        assert_eq!(
+            classify(None, "HTTP 429, retry in 401 seconds"),
+            Cause::Limit
+        );
         assert_eq!(classify(None, "permission denied"), Cause::Permission);
         assert_eq!(classify(None, "command not found"), Cause::MissingBinary);
         assert_eq!(classify(None, "timeout"), Cause::Stalled);

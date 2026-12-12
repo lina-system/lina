@@ -381,13 +381,14 @@ pub async fn run_queue(
 ) -> Result<Option<RunId>, StoreError> {
     Ok(match queue_attempt(tx, task, new, new.brief).await? {
         Admission::Queued(run) => Some(run),
-        Admission::Unchanged(_) | Admission::Unavailable => None,
+        Admission::Unchanged(_) | Admission::SkillsUnavailable | Admission::Unavailable => None,
     })
 }
 
 pub(crate) enum Admission {
     Queued(RunId),
     Unchanged(Option<TodoId>),
+    SkillsUnavailable,
     Unavailable,
 }
 
