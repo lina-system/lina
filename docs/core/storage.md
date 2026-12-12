@@ -16,7 +16,7 @@
 
 With S3 enabled, only the core holds the key. It reads `LINA_LARGE_FILES_KEY_ID` and `LINA_LARGE_FILES_SECRET` from the environment. A missing or empty required variable stops startup with `<name> must be set`. `--large-files-region` defaults to `us-east-1`.
 
-The core uses path-style S3 URLs and signs them for nodes. If the app cannot reach it or needs HTTPS, set `--large-files-app <url>/<bucket>` to a reachable HTTPS address for the same store. The core signs the app's uploads and downloads for that address. Without the override it signs for the primary address.
+The core signs path-style S3 URLs for nodes. If the app cannot reach the primary endpoint or needs HTTPS, set `--large-files-app <url>/<bucket>` to a reachable HTTPS address for the same store. The core signs the app's uploads and downloads for that address. Without the override it signs for the primary address.
 
 In the [built-in store design](../../ARCHITECTURE.md#storage-layout), omitting `--large-files` will select persistent storage on the server. The core will report that choice at startup. It will stream uploads and downloads through its own one-hour signed endpoints and verify the size and SHA-256 on upload. The same pointer and size rules apply to both backends.
 
@@ -63,7 +63,7 @@ Paths below are relative to `/api/lina/node` for nodes and `/api/lina` for the a
 
 The node hands in files to the core. Only the core commits [verified run results](goals.md), including their pointers. A [node](nodes.md) can reuse its task clone and fetched files within `--disk` (50 GiB by default). It drops the oldest unused downloads first, then the oldest idle task folders. Active tasks and their linked files stay in use.
 
-A disconnected node can finish locally and submit within the hold, `max(--hold, min(run elapsed, 12 hours))` with `--hold` defaulting to 1,800 seconds. On reassignment the old run shows `lost` in its history. Its late upload gets `409 stale_claim`. Only the replacement run can supply the result.
+A disconnected node can finish locally and submit when it reconnects during the hold. After the lease expires, the core waits for the longer of `--hold` (default 1,800 seconds) and the time from the run's start to lease expiry. It caps that wait at 12 hours before another eligible node can take over. On reassignment the old run shows `lost` in its history. Its late upload gets `409 stale_claim`. Only the replacement run can supply the result.
 
 The daily sweep protects reachable Forge pointers, pending runs, and message pointers from `talk.stored_files()`. If only rejected or cancelled runs refer to an object, deletion waits seven days after both the last modification and the last such run's end. An abandoned upload with no references becomes eligible seven days after its last modification. Incomplete reference lists block deletion in the affected bucket. Incomplete Forge scans also block staging cleanup.
 
@@ -85,13 +85,15 @@ The same 30-day deadline covers the forgotten file in database dumps, Brain bund
 
 ## Implementation dependencies
 
+The table lists technical prerequisites. The built-in backend and large-file deletion each need a separate implementation.
+
 | Work | Depends on |
 | --- | --- |
 | External transfer APIs, node cache and hold, and read-only restore check | Already in place. [Core storage settings](README.md#storage) and [node files](nodes.md) describe the current configuration. |
 | Desk file browsing and uploads in the app (#36, #37) | Existing Desk API and version checks. External transfers can use these today. |
 | Built-in store and signed streaming endpoints | This design (#126). Reuse the existing upload, pointer, and download contracts. |
 | Configurable size threshold (#761) | None. Publish the effective value to clients and nodes for both backends. |
-| Consistent backup and restore (#587) | The built-in store for local payloads and the restored database grants in #470. Reuse `storage check` for the complete set. |
+| Consistent backup and restore (#587) | Local payloads require the built-in store. A fresh database needs the restored grants in #470. The existing `storage check` verifies the set. |
 | Forget large-file objects and expire backup copies | Reference removal in #95 for live objects, and retention in #587 for backups. Verify the same deadline on both backends. |
 
 ## `lina-core storage backup`
