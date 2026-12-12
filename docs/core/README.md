@@ -20,11 +20,11 @@ Run `lina-core migrate` to apply pending SQL files from `services/store/migratio
 - **Required external service.** A Magpie model gateway is required (`MAGPIE_BASE_URL`, default `http://127.0.0.1:3425/v1`; `MAGPIE_API_KEY`, required even when the gateway takes none).
 - **Required env.** `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `LINA_APP_TOKEN` (`X-Lina-Token` or paired device token), `MAGPIE_API_KEY`.
 - **Optional env.** `LINA_HOME`, `LINA_EMBEDDING_MODEL` (default `qwen3-embedding-8b`, probed on start and disabled if rejected), `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`.
-- **Flags.** `--app`, `--cors-origin`, `--forge`, `--goal-driver on|off`, `--hold` (default `1800`s), `--large-files`, `--large-files-app`, `--large-files-region`, `--lease` (default `90`s), `--owner-agents`, `--owner-devices`, `--owner-login`, `--secrets`, `--spool` (runs `keep` every 5m via owner DSN), `--tailscale`, `--ticket-life`, `--tool-limit` (default `60`s).
+- **Flags.** `--app`, `--cors-origin`, `--forge`, `--goal-driver on|off`, `--hold` (default `1800`s), `--large-files`, `--large-files-app`, `--large-files-region`, `--lease` (default `90`s), `--owner-devices`, `--owner-login` (both or neither; one without the other stops `serve` at start), `--secrets`, `--spool` (runs `keep` every 5m via owner DSN), `--tailscale`, `--ticket-life`, `--tool-limit` (default `60`s).
 
 ## Owner-client gate
 
-Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/{agent}`, device pairing mutations, Desk and Brain direct edits, and approval-card answers) require a registered owner Tailscale device when `--owner-login` and `--owner-devices` (and optionally `--owner-agents`) are set. Unadmitted callers see `writable: false` on reads and receive `403` on writes. Settings writes also require `If-Match` against the current `ETag`.
+Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/{agent}`, device pairing mutations, Desk and Brain direct edits, and approval-card answers) require the owner's Tailscale login on a device listed in `--owner-devices` when `--owner-login` and `--owner-devices` are set. With neither set, every client with the app token writes, and `serve` says so at start. Unadmitted callers see `writable: false` on reads and receive `403` on writes. Settings writes also require `If-Match` against the current `ETag`.
 
 ## Telegram bridge (`lina-telegram`)
 
