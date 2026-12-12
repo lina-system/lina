@@ -826,7 +826,9 @@ async fn a_read_whose_result_line_comes_in_a_rewrite_is_a_source() {
         json!({"type": "rewrite", "from": 0, "lines": [call, result], "size": call.len() + result.len() + 2}),
     ];
     c.post(&sending(&frames)).await;
-    assert_eq!(c.settled(1).await[0].1, "complete");
+    // The turn ends on a call, not a reply, so its message gets the one extra turn (lina#599).
+    let ended = c.settled(2).await;
+    assert!(ended.iter().all(|(_, s)| s == "complete"), "{ended:?}");
     let kept: Vec<(String, String, String)> = c.owner
         .query("SELECT s.origin, s.body, m.tool_call_id FROM memory.sources s JOIN talk.messages m USING (message_id) WHERE s.agent_id = 'alpha' AND s.kind = 'file'", &[])
         .await.unwrap().iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
@@ -1196,7 +1198,8 @@ async fn a_call_made_by_the_turns_last_words_stays_with_them() {
         json!({"type": "line", "line": result_line("r1", "f-1", "read", false)}),
     ]))
     .await;
-    c.settled(1).await;
+    // The turn ends on a call, not a reply, so its message gets the one extra turn (lina#599).
+    c.settled(2).await;
     let hist = c.history().await;
     let steps = |text: &str| {
         hist["messages"]
