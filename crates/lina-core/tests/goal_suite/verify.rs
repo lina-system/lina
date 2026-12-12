@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::common::*;
+use lina_core::{artifacts, goals::verify};
 use reqwest::StatusCode;
 
 const RUN_RESULT: &str =
@@ -12,16 +13,16 @@ fn start(db: &Database, name: &str) -> (Core, PathBuf) {
     let home = temp_dir(&format!("verify-{name}"));
     (driver_home(db, &Magpie::start(Vec::new()), &home), home)
 }
-async fn queued_with(s: &Store, tool: Option<&str>) -> (GoalId, TaskId, RunId) {
+async fn queued_with(s: &Store, done_when: &str) -> (GoalId, TaskId, RunId) {
     let mut spec = new_task("Ship it", other());
-    spec.done_when = "it is shipped".into();
+    spec.done_when = done_when.into();
     spec.brief = "ship".into();
-    spec.tool = tool.map(str::to_owned);
+    spec.tool = None;
     let (goal, _, tasks) = open_goal(s, "alpha", "ship", "do it", &[spec]).await;
     let nr = NewRun {
         brief: "ship",
         started_by: StartedBy::Plan,
-        tool,
+        tool: None,
     };
     let run = shared(s, async |tx| {
         Ok(goals::run_queue(tx, tasks[0], nr).await?.unwrap())
@@ -74,7 +75,7 @@ async fn err_code(resp: reqwest::Response) -> (StatusCode, Value) {
 async fn a_run_that_ended_while_the_core_was_down_is_verified_once_whatever_the_restarts() {
     let (db, s) = store("verify_w5").await;
     let (machine, _) = invite_join(&s, "box").await;
-    let (goal, _, run) = queued_with(&s, None).await;
+    let (goal, _, run) = queued_with(&s, "it is shipped").await;
     end(&s, &claim(&s, machine).await, RUN_RESULT).await;
     assert_eq!(states(&s, run).await, ("checking".into(), "planned".into()));
 
@@ -86,7 +87,7 @@ async fn a_run_that_ended_while_the_core_was_down_is_verified_once_whatever_the_
     assert_eq!(pointing(&s, goal.0).await, 0);
 
     drop(core);
-    let (second_goal, _, second_run) = queued_with(&s, None).await;
+    let (second_goal, _, second_run) = queued_with(&s, "it is shipped").await;
     end(&s, &claim(&s, machine).await, RUN_RESULT).await;
     let (core, _) = start(&db, "w5");
     wait_run_state(&s, second_run, "proven").await;
@@ -113,7 +114,7 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
     };
     let named = "result: done\nstands: It shipped.\nnext: Announce it.\nartifacts: notes.md\n\nSee the file.";
 
-    let (_, task, run) = queued_with(&s, None).await;
+    let (_, task, run) = queued_with(&s, "it is shipped").await;
     end(&s, &claim(&s, machine).await, named).await;
     wait_run_state(&s, run, "rejected").await;
     let csql = "SELECT cause FROM goals.runs WHERE run_id = $1";
@@ -198,7 +199,7 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
 async fn run_verify_with_end(name: &str, cause: &str, exit_code: Option<i32>) -> (String, String) {
     let (db, s) = store(name).await;
     let (machine, _) = invite_join(&s, "box").await;
-    let (_, _, run) = queued_with(&s, None).await;
+    let (_, _, run) = queued_with(&s, "it is shipped").await;
     let cl = claim(&s, machine).await;
     let end = goals::End {
         cause,
@@ -231,4 +232,103 @@ async fn a_non_zero_exit_run_with_done_result_is_not_proven() {
         run_verify_with_end("verify_nonzero_not_proven", "exit", Some(1)).await,
         ("unverified".into(), "planned".into())
     );
+}
+
+#[tokio::test]
+async fn evidence_requires_every_file_in_the_stored_condition() {
+    let (_db, s) = store("verify_files").await;
+    let home = temp_dir("verify-files");
+    let (machine, _) = invite_join(&s, "box").await;
+    let both = r#"{"nonempty_files":["notes.md","prices.csv"]}"#;
+    let named = "notes.md, prices.csv";
+    for (condition, files, prices, expected) in [
+        (both, named, "10", "proven"),
+        (both, named, "", "unverified"),
+        (both, "notes.md", "10", "unverified"),
+        (both, "", "10", "unverified"),
+        ("Check each price", named, "10", "unverified"),
+        (r#"{"nonempty_files":[]}"#, named, "10", "unverified"),
+        (
+            r#"{"nonempty_files":["notes.md"],"rows":50}"#,
+            named,
+            "10",
+            "unverified",
+        ),
+    ] {
+        let (_, _, run) = queued_with(&s, condition).await;
+        let cl = claim(&s, machine).await;
+        for (name, body) in [("notes.md", "Notes"), ("prices.csv", prices)] {
+            assert!(
+                artifacts::keep(&s, &home, run, cl.claim, name, body.into())
+                    .await
+                    .unwrap()
+            );
+        }
+        end(&s, &cl, &format!("artifacts: {files}\n{RUN_RESULT}")).await;
+        verify::one(&s, run).await.unwrap();
+        assert_eq!(
+            states(&s, run).await.0,
+            expected,
+            "{condition}, {files}, {prices}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn evidence_a_done_report_without_the_vendor_csv_cannot_finish_the_goal() {
+    let (db, s) = store("verify_vendor_csv").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let title = "A CSV of fifty vendors with checked prices";
+    let mut spec = new_task(title, other());
+    spec.done_when = r#"{"nonempty_files":["vendors.csv"]}"#.into();
+    let (goal, _, _) = open_goal(&s, "alpha", title, title, &[spec]).await;
+    let m = keyed(vec![
+        ("goal", done("The CSV is ready.")),
+        ("goal", text("Checking.")),
+    ]);
+    let core = driver(&db, &m);
+    let run = Runner::new(&core, &token)
+        .take_exit("result: done\nstands: All fifty prices checked.\nnext: Read the CSV.")
+        .await;
+    wait_asked(&m, "goal", 2).await;
+    assert_eq!(
+        states(&s, run.run).await,
+        ("unverified".into(), "planned".into())
+    );
+    assert_eq!(goal_state(&s, goal).await, "open");
+    assert!(content(&tool_refusal(&asked(&m, "goal")[1])).contains("unverified"));
+}
+
+#[tokio::test]
+async fn evidence_the_session_cannot_end_an_empty_or_discarded_plan_but_the_person_can() {
+    for dropped in [false, true] {
+        let tag = if dropped {
+            "verify_dropped"
+        } else {
+            "verify_empty"
+        };
+        let (db, s) = store(tag).await;
+        let (goal, _, _) = open_goal(&s, "alpha", "Paint the shed", "Paint", &[]).await;
+        if dropped {
+            shared(&s, async |tx| {
+                let tasks =
+                    goals::plan_change(tx, goal, &[new_task("Paint", other())], &[]).await?;
+                goals::plan_change(tx, goal, &[], &[(tasks[0], "No paint")]).await
+            })
+            .await;
+        }
+        let m = keyed(vec![
+            ("goal", done("Painted.")),
+            ("goal", text("Checking.")),
+        ]);
+        let core = owner_core(&db, &m, tag, true);
+        wait_asked(&m, "goal", 2).await;
+        assert_eq!(goal_state(&s, goal).await, "open");
+        assert!(
+            content(&tool_refusal(&asked(&m, "goal")[1])).contains("no proven or accepted run")
+        );
+        let url = format!("/goals/items/{}/done", goal.0);
+        assert_eq!(post_json(&core, &url, None, true).await.0, 200);
+        assert_eq!(goal_state(&s, goal).await, "done");
+    }
 }
