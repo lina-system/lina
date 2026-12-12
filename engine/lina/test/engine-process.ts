@@ -60,9 +60,13 @@ export const modelSpec = (recorder: Recorder, overrides: Record<string, unknown>
 	context_window: 32000, max_output: 4096, reasoning: false, images: false, ...overrides,
 });
 
+/** The core's subagent limits (crates/lina-core/src/talk/subagent.rs). */
+export const SUBAGENT_LIMITS = { at_once: 4, answers: 30, turn_requests: 120 };
+
 export const openFrame = (recorder: Recorder, overrides: Record<string, unknown> = {}): Frame => ({
 	type: "open", version: 1, system_prompt: "You are the build helper.", tools: [],
-	models: [modelSpec(recorder)], model: "recorded-model", effort: "none", session: "conversation-1", mcp_servers: [], ...overrides,
+	models: [modelSpec(recorder)], model: "recorded-model", effort: "none", session: "conversation-1", mcp_servers: [],
+	subagents: SUBAGENT_LIMITS, agents: [], ...overrides,
 });
 
 export function useHarness() {
