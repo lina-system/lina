@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test } from "vitest";
+import { applyAccess } from "./access-model";
 import { HttpSource } from "../data/http-source";
 import { VIEW_WORD } from "../words";
 import { ViewScreen, type ViewHost } from "./view";
@@ -37,7 +38,11 @@ const wire = (async (input: string, init?: RequestInit) => {
   return res;
 }) as typeof fetch;
 const http = new HttpSource("web", { fetch: wire, token: () => TOKEN });
-const host: ViewHost = { open: (id) => http.openView(id), edit: (e) => http.editView(e), file: (ref) => http.deskFile(ref.repo, ref.path) };
+const host: ViewHost = {
+  open: (id) => http.openView(id), edit: (e) => http.editView(e), file: (ref) => http.deskFile(ref.repo, ref.path),
+  access: { access: (f) => http.deskAccess(f), allow: (f, agent, can) => http.allowAccess(f, agent, can), revoke: (f, agent) => http.revokeAccess(f, agent) },
+  agents: [{ id: "alpha", name: "alpha" }, { id: "beta", name: "beta" }],
+};
 
 /** A call by another device of the owner, straight to the core. */
 async function other(method: string, p: string, body?: unknown, from: string | null = OWNER) {
@@ -277,5 +282,35 @@ describe.skipIf(!CORE || !DIR)("views on a real #26 core", () => {
     expect((posts()[0].answer as { error: { code: string } }).error.code).toBe("source_missing");
     await waitFor(() => expect(states()).toContain("new_item:missing"));
     expect(bytes(ITEMS)).toBeNull();
+  });
+
+  test("12 the owner lets beta edit chosen files and takes it back; nothing else changes (#26 v0.7, once served)", async (ctx) => {
+    begin("12-access");
+    const NOTES = `${GOAL}/view_3f9a1c20b7de/data/notes.json`, MIX = `${GOAL}/mix-a.wav`;
+    const probe = await other("GET", `/desk/access?${new URLSearchParams({ repo: "inbox", path: PICK })}`);
+    if (probe.status === 404 && probe.body?.error?.code !== "unknown_file") ctx.skip();
+    const io = host.access!, f = (p: string) => ({ repo: "inbox", path: p });
+    const can = async (p: string, agent = "beta") => (await other("GET", `/desk/access?${new URLSearchParams({ repo: "inbox", path: p })}`)).body.agents.find((a: { agent: string }) => a.agent === agent)?.can ?? null;
+    // An allowance beta had before, on a file not chosen, stays through everything below.
+    expect((await other("POST", "/desk/access/allow", { repo: "inbox", path: MIX, agent: "beta", can: "read" })).status).toBe(200);
+    // Two files at once; the second answer is lost after the core wrote it.
+    net.lose = 0;
+    const first = await applyAccess(io, [f(PICK), f(NOTES)], { agent: "beta", can: "edit" });
+    expect(first.map((r) => r.outcome.kind)).toEqual(["applied", "applied"]);
+    expect([await can(PICK), await can(NOTES), await can(MIX)]).toEqual(["edit", "edit", "read"]);
+    net.lose = 1;
+    const again = await applyAccess(io, [f(PICK)], { agent: "beta", can: "read" });
+    expect(again.map((r) => r.outcome.kind)).toEqual(["applied"]);
+    // A file that is gone in the middle of a batch: part of it, file by file.
+    outside("Remove the notes", (d) => fs.rmSync(path.join(d, NOTES)));
+    const part = await applyAccess(io, [f(PICK), f(NOTES)], { agent: "beta", can: null });
+    expect(part.map((r) => r.outcome.kind)).toEqual(["applied", "unknown"]);
+    expect([await can(PICK), await can(MIX)]).toEqual([null, "read"]);
+    // Another device may not change access.
+    net.from = STRANGER;
+    const refused = await applyAccess(io, [f(PICK)], { agent: "beta", can: "edit" });
+    expect(refused.map((r) => r.outcome)).toEqual([{ kind: "refused", code: "not_owner_device" }]);
+    net.from = OWNER;
+    expect(await can(PICK)).toBeNull();
   });
 });
