@@ -83,6 +83,7 @@ impl Fx {
             session: "conversation".into(),
             mcp_servers: vec![],
             tool_limit: 0,
+            result_max: lina_core::RESULT_MAX,
             env: CommandEnv::default(),
             ended_lines: 0,
             subagents: lina_core::talk::subagent::LIMITS,

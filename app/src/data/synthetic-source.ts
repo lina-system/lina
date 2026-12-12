@@ -341,7 +341,7 @@ export class SyntheticSource implements Source {
       if (!text && row.todo.options.length) return fail(400, "text must not be empty");
       closing.push([row, text]);
     } else {
-      const open = this.scene.rows.filter((e): e is TodoItem => e.kind === "todo" && e.on_person && e.goal_id !== null && e.goal_id === row.goal_id && !!e.todo.recommend);
+      const open = this.scene.rows.filter((e): e is TodoItem => e.kind === "todo" && (e.on_person || (e.todo.went_ahead && e.state !== "done")) && e.goal_id !== null && e.goal_id === row.goal_id && !!e.todo.recommend);
       if (!open.includes(row)) return fail(400, `${id} recommends nothing`);
       closing.push(...open.map((e): [TodoItem, string] => [e, e.todo.recommend ?? ""]));
     }

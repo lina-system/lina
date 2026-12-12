@@ -711,6 +711,7 @@ async fn launch(
         session: turn.conversation.to_string(),
         mcp_servers: setup.servers.clone(),
         tool_limit: services.tool_limit.as_secs(),
+        result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
         ended_lines: base,
         subagents: subagent::LIMITS,

@@ -19,7 +19,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "state": {"type": "string", "enum": ["on", "off"], "description": "'off' pauses the routine, 'on' resumes it; a new routine starts on"}
         }, "name"),
         Step::Other,
-        Some(100_000),
+        None,
         |args| arg_str(args, "name").to_owned(),
         Ctx::new(needs),
         |ctx, args, _| async move {
