@@ -316,6 +316,25 @@ describe("a file a command writes in the session's folder itself", () => {
 });
 
 describe("the engine's databases and logs", () => {
+	test.each([400, 413])("a gateway %i keeps no request text even when the error repeats it", async status => {
+		const layout = await makeLayout();
+		const engine = await h.open(layout);
+		const message = `Refused the value ${RAW}`;
+		h.recorder.script({ status, body: JSON.stringify({ error: { message, type: "invalid_request_error" } }) });
+		const seenRaw = watch(layout.engineHome);
+		try {
+			engine.send(say(`Check ${RAW}.`));
+			const settled = await engine.untilSettled();
+			expect(settled).toMatchObject({ outcome: "failed", error: { status, message: expect.stringContaining(message) } });
+			expect(JSON.stringify(settled.error)).not.toContain("raw-http-request");
+			expect(engine.framesOf("mask")).toEqual([]);
+			engine.endInput();
+			await engine.exited;
+		} finally {
+			expect(await seenRaw()).toEqual([]);
+		}
+	}, 90_000);
+
 	test("hold no value of a turn's conversation, tools or errors", async () => {
 		const layout = await makeLayout();
 		const fixture = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };

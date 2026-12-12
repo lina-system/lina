@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEnoent } from "@oh-my-pi/pi-utils";
-import { makeLayout, say, useHarness } from "./engine-process";
+import { HOST_SEARCH, makeLayout, say, useHarness } from "./engine-process";
 
-const CANARY = "CANARY-245-USER-TEXT";
+const CANARY = "CANARY-245-USER-TEXT", SYSTEM = "SYSTEM-TEXT-245", TOOL = "TOOL-TEXT-245";
 const h = useHarness();
 
 async function filesUnder(root: string, dir: string, skipTopLevel: readonly string[] = []): Promise<string[]> {
@@ -23,20 +23,34 @@ async function filesUnder(root: string, dir: string, skipTopLevel: readonly stri
 }
 
 describe("a gateway 400 under the lina entry", () => {
-	test("writes the rejected request under the engine home and nowhere else", async () => {
+	test("logs the status and size under the engine home without saving the request", async () => {
 		const layout = await makeLayout();
 		const scratch = [path.basename(layout.engineHome), path.basename(layout.tmp)];
 		const outsideBefore = await filesUnder(layout.root, layout.root, scratch);
 		h.recorder.script({ status: 400, body: JSON.stringify({ error: { message: "bad request", type: "invalid_request_error" } }) });
-		const engine = await h.open(layout);
+		const engine = await h.open(layout, { system_prompt: SYSTEM, tools: [{ ...HOST_SEARCH, description: TOOL }] });
 		engine.send(say(CANARY));
 		expect((await engine.untilSettled()).outcome).toBe("failed");
 		expect(await filesUnder(layout.root, layout.root, scratch)).toEqual(outsideBefore);
 
 		const kept = await filesUnder(layout.engineHome, layout.engineHome);
-		const dumps = kept.filter(rel => rel.includes(`${path.sep}http-400-requests${path.sep}`));
-		expect(dumps.length).toBeGreaterThan(0);
-		const bodies = await Promise.all(dumps.map(rel => Bun.file(path.join(layout.engineHome, rel)).text()));
-		expect(bodies.some(body => body.includes(CANARY))).toBe(true);
+		const request = h.recorder.chatBodies[0]!;
+		const body = JSON.stringify(request);
+		const values = [CANARY, SYSTEM, TOOL];
+		for (const text of values) expect(body).toContain(text);
+		const logs: string[] = [];
+		for (const rel of kept) {
+			const bytes = await fs.readFile(path.join(layout.engineHome, rel));
+			expect(values.filter(text => bytes.includes(text))).toEqual([]);
+			if (rel.startsWith(`logs${path.sep}`) && rel.endsWith(".log")) logs.push(...bytes.toString().split("\n"));
+		}
+		const records = logs.filter(line => line.includes("rejected model request"));
+		expect(records).toHaveLength(1);
+		const record = JSON.parse(records[0]!);
+		expect(record).toMatchObject({
+			status: 400, model: request.model, api: "openai-completions", provider: "lina-0",
+			bodyBytes: Buffer.byteLength(body), messageCount: request.messages.length, toolCount: request.tools!.length,
+		});
+		for (const field of ["body", "headers", "url"]) expect(record).not.toHaveProperty(field);
 	}, 90_000);
 });
