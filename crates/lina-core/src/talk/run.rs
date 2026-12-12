@@ -1418,8 +1418,8 @@ async fn keep_said(
                 let line = json!({"type": "message", "id": entry, "parentId": parent,
                     "timestamp": when.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(), "message": message}).to_string();
                 match rows.fresh {
-                    true => lines::derived(tx, &session, Some(rows), &[line]).await?,
-                    false => lines::append(tx, &session, Some(rows), &line).await?,
+                    true => lines::derived(tx, &session, Some(rows), &[line], true).await?,
+                    false => lines::append(tx, &session, Some(rows), &line, true).await?,
                 }
             }
             Ok(())

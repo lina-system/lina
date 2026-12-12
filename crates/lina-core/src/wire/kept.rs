@@ -106,7 +106,7 @@ fn relay(
                         (_, event) => event,
                     };
                     let kept = tokio::select! {
-                        kept = keep(&store, &session, rows, fresh, &event) => kept,
+                        kept = keep(&store, &session, rows, fresh, &event, after == Stop::ToSent) => kept,
                         // Dropping the write cancels it with its connection; drop trailing events so kept lines stay a prefix.
                         () = cut(&mut stopped) => {
                             eprintln!("lina-core: a line the store held past a stop is not kept");
@@ -156,6 +156,7 @@ async fn keep(
     rows: Option<Rows>,
     fresh: bool,
     event: &Event,
+    stopped: bool,
 ) -> Result<Fit, End> {
     if !matches!(event, Event::Line(_) | Event::Rewrite { .. }) {
         return Ok(Fit::Applied);
@@ -163,15 +164,17 @@ async fn keep(
     store
         .scoped(&session.agent, async |tx| {
             match (fresh, event) {
-                (false, Event::Line(line)) => lines::append(tx, session, rows, line).await?,
+                (false, Event::Line(line)) => {
+                    lines::append(tx, session, rows, line, stopped).await?
+                }
                 (false, Event::Rewrite { from, lines, size }) => {
-                    return lines::rewrite(tx, session, rows, *from, lines, *size).await;
+                    return lines::rewrite(tx, session, rows, *from, lines, *size, stopped).await;
                 }
                 (true, Event::Line(line)) => {
-                    lines::derived(tx, session, rows, std::slice::from_ref(line)).await?
+                    lines::derived(tx, session, rows, std::slice::from_ref(line), stopped).await?
                 }
                 (true, Event::Rewrite { lines, .. }) => {
-                    lines::derived(tx, session, rows, lines).await?
+                    lines::derived(tx, session, rows, lines, stopped).await?
                 }
                 _ => {}
             }

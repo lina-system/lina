@@ -247,13 +247,15 @@ async fn other_script(tx: &Transaction<'_>, turn: Uuid) -> Result<bool, StoreErr
     Ok(said.is_some_and(|row| split::other_script(talk::words(row.get(0)))))
 }
 
+/// `stopped`: the lines came after the person stopped the turn. The stream showed what it held at the stop, so these
+/// rows hold nothing back either, and what is stored stays what was shown (lina#286).
 #[rustfmt::skip]
-pub(crate) async fn derived(tx: &Transaction<'_>, session: &Conversation, rows: Option<Rows>, lines: &[String]) -> Result<(), StoreError> {
+pub(crate) async fn derived(tx: &Transaction<'_>, session: &Conversation, rows: Option<Rows>, lines: &[String], stopped: bool) -> Result<(), StoreError> {
     // Conversation queries filter by hyphenated UUID text, matching core message rows.
     let (conv, agent, turn) = (session.id.to_string(), session.agent.as_str(), rows.map(|r| r.turn));
     let scope = rows.and_then(|r| r.scope());
     let cut = match rows {
-        Some(Rows { turn, blank, .. }) => Some(Cut { blank, other_script: blank && other_script(tx, turn).await? }),
+        Some(Rows { turn, blank, .. }) => Some(Cut { blank, other_script: blank && !stopped && other_script(tx, turn).await? }),
         None => None,
     };
     let row_uid = |id: &str, idx| uid(&session.agent, session.id, &named(scope, id), idx);
@@ -283,10 +285,18 @@ pub async fn append(
     session: &Conversation,
     rows: Option<Rows>,
     line: &str,
+    stopped: bool,
 ) -> Result<(), StoreError> {
     tx.execute(APPEND, &[&session.agent.as_str(), &session.id, &line])
         .await?;
-    derived(tx, session, rows, std::slice::from_ref(&line.to_owned())).await
+    derived(
+        tx,
+        session,
+        rows,
+        std::slice::from_ref(&line.to_owned()),
+        stopped,
+    )
+    .await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,6 +311,7 @@ pub async fn rewrite(
     from: u64,
     lines: &[String],
     size: u64,
+    stopped: bool,
 ) -> Result<Fit, StoreError> {
     let Ok(from) = i64::try_from(from) else {
         return Ok(Fit::Size);
@@ -312,7 +323,7 @@ pub async fn rewrite(
         return Ok(Fit::Size);
     }
     replace_from(tx, session, from, lines).await?;
-    derived(tx, session, rows, lines).await?;
+    derived(tx, session, rows, lines, stopped).await?;
     Ok(Fit::Applied)
 }
 

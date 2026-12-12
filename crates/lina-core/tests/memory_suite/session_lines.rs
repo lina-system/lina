@@ -38,10 +38,10 @@ async fn fx(name: &str) -> Fx {
 
 impl Fx {
     async fn append(&self, l: &str) {
-        sc! { &self.store, "a", |tx| lines::append(tx, &self.sess, None, l).await };
+        sc! { &self.store, "a", |tx| lines::append(tx, &self.sess, None, l, false).await };
     }
     async fn rw(&self, from: u64, new: &[String], sz: u64) -> Fit {
-        sc! { &self.store, "a", |tx| lines::rewrite(tx, &self.sess, None, from, new, sz).await }
+        sc! { &self.store, "a", |tx| lines::rewrite(tx, &self.sess, None, from, new, sz, false).await }
     }
     async fn rows(&self) -> (Vec<String>, i64) {
         let rows = rows! { self.owner, "SELECT line FROM talk.session_lines WHERE conversation_id = $1 ORDER BY seq", self.sess.id };
@@ -196,7 +196,7 @@ async fn nul_and_transaction_atomicity_hold() {
     let failed = f
         .store
         .scoped(&f.sess.agent, async |tx| {
-            lines::append(tx, &f.sess, None, &assistant("m1", "on it")).await?;
+            lines::append(tx, &f.sess, None, &assistant("m1", "on it"), false).await?;
             tx.execute("SELECT 1 / 0", &[]).await?;
             Ok::<(), StoreError>(())
         })
