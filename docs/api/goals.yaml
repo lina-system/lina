@@ -20,6 +20,7 @@ paths:
   /goals/items/{id}/answer:
     post:
       operationId: answerItem
+      description: "An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`."
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
