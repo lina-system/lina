@@ -344,7 +344,6 @@ pub(super) static REACHES_PAST_HOLD: LazyLock<Regex> = LazyLock::new(|| {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Masking {
     None,
-    Comments,
     Quotes,
     QuotesUnlessShellCarrier,
 }
@@ -358,17 +357,22 @@ pub(super) struct Rule {
 
 #[rustfmt::skip]
 impl Rule {
-    /// Whether the rule reads the command with `\$` kept escaped (`Variants::sends` in `command.rs`).
+    /// Whether the rule reads the command with `\$` kept escaped, in its own case (`Variants::words` in `command.rs`).
     pub(super) fn reads_expansion_escapes(&self) -> bool {
         matches!(self.kind, Sends)
+    }
+
+    /// Whether the rule splits the command into the shell's words, lowercased (`Variants::words` in `command.rs`): an
+    /// empty argument (`--prefix ''`) must stay one, or the words after it move into the option values before them.
+    pub(super) fn reads_shell_words(&self) -> bool {
+        matches!(self.kind, CloudDelete | Publish | RemoteCopy)
     }
 
     pub(super) fn masking(&self) -> Masking {
         match self.kind {
             QuoteMasked => Masking::Quotes,
             ProseMasked => Masking::QuotesUnlessShellCarrier,
-            CloudDelete | Publish | RemoteCopy => Masking::Comments,
-            Plain | DeleteWithoutWhere | UploadSecret | Sends => Masking::None,
+            Plain | DeleteWithoutWhere | UploadSecret | Sends | CloudDelete | Publish | RemoteCopy => Masking::None,
         }
     }
 

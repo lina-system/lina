@@ -200,11 +200,10 @@ fn each_hit<'a>(
         let text = lower(variant);
         let hidden = hide(variant);
         let values = hidden.as_deref().unwrap_or(&text);
-        let (mut masked, mut uncommented): (Option<String>, Option<String>) = (None, None);
+        let mut masked: Option<String> = None;
         for rule in rules {
             let target = match rule.masking() {
                 Masking::None => &text,
-                Masking::Comments => uncommented.get_or_insert_with(|| drop_comments(&text)),
                 masking => masked.get_or_insert_with(|| {
                     if masking == Masking::QuotesUnlessShellCarrier
                         && words::has_shell_carrier(variant)
@@ -219,9 +218,15 @@ fn each_hit<'a>(
             // curl gets `'-T'` as `-T`, never `-t`.
             let hit = if rule.reads_expansion_escapes() {
                 n == 0
-                    && vars.sends.iter().any(|s| {
+                    && vars.words.iter().any(|s| {
                         let hidden = (!declared.is_empty()).then(|| hide_declared(s, declared));
                         rule.hits(s, hidden.as_deref().unwrap_or(s))
+                    })
+            } else if rule.reads_shell_words() {
+                n == 0
+                    && vars.words.iter().any(|s| {
+                        let text = drop_comments(&lower(s));
+                        rule.hits(&text, &text)
                     })
             } else {
                 rule.hits(target, values)
@@ -234,34 +239,35 @@ fn each_hit<'a>(
     None
 }
 
-/// The forms of a command the rules read. `sends` is for a rule that reads the shell's escapes: the command itself
-/// with its escapes of shell syntax kept, and each inner shell's script as that shell gets it, its escapes taken out.
+/// The forms of a command the rules read. `words` is for a rule that splits the command into the shell's words: the
+/// command itself with its escapes of shell syntax and its empty arguments kept, and each inner shell's script as that
+/// shell gets it, its escapes taken out.
 struct Variants {
     all: Vec<String>,
-    sends: Vec<String>,
+    words: Vec<String>,
 }
 
 fn variants(command: &str) -> Variants {
     let masked = mask_quoted_newlines(command);
     let normalized = normalize(&masked);
     let (mut out, mut pending) = (vec![normalized.clone()], vec![normalized.clone()]);
-    let mut sends = Vec::new();
+    let mut words = Vec::new();
     while let Some(source) = pending.pop() {
         for payload in words::shell_payloads(&source) {
             if add(payload.clone(), &mut out) {
                 add(mark_command_starts(&payload, "\n"), &mut out);
-                add(payload.clone(), &mut sends);
-                add(mark_command_starts(&payload, "\n"), &mut sends);
+                add(payload.clone(), &mut words);
+                add(mark_command_starts(&payload, "\n"), &mut words);
                 pending.push(payload);
             }
         }
     }
     let kept = normalize_keeping_shell_escapes(&masked);
-    add(mark_command_starts(&kept, "\n"), &mut sends);
-    add(kept, &mut sends);
+    add(mark_command_starts(&kept, "\n"), &mut words);
+    add(kept, &mut words);
     add(
         normalize_keeping_shell_escapes(&mark_command_starts(&masked, " \n")),
-        &mut sends,
+        &mut words,
     );
     add(mark_command_starts(&normalized, "\n"), &mut out);
     // Normalising strips `\"` to `"`, which flips quote parity, so mark raw starts too; leading blank avoids joining `\`.
@@ -269,7 +275,7 @@ fn variants(command: &str) -> Variants {
     for k in 0..out.len() {
         add(drop_git_global_options(&out[k]), &mut out);
     }
-    Variants { all: out, sends }
+    Variants { all: out, words }
 }
 
 fn add(variant: String, variants: &mut Vec<String>) -> bool {
