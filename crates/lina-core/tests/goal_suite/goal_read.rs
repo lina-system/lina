@@ -36,7 +36,7 @@ fn home_with_skill() -> PathBuf {
     home
 }
 fn plan_with(t: &str, p: &str, d: &str, b: &str, sk: &[&str]) -> Value {
-    let e = json!({"title": t, "purpose": p, "done_when": d, "kind": "other", "brief": b, "skills": sk});
+    let e = json!({"title": t, "purpose": p, "done_when": d, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": b, "skills": sk});
     json!({"add": [e]})
 }
 
@@ -173,7 +173,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
 #[tokio::test]
 async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
     let (_db, s, m, _core) = {
-        let task = |who: (&str, &str), needs: Value| json!({"add": [{"title": "Render the clip", "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "kind": "other", "brief": "Render one.", who.0: who.1, "needs": needs}]});
+        let task = |who: (&str, &str), needs: Value| json!({"add": [{"title": "Render the clip", "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Render one.", who.0: who.1, "needs": needs}]});
         let open = json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it."});
         let r = vec![
             ("app", call_id("call_open_goal", "goal_open", open)),

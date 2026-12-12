@@ -125,7 +125,7 @@ fn arguments(tool: &str) -> Value {
         "notice" => json!({"line": "The goal is planned."}),
         "open" => json!({"ref": "no-such-ref"}),
         "plan" => {
-            json!({"add": [{"title": "Collect vendors", "purpose": "Vendors to choose from", "done_when": "RESULT.md names vendors.md", "kind": "other", "brief": "Collect vendors."}]})
+            json!({"add": [{"title": "Collect vendors", "purpose": "Vendors to choose from", "done_when": "RESULT.md names vendors.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Collect vendors."}]})
         }
         "report" => {
             json!({"title": "Vendors", "summary": "None yet", "body": "No vendor yet.", "line": "No vendor yet"})

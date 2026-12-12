@@ -10,7 +10,7 @@ use super::{
 };
 use crate::goals::run_skills;
 use crate::goals::session;
-use crate::goals::{self, Content, NewTask, Origin, TaskKind};
+use crate::goals::{self, Content, NewTask, Origin, Outward, Proof, TaskKind};
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::skills;
 use crate::store::{self, AgentId, Transaction};
@@ -61,6 +61,10 @@ struct Add {
     needs: Value,
     #[serde(default)]
     secrets: Vec<secrets::Entry>,
+    #[serde(default)]
+    proof: Vec<Proof>,
+    #[serde(default)]
+    outward: Vec<Outward>,
 }
 
 #[derive(Deserialize)]
@@ -103,7 +107,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.add(
         "plan",
-        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided or line.",
+        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided or line.",
         obj!({
             "add": {
                 "type": "array",
@@ -112,6 +116,16 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "title": {"type": "string", "description": "A short title of the task"},
                     "purpose": {"type": "string", "description": "What the task is for, in the person's words, apart from the check in done_when"},
                     "done_when": {"type": "string", "description": "What a check can decide the task by, e.g. 'the tests in the pull request pass' or 'RESULT.md names report.md, which lists five vendors'"},
+                    "proof": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "What the result must bring, numbered in this order; the worker answers each number in its result, and accept is refused without it",
+                        "items": obj!({
+                            "kind": {"type": "string", "enum": ["test", "source", "picture", "file"], "description": "test: a test that must pass, with its counts and command; source: where the values were read and on which day; picture: an image file the run uploads; file: any other file the run uploads."},
+                            "what": {"type": "string", "description": "Which one, in a sentence, e.g. 'the date tests of the parser pass' or 'each price with the page it was read on'"}
+                        }, "kind", "what")
+                    },
+                    "outward": {"type": "array", "items": {"type": "string", "enum": ["push", "pull_request", "comment"]}, "description": "The outward steps the task allows; none when left out. It allows and approves nothing by itself: the rules of the run and the person's approval still decide each step. Not on a part handed to an agent"},
                     "kind": {"type": "string", "enum": ["code", "other"], "description": "'code' for commits on a branch of a repository, checked by its forge; 'other' for anything else, proven by the RESULT.md of its run and the files it names"},
                     "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
@@ -143,7 +157,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "file": {"type": "boolean", "description": "true when the program wants a key file: the variable then holds the path of a file that holds the value"}
                         }, "item", "field", "env")
                     }
-                }, "title", "purpose", "done_when", "kind", "brief")
+                }, "title", "purpose", "done_when", "proof", "kind", "brief")
             },
             "drop": {
                 "type": "array",
@@ -261,6 +275,15 @@ async fn change(
                 None,
             );
             goals::decision_add(tx, linked, dec).await?;
+            let proof = task
+                .proof
+                .iter()
+                .map(Proof::line)
+                .collect::<Vec<_>>()
+                .join("; ");
+            let bring = format!("The result brings as proof: {proof}");
+            let dec = decision(Content::Sentence(&bring), Origin::Agent, None, None, None);
+            goals::decision_add(tx, linked, dec).await?;
             store::scope(tx, &goal.agent).await?;
             point::card(tx, *chat, linked.0).await?;
         }
@@ -337,6 +360,9 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
     add.iter().map(|task| {
         let has_req = !task.title.trim().is_empty() && !task.purpose.trim().is_empty() && !task.done_when.trim().is_empty();
         ensure!(has_req, "every task needs a title, a purpose and a done_when");
+        ensure!(!hollow(&task.done_when), format!("the done_when of '{}' holds nothing a check can decide", task.title));
+        ensure!(!task.proof.is_empty(), format!("the task '{}' names no proof: say in proof what its result must bring, as a test, a source, a picture or a file", task.title));
+        ensure!(task.proof.iter().all(|p| !p.what.trim().is_empty()), format!("every proof of '{}' needs a what: which test, source, picture or file", task.title));
         ensure!(task.tool.as_deref() != Some("subagent"), format!("the task '{}' names the tool subagent, which no longer exists: for a short look-up, call the task tool in this goal session; for longer work, plan a run on a machine, leaving tool out or naming one of the proven tools", task.title));
         let bad_n = |m: String| err(format!("the needs of '{}': {m}", task.title));
         let needs = match &task.needs {
@@ -349,6 +375,7 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             ensure!(needs.is_empty(), format!("the part '{}' is handed to an agent and takes no needs", task.title));
         }
         ensure!(task.secrets.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no secrets", task.title));
+        ensure!(task.outward.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no outward: the agent plans its own tasks", task.title));
         if let Some(e) = task.secrets.iter().find(|e| bad_env(e)) {
             return Err(err(format!("a secret's env is a variable name of capital letters, digits and _, and '{}' is not", e.env)));
         }
@@ -362,6 +389,56 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             title: task.title.clone(), purpose: task.purpose.clone(), done_when: task.done_when.clone(),
             kind, brief: task.brief.clone(), skills: task.skills.clone(), tool: task.tool.clone(),
             after: task.after.clone(), needs, secrets: task.secrets.clone(),
+            proof: task.proof.clone(), outward: task.outward.clone(),
         })
     }).collect()
+}
+
+fn hollow(done_when: &str) -> bool {
+    fn empty(value: &Value) -> bool {
+        match value {
+            Value::Null => true,
+            Value::String(text) => text.trim().is_empty(),
+            Value::Array(items) => items.iter().all(empty),
+            Value::Object(fields) => fields.values().all(empty),
+            Value::Bool(_) | Value::Number(_) => false,
+        }
+    }
+    serde_json::from_str::<Value>(done_when).is_ok_and(|value| empty(&value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refusal(task: Value) -> String {
+        let add: Vec<Add> = serde_json::from_value(json!([task])).unwrap();
+        tasks(&add).unwrap_err()["error"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_task_that_reaches_the_core_with_no_proof_or_a_hollow_done_when_is_refused() {
+        let task = |done_when: &str, proof: Value| json!({"title": "Collect vendors", "purpose": "Vendors to choose from", "done_when": done_when, "kind": "other", "brief": "Collect them.", "proof": proof});
+        let file = json!([{"kind": "file", "what": "the vendor list"}]);
+        let mut unnamed = task("vendors.md lists five vendors", json!([]));
+        assert!(refusal(unnamed.clone()).contains("names no proof"));
+        unnamed.as_object_mut().unwrap().remove("proof");
+        assert!(refusal(unnamed).contains("names no proof"));
+        for hollow in ["{}", "[]", "\"\"", "null", r#"{"nonempty_files": []}"#] {
+            let why = refusal(task(hollow, file.clone()));
+            assert!(
+                why.contains("holds nothing a check can decide"),
+                "{hollow}: {why}"
+            );
+        }
+        let add: Vec<Add> = serde_json::from_value(json!([task(
+            r#"{"nonempty_files": ["vendors.csv"]}"#,
+            file
+        )]))
+        .unwrap();
+        assert_eq!(tasks(&add).unwrap()[0].proof.len(), 1);
+    }
 }

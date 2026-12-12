@@ -167,6 +167,8 @@ async fn run_in_films(db: &support::Database, o: &Client) -> RunId {
         after: vec![],
         needs: Default::default(),
         secrets: vec![],
+        proof: Vec::new(),
+        outward: Vec::new(),
     };
     sh! { &s, |tx| {
         let g = goals::goal_open(tx, &id, conv, "film", "do it", Some("films"), None).await?;

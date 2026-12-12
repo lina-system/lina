@@ -531,6 +531,80 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
     eq! { (&cmp["missing"], &cmp["changed"]), (&serde_json::json!([]), &serde_json::json!([])) };
 }
 
+const TASKS_BEFORE_HANDOFF: &str = "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+        ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Chairs', 'd');
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, purpose, done_when, kind, brief, tool, state, state_why) VALUES
+        ('00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-0000000000a1', 1, 'Collect vendors', 'Vendors to choose from', 'vendors.md lists five vendors', 'other', 'b', 'claude', 'planned', ''),
+        ('00000000-0000-0000-0000-000000000b02', '00000000-0000-0000-0000-0000000000a1', 2, 'Compare prices', 'Prices side by side', 'prices.md has a table', 'other', 'b', 'claude', 'done', ''),
+        ('00000000-0000-0000-0000-000000000b03', '00000000-0000-0000-0000-0000000000a1', 3, 'Order samples', 'Samples to try', 'the order is placed', 'other', 'b', NULL, 'dropped', 'The person bought them already.');
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, state, cause, verified_by) VALUES
+        ('00000000-0000-0000-0000-000000000d01', '00000000-0000-0000-0000-000000000b01', 1, 'b', 'plan', 'claude', 'rejected', 'exit: vendors.md was not uploaded', 'core'),
+        ('00000000-0000-0000-0000-000000000d02', '00000000-0000-0000-0000-000000000b01', 2, 'b', 'rule', 'claude', 'queued', '', NULL),
+        ('00000000-0000-0000-0000-000000000d03', '00000000-0000-0000-0000-000000000b02', 1, 'b', 'plan', 'claude', 'accepted', 'prices.md has the table.', 'alpha');";
+
+#[tokio::test]
+async fn the_handoff_migration_keeps_every_task_and_run_and_gives_the_tasks_no_proof_and_no_outward_step()
+ {
+    let store = support::unmigrated();
+    let c = connect_pg(&store.owner_dsn("lina")).await;
+    batch! { c, ALPHA_1_FIRST_START };
+    migrate_below(&c, "0263").await;
+    batch! { c, &format!("ALTER TABLE memory.schema_migrations SET SCHEMA public; {TASKS_BEFORE_HANDOFF}") };
+    let reports = Path::new(env!("CARGO_TARGET_TMPDIR")).join("handoff_migration");
+    fs::create_dir_all(&reports).unwrap();
+    let (taken, compared) = (reports.join("before.json"), reports.join("after.json"));
+    for report in [&taken, &compared] {
+        let _ = fs::remove_file(report);
+    }
+    let dsn = store.owner_dsn("lina");
+    cli_ok(&lina_cli(
+        &[("LINA_STORE_OWNER_DSN", &dsn)],
+        &["data", "report", taken.to_str().unwrap()],
+    ));
+
+    store.migrate("lina");
+
+    let out = cli_ok(&lina_cli(
+        &[("LINA_STORE_OWNER_DSN", &dsn)],
+        &[
+            "data",
+            "report",
+            compared.to_str().unwrap(),
+            "--before",
+            taken.to_str().unwrap(),
+        ],
+    ));
+    ok! { out.contains("verdict: only additions"), "{out}" };
+    let cmp = &read_json(&compared)["compared"];
+    eq! { (&cmp["missing"], &cmp["changed"]), (&serde_json::json!([]), &serde_json::json!([])) };
+
+    let tasks: Vec<(String, String, String, String)> = rows! { c, "SELECT title, state, proof::text, outward::text FROM goals.tasks ORDER BY n"
+    => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
+    let task = |title: &str, state: &str| {
+        (
+            title.to_owned(),
+            state.to_owned(),
+            "[]".to_owned(),
+            "[]".to_owned(),
+        )
+    };
+    eq! { tasks, [task("Collect vendors", "planned"), task("Compare prices", "done"), task("Order samples", "dropped")] };
+    let runs: Vec<(i32, String, String, Option<String>)> = rows! { c, "SELECT r.attempt, r.state, r.started_by, r.verified_by FROM goals.runs r JOIN goals.tasks t USING (task_id) ORDER BY t.n, r.attempt"
+    => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
+    let run = |attempt: i32, state: &str, by: &str, verdict: Option<&str>| {
+        (
+            attempt,
+            state.to_owned(),
+            by.to_owned(),
+            verdict.map(str::to_owned),
+        )
+    };
+    eq! { runs, [run(1, "rejected", "plan", Some("core")), run(2, "queued", "rule", None), run(1, "accepted", "plan", Some("alpha"))] };
+}
+
 #[test]
 fn clusters_started_together_in_one_process_get_no_shared_folder() {
     let threads: Vec<_> = (0..64)

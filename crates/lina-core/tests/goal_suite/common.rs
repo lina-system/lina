@@ -317,6 +317,8 @@ pub fn new_task(title: &str, kind: TaskKind) -> NewTask {
         after: Vec::new(),
         needs: Default::default(),
         secrets: Vec::new(),
+        proof: Vec::new(),
+        outward: Vec::new(),
     }
 }
 pub fn new_todo<'a>(goal: Option<GoalId>, what: &'a str) -> NewTodo<'a> {

@@ -38,7 +38,10 @@ const NO_SANDBOX: &str = "#!/bin/sh
 echo \"args: $*\"
 case \" $* \" in *' --sandbox enabled '*) echo 'Error: Sandbox mode is enabled but not available on this system.' >&2; exit 1;; esac
 brief=$2
-exec /bin/sh -ec \"${brief%%Rules of this run:*}\"
+nl='
+'
+script=${brief#*\"$nl$nl\"}
+exec /bin/sh -ec \"${script%%Rules of this run:*}\"
 ";
 const WEB_GATED: &str = "#!/bin/sh
 [ \"$1\" = --version ] && { echo 1; exit 0; }

@@ -18,6 +18,7 @@ pub(crate) mod drive;
 pub(crate) mod end;
 mod goal;
 pub(crate) mod guidance;
+mod handoff;
 pub mod node_tools;
 mod plan;
 mod read;
@@ -51,6 +52,7 @@ pub use goal::{
     goal_area_by_person, goal_done, goal_done_by_person, goal_folders, goal_open, goal_rename,
     goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
+pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
 pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,

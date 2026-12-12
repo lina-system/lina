@@ -189,7 +189,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
         (task.0.to_string().as_str(), &json!("claude"))
     );
     assert!(
-        text(&given["brief"]).starts_with("ship it\n\nRules of this run:\n"),
+        text(&given["brief"]).starts_with("Kind of work: other\nWhat to reach: ship\nDone when: it is shipped\nProof to bring: none named\nOutward steps allowed: none\n\nship it\n\nRules of this run:\n"),
         "{}",
         given["brief"]
     );
@@ -354,7 +354,8 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     assert_eq!(entries, ["brief.md", "log.txt", "work"]);
     let given = fs::read_to_string(tf.join("brief.md")).unwrap();
     assert!(
-        given.starts_with(&format!("{based}\n\nRules of this run:\n")),
+        given.starts_with("Kind of work: code\n")
+            && given.contains(&format!("\n\n{based}\n\nRules of this run:\n")),
         "{given}"
     );
 
@@ -748,7 +749,7 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
 
 #[tokio::test]
 async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_named() {
-    const CODEX: &str = "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1; exit 0; }\n[ \"$1\" = update ] && exit 0\nbrief=$(cat)\nexec /bin/sh -ec \"${brief%%Rules of this run:*}\"\n";
+    const CODEX: &str = "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1; exit 0; }\n[ \"$1\" = update ] && exit 0\nbrief=$(cat)\nnl='\n'\nscript=${brief#*\"$nl$nl\"}\nexec /bin/sh -ec \"${script%%Rules of this run:*}\"\n";
     let h = Harness::with_args("runner_user_setup", &["--lease", LEASE]).await;
     h.install("codex", CODEX);
     let home = h.dir("home");

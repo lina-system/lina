@@ -145,7 +145,10 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
         "Only the person's answer under `The person's answers:` approves",
         "Commit your work",
     ];
-    let o_only = ["`artifacts`", "its source and the day you read it"];
+    let o_only = [
+        "Name each file you made for the person",
+        "its source and the day you read it",
+    ];
     let checks = [
         (
             &c_run.brief,
@@ -153,7 +156,7 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
             "Skills: tdd",
             "sources",
             &c_only[..],
-            "`artifacts`",
+            "Name each file you made for the person",
         ),
         (
             &o_run.brief,
@@ -165,7 +168,11 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
         ),
     ];
     for (given, pre, has_sk, no_sk, extra, absent) in checks {
-        assert!(given.starts_with(pre) && given.contains(has_sk), "{given}");
+        let stored = format!("\n\n{pre}\n\n{has_sk}");
+        assert!(
+            given.starts_with("Kind of work: ") && given.contains(&stored),
+            "{given}"
+        );
         assert!(!given.contains(no_sk) && !given.contains(absent), "{given}");
         assert_contains_all(given, &shared_rules);
         assert_contains_all(given, extra);

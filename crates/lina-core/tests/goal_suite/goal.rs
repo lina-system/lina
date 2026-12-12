@@ -180,7 +180,7 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
 
 #[tokio::test]
 async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
-    let add = |t: &str, d: &str| json!({"title": t, "purpose": format!("{t}, as asked"), "done_when": d, "kind": "other", "brief": format!("{t}.")});
+    let add = |t: &str, d: &str| json!({"title": t, "purpose": format!("{t}, as asked"), "done_when": d, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": format!("{t}.")});
     let dw_v = "RESULT.md names vendors.md, which lists five vendors";
     let dw_p = "RESULT.md names prices.md, which gives each vendor's price";
     let plan = json!({"add": [add("Collect vendors", dw_v), add("Collect prices", dw_p)]});
@@ -959,7 +959,7 @@ async fn a_conversation_step_carries_one_note_on_its_goals() {
 async fn a_running_goal_turn_reads_the_persons_words_at_its_next_step() {
     let (db, s) = store("goal_note_goal").await;
     let (goal, conv, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
-    let plan = json!({"add": [{"title": "Collect vendors", "purpose": "Collect the vendors the person asked for", "done_when": "RESULT.md names notes.md", "kind": "other", "brief": "Collect vendors."}]});
+    let plan = json!({"add": [{"title": "Collect vendors", "purpose": "Collect the vendors the person asked for", "done_when": "RESULT.md names notes.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Collect vendors."}]});
     let (plan_call, gate) = held("plan", plan);
     let replies = vec![
         ("goal", plan_call),

@@ -150,6 +150,8 @@ mod helpers {
             after: after.to_vec(),
             needs: Default::default(),
             secrets: vec![],
+            proof: Vec::new(),
+            outward: Vec::new(),
         }
     }
     pub fn new_todo<'a>(goal: Option<GoalId>, task: Option<TaskId>, what: &'a str) -> NewTodo<'a> {

@@ -21,7 +21,7 @@ use crate::artifacts::{self, KeepError};
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
 use crate::goals::run_skills::{self, Folder, Skills};
-use crate::goals::{self, AfterRow, Claim, Claimed, End, RunId, guidance, verify};
+use crate::goals::{self, AfterRow, Claim, Claimed, End, Handoff, RunId, guidance, verify};
 use crate::large_files::Pointer;
 use crate::nodes::{self, MachineId};
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
@@ -241,12 +241,17 @@ async fn give(
         guidance::Task::Other
     };
     let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    let handoff = Handoff::of(tx, claimed.task).await?.brief();
     let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
         task: claimed.task.0,
         tool: claimed.tool,
-        brief: claimed.brief + &guidance::rules(task) + &after_note(&after_rows),
+        brief: handoff
+            + "\n\n"
+            + &claimed.brief
+            + &guidance::rules(task)
+            + &after_note(&after_rows),
         repo: claimed.repo,
         base: claimed.base,
         skills,

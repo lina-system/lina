@@ -1,0 +1,512 @@
+//! A task's handoff contract (lina#167): the proof its result must bring, the outward steps it
+//! allows, the brief header built from them, and what `verify` checks before it accepts a run.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use tokio_postgres::types::Json;
+use url::Url;
+
+use super::{RunId, TaskId, TaskKind};
+use crate::goals::run_result::RunResult;
+use crate::store::{StoreError, Transaction};
+
+const TASK: &str = "SELECT kind, repo, base, purpose, done_when, proof, outward FROM goals.tasks WHERE task_id = $1";
+const HELD: &str = "SELECT t.proof, r.result,
+        ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name),
+        ARRAY(SELECT a.bytes FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name)
+    FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
+const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProofKind {
+    Test,
+    Source,
+    Picture,
+    File,
+}
+
+impl ProofKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            ProofKind::Test => "test",
+            ProofKind::Source => "source",
+            ProofKind::Picture => "picture",
+            ProofKind::File => "file",
+        }
+    }
+}
+
+/// One thing a task's result must bring, numbered in the brief by its place in the task's list.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proof {
+    pub kind: ProofKind,
+    pub what: String,
+}
+
+impl Proof {
+    pub(crate) fn line(&self) -> String {
+        format!("{}: {}", self.kind.as_str(), self.what)
+    }
+}
+
+/// An outward step a task allows. It caps what the brief names and grants nothing: the run's own
+/// rules and the core's permissions still decide each step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outward {
+    Push,
+    PullRequest,
+    Comment,
+}
+
+impl Outward {
+    fn as_str(self) -> &'static str {
+        match self {
+            Outward::Push => "push",
+            Outward::PullRequest => "pull_request",
+            Outward::Comment => "comment",
+        }
+    }
+}
+
+struct Upload {
+    name: String,
+    bytes: i64,
+}
+
+pub struct Handoff {
+    kind: TaskKind,
+    purpose: Option<String>,
+    done_when: String,
+    proof: Vec<Proof>,
+    outward: Vec<Outward>,
+}
+
+impl Handoff {
+    pub async fn of(tx: &Transaction<'_>, task: TaskId) -> Result<Handoff, StoreError> {
+        let row = tx.query_one(TASK, &[&task.0]).await?;
+        let kind = if row.get::<_, &str>(0) == "code" {
+            TaskKind::Code {
+                repo: row.get(1),
+                base: row.get(2),
+            }
+        } else {
+            TaskKind::Other { doer: None }
+        };
+        let (Json(proof), Json(outward)) = (row.get(5), row.get(6));
+        Ok(Handoff {
+            kind,
+            purpose: row.get(3),
+            done_when: row.get(4),
+            proof,
+            outward,
+        })
+    }
+
+    pub fn brief(&self) -> String {
+        let kind = match self.kind {
+            TaskKind::Code { .. } => "code",
+            TaskKind::Other { .. } => "other",
+        };
+        let mut brief = format!("Kind of work: {kind}");
+        if let Some(purpose) = &self.purpose {
+            let _ = write!(brief, "\nWhat to reach: {purpose}");
+        }
+        let _ = write!(brief, "\nDone when: {}", self.done_when);
+        if self.proof.is_empty() {
+            brief.push_str("\nProof to bring: none named");
+        } else {
+            brief.push_str("\nProof to bring:");
+            for (n, proof) in self.proof.iter().enumerate() {
+                let _ = write!(brief, "\n{}. {}", n + 1, proof.line());
+            }
+        }
+        if self.outward.is_empty() {
+            brief.push_str("\nOutward steps allowed: none");
+        } else {
+            let steps: Vec<&str> = self.outward.iter().map(|step| step.as_str()).collect();
+            let _ = write!(
+                brief,
+                "\nOutward steps allowed: {}. The rules of this run still hold: a step they stop for approval stays a stop.",
+                steps.join(", ")
+            );
+        }
+        if let TaskKind::Code { repo, base } = &self.kind {
+            let base = base.as_deref().unwrap_or("the default branch");
+            let _ = write!(brief, "\nRepository: {repo}\nBase: {base}");
+        }
+        brief
+    }
+}
+
+pub async fn proof_missing(tx: &Transaction<'_>, run: RunId) -> Result<Vec<String>, StoreError> {
+    let row = tx.query_one(HELD, &[&run.0]).await?;
+    let Json(named): Json<Vec<Proof>> = row.get(0);
+    let result = row.get::<_, Option<&str>>(1).and_then(RunResult::parse);
+    let (names, bytes): (Vec<String>, Vec<i64>) = (row.get(2), row.get(3));
+    let uploaded: Vec<Upload> = names
+        .into_iter()
+        .zip(bytes)
+        .map(|(name, bytes)| Upload { name, bytes })
+        .collect();
+    Ok(missing(&named, result.as_ref(), &uploaded))
+}
+
+fn missing(named: &[Proof], result: Option<&RunResult>, uploaded: &[Upload]) -> Vec<String> {
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let Some(result) = result else {
+        return vec!["the run left no RESULT.md that reads, so none of the proof is there".into()];
+    };
+    let mut missing = Vec::new();
+    let mut given: Vec<Vec<&str>> = vec![Vec::new(); named.len()];
+    for (number, evidence) in &result.proof {
+        match number.parse::<usize>() {
+            Ok(n) if (1..=named.len()).contains(&n) => given[n - 1].push(evidence.as_str()),
+            _ => missing.push(format!(
+                "the result gives `proof {number}`, and the task names proof 1 to {}",
+                named.len()
+            )),
+        }
+    }
+    for (n, (proof, given)) in named.iter().zip(&given).enumerate() {
+        let item = format!("proof {} ({})", n + 1, proof.line());
+        match given.as_slice() {
+            [] => missing.push(format!("{item} is not in the result")),
+            [evidence] => {
+                if let Err(why) = holds(proof.kind, evidence, uploaded) {
+                    missing.push(format!("{item} {why}"));
+                }
+            }
+            many => missing.push(format!(
+                "{item} is given {} times; give it once",
+                many.len()
+            )),
+        }
+    }
+    missing
+}
+
+fn holds(kind: ProofKind, evidence: &str, uploaded: &[Upload]) -> Result<(), String> {
+    match kind {
+        ProofKind::Test => test(evidence),
+        ProofKind::Source => source(evidence, uploaded),
+        ProofKind::Picture => {
+            let ext = Path::new(evidence).extension().and_then(|e| e.to_str());
+            if !ext.is_some_and(|e| PICTURES.contains(&e.to_ascii_lowercase().as_str())) {
+                return Err(format!(
+                    "names `{evidence}`, which is not a picture: png, jpg, jpeg, gif or webp"
+                ));
+            }
+            upload(evidence, uploaded)
+        }
+        ProofKind::File => upload(evidence, uploaded),
+    }
+}
+
+fn test(evidence: &str) -> Result<(), String> {
+    let counts = evidence.strip_prefix("passed ").and_then(|rest| {
+        let (passed, rest) = rest.split_once(", failed ")?;
+        let (failed, by) = rest.split_once(", by ")?;
+        let (passed, failed) = (passed.parse::<u64>().ok()?, failed.parse::<u64>().ok()?);
+        let by = by.trim();
+        let unfilled = by.starts_with('<') && by.ends_with('>');
+        (!by.is_empty() && !unfilled).then_some((passed, failed))
+    });
+    match counts {
+        None => Err("does not read `passed <count>, failed <count>, by <command>`".into()),
+        Some((0, _)) => Err("says no test passed".into()),
+        Some((_, 0)) => Ok(()),
+        Some((_, failed)) => Err(format!("says {failed} failed")),
+    }
+}
+
+fn source(evidence: &str, uploaded: &[Upload]) -> Result<(), String> {
+    let read = evidence
+        .strip_prefix("read ")
+        .and_then(|rest| rest.split_once(", at "))
+        .map(|(day, at)| (day, at.trim()))
+        .filter(|(day, at)| {
+            let date = NaiveDate::parse_from_str(day, "%Y-%m-%d");
+            date.is_ok_and(|date| date.to_string() == *day) && !at.is_empty()
+        });
+    let Some((_, at)) = read else {
+        return Err("does not read `read <YYYY-MM-DD>, at <address>`".into());
+    };
+    if upload(at, uploaded).is_ok() {
+        return Ok(());
+    }
+    for address in at.split_whitespace() {
+        let web = Url::parse(address)
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
+        if !web && upload(address, uploaded).is_err() {
+            return Err(format!(
+                "names `{address}`, which is neither a web address nor a file the run uploaded"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn upload(name: &str, uploaded: &[Upload]) -> Result<(), String> {
+    match uploaded.iter().find(|upload| upload.name == name) {
+        None => Err(format!("names `{name}`, which the run did not upload")),
+        Some(Upload { bytes: 0, .. }) => Err(format!("names `{name}`, which is empty")),
+        Some(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named() -> Vec<Proof> {
+        [
+            (ProofKind::Test, "the parser's tests pass"),
+            (ProofKind::Source, "each price with where it was read"),
+            (ProofKind::Picture, "the settings page after the change"),
+            (ProofKind::File, "the price list"),
+        ]
+        .map(|(kind, what)| Proof {
+            kind,
+            what: what.into(),
+        })
+        .into()
+    }
+
+    fn uploaded() -> Vec<Upload> {
+        [
+            ("out/settings.png", 2_048),
+            ("out/prices.csv", 512),
+            ("out/empty.csv", 0),
+            ("out/notes.md", 64),
+            ("out/vendor notes.md", 64),
+        ]
+        .map(|(name, bytes)| Upload {
+            name: name.into(),
+            bytes,
+        })
+        .into()
+    }
+
+    const HELD: [&str; 4] = [
+        "passed 14, failed 0, by cargo test -p parser",
+        "read 2026-12-12, at https://example.com/prices out/notes.md",
+        "out/settings.png",
+        "out/prices.csv",
+    ];
+
+    fn result(lines: &[(&str, &str)]) -> RunResult {
+        let mut text = String::from("result: done\nstands: It stands.\nnext: Read it.\n");
+        for (number, evidence) in lines {
+            let _ = writeln!(text, "proof {number}: {evidence}");
+        }
+        RunResult::parse(&text).unwrap()
+    }
+
+    fn with(at: usize, evidence: &str) -> Vec<String> {
+        let mut lines: Vec<(String, &str)> = (1..=4).map(|n| n.to_string()).zip(HELD).collect();
+        lines[at - 1].1 = evidence;
+        let lines: Vec<(&str, &str)> = lines.iter().map(|(n, e)| (n.as_str(), *e)).collect();
+        missing(&named(), Some(&result(&lines)), &uploaded())
+    }
+
+    #[test]
+    fn a_brief_holds_each_part_of_the_contract_in_order_and_names_no_playbook() {
+        let handoff = Handoff {
+            kind: TaskKind::Code {
+                repo: "https://example.com/owner/name.git".into(),
+                base: Some("dev".into()),
+            },
+            purpose: Some("The parser reads dates".into()),
+            done_when: "the date tests in the branch pass".into(),
+            proof: named()[..2].to_vec(),
+            outward: vec![Outward::Push, Outward::PullRequest],
+        };
+        let brief = handoff.brief();
+        let parts = [
+            "Kind of work: code",
+            "What to reach: The parser reads dates",
+            "Done when: the date tests in the branch pass",
+            "Proof to bring:\n1. test: the parser's tests pass\n2. source: each price with where it was read",
+            "Outward steps allowed: push, pull_request.",
+            "Repository: https://example.com/owner/name.git",
+            "Base: dev",
+        ];
+        let mut from = 0;
+        for part in parts {
+            let at = brief[from..]
+                .find(part)
+                .unwrap_or_else(|| panic!("{part} after {from} in:\n{brief}"));
+            from += at + part.len();
+        }
+        let lower = brief.to_lowercase();
+        assert!(
+            !lower.contains("playbook") && !lower.contains("skill"),
+            "{brief}"
+        );
+
+        let plain = Handoff {
+            kind: TaskKind::Other { doer: None },
+            purpose: None,
+            done_when: "notes.md lists five vendors".into(),
+            proof: Vec::new(),
+            outward: Vec::new(),
+        };
+        assert_eq!(
+            plain.brief(),
+            "Kind of work: other\nDone when: notes.md lists five vendors\nProof to bring: none named\nOutward steps allowed: none"
+        );
+    }
+
+    #[test]
+    fn a_result_that_brings_every_named_proof_misses_nothing() {
+        let lines: Vec<(String, &str)> = (1..=4).map(|n| n.to_string()).zip(HELD).collect();
+        let lines: Vec<(&str, &str)> = lines.iter().map(|(n, e)| (n.as_str(), *e)).collect();
+        assert_eq!(
+            missing(&named(), Some(&result(&lines)), &uploaded()),
+            [""; 0]
+        );
+        assert_eq!(missing(&[], None, &[]), [""; 0]);
+    }
+
+    #[test]
+    fn a_result_names_what_it_does_not_bring() {
+        let none = missing(&named(), None, &uploaded());
+        assert_eq!(
+            none,
+            ["the run left no RESULT.md that reads, so none of the proof is there"]
+        );
+
+        let bare = missing(&named(), Some(&result(&[("1", HELD[0])])), &uploaded());
+        assert_eq!(
+            bare,
+            [
+                "proof 2 (source: each price with where it was read) is not in the result",
+                "proof 3 (picture: the settings page after the change) is not in the result",
+                "proof 4 (file: the price list) is not in the result",
+            ]
+        );
+
+        let twice = [
+            ("1", HELD[0]),
+            ("1", HELD[0]),
+            ("2", HELD[1]),
+            ("3", HELD[2]),
+            ("4", HELD[3]),
+        ];
+        assert_eq!(
+            missing(&named(), Some(&result(&twice)), &uploaded()),
+            ["proof 1 (test: the parser's tests pass) is given 2 times; give it once"]
+        );
+
+        for number in ["5", "0", "-1", "one", ""] {
+            let outside = [
+                ("1", HELD[0]),
+                ("2", HELD[1]),
+                ("3", HELD[2]),
+                ("4", HELD[3]),
+                (number, "out/prices.csv"),
+            ];
+            assert_eq!(
+                missing(&named(), Some(&result(&outside)), &uploaded()),
+                [format!(
+                    "the result gives `proof {number}`, and the task names proof 1 to 4"
+                )],
+                "{number}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_that_only_fills_the_place_is_not_proof() {
+        let test = "proof 1 (test: the parser's tests pass)";
+        let shape = format!("{test} does not read `passed <count>, failed <count>, by <command>`");
+        for evidence in [
+            "",
+            "done",
+            "yes, all tests pass",
+            "passed, failed, by",
+            "passed 3, failed 0, by ",
+            "passed many, failed 0, by make test",
+            "passed 1, failed 0, by <the command you ran>",
+            "passed 1, failed 0, by <command>",
+            "14 passed",
+        ] {
+            assert_eq!(with(1, evidence), [shape.clone()], "{evidence}");
+        }
+        assert_eq!(
+            with(1, "passed 0, failed 0, by make test"),
+            [format!("{test} says no test passed")]
+        );
+        assert_eq!(
+            with(1, "passed 9, failed 2, by make test"),
+            [format!("{test} says 2 failed")]
+        );
+
+        let source = "proof 2 (source: each price with where it was read)";
+        let shape = format!("{source} does not read `read <YYYY-MM-DD>, at <address>`");
+        for evidence in [
+            "",
+            "the vendor's site",
+            "https://example.com/prices",
+            "read today, at https://example.com",
+            "read 2026-13-40, at https://example.com",
+            "read 1-2-3, at https://example.com",
+            "read 2026-12-12, at ",
+        ] {
+            assert_eq!(with(2, evidence), [shape.clone()], "{evidence}");
+        }
+        for address in ["example", "ftp://example.com/prices", "out/missing.md"] {
+            assert_eq!(
+                with(2, &format!("read 2026-12-12, at {address}")),
+                [format!(
+                    "{source} names `{address}`, which is neither a web address nor a file the run uploaded"
+                )]
+            );
+        }
+
+        assert_eq!(with(2, "read 2026-12-12, at out/vendor notes.md"), [""; 0]);
+        assert_eq!(
+            with(
+                2,
+                "read 2026-12-12, at https://example.com/prices out/missing.md"
+            ),
+            [format!(
+                "{source} names `out/missing.md`, which is neither a web address nor a file the run uploaded"
+            )]
+        );
+
+        let picture = "proof 3 (picture: the settings page after the change)";
+        assert_eq!(
+            with(3, "out/notes.md"),
+            [format!(
+                "{picture} names `out/notes.md`, which is not a picture: png, jpg, jpeg, gif or webp"
+            )]
+        );
+        assert_eq!(
+            with(3, "out/other.png"),
+            [format!(
+                "{picture} names `out/other.png`, which the run did not upload"
+            )]
+        );
+
+        let file = "proof 4 (file: the price list)";
+        assert_eq!(
+            with(4, "out/empty.csv"),
+            [format!("{file} names `out/empty.csv`, which is empty")]
+        );
+        assert_eq!(
+            with(4, "it is attached"),
+            [format!(
+                "{file} names `it is attached`, which the run did not upload"
+            )]
+        );
+    }
+}
