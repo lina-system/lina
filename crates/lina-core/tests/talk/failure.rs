@@ -20,7 +20,7 @@ async fn failure_causes_and_error_isolation() {
             NO_REPLY,
             "refused",
             vec!["gpt-x", "HTTP 400"],
-            "model gpt-x is not allowed (HTTP 400)",
+            "HTTP 400: the provider refused the request",
             true,
         ),
         (

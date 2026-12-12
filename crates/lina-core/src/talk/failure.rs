@@ -40,6 +40,16 @@ pub struct Failure {
     pub text: String,
 }
 
+/// What the core keeps of a provider's refusal of a request (HTTP 400 or 413). The message of such a refusal can
+/// repeat what the request held, so only its size is kept, with the status and whether the request was too long.
+pub fn refusal(status: u16, too_long: bool, message: &str) -> String {
+    let why = if too_long { " as too long" } else { "" };
+    format!(
+        "HTTP {status}: the provider refused the request{why}; its message of {} characters is not kept",
+        message.chars().count()
+    )
+}
+
 impl Failure {
     pub fn store(error: StoreError) -> Self {
         Self {

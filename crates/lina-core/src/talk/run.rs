@@ -30,7 +30,7 @@ use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
-use crate::talk::failure::{Cause, Failure};
+use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
 use crate::talk::running::Running;
 use crate::talk::split::{Piece, Splitter};
@@ -1418,7 +1418,11 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
                 _ if heard && f.model_call => Cause::EndedEarly,
                 _ => Cause::Unreachable,
             };
-            Ended::Failed(fail(cause, f.message))
+            let text = match f.status {
+                Some(status @ (400 | 413)) => failure::refusal(status, too_long(&f), &f.message),
+                _ => f.message,
+            };
+            Ended::Failed(fail(cause, text))
         }
         (
             Course::Running,
