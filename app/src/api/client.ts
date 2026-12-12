@@ -69,6 +69,7 @@ export function newMessageId(): string {
 export const talkText = (body: TalkRequest): string => body.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
 export type AgentTalkEvent = Talk["schemas"]["AgentTalkEvent"]; export type ToolStep = Talk["schemas"]["ToolStep"]; export type UsedTool = Talk["schemas"]["UsedTool"];
 export type AgentTalkHistory = Talk["schemas"]["AgentTalkHistory"]; export type TalkPart = Talk["schemas"]["TalkPart"];
+export type TalkSource = Talk["schemas"]["TalkSource"]; export type TalkSources = Talk["schemas"]["TalkSources"];
 export type MessagePart = Talk["schemas"]["MessagePart"]; export type TalkReferences = Talk["schemas"]["TalkReferences"]; export type PushKey = Platform["schemas"]["PushKey"];
 export type PushSubscriptionRequest = Platform["schemas"]["SubscriptionRequest"]; export type PushSubscriptionResult = Platform["schemas"]["SubscriptionResult"];
 export type PushRemoveRequest = Platform["schemas"]["RemoveRequest"]; export type PushRemoveResult = Platform["schemas"]["RemoveResult"];
@@ -77,6 +78,7 @@ export const talkPath = (itemId: string) => `${BOARD_BASE}/goals/items/${encodeU
 export const agentTalkPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/talk`;
 export const talkImagePath = (agent: string, message: string, position: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}`;
 export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;
+export const talkSourcesPath = (agent: string) => `${agentTalkPath(agent)}/sources`;
 export const agentTalkStopPath = (agent: string) => `${agentTalkPath(agent)}/stop`;
 export const reportKey = (id: string, version?: number) => (version === undefined ? id : `${id}@${version}`);
 export const reportImagePath = (id: string, position: number) => `/reports/${encodeURIComponent(id)}/images/${position}`;

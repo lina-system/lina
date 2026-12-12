@@ -19,6 +19,7 @@ import { SEP, STATE_WORD, STEP_WORD, W } from "../words";
 import { DoingLine } from "./doing-line";
 import { type Attached, hasAttached, NO_ATTACHED, partsOf, SentAttachments, type Shown, shownOfHistory, shownOfSent } from "./talk-attach";
 import { TalkField, TalkSvg } from "./talk-field";
+import { afterRefusal, type Draft, EMPTY_DRAFT, type Quoted, type QuoteControl, restore, withQuote } from "./talk-quote";
 import { useStickToBottom } from "../kit/stick-to-bottom";
 import { Glass } from "../kit/glass";
 import { keptStep, type StepView, ToolSteps, withStep } from "../kit/steps";
@@ -87,7 +88,7 @@ export const failedLine = (frame: { readonly cause: string; readonly resets_at?:
 
 const TALK_ERR: Record<number, string> = { 429: W.talkBusy, 409: W.talkBusy, 503: W.talkDown, 413: W.talkTooLong, 404: W.notFound, 0: W.offline };
 export const talkError = (result: Extract<TalkResult, { ok: false }>) =>
-  result.message || (result.code === "unknown_agent" ? W.talkUnknownAgent : result.code === "no_owning_agent" ? W.talkNoAgent : (TALK_ERR[result.status] ?? W.saveFailed));
+  result.code === "source_unavailable" ? W.talkQuoteGone : result.message || (result.code === "unknown_agent" ? W.talkUnknownAgent : result.code === "no_owning_agent" ? W.talkNoAgent : (TALK_ERR[result.status] ?? W.saveFailed));
 
 export interface ThreadLine {
   readonly key: string; readonly mine: boolean; readonly text: string; readonly at: number | null;
@@ -486,14 +487,14 @@ const drawsOwnDraft = (turns: readonly Sent[]) => turns.some((t) => t.state === 
 export interface Sent {
   readonly key: string; readonly message: string; readonly attached?: Attached; error?: string; bubbles: readonly TalkBubble[];
   state: "sending" | "unsent" | "streaming" | "queued" | "done" | "failed" | "stopped"; id: string | null;
-  readonly after: string | null; readonly prior: string | null; readonly base: number | null; from: number | null;
+  readonly after: string | null; readonly prior: string | null; readonly base: number | null; from: number | null; readonly quote?: Quoted;
   readonly at: number; replyAt: number; told: boolean; replyTaken?: boolean;
   tools?: readonly { readonly call: string; readonly step: string }[]; restored?: boolean;
   /** The body this message posts, with the id made once for it. A send again posts it unchanged; only a refused id is replaced. */
   request?: TalkRequest;
 }
-interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(error: string, message: string, attached: Attached): void; }
-interface Outbox { readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: { readonly line: string; readonly message: string; readonly attached: Attached } | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; }
+interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(error: string, message: string, attached: Attached, quote: Quoted | null): void; }
+interface Outbox { draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: { readonly line: string; readonly message: string; readonly attached: Attached; readonly quote: Quoted | null } | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
@@ -519,7 +520,7 @@ function outbox(source: Source, agent: string): Outbox {
   let box = agents.get(agent);
   if (!box) {
     const turns = keptSteers(agent).map((s): Sent => ({ key: `t${++sentKeys}`, message: s.message, bubbles: [], state: "done", id: s.id, after: null, prior: null, base: null, from: null, at: s.at, replyAt: s.at, told: true, restored: true }));
-    agents.set(agent, (box = { turns, window: null, known: null, last: null, started: 0, applied: 0, refusal: null, hasHeld: false, historyGoing: false, revision: 0 }));
+    agents.set(agent, (box = { draft: EMPTY_DRAFT, turns, window: null, known: null, last: null, started: 0, applied: 0, refusal: null, hasHeld: false, historyGoing: false, revision: 0 }));
   }
   return box;
 }
@@ -714,8 +715,8 @@ async function deliver(source: Source, agent: string, box: Outbox, turn: Sent, r
     if (result.status === 0) { turn.state = "unsent"; box.window?.redraw(); box.window?.reread(); return; }
     box.turns.splice(box.turns.indexOf(turn), 1);
     if (box.revision === rowAt) keepLastLine(source, agent, held);
-    const refusal = talkError(result), attached = turn.attached ?? NO_ATTACHED;
-    if (box.window) box.window.refused(refusal, message, attached); else box.refusal = { line: refusal, message, attached };
+    const refusal = talkError(result), attached = turn.attached ?? NO_ATTACHED, quote = turn.quote ? { ...turn.quote, gone: result.code === "source_unavailable" } : null;
+    if (box.window) box.window.refused(refusal, message, attached, quote); else box.refusal = { line: refusal, message, attached, quote };
     box.window?.redraw(); return;
   }
   turn.from = box.started + 1;
@@ -747,14 +748,14 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   const { model, store } = useApp(), drew = useContext(SeenCtx);
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null), [flight, setFlight] = useState(NO_FLIGHT);
   const [historyError, setHistoryError] = useState(false), [loaded, setLoaded] = useState(false);
-  const [text, setText] = useState(""), [attached, setAttached] = useState<Attached>(NO_ATTACHED), [afterThis, setAfterThis] = useState(false), [error, setError] = useState<string | null>(null), [, redraw] = useState(0);
-  // A refused message comes back only into an empty field, judged by what the field holds when the core answers.
-  const typed = useRef(text), held = useRef(attached);
-  typed.current = text; held.current = attached;
+  const [error, setError] = useState<string | null>(null), [, redraw] = useState(0);
+  const box = outbox(store.source, agent), { text, attached, afterThis, quote: quoted, prior } = box.draft;
+  const edit = (change: (draft: Draft) => Draft) => { box.draft = change(box.draft); redraw((c) => c + 1); };
+  const setText = (text: string) => edit((draft) => ({ ...draft, text })), setAttached = (attached: Attached) => edit((draft) => ({ ...draft, attached }));
   useEffect(() => { if (loaded) drew(agent); }, [loaded, agent, drew]);
   const pacing = useRef<{ agent: string; atOpen: ReadonlySet<string>; paced: Paced; queue: readonly Arrival[] } | null>(null), heldByPace = useRef(false);
   const talkChanges = store.talkWindowChanges(agent), readAt = useRef(talkChanges), readSeq = useRef(0), readApplied = useRef(0), opened = useRef(0);
-  const name = agentName(model, agent) || "", box = outbox(store.source, agent), posting = box.turns.some((t) => t.state === "sending"), owns = outboxOwns(box.turns);
+  const name = agentName(model, agent) || "", posting = box.turns.some((t) => t.state === "sending"), owns = outboxOwns(box.turns);
   const streaming = box.turns.some((t) => t.state === "streaming") || (!owns && flight.streaming), queued = box.turns.some((t) => t.state === "queued") || (!owns && flight.queued);
   const missing = store.status("items") === "ok" && !model.agents.some((each) => each.id === agent);
   const stillPacing = (turn: Sent) => sentLines(turn).some((l) => l.pace !== undefined && (l.text || l.ref) && !pacing.current?.paced.shown.has(l.pace.key));
@@ -788,9 +789,9 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
 
   useEffect(() => {
     const boxNow = outbox(store.source, agent);
-    const open: TalkWindow = { redraw: () => redraw((c) => c + 1), failed: (line) => setError(line ?? W.talkFailed), reread: () => read(boxNow.applied === 0), refused: (line, msg, kept) => { setError(line); if (!typed.current.trim() && !hasAttached(held.current)) { setText(msg); setAttached(kept); } } };
+    const open: TalkWindow = { redraw: () => redraw((c) => c + 1), failed: (line) => setError(line ?? W.talkFailed), reread: () => read(boxNow.applied === 0), refused: (line, msg, kept, quote) => { setError(quote?.gone && !boxNow.draft.quote ? null : line); edit((was) => afterRefusal(was, msg, kept, quote)); } };
     boxNow.window = open; tellRows(); opened.current += 1;
-    if (boxNow.refusal) { open.refused(boxNow.refusal.line, boxNow.refusal.message, boxNow.refusal.attached); boxNow.refusal = null; }
+    if (boxNow.refusal) { open.refused(boxNow.refusal.line, boxNow.refusal.message, boxNow.refusal.attached, boxNow.refusal.quote); boxNow.refusal = null; }
     if (boxNow.turns.some((t) => t.state === "failed" && !t.told)) {
       for (const t of boxNow.turns) if (t.state === "failed") t.told = true;
       open.failed(boxNow.turns.find((t) => t.state === "failed" && t.error)?.error);
@@ -814,10 +815,10 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
 
   const send = () => {
     const message = text.trim(), sentAttached = attached, queue = afterThis, boxNow = outbox(store.source, agent);
-    if ((!message && !hasAttached(sentAttached)) || boxNow.turns.some((t) => t.state === "sending")) return;
-    showComplete(); setError(null); setText(""); setAttached(NO_ATTACHED); setAfterThis(false);
-    const sentAt = Date.now() / 1000, request: TalkRequest = { parts: partsOf(message, sentAttached), after_this: queue, id: newMessageId() };
-    const turn: Sent = { key: `t${++sentKeys}`, message, ...(hasAttached(sentAttached) ? { attached: sentAttached } : {}), request, bubbles: [], state: "sending", id: null, after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
+    if ((quoted ? !message || quoted.gone : !message && !hasAttached(sentAttached)) || boxNow.turns.some((t) => t.state === "sending")) return;
+    showComplete(); setError(null); edit(restore);
+    const sentAt = Date.now() / 1000, request: TalkRequest = { parts: partsOf(message, sentAttached), after_this: queue, id: newMessageId(), ...(quoted ? { source_quote: quoted.source.reference } : {}) };
+    const turn: Sent = { key: `t${++sentKeys}`, message, ...(quoted ? { quote: quoted } : {}), ...(hasAttached(sentAttached) ? { attached: sentAttached } : {}), request, bubbles: [], state: "sending", id: null, after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
     boxNow.turns.push(turn); boxNow.window?.redraw();
     return deliver(store.source, agent, boxNow, turn, request);
   };
@@ -829,6 +830,12 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   };
   const stop = () => { showComplete(); redraw((c) => c + 1); void store.source.stopAgentTalk(agent); };
 
+  const quote: QuoteControl = {
+    chosen: quoted, name, hasPrior: !!prior && (!!prior.text || hasAttached(prior.attached)),
+    onChoose: (source) => { setError(null); edit((draft) => withQuote(draft, source)); },
+    onRemove: () => { setError(null); edit((draft) => ({ ...draft, quote: null })); },
+    onCancel: () => { setError(null); edit(restore); },
+  };
   const ownDraft = drawsOwnDraft(box.turns), kept = (lines ?? []).filter((l) => !(ownDraft && l.draft));
   const all = withTurns(kept, box.applied, box.turns, stillPacing).lines.filter((l) => l.asked || l.mine || l.text || l.state === "streaming" || l.ref || l.draft || l.steps?.length || l.pace?.ready === false);
   const now = Date.now(), queue = arrivalsOf(all);
@@ -848,7 +855,7 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
         {lines === null && <p class="empty" data-testid="talk-loading">{W.loading}</p>}
         {shown.length ? <Thread lines={shown} agent={agent} mark={card} onResend={resend} /> : historyError ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p> : null}
       </div>
-      <TalkField agent={agent} className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => setAfterThis((on) => !on)} onSend={() => void send()} onStop={stop}>
+      <TalkField agent={agent} className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={quote} onSend={() => void send()} onStop={stop}>
         {/* Keep inside field bar: sticky phone bar covers siblings below it (lina-app#158). */}
         <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />
         <ErrorLine line={error ?? undefined} />

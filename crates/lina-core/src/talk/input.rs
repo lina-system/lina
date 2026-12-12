@@ -147,6 +147,12 @@ impl Input {
         Some(quoted::block(&items)).filter(|block| !block.is_empty())
     }
 
+    pub(crate) fn add_quote(&mut self, quote: Forwarded) {
+        self.parts
+            .push(json!({"type": "forwarded", "from": quote.from, "date": quote.date}));
+        self.forwarded.push(quote);
+    }
+
     pub fn forwarded(&self) -> &[Forwarded] {
         &self.forwarded
     }
