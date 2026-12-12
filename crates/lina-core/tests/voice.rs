@@ -395,6 +395,48 @@ fn fixed_check_failures_lower_score_and_record_positions() {
 }
 
 #[test]
+fn the_comparing_models_calls_are_one_shot_without_tools_and_each_is_a_usage_row() {
+    let ans = "Keeper, the lamp was lit.";
+    let sits = [("dawn", ans), ("noon", ans), ("dusk", ans)];
+    let script = vec![
+        said("Keeper, the lamp is lit."),
+        said(VERDICT_OK),
+        said("Keeper, the lamp is lit."),
+        said(VERDICT_OK),
+        said("Keeper, the lamp is lit."),
+        said(VERDICT_OK),
+    ];
+    let (e, _) = Env::tern("voice_ledger", json!([]), &sits, script);
+    let compared = e.reqs("test-compare");
+    assert_eq!(compared.len(), sits.len());
+    for req in &compared {
+        let roles: Vec<&str> = req.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["system", "user"]);
+        assert!(req.body.get("tools").is_none(), "{}", req.body);
+    }
+    let sql = "SELECT purpose, failed FROM public.model_calls WHERE model = 'test-compare'";
+    let dsn = e.db.owner_dsn();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let rows = rt.block_on(async {
+        let (c, conn) = tokio_postgres::connect(&dsn, NoTls).await.unwrap();
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        c.query(sql, &[]).await.unwrap()
+    });
+    let ledger: Vec<(String, bool)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    assert_eq!(
+        ledger,
+        vec![("comparison".to_owned(), false); compared.len()]
+    );
+}
+
+#[test]
 fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
     let ta = json!({"what": "Pick the lamp oil", "why": "The tank runs low", "recommend": "Colza"});
     let ga = json!({"title": "Restock the lighthouse", "purpose": "The light stays lit", "direction": "Oil and wicks for the winter"});
