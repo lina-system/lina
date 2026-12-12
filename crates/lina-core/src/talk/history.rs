@@ -8,9 +8,10 @@ use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::attempts;
 use super::run::tool_call;
 use super::{AGENT, CONVERSATION};
-use crate::goals::{self, attempts};
+use crate::goals;
 use crate::model::Call;
 use crate::permissions::words::{self, Words};
 use crate::services::Services;
@@ -246,7 +247,7 @@ pub(crate) struct Entry {
     /// On an assistant message only: the tool calls its turn made before it, which the history shows as steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<Used>>,
-    /// On the owner's message a goal's turn read: what came of it in that goal (crate::goals::attempts::outcome).
+    /// On the owner's message a goal's turn read: what came of it in that goal (crate::talk::attempts::outcome).
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome: Option<Value>,
 }

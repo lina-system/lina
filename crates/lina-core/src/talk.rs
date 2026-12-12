@@ -1,5 +1,6 @@
 //! Conversation rows, turn queue, lifecycle state transitions, and history.
 
+pub(crate) mod attempts;
 pub(crate) mod awaiting;
 mod compact;
 pub(crate) mod desk_notice;
@@ -147,7 +148,7 @@ pub(crate) fn uid(agent: &AgentId) -> String {
 }
 
 /// Opening message uid of turn `id`, used so steers can name the message before storage.
-/// The person's message of this conversation a new try names by its client id (crate::goals::attempts).
+/// The person's message of this conversation a new try names by its client id (crate::talk::attempts).
 const RETRIED: &str = "SELECT message_id FROM talk.messages
     WHERE agent_id = $1 AND uid = $2 AND conversation_id = $3 AND role = 'user' AND speaker = 'owner'";
 

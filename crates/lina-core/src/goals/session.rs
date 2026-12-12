@@ -10,7 +10,6 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::goals::attempts;
 use crate::goals::drive::LIMITS;
 use crate::goals::run_result::RunResult;
 use crate::goals::{self, GoalId, TaskId};
@@ -75,7 +74,7 @@ macro_rules! undelivered {
 }
 
 const SAID: &str = concat!(
-    // A message told again keeps each turn it was told to before in `tried` (crate::goals::attempts).
+    // A message told again keeps each turn it was told to before in `tried` (crate::talk::attempts).
     "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid)
         || CASE WHEN native ? 'told' THEN jsonb_build_object('tried', coalesce(native -> 'tried', '[]') || jsonb_build_array(native -> 'told')) ELSE '{}' END WHERE ",
     undelivered!("'failed', 'interrupted'"),
@@ -263,13 +262,7 @@ pub(crate) async fn chat(
     }
 }
 
-/// `retried` is the message the person's words of `turn` try again, which is stored after the digest is written.
-pub async fn digest(
-    tx: &Transaction<'_>,
-    goal: &Goal,
-    turn: Uuid,
-    retried: Option<i64>,
-) -> Result<String, StoreError> {
+pub async fn digest(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<String, StoreError> {
     let (g, a) = (&goal.id.0, goal.agent.as_str());
     let record = tx.query_one(RECORD, &[g]).await?;
     let tasks = tx.query(TASKS.as_str(), &[g]).await?;
@@ -326,31 +319,6 @@ pub async fn digest(
         .collect();
     section(&mut lines, "Earlier in this conversation:", recent);
     section_bullets(&mut lines, "The person said about this goal:", &said);
-    let tried = attempts::earlier(tx, &goal.agent, turn, goal.conversation, retried).await?;
-    let mut before = Vec::new();
-    for t in &tried {
-        before.push(attempts::line(
-            &attempts::saved(tx, &goal.agent, goal.id.0, *t).await?,
-        ));
-    }
-    section(
-        &mut lines,
-        "Earlier attempts at the instruction this turn reads (what they saved stands, and plan does not add it again):",
-        before,
-    );
-    let mut ended = Vec::new();
-    for t in attempts::unfinished(tx, goal.conversation, turn).await? {
-        if !tried.contains(&t) {
-            ended.push(attempts::line(
-                &attempts::saved(tx, &goal.agent, goal.id.0, t).await?,
-            ));
-        }
-    }
-    section(
-        &mut lines,
-        "Your turns that ended before they finished (what they saved stands):",
-        ended,
-    );
     Ok(lines.join("\n"))
 }
 
@@ -360,11 +328,10 @@ async fn wake_turn(
     row: &Row,
     id: Uuid,
     digest_uid: Option<String>,
-    retried: Option<i64>,
     why: &str,
 ) -> Result<(Turn, String), StoreError> {
     let turn = talk::queue_turn(tx, &goal.agent, row, goal.conversation, id).await?;
-    let digest = digest(tx, goal, turn.id, retried).await?;
+    let digest = digest(tx, goal, turn.id).await?;
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
     let body = format!("{digest}\n\nWhy you are woken: {why}");
     let content = talk::insert_message(
@@ -385,7 +352,7 @@ pub async fn admit_wake(
     row: &Row,
     why: &str,
 ) -> Result<Turn, StoreError> {
-    let (mut turn, content) = wake_turn(tx, goal, row, Uuid::new_v4(), None, None, why).await?;
+    let (mut turn, content) = wake_turn(tx, goal, row, Uuid::new_v4(), None, why).await?;
     turn.content = content;
     Ok(turn)
 }
@@ -399,9 +366,7 @@ pub async fn admit_words(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     // Digest precedes the owner's words so the request sees the state first.
-    let retried = native.as_ref().and_then(|n| n["retry_of"].as_i64());
-    let uid = Some(talk::uid(&goal.agent));
-    let (mut turn, _) = wake_turn(tx, goal, row, id, uid, retried, WORDS).await?;
+    let (mut turn, _) = wake_turn(tx, goal, row, id, Some(talk::uid(&goal.agent)), WORDS).await?;
     let tz = row.get("timezone");
     turn.content =
         talk::insert_message(tx, &turn, &turn.message, tz, Said::Owner(input), native).await?;

@@ -8,13 +8,13 @@ use super::{
     Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
     refuse,
 };
-use crate::goals::attempts;
 use crate::goals::run_skills;
 use crate::goals::session;
 use crate::goals::{self, Content, Decision, NewTask, Origin, TaskKind};
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::skills;
 use crate::store::{self, AgentId, Transaction};
+use crate::talk::attempts;
 use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
@@ -241,7 +241,7 @@ async fn change(
         }
     }
     // A turn that retries an instruction an earlier turn already read keeps what that turn saved (lina#827).
-    let tried = attempts::earlier(tx, &goal.agent, ctx.turn, ctx.conv, None).await?;
+    let tried = attempts::earlier(tx, &goal.agent, ctx.turn, ctx.conv).await?;
     let mut kept = Vec::new();
     let mut fresh = Vec::with_capacity(add.len());
     for task in add {
