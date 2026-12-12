@@ -138,6 +138,37 @@ pub fn keepable(command: &str) -> bool {
             .any(|v| REACHES_PAST_HOLD.is_match(&v.to_lowercase()))
 }
 
+/// The host one plain `scp` or `rsync` call copies to (`[user@]host:path` or `rsync://host/...` as its last word), when
+/// the whole command is that call. Any other form is not read as a copy to one host (lina#574).
+pub fn copy_host(command: &str) -> Option<String> {
+    let text = command.trim();
+    if text.contains(['\n', ';', '|', '&', '`', '<', '>']) || text.contains("$(") {
+        return None;
+    }
+    let program = text.split_whitespace().next()?.rsplit('/').next()?;
+    if !matches!(program, "scp" | "rsync") {
+        return None;
+    }
+    let last = text.split_whitespace().last()?.trim_matches(['"', '\'']);
+    let host = match last.strip_prefix("rsync://") {
+        Some(rest) => rest.split('/').next()?,
+        None => last.split_once(':')?.0,
+    };
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    (!host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+    .then(|| host.to_owned())
+}
+
+/// Whether a copy removes files on the side it copies to (`rsync --delete` and its kind).
+pub fn deletes_there(command: &str) -> bool {
+    command
+        .split_whitespace()
+        .any(|w| w.starts_with("--delete"))
+}
+
 /// Whether a kept copy answers the rule `code`: a delete or a drop of uncommitted changes.
 pub fn kept(code: &str) -> bool {
     KEPT.contains(&code)
@@ -290,12 +321,16 @@ mod tests {
             format!("curl --data-urlencode \"text@notes.md\" {url}"), format!("curl -H @headers.txt {url}"),
             format!("curl -K request.txt {url}"), format!("wget --post-data=\"$(cat notes.md)\" {url}"),
             format!("wget --post-file=notes.md {url}"), format!("curl -sSd @notes.md {url}"),
+            format!("cd docs && curl -T notes.md {url}"), format!("bash -c 'curl -T notes.md {url}'"),
+            format!("/usr/bin/curl --data-urlencode @notes.md {url}"),
         ] {
             assert!(asks_code(&cmd, &[], "data_send"), "{cmd}");
         }
         for cmd in [
             format!("curl -d 'q=lina' {url}"), format!("curl -d \"email=me@example.com\" {url}"),
             format!("curl -X POST {url}"), format!("curl -d '$(written, not run)' {url}"),
+            format!("curl --data-urlencode 'email=me@example.com' {url}"),
+            format!("git commit -m 'Document curl -T notes.md {url}'"), format!("echo \"curl -d @notes.md {url}\""),
             format!("curl -sS -d \"token=$SERVICE_TOKEN\" {url}"),
         ] {
             assert_eq!(verdict(&cmd, &["SERVICE_TOKEN"]), Verdict::Runs, "{cmd}");

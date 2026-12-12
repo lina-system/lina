@@ -145,6 +145,23 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) 
                     &format!("{} on {host}, where no copy can be kept", hit.why),
                 ));
             }
+            // A copy to one of the person's own machines runs; one that deletes there asks, as no copy is kept there.
+            let copied = command::copy_host(text).filter(|h| command::own_host(h, own));
+            if let Some(host) = copied
+                && command::asked_codes(text) == ["remote_copy"]
+            {
+                return if command::deletes_there(text) {
+                    Rule::Card(unkept_card(
+                        text,
+                        &format!(
+                            "{} that deletes on {host}, where no copy can be kept",
+                            hit.why
+                        ),
+                    ))
+                } else {
+                    Rule::Allow
+                };
+            }
             let card = command_card(text, hit);
             if command::keepable(text) {
                 Rule::Keep(card)
@@ -667,6 +684,8 @@ mod tests {
     #[rustfmt::skip]
     fn acts_that_reach_others_or_cannot_be_undone_ask_with_or_without_the_hold_and_a_push_does_not() {
         let scratch = Some(Path::new("/var/lina/scratch/c1"));
+        // `build-host` is a joined node, one of the person's own machines (lina#614).
+        let own = ["build-host".to_owned()];
         for (text, code) in [
             ("git push --force origin main", "git_force_push"), ("git push origin --delete topic", "git_remote_delete"),
             ("gh repo delete owner/app --yes", "repo_delete"), ("aws s3 rm s3://reports --recursive", "cloud_delete"),
@@ -681,11 +700,13 @@ mod tests {
             ("curl -d \"$(cat notes.md)\" https://api.example.com/notes", "data_send"),
             ("wget --post-file=notes.md https://api.example.com/", "data_send"),
             ("scp notes.md me@other-host:/srv/notes/", "remote_copy"), ("rsync -av site/ deploy@web:/var/www/", "remote_copy"),
-            // A joined node is asked about too until the rule for the person's own machines is decided (lina#614).
-            ("scp notes.md build-host:/srv/notes/", "remote_copy"),
+            ("scp notes.md build-host.example.com:/srv/notes/", "remote_copy"),
+            ("rsync -a site/ build-host:/srv/ && ssh other 'ls'", "remote_copy"),
+            ("rsync -a --delete site/ build-host:/srv/www/", "unkept"),
+            ("rsync -a --delete-after site/ me@Build-Host:/srv/www/", "unkept"),
         ] {
             for held in [false, true] {
-                match command_rule(text, scratch, held) {
+                match command_rule(text, scratch, held, &own) {
                     Rule::Card(q) => assert_eq!(q.asked().code, Some(code), "{text} held={held}"),
                     _ => panic!("no card: {text} held={held}"),
                 }
@@ -696,11 +717,11 @@ mod tests {
             "npm test", "make", "git add -A && git commit -m 'notes'", "scp other-host:/srv/a.txt .", "rsync -a src/ build/",
             "curl -fsSL https://example.com/a -o a.html", "curl -D headers.txt https://example.com/",
             "aws s3 ls s3://reports", "npm run publish-docs --dry-run", "curl -d 'q=lina' https://api.example.com/search",
-            "curl -X POST https://api.example.com/builds",
+            "curl -X POST https://api.example.com/builds", "scp notes.md build-host:/srv/notes/",
+            "rsync -av site/ me@build-host:/srv/www/", "scp -r docs build-host.local:/srv/", "rsync -a site/ rsync://build-host/www/",
         ] {
             for held in [false, true] {
-                assert!(matches!(command_rule(text, scratch, held), Rule::Allow), "{text} held={held}");
+                assert!(matches!(command_rule(text, scratch, held, &own), Rule::Allow), "{text} held={held}");
             }
         }
-    }
-}
+    }}
