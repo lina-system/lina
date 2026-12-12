@@ -1,5 +1,12 @@
 use super::*;
 
+use chrono::{DateTime, Utc};
+use lina_core::goals::RoutineChange;
+use lina_core::goals::cron;
+use std::time::SystemTime;
+
+use crate::server::{OWNER_ADDRESS, owner_args};
+
 fn table_keys() -> Vec<String> {
     let table: Value =
         serde_norway::from_str(include_str!("../../../../library/kinds.yaml")).unwrap();
@@ -270,6 +277,45 @@ async fn an_act_on_the_approval_floor_waits_for_a_kind_and_its_card_carries_the_
     assert_eq!(todos, 1);
     assert_eq!(ran(&core), 0);
     assert_eq!(card_labels(&db).await, [Some("Write a draft".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_turn_the_person_did_not_open_opens_its_floor_card_without_a_kind() {
+    let push = forced("main");
+    let db = alpha_db("talk_kind_routine");
+    let m = Magpie::start(rs! { bash("call_push", &push), says("I will wait.") });
+    let args = owner_args(&scratch("talk_kind_routine"));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = Core::start_with_args(&db, &m, &args);
+    let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
+    let change = RoutineChange {
+        cron: Some("0 0 1 1 *"),
+        zone: Some("UTC"),
+        prompt: Some("Push the branch."),
+        on: None,
+    };
+    let at = DateTime::<Utc>::from(SystemTime::now());
+    let routine = cron::set(&store, &AgentId::new("alpha"), "yearly", change, at)
+        .await
+        .unwrap()
+        .unwrap();
+    let url = format!("{}/agents/alpha/automations/{}/run", api(&core), routine.0);
+    let r = client()
+        .post(url)
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    settled(&db, &m, 2).await;
+
+    let sent = m.requests();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(str_in(&sent[1..2], "call_push"), CARD_FULL);
+    assert_eq!(db_cnt(&db, "goals.todos").await, 1);
+    assert_eq!(card_labels(&db).await, [None::<String>]);
+    assert_eq!(ran(&core), 0);
 }
 
 #[tokio::test]

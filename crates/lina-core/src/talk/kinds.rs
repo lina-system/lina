@@ -22,7 +22,8 @@ const NAME: &str = "UPDATE talk.messages SET native = coalesce(native, '{}')
                         WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
                         ORDER BY message_id DESC LIMIT 1)";
 
-/// What `name` stored, read by the core where a commitment needs the kind (lina#522).
+/// What `name` stored, read by the core where a commitment needs the kind (lina#522). No row: the turn holds no message
+/// of the person.
 const NAMED: &str = "SELECT native #>> '{kind,key}' FROM talk.messages
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
     ORDER BY message_id DESC LIMIT 1";
@@ -110,16 +111,24 @@ pub async fn name(
     Ok(())
 }
 
-/// The kind the turn named, if it named one in the table. A key the table no longer holds reads as none.
-pub async fn named(
-    tx: &Transaction<'_>,
-    turn_id: Uuid,
-) -> Result<Option<&'static Kind>, StoreError> {
-    let key: Option<String> = tx
-        .query_opt(NAMED, &[&turn_id])
-        .await?
-        .and_then(|row| row.get(0));
-    Ok(key.and_then(|key| get(&key)))
+/// Where a turn stands on sorting its request.
+pub enum Sorted {
+    /// The turn holds no message of the person (a routine, a todo that went ahead, the end of a goal opened it), so
+    /// there is no request to sort.
+    NoRequest,
+    /// The person's request has no kind yet: none named, or a key the table no longer holds.
+    Unnamed,
+    Named(&'static Kind),
+}
+
+pub async fn named(tx: &Transaction<'_>, turn_id: Uuid) -> Result<Sorted, StoreError> {
+    let Some(row) = tx.query_opt(NAMED, &[&turn_id]).await? else {
+        return Ok(Sorted::NoRequest);
+    };
+    let key: Option<String> = row.get(0);
+    Ok(key
+        .and_then(|key| get(&key))
+        .map_or(Sorted::Unnamed, Sorted::Named))
 }
 
 /// Writes the person's correction of this turn's sorting: what the previous request was sorted as, and the kind they
