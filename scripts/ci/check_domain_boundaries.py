@@ -57,7 +57,7 @@ SQL_TOKEN = re.compile(r"""
   | (?P<word>[A-Za-z_][A-Za-z0-9_$]*)
   | (?P<other>.)
 """, re.S | re.X)
-SQL_WORDS = {"select", "insert", "update", "delete", "merge", "truncate", "from", "join", "into", "returning", "with",
+SQL_WORDS = {"select", "insert", "update", "delete", "merge", "truncate", "copy", "from", "join", "into", "returning", "with",
              "values", "where", "exists"}
 
 
@@ -75,6 +75,15 @@ def sql_tokens(text: str) -> list[tuple[str, str]]:
         else:
             out.append((kind, m[0]))
     return out
+
+
+def copies_in(tokens: list[tuple[str, str]], k: int) -> bool:
+    """Whether `COPY <table> [(columns)]` from token `k` on is `FROM`, which writes the table, or `TO`, which reads it."""
+    if k < len(tokens) and tokens[k][1] == "(":
+        while k < len(tokens) and tokens[k][1] != ")":
+            k += 1
+        k += 1
+    return k < len(tokens) and tokens[k][1] == "from"
 
 
 def sql_references(text: str, owner: str, objects: set[tuple[str, str]]) -> set[tuple[str, str]]:
@@ -97,7 +106,9 @@ def sql_references(text: str, owner: str, objects: set[tuple[str, str]]) -> set[
         if schema == owner or (schema, name) not in objects:
             continue
         lead = [w for w in before if w != "only"][-2:]
-        if truncating or lead[-1:] == ["update"] or lead in (["insert", "into"], ["merge", "into"], ["delete", "from"]):
+        if lead[-1:] == ["copy"]:
+            rule = "write" if copies_in(tokens, k + 3) else "read"
+        elif truncating or lead[-1:] == ["update"] or lead in (["insert", "into"], ["merge", "into"], ["delete", "from"]):
             rule = "write"
         elif k + 3 < len(tokens) and tokens[k + 3][1] == "(":
             rule = "call"

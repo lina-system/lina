@@ -123,6 +123,8 @@ def test_a_commented_write_replacing_a_listed_read_fails(tmp_path: Path) -> None
     ('"SELECT E\'it\\\\\'s\' FROM talk.messages"', ["read talk.messages"]),
     ('"TRUNCATE goals.todos, ONLY talk.messages"', ["write talk.messages"]),
     ('"DELETE FROM ONLY talk.messages"', ["write talk.messages"]),
+    ('"COPY talk.messages (id) FROM STDIN"', ["write talk.messages"]),
+    ('"COPY talk.messages TO STDOUT"', ["read talk.messages"]),
 ])
 def test_sql_values_comments_and_escapes_do_not_hide_or_invent_a_crossing(tmp_path: Path, literal: str,
                                                                           expected: list[str]) -> None:
