@@ -1418,9 +1418,10 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
                 _ if heard && f.model_call => Cause::EndedEarly,
                 _ => Cause::Unreachable,
             };
+            // With a status the message is the provider's own; without one it is the engine's word on the connection.
             let text = match f.status {
-                Some(status @ (400 | 413)) => failure::refusal(status, too_long(&f), &f.message),
-                _ => f.message,
+                Some(status) => failure::answered(status, cause, too_long(&f), &f.message),
+                None => f.message,
             };
             Ended::Failed(fail(cause, text))
         }
@@ -1431,12 +1432,12 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
                 retry_after,
                 ..
             },
-        ) => Ended::Failed(fail(
-            Cause::Limit {
+        ) => {
+            let cause = Cause::Limit {
                 resets: retry_after.map(|w| SystemTime::now() + w),
-            },
-            message,
-        )),
+            };
+            Ended::Failed(fail(cause, failure::answered(429, cause, false, &message)))
+        }
     }
 }
 

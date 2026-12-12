@@ -40,12 +40,18 @@ pub struct Failure {
     pub text: String,
 }
 
-/// What the core keeps of a provider's refusal of a request (HTTP 400 or 413). The message of such a refusal can
-/// repeat what the request held, so only its size is kept, with the status and whether the request was too long.
-pub fn refusal(status: u16, too_long: bool, message: &str) -> String {
-    let why = if too_long { " as too long" } else { "" };
+/// What the core keeps of a provider's answer that ended a turn as failed. The message of such an answer can repeat
+/// what the request held, so only its size is kept, with the HTTP status and what the core itself made of the answer:
+/// a refusal, a refusal of a request that was too long, or a limit.
+pub fn answered(status: u16, cause: Cause, too_long: bool, message: &str) -> String {
+    let what = match cause {
+        Cause::Refused if too_long => "the provider refused the request as too long",
+        Cause::Refused => "the provider refused the request",
+        Cause::Limit { .. } => "the provider limited the request",
+        _ => "the model call failed",
+    };
     format!(
-        "HTTP {status}: the provider refused the request{why}; its message of {} characters is not kept",
+        "HTTP {status}: {what}; its message of {} characters is not kept",
         message.chars().count()
     )
 }
