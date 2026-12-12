@@ -141,7 +141,7 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     // the text with each declared secret hidden, so a sign-in with one passes.
     (Sends, r"%CMDPOS%(?:\S*/)?(curl|wget)(?:\s|$)", "send content of this machine to an address", "data_send"),
     // A dry run in the same command only reports what it would publish.
-    (Publish, r"%CMDPOS%(?:\S*/)?(?:npm|pnpm|yarn|bun)\s+%PKG_OPTS%(?:npm\s+)?publish\b|%CMDPOS%(?:cargo|poetry|flit|hatch)\s+%PKG_OPTS%publish\b|%CMDPOS%twine\s+upload\b|%CMDPOS%gem\s+push\b|%CMDPOS%(?:docker|podman)\s+%PKG_OPTS%(?:image\s+)?push\b", "publish a package", "package_publish"),
+    (Publish, r"(?:%CMDPOS%(?:\S*/)?(?:npm|pnpm|yarn|bun)\s+%PKG_OPTS%(?:npm\s+)?publish|%CMDPOS%(?:cargo|poetry|flit|hatch)\s+%PKG_OPTS%publish|%CMDPOS%twine\s+upload|%CMDPOS%gem\s+push|%CMDPOS%(?:docker|podman)\s+%PKG_OPTS%(?:image\s+)?push)(?:\s|$|[;|&)])", "publish a package", "package_publish"),
     // The last operand is on another machine (`host:path`, `rsync://`): a copy there, not a copy from there.
     (UnlessDryRun, r"%CMDPOS%(?:\S*/)?(?:scp|rsync)\b[^;|&\n]*\s(?:[\w.-]+@)?(?:[\w.-]+:[^\s;|&]*|rsync://\S+)[^\S\n]*(?:$|[;|&\n)])", "copy files to another machine", "remote_copy"),
     (Plain, r"%CMDPOS%(?:\S*/)?(?:sendmail|msmtp|swaks|mutt)\b|%CMDPOS%(?:\S*/)?mailx?(?:\s+(?:-[fu]\s+\S+|-[fu]\S+|-[^\sfu]\S*))*\s+[^\s<>|;&\-]", "send mail", "mail_send"),
@@ -324,7 +324,9 @@ impl Rule {
             }),
             UnlessDryRun | Publish => self.regex.find_iter(text).any(|m| {
                 let start = text[..m.start()].rfind([';', '|', '&', '\n']).map_or(0, |i| i + 1);
-                let end = text[m.end()..].find([';', '|', '&', '\n']).map_or(text.len(), |i| m.end() + i);
+                // From before the separator a pattern may end on, so the next command is never read as this one's.
+                let from = m.start() + m.as_str().trim_end_matches([';', '|', '&', '\n', ')']).len();
+                let end = text[from..].find([';', '|', '&', '\n']).map_or(text.len(), |i| from + i);
                 !DRY_RUN.is_match(&text[start..end])
                     && !(matches!(self.kind, Publish) && RUNS_SCRIPT.is_match(m.as_str()))
             }),
