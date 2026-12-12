@@ -1,4 +1,4 @@
-//! The one goals record: goals, tasks, runs, to-dos, and nodes. Every writer takes the caller's
+//! The one goals record: goals, tasks, runs, and to-dos. Every writer takes the caller's
 //! transaction so changes and messages commit atomically, and appends an event with source `goals`.
 
 macro_rules! str_enum {
@@ -19,7 +19,6 @@ pub(crate) mod drive;
 pub(crate) mod end;
 mod goal;
 pub(crate) mod guidance;
-mod node;
 pub mod node_tools;
 mod plan;
 mod read;
@@ -53,21 +52,16 @@ pub use goal::{
     goal_area_by_person, goal_done, goal_done_by_person, goal_folders, goal_open, goal_rename,
     goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
-pub use node::{
-    Ask, Asked, Facts, FailingTool, Failure, FailureKind, Gpu, Grant, INVITE_LIFE, Os, Permissions,
-    invite_code, machine_ask, machine_ask_end, machine_by_token, machine_invite, machine_join,
-    machine_remove, machine_seen, machine_tools, own_hosts,
-};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in};
 pub use read::{
-    Agent, Filter, Item, Machine, Person, Reading, Stand, Told, agent_served, agents, item, items,
-    machines, person, stand, todo_keeper, todo_told, todo_went, todos_raised,
+    Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
+    stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
 pub use run::{
     Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel_silent,
     run_check, run_claim, run_claim_without_skills, run_end, run_lost, run_note, run_notes_hand,
     run_queue, run_renew, run_take, run_unjoined, run_unstarted, run_verdict, run_waits,
-    runs_with_skills, task_needs_set,
+    runs_running, runs_with_skills, task_needs_set,
 };
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Reopened, Revision, Same,
@@ -83,7 +77,7 @@ macro_rules! id_types {
     };
 }
 
-id_types!(GoalId, TaskId, RunId(Hash), TodoId, MachineId);
+id_types!(GoalId, TaskId, RunId(Hash), TodoId);
 
 /// The token of one claim of a run; only its holder may end the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +88,6 @@ str_enum!(enum Kind [Clone, Copy] {
     Task => "task",
     Run => "run",
     Todo => "todo",
-    Machine => "machine",
 });
 
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];

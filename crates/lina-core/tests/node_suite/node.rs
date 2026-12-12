@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use lina_core::goals::{self, Check, NewRun, Noted, RunId, StartedBy, TaskId, TaskKind};
+use lina_core::nodes;
 use lina_core::store::Store;
 use reqwest::StatusCode;
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
@@ -87,7 +88,7 @@ async fn pid_from(path: &Path) -> Pid {
     Pid::from_raw(s.trim().parse().unwrap()).unwrap()
 }
 
-async fn stored_facts(h: &Harness, id: lina_core::goals::MachineId) -> Value {
+async fn stored_facts(h: &Harness, id: lina_core::nodes::MachineId) -> Value {
     h.shared(async |tx| {
         Ok(tx
             .query_one(
@@ -805,7 +806,7 @@ async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_
     let named = eventually("codex is not named in the machine's facts", async || {
         let setup = h
             .shared(async |tx| {
-                Ok(goals::machines(tx)
+                Ok(nodes::machines(tx)
                     .await?
                     .into_iter()
                     .find(|m| m.name == "only")
