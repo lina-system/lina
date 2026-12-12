@@ -16,7 +16,7 @@ struct Word {
     raw: String,
     /// With its quotes and escapes taken out.
     plain: String,
-    /// A `$` or a backtick outside single quotes (and not starting `$'...'`): the shell puts something in it.
+    /// A `$` that starts an expansion or a backtick, outside single quotes: the shell puts something in it.
     expands: bool,
 }
 
@@ -161,7 +161,14 @@ fn words(text: &str) -> Vec<Word> {
                     w.plain.push(n);
                 }
             }
-            (_, '$' | '`') => {
+            // A `$` before anything that starts no expansion (`5$`, `$ `, `$"`) is literal.
+            (_, '$') => {
+                w.expands |= chars
+                    .peek()
+                    .is_some_and(|&n| n.is_alphanumeric() || "_{([@*#?-$!".contains(n));
+                w.plain.push(c);
+            }
+            (_, '`') => {
                 w.expands = true;
                 w.plain.push(c);
             }

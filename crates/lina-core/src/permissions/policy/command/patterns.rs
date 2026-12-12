@@ -186,11 +186,12 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
 ];
 
 static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
-/// `--dry-run`, rsync's `-n` in a cluster of short options, or cargo's `-n` (alone or with `-v` and `-q`, its other
-/// short options that take no value).
+/// `--dry-run`, rsync's `-n` in a cluster of short options, cargo's `-n` (alone or with `-v` and `-q`, its other
+/// short options that take no value), or `--help`, which prints usage and does nothing else. Not `-h`: rsync reads it
+/// as `--human-readable` beside other options.
 static DRY_RUN: LazyLock<Regex> = LazyLock::new(|| {
     compile(
-        r"(?:^|\s)--dry-run(?:\s|$|=true\b)|\brsync\b.*\s(?-i:-[a-zA-Z]*n[a-zA-Z]*)(?:\s|$)|\bcargo\b.*\s(?-i:-[vq]*n[vq]*)(?:\s|$)",
+        r"(?:^|\s)--dry-run(?:\s|$|=true\b)|(?:^|\s)--help(?:\s|$)|\brsync\b.*\s(?-i:-[a-zA-Z]*n[a-zA-Z]*)(?:\s|$)|\bcargo\b.*\s(?-i:-[vq]*n[vq]*)(?:\s|$)",
     )
 });
 static UPLOAD_FLAG_AT: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|\s)%UPLOAD_FLAG%"));
