@@ -1,45 +1,43 @@
-import type { components as Board, paths as BoardPaths } from "./board.generated";
-import type { components as Desk, paths as DeskPaths } from "./desk.generated";
-import type { components as Push } from "./push.generated";
-import type { components as SettingsApi, paths as SettingsPaths } from "./settings.generated";
 import type { components as Talk, paths as TalkPaths } from "./talk.generated";
-import type { components as Work, paths as WorkPaths } from "./goals.generated";
+import type { components as Goals, paths as GoalsPaths } from "./goals.generated";
+import type { components as World, paths as WorldPaths } from "./world.generated";
+import type { components as Platform, paths as PlatformPaths } from "./platform.generated";
 
 export type WorkState = "planned" | "in_progress" | "waiting" | "done" | "stopped";
-export type SourceError = Board["schemas"]["SourceError"];
-export type ChangeEvent = Board["schemas"]["ChangeEvent"]; export type ChangeBatch = Board["schemas"]["ChangeBatch"];
-export type ChangeResync = Board["schemas"]["ChangeResync"]; export type ChangeMessage = Board["schemas"]["ChangeMessage"];
+export type SourceError = Platform["schemas"]["SourceError"];
+export type ChangeEvent = Platform["schemas"]["ChangeEvent"]; export type ChangeBatch = Platform["schemas"]["ChangeBatch"];
+export type ChangeResync = Platform["schemas"]["ChangeResync"]; export type ChangeMessage = Platform["schemas"]["ChangeMessage"];
 type JsonBody<T> = T extends { requestBody?: { content: { "application/json": infer Body } } } ? Body : never;
 type Json<T> = T extends { responses: { 200: { content: { "application/json": infer Body } } } } ? Body : never;
-export type Item = Work["schemas"]["Item"]; export type Items = Work["schemas"]["Items"];
-export type GoalItem = Work["schemas"]["GoalItem"]; export type TaskItem = Work["schemas"]["TaskItem"];
-export type TodoItem = Work["schemas"]["TodoItem"]; export type Run = Work["schemas"]["Run"];
-export type NewItem = Work["schemas"]["NewItem"]; export type Notice = Work["schemas"]["Notice"];
-export type NoticeUnread = Work["schemas"]["NoticeUnread"]; export type NewTitle = Work["schemas"]["NewTitle"];
-export type Answer = Work["schemas"]["Answer"]; export type CoreReportSummary = Work["schemas"]["CoreReportSummary"];
-export type CoreReport = Work["schemas"]["CoreReport"]; export type CoreReportList = Work["schemas"]["CoreReportList"];
-export type AgentCard = Board["schemas"]["AgentCard"]; export type AgentList = Board["schemas"]["AgentList"];
-export type Settings = SettingsApi["schemas"]["Settings"]; export type SettingsView = SettingsApi["schemas"]["SettingsView"];
-export type SettingsDevice = SettingsApi["schemas"]["Device"]; export type SettingsRunner = SettingsApi["schemas"]["Runner"];
-export type SettingsRule = SettingsApi["schemas"]["Rule"]; export type SettingsRevision = SettingsApi["schemas"]["Revision"];
-export type SettingsHistory = SettingsApi["schemas"]["HistoryView"]; export type SettingsAuditLine = SettingsApi["schemas"]["AuditLine"];
-export type SettingsChange = SettingsApi["schemas"]["Change"]; export type SettingsModels = SettingsApi["schemas"]["ModelsView"];
-export type SettingsModel = SettingsApi["schemas"]["Model"]; export type SettingsModelCheck = SettingsApi["schemas"]["ModelCheck"];
-export type SettingsWritten = SettingsApi["schemas"]["WriteResult"]; export type SettingsChangeEvent = SettingsApi["schemas"]["SettingsChangeEvent"];
+export type Item = Goals["schemas"]["Item"]; export type Items = Goals["schemas"]["Items"];
+export type GoalItem = Goals["schemas"]["GoalItem"]; export type TaskItem = Goals["schemas"]["TaskItem"];
+export type TodoItem = Goals["schemas"]["TodoItem"]; export type Run = Goals["schemas"]["Run"];
+export type NewItem = Goals["schemas"]["NewItem"]; export type Notice = Talk["schemas"]["Notice"];
+export type NoticeUnread = Talk["schemas"]["NoticeUnread"]; export type NewTitle = Goals["schemas"]["NewTitle"];
+export type Answer = Goals["schemas"]["Answer"]; export type CoreReportSummary = Goals["schemas"]["CoreReportSummary"];
+export type CoreReport = Goals["schemas"]["CoreReport"]; export type CoreReportList = Goals["schemas"]["CoreReportList"];
+export type AgentCard = World["schemas"]["AgentCard"]; export type AgentList = World["schemas"]["AgentList"];
+export type Settings = Platform["schemas"]["Settings"]; export type SettingsView = Platform["schemas"]["SettingsView"];
+export type SettingsDevice = Platform["schemas"]["Device"]; export type SettingsRunner = Platform["schemas"]["Runner"];
+export type SettingsRule = Platform["schemas"]["Rule"]; export type SettingsRevision = Platform["schemas"]["Revision"];
+export type SettingsHistory = Platform["schemas"]["HistoryView"]; export type SettingsAuditLine = Platform["schemas"]["AuditLine"];
+export type SettingsChange = Platform["schemas"]["Change"]; export type SettingsModels = Platform["schemas"]["ModelsView"];
+export type SettingsModel = Platform["schemas"]["Model"]; export type SettingsModelCheck = Platform["schemas"]["ModelCheck"];
+export type SettingsWritten = Platform["schemas"]["WriteResult"]; export type SettingsChangeEvent = Platform["schemas"]["SettingsChangeEvent"];
 export type SettingsPatch = { readonly [key: string]: unknown };
-export type DeskTree = Desk["schemas"]["DeskTree"]; export type DeskRepo = Desk["schemas"]["DeskRepo"];
-export type NodesView = Board["schemas"]["NodesView"];
-export type MachineTool = Board["schemas"]["RecordNode"]["tools"][number];
-export type DeviceAsk = Board["schemas"]["DeviceAsk"];
-export type RecordNode = Board["schemas"]["RecordNode"]; export type NodeInvite = Board["schemas"]["NodeInvite"];
+export type DeskTree = Goals["schemas"]["DeskTree"]; export type DeskRepo = Goals["schemas"]["DeskRepo"];
+export type NodesView = Platform["schemas"]["NodesView"];
+export type MachineTool = Platform["schemas"]["RecordNode"]["tools"][number];
+export type DeviceAsk = Platform["schemas"]["DeviceAsk"];
+export type RecordNode = Platform["schemas"]["RecordNode"]; export type NodeInvite = Platform["schemas"]["NodeInvite"];
 
 export type Routes = {
-  items: Json<WorkPaths["/goals/items"]["get"]>; item: Json<WorkPaths["/goals/items/{id}"]["get"]>;
-  agents: Json<BoardPaths["/agents"]["get"]>; settings: Json<SettingsPaths["/settings"]["get"]>;
-  settingsHistory: Json<SettingsPaths["/settings/history"]["get"]>; settingsModels: Json<SettingsPaths["/settings/models"]["get"]>;
-  devices: Json<BoardPaths["/nodes"]["get"]>; status: Json<BoardPaths["/status/checks"]["get"]>;
-  reports: Json<WorkPaths["/reports"]["get"]>; report: Json<WorkPaths["/reports/{id}"]["get"]>;
-  desk: Json<DeskPaths["/desk/tree"]["get"]>; notices: Json<WorkPaths["/notices"]["get"]>;
+  items: Json<GoalsPaths["/goals/items"]["get"]>; item: Json<GoalsPaths["/goals/items/{id}"]["get"]>;
+  agents: Json<WorldPaths["/agents"]["get"]>; settings: Json<PlatformPaths["/settings"]["get"]>;
+  settingsHistory: Json<PlatformPaths["/settings/history"]["get"]>; settingsModels: Json<PlatformPaths["/settings/models"]["get"]>;
+  devices: Json<PlatformPaths["/nodes"]["get"]>; status: Json<PlatformPaths["/status/checks"]["get"]>;
+  reports: Json<GoalsPaths["/reports"]["get"]>; report: Json<GoalsPaths["/reports/{id}"]["get"]>;
+  desk: Json<GoalsPaths["/desk/tree"]["get"]>; notices: Json<TalkPaths["/notices"]["get"]>;
 };
 export type RouteName = keyof Routes;
 
@@ -57,7 +55,7 @@ export type EventsTicket = { ticket: string; expires_in: number };
 export type TalkRequest = JsonBody<TalkPaths["/goals/items/{item_id}/talk"]["post"]>;
 export type ClientName = Talk["parameters"]["Client"];
 export const CLIENT_HEADER = "X-Lina-Client";
-/** The id the history gives a message sent with a client-made id (docs/api/talk-client.yaml, SentMessageId). */
+/** The id the history gives a message sent with a client-made id (docs/api/talk.yaml, SentMessageId). */
 export const sentMessageId = (agent: string, id: string): string => `agent:${agent}:${id.replaceAll("-", "").toLowerCase()}`;
 /** A version 4 UUID for a message. `crypto.randomUUID` exists only in a secure context, and the app is also opened over plain http on a private network, where `getRandomValues` still works. */
 export function newMessageId(): string {
@@ -71,10 +69,10 @@ export function newMessageId(): string {
 export const talkText = (body: TalkRequest): string => body.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
 export type AgentTalkEvent = Talk["schemas"]["AgentTalkEvent"]; export type ToolStep = Talk["schemas"]["ToolStep"]; export type UsedTool = Talk["schemas"]["UsedTool"];
 export type AgentTalkHistory = Talk["schemas"]["AgentTalkHistory"]; export type TalkPart = Talk["schemas"]["TalkPart"];
-export type MessagePart = Talk["schemas"]["MessagePart"]; export type TalkReferences = Talk["schemas"]["TalkReferences"]; export type PushKey = Push["schemas"]["PushKey"];
-export type PushSubscriptionRequest = Push["schemas"]["SubscriptionRequest"]; export type PushSubscriptionResult = Push["schemas"]["SubscriptionResult"];
-export type PushRemoveRequest = Push["schemas"]["RemoveRequest"]; export type PushRemoveResult = Push["schemas"]["RemoveResult"];
-export type PushMessage = Push["schemas"]["PushMessage"]; export type PushShowMessage = Push["schemas"]["ShowMessage"];
+export type MessagePart = Talk["schemas"]["MessagePart"]; export type TalkReferences = Talk["schemas"]["TalkReferences"]; export type PushKey = Platform["schemas"]["PushKey"];
+export type PushSubscriptionRequest = Platform["schemas"]["SubscriptionRequest"]; export type PushSubscriptionResult = Platform["schemas"]["SubscriptionResult"];
+export type PushRemoveRequest = Platform["schemas"]["RemoveRequest"]; export type PushRemoveResult = Platform["schemas"]["RemoveResult"];
+export type PushMessage = Platform["schemas"]["PushMessage"]; export type PushShowMessage = Platform["schemas"]["ShowMessage"];
 export const talkPath = (itemId: string) => `${BOARD_BASE}/goals/items/${encodeURIComponent(itemId)}/talk`;
 export const agentTalkPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/talk`;
 export const talkImagePath = (agent: string, message: string, position: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}`;

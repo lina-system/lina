@@ -1,0 +1,50 @@
+openapi: 3.0.3
+info: {title: LINA permissions API, version: 0.1.0, description: LINA permissions API}
+servers: [{url: /api/lina}]
+paths:
+  /decisions/{id}/undo:
+    post:
+      operationId: undoDecision
+      parameters: [{name: id, in: path, required: true, schema: {type: integer, format: int64}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Undone'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /connections:
+    get: {operationId: getConnections, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ConnectionsView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}}
+  /pairings:
+    get:
+      operationId: getPairings
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {schema: {type: string}}}, content: {application/json: {schema: {$ref: '#/components/schemas/PairingsView'}}}}, '304': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+    post:
+      operationId: startPairing
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PairingRequest'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PairingStarted'}}}}, '400': {$ref: '#/components/responses/NotOwnerDevice'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /pair:
+    post:
+      operationId: pair
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PairRequest'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Paired'}}}}, '400': {$ref: '#/components/responses/NotOwnerDevice'}, '401': {$ref: '#/components/responses/NotOwnerDevice'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /pairings/{id}/remove:
+    post:
+      operationId: removePairing
+      parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PairingRemoved'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '500': {$ref: '#/components/responses/StoreError'}}
+components:
+  parameters:
+    IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
+  responses:
+    ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    NotOwnerDevice: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  schemas:
+    Undone: {type: object, additionalProperties: false, required: [decision, undone_by], properties: {decision: {type: integer, format: int64}, undone_by: {type: integer, format: int64}}}
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
+    PairingRequest: {type: object, required: [name], properties: {name: {type: string}}}
+    PairingStarted: {type: object, additionalProperties: false, required: [ok, id, name, code, expires_in], properties: {ok: {type: boolean}, id: {type: string, format: uuid}, name: {type: string}, code: {type: string}, expires_in: {type: integer}}}
+    PairRequest: {type: object, required: [code], properties: {code: {type: string}}}
+    Paired: {type: object, additionalProperties: false, required: [token, id, name], properties: {token: {type: string}, id: {type: string, format: uuid}, name: {type: string}}}
+    Pairing: {type: object, additionalProperties: false, required: [id, name, paired_at], properties: {id: {type: string, format: uuid}, name: {type: string}, paired_at: {type: integer}}}
+    ConnectionsView: {type: object, additionalProperties: false, required: [connections], properties: {connections: {type: array, items: {$ref: '#/components/schemas/Connection'}}}}
+    Connection: {type: object, additionalProperties: false, required: [name, vault, ok, at, error], properties: {name: {type: string}, vault: {type: string}, ok: {type: boolean}, at: {type: integer}, error: {type: string, nullable: true}}}
+    PairingsView: {type: object, additionalProperties: false, required: [version, at, pairings], properties: {version: {type: integer}, at: {type: number}, pairings: {type: array, items: {$ref: '#/components/schemas/Pairing'}}}}
+    PairingRemoved: {type: object, additionalProperties: false, required: [ok, removed], properties: {ok: {type: boolean}, removed: {type: boolean}}}

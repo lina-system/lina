@@ -1,4 +1,4 @@
-//! Talk change events (`ChangeMessage` in docs/api/board-client.yaml) and WebSocket stream.
+//! Talk change events (`ChangeMessage` in docs/api/platform.yaml) and WebSocket stream.
 
 use std::time::Duration;
 

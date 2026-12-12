@@ -15,7 +15,7 @@ Run `lina-core migrate` to apply pending SQL files from `services/store/migratio
 
 ## `lina-core serve`
 
-`lina-core serve --listen <addr> --engine <lina-engine>` serves `/api/lina/*` (`docs/api/{talk,goals,board,desk,push,settings}-client.yaml`, `nodes.yaml`). With `--app <folder>` (a build of `app/`, which must hold `index.html`) it also serves that folder under `/app/` without a token, so one process answers for the API and the web app.
+`lina-core serve --listen <addr> --engine <lina-engine>` serves `/api/lina/*` (`docs/api/{talk,goals,world,permissions,platform}.yaml`, one per domain and the shared platform, and `platform-node.yaml` for nodes). With `--app <folder>` (a build of `app/`, which must hold `index.html`) it also serves that folder under `/app/` without a token, so one process answers for the API and the web app.
 
 - **Required external service.** A Magpie model gateway is required (`MAGPIE_BASE_URL`, default `http://127.0.0.1:3425/v1`; `MAGPIE_API_KEY`, required even when the gateway takes none).
 - **Required env.** `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `LINA_APP_TOKEN` (`X-Lina-Token` or paired device token), `MAGPIE_API_KEY`.
@@ -34,8 +34,8 @@ Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/
 
 - **Exclusive core lock.** Before `Store::connect` opens the pool, `CoreLock::take` acquires the PostgreSQL session advisory lock `lina.core` and [recovers interrupted turns](talk.md#turn-lifecycle-steering-compaction-and-crash-recovery). Only one core can hold this lock per store.
 - **Event stream (`public.events`).** Committed state changes append under a transaction advisory lock (`public.events`) with monotonically increasing `seq` values (`crates/lina-core/src/events.rs`), streamed to app clients over the `/api/lina/events` WebSocket. Lightweight and messaging clients consume the updates their interfaces support.
-- **Settings and model ledger.** Versioned settings (`public.settings`, `docs/api/settings-client.yaml`) enforce `ETag` / `If-Match` checks and keep revision history with rollback (`crates/lina-core/src/settings.rs`). Every engine and core model call lands in `public.model_calls`.
-- **Push notifications and pairings.** Web push subscriptions and deliveries live in `public.push_subscriptions` and `public.pushes` (`crates/lina-core/src/push.rs`, `docs/api/push-client.yaml`); paired device tokens live in `permissions.pairings`.
+- **Settings and model ledger.** Versioned settings (`public.settings`, `docs/api/platform.yaml`) enforce `ETag` / `If-Match` checks and keep revision history with rollback (`crates/lina-core/src/settings.rs`). Every engine and core model call lands in `public.model_calls`.
+- **Push notifications and pairings.** Web push subscriptions and deliveries live in `public.push_subscriptions` and `public.pushes` (`crates/lina-core/src/push.rs`, `docs/api/platform.yaml`); paired device tokens live in `permissions.pairings`.
 
 ## Reference docs
 

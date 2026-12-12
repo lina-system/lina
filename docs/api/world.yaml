@@ -1,0 +1,41 @@
+openapi: 3.0.3
+info: {title: LINA world API, version: 0.1.0, description: LINA world API}
+servers: [{url: /api/lina}]
+paths:
+  /agents/{agent}/avatar:
+    get:
+      operationId: getAgentAvatar
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}, Cache-Control: {schema: {type: string, enum: [private, max-age=3600]}}}, content: {image/png: {schema: {type: string, format: binary}}, image/jpeg: {schema: {type: string, format: binary}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /person/avatar:
+    get:
+      operationId: getPersonAvatar
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}, Cache-Control: {schema: {type: string, enum: [private, max-age=3600]}}}, content: {image/png: {schema: {type: string, format: binary}}, image/jpeg: {schema: {type: string, format: binary}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /agents:
+    get:
+      operationId: listAgents
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/AgentList'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /agents/{agent}:
+    patch:
+      operationId: changeAgent
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AgentChange'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/AgentCard'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+components:
+  parameters:
+    IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
+  headers:
+    ETag: {schema: {type: string}}
+  responses:
+    ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  schemas:
+    AgentList: {type: object, additionalProperties: false, required: [agents], properties: {agents: {type: array, items: {$ref: '#/components/schemas/AgentCard'}}}}
+    AgentCard:
+      type: object
+      additionalProperties: false
+      required: [id, name, specialty, model, reasoning_effort, color]
+      properties: {id: {type: string}, name: {type: string}, specialty: {type: string}, model: {type: string, nullable: true}, reasoning_effort: {type: string, nullable: true}, color: {type: string, nullable: true, pattern: '^#[0-9A-Fa-f]{6}$'}, last_message_at: {type: number}}
+    AgentChange: {type: object, additionalProperties: false, properties: {display_name: {type: string, minLength: 1}, color: {type: string, pattern: '^#[0-9A-Fa-f]{6}$'}, specialty: {type: string}, model: {type: string}, reasoning_effort: {type: string}, timezone: {type: string}}}
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
