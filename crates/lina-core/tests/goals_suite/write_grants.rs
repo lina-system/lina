@@ -80,17 +80,17 @@ impl Rec {
         assert!(matches!(answered, Answered::Ended(_)), "{answered:?}");
     }
 
-    /// Queues the task's next run and claims it on `node`, giving the write it was handed; the run then ends rejected,
-    /// so the task can run again.
+    /// Queues the task's next run and claims it on `node`, giving the write it was handed. The claim's lease is over at
+    /// once, so the run is lost and the task can run again, as a run queued again after a lost one does.
     async fn next_run(&self, task: TaskId, node: MachineId) -> (RunId, Option<String>) {
-        let run = queue(&self.s, task, None).await.unwrap();
-        let claimed = sh! { &self.s, |tx| goals::run_claim(tx, node, &["codex".to_owned()], &[], LEASE).await }
+        let run = queue(&self.s, task, None)
+            .await
+            .expect("the task has no run going");
+        let claimed = sh! { &self.s, |tx| goals::run_claim(tx, node, &["codex".to_owned()], &[], Duration::ZERO).await }
             .expect("the queued run");
         assert_eq!(claimed.run, run);
-        sh! { &self.s, |tx| {
-            goals::run_lost(tx, run).await?;
-            Ok(())
-        } };
+        let lost = sh! { &self.s, |tx| goals::run_lost(tx, run).await };
+        assert!(lost, "the run whose lease is over is lost");
         (run, claimed.write)
     }
 }

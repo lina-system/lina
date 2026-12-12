@@ -587,10 +587,11 @@ async fn allowed_write(store: &Store, machine: MachineId, task: TaskId, target: 
     .await;
 }
 
+/// Waits until a node took the run and it ended: a run just queued is `queued` until the node's next poll.
 async fn settled(store: &Store, run: RunId) {
     let state = eventually("run never settled", async || {
         let s = run_state(store, run).await;
-        (s != "running" && s != "checking").then_some(s)
+        (!["queued", "running", "checking"].contains(&s.as_str())).then_some(s)
     })
     .await;
     assert_ne!(state, "proven", "a run with no result is not proven");
@@ -641,22 +642,42 @@ async fn a_held_run_writes_the_one_path_the_person_allowed_and_the_next_run_of_i
             beside.display()
         )
     };
+    // The node's task folders go with the test, so each failure carries their logs.
+    let logs = || -> String {
+        fs::read_dir(h.dir("machine").join("tasks"))
+            .unwrap()
+            .map(|t| fs::read_to_string(t.unwrap().path().join("log.txt")).unwrap_or_default())
+            .collect()
+    };
     let first = queue_run(&h.store, task, &brief("first"), Some("cursor")).await;
     settled(&h.store, first).await;
-    assert_eq!(fs::read_to_string(&target).unwrap(), "first");
-    assert!(!beside.exists(), "only the path the card named is written");
+    let taken_by: Option<Uuid> = shared(&h.store, async |tx| {
+        let sql = "SELECT run_id FROM permissions.write_grants WHERE task_id = $1";
+        Ok(tx.query_one(sql, &[&task.0]).await?.get(0))
+    })
+    .await;
+    assert_eq!(
+        taken_by,
+        Some(first.0),
+        "the first run took the write\n{}",
+        logs()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "first", "{}", logs());
+    assert!(
+        !beside.exists(),
+        "only the path the card named is written\n{}",
+        logs()
+    );
 
     let second = queue_run(&h.store, task, &brief("second"), Some("cursor")).await;
     settled(&h.store, second).await;
     assert_eq!(
         fs::read_to_string(&target).unwrap(),
         "first",
-        "the next run is held again"
+        "the next run is held again\n{}",
+        logs()
     );
-    let logs: String = fs::read_dir(h.dir("machine").join("tasks"))
-        .unwrap()
-        .map(|t| fs::read_to_string(t.unwrap().path().join("log.txt")).unwrap_or_default())
-        .collect();
+    let logs = logs();
     assert!(
         logs.contains("refused-allowed") && logs.contains("refused-beside"),
         "{logs}"
