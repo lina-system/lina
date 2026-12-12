@@ -39,7 +39,7 @@ const THINKING: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh",
 const REMOVED_RUNNER: &str = "omo";
 
 /// A call's tokens by purpose from `public.model_calls`, falling back to ended turns without call rows; and, per
-/// window, the calls the tokens leave out: those that answered with no usage, and those that failed.
+/// window, the calls the tokens leave out: those that answered with no token count, and those that failed.
 const AGENT_USAGE_SUMS: &str = "WITH edge AS (
         SELECT now() AS at,
             date_trunc('day', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text AS day,
@@ -53,7 +53,11 @@ const AGENT_USAGE_SUMS: &str = "WITH edge AS (
         WHERE turns.state = 'complete' AND turns.ended_at IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM public.model_calls WHERE model_calls.turn_id = turns.turn_id)
     ), counted AS (
-        SELECT happened, purpose, failed, CASE WHEN jsonb_typeof(usage) = 'object' THEN greatest(0, CASE
+        -- Measured only when the gateway gave a number of tokens: `{}` or a count of null is no measure.
+        SELECT happened, purpose, failed, CASE WHEN jsonb_typeof(usage) = 'object' AND EXISTS (
+                SELECT FROM unnest(ARRAY['total_tokens', 'prompt_tokens', 'input_tokens', 'completion_tokens',
+                    'output_tokens']) AS field WHERE jsonb_typeof(usage -> field) = 'number')
+            THEN greatest(0, CASE
             WHEN jsonb_typeof(usage -> 'total_tokens') = 'number'
                 THEN (usage ->> 'total_tokens')::numeric::bigint
             ELSE coalesce((CASE
@@ -728,7 +732,7 @@ impl Windows {
     }
 }
 
-/// Tokens counted from the usage the gateway sent, and the calls they leave out: `unmeasured` answered with no usage,
+/// Tokens counted from the usage the gateway sent, and the calls they leave out: `unmeasured` answered with no token count,
 /// `failed` did not answer. A sum is whole only when both are zero.
 #[derive(Clone, Copy, Default)]
 struct Sums {

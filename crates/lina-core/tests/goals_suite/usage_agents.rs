@@ -232,9 +232,16 @@ async fn a_sum_tells_calls_with_no_usage_and_failed_calls_apart_from_a_measured_
         .unwrap()
         .get(0);
     let when = now - 1.0;
-    // alpha: no call reported usage. beta: one of two did. gamma: the gateway reported zero. delta: the call failed.
+    // alpha: no call reported usage, though two carried an object with no token count in it. beta: one of two did.
+    // gamma: the gateway reported zero. delta: the call failed.
     for _ in 0..2 {
         embed_call(&o, "alpha", "index", None, false, when).await;
+    }
+    for blank in [
+        json!({}),
+        json!({"prompt_tokens": null, "total_tokens": null}),
+    ] {
+        embed_call(&o, "alpha", "index", Some(blank), false, when).await;
     }
     embed_call(&o, "beta", "index", tok(30), false, when).await;
     embed_call(&o, "beta", "index", None, false, when).await;
@@ -245,10 +252,10 @@ async fn a_sum_tells_calls_with_no_usage_and_failed_calls_apart_from_a_measured_
     let magpie = Magpie::start(Vec::new());
     let core = Core::start(&db, &magpie);
     let body: Value = get(&core, None).await.json().await.unwrap();
-    eq! { body["agents"], json!([row("alpha", 0, 0, 0, 2, 0), row("beta", 30, 30, 30, 1, 0), row("delta", 0, 0, 0, 0, 1), row("gamma", 0, 0, 0, 0, 0)]) };
-    eq! { (&body["noAgent"], &body["total"]), (&ymd(0, 0, 0, 0, PROBE_FAILED), &ymd(30, 30, 30, 3, 1 + PROBE_FAILED)) };
+    eq! { body["agents"], json!([row("alpha", 0, 0, 0, 4, 0), row("beta", 30, 30, 30, 1, 0), row("delta", 0, 0, 0, 0, 1), row("gamma", 0, 0, 0, 0, 0)]) };
+    eq! { (&body["noAgent"], &body["total"]), (&ymd(0, 0, 0, 0, PROBE_FAILED), &ymd(30, 30, 30, 5, 1 + PROBE_FAILED)) };
     let p: Vec<Value> = [
-        ("index", 30, 3, 0),
+        ("index", 30, 5, 0),
         ("probe", 0, 0, PROBE_FAILED),
         ("search", 0, 0, 1),
     ]

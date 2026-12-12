@@ -250,7 +250,7 @@ components:
     AgentUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [agent], properties: {agent: {type: string}}}]}
     PurposeUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [purpose], properties: {purpose: {type: string, enum: [turn, goal_turn, summary, extraction, promotion, consolidation, person, sentence, subagent, comparison, index, search, probe]}}}]}
     UsageSums:
-      description: Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls those tokens leave out. `unmeasured` calls answered with no usage; `failed` calls did not answer. The tokens are the whole spend only when both are zero.
+      description: Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls those tokens leave out. `unmeasured` calls answered with no token count; `failed` calls did not answer. The tokens are the whole spend only when both are zero.
       type: object
       required: [today, week, month, unmeasured, failed]
       properties: {today: {type: integer, minimum: 0}, week: {type: integer, minimum: 0}, month: {type: integer, minimum: 0}, unmeasured: {$ref: '#/components/schemas/UsageCounts'}, failed: {$ref: '#/components/schemas/UsageCounts'}}
