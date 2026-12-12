@@ -42,6 +42,8 @@ pub struct Kind {
     pub route: Route,
     pub when: String,
     pub skills: Vec<String>,
+    /// What the kind tool hands back for this kind instead of the usual sentence.
+    pub next: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]

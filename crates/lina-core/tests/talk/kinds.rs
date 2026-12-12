@@ -358,3 +358,20 @@ async fn a_reply_carries_the_label_only_where_the_agent_commits() {
     assert!(labels(&f).is_empty());
     assert_eq!(stored().await.len(), 2);
 }
+
+#[tokio::test]
+async fn naming_a_decision_hands_back_its_sentence_from_the_table() {
+    let r = rs! {
+        rcall!("call_decision", kind {"kind": "apply-a-decision"}),
+        rcall!("call_plain", kind {"kind": "explain-simply"}),
+        says("Done."),
+    };
+    let (_db, m, core) = start_alpha("talk_kind_next", r);
+    say_ok(&core, "Go ahead with the second option.").await;
+    let body = &m.requests()[2].body;
+    assert_eq!(
+        result_of(body, "call_decision")["next"],
+        "Say in one line what this decision approves, then act on it."
+    );
+    has! { vs(&result_of(body, "call_plain"), "next"); "answer under the base rules" };
+}

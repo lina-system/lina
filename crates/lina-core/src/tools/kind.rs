@@ -74,11 +74,11 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             };
             let reading = args["reading"].as_str().map(str::trim).filter(|r| !r.is_empty());
             let skills = if own.loads { loadable(&own, &kind.skills) } else { Vec::new() };
-            let next = match (skills.is_empty(), kind.route) {
+            let next = kind.next.as_deref().unwrap_or(match (skills.is_empty(), kind.route) {
                 (false, _) => LOAD,
                 (true, Route::Goal) => OPEN_GOAL,
                 (true, _) => BASE_RULES,
-            };
+            });
             Ok(own.ctx.tx(async |tx| {
                 kinds::name(tx, own.ctx.turn, &kind.key, reading).await?;
                 Ok(json!({"kind": kind.key, "phrase": kind.phrase, "skills": skills, "next": next}))

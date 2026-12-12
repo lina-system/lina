@@ -7,6 +7,7 @@
 #           goal: the work runs in a goal.
 #   when    what the person asks for
 #   skills  the skill folders under library/skills the kind's steps come from; none for a kind the base covers
+#   next    one sentence the kind tool hands back for this kind instead of the usual one
 kinds:
   - key: report-status
     phrase: Report status
@@ -53,6 +54,7 @@ kinds:
     route: answer
     when: "The person gives a decision, a go-ahead, a choice among options the agent offered, an answer to the agent's question, or a standing preference to follow from now on."
     skills: []
+    next: "Say in one line what this decision approves, then act on it."
   - key: work-on-code
     phrase: Work on code
     route: goal
