@@ -1,5 +1,7 @@
 # Core server (`lina-core`)
 
+> Architecture: [Runtime layout](../../ARCHITECTURE.md#runtime-layout), [Concurrency and failure recovery](../../ARCHITECTURE.md#concurrency-and-failure-recovery)
+
 `crates/lina-core` is the core process of `lina-server` ([ARCHITECTURE.md](../../ARCHITECTURE.md)). Agent-scoped queries run inside `Store::scoped` (`SET LOCAL lina.agent_id`); cross-agent goal and dispatch queries run inside `Store::shared`, where PostgreSQL RLS hides agent-private rows ([docs/store.md](../store.md)). Only one `lina-core` instance attaches to a database at a time under an exclusive session advisory lock.
 
 ## Storage
@@ -28,16 +30,13 @@ Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/
 
 `crates/lina-core/src/bin/lina-telegram.rs` is a thin client bridge that forwards authorized owner Telegram chats to `lina-core` over `/api/lina/*` using `X-Lina-Token`. It keeps no memory or business rules of its own. Everything the owner sends reaches the core as parts with `X-Lina-Client: telegram`: the text or caption as a text part (a `forwarded` part when Telegram marks the message as forwarded, with `from` naming the original sender or chat in plain words and `date` the time it was first sent), the largest size of a photo as an image part, and a document as a file part, or as an image part when its media type is `image/*`. The bridge fetches photos and documents from the Bot API. A file of 8 MiB or less goes in the message. A file above 8 MiB is saved to a temporary file in the bridge's temp folder while the bridge works out its sha256 and size from the stream, then the bridge asks `POST /talk/files`, puts the bytes at the signed address when the large-file store does not hold them, and names the file in the message by its sha256 and size. The model is told the file's name, media type and size, and never sees its content. The bridge decides by the bytes that arrive, not by the size Telegram announces, and it removes the temporary file whether the transfer works or fails. A picture above 8 MiB travels this way too, so the model is told its name and does not see it. If the core runs with no large-file store, the owner is told that this LINA takes files up to 8 MiB. A file above 5 GiB is refused, and Telegram may refuse to hand over a big file at all, which the owner is told as well. Stickers, voice messages and locations are dropped.
 
+## Shared core platform
+
+- **Exclusive core lock.** Before `Store::connect` opens the pool, `CoreLock::take` acquires the PostgreSQL session advisory lock `lina.core` and [recovers interrupted turns](talk.md#turn-lifecycle-steering-compaction-and-crash-recovery). Only one core can hold this lock per store.
+- **Event stream (`public.events`).** Committed state changes append under a transaction advisory lock (`public.events`) with monotonically increasing `seq` values (`crates/lina-core/src/events.rs`), streamed to app clients over the `/api/lina/events` WebSocket. Lightweight and messaging clients consume the updates their interfaces support.
+- **Settings and model ledger.** Versioned settings (`public.settings`, `docs/api/settings-client.yaml`) enforce `ETag` / `If-Match` checks and keep revision history with rollback (`crates/lina-core/src/settings.rs`). Every engine and core model call lands in `public.model_calls`.
+- **Push notifications and pairings.** Web push subscriptions and deliveries live in `public.push_subscriptions` and `public.pushes` (`crates/lina-core/src/push.rs`, `docs/api/push-client.yaml`); paired device tokens live in `permissions.pairings`.
+
 ## Reference docs
 
-- [engine.md](engine.md): `lina-engine` build, wire v1 protocol, process isolation, and DB cut-over runbook
-- [nodes.md](nodes.md): `lina-node` join/poll protocol, worker runs, leases, and current external coding tools
-- [storage.md](storage.md): Forge, large-file store, `storage backup`, and `storage check`
-- [goals.md](goals.md): goal driver loop, limits, `RESULT.md` verification
-- [pages.md](pages.md): Brain and raw-memory layers, RLS, frozen briefing layout, and background refiners
-- [permissions.md](permissions.md): terminal command rules, copies kept before a delete or an overwrite, decision rows and undo
-- [secrets.md](secrets.md): `op` vault backend, redaction rules, `secrets check`, and current containment limits
-- [channels.md](channels.md): `keep` spool and external channel import, `leave-out`, and `roster` linking
-- [mcp.md](mcp.md): `LINA_HOME/mcp.json`, per-agent allowlists, OAuth tokens, and timeouts
-- [mock.md](mock.md): `lina-mock-magpie` scripted gateway and `scripts/mock-core.sh`
-- [voice.md](voice.md): `lina-core voice check` persona evaluation harness
+All core, design, API, tool, and operational docs are indexed in [docs/README.md](../README.md).

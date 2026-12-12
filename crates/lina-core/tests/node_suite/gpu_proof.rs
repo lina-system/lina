@@ -46,7 +46,7 @@ async fn reported(m: &Machine) -> (Value, Value) {
     m.h.shared(async |tx| {
         let r = tx
             .query_one(
-                "SELECT tools::text, failing::text FROM goals.nodes WHERE node_id = $1",
+                "SELECT tools::text, failing::text FROM public.nodes WHERE node_id = $1",
                 &[&m.id.0],
             )
             .await?;

@@ -127,7 +127,7 @@ async fn a_nightly_batch_does_not_ask_a_stopped_embedding_model() {
     let core = Core::start(&db, &magpie);
     core.logged("does not know the embedding model").await;
     eq! { calls.load(Ordering::SeqCst), 1 };
-    ex! { o, "UPDATE goals.routines SET next_due = now() WHERE job = 'nightly'" };
+    ex! { o, "UPDATE public.routines SET next_due = now() WHERE job = 'nightly'" };
     core.logged("lina-core: the nightly batch ended: ").await;
     eq! { calls.load(Ordering::SeqCst), 1 };
 }
