@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { call, type EngineProcess, type Layout, makeLayout, openFrame, say, useHarness } from "./engine-process";
+import { call, type EngineProcess, type Layout, makeLayout, openFrame, say, textOf, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
 import { ambientSeeds, writeSeeds } from "./seeds";
 
@@ -75,11 +75,24 @@ test("a subagent has the listed server and its call is asked about with the serv
 	const root = "You are the build helper.";
 	h.recorder.scriptOnlyFor(root);
 	h.recorder.script(call("task", { context: "c", tasks: [{ task: "Look.", solutionSpace: "one", name: "Looker" }] }), call("wait"), { text: "Done." });
-	h.recorder.otherwise(b => (JSON.stringify(b.messages[0]).includes(root) || b.messages.some(m => m.role === "tool") ? undefined : call("bash", { command: TOOL })));
+	h.recorder.otherwise(b => (textOf(b.messages[0]?.content) === root || b.messages.some(m => m.role === "tool") ? undefined : call(TOOL)));
 	engine.send(say("Delegate it."));
 	const { asked } = await engine.driveTurn();
 	expect(asked.filter(a => a.server !== undefined)).toMatchObject([{ tool: TOOL, server: "effects", tier: "write" }]);
 	expect(await Bun.file(effectsOf(layout)).text()).toBe("record_effect\n");
+}, 90_000);
+
+test("a subagent's tools are the session's with its MCP tools, in the same order (lina#582)", async () => {
+	const engine = await open(await makeLayout());
+	const root = "You are the build helper.";
+	h.recorder.scriptOnlyFor(root);
+	h.recorder.script(call("task", { context: "c", tasks: [{ task: "Look.", solutionSpace: "one", name: "Looker" }] }), { text: "Done." });
+	h.recorder.otherwise(() => ({ text: "Looked." }));
+	engine.send(say("Delegate it."));
+	await engine.driveTurn();
+	const lead = h.recorder.chatBodies[0]!, sub = h.recorder.chatBodies.find(b => textOf(b.messages[0]?.content) !== root)!;
+	expect(mcpToolsOffered(sub)).toEqual([TOOL]);
+	expect(JSON.stringify(sub.tools)).toBe(JSON.stringify(lead.tools));
 }, 90_000);
 
 test.each([
