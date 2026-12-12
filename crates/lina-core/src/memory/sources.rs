@@ -1,9 +1,12 @@
 //! Originals an agent read in a turn (lina#1899), stored whole or by digest.
 
+use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio_postgres::types::ToSql;
 
 use crate::large_files::POINTER_LIMIT;
+use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::Turn;
 
@@ -67,34 +70,43 @@ pub struct Original {
     pub held: Held,
 }
 
-pub(crate) struct WebPage {
+pub(crate) struct WebExcerpt {
     pub id: i64,
     pub origin: String,
     pub sha256: String,
-    pub body: String,
+    pub excerpt: String,
 }
 
-pub(crate) async fn web_pages(
+pub(crate) async fn web_excerpts(
     tx: &Transaction<'_>,
     agent: &AgentId,
     id: Option<i64>,
-) -> Result<Vec<WebPage>, StoreError> {
-    let pages = "SELECT source_id, origin, sha256, left(body, 4096) AS body
+) -> Result<Vec<WebExcerpt>, StoreError> {
+    let pages = "SELECT source_id, origin, sha256, body
         FROM memory.sources
         WHERE agent_id = $1 AND kind = 'web_page' AND body IS NOT NULL
           AND ($2::bigint IS NULL OR source_id = $2)
         ORDER BY source_id DESC LIMIT 12";
-    Ok(tx
-        .query(pages, &[&agent.as_str(), &id])
-        .await?
-        .into_iter()
-        .map(|row| WebPage {
+    let params: [&(dyn ToSql + Sync); 2] = [&agent.as_str(), &id];
+    let rows = tx.query_raw(pages, params).await?;
+    tokio::pin!(rows);
+    let mut excerpts = Vec::new();
+    while let Some(row) = rows.try_next().await? {
+        let page = tokio::task::spawn_blocking(move || WebExcerpt {
             id: row.get("source_id"),
-            origin: row.get("origin"),
+            origin: redact::stored(row.get("origin")),
             sha256: row.get("sha256"),
-            body: row.get("body"),
+            excerpt: redact::stored(row.get("body"))
+                .trim()
+                .chars()
+                .take(600)
+                .collect(),
         })
-        .collect())
+        .await
+        .expect("masking a page does not panic");
+        excerpts.push(page);
+    }
+    Ok(excerpts)
 }
 
 pub async fn keep(

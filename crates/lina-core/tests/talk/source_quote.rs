@@ -40,7 +40,10 @@ async fn a_lost_response_leaves_one_masked_quote_in_the_store_and_at_the_model()
     let id = keep(
         &db,
         ORIGIN,
-        &format!("Review brief\nFriday.\n{ORDER}\nDeploy key: {key}"),
+        &format!(
+            "{}Review brief\nFriday.\n{ORDER}\nDeploy key: {key}\nBudget 45,670 on 2031-05-16",
+            " ".repeat(5000)
+        ),
     )
     .await;
     let pages = get_json(&core, SOURCES).await;
@@ -49,7 +52,10 @@ async fn a_lost_response_leaves_one_masked_quote_in_the_store_and_at_the_model()
     };
     assert_eq!(page["title"], "Review brief");
     assert_eq!(page["origin"], ORIGIN);
-    has(vs(page, "excerpt"), &["Friday.", ORDER]);
+    has(
+        vs(page, "excerpt"),
+        &["Friday.", ORDER, "Budget 45,670 on 2031-05-16"],
+    );
     lacks(&pages.to_string(), &[&key]);
     let body = quoting(&page["reference"]);
     drop(talk(&core, "alpha", body.clone()).await);
