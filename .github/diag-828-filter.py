@@ -57,6 +57,16 @@ for line in open(raw, errors="replace"):
         at = d.pop("at", None)
         keep = {k: d[k] for k in ("now", "scroll", "jump", "raf", "rafCount", "lastRafBefore") if k in d}
         events.append((at / 1000 if at else start, f"TEST {m[1]} {m[2]} {json.dumps(keep)}"))
+    m = re.search(r"STYLE828 (layout-\w+ \d+ (?:dark|light) (?:open|closed)) (default|off) (\{.*\})", line)
+    if m:
+        try:
+            d = json.loads(m[3])
+        except ValueError:
+            continue
+        kinds = [k for k in d.get("kinds", []) if k in ("glass", "sidebar", "bottombar", "other")]
+        shown = d.get("sample", "") if re.fullmatch(r"[a-z0-9().% ,-]{0,60}", str(d.get("sample", ""))) else "unreadable"
+        keep = {"filtered": int(d.get("filtered", -1)), "kinds": kinds, "glassDrawn": int(d.get("glassDrawn", -1)), "sample": shown}
+        events.append((t or start, f"STYLE {m[1]} blur={m[2]} {json.dumps(keep)}"))
     m = re.search(r"MINPAGE (\d+) (\{.*\})", line)
     if m:
         try:

@@ -43,20 +43,26 @@ jobs:
       - name: Install Chromium and WebKit
         run: npx playwright install --with-deps chromium webkit
 
-      - name: The minimal scrolling page in WebKit, twelve pages in one browser, with WebKit's process log kept on the runner
+      - name: The app's first chat layout case alone, default and without backdrop filters, each in a new WebKit browser
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          start=$(date +%s.%N)
-          (prev=""; while :; do cur=$(ps -eo pid=,comm= | awk '$2 ~ /GPUProc/ {print $1}' | sort | tr '\n' ' '); if [ "$cur" != "$prev" ]; then echo "$(date +%s%3N) $cur" >> "$RUNNER_TEMP/gpu-sample.txt"; prev="$cur"; fi; sleep 0.1; done) &
-          sampler=$!
-          set +e
-          WEBKIT_DEBUG=Process DEBUG=pw:browser DEBUG_COLORS=0 npx playwright test tests/min-scroll-chat-layout.spec.ts --project=layout-webkit > "$RUNNER_TEMP/suite-raw.log" 2>&1
-          status=$?
-          set -e
-          kill "$sampler" || true
-          touch "$RUNNER_TEMP/gpu-sample.txt"
-          echo "SUITE exit=$status seconds=$(python3 -c "import time; print(round(time.time() - $start, 1))")"
-          python3 ../.github/diag-828-filter.py "$start" "$RUNNER_TEMP/suite-raw.log" "$RUNNER_TEMP/gpu-sample.txt"
-          exit $status
+          if [ "$SHARD" -le 2 ]; then order="default off"; else order="off default"; fi
+          worst=0
+          n=0
+          for blur in $order; do
+            n=$((n + 1))
+            start=$(date +%s.%N)
+            set +e
+            DIAG_BLUR=$blur WEBKIT_DEBUG=Process DEBUG=pw:browser DEBUG_COLORS=0 npx playwright test tests/chat-layout.spec.ts --project=layout-webkit -g "1440 dark panel closed" > "$RUNNER_TEMP/raw-$n.log" 2>&1
+            status=$?
+            set -e
+            [ "$status" -ne 0 ] && worst=$status
+            echo "CONDITION $n of 2: blur=$blur exit=$status seconds=$(python3 -c "import time; print(round(time.time() - $start, 1))")"
+            : > "$RUNNER_TEMP/none.txt"
+            python3 ../.github/diag-828-filter.py "$start" "$RUNNER_TEMP/raw-$n.log" "$RUNNER_TEMP/none.txt" | grep -v "^ORDER"
+          done
+          exit $worst
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()

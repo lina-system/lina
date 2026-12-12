@@ -90,6 +90,14 @@ test.describe("chat layout", () => {
     for (const colorScheme of ["dark", "light"] as const) {
       for (const panel of [false, true]) {
         test(`${size.name} ${colorScheme} panel ${panel ? "open" : "closed"}: one column, one agent edge, no overlap, the approval card docked above the composer`, async ({ page }, info) => {
+          // lina#828 diagnostic only (branch test/828-diag, never merged): the same extra sheet in both conditions, which
+          // takes every backdrop filter away only when DIAG_BLUR is off.
+          const blur = process.env.DIAG_BLUR === "off" ? "off" : "default";
+          await page.addInitScript((off) => {
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync(off ? "*, *::before, *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }" : "html { --diag-828: 1; }");
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+          }, blur === "off");
           // lina#828 diagnostic only (branch test/828-diag, never merged): frame, scroll and button times after the scroll.
           await page.addInitScript(() => {
             const w = window as unknown as { rec: { raf: number[]; scroll: number[]; jump: number } };
@@ -105,6 +113,14 @@ test.describe("chat layout", () => {
           const m = await page.evaluate(measure, false);
           await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}.png`) });
           // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
+          const style = await page.evaluate(() => {
+            const on = (v: string | undefined) => !!v && v !== "none";
+            const els = [...document.querySelectorAll("*")].filter((el) => { const s = getComputedStyle(el) as CSSStyleDeclaration & { webkitBackdropFilter?: string }; return on(s.backdropFilter) || on(s.webkitBackdropFilter); });
+            const kind = (el: Element) => (el.classList.contains("glass") ? "glass" : el.classList.contains("sidebar") ? "sidebar" : el.classList.contains("bottombar") ? "bottombar" : "other");
+            const glass = [...document.querySelectorAll(".glass")];
+            return { filtered: els.length, kinds: els.map(kind).sort(), glassDrawn: glass.filter((el) => el.getClientRects().length > 0).length, sample: els.length ? (getComputedStyle(els[0]) as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter ?? "" : "none" };
+          });
+          console.log(`STYLE828 ${info.project.name} ${size.name} ${colorScheme} ${panel ? "open" : "closed"} ${blur} ${JSON.stringify(style)}`);
           await page.evaluate(() => { (window as unknown as { rec: { jump: number } }).rec.jump = -1; });
           const at = Date.now();
           const sent = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el) => { const t = performance.now(); el.scrollTo({ top: 0, behavior: "instant" }); return Math.round(t); });
