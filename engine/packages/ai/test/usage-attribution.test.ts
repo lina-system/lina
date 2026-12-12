@@ -36,6 +36,64 @@ const OPENROUTER_MODEL: Model<"openai-completions"> = buildModel({
 });
 
 describe("OpenAI-compatible usage attribution", () => {
+	it("distinguishes a measured zero from an absent or invalid token count", () => {
+		const measured = (raw: object) => parseChunkUsage(raw, OPENAI_MODEL, undefined).measured;
+		expect(parseChunkUsage({ prompt_tokens: 0 }, OPENAI_MODEL, undefined).provided).toEqual(["input"]);
+		const zeros = {
+			prompt_tokens: 0,
+			completion_tokens: 0,
+			prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+		};
+		expect(parseChunkUsage(zeros, OPENAI_MODEL, undefined).provided).toEqual([
+			"input",
+			"output",
+			"cache_read",
+			"cache_write",
+		]);
+		for (const raw of [
+			{ prompt_tokens: 0 },
+			{ completion_tokens: 0 },
+			{ prompt_tokens_details: { cached_tokens: 0 } },
+		]) {
+			expect(measured(raw)).toBe(true);
+		}
+		for (const raw of [
+			{},
+			{ total_tokens: 10 },
+			{ cost: 1 },
+			{ prompt_tokens: null },
+			{ completion_tokens: "0" },
+			{ cached_tokens: -1 },
+			{ prompt_tokens: 0.5 },
+		]) {
+			expect(measured(raw)).toBe(false);
+		}
+	});
+
+	it("counts cache reads without inventing a prompt count or a cache write", () => {
+		const parse = (raw: object) => parseChunkUsage(raw, OPENAI_MODEL, undefined);
+		const partial = parse({ prompt_cache_hit_tokens: 6, prompt_cache_miss_tokens: 4 });
+		expect(partial.provided).toEqual(["cache_read"]);
+		expect(partial.promptTokens).toBeUndefined();
+		expect(partial.totalTokens).toBe(6);
+		expect(parse({ prompt_cache_miss_tokens: 4 })).toMatchObject({ provided: [], measured: false, cacheWrite: 0 });
+		expect(parse({ prompt_tokens: 10, prompt_cache_miss_tokens: 4 })).toMatchObject({
+			provided: ["input"],
+			promptTokens: 10,
+			input: 10,
+			cacheWrite: 0,
+		});
+	});
+
+	it("keeps the reported prompt count when cache details exceed it", () => {
+		const usage = parseChunkUsage(
+			{ prompt_tokens: 4, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 3, cache_write_tokens: 5 } },
+			OPENAI_MODEL,
+			undefined,
+		);
+		expect(usage).toMatchObject({ promptTokens: 4, cacheRead: 3, cacheWrite: 5, totalTokens: 6 });
+	});
+
 	it("counts reasoning as a subset of completion tokens", () => {
 		const usage = parseChunkUsage(
 			{

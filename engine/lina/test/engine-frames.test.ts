@@ -143,6 +143,7 @@ describe("a turn crosses the wire", () => {
 		expect(usages).toHaveLength(2);
 		expect(usages.at(-1)).toEqual({
 			type: "usage", model: "recorded-model", input: 11, output: 3, cache_read: 0, cache_write: 0,
+			provided: ["input", "output"], measured: true, prompt_tokens: 11,
 			started_at: expect.any(Number), duration_ms: expect.any(Number), first_token_ms: expect.any(Number), failed: false,
 		});
 		expect(engine.framesOf("line").map(f => JSON.parse(String(f.line))).some(l => l.type === "message" && l.message?.role === "user")).toBe(true);

@@ -2565,43 +2565,38 @@ export function parseChunkUsage(
 	const promptTokens = usageLike.prompt_tokens;
 	const cachedTokens = usageLike.cached_tokens;
 	const promptCacheHitTokens = usageLike.prompt_cache_hit_tokens;
-	const promptCacheMissTokens = usageLike.prompt_cache_miss_tokens;
 	const promptTokenCachedTokens = promptTokenDetails?.cached_tokens;
 	const cachedContentTokenCount = usageLike.cachedContentTokenCount;
 	const completionReasoningTokens = completionTokenDetails?.reasoning_tokens;
 	const cacheWriteTokens = promptTokenDetails?.cache_write_tokens;
-	const outputTokens = typeof completionTokens === "number" ? completionTokens : 0;
+	const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+	const outputTokens = count(completionTokens) ? completionTokens : 0;
 	// droid CLI parity: the Factory completions route can report prompt-cache
 	// hits only through the `fireworks-cached-prompt-tokens` response header
 	// when the body omits `cached_tokens` (the CLI's transport reads it as a
 	// fallback for exactly that case). Body fields win when present.
-	const bodyCachedTokens = firstPositiveNumber(
-		cachedTokens,
-		promptCacheHitTokens,
-		promptTokenCachedTokens,
-		cachedContentTokenCount,
-	);
+	const reads = [cachedTokens, promptCacheHitTokens, promptTokenCachedTokens, cachedContentTokenCount].filter(count);
 	const resolvedCachedTokens =
-		bodyCachedTokens > 0 ||
-		cachedTokens === 0 ||
-		promptCacheHitTokens === 0 ||
-		promptTokenCachedTokens === 0 ||
-		cachedContentTokenCount === 0
-			? bodyCachedTokens
-			: typeof cachedTokensHeader === "number" && cachedTokensHeader > 0
-				? cachedTokensHeader
-				: 0;
+		reads.length > 0 ? firstPositiveNumber(...reads) : count(cachedTokensHeader) ? cachedTokensHeader : 0;
 	const accounting = calculateOpenAIUsageAccounting({
-		promptTokens: typeof promptTokens === "number" ? promptTokens : 0,
+		promptTokens: count(promptTokens) ? promptTokens : 0,
 		outputTokens,
 		cachedTokens: resolvedCachedTokens,
-		reasoningTokens: typeof completionReasoningTokens === "number" ? completionReasoningTokens : 0,
-		cacheWriteOpenRouter: typeof cacheWriteTokens === "number" ? cacheWriteTokens : undefined,
-		cacheWriteDeepSeek: typeof promptCacheMissTokens === "number" ? promptCacheMissTokens : undefined,
-		hasDeepSeekCacheHitAndMiss: typeof promptCacheHitTokens === "number" && typeof promptCacheMissTokens === "number",
+		reasoningTokens: count(completionReasoningTokens) ? completionReasoningTokens : 0,
+		cacheWriteOpenRouter: count(cacheWriteTokens) ? cacheWriteTokens : undefined,
+		cacheWriteDeepSeek: undefined,
+		hasDeepSeekCacheHitAndMiss: false,
 	});
+	const provided: NonNullable<AssistantMessage["usage"]["provided"]> = [];
+	if (count(promptTokens)) provided.push("input");
+	if (count(completionTokens)) provided.push("output");
+	if (reads.length > 0 || count(cachedTokensHeader)) provided.push("cache_read");
+	if (count(cacheWriteTokens)) provided.push("cache_write");
 	const usage: AssistantMessage["usage"] = {
 		...accounting,
+		...(count(promptTokens) && { promptTokens, totalTokens: promptTokens + outputTokens }),
+		provided,
+		measured: provided.length > 0,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		...(premiumRequests !== undefined ? { premiumRequests } : {}),
 	};

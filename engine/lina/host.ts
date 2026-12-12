@@ -327,6 +327,8 @@ export class Engine {
 		const { usage } = message;
 		this.#send({
 			type: "usage", model: message.model, input: usage.input, output: usage.output, cache_read: usage.cacheRead, cache_write: usage.cacheWrite,
+			provided: usage.provided ?? [], measured: usage.measured === true,
+			...(usage.promptTokens !== undefined && { prompt_tokens: usage.promptTokens }),
 			...(usage.cost.total > 0 && { cost: usage.cost.total }), started_at: message.timestamp, duration_ms: nonNegativeMs(Date.now() - message.timestamp),
 			...(firstTokenMs !== undefined && { first_token_ms: firstTokenMs }), failed: message.stopReason === "error", ...(subagent && { subagent }),
 		});
