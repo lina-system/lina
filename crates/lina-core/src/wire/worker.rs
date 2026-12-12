@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -123,6 +123,27 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "cannot resume this run")
 }
 
+fn truncate_partial_record(file: &File) -> io::Result<()> {
+    let len = file.metadata()?.len();
+    let mut end = len;
+    let mut buf = [0; 4096];
+    while end > 0 {
+        let start = end.saturating_sub(buf.len() as u64);
+        let block = &mut buf[..(end - start) as usize];
+        file.read_exact_at(block, start)?;
+        if let Some(last) = block.iter().rposition(|&byte| byte == b'\n') {
+            end = start + last as u64 + 1;
+            break;
+        }
+        end = start;
+    }
+    if end != len {
+        file.set_len(end)?;
+        file.sync_data()?;
+    }
+    Ok(())
+}
+
 impl Journal {
     pub fn pending(&self) -> Option<&Request> {
         self.pending.front()
@@ -153,6 +174,9 @@ impl Journal {
             .custom_flags(libc::O_NOFOLLOW);
         let file = options.create_new(create).open(path)?;
         file.try_lock()?;
+        if !create {
+            truncate_partial_record(&file)?;
+        }
         Ok(Self {
             file,
             hidden,

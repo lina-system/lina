@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -135,6 +136,16 @@ esac
     .await
     .unwrap();
     drop(worker);
+    let path = task.0.join(&spec.session).join("session.jsonl");
+    let interrupt = || {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"line\":\"\xe2\x82")
+            .unwrap();
+    };
+    interrupt();
     let mut again = Worker::start(&program, &task.0, spec.clone(), Start::Resume).unwrap();
     assert_eq!(again.journal.pending(), Some(&pending));
     assert_eq!(
@@ -148,6 +159,7 @@ esac
     drop(again);
     let run = spec.session.parse().unwrap();
     assert!(Worker::start(&program, &task.0, spec, Start::Resume).is_err());
+    interrupt();
     let mut finished = Journal::recover_usage(&task.0, run).unwrap();
     assert_eq!(finished.pending(), Some(&pending));
     finished.recorded(pending.request_id).unwrap();
@@ -162,6 +174,22 @@ esac
         fs::read_to_string(task.0.join("work/receipts")).unwrap(),
         "sent\n"
     );
+}
+
+#[test]
+fn recovery_rejects_a_corrupt_complete_record_even_before_a_partial_write() {
+    let task = Task::new();
+    let run = Uuid::new_v4();
+    let dir = task.0.join(run.to_string());
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("session.jsonl");
+    fs::write(
+        &path,
+        format!("bad record\n{{\"usage\":{}", " ".repeat(8192)),
+    )
+    .unwrap();
+    assert!(Journal::recover_usage(&task.0, run).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"bad record\n");
 }
 
 #[tokio::test]
