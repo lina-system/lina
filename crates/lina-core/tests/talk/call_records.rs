@@ -77,7 +77,7 @@ async fn call_records_clarify_bash_and_secrets() {
         );
         assert!(call_rows(&db).await == [row("call_clarify", "clarify", 0, true, Some("Friday"))]);
     }
-    // 2. Bash approval card with reject and typed answer.
+    // 2. Bash approval card with reject; a chat message leaves the next approval card unanswered (lina#772).
     {
         let r = rs! { bash("call_ls", "true"), bash("call_push", PUSH), says("I will wait."), says("Left alone."), bash("call_other", "git push --force origin release"), says("I will wait."), says("As you say.") };
         let (db, m, core) = start_alpha("engine_records_ask", r);
@@ -113,11 +113,7 @@ async fn call_records_clarify_bash_and_secrets() {
         assert!(
             ans == [
                 (json!("call_push"), json!("answered"), json!("reject")),
-                (
-                    json!("call_other"),
-                    json!("answered"),
-                    json!("No, leave the branch.")
-                )
+                (json!("call_other"), json!("unanswered"), Value::Null)
             ]
         );
         let recorded: Vec<String> = call_rows(&db)
