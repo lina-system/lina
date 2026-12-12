@@ -11,7 +11,7 @@ mod send;
 mod words;
 
 use normalize::{
-    drop_git_global_options, lower_preserving_flags, normalize, normalize_keeping_expansion_escapes,
+    drop_git_global_options, lower_preserving_flags, normalize, normalize_keeping_shell_escapes,
 };
 use patterns::{
     DANGEROUS_RULES, HARDLINE_RULES, Masking, REACHES_PAST_HOLD, Rule, UNHELD_RULES, hide_declared,
@@ -240,7 +240,7 @@ fn each_hit<'a>(
 }
 
 /// The forms of a command the rules read. `sends` is for a rule that reads the shell's escapes: the command itself
-/// with `\$` kept, and each inner shell's script as that shell gets it, its escapes taken out.
+/// with its escapes of shell syntax kept, and each inner shell's script as that shell gets it, its escapes taken out.
 struct Variants {
     all: Vec<String>,
     sends: Vec<String>,
@@ -261,11 +261,11 @@ fn variants(command: &str) -> Variants {
             }
         }
     }
-    let kept = normalize_keeping_expansion_escapes(&masked);
+    let kept = normalize_keeping_shell_escapes(&masked);
     add(mark_command_starts(&kept, "\n"), &mut sends);
     add(kept, &mut sends);
     add(
-        normalize_keeping_expansion_escapes(&mark_command_starts(&masked, " \n")),
+        normalize_keeping_shell_escapes(&mark_command_starts(&masked, " \n")),
         &mut sends,
     );
     add(mark_command_starts(&normalized, "\n"), &mut out);
@@ -356,7 +356,8 @@ mod tests {
             format!("wget --post-file=notes.md {url}"), format!("curl -sSd @notes.md {url}"),
             format!("cd docs && curl -T notes.md {url}"), format!("bash -c 'curl -T notes.md {url}'"),
             format!("/usr/bin/curl --data-urlencode @notes.md {url}"),
-            format!("bash -c \"curl -d \\\"\\$(cat notes.md)\\\" {url}\""), format!("curl -T notes.md {url} # upload"), format!("curl -d@notes.md {url}"),
+            format!("bash -c \"curl -d \\\"\\$(cat notes.md)\\\" {url}\""), format!("curl -T notes.md {url} # upload"), format!("curl -d \\\"x\\\" -T notes.md {url}"),
+            format!("c\\url -T notes.md {url}"), format!("c''url -T notes.md {url}"), format!("curl -d 'a' {url} \\# -T notes.md"), format!("curl -d@notes.md {url}"),
             format!("curl --json @body.json {url}"), format!("curl --data-raw \"$(cat notes.md)\" {url}"),
             format!("curl --form-string \"m=$(cat notes.md)\" {url}"), format!("curl --variable body@notes.md {url}"),
             format!("curl --variable %HOME {url}"), format!("curl -F 'file=<notes.md' {url}"),
@@ -370,6 +371,8 @@ mod tests {
             format!("curl --data-raw=@hello {url}"), format!("curl --form-string 'message=@hello' {url}"),
             format!("curl -d 'message=@hello' {url}"), format!("curl --data-binary 'message=<hello' {url}"),
             format!("curl --variable 'name=a@b' {url}"), format!("curl -d 'message=use -T notes.md' {url}"),
+            format!("curl -d \"message=\\\"use -T notes.md\\\"\" {url}"), format!("curl -d \"a\\\" -T notes.md \\\"b\" {url}"),
+            format!("curl -d 'q' {url} \\\\n"),
             format!("curl -d \"price=\\$5\" {url}"), format!("curl -d price=\\$5 {url}"),
             format!("curl -d 'q=lina' {url} # use -T notes.md for uploads"), format!("curl -d 'q=a#b' {url}#top"),
             format!("curl -H 'X-Note: -K x' -d \"q=lina\" {url}"), format!("curl -o out.json -X POST {url}"), "wget -T 30 https://example.com/archive.tar.gz".to_owned(),
