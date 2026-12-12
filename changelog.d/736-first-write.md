@@ -1,5 +1,6 @@
 ### Fixed
 
 - On every machine, the engine writes session text under `LINA_ENGINE_HOME` only after the core masks it. This covers long command and tool output, fetched pages, text blobs from MCP tools, and text that file tools write to `local://`. The engine keeps images in memory and skips the document conversion cache. The core checks session files hourly and removes each at the first check at least a day after its last write (lina#736).
+- The model receives attached images as sent, and `read` opens them from memory without creating a file.
 - MCP results carry PNG, JPEG, GIF, and WebP images inline. The engine converts other images it can decode in memory to PNG and converts PDF, DOCX, PPTX, XLSX, and EPUB documents to text. The result names the type and size of media it cannot use, including audio, video, HEIC, HEIF, and AVIF. The engine saves no media file.
 - On a supported Linux server, Landlock confines conversation commands to their scratch folder for writes. A goal turn and its subagents cannot run a program or redirect command output to a file. Without Landlock, including on macOS, a command can write directly into the session folder. The engine can mask that file only after the call, so the original bytes can remain if the engine stops first.
