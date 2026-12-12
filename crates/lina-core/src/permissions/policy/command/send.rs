@@ -128,6 +128,21 @@ fn asks(program: Program, name: &str, value: &Word) -> bool {
     }
 }
 
+/// [`words`] as the shell passes them, lowercased but for an option (`-T`, `'-D'`), whose case is its meaning: a tool's
+/// name, subcommand or host matches in any case.
+pub(super) fn folded_words(text: &str) -> Vec<String> {
+    words(text)
+        .into_iter()
+        .map(|w| {
+            if w.plain.starts_with('-') {
+                w.plain
+            } else {
+                w.plain.to_lowercase()
+            }
+        })
+        .collect()
+}
+
 /// The shell words of `text` up to the end of its command (`;`, `|`, `&`, a newline or `)` outside quotes, or a
 /// comment). A redirect (`>`, `2>&1`, `<<EOF`) and the file or word it names are no words of the program's.
 pub(super) fn words(text: &str) -> Vec<Word> {

@@ -214,7 +214,7 @@ fn deletes_on_cloud(program: &str, args: &str) -> bool {
         _ => None,
     };
     let table = options::of(program);
-    let words: Vec<String> = send::words(args).into_iter().map(|w| w.plain).collect();
+    let words = send::folded_words(args);
     if table.only_reports(&words) {
         return false;
     }
@@ -265,7 +265,7 @@ fn publishes(program: &str, args: &str) -> bool {
         "yarn" => ("publish", Some("npm")),
         _ => ("publish", None),
     };
-    let words: Vec<String> = send::words(args).into_iter().map(|w| w.plain).collect();
+    let words = send::folded_words(args);
     if options::of(program).only_reports(&words) {
         return false;
     }
@@ -362,8 +362,9 @@ impl Rule {
         matches!(self.kind, Sends)
     }
 
-    /// Whether the rule splits the command into the shell's words, lowercased (`Variants::words` in `command.rs`): an
-    /// empty argument (`--prefix ''`) must stay one, or the words after it move into the option values before them.
+    /// Whether the rule splits the command into the shell's words (`Variants::words` in `command.rs`) and folds their
+    /// case itself ([`send::folded_words`]): an empty argument (`--prefix ''`) must stay one, or the words after it move
+    /// into the option values before them, and a quoted option (`'-T'`) must keep its case.
     pub(super) fn reads_shell_words(&self) -> bool {
         matches!(self.kind, CloudDelete | Publish | RemoteCopy)
     }
@@ -386,18 +387,18 @@ impl Rule {
         match self.kind {
             Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
             CloudDelete => self.regex.captures_iter(text).any(|c| {
-                c.get(0).is_some_and(|m| deletes_on_cloud(&c[1], &text[m.end()..]))
+                c.get(0).is_some_and(|m| deletes_on_cloud(&c[1].to_ascii_lowercase(), &text[m.end()..]))
             }),
             Sends => self.regex.captures_iter(values).any(|c| {
                 let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
                 send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
             }),
             Publish => self.regex.captures_iter(text).any(|c| {
-                c.get(0).is_some_and(|m| publishes(&c[1], &text[m.end()..]))
+                c.get(0).is_some_and(|m| publishes(&c[1].to_ascii_lowercase(), &text[m.end()..]))
             }),
             RemoteCopy => self.regex.captures_iter(text).any(|c| {
                 c.get(0).is_some_and(|m| {
-                    copy::destination_host(&c[1], &text[m.end()..]).is_some()
+                    copy::destination_host(&c[1].to_ascii_lowercase(), &text[m.end()..]).is_some()
                 })
             }),
             DeleteWithoutWhere => self.regex.find_iter(text)

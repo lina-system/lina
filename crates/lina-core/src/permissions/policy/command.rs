@@ -225,7 +225,7 @@ fn each_hit<'a>(
             } else if rule.reads_shell_words() {
                 n == 0
                     && vars.words.iter().any(|s| {
-                        let text = drop_comments(&lower(s));
+                        let text = drop_comments(s);
                         rule.hits(&text, &text)
                     })
             } else {

@@ -1,7 +1,7 @@
 //! Where one `scp` or `rsync` call copies to (lina#574): its last operand, read past each option's value.
 
 use super::options;
-use super::send::words;
+use super::send::folded_words;
 
 /// A call of `scp` or `rsync`: its options, each without its value, and its operands.
 #[derive(Default)]
@@ -12,7 +12,7 @@ struct Call {
 
 fn read(program: &str, args: &str) -> Call {
     let table = options::of(program);
-    let words: Vec<String> = words(args).into_iter().map(|w| w.plain).collect();
+    let words = folded_words(args);
     // A trial run, a listing or a batch written here copies nothing there.
     if table.only_reports(&words) {
         return Call::default();
