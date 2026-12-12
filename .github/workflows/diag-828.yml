@@ -43,11 +43,11 @@ jobs:
       - name: Install Chromium and WebKit
         run: npx playwright install --with-deps chromium webkit
 
-      - name: The app's first chat layout case alone, default and without backdrop filters, each in a new WebKit browser
+      - name: The app's first chat layout case alone, twice, each in a new WebKit browser, with one shared timeline
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          if [ "$SHARD" -le 2 ]; then order="default off"; else order="off default"; fi
+          order="default default"
           worst=0
           n=0
           for blur in $order; do

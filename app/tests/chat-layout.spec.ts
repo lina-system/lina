@@ -102,17 +102,23 @@ test.describe("chat layout", () => {
           await page.addInitScript(() => {
             const w = window as unknown as { rec: { raf: number[]; scroll: number[]; jump: number } };
             w.rec = { raf: [], scroll: [], jump: -1 };
-            const raf = (t: number) => { w.rec.raf.push(Math.round(t)); requestAnimationFrame(raf); }; requestAnimationFrame(raf);
+            const raf = (t: number) => { w.rec.raf.push(Math.round(t)); (window as unknown as { wall: number[] }).wall.push(performance.timeOrigin + t); requestAnimationFrame(raf); };
+            (window as unknown as { wall: number[] }).wall = []; requestAnimationFrame(raf);
             document.addEventListener("scroll", () => w.rec.scroll.push(Math.round(performance.now())), true);
             new MutationObserver(() => { if (w.rec.jump < 0 && document.querySelector('[data-testid="talk-jump"]')) w.rec.jump = Math.round(performance.now()); })
               .observe(document, { childList: true, subtree: true });
           });
+          const mark: Record<string, number> = { body: Date.now() };
           await page.setViewportSize(size.viewport);
           await page.emulateMedia({ colorScheme });
+          mark.open = Date.now();
           await openLayout(page, panel);
+          mark.opened = Date.now();
           const m = await page.evaluate(measure, false);
+          mark.shot = Date.now();
           await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}.png`) });
           // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
+          mark.shotDone = Date.now();
           const style = await page.evaluate(() => {
             const on = (v: string | undefined) => !!v && v !== "none";
             const els = [...document.querySelectorAll("*")].filter((el) => { const s = getComputedStyle(el) as CSSStyleDeclaration & { webkitBackdropFilter?: string }; return on(s.backdropFilter) || on(s.webkitBackdropFilter); });
@@ -131,13 +137,33 @@ test.describe("chat layout", () => {
           }, t);
           const label = `${info.project.name} ${size.name} ${colorScheme} ${panel ? "open" : "closed"}`;
           // Read up, the button back to the latest joins the floating layer and is measured with it.
+          const timeline = async () => {
+              const tl = await page.evaluate(() => {
+                const w = window as unknown as { wall: number[]; rec: { scroll: number[] } };
+                const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+                const fcp = performance.getEntriesByName("first-contentful-paint")[0];
+                const o = performance.timeOrigin;
+                return { origin: o, wall: w.wall, scroll: w.rec.scroll.map((x) => o + x), dcl: nav ? o + nav.domContentLoadedEventEnd : null, load: nav ? o + nav.loadEventEnd : null, fcp: fcp ? o + fcp.startTime : null };
+              });
+              const z = mark.body, r = (x: number | null) => (x === null ? null : Math.round(x - z));
+              const gaps: [number, number][] = [];
+              for (let i = 1; i < tl.wall.length; i += 1) if (tl.wall[i] - tl.wall[i - 1] > 60) gaps.push([r(tl.wall[i - 1])!, r(tl.wall[i])!]);
+              console.log(`TL828 ${info.project.name} ${size.name} ${colorScheme} ${panel ? "open" : "closed"} ${JSON.stringify({
+                bodyEpoch: z, marks: Object.fromEntries(Object.entries(mark).map(([k, v]) => [k, r(v)])),
+                page: { origin: r(tl.origin), dcl: r(tl.dcl), load: r(tl.load), fcp: r(tl.fcp), firstFrame: r(tl.wall[0] ?? null), frames: tl.wall.length },
+                scrollSent: r(tl.origin + sent), scrollEvent: r(tl.scroll.find((x) => x >= tl.origin + sent) ?? null), gaps })}`);
+          };
           try {
             await expect(page.getByTestId("talk-jump")).toBeVisible();
+            mark.jumpSeen = Date.now();
+            await timeline();
             console.log(`DIAG828 pass ${label} ${JSON.stringify({ at, ...(await read(sent)) })}`);
           } catch (e) {
             console.log(`DIAG828 FAIL ${label} ${JSON.stringify({ at, ...(await read(sent)) })}`);
             await expect.poll(() => page.evaluate(() => (window as unknown as { rec: { jump: number } }).rec.jump), { timeout: 8_000 }).toBeGreaterThan(0).catch(() => {});
             console.log(`DIAG828 LATE ${label} ${JSON.stringify({ at, ...(await read(sent)) })}`);
+            mark.jumpSeen = Date.now();
+            await timeline();
             await page.screenshot({ path: info.outputPath("diag-after-fail.png") });
             console.log(`DIAG828 SHOT ${label} ${JSON.stringify({ at, ...(await read(sent)) })}`);
             throw e;

@@ -57,6 +57,18 @@ for line in open(raw, errors="replace"):
         at = d.pop("at", None)
         keep = {k: d[k] for k in ("now", "scroll", "jump", "raf", "rafCount", "lastRafBefore") if k in d}
         events.append((at / 1000 if at else start, f"TEST {m[1]} {m[2]} {json.dumps(keep)}"))
+    m = re.search(r"TL828 (layout-\w+ \d+ (?:dark|light) (?:open|closed)) (\{.*\})", line)
+    if m:
+        try:
+            d = json.loads(m[2])
+        except ValueError:
+            continue
+        num = lambda v: int(v) if isinstance(v, (int, float)) else None
+        marks = {k: num(d.get("marks", {}).get(k)) for k in ("open", "opened", "shot", "shotDone", "jumpSeen")}
+        pg = {k: num(d.get("page", {}).get(k)) for k in ("origin", "dcl", "load", "fcp", "firstFrame", "frames")}
+        gaps = [[num(a), num(b)] for a, b in d.get("gaps", [])[:12]]
+        keep = {"marks": marks, "page": pg, "scrollSent": num(d.get("scrollSent")), "scrollEvent": num(d.get("scrollEvent")), "gaps": gaps}
+        events.append((num(d.get("bodyEpoch")) / 1000 if num(d.get("bodyEpoch")) else start, f"TIMELINE {m[1]} ms from the test body {json.dumps(keep)}"))
     m = re.search(r"STYLE828 (layout-\w+ \d+ (?:dark|light) (?:open|closed)) (default|off) (\{.*\})", line)
     if m:
         try:
