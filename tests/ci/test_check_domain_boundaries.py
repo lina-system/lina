@@ -88,7 +88,7 @@ def test_more_statements_on_a_listed_table_fail(tmp_path: Path) -> None:
 
 
 def test_a_removed_crossing_cannot_come_back(tmp_path: Path) -> None:
-    listed = f"# debt\n{GOALS} use crate::talk::Turn\n{GOALS} write talk.messages 2\n"
+    listed = f"# debt\n{GOALS} use crate::talk::Turn\n{GOALS} write talk.messages 2  # since lina#1\n"
     repo = tree(tmp_path, {GOALS: 'use crate::talk::Turn;\nconst A: &str = "DELETE FROM talk.messages";\n'},
                 allowlist=listed)
     code, out = run(repo)
@@ -96,7 +96,7 @@ def test_a_removed_crossing_cannot_come_back(tmp_path: Path) -> None:
 
     assert run(repo, "--shrink")[0] == 0
     assert (repo / ".github/domain-boundary-allowlist.txt").read_text() == (
-        f"# debt\n{GOALS} use crate::talk::Turn\n{GOALS} write talk.messages\n")
+        f"# debt\n{GOALS} use crate::talk::Turn\n{GOALS} write talk.messages  # since lina#1\n")
 
     (repo / GOALS).write_text("const A: &str = \"DELETE FROM talk.messages\";\n")
     run(repo, "--shrink")

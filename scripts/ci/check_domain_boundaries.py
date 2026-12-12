@@ -334,7 +334,8 @@ def shrink(path: Path, actual: Counter) -> None:
             count = min(int(fields[3]) if len(fields) == 4 else 1, actual.get(key, 0))
             if not count:
                 continue
-            line = entry(key, count)
+            note = line.partition("#")[2]
+            line = entry(key, count) + (f"  #{note}" if note else "")
         kept.append(line)
     path.write_text("\n".join(kept) + "\n", encoding="utf-8")
 

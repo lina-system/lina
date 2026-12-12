@@ -69,7 +69,7 @@ crates/lina-core/src/memory/refine/summary.rs read talk.turns 3
 crates/lina-core/src/memory/refine/summary.rs write talk.summaries
 crates/lina-core/src/memory/sources.rs use crate::talk::Turn
 crates/lina-core/src/permissions/ask/grant.rs read talk.tool_calls
-crates/lina-core/src/permissions/ask/todo.rs read goals.todos 3
+crates/lina-core/src/permissions/ask/todo.rs read goals.todos 4  # the 4th from lina#766 (#781), merged before this check
 crates/lina-core/src/permissions/ask/todo.rs read talk.tool_calls 2
 crates/lina-core/src/permissions/ask/todo.rs read talk.turns
 crates/lina-core/src/permissions/ask/todo.rs use crate::goals
