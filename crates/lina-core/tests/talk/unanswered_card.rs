@@ -413,8 +413,9 @@ async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
         let app = &item["todo"]["approval"];
         assert!(
             app["code"] == "world_writable"
-                && app.as_object().unwrap().len() == 2
+                && app.as_object().unwrap().len() == 3
                 && vs(app, "target").starts_with("chmod 777 no-such-file; echo ")
+                && app["words"]["text"] == format!("모두에게 쓰기 권한 · {}", vs(app, "target"))
         );
         lacks! { &item.to_string(); TOKEN_IN_CMD };
     }
@@ -449,9 +450,12 @@ async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
         ];
         assert!(listed == exp);
     }
-    // 3. Secret delete and share approval cards carry code/target/data and no password.
-    let share_app = json!({"target": "mail", "code": "secret_share", "data": {"title": "mail", "vault": VAULT, "addresses": ["friend@example.com"], "expires_in": 604_800, "once": true}});
-    let del_app = json!({"target": "mail", "code": "secret_delete", "data": {"title": "mail", "vault": VAULT}});
+    // 3. Secret delete and share approval cards carry code/target/data, the core's words for them (lina#323), and no password.
+    let share_app = json!({"target": "mail", "code": "secret_share", "data": {"title": "mail", "vault": VAULT, "addresses": ["friend@example.com"], "expires_in": 604_800, "once": true},
+        "words": {"action": "비밀 정보 공유", "about": "mail", "command": false, "beside": [VAULT, "friend@example.com", "7일 유효", "한 번만 열림"],
+            "text": format!("비밀 정보 공유 · mail · {VAULT} · friend@example.com · 7일 유효 · 한 번만 열림")}});
+    let del_app = json!({"target": "mail", "code": "secret_delete", "data": {"title": "mail", "vault": VAULT},
+        "words": {"action": "비밀 정보 삭제", "about": "mail", "command": false, "beside": [VAULT], "text": format!("비밀 정보 삭제 · mail · {VAULT}")}});
     for (db, call_args, exp_approval) in [
         (
             "engine_approval_card_secret",

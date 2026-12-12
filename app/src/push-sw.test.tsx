@@ -13,7 +13,8 @@ import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
 import { base64UrlBytes, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike, type Shown } from "./push";
 import { clock } from "./time";
 import { Actions } from "./ui/actions";
-import { PUSH_LINE } from "./words";
+import { approvalOf } from "./fixtures/approvals";
+import { PUSH_LINE, PUSH_RECOMMEND, SEP } from "./words";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -330,6 +331,18 @@ describe("service worker & PWA manifest", () => {
         expect(s.shown()[0].body).toBe(Boolean(body) && !foldReason(body) ? `${PUSH_LINE[kind]}\n${body}` : PUSH_LINE[kind]);
       }
     }
+
+    // An approval's words come from the core and show as written, a command included; a question shows its recommended
+    // option under the line, and an agent's title that reads as code is still folded (lina#323).
+    const words = approvalOf("find-delete").words.text;
+    const swWords = worker();
+    await swWords.push(show({ tag: "w1", title: words, worded: true, body: "에이전트" }));
+    await swWords.push(show({ tag: "w2", title: words, body: "에이전트" }));
+    await swWords.push(show({ tag: "w3", title: "오래된 스냅숏은 얼마나 남길까요?", recommend: "90일", body: "에이전트 · 백업" }));
+    expect(swWords.shown().map((n) => [n.title, n.body])).toEqual([
+      [words, `${PUSH_LINE.ask}\n에이전트`], ["LINA", `${PUSH_LINE.ask}\n에이전트`], ["오래된 스냅숏은 얼마나 남길까요?", `${PUSH_LINE.ask}\n${PUSH_RECOMMEND}${SEP}90일\n에이전트 · 백업`],
+    ]);
+    expect(readFileSync("public/sw.js", "utf8")).toContain(`const PUSH_RECOMMEND = ${JSON.stringify(PUSH_RECOMMEND)};`);
 
     const swClose = worker();
     await swClose.push(show({ tag: "ask:T2:1" }));
