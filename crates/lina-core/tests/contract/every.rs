@@ -12,11 +12,12 @@ use std::{
 use lina_core::{
     goals::{self, EndedBy, NewRun, RoutineChange, StartedBy, cron},
     permissions,
-    store::AgentId,
+    store::{AgentId, Store},
     talk,
 };
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::desk;
 use super::magpie_reads::{models, quotas, usage};
@@ -84,7 +85,8 @@ impl Call {
         let m = Method::from_bytes(method.as_bytes()).unwrap();
         let r = client()
             .request(m, url(core, &self.path))
-            .header("x-forwarded-for", OWNER_ADDRESS);
+            .header("x-forwarded-for", OWNER_ADDRESS)
+            .header("x-lina-client", "web");
         match (&self.body, self.bytes) {
             (Some(b), _) => r.json(b),
             (None, Some(bs)) => r.body(bs),
@@ -129,15 +131,36 @@ async fn run_row(core: &Core, row: &Row, answers: &mut Vec<Answer>) {
     }
 }
 
+/// An owner message that holds one picture, the way the row of a sent picture keeps it.
+async fn picture_message(store: &Store, conversation: Uuid, uid: &str) {
+    let native = json!({"parts": [
+        {"type": "text", "text": "A dot."},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGVsbG8="}},
+    ]});
+    let q = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, ts, native)
+        VALUES ($1, 'agent', 'alpha', $2, $2, 'user', 'agent', 'A dot.', 'x', now(), $3::text::jsonb)";
+    store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            tx.execute(q, &[&uid, &conversation.to_string(), &native.to_string()])
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_yet() {
     let (database, store) = setup_store("contract").await;
+    database.lina_core(&["person", "set", "--lina-agent", "alpha"]);
     let (packed, _) = goal(&store, "alpha", "Pack the bags").await;
     let (goal, conv) = goal(&store, "alpha", "Plan the trip").await;
     let book = plan(&store, goal, &[task("Book the train", None)]).await[0];
     let open_todo = todo(&store, "alpha", Some(goal), "Which day suits you?").await;
     let reopen = todo(&store, "alpha", None, "Buy stamps").await;
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
+    let picture = "msg_picture_000001";
+    picture_message(&store, conv, picture).await;
     let water = plan(&store, garden, &[task("Water them", None)]).await[0];
     seq! {
         todo(&store, "alpha", Some(packed), "Which bag?").await;
@@ -152,7 +175,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         seq! { goals::machine_invite(tx, "box", &alpha, "code", Duration::from_secs(60)).await?; tx.execute("UPDATE goals.nodes SET tools = $1 WHERE name = 'box'", &[&json!({"claude": {}})]).await?; }
         let pairing = permissions::pairing_start(tx, "phone", "ABCDEFGHJK", Duration::from_secs(60)).await?;
         let silent = goals::run_queue(tx, water, NewRun { brief: "water", started_by: StartedBy::Plan, tool: None }).await?.unwrap();
-        let shed = goals::machine_invite(tx, "shed", &alpha, "shed-code", Duration::from_secs(60)).await?;
+        let shed = goals::machine_invite(tx, "shed", &alpha, "shed-code", Duration::from_secs(60)).await?.unwrap();
         goals::run_claim(tx, shed, &["codex".to_owned()], &[], Duration::ZERO).await?;
         Ok((notice, pairing, silent))
     };
@@ -235,7 +258,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (g, p, t, ro, s) = (goal.0, packed.0, open_todo.0, reopen.0, silent.0);
     let (r, n, y, z) = (run.0, notice.0, yearly.0, NO_ITEM);
     let (dp, f1, f2, bus) = (desk::PLAN, &forge.first, &forge.second, b"Take the bus.\n");
-    let (col, hi) = (json!({"color": "#112233"}), json!({"message": "Hi."}));
+    let (col, hi) = (
+        json!({"color": "#112233"}),
+        json!({"parts": [{"type": "text", "text": "Hi."}]}),
+    );
     let (tue, area) = (json!({"text": "Tuesday"}), json!({"area": "album"}));
 
     let rows = ops! {
@@ -252,6 +278,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "POST /goals/items/{item_id}/talk" => with(format!("/goals/items/{g}/talk"), hi.clone()), with(format!("/goals/items/{z}/talk"), hi);
         "talk" "GET /goals/items/{item_id}/talk" => to(format!("/goals/items/{g}/talk")), to(format!("/goals/items/{z}/talk"));
         "talk" "POST /agents/{agent}/talk/stop" => to("/agents/alpha/talk/stop");
+        "talk" "GET /agents/{agent}/talk/messages/{message}/images/{position}" => to(format!("/agents/alpha/talk/messages/{picture}/images/0")), to(format!("/agents/alpha/talk/messages/{picture}/images/1"));
+        "talk" "GET /agents/{agent}/talk/references" => to("/agents/alpha/talk/references?q=notes"), to("/agents/nobody/talk/references");
+        "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
         "work" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");
         "work" "GET /goals/items/{id}" => to(format!("/goals/items/{g}")), to(format!("/goals/items/{z}"));
         "work" "POST /goals/items" => with("/goals/items", json!({"agent": "alpha", "text": "Buy milk", "due": "2026-12-24"})), with("/goals/items", json!({"agent": "nobody", "text": "Buy milk"}));
@@ -284,6 +313,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "settings" "POST /pairings/{id}/remove" => to(format!("/pairings/{}/remove", pairing.0));
         "push" "POST /push/subscriptions" => with("/push/subscriptions", sub(ep)), with("/push/subscriptions", sub("https://push.example.com/synthetic"));
         "push" "POST /push/subscriptions/remove" => with("/push/subscriptions/remove", json!({"endpoint": ep})), with("/push/subscriptions/remove", json!({}));
+        "board" "POST /nodes/invites" => with("/nodes/invites", json!({"name": "laptop"})), with("/nodes/invites", json!({"name": " "}));
         "board" "POST /nodes/{name}/restart" => with("/nodes/box/restart", json!({"service": "worker"})), with("/nodes/nowhere/restart", json!({"service": "worker"}));
         "board" "POST /nodes/{name}/sign-in" => with("/nodes/box/sign-in", json!({"tool": "claude"})), with("/nodes/box/sign-in", json!({"tool": "nothing"}));
         "desk" "GET /desk/tree" => to("/desk/tree");

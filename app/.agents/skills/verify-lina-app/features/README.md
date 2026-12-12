@@ -7,7 +7,7 @@ This directory is the maintained source for verifying what people see and do in 
 - Dependencies are installed with `npm ci` and Chromium is available to Playwright (`npx playwright install chromium`).
 - Each run has its own id: `export VERIFY_RUN_ID=<short-id>`. The run directory is `verify-runs/$VERIFY_RUN_ID/` in the repository root.
 - Launch a disposable instance with `node .agents/skills/verify-lina-app/scripts/verify.mjs launch`. It builds the client into the run directory and serves it on a free port on `127.0.0.1`.
-- The instance serves the app under `/app/`, like the core does. Drives load `/app/?source=synthetic`, which draws the synthetic scene (`src/fixtures/synthetic.ts`) instead of reading a core: 3 agents with invented names and `할 일 6`. `&cards=demo` adds the first agent's card rows and their card messages in its window (see item-card.md). `&chats=demo` gives the first and the third agent a last message, so the chat list has an order and a dot for a chat this device has not shown (see sidebar.md). `&reports=demo` adds the first agent's report cards (see reports.md).
+- The instance serves the app under `/app/`, like the core does. Drives load `/app/?source=synthetic`, which draws the synthetic scene (`src/fixtures/synthetic.ts`) instead of reading a core: 3 agents with invented names and `할 일 6`. `&cards=demo` adds the first agent's card rows and their card messages in its window (see item-card.md). `&chats=demo` gives the first and the third agent a last message, so the chat list has an order and a dot for a chat this device has not shown (see sidebar.md). `&reports=demo` adds the first agent's report cards (see reports.md). `&attached=demo` adds one earlier message of the owner with a picture and a reference to the first agent's window (see talk-tab.md).
 - Run `verify.mjs doctor` and require `"healthy": true` before the first drive.
 - Never drive an instance this run did not start, and never point the app at the owner's live core.
 
@@ -76,5 +76,6 @@ A card's run history is `기록`, whether the card runs or stopped. A card with 
 - [Item card](./item-card.md) covers an item's card in the chat: its row, marks, ring, checkbox pause, question tiles, rest control, typed answer, folded line and file strip.
 - [보고서](./reports.md) covers a report's card in the chat, the report in the agent's sidebar and its phone sheet, reading layout, images, blocks, updates and versions.
 - [Owner actions](./actions.md) covers done, undo, done with open to-dos, answers and retry.
+- [Nodes](./nodes.md) covers the nodes screen: the work nodes with their connection and failing tools, and the one button that joins a new node.
 - [Navigation](./phone-nav.md) covers the phone navigation stack, the wide split view and back.
 - [Install on the Home Screen](./install.md) covers the web app manifest, the icons and the service worker.

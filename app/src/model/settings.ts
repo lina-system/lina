@@ -1,4 +1,4 @@
-import type { AgentCard, MachineTool, NodesView, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
+import type { AgentCard, MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
 import { ago } from "../time";
 import { serviceName, SEP, W } from "../words";
 
@@ -53,6 +53,11 @@ export function devicesOf(settings: Settings, machines: NodesView | undefined): 
   const rest = Object.entries(listed).filter(([, d]) => d.role === "files" || d.role === "person").map(([name, d]): DeviceRow => ({ name, device: d, role: d.role === "person" ? "person" : "files", ...seen(name) }));
   return [...work, ...rest];
 }
+
+export const connectionWord = (row: DeviceRow) => (row.connected === null ? "" : row.connected ? W.connected : W.offline);
+export const nodeLine = (row: DeviceRow) => [connectionWord(row), ...row.tools.filter((r) => r.state === "failing").map((r) => W.toolFailed(r.name, r.failure ? W.failureWord[r.failure.kind] : W.toolState.failing))].filter(Boolean).join(SEP);
+export const joinCommand = (origin: string, invite: NodeInvite) => `lina-node join ${origin} ${invite.code}`;
+export const nodeMeasure = (node: RecordNode) => [node.os && W.osWord[node.os], node.arch, node.cpus !== null && W.cpuCount(node.cpus), node.memory !== null && W.memoryGb(Math.round(node.memory / 1024)), W.gpuCount(node.gpus.length)].filter(Boolean).join(SEP);
 
 export const machineToolLine = ({ state, failure }: MachineTool, now: number) =>
   failure ? [W.failureWord[failure.kind], ago(Math.max(0, now - failure.since))].join(SEP) : W.toolState[state];

@@ -8,9 +8,13 @@ use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[allow(dead_code, reason = "the test binaries use the parts they need")]
+pub mod s3;
 
 use rustix::io::Errno;
 use rustix::process::{Pid, setpgid, test_kill_process};
@@ -376,10 +380,26 @@ fn start_container(name: String) -> Store {
     }
 }
 
+/// A name no other store can have: the pid separates processes, and the number after it rises on every call. The
+/// clock supplies that number, so a pid reused from a dead run does not meet its leftover folder; the clock alone
+/// ticks in whole microseconds on macOS, so two threads that read it together would get one number.
+#[allow(dead_code)]
+pub fn store_name() -> String {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = u64::try_from(now.as_nanos()).unwrap();
+    let mut number = 0;
+    LAST.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+        number = now.max(last + 1);
+        Some(number)
+    })
+    .unwrap();
+    format!("lina-core-test-{}-{number}", process::id())
+}
+
 /// A store as an install's first start leaves it, before any migration.
 fn start() -> Store {
-    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let name = format!("lina-core-test-{}-{}", process::id(), started.as_nanos());
+    let name = store_name();
     match local_postgres() {
         Some(bin) => start_local(bin, &name),
         None => start_container(name),
@@ -398,6 +418,16 @@ fn store() -> &'static Store {
         migrate(&store, "lina");
         store
     })
+}
+
+#[allow(dead_code)]
+pub fn client_headers(client: &'static str) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-lina-client",
+        reqwest::header::HeaderValue::from_static(client),
+    );
+    headers
 }
 
 /// A store of its own that no migration has run on: what an install's first `lina-core migrate` meets. It is

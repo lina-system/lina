@@ -22,8 +22,10 @@ use crate::permissions::secrets::Vault;
 use crate::services::{AppTools, Services};
 use crate::store::{self, AgentId, CoreLock, Store, StoreError};
 use crate::talk::frames::Frame;
+use crate::talk::input::{self, Input};
 use crate::talk::point::{Pointer, PointerKind};
 use crate::talk::run::Engine;
+use crate::talk::running::Running;
 use crate::talk::shells::Shells;
 use crate::talk::steer::Steers;
 use crate::talk::{self, Admission, Target};
@@ -607,6 +609,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         model: run.model.recording(store.clone()),
         // Silence background refiners so model calls happen strictly in turn/comparison order.
         refine: Notify::new(),
+        running: Running::default(),
         secrets: run.secrets.map(Arc::new),
         shells: Shells::default(),
         steers: Steers::default(),
@@ -873,8 +876,9 @@ async fn ask(
     let mut ended = Ok(());
     let mut words = words;
     for _ in 0..=ANSWERS {
+        let owner = Input::from_words(input::Client::Terminal, words);
         let Admission::Admitted(admitted) =
-            talk::admit(&services.store, agent, target, Uuid::new_v4(), words, &[])
+            talk::admit(&services.store, agent, target, Uuid::new_v4(), &owner)
                 .await
                 .map_err(store::stored)?
         else {

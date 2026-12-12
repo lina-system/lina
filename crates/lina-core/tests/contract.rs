@@ -198,7 +198,11 @@ impl Answer {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(support::client_headers("web"))
+        .build()
+        .unwrap()
 }
 fn url(c: &Core, p: &str) -> String {
     format!("{}{p}", c.agents.strip_suffix("/agents").unwrap())
@@ -381,7 +385,7 @@ async fn join_machine(
     facts: goals::Facts,
 ) -> goals::MachineId {
     let tools = mapv(tools, |t| (*t).to_owned());
-    sh! { s, |tx| let m = goals::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?; goals::machine_join(tx, code, token).await?.unwrap(); goals::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
+    sh! { s, |tx| let m = goals::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?.unwrap(); goals::machine_join(tx, code, token).await?.unwrap(); goals::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
 }
 #[allow(dead_code)]
 async fn queue_run(s: &Store, task_id: TaskId, tool: Option<&str>) -> goals::RunId {
@@ -410,7 +414,13 @@ async fn talk_msgs(c: &Core, agent: &str) -> Vec<Value> {
 }
 async fn talk(c: &Core, agent: &str, msg: &str) {
     let p = format!("/agents/{agent}/talk");
-    let a = post(c, "POST /agents/{agent}/talk", &p, json!({"message": msg})).await;
+    let a = post(
+        c,
+        "POST /agents/{agent}/talk",
+        &p,
+        json!({"parts": [{"type": "text", "text": msg}]}),
+    )
+    .await;
     let fs = frames(&a.body);
     let evs = mapv(&fs, |f| f["event"].as_str().unwrap());
     seq! { assert_eq!(a.status, 200); assert!(evs.ends_with(&["run.completed", "done"]), "turn of {agent} incomplete: {fs:?}"); }
@@ -542,7 +552,7 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
     goal_missing_the_counts_fails(&read(None, None).await);
     let ts = ["Book the train", "Book the hotel", "Pack the bag"];
     let tasks = plan_t(&store, goal, &ts).await;
-    let m = sh! { &store, |tx| goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await };
+    let m = sh! { &store, |tx| Ok(goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await?.unwrap()) };
     let q = queue_run(&store, tasks[0], None).await;
     let c = claim_run(&store, m, &["codex"], &[], lease).await.unwrap();
     seq! {

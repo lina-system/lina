@@ -108,8 +108,8 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
     let (db, store) = setup_store("contract_devices").await;
     let (alpha, lease) = (AgentId::new("alpha"), Duration::from_secs(60));
     let (box_m, gone) = sh! { store, |tx|
-        let kept = goals::machine_invite(tx, "box", &alpha, "code-1", lease).await?;
-        let gone = goals::machine_invite(tx, "gone", &alpha, "code-2", lease).await?;
+        let kept = goals::machine_invite(tx, "box", &alpha, "code-1", lease).await?.unwrap();
+        let gone = goals::machine_invite(tx, "gone", &alpha, "code-2", lease).await?.unwrap();
         seq! { goals::machine_invite(tx, "quiet", &alpha, "code-3", lease).await?; goals::machine_join(tx, "code-1", "token-1").await?; }
         Ok((kept, gone))
     };

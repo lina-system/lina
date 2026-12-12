@@ -10,11 +10,14 @@ import { resolveLocalRoot } from "../packages/coding-agent/src/internal-urls/loc
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
-import { isReadableUrlPath } from "../packages/coding-agent/src/tools/details/read";
+import { isReadableUrlPath, type ReadToolDetails } from "../packages/coding-agent/src/tools/details/read";
+import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
+import { readDetailsLinkPath } from "../packages/coding-agent/src/tools/read";
 import { earlierCalls, OBSERVED_BY } from "../packages/coding-agent/src/tools/earlier-calls";
 import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
-import { type EngineFrame, type HostToolSpec, type MaskedFrame, sendFrame, type ToolResultFrame, type VerdictFrame } from "./frames";
+import { type EngineFrame, type HostToolSpec, type MaskedFrame, type MaskQuote, sendFrame, type ToolResultFrame, type VerdictFrame } from "./frames";
+import { kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import pastTheLimit from "./past-the-limit.md" with { type: "text" };
 import scratchOnly from "./scratch-only.md" with { type: "text" };
 import searchLeftOut from "./search-left-out.md" with { type: "text" };
@@ -71,7 +74,7 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 	};
 }
 
-export function createSearchGate(verdicts: Replies<VerdictFrame>): SearchGate {
+export function createSearchGate(verdicts: Replies<VerdictFrame>, searched: Map<string, Set<string>>): SearchGate {
 	const blocked = async (request: SearchGateRequest, files: readonly string[]): Promise<string[]> => {
 		const answer = await verdicts.request(id => ({ type: "ask", id, call: request.call, tool: request.tool, arguments: request.input as Record<string, unknown>, tier: "read", targets: [...files] }));
 		if (answer.verdict === "allow") return [];
@@ -81,6 +84,9 @@ export function createSearchGate(verdicts: Replies<VerdictFrame>): SearchGate {
 	};
 	return async request => {
 		const refused = new Set(await blocked(request, [...request.files.keys()]));
+		const shown = searched.get(request.call) ?? new Set<string>();
+		for (const file of request.files.keys()) if (!refused.has(file)) shown.add(file);
+		searched.set(request.call, shown);
 		if (refused.size === 0) return { refused };
 		let matches = 0;
 		for (const file of refused) matches += request.files.get(file) ?? 0;
@@ -119,18 +125,30 @@ async function maskSaved(texts: readonly string[], folder: string, masks: Replie
 	}
 }
 
-export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>, given: boolean): ExtensionFactory {
+/** The files a result came from, which the core reads to mask it by what they hold: a read's file, a search's files. */
+function sourceFiles(event: { toolName: string; toolCallId: string; details?: unknown }, searched: Map<string, Set<string>>): string[] {
+	const files = [...(searched.get(event.toolCallId) ?? [])];
+	searched.delete(event.toolCallId);
+	const read = event.toolName === "read" ? readDetailsLinkPath(event.details as ReadToolDetails | undefined) : null;
+	if (read !== null && path.isAbsolute(read)) files.push(read);
+	return files;
+}
+
+export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>, given: boolean, searched: Map<string, Set<string>>): ExtensionFactory {
 	const maskedFiles = new Map<string, number>();
 	return pi => {
 		pi.on("tool_result", async (event, ctx) => {
 			if (hostToolNames.has(event.toolName)) return undefined;
+			const files = sourceFiles(event, searched);
 			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
 			if (texts.length === 0) return undefined;
 			const details = event.toolName === "bash" || given ? event.details : undefined;
 			const sent = [...texts, ...(details === undefined ? [] : strings(details))];
 			const saved = maskSaved(sent, resolveLocalRoot(ctx.sessionManager), masks, maskedFiles);
+			const source = outsideSource(event.toolName, event.details);
+			const quote: MaskQuote | undefined = source === undefined ? undefined : { source, count: texts.length };
 			try {
-				const [answer] = await Promise.all([masks.request(id => ({ type: "mask", id, texts: sent }), AbortSignal.timeout(MASK_WAIT_MS)), saved]);
+				const [answer] = await Promise.all([masks.request(id => ({ type: "mask", id, texts: sent, ...(quote && { quote }), ...(files.length > 0 && { files }) }), AbortSignal.timeout(MASK_WAIT_MS)), saved]);
 				if (answer.texts.length !== sent.length) throw new Error("masked does not answer every text");
 				let next = 0;
 				const masked = () => answer.texts[next++]!;
@@ -141,6 +159,13 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 			} catch { return { content: [{ type: "text", text: NOT_MASKED }], ...(details !== undefined && { details: {} }), isError: true }; }
 		});
 	};
+}
+
+/** Where a tool's answer came from when it is outside text: a web page, a search result, or another tool's answer. */
+function outsideSource(toolName: string, details: unknown): string | undefined {
+	if (toolName === "web_search") return toolName;
+	const d = details as (WithReadOriginals & WithMcpOriginal) | undefined;
+	return d?.[kMcpOriginal]?.source ?? d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source;
 }
 
 function strings(value: unknown, found: string[] = []): string[] {

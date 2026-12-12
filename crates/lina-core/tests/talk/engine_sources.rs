@@ -287,6 +287,10 @@ async fn mcp_sources_and_spans() {
         assert!(stored_t.len() == 4 && stored_t.iter().all(|c| !c.contains("\"source\"")));
         let read = results(&m.requests()[1].body);
         assert!(read.len() == 4 && read.iter().all(|(_, c)| !c.contains("\"source\"")));
+        let page = &read.iter().find(|(c, _)| c == "call_one").unwrap().1;
+        has! { page; "<external-data>", "| from: the web\n> The first page.\n</external-data>" };
+        let file = &read.iter().find(|(c, _)| c == "call_zfile").unwrap().1;
+        lacks! { file; "<external-data>" };
         assert!(read.iter().find(|(c, _)| c == "call_two").unwrap().1.len() < long.len());
         let selected: String = long.chars().skip(2).take(11).collect();
         assert_eq!(selected, "fé au lait.");
@@ -305,7 +309,7 @@ async fn mcp_sources_and_spans() {
     // 2. Non-fetch tool output stored as tool_result with secrets redacted; empty skipped.
     {
         let db = alpha_db("engine_mcp_sources_result");
-        let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join("engine_mcp_sources_result.log");
+        let log = tmp().join("engine_mcp_sources_result.log");
         let h = mcp_home(
             "engine_mcp_sources_result",
             json!({"fixture": {"command": env!("CARGO_BIN_EXE_mcp-fixture"), "args": [log], "env": {"FIXTURE_KEY": "plum-orchard-42"}}}),
@@ -375,4 +379,153 @@ async fn mcp_sources_and_spans() {
             ]
         );
     }
+}
+
+/// A turn's record says it read outside text, and which call first brought it in; a file read does not count (lina#575).
+#[tokio::test]
+async fn a_turn_that_read_outside_text_says_which_call_first_did() {
+    let marks = async |db: &Database| -> Vec<(Option<String>, Option<String>)> {
+        db_rows(
+            db,
+            "SELECT outside_tool, outside_call FROM talk.turns ORDER BY seq",
+        )
+        .await
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+    };
+    let db = alpha_db("engine_outside_mark");
+    let wd = workdir(&db, "engine_outside_mark");
+    fs::write(wd.join("notes.txt"), "my own notes\n").unwrap();
+    let u = serve_mcp(BTreeMap::from([(
+        "https://example.test/page".into(),
+        "A page.".into(),
+    )]))
+    .await;
+    let h = scratch("engine_outside_mark-home");
+    fs::write(
+        h.join("mcp.json"),
+        json!({"mcpServers": {"pages": {"url": u}}}).to_string(),
+    )
+    .unwrap();
+    db.lina_core(&["agent", "set", "alpha", "--mcp-servers", "pages"]);
+    let r = rs! {
+        Reply::Calls(vec![rcall_src("call_notes", "notes.txt")]),
+        says("Read them."),
+        Reply::Calls(vec![rcall_src("call_again", "notes.txt")]),
+        Reply::Calls(vec![fcall("call_page", "https://example.test/page")]),
+        Reply::Calls(vec![fcall("call_later", "https://example.test/page")]),
+        says("Read it."),
+    };
+    let m = Magpie::start(r);
+    let core = core_at(&db, &m, &h);
+    say(&core, "Read my notes.").await;
+    say(&core, "Read my notes, then the page.").await;
+    assert_eq!(turns(&db).await, ["complete", "complete"]);
+    assert_eq!(
+        marks(&db).await,
+        [
+            (None, None),
+            (Some(FETCH.to_owned()), Some("call_page".to_owned()))
+        ]
+    );
+}
+
+/// The lead hands each `(name, path)` to a subagent of one `task` call and answers when they are back. A subagent
+/// reads its path and then answers; the lead's system prompt tells the two apart.
+fn readers(items: Vec<(&'static str, &'static str)>) -> Magpie {
+    Magpie::answering(move |req| {
+        let first = results(&req.body).is_empty();
+        if sys(req).contains("How LINA works") {
+            if !first {
+                return says("Done.");
+            }
+            let tasks: Vec<Value> = items
+                .iter()
+                .map(|(name, path)| json!({"task": format!("Read {path}."), "solutionSpace": "one look", "name": name}))
+                .collect();
+            return call1(
+                "call_task",
+                "task",
+                json!({"context": "Check the notes.", "tasks": tasks}),
+            );
+        }
+        let body = req.body.to_string();
+        match items
+            .iter()
+            .find(|(_, path)| body.contains(&format!("Read {path}.")))
+        {
+            Some((name, path)) if first => {
+                call1(&format!("call_{name}"), "read", json!({"path": path}))
+            }
+            _ => says("Looked."),
+        }
+    })
+}
+
+#[tokio::test]
+async fn what_a_subagent_reads_is_a_source_of_the_turn_that_started_it() {
+    let db = alpha_db("engine_sources_subagent");
+    let wd = workdir(&db, "engine_sources_subagent");
+    let text: String = (1..=40)
+        .map(|n| format!("entry {n} of the log\n"))
+        .collect();
+    fs::write(wd.join("log.txt"), &text).unwrap();
+    let m = readers(vec![("Reader", "log.txt:3-4")]);
+    let core = Core::start(&db, &m);
+    done(&say(&core, "Have a helper read the log.").await);
+    assert_eq!(turns(&db).await, ["complete"]);
+    let p = wd.join("log.txt").to_str().unwrap().to_owned();
+    assert_eq!(sources(&db).await, [src("file", &p, "call_task", &text)]);
+}
+
+#[tokio::test]
+async fn a_subagent_read_is_masked_like_the_turns_own() {
+    let body = "before\n-----BEGIN PRIVATE KEY-----\nbm90LWEtcmVhbC1rZXk=\n-----END PRIVATE KEY-----\ntoken ghp_inventedinventedinvented\nafter\n";
+    let db = alpha_db("engine_sources_subagent_key");
+    fs::write(
+        workdir(&db, "engine_sources_subagent_key").join("deploy.txt"),
+        body,
+    )
+    .unwrap();
+    let m = readers(vec![("Reader", "deploy.txt")]);
+    let core = Core::start(&db, &m);
+    done(&say(&core, "Have a helper read the deploy notes.").await);
+    let kept = sources(&db).await;
+    assert_eq!(kept.len(), 1);
+    let b = &kept[0].3;
+    assert!(b.starts_with("before\n") && b.ends_with("after\n"));
+    lacks! { b; "bm90LWEtcmVhbC1rZXk=", "inventedinvented" };
+}
+
+#[tokio::test]
+async fn two_subagents_of_one_call_leave_both_their_files_under_that_call() {
+    let db = alpha_db("engine_sources_subagents");
+    let wd = workdir(&db, "engine_sources_subagents");
+    fs::write(wd.join("one.txt"), "the first file\n").unwrap();
+    fs::write(wd.join("two.txt"), "the second file\n").unwrap();
+    let m = readers(vec![("First", "one.txt"), ("Second", "two.txt")]);
+    let core = Core::start(&db, &m);
+    done(&say(&core, "Have two helpers read.").await);
+    let (p1, p2) = (
+        wd.join("one.txt").to_str().unwrap().to_owned(),
+        wd.join("two.txt").to_str().unwrap().to_owned(),
+    );
+    let mut kept = sources(&db).await;
+    kept.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(
+        kept,
+        [
+            src("file", &p1, "call_task", "the first file\n"),
+            src("file", &p2, "call_task", "the second file\n")
+        ]
+    );
+    assert_eq!(
+        db_cnt(
+            &db,
+            "talk.messages WHERE role = 'tool' AND tool_call_id = 'call_task'"
+        )
+        .await,
+        1
+    );
 }

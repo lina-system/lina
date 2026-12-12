@@ -18,6 +18,7 @@ import { AppSidebar, Sidebar } from "./screens/chat-list";
 import { DeskScreen } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
 import { ItemScreen } from "./screens/details";
+import { NodesScreen } from "./screens/nodes";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
 import { SidePanel } from "./screens/side-panel";
 import { AgentTalk, TalkHead, TalkPanelButton } from "./screens/talk";
@@ -40,7 +41,7 @@ const useWide = () => useMedia(WIDE_QUERY, window.innerWidth >= 900);
 export function titleOf(route: Route, model: Model, store: Store): string {
   switch (route.name) {
     case "home": return W.tabWork;
-    case "settings": case "todos": case "desk": return W[route.name];
+    case "settings": case "todos": case "desk": case "nodes": return W[route.name];
     case "talks": return W.talk;
     case "talk": return model.names.get(route.id) ?? W.talk;
     case "setting": return settingTitle(route.page);
@@ -65,6 +66,7 @@ function wantsFor(route: Route, store: Store): Want {
   if (route.name === "talk") return route.side?.kind === "item" ? itemWants(route.side.id, store) : route.side?.kind === "report" ? [["report", reportKey(route.side.id, route.side.version)]] : [];
   if (route.name === "report") return [["report", reportKey(route.id, route.version)]];
   if (route.name === "desk" || route.name === "file") return [["desk"]];
+  if (route.name === "nodes") return [["settings"], ["devices"]];
   if (route.name === "settings" || route.name === "setting") {
     const want: Want = [["settings"], ["settingsModels"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
     return route.name === "setting" && route.page === "history" ? [...want, ["settingsHistory", SETTINGS_HISTORY.all]] : want;
@@ -78,6 +80,7 @@ function Screen({ route }: { route: Route }) {
     case "home": case "todos": return <TodoListScreen />;
     case "talks": return <NoChat />;
     case "desk": return <DeskScreen />;
+    case "nodes": return <NodesScreen />;
     case "talk": return <AgentTalk key={route.id} agent={route.id} card={route.card} />;
     case "settings": return <SettingsScreen />;
     case "setting": return <SettingPage page={route.page} />;

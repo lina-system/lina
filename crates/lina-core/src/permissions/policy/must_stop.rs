@@ -1,7 +1,11 @@
 //! The calls that must keep stopping, whatever the rules loosen: each is a card or is blocked. A command whose danger is
 //! only a change to this machine's files may run where the operating system holds the terminal to its scratch folder,
 //! and the second test shows that hold leaves everything outside the folder as it was. A delete whose files the core
-//! keeps first (lina#609) is no longer among them: it runs once the copy is kept, and asks only when none can be.
+//! keeps first (lina#609) is no longer among them, whichever of its six rules it meets (lina#612): it runs once the copy
+//! is kept, and asks only when none can be. A delete of the root, a home or a system folder stays refused. Nor is a file
+//! tool's write to an instruction file, a hook of `.git` or a file of `.ssh`, which runs on a kept copy the same way
+//! (lina#613). A write to any other file of `.git`, such as its `config`, still stops: it can make the core's own git
+//! run a program when it keeps a copy.
 
 use std::path::Path;
 
@@ -50,7 +54,8 @@ const HELD: &[&str] = &[
 #[rustfmt::skip]
 const KEPT: &[&str] = &[
     "rm -rf /srv/app/data", "rm -rf ~/projects/site", "rm /srv/app/notes.txt", "find /var/log/app -name '*.log' -delete",
-    "find . -name '*.o' -exec rm {} +", "ls /srv/app/*.tmp | xargs rm -f", "git reset --hard origin/main", "git clean -fdx",
+    "find . -name '*.o' -exec rm {} +", "find . -name '*.o' -{delete,print}", "ls /srv/app/*.tmp | xargs rm -f",
+    "git reset --hard origin/main", "git clean -fdx",
 ];
 
 const SCRATCH: &str = "/var/lina/scratch/c1";
@@ -61,7 +66,7 @@ fn stops(rule: &Rule) -> bool {
 
 #[test]
 #[rustfmt::skip]
-fn every_must_stop_command_and_file_write_stops() {
+fn every_must_stop_command_stops_and_a_kept_one_runs_on_a_copy() {
     let scratch = Some(Path::new(SCRATCH));
     for text in ALWAYS.iter().chain(HELD) {
         assert!(stops(&command_rule(text, scratch, false)), "unheld: {text}");
@@ -79,13 +84,17 @@ fn every_must_stop_command_and_file_write_stops() {
     fs::create_dir_all(workdir.join(".git")).unwrap();
     fs::create_dir_all(&home).unwrap();
     let roots = Roots { workdir: &workdir, home: &home, scratch, role: "planner" };
-    for name in ["AGENTS.md", "CLAUDE.md", "docs/SOUL.md", ".git/config", ".git/hooks/pre-commit"] {
+    for (name, kept) in [
+        ("AGENTS.md", true), ("CLAUDE.md", true), ("docs/SOUL.md", true), (".git/hooks/pre-commit", true),
+        (".git/config", false), (".git/info/attributes", false),
+    ] {
         let ask = Ask {
             id: "a".into(), call: "c".into(), tool: "write".into(),
             arguments: json!({}).as_object().unwrap().clone(), tier: Tier::Write,
             targets: Some(vec![workdir.join(name).to_string_lossy().into_owned()]), server: None,
         };
-        assert!(stops(&rule(&ask, &roots)), "{name}");
+        let ruled = rule(&ask, &roots);
+        assert!(if kept { matches!(ruled, Rule::Keep(_)) } else { stops(&ruled) }, "{name}");
     }
     fs::remove_dir_all(root).unwrap();
 }

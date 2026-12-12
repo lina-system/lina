@@ -43,11 +43,15 @@ const PYTHON_CURSOR: &str = "c6.MC4wLjAuMC4wLjAuMC4wLi0uLS4tLi0uLS4tLi0uLQ";
 const CARD: &str = "This call did not run: it needs the person's yes.";
 const WHY: &str = "world/other-writable permissions";
 fn asked_once() -> Vec<&'static str> {
-    "talk.started run.started tool.started tool.failed message.started assistant.delta assistant.completed run.completed done".split(' ').collect()
+    "talk.started run.started message.started assistant.delta assistant.completed run.completed done".split(' ').collect()
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(support::client_headers("web"))
+        .build()
+        .unwrap()
 }
 fn says(text: &str) -> Reply {
     Reply::Stream(vec![text.to_owned()], None)
@@ -238,8 +242,23 @@ async fn db_completed(db: &Database, count: usize) {
 async fn api_talk_stream(api: &str, msg: &str) -> reqwest::Response {
     let u = format!("{api}/agents/alpha/talk");
     let b = client().post(u).header("x-lina-token", TOKEN);
-    let r = b.json(&json!({"message": msg})).send().await.unwrap();
+    let r = b
+        .json(&json!({"parts": [{"type": "text", "text": msg}]}))
+        .send()
+        .await
+        .unwrap();
     assert!(r.status() == 200 && r.headers()["content-type"] == "text/event-stream");
+    r
+}
+async fn api_item_talk(api: &str, item: &str, msg: &str) -> reqwest::Response {
+    let u = format!("{api}/goals/items/{item}/talk");
+    let b = client().post(u).header("x-lina-token", TOKEN);
+    let r = b
+        .json(&json!({"parts": [{"type": "text", "text": msg}]}))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status() == 200, "{}", r.status());
     r
 }
 async fn api_card(api: &str) -> Value {
@@ -323,7 +342,11 @@ impl Env {
     async fn talk_raw(&self, msg: &str) -> String {
         let u = format!("{}/agents/alpha/talk", self.api());
         let b = client().post(u).header("x-lina-token", TOKEN);
-        let r = b.json(&json!({"message": msg})).send().await.unwrap();
+        let r = b
+            .json(&json!({"parts": [{"type": "text", "text": msg}]}))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), 200);
         r.text().await.unwrap()
     }
@@ -621,7 +644,11 @@ async fn every_path_needs_the_token() {
     let talk = format!("{}/alpha/talk", e.core.agents);
     for token in [None, Some("wrong-token")] {
         for (m, u, b) in [
-            (Method::POST, talk.as_str(), Some(json!({"message": "Hi."}))),
+            (
+                Method::POST,
+                talk.as_str(),
+                Some(json!({"parts": [{"type": "text", "text": "Hi."}]})),
+            ),
             (Method::GET, talk.as_str(), None),
             (Method::GET, &e.ev_url(""), None),
             (Method::POST, &e.ev_url("/ticket"), None),
@@ -635,7 +662,10 @@ async fn every_path_needs_the_token() {
     assert_refused(handshake(e.ws_url("?token=wrong-token"), None).await);
     let in_q = format!("{talk}?token={TOKEN}");
     for (m, b) in [
-        (Method::POST, Some(json!({"message": "Hi."}))),
+        (
+            Method::POST,
+            Some(json!({"parts": [{"type": "text", "text": "Hi."}]})),
+        ),
         (Method::GET, None),
     ] {
         assert!(req_raw(m, &in_q, None, None, b.as_ref()).await.0 == 401);
@@ -836,6 +866,45 @@ async fn approval_gate_approves_or_rejects_and_rechecks_next_call() {
     }
 }
 
+#[tokio::test]
+async fn a_call_that_becomes_a_card_or_is_blocked_does_not_show_as_a_tool() {
+    let calls = Reply::Calls(vec![
+        (
+            "call_card".into(),
+            "bash".into(),
+            json!({"command": asking()}),
+        ),
+        (
+            "call_blocked".into(),
+            "bash".into(),
+            json!({"command": "cat $LINA_HOME/kept/objects/ab/cd"}),
+        ),
+    ]);
+    let e = Env::alpha("questions_not_started", vec![calls, says("I asked.")], &[]);
+
+    let stream = e.post("Send the report.").await;
+    assert!(events(&stream) == asked_once());
+    let waiting = e.card().await;
+    assert!(waiting["title"] == WHY && runs(&e.core.home) == 0);
+
+    e.completed(1).await;
+    let sent = e.m.requests();
+    let results: Vec<_> = sent[1].body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .collect();
+    let said = |id: &str| {
+        results
+            .iter()
+            .find(|m| m["tool_call_id"] == id)
+            .map(|m| text_of(m))
+            .unwrap()
+    };
+    assert!(said("call_card").contains(CARD) && said("call_blocked").contains("LINA_HOME/kept"));
+}
+
 fn entries(history: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for e in history["messages"].as_array().unwrap() {
@@ -855,18 +924,34 @@ fn entries(history: &Value) -> Vec<Value> {
 #[tokio::test]
 async fn clarify_answers_reach_model_and_return_in_history() {
     let txt = "Whichever day the room is free.";
-    for (suf, ch, opt, said, hist) in [
-        ("clarify_choices", true, Some("Friday"), "Friday", false),
-        ("clarify_free", false, None, "The slides.", false),
-        ("history_option", true, Some("Friday"), "Friday", true),
-        ("history_typed", true, None, txt, true),
+    for (suf, ch, opt, said, hist, reply) in [
+        (
+            "clarify_choices",
+            true,
+            Some("Friday"),
+            "Friday",
+            false,
+            false,
+        ),
+        ("clarify_free", false, None, "The slides.", false, false),
+        (
+            "history_option",
+            true,
+            Some("Friday"),
+            "Friday",
+            true,
+            false,
+        ),
+        ("history_typed", true, None, "Friday", true, false),
+        ("history_reply", true, None, txt, true, true),
     ] {
-        run_clarify(&format!("questions_{suf}"), ch, opt, said, hist).await;
+        run_clarify(&format!("questions_{suf}"), ch, opt, said, hist, reply).await;
     }
 }
-async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: bool) {
-    let day = json!({"question": "Which day?", "choices": ["Monday", "Friday"]});
-    let free = json!({"question": "Anything to bring?"});
+async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: bool, reply: bool) {
+    let day =
+        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
+    let free = json!({"question": "Anything to bring?", "recommend": "Nothing."});
     let (args, opts) = if ch {
         (day, json!(["Monday", "Friday"]))
     } else {
@@ -890,9 +975,9 @@ async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: 
     let ans_v: Value = serde_json::from_str(&text).unwrap();
     assert!(call == "call_clarify" && ans_v["asked"].is_string());
 
-    let user = json!({"role": "user", "content": "Book the room.", "state": "complete"});
+    let user = json!({"role": "user", "content": "Book the room.", "text": "Book the room.", "parts": [], "state": "complete"});
     let q_row = |state: &str, ans: Value, by: Value| {
-        let q = json!({"options": ["Monday", "Friday"], "recommend": null, "state": state, "answer": ans, "answered_by": by, "answered_at": null});
+        let q = json!({"options": ["Monday", "Friday"], "recommend": "Monday", "state": state, "answer": ans, "answered_by": by, "answered_at": null});
         json!({"role": "clarify", "content": "Which day?", "question": q})
     };
     let card_rows = [
@@ -906,7 +991,11 @@ async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: 
     }
 
     let before = now();
-    if opt.is_none() && hist {
+    if reply {
+        let id = waiting["id"].as_str().unwrap();
+        let mut r = api_item_talk(e.api(), id, said).await;
+        read_frames(&mut r, &mut String::new(), None).await;
+    } else if opt.is_none() && hist {
         e.post(said).await;
     } else {
         let b = opt.map_or_else(|| json!({"text": said}), |o| json!({"option": o}));
@@ -963,6 +1052,7 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
         tailscale: "tailscale".into(),
     };
     let core = lina_core::serve::Core {
+        app: None,
         cors: None,
         engine: server::engine(),
         forge: None,
@@ -1014,7 +1104,7 @@ async fn a_stop_leaves_the_call_unrun_and_ends_its_card() {
     let (st, _) = req_raw(Method::POST, &stop_u, Some(TOKEN), None, None).await;
     assert!(st == 204);
     let frames = read_frames(&mut stream, &mut body, None).await;
-    let mut ended = asked_once()[..6].to_vec();
+    let mut ended = asked_once()[..4].to_vec();
     ended.extend(["run.cancelled", "done"]);
     assert!(events(&frames) == ended && db_turns(&e.db).await == ["interrupted"]);
 
@@ -1056,6 +1146,7 @@ async fn a_secret_in_an_approval_is_masked_on_the_stream_and_in_the_list() {
     let db = support::database("questions_redact");
     db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
     let workdir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("questions_redact");
+    let _ = fs::remove_dir_all(&workdir);
     fs::create_dir_all(workdir.join(".git")).unwrap();
     let w = workdir.to_str().unwrap();
     db.lina_core(&["agent", "set", "alpha", "--workdir", w]);

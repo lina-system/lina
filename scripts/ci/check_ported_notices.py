@@ -14,7 +14,7 @@ from pathlib import Path
 
 TABLE = "docs/licenses.md"
 RELEASE_LIST = "LICENSES/release-notices.txt"
-ARCHIVES = {"lina-core", "lina-engine", "app"}
+ARCHIVES = {"lina-server", "lina-engine"}
 COLUMNS = ["Slice", "Paths", "Source", "Licence", "Notice files", "Source offer", "Ships in", "Decision"]
 NOTICE_NAME = re.compile(r"^(LICEN[SC]E|NOTICE|COPYING|UNLICENSE|THIRD-PARTY|UPSTREAM|PATENTS)")
 MARKER = re.compile(r"\b(vendored|adapted|ported) from\b", re.IGNORECASE)

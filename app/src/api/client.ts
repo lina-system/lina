@@ -31,6 +31,7 @@ export type DeskTree = Desk["schemas"]["DeskTree"]; export type DeskRepo = Desk[
 export type NodesView = Board["schemas"]["NodesView"];
 export type MachineTool = Board["schemas"]["RecordNode"]["tools"][number];
 export type DeviceAsk = Board["schemas"]["DeviceAsk"];
+export type RecordNode = Board["schemas"]["RecordNode"]; export type NodeInvite = Board["schemas"]["NodeInvite"];
 
 export type Routes = {
   items: Json<WorkPaths["/goals/items"]["get"]>; item: Json<WorkPaths["/goals/items/{id}"]["get"]>;
@@ -54,13 +55,19 @@ export const noticeReadPath = (id: string) => `${BOARD_BASE}/notices/${encodeURI
 export const answerPath = (id: string) => itemAction(id, "answer"), reopenPath = (id: string) => itemAction(id, "reopen"), titlePath = (id: string) => itemAction(id, "title");
 export type EventsTicket = { ticket: string; expires_in: number };
 export type TalkRequest = JsonBody<TalkPaths["/goals/items/{item_id}/talk"]["post"]>;
+export type ClientName = Talk["parameters"]["Client"];
+export const CLIENT_HEADER = "X-Lina-Client";
+export const talkText = (body: TalkRequest): string => body.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
 export type AgentTalkEvent = Talk["schemas"]["AgentTalkEvent"]; export type ToolStep = Talk["schemas"]["ToolStep"]; export type UsedTool = Talk["schemas"]["UsedTool"];
-export type AgentTalkHistory = Talk["schemas"]["AgentTalkHistory"]; export type PushKey = Push["schemas"]["PushKey"];
+export type AgentTalkHistory = Talk["schemas"]["AgentTalkHistory"]; export type TalkPart = Talk["schemas"]["TalkPart"];
+export type MessagePart = Talk["schemas"]["MessagePart"]; export type TalkReferences = Talk["schemas"]["TalkReferences"]; export type PushKey = Push["schemas"]["PushKey"];
 export type PushSubscriptionRequest = Push["schemas"]["SubscriptionRequest"]; export type PushSubscriptionResult = Push["schemas"]["SubscriptionResult"];
 export type PushRemoveRequest = Push["schemas"]["RemoveRequest"]; export type PushRemoveResult = Push["schemas"]["RemoveResult"];
 export type PushMessage = Push["schemas"]["PushMessage"]; export type PushShowMessage = Push["schemas"]["ShowMessage"];
 export const talkPath = (itemId: string) => `${BOARD_BASE}/goals/items/${encodeURIComponent(itemId)}/talk`;
 export const agentTalkPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/talk`;
+export const talkImagePath = (agent: string, message: string, position: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}`;
+export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;
 export const agentTalkStopPath = (agent: string) => `${agentTalkPath(agent)}/stop`;
 export const reportKey = (id: string, version?: number) => (version === undefined ? id : `${id}@${version}`);
 export const reportImagePath = (id: string, position: number) => `/reports/${encodeURIComponent(id)}/images/${position}`;

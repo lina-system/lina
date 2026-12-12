@@ -14,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use tokio_postgres::Client;
 
-use crate::{cli_ok, db_init, git_cfg, open_conv, owner, store, support, tmp_dir};
+use crate::{cli_err, cli_ok, db_init, git_cfg, open_conv, owner, store, support, tmp_dir};
 
 const COMMITTED_AT: &str = "2026-02-03T04:05:06+09:00";
 const COMMITTED_AT_UTC: &str = "2026-02-02T19:05:06Z";
@@ -266,4 +266,49 @@ async fn a_restore_without_the_inbox_repository_fails_the_check() {
     let out = s.check(&fake_store(vec![]).await).await;
     let err = String::from_utf8_lossy(&out.stderr);
     ok! { !out.status.success() && err.contains("inbox"), "{err}" };
+}
+
+const BIG: i64 = 9_000_000;
+
+async fn message_naming(o: &Client, uid: &str, sha: &str) {
+    let native = serde_json::json!({"input": {"client": "web", "parts": [
+        {"type": "text"},
+        {"type": "file", "name": "film.mp4", "media_type": "video/mp4", "size": BIG, "sha256": sha},
+    ]}})
+    .to_string();
+    ex! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, native) VALUES ($1, 'agent', 'alpha', 'user', 'agent', 'see the film', 'x', now(), $2::text::jsonb)", uid, native };
+}
+
+#[tokio::test]
+async fn a_message_pointer_whose_object_the_store_lacks_is_listed_and_the_check_exits_1() {
+    let (s, _) = Scratch::init(
+        "storage_check_message_lost",
+        "message-lost",
+        &["inbox", "brain", "films"],
+    )
+    .await;
+    let ((gone, _), (stray, _)) = (large(b"a film the store lost"), large(b"stray"));
+    message_naming(&s.o, "alpha:film", &gone).await;
+    let want = [
+        "rows whose commit the forge lacks".into(),
+        "pointers whose object the store lacks".into(),
+        format!("talk\t{gone}"),
+        "objects no pointer names".into(),
+        format!("files\t{stray}\t5\t{UPLOADED_AT}Z\t-"),
+    ];
+    s.fail_rows(vec![("files", stray, 5)], &want).await;
+}
+
+#[tokio::test]
+async fn a_check_that_cannot_read_the_messages_fails_and_prints_no_result() {
+    let (s, _) = Scratch::init(
+        "storage_check_message_closed",
+        "message-closed",
+        &["inbox", "brain", "films"],
+    )
+    .await;
+    ex! { s.o, "DROP FUNCTION talk.stored_files()" };
+    let out = s.check(&fake_store(vec![]).await).await;
+    let err = cli_err(&out);
+    ok! { out.stdout.is_empty() && err.contains("stored_files"), "{out:?}" };
 }

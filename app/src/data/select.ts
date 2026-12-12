@@ -27,7 +27,9 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       reports: params.get("reports") === "demo",
       cards: params.get("cards") === "demo",
       chats: params.get("chats") === "demo",
-      layout: params.get("chat") === "layout",
+      attached: params.get("attached") === "demo",
+      layout: params.get("chat") === "layout" || params.get("chat") === "long",
+      long: params.get("chat") === "long",
     });
 
     if (typeof window !== "undefined") {
@@ -41,7 +43,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
     }
     return synthetic;
   }
-  return new HttpSource();
+  return new HttpSource("web");
 }
 
 export function choosePushHost(source: Source): PushHost {

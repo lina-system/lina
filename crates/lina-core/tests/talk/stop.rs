@@ -1,9 +1,12 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use super::*;
 
 const STOPPED: Duration = Duration::from_secs(5);
 const UNREAD: usize = 16 << 20;
+const ANSWERS: &str = "SELECT content FROM talk.messages WHERE role = 'assistant'";
+const SLOW_ANSWERS: &str = "BEGIN; SELECT 1 FROM talk.messages WHERE role = 'assistant' FOR UPDATE";
 const REL: &str = "DROP TRIGGER hold ON talk.messages; SELECT pg_advisory_unlock(1089);";
 
 fn streamed(frames: &[Frame]) -> String {
@@ -76,7 +79,7 @@ async fn stop_stream_history_auth_and_idle() {
         let (db, m, core) = start_alpha("talk_stop_stream", r);
         let (mut f1, mut b1) = (send(&core, "alpha", "First.").await, String::new());
         read(&mut f1, &mut b1, Some("an answer")).await;
-        let q = json!({"message": "Second.", "after_this": true});
+        let q = typed_after("Second.");
         let (mut f2, mut b2) = (talk(&core, "alpha", q).await, String::new());
         read(&mut f2, &mut b2, Some("event: talk.started")).await;
         stop_204(&core).await;
@@ -112,19 +115,27 @@ async fn stop_stream_history_auth_and_idle() {
             &third[1].data["user_message"]["content"],
         );
     }
-    // 2. Reload after stop shows interrupted turn and partial reply.
+    // 2. Reload mid-answer shows its text so far; after a stop, the interrupted turn and its partial reply.
     {
         let hold = Reply::Hold(vec!["stop01 ".into(), "stop02 ".into(), "stop03".into()]);
         let (db, _m, core) = start_alpha("talk_stop_history", rs! { hold });
         let (mut stream, mut body) = (send(&core, "alpha", "Count.").await, String::new());
         read(&mut stream, &mut body, Some("stop03")).await;
         let content = stored(&db).await.1[0].1.clone();
-        assert!(last_turn(&hist(&core).await) == (json!([content, "running"]), Value::Null));
+        let running = hist(&core).await;
+        assert_eq!(
+            last_turn(&running),
+            (json!([content, "running"]), Value::Null)
+        );
+        let id = f0(&frames(&body), "message.started")["message"]["id"].clone();
+        assert_eq!(
+            running["reply"],
+            json!([{"id": id, "content": "stop01 stop02 stop03"}])
+        );
         stop_204(&core).await;
         read(&mut stream, &mut body, None).await;
         let f = frames(&body);
-        let id = &f0(&f, "message.started")["message"]["id"];
-        assert!(f0(&f, "run.cancelled")["message_id"] == *id);
+        assert!(f0(&f, "run.cancelled")["message_id"] == id);
         for _ in 0..2 {
             let seen = hist(&core).await;
             let exp = (
@@ -175,7 +186,8 @@ async fn stop_and_kill_preserve_stored_results_and_cut_running_commands() {
         let r = rs! { call1("call_list", "work_list", json!({})), ran("call_run", "log"), Reply::Hold(vec!["Half of ".into(), "an answer".into()]), says("A whole answer.") };
         let (db, m, core) = start_alpha(db_name, r);
         let (mut first, mut body) = (send(&core, "alpha", "First.").await, String::new());
-        read(&mut first, &mut body, Some("event: assistant.delta")).await;
+        // The stop keeps only what the stream sent (lina#286), so it comes once the whole held answer was sent.
+        read(&mut first, &mut body, Some("an answer")).await;
         let log = written(&core.home, "log").await;
         let core = if kill {
             drop(core);
@@ -311,17 +323,78 @@ async fn stop_during_stalled_reader_fetch_steer_and_db_locks() {
             (m.written() > 0).then_some(())
         })
         .await;
+        // Every answer row stored while the stop settles is watched, and the store is made slow on the first one that
+        // holds anything but the model's `x`: no store, however slow, may hold text the stream did not send (lina#735).
+        let (watch, locker, done) = (
+            owner(&db).await,
+            owner(&db).await,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let watcher = tokio::spawn({
+            let done = done.clone();
+            async move {
+                let (mut seen, mut locked, mut held) =
+                    (Vec::<String>::new(), false, None::<tokio::time::Instant>);
+                while !done.load(Ordering::SeqCst) {
+                    for row in watch.query(ANSWERS, &[]).await.unwrap() {
+                        let c: String = row.get(0);
+                        if !locked && c.contains(|ch| ch != 'x') {
+                            locker.batch_execute(SLOW_ANSWERS).await.unwrap();
+                            (locked, held) = (true, Some(tokio::time::Instant::now()));
+                        }
+                        if !seen.contains(&c) {
+                            seen.push(c);
+                        }
+                    }
+                    if held.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
+                        locker.batch_execute("COMMIT").await.unwrap();
+                        held = None;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                if held.is_some() {
+                    locker.batch_execute("COMMIT").await.unwrap();
+                }
+                seen
+            }
+        });
         stop_204(&core).await;
-        tokio::time::timeout(WAIT, async {
+        tokio::time::timeout(STOPPED, async {
             while turns(&db).await != ["interrupted"] {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("stop did not end turn");
+        .expect("the stop did not end the turn within STOPPED");
         let mut body = String::new();
         read(&mut unread, &mut body, None).await;
-        ev_end(&frames(&body), "run.cancelled done");
+        let f = frames(&body);
+        ev_end(&f, "run.cancelled done");
+        done.store(true, Ordering::SeqCst);
+        // The stored reply keeps only what the stream sent, not the rest of what the model produced, at every moment.
+        let said = streamed(&f);
+        for c in watcher.await.unwrap() {
+            assert!(
+                said.starts_with(&c),
+                "stored for a moment: {} characters ending {:?}",
+                c.chars().count(),
+                c.chars()
+                    .rev()
+                    .take(60)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+            );
+        }
+        let (_, msgs) = stored(&db).await;
+        let kept: Vec<_> = msgs.iter().filter(|m| m.0 == "assistant").collect();
+        assert!(
+            kept.len() == 1 && !kept[0].1.is_empty() && said.starts_with(&kept[0].1),
+            "{} stored, {} sent",
+            kept.iter().map(|m| m.1.len()).sum::<usize>(),
+            said.len()
+        );
     }
     // 2. Stop while @url is being fetched.
     {
@@ -352,7 +425,7 @@ async fn stop_during_stalled_reader_fetch_steer_and_db_locks() {
             let r = client()
                 .post(format!("{agents}/alpha/talk"))
                 .header("x-lina-token", TOKEN)
-                .json(&json!({"message": msg}))
+                .json(&typed(&msg))
                 .send()
                 .await
                 .unwrap();
@@ -375,7 +448,7 @@ async fn stop_during_stalled_reader_fetch_steer_and_db_locks() {
         let (db, m, core) = start_alpha("talk_stop_steer", r);
         let (mut f1, mut b1) = (send(&core, "alpha", "First.").await, String::new());
         read(&mut f1, &mut b1, Some("an answer")).await;
-        let q = json!({"message": "Wait, one more thing.", "images": [url()]});
+        let q = typed_with("Wait, one more thing.", &[url()]);
         let (mut f2, mut b2) = (talk(&core, "alpha", q).await, String::new());
         read(&mut f2, &mut b2, Some("event: talk.started")).await;
         stop_204(&core).await;
@@ -545,7 +618,11 @@ async fn stop_closes_open_cards_and_withdraws_them() {
     {
         let (db, m, core, card) = stopped(
             "talk_stop_question_card",
-            ("call_ask", "clarify", json!({"question": "Which day?"})),
+            (
+                "call_ask",
+                "clarify",
+                json!({"question": "Which day?", "recommend": "Monday"}),
+            ),
             vec![],
         )
         .await;
@@ -557,7 +634,11 @@ async fn stop_closes_open_cards_and_withdraws_them() {
     {
         let (_db, m, core, _card) = stopped(
             "talk_stop_card_withdrawn",
-            ("call_ask", "clarify", json!({"question": "Which day?"})),
+            (
+                "call_ask",
+                "clarify",
+                json!({"question": "Which day?", "recommend": "Monday"}),
+            ),
             rs! { says("Noted."), says("Yes.") },
         )
         .await;

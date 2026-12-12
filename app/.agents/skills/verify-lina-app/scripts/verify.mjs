@@ -34,6 +34,8 @@ const viteBin = path.join(repo, "node_modules", "vite", "bin", "vite.js");
 // the three agents in core order. Doctor compares that screen, so a page showing anything else is not this
 // run's instance. The board sidebar's counts are gone (lina-app#302).
 const APP_PATH = "/app/?source=synthetic";
+// A 10 by 10 picture for the picker.
+const PICTURE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAGElEQVQYV2NkYPhfz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC";
 const FIXTURE = { todos: "6", agents: "Pesk, Mirel, Quenna" };
 const WIDTHS = [1280, 390];
 // A device that already keeps a token (the key tests/kept-token.json holds), for a page that loads /app/ without ?source=synthetic.
@@ -838,6 +840,66 @@ const drivers = {
       check(!after.includes("nav-talk-2"), "the dot came back after a reload: " + JSON.stringify(after));
       return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
     });
+    await step("the footer holds the Desk, the nodes and the settings in that order, and the nodes row opens the nodes screen", async () => {
+      await openApp(page, "#/talk");
+      const foot = page.getByTestId("sidebar-foot");
+      const order = await foot.locator("li").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
+      check(JSON.stringify(order) === JSON.stringify(["nav-desk", "nav-nodes", "nav-settings"]), "the footer reads " + JSON.stringify(order));
+      await foot.getByTestId("nav-nodes").getByRole("link").click();
+      await page.getByTestId("screen-nodes").waitFor();
+      check(new URL(page.url()).hash === "#/nodes", "the address is " + new URL(page.url()).hash);
+      if (wide) check((await page.getByTestId("nav-nodes").getAttribute("class")).includes("is-current"), "the nodes row is not current");
+      return order.join(" ") + "; " + new URL(page.url()).hash;
+    });
+  },
+
+  async nodes(page, step) {
+    const COMMAND = /^lina-node join http:\/\/127\.0\.0\.1:\d+ k7m2-p9x4$/;
+    const rows = () => page.getByTestId("node-row");
+    await step("the screen lists the work nodes: a connected one, and the failing tools named with what failed", async () => {
+      await openApp(page, "#/nodes");
+      await rows().first().waitFor();
+      const lines = await rows().allInnerTexts();
+      check(lines.length === 3, "the rows read " + JSON.stringify(lines));
+      check(lines.some((line) => line.includes("연결됨 · 탐색 로그인 필요")) && lines.some((line) => line.includes("연결 끊김 · 글결 시간 초과")), "no row says what failed: " + JSON.stringify(lines));
+      return lines.map((line) => line.replace(/\s+/g, " ")).join(" | ");
+    });
+    await step("a row opens the node's own page", async () => {
+      await rows().first().getByRole("link").click();
+      await page.getByTestId("setting-page").waitFor();
+      check(new URL(page.url()).hash.startsWith("#/settings/device/"), "the address is " + new URL(page.url()).hash);
+      await page.goBack();
+      await page.getByTestId("screen-nodes").waitFor();
+      return "back on #/nodes";
+    });
+    await step("a name a node already has is refused in words, and the sheet stays on the name", async () => {
+      const taken = (await rows().first().locator(".title").innerText()).trim();
+      await page.getByTestId("node-join").click();
+      await page.getByRole("textbox", { name: "노드 이름" }).fill(taken);
+      await page.getByTestId("node-invite").click();
+      await waitCheck(page.getByTestId("write-error").filter({ hasText: "이미 참여한 이름" }).waitFor({ timeout: 3_000 }), "the refusal is not shown");
+      check((await page.getByTestId("node-sheet").getAttribute("data-step")) === "naming" && (await page.getByTestId("node-command").count()) === 0, "the sheet left the name");
+      await page.getByTestId("node-close").click();
+      return "refused: " + taken;
+    });
+    await step("one button joins a node: the command with the code and its time, the node listed as waiting, then joined with what it measured", async () => {
+      await page.getByTestId("node-join").click();
+      await page.getByRole("textbox", { name: "노드 이름" }).fill("새 노드");
+      await page.getByTestId("node-invite").click();
+      await waitCheck(page.getByTestId("node-command").waitFor({ timeout: 3_000 }), "no command after the invite");
+      const command = (await page.getByTestId("node-command").innerText()).trim();
+      check(COMMAND.test(command), "the command reads " + command);
+      check((await page.getByTestId("node-waiting").innerText()) === "참여 대기 · 10분 동안 유효", "the wait line reads " + (await page.getByTestId("node-waiting").innerText()));
+      check((await page.getByTestId("node-copy").innerText()) === "복사", "no copy button");
+      await waitCheck(rows().filter({ hasText: "새 노드" }).filter({ hasText: "참여 대기" }).waitFor({ timeout: 3_000 }), "the invited node is not listed as waiting");
+      await page.getByTestId("node-sheet").and(page.locator("[data-step=joined]")).waitFor({ timeout: 10_000 });
+      const measured = await page.getByTestId("node-measured").innerText();
+      check(measured === "리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개", "the node measured " + measured);
+      await waitCheck(rows().filter({ hasText: "새 노드" }).filter({ hasText: "연결됨" }).waitFor({ timeout: 3_000 }), "the joined node is not listed as connected");
+      const joined = await page.evaluate(() => window.__linaScene.devices.nodes.find((n) => n.name === "새 노드")?.joined);
+      check(joined === true, "the record does not hold the node as joined");
+      return command + "; " + measured;
+    });
   },
 
   async talk(page, step) {
@@ -1357,6 +1419,60 @@ const drivers = {
       return seen.join(", ") + " texts, none under but the open pairs";
     });
     await turnControls(page, step, { hash: "#/talk/ag-1", testid: "agent-talk", earlier: ["어디까지 왔어요?"], liveReplies: 2 });
+    // lina#91: pictures and @ references. `&attached=demo` adds one earlier message of the owner with a picture and a reference.
+    const drawnPictures = (count) => page.waitForFunction((n) => [...document.querySelectorAll("[data-testid=talk-picture]")].filter((img) => img.complete && img.naturalWidth > 0).length >= n, count, { timeout: 5_000 });
+    await step("the history's message with a picture and a reference draws both, after a fresh load", async () => {
+      await openApp(page, "#/talk/ag-1", "&attached=demo");
+      const mine = box().getByTestId("talk-mine").filter({ hasText: "이 화면 좀 봐 주세요" });
+      await mine.waitFor({ timeout: 10_000 });
+      await waitCheck(drawnPictures(1), "the history's picture was not drawn");
+      const chip = (await mine.getByTestId("talk-chip").innerText()).trim();
+      check(chip === "docs/release-notes.md", "the history's chip reads " + chip);
+      check(!(await mine.innerText()).includes("@"), "the message shows its reference as text");
+      return "picture drawn, chip " + chip;
+    });
+    await step("attach a picture through the picker: a preview with a named remove button shows inside the composer, above the field", async () => {
+      const chooser = page.waitForEvent("filechooser");
+      await box().getByRole("button", { name: "사진 붙이기" }).click();
+      await (await chooser).setFiles({ name: "화면.png", mimeType: "image/png", buffer: Buffer.from(PICTURE_PNG, "base64") });
+      const preview = box().getByTestId("attach-picture");
+      await preview.waitFor({ timeout: 5_000 });
+      check((await preview.getByRole("button", { name: "사진 1 빼기" }).count()) === 1, "the preview has no remove button named 사진 1 빼기");
+      const at = await page.evaluate(() => {
+        const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const form = rect(".agent-talk-form"), row = rect("[data-testid=attach-row]"), field = rect(".agent-talk-form textarea");
+        return { inside: row.left >= form.left && row.right <= form.right && row.top >= form.top, above: row.bottom <= field.top + 1 };
+      });
+      check(at.inside && at.above, "the previews are not inside the composer above the field: " + JSON.stringify(at));
+      return "one preview, inside the composer, above the field";
+    });
+    await step("type @: the list opens above the field; choosing a file adds a chip beside the preview and takes the @word out", async () => {
+      const field = box().getByRole("textbox", { name: "메시지" });
+      await field.fill("@release");
+      const list = box().getByTestId("mention-list");
+      await list.waitFor({ timeout: 5_000 });
+      const above = await page.evaluate(() => document.querySelector("[data-testid=mention-list]").getBoundingClientRect().bottom <= document.querySelector(".agent-talk-form").getBoundingClientRect().top);
+      check(above, "the list is not above the composer");
+      await list.getByRole("option", { name: "docs/release-notes.md" }).click();
+      check((await box().getByTestId("attach-chip").innerText()).trim() === "docs/release-notes.md", "the chip reads " + (await box().getByTestId("attach-chip").allInnerTexts()));
+      check((await field.inputValue()) === "", "the field kept " + (await field.inputValue()));
+      check((await box().getByTestId("mention-list").count()) === 0, "the list stayed open");
+      return "chip docs/release-notes.md, field empty";
+    });
+    await step("send: the message shows its picture and its chip in the thread, and the composer's row is gone", async () => {
+      const field = box().getByRole("textbox", { name: "메시지" });
+      await field.fill("이 파일 봐 주세요");
+      await box().getByRole("button", { name: "보내기" }).click();
+      const mine = box().getByTestId("talk-mine").filter({ hasText: "이 파일 봐 주세요" });
+      await mine.waitFor({ timeout: 5_000 });
+      await waitCheck(drawnPictures(2), "the sent picture was not drawn");
+      const chip = (await mine.getByTestId("talk-chip").innerText()).trim();
+      check(chip === "docs/release-notes.md", "the sent chip reads " + chip);
+      check((await box().getByTestId("attach-row").count()) === 0, "the composer kept its attachments row");
+      await box().getByTestId("talk-reply").last().filter({ hasText: "알려 드릴게요." }).waitFor({ timeout: 10_000 });
+      await turnOver(page);
+      return "sent with a picture and the chip " + chip;
+    });
   },
 
   // lina-app#293: an item's card in the chat, on the synthetic cards (`&cards=demo`): its row and marks, the ring, the
