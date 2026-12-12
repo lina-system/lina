@@ -101,8 +101,11 @@ export class HttpSource implements Source {
       const response = await this.fetchImpl(address, { headers, credentials: "same-origin" });
       if (!response.ok) return { ok: false, status: response.status };
       if ((response.headers.get("Content-Type") ?? "").startsWith("application/vnd.lina.large-file+json")) {
-        const { size, url } = (await response.json()) as { size: number; url: string };
-        return { ok: true, kind: "large", size, url };
+        const { size, url, expires_at } = await response.json();
+        const served = Date.parse(response.headers.get("Date") ?? "");
+        if (typeof expires_at === "number" && expires_at * 1000 <= served) return { ok: false, status: 410 };
+        if (typeof size !== "number") return { ok: false, status: 0 };
+        return { ok: true, kind: "large", size, url: typeof url === "string" && url.trim() ? url : null };
       }
       const blob = await response.blob(), size = pointerSize(new Uint8Array(await blob.slice(0, 129).arrayBuffer()));
       return size === null ? { ok: true, kind: "bytes", size: blob.size, blob } : { ok: true, kind: "large", size, url: null };

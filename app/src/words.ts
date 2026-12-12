@@ -39,6 +39,7 @@ export const W = {
   stoppedCount: (n: number) => `중단됨 ${n}`,
   fresh: (seconds: number) => `갱신 ${seconds < 5 ? JUST_NOW : `${seconds}초 전`}`,
   connecting: "연결 중", stale: "갱신 지연", offline: "연결 끊김",
+  unsupportedPreview: "미리보기를 지원하지 않는 형식", missingFileUrl: "파일 주소 없음",
   readFailed: (source?: string) => (source ? `읽기 실패: ${source}` : "읽기 실패"),
   loading: "불러오는 중", notFound: "찾을 수 없음", empty: "없음", send: "보내기", sendWhyBusy: "보내는 중",
   justNow: JUST_NOW, writeFailed: "보내지 못함", answerField: "답 달기", answered: "답함", undo: "되돌리기", cancel: "취소", retry: "다시 시도",

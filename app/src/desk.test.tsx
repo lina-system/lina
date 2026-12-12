@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
 import JSZip from "jszip";
 import { afterEach, expect, test, vi } from "vitest";
 import type { DeskTree } from "./api/client";
+import { HttpSource } from "./data/http-source";
 import type { DeskNode } from "./model/desk";
 import { Nodes } from "./screens/desk";
 import { OfficePreview } from "./screens/desk-office";
@@ -32,6 +33,59 @@ test("desk folder tree shows empty label for empty folders and never renders emp
     expect(scr.querySelector("ul:empty")).toBeNull();
     view.unmount();
   }
+});
+
+test("the file view distinguishes an unsupported format from a large file without a read address", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const large = await openApp("#/desk/studio/media/session.wav", { source });
+  await large.findByText("파일 주소 없음");
+  expect(large.queryByRole("button", { name: "다시 시도" })).not.toBeNull();
+  large.unmount();
+
+  source.deskFile = async () => ({ ok: true, kind: "bytes", size: 2, blob: new Blob(["AB"]) });
+  const unknown = await openApp("#/desk/inbox/archive.bin", { source });
+  await unknown.findByText("미리보기를 지원하지 않는 형식");
+  expect(unknown.queryByRole("button", { name: "다시 시도" })).toBeNull();
+});
+
+test.each([404, 410, 403, 503, 0])("the file view distinguishes missing content from read errors (%i)", async (status) => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  source.runFile = async () => ({ ok: false, status });
+  const view = await openApp("#/runs/demo/missing.pdf", { source });
+  await view.findByText(status === 404 || status === 410 ? "찾을 수 없음" : "읽기 실패");
+});
+
+test.each([404, 410, 403, 503])("retry gets a fresh address after a temporary text link returns %i", async (status) => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  source.runFile = vi.fn().mockResolvedValueOnce({ ok: true, kind: "large", size: 42, url: "/first" })
+    .mockResolvedValue({ ok: true, kind: "large", size: 42, url: "/second" });
+  vi.stubGlobal("fetch", async (url: string) => url === "/second" ? new Response("Fresh text") : new Response("", { status }));
+  const view = await openApp("#/runs/demo/result.md", { source });
+  await view.findByText(status === 404 || status === 410 ? "찾을 수 없음" : "읽기 실패");
+  fireEvent.click(await view.findByRole("button", { name: "다시 시도" }));
+  await view.findByText("Fresh text");
+});
+
+test("a temporary address is expired only when the response date confirms it", async () => {
+  const expires = 1_750_000_000;
+  for (const offset of [-1, 0, 1, null]) {
+    const headers = new Headers({ "Content-Type": "application/vnd.lina.large-file+json" });
+    if (offset !== null) headers.set("Date", new Date((expires + offset) * 1000).toUTCString());
+    const source = new HttpSource("web", { token: () => null, fetch: async () => Response.json({ size: 42, url: "/demo", expires_at: expires }, { headers }) });
+    const result = await source.runFile("demo", "sample.pdf");
+    if (offset === null || offset < 0) expect(result).toMatchObject({ ok: true, url: "/demo" });
+    else expect(result).toEqual({ ok: false, status: 410 });
+  }
+});
+
+test("retry reads the same file again and shows the new contents", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  vi.spyOn(source, "deskFile").mockResolvedValueOnce({ ok: false, status: 503 });
+  const view = await openApp("#/desk/studio/notes/mix/take-1.txt", { source });
+  await view.findByText("읽기 실패");
+  fireEvent.click(await view.findByRole("button", { name: "다시 시도" }));
+  await view.findByText(/vocal -3 dB/);
+  expect(view.queryByText("읽기 실패")).toBeNull();
 });
 
 test("OfficePreview strips docx altChunk/javascript links and escapes HTML in xlsx cells", async () => {

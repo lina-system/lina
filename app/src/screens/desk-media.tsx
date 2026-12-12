@@ -5,10 +5,14 @@ export type Content = Blob | string;
 export const PreviewStatus = ({ state }: { state: "loading" | "drawn" | "failed" }) =>
   state === "loading" ? <p class="empty">{W.loading}</p> : state === "failed" ? <p class="empty">{W.readFailed()}</p> : null;
 
+export class ContentError extends Error {
+  constructor(readonly status: number) { super(String(status)); }
+}
+
 export async function fetchContent(content: Content): Promise<Blob | Response> {
   if (typeof content !== "string") return content;
   const response = await fetch(content);
-  if (!response.ok) throw new Error(String(response.status));
+  if (!response.ok) throw new ContentError(response.status);
   return response;
 }
 
@@ -37,7 +41,7 @@ async function peaksOf(blob: Blob): Promise<Float32Array> {
 
 export function AudioPreview({ content }: { content: Content }) {
   const src = useAddress(content), player = useRef<HTMLAudioElement>(null), wave = useRef<HTMLCanvasElement>(null);
-  const [peaks, setPeaks] = useState<Float32Array | null>(null), [played, setPlayed] = useState(0);
+  const [peaks, setPeaks] = useState<Float32Array | null>(null), [played, setPlayed] = useState(0), [failed, setFailed] = useState(false);
   useEffect(() => {
     setPeaks(null);
     if (typeof content === "string") return;
@@ -59,15 +63,17 @@ export function AudioPreview({ content }: { content: Content }) {
   }, [peaks, played]);
   const seek = (e: MouseEvent) => { const a = player.current!; if (Number.isFinite(a.duration)) a.currentTime = (e.offsetX / (e.currentTarget as HTMLCanvasElement).clientWidth) * a.duration; };
   const progress = () => { const a = player.current!; setPlayed(a.duration ? a.currentTime / a.duration : 0); };
+  if (failed) return <PreviewStatus state="failed" />;
   return (
     <div class="desk-audio">
       {peaks ? <canvas class="desk-wave" ref={wave} aria-hidden="true" onClick={seek} /> : null}
-      {src ? <audio ref={player} controls preload="metadata" src={src} onTimeUpdate={progress} onSeeked={progress} /> : null}
+      {src ? <audio ref={player} controls preload="metadata" src={src} onError={() => setFailed(true)} onTimeUpdate={progress} onSeeked={progress} /> : null}
     </div>
   );
 }
 
 export function VideoPreview({ content }: { content: Content }) {
-  const src = useAddress(content);
-  return src ? <video class="desk-video" controls playsinline preload="metadata" src={src} /> : null;
+  const src = useAddress(content), [failed, setFailed] = useState(false);
+  if (failed) return <PreviewStatus state="failed" />;
+  return src ? <video class="desk-video" controls playsinline preload="metadata" src={src} onError={() => setFailed(true)} /> : null;
 }
