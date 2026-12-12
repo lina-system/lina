@@ -16,7 +16,7 @@ use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res, query};
 use crate::forge::INBOX;
 use crate::permissions::desk::DeskAccess;
-use crate::views::{self, Actor, Edit, Refused, Write};
+use crate::views::{self, Actor, Edit, Refused, Seen, Write};
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -100,7 +100,7 @@ async fn open(State(app): AppState, device: Option<Device>, uri: Uri) -> Res {
     };
     Ok(
         match views::open(forge, &access, Actor::Owner, &repos, &id).await {
-            Ok(mut view) => {
+            Ok(Seen::Whole(mut view)) => {
                 // What the edit route would refuse is not offered: a device that is not the owner's reads.
                 if device.is_none() {
                     for can in view.can.values_mut() {
@@ -109,6 +109,8 @@ async fn open(State(app): AppState, device: Option<Device>, uri: Uri) -> Res {
                 }
                 Json(view.answer()).into_response()
             }
+            // An owner device reads every definition.
+            Ok(Seen::Part(_)) => unknown_view().into_response(),
             Err(refused_as) => answer(refused_as),
         },
     )

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use lina_core::forge::{Author, Change, Forge, Git};
-use lina_core::permissions::desk::DeskAccess;
+use lina_core::permissions::desk::{DeskAccess, From};
 use lina_core::store::Store;
 use lina_core::views::{self, Access, Actor, Can, Edit, FileRef, Place, Refused, Shown, Write};
 use serde_json::json;
@@ -75,6 +75,35 @@ impl Desk {
         )
         .await;
     }
+    /// The owner allows from a device. False when the path holds no file to allow.
+    async fn allow(&self, agent: &str, file: &FileRef, can: Can) -> bool {
+        let Some(born) = self.forge.born(&file.repo, &file.path).await.unwrap() else {
+            return false;
+        };
+        let by = json!({"kind": "app", "principal": "owner@example.com", "device": "phone"});
+        self.access()
+            .allow(agent, file, &born, can, &by)
+            .await
+            .unwrap()
+    }
+    async fn revoke(&self, agent: &str, file: &FileRef) -> bool {
+        let by = json!({"kind": "app", "principal": "owner@example.com", "device": "phone"});
+        self.access().revoke(agent, file, &by).await.unwrap()
+    }
+    /// Every row for the agent and the path, oldest first: what was allowed, by what kind of caller, and whether it
+    /// was taken back.
+    async fn rows(&self, agent: &str, file: &FileRef) -> Vec<(String, String, bool)> {
+        let sql =
+            "SELECT can, granted_by ->> 'kind', revoked_by IS NOT NULL FROM permissions.desk_grants
+            WHERE agent_id = $1 AND repo = $2 AND path = $3 ORDER BY grant_id";
+        self.store
+            .shared(async |tx| Ok(tx.query(sql, &[&agent, &file.repo, &file.path]).await?))
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect()
+    }
     async fn may(&self, agent: &str, file: &FileRef) -> (bool, bool) {
         let access = self.access();
         let Some(born) = access.forge.born(&file.repo, &file.path).await.unwrap() else {
@@ -98,23 +127,13 @@ async fn an_allowance_is_for_one_agent_and_one_file_until_the_owner_takes_it_bac
         "nothing is allowed until the owner says so"
     );
 
-    assert!(
-        desk.access()
-            .allow("beta", &notes, Can::Read, "owner-phone")
-            .await
-            .unwrap()
-    );
+    assert!(desk.allow("beta", &notes, Can::Read).await);
     assert_eq!(
         desk.may("beta", &notes).await,
         (true, false),
         "reading is not editing"
     );
-    assert!(
-        desk.access()
-            .allow("beta", &notes, Can::Edit, "owner-phone")
-            .await
-            .unwrap()
-    );
+    assert!(desk.allow("beta", &notes, Can::Edit).await);
     assert_eq!(desk.may("beta", &notes).await, (true, true));
     assert_eq!(
         desk.may("beta", &other).await,
@@ -132,18 +151,13 @@ async fn an_allowance_is_for_one_agent_and_one_file_until_the_owner_takes_it_bac
         .await;
     assert_eq!(desk.may("beta", &notes).await, (true, true));
 
-    assert!(desk.access().revoke("beta", &notes).await.unwrap());
+    assert!(desk.revoke("beta", &notes).await);
     assert_eq!(desk.may("beta", &notes).await, (false, false));
     assert!(
-        !desk.access().revoke("beta", &notes).await.unwrap(),
+        !desk.revoke("beta", &notes).await,
         "nothing was left to take back"
     );
-    assert!(
-        desk.access()
-            .allow("beta", &notes, Can::Read, "owner-phone")
-            .await
-            .unwrap()
-    );
+    assert!(desk.allow("beta", &notes, Can::Read).await);
     assert_eq!(desk.may("beta", &notes).await, (true, false));
 }
 
@@ -151,12 +165,7 @@ async fn an_allowance_is_for_one_agent_and_one_file_until_the_owner_takes_it_bac
 async fn another_file_at_the_same_path_and_a_moved_file_start_with_no_allowance() {
     let desk = Desk::new("born").await;
     let notes = desk.save("album", "song/notes.json", b"[]\n").await;
-    assert!(
-        desk.access()
-            .allow("beta", &notes, Can::Edit, "owner-phone")
-            .await
-            .unwrap()
-    );
+    assert!(desk.allow("beta", &notes, Can::Edit).await);
 
     // The file goes, and a different file takes its path and even its bytes.
     desk.remove(&notes, b"[]\n").await;
@@ -165,13 +174,7 @@ async fn another_file_at_the_same_path_and_a_moved_file_start_with_no_allowance(
         (false, false),
         "a file that is not there"
     );
-    assert!(
-        !desk
-            .access()
-            .allow("beta", &notes, Can::Edit, "owner-phone")
-            .await
-            .unwrap()
-    );
+    assert!(!desk.allow("beta", &notes, Can::Edit).await);
     desk.save("album", "song/notes.json", b"[]\n").await;
     assert_eq!(
         desk.may("beta", &notes).await,
@@ -180,12 +183,7 @@ async fn another_file_at_the_same_path_and_a_moved_file_start_with_no_allowance(
     );
 
     // A file moved to another path or another repository is not the file that was allowed.
-    assert!(
-        desk.access()
-            .allow("beta", &notes, Can::Edit, "owner-phone")
-            .await
-            .unwrap()
-    );
+    assert!(desk.allow("beta", &notes, Can::Edit).await);
     desk.remove(&notes, b"[]\n").await;
     let renamed = desk.save("album", "song/comments.json", b"[]\n").await;
     let moved = desk.save("inbox", "song/notes.json", b"[]\n").await;
@@ -262,10 +260,12 @@ async fn a_views_source_made_again_at_its_path_takes_no_edit_on_what_the_agent_w
             "{answer:?}"
         );
     }
-    let open = async || {
-        views::open(&desk.forge, &access, alpha, &["inbox"], id)
-            .await
-            .unwrap()
+    let open = async || match views::open(&desk.forge, &access, alpha, &["inbox"], id)
+        .await
+        .unwrap()
+    {
+        views::Seen::Whole(view) => view,
+        views::Seen::Part(part) => panic!("{part:?}"),
     };
     assert_eq!(open().await.sources["items"], Shown::Denied);
     assert_eq!(
@@ -274,11 +274,62 @@ async fn a_views_source_made_again_at_its_path_takes_no_edit_on_what_the_agent_w
     );
 
     // The owner allows the file that is there now, and alpha edits it from a new read.
-    assert!(
-        access
-            .allow("alpha", &data, Can::Edit, "owner-phone")
-            .await
-            .unwrap()
-    );
+    assert!(desk.allow("alpha", &data, Can::Edit).await);
     add(&version(&open().await), "req-3").await.unwrap();
+}
+
+#[tokio::test]
+async fn every_allowance_and_revocation_stays_a_row_and_asking_twice_adds_none() {
+    let desk = Desk::new("ledger").await;
+    let notes = desk.save("album", "song/notes.json", b"[]\n").await;
+    let row = |can: &str, by: &str, back: bool| (can.to_owned(), by.to_owned(), back);
+
+    // The same allowance asked twice is one row. A wider one ends the first and is the next row.
+    assert!(desk.allow("beta", &notes, Can::Read).await);
+    assert!(desk.allow("beta", &notes, Can::Read).await);
+    assert_eq!(desk.rows("beta", &notes).await, [row("read", "app", false)]);
+    assert!(desk.allow("beta", &notes, Can::Edit).await);
+    assert!(desk.revoke("beta", &notes).await);
+    assert!(desk.allow("beta", &notes, Can::Edit).await);
+    assert_eq!(
+        desk.rows("beta", &notes).await,
+        [
+            row("read", "app", true),
+            row("edit", "app", true),
+            row("edit", "app", false)
+        ]
+    );
+
+    // What the core gave an agent for its own view is not written over by the owner allowing the same.
+    desk.access().made("alpha", &notes).await;
+    assert!(desk.allow("alpha", &notes, Can::Edit).await);
+    assert_eq!(
+        desk.rows("alpha", &notes).await,
+        [row("edit", "core", false)]
+    );
+    let born = desk
+        .forge
+        .born("album", "song/notes.json")
+        .await
+        .unwrap()
+        .unwrap();
+    let now: Vec<(String, Can, From)> = desk
+        .access()
+        .allowed(&notes, &born)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|a| (a.agent, a.can, a.from))
+        .collect();
+    assert_eq!(
+        now,
+        [
+            ("alpha".to_owned(), Can::Edit, From::Core),
+            ("beta".to_owned(), Can::Edit, From::Owner)
+        ]
+    );
+
+    // No agent of that name is allowed nothing, and no row.
+    assert!(!desk.allow("nobody", &notes, Can::Read).await);
+    assert!(desk.rows("nobody", &notes).await.is_empty());
 }

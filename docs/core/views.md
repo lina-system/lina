@@ -27,9 +27,20 @@ The definition holds no access rule, so putting back an older definition gives n
 
 - **An owner device** reads every source and changes records as the definition's `actions` allow. It does not write definitions. Another device with the session token reads, and the view it opens offers it `read` alone.
 - **The view's agent** revises and removes its definition. It reads and changes a source only where it is allowed that file.
-- **Another agent** has what the owner allowed it for a file, to read or to read and edit, until the owner takes it back. To an agent that may not read a definition the view does not exist.
+- **Another agent** has what the owner allowed it, file by file, until the owner takes it back. Allowed a source, it opens the view as a part: that source, the components that work on it alone, and its actions. It gets neither the definition nor anything of the other sources, and it does not revise, remove or reuse the view. An allowance for the definition's own file lets it read the whole view; it still does not revise it.
+- **An agent allowed nothing of a view** is told the view does not exist, whatever it asks.
 
-`permissions.desk_grants` keeps what an agent is allowed on one Desk file (`crates/lina-core/src/permissions/desk.rs`). A row names the commit that put the file at its path, so it holds for that file while its content moves on, and not for another file that takes the path, for a moved file, or for a view made from another. The core adds a row for each file it makes for an agent's view. Besides its rows, an agent reads the files of the goals it keeps.
+`permissions.desk_grants` keeps what an agent is allowed on one Desk file (`crates/lina-core/src/permissions/desk.rs`). A row is one allowance: it names the commit that put the file at its path, so it holds for that file while its content moves on, and not for another file that takes the path, for a moved file, or for a view made from another. Taking it back stamps the row with who and when, and a later allowance is a new row, so the table is also the record of every allowance. The core adds a row for each file it makes for an agent's view. Besides its rows, an agent reads the files of the goals it keeps.
+
+### The owner allows a file
+
+Three routes (`docs/api/permissions.yaml`), for a file of the inbox or of an area and never of the brain:
+
+- `GET /desk/access?repo=&path=` answers who may read or edit the file now, each with `by`: `owner`, `core` (a file the core made for a view of that agent) or `goal` (a result of a goal the agent keeps, which is no allowance). It also names the file that is at the path now (`file`).
+- `POST /desk/access/allow`, from an owner device, allows one agent to `read` or to `edit` one file. The request carries the `file` the screen showed: when another file took the path since, the answer is `409 file_replaced` and nothing is allowed. Asking for what is already in force changes nothing; another reach replaces it.
+- `POST /desk/access/revoke`, from an owner device, takes back what the agent was allowed at the path.
+
+Nothing is allowed by itself, and no agent asks for an allowance: the owner does it on a device.
 
 ## Calls
 

@@ -148,7 +148,7 @@ async fn run(desk: &Desk, args: &Value, call: &str) -> Result<Value, Value> {
         }
         "open" => {
             let opened = views::open(forge, &access, actor, &repos, id).await;
-            return opened.map(|view| view.answer()).map_err(refused);
+            return opened.map(|seen| seen.answer()).map_err(refused);
         }
         "revise" => {
             let revised =

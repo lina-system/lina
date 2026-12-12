@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use lina_core::forge::{Author, Change, Forge, Git};
 use lina_core::views::{
-    self, Access, Actor, Can, Edit, FileRef, Opened, Place, Refused, Shown, Write,
+    self, Access, Actor, Can, Edit, FileRef, Opened, Place, Refused, Seen, Shown, Write,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -138,7 +138,14 @@ impl Desk {
     ) -> Result<Opened, Refused> {
         views::make(&self.forge, &self.allowed, agent, place, definition).await
     }
+    /// The whole view, as a caller that may read its definition opens it.
     async fn open(&self, actor: Actor<'_>, id: &str) -> Result<Opened, Refused> {
+        match self.seen(actor, id).await? {
+            Seen::Whole(view) => Ok(view),
+            Seen::Part(part) => panic!("only a part of the view was opened: {part:?}"),
+        }
+    }
+    async fn seen(&self, actor: Actor<'_>, id: &str) -> Result<Seen, Refused> {
         views::open(&self.forge, &self.allowed, actor, &REPOS, id).await
     }
     async fn revise(
@@ -1067,4 +1074,104 @@ async fn a_saved_edit_sent_again_after_its_access_was_taken_back_answers_nothing
         Shown::Denied
     );
     assert_eq!(desk.commits(&data).len(), written);
+}
+
+#[tokio::test]
+async fn an_agent_allowed_one_source_alone_edits_it_and_gets_nothing_else_of_the_view() {
+    let desk = Desk::new("one_source");
+    let mut two = queue();
+    two["sources"]["log"] = json!({"kind": "records", "fields": {"line": {"type": "text"}}});
+    two["layout"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "history", "kind": "collection", "source": "log", "fields": [{"key": "line", "label": "Line"}]}));
+    two["actions"]["log"] = json!(["add"]);
+    let made = desk.make("alpha", &INBOX, &two).await.unwrap();
+    let (id, items, log) = (id_of(&made), bound(&made, "items"), bound(&made, "log"));
+    let beta = Actor::Agent("beta");
+    assert!(matches!(
+        desk.seen(beta, &id).await,
+        Err(Refused::UnknownView)
+    ));
+
+    // The owner allows beta the items, and neither the definition nor the log.
+    desk.allowed.allow("beta", &items, Can::Edit);
+    let Seen::Part(part) = desk.seen(beta, &id).await.unwrap() else {
+        panic!("beta was given the whole view");
+    };
+    assert_eq!(
+        (part.id.as_str(), part.title.as_str()),
+        (id.as_str(), "Review queue")
+    );
+    assert_eq!(part.sources.keys().collect::<Vec<_>>(), ["items"]);
+    assert_eq!(part.can["items"], ["read", "add", "set", "remove"]);
+    let kept: Vec<&str> = part.definition["layout"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, ["new_item", "queue"]);
+    let told = format!("{part:?}");
+    for hidden in ["log", "history", "view.json", "alpha"] {
+        assert!(!told.contains(hidden), "beta was told of {hidden}: {told}");
+    }
+
+    let Shown::Records { version, .. } = &part.sources["items"] else {
+        panic!("{part:?}");
+    };
+    let add = add(json!({"title": "Contract draft", "state": "waiting"}));
+    desk.edit(beta, &id, "items", version, "req-1", add.clone())
+        .await
+        .unwrap();
+    assert!(desk.bytes(&items).unwrap().contains("Contract draft"));
+
+    // What it was not allowed stays as if it were not there: the other source and the definition itself.
+    let (definition, logged) = (desk.bytes(&made.at), desk.bytes(&log));
+    let line = Edit::Add {
+        values: values(json!({"line": "beta was here"})),
+    };
+    assert!(matches!(
+        desk.edit(beta, &id, "log", version, "req-2", line).await,
+        Err(Refused::UnknownView)
+    ));
+    assert!(matches!(
+        desk.revise(beta, &made, &made.definition).await,
+        Err(Refused::UnknownView)
+    ));
+    assert!(matches!(
+        views::remove(&desk.forge, &desk.allowed, beta, &REPOS, &id, &made.version).await,
+        Err(Refused::UnknownView)
+    ));
+    assert!(matches!(
+        views::reuse(&desk.forge, &desk.allowed, "beta", &REPOS, &id, &INBOX).await,
+        Err(Refused::UnknownView)
+    ));
+    // An allowance to edit the definition's file is no way around it either: only its agent revises a view.
+    desk.allowed.allow("beta", &made.at, Can::Edit);
+    assert!(matches!(
+        desk.revise(beta, &made, &made.definition).await,
+        Err(Refused::NotAllowed { of: None })
+    ));
+    let mut over = queue();
+    over["sources"]["items"]["file"] = json!({"repo": made.at.repo, "path": made.at.path});
+    assert!(desk.make("beta", &INBOX, &over).await.is_err());
+    assert_eq!(
+        (desk.bytes(&made.at), desk.bytes(&log)),
+        (definition, logged)
+    );
+
+    // Taken back, the view is gone for beta, also for an edit from what it read before.
+    desk.allowed.revoke("beta", &made.at);
+    desk.allowed.revoke("beta", &items);
+    let stored = desk.bytes(&items);
+    assert!(matches!(
+        desk.seen(beta, &id).await,
+        Err(Refused::UnknownView)
+    ));
+    assert!(matches!(
+        desk.edit(beta, &id, "items", version, "req-1", add).await,
+        Err(Refused::UnknownView)
+    ));
+    assert_eq!(desk.bytes(&items), stored);
 }

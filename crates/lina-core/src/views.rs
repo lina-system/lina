@@ -154,6 +154,29 @@ impl Shown {
     }
 }
 
+impl Seen {
+    /// What the agent's tool answers for an opened view.
+    pub fn answer(&self) -> Value {
+        match self {
+            Seen::Whole(view) => view.answer(),
+            Seen::Part(part) => {
+                let sources: Map<String, Value> = part
+                    .sources
+                    .iter()
+                    .map(|(name, source)| (name.clone(), source.answer()))
+                    .collect();
+                json!({
+                    "id": part.id,
+                    "title": part.title,
+                    "part": part.definition,
+                    "sources": sources,
+                    "can": {"revise": false, "sources": part.can},
+                })
+            }
+        }
+    }
+}
+
 impl Opened {
     /// The view as `docs/api/goals.yaml` declares it, for the app and for the agent's tool alike.
     pub fn answer(&self) -> Value {
@@ -170,6 +193,25 @@ impl Opened {
             "can": {"revise": self.may_revise, "sources": self.can},
         })
     }
+}
+
+/// The view for an agent that was allowed some of its sources and not its definition: the parts of the definition
+/// about those sources, and nothing of the rest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub id: String,
+    pub title: String,
+    /// `sources`, `layout` and `actions`, cut down to the sources this caller may read.
+    pub definition: Value,
+    pub sources: BTreeMap<String, Shown>,
+    pub can: BTreeMap<String, Vec<String>>,
+}
+
+/// What a caller gets of a view it opens.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Seen {
+    Whole(Opened),
+    Part(Part),
 }
 
 /// Where a new view goes: the repository, and the goal whose folder holds it, if any.
@@ -355,6 +397,21 @@ enum Component {
         #[serde(default)]
         filter: bool,
     },
+}
+
+impl Component {
+    /// The sources this component works on.
+    fn sources(&self) -> Vec<&str> {
+        match self {
+            Component::Collection { source, .. }
+            | Component::Input { source, .. }
+            | Component::Status { source, .. } => vec![source],
+            Component::Choice { of, source, .. } | Component::Memo { of, source, .. } => {
+                vec![of, source]
+            }
+            Component::Preview { of, .. } => vec![of],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -676,11 +733,13 @@ fn hex(bytes: &[u8]) -> String {
 /// version of the bytes. So the version of one file never passes for another's: not for a file elsewhere with the
 /// same bytes, and not for one that later took its path with the same bytes.
 fn version_of(file: &FileRef, born: &str, content: &str) -> String {
+    format!("{}.{content}", file_id(file, born))
+}
+
+/// The name of a file itself, whatever its content: its path and the commit that put it there.
+pub fn file_id(file: &FileRef, born: &str) -> String {
     let named = format!("{}\0{}\0{born}", file.repo, file.path);
-    format!(
-        "{}.{content}",
-        hex(&artifacts::sha256(named.as_bytes())[..8])
-    )
+    hex(&artifacts::sha256(named.as_bytes())[..8])
 }
 
 fn version(file: &FileRef, now: &Kept) -> String {
@@ -752,6 +811,47 @@ async fn load(forge: &Git, repos: &[&str], id: &str) -> Result<Held, Refused> {
     Err(Refused::UnknownView)
 }
 
+/// The view cut down to the sources a caller may read: those sources, the components that work on them alone, and
+/// their actions. `None` when it may read none, so the view is not there for it.
+fn part(d: &Definition, (mut sources, can): Sources) -> Option<Part> {
+    for shown in sources.values_mut() {
+        if let Shown::Files(files) = shown {
+            files.retain(|file| file.version.is_some());
+        }
+    }
+    sources.retain(|_, shown| matches!(shown, Shown::Records { .. } | Shown::Files(_)));
+    if sources.is_empty() {
+        return None;
+    }
+    let mut cut = d.clone();
+    cut.sources.retain(|name, _| sources.contains_key(name));
+    for (name, source) in &mut cut.sources {
+        if let (Source::Files { files }, Shown::Files(shown)) = (source, &sources[name]) {
+            files.retain(|item| shown.iter().any(|file| file.id == item.id));
+        }
+    }
+    cut.actions.retain(|name, _| sources.contains_key(name));
+    cut.layout
+        .retain(|c| c.sources().iter().all(|name| sources.contains_key(*name)));
+    let collections: Vec<String> = cut
+        .layout
+        .iter()
+        .filter_map(|c| match c {
+            Component::Collection { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    cut.layout
+        .retain(|c| !matches!(c, Component::Status { of, .. } if !collections.contains(of)));
+    Some(Part {
+        definition: json!({"sources": cut.sources, "layout": cut.layout, "actions": cut.actions}),
+        id: cut.id,
+        title: cut.title,
+        sources,
+        can,
+    })
+}
+
 /// One view in a listing of the Desk's views.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Listed {
@@ -813,12 +913,15 @@ async fn may(access: &impl Access, actor: Actor<'_>, file: &FileRef, born: &str,
     }
 }
 
-async fn show(
+type Sources = (BTreeMap<String, Shown>, BTreeMap<String, Vec<String>>);
+
+/// Each source as this caller may see it now, and what the caller may do with it.
+async fn read_sources(
     forge: &Git,
     access: &impl Access,
     actor: Actor<'_>,
-    held: Held,
-) -> Result<Opened, Refused> {
+    held: &Held,
+) -> Result<Sources, Refused> {
     let (mut sources, mut can) = (BTreeMap::new(), BTreeMap::new());
     // Only who the view belongs to learns that a file is gone: to anyone else it is as any file it may not read.
     let gone = if actor.holds(&held.definition) {
@@ -884,6 +987,16 @@ async fn show(
             }
         }
     }
+    Ok((sources, can))
+}
+
+async fn show(
+    forge: &Git,
+    access: &impl Access,
+    actor: Actor<'_>,
+    held: Held,
+) -> Result<Opened, Refused> {
+    let (sources, can) = read_sources(forge, access, actor, &held).await?;
     Ok(Opened {
         may_revise: matches!(actor, Actor::Agent(agent) if agent == held.definition.owner),
         definition: serde_json::to_value(&held.definition).expect("a definition is plain JSON"),
@@ -1031,19 +1144,23 @@ pub async fn make(
     create(forge, access, agent, place.repo, definition).await
 }
 
-/// The view as this caller may see it now. A caller that may not read the definition learns nothing of it.
+/// The view as this caller may see it now: whole for a caller that may read its definition, and for an agent that
+/// was allowed some of its sources alone, the part about those. A caller with neither learns nothing of it.
 pub async fn open(
     forge: &Git,
     access: &impl Access,
     actor: Actor<'_>,
     repos: &[&str],
     id: &str,
-) -> Result<Opened, Refused> {
+) -> Result<Seen, Refused> {
     let held = load(forge, repos, id).await?;
-    if !may(access, actor, &held.at, &held.now.born, Can::Read).await {
-        return Err(Refused::UnknownView);
+    if may(access, actor, &held.at, &held.now.born, Can::Read).await {
+        return show(forge, access, actor, held).await.map(Seen::Whole);
     }
-    show(forge, access, actor, held).await
+    let sources = read_sources(forge, access, actor, &held).await?;
+    part(&held.definition, sources)
+        .map(Seen::Part)
+        .ok_or(Refused::UnknownView)
 }
 
 /// The owning agent alone, when it may still read its definition.
@@ -1168,15 +1285,29 @@ pub async fn edit(
     write: Write<'_>,
 ) -> Result<Saved, Refused> {
     let held = load(forge, repos, id).await?;
-    if !may(access, actor, &held.at, &held.now.born, Can::Read).await {
-        return Err(Refused::UnknownView);
-    }
     let (d, name) = (&held.definition, write.source);
+    let whole = may(access, actor, &held.at, &held.now.born, Can::Read).await;
+    let source = d.sources.get(name);
+    // To a caller that may not read the definition, a source it may not read is no more there than the view.
+    if !whole {
+        let read = match source {
+            Some(Source::Records {
+                file: Some(file), ..
+            }) => match current(forge, file).await? {
+                Some(now) => may(access, actor, file, &now.born, Can::Read).await,
+                None => false,
+            },
+            _ => false,
+        };
+        if !read {
+            return Err(Refused::UnknownView);
+        }
+    }
     let Some(Source::Records {
         file: Some(file),
         single,
         fields,
-    }) = d.sources.get(name)
+    }) = source
     else {
         return Err(unsupported(name, "not a records source of this view"));
     };

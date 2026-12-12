@@ -41,7 +41,7 @@ struct Served {
 
 impl Served {
     async fn start(name: &str) -> Self {
-        let db = db_init(name, &["alpha"]);
+        let db = db_init(name, &["alpha", "beta"]);
         let s = store(&db, 2).await;
         let root = tmp_dir(&format!("views-{name}"));
         let forge = root.join("forge");
@@ -114,19 +114,27 @@ impl Served {
         eq! { st, StatusCode::OK, "{view}" };
         view["sources"]["items"].clone()
     }
-    async fn edit(&self, from: Option<&str>, body: &Value) -> (StatusCode, Value) {
-        let r = api_req(
-            Method::POST,
-            &self.core,
-            "/desk/view/edit",
-            Some(TOKEN),
-            from,
-        )
-        .json(body)
-        .send()
-        .await
-        .unwrap();
+    async fn post(&self, path: &str, from: Option<&str>, body: &Value) -> (StatusCode, Value) {
+        let r = api_req(Method::POST, &self.core, path, Some(TOKEN), from)
+            .json(body)
+            .send()
+            .await
+            .unwrap();
         (r.status(), r.json().await.unwrap())
+    }
+    async fn edit(&self, from: Option<&str>, body: &Value) -> (StatusCode, Value) {
+        self.post("/desk/view/edit", from, body).await
+    }
+    /// Who is allowed the view's source now, as any device with the session token reads it.
+    async fn who(&self) -> Value {
+        let (st, who) = self
+            .get(&format!("/desk/access?repo=inbox&path={}", self.data))
+            .await;
+        eq! { st, StatusCode::OK, "{who}" };
+        who
+    }
+    fn allow(&self, shown: &Value, agent: &str, can: &str) -> Value {
+        json!({"repo": "inbox", "path": self.data, "file": shown["file"], "agent": agent, "can": can})
     }
     fn add(&self, base: &Value, request: &str, title: &str) -> Value {
         let values = json!({"title": title, "state": "waiting"});
@@ -281,4 +289,79 @@ async fn an_agent_binds_a_file_of_a_goal_it_keeps_once_the_run_is_accepted_and_n
     ok! { denied(make("beta").await), "an agent bound a file of a goal it does not keep" };
     let made = make("alpha").await.unwrap();
     eq! { made.can["notes"], ["read"] };
+}
+
+#[tokio::test]
+async fn the_owner_allows_the_file_its_screen_showed_to_one_agent_and_nothing_else() {
+    let d = Served::start("views_allow").await;
+    let owner = Some(OWNER_ADDRESS);
+    let to = "/desk/access/allow";
+    let shown = d.who().await;
+    let held = |who: &Value| -> Vec<(Value, Value, Value)> {
+        let agents = who["agents"].as_array().unwrap();
+        agents
+            .iter()
+            .map(|a| (a["agent"].clone(), a["can"].clone(), a["by"].clone()))
+            .collect()
+    };
+    eq! { held(&shown), [(json!("alpha"), json!("edit"), json!("core"))] };
+
+    // What is no file of the Desk, no agent, or no way to allow is refused, and so is any device but the owner's.
+    let mut brain = d.allow(&shown, "beta", "read");
+    brain["repo"] = json!("brain");
+    refused(&d.post(to, owner, &brain).await, 404, "unknown_repo");
+    let mut absent = d.allow(&shown, "beta", "read");
+    absent["path"] = json!("views/none.json");
+    refused(&d.post(to, owner, &absent).await, 404, "unknown_file");
+    refused(
+        &d.post(to, owner, &d.allow(&shown, "nobody", "read")).await,
+        404,
+        "unknown_agent",
+    );
+    refused(
+        &d.post(to, owner, &d.allow(&shown, "beta", "own")).await,
+        400,
+        "invalid_access",
+    );
+    for from in [Some(OTHER_ADDRESS), None] {
+        refused(
+            &d.post(to, from, &d.allow(&shown, "beta", "edit")).await,
+            403,
+            "not_owner_device",
+        );
+        let taken = json!({"repo": "inbox", "path": d.data, "agent": "alpha"});
+        refused(
+            &d.post("/desk/access/revoke", from, &taken).await,
+            403,
+            "not_owner_device",
+        );
+    }
+    eq! { d.who().await, shown };
+
+    // The request waits while the file is removed and another one is saved at its path with the same bytes: the
+    // owner allowed the file its screen showed, so nothing is allowed for the one that is there now. That file
+    // is also not the one the core made for alpha's view.
+    let bytes = d.git(&["show", &format!("HEAD:{}", d.data)]) + "\n";
+    d.outside(|dir| fs::remove_file(dir.join(&d.data)).unwrap());
+    d.outside(|dir| {
+        let file = dir.join(&d.data);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, &bytes).unwrap();
+    });
+    let late = d.post(to, owner, &d.allow(&shown, "beta", "edit")).await;
+    refused(&late, 409, "file_replaced");
+    let now = d.who().await;
+    ne! { now["file"], shown["file"] };
+    eq! { (&late.1["file"], held(&now)), (&now["file"], Vec::new()) };
+
+    // Asked for the file that is there now, the allowance holds; asked again it is still one; wider, it is wider.
+    for can in ["read", "read", "edit"] {
+        let (st, allowed) = d.post(to, owner, &d.allow(&now, "beta", can)).await;
+        eq! { (st, allowed), (StatusCode::OK, json!({"agent": "beta", "can": can})) };
+        eq! { held(&d.who().await), [(json!("beta"), json!(can), json!("owner"))] };
+    }
+    let entry = d.who().await["agents"][0].clone();
+    let mut told: Vec<&String> = entry.as_object().unwrap().keys().collect();
+    told.sort();
+    eq! { told, ["agent", "by", "can", "granted_at"] };
 }

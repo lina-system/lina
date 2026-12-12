@@ -358,6 +358,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "GET /desk/views" => to("/desk/views");
         "goals" "GET /desk/view" => to(format!("/desk/view?id={vid}")), to("/desk/view?id=view_000000000000");
         "goals" "POST /desk/view/edit" => with("/desk/view/edit", vedit("contract-1")), with("/desk/view/edit", vedit("contract-2"));
+        "permissions" "GET /desk/access" => to(format!("/desk/access?repo=inbox&path={dp}")), to("/desk/access?repo=inbox&path=none.md");
+        "permissions" "POST /desk/access/allow" => with("/desk/access/allow", json!({"repo": "inbox", "path": dp, "file": "another-file", "agent": "alpha", "can": "read"})), with("/desk/access/allow", json!({}));
+        "permissions" "POST /desk/access/revoke" => with("/desk/access/revoke", json!({"repo": "inbox", "path": dp, "agent": "alpha"})), with("/desk/access/revoke", json!({}));
         "goals" "POST /goals/items/{id}/area" => with(format!("/goals/items/{g}/area"), area.clone()), with(format!("/goals/items/{z}/area"), area);
         "platform" "GET /agents/{agent}/automations" => to("/agents/alpha/automations"), to("/agents/nobody/automations");
         "platform" "POST /agents/{agent}/automations/{id}/pause" => to(format!("/agents/alpha/automations/{y}/pause")), to(format!("/agents/beta/automations/{y}/pause"));

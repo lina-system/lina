@@ -5,8 +5,7 @@
 use std::process::Command;
 
 use lina_core::forge::{Author, Change, Forge as _, Git};
-use lina_core::permissions::desk::DeskAccess;
-use lina_core::views::{Can, FileRef};
+use lina_core::views::FileRef;
 
 use crate::common::*;
 
@@ -330,82 +329,123 @@ async fn a_view_over_files_that_exist_keeps_its_choice_and_its_access_rules_acro
     assert_eq!(reused["sources"]["notes"]["records"], json!([]));
     drop(core);
 
-    // The owner allows beta the definition to read and the notes to edit: beta adds a note and reads no mix.
-    let access = DeskAccess {
-        store: &s,
-        forge: &git,
-    };
-    let bound = |source: &str| {
-        serde_json::from_value::<FileRef>(made["definition"]["sources"][source]["file"].clone())
-            .unwrap()
-    };
+    // The owner allows beta the notes alone, from an owner device: not the definition, not a mix, not the choice.
+    let notes: FileRef =
+        serde_json::from_value(made["definition"]["sources"]["notes"]["file"].clone()).unwrap();
     let definition: FileRef = serde_json::from_value(made["at"].clone()).unwrap();
-    assert!(
-        access
-            .allow("beta", &definition, Can::Read, "owner-phone")
-            .await
-            .unwrap()
-    );
-    assert!(
-        access
-            .allow("beta", &bound("notes"), Can::Edit, "owner-phone")
-            .await
-            .unwrap()
-    );
+    let who = async |core: &Core, file: &FileRef| {
+        get_json(
+            core,
+            &format!("/desk/access?repo={}&path={}", file.repo, file.path),
+        )
+        .await
+    };
+    let allow = |file: &FileRef, shown: &Value, can: &str| json!({"repo": file.repo, "path": file.path, "file": shown["file"], "agent": "beta", "can": can});
     let note = |base: &Value, text: &str| json!({"do": "edit", "id": id, "source": "notes", "base": base, "change": {"add": {"values": {"item": "mix_1", "note": text}}}});
+    let mut renamed = made["definition"].clone();
+    renamed["title"] = json!("Mixes, by beta");
+    let revise = json!({"do": "revise", "id": id, "base": made["version"], "definition": renamed});
     let (core, m) = start(vec![
         view("call_open", json!({"do": "open", "id": id})),
         view(
             "call_note",
             note(&made["sources"]["notes"]["version"], "Warmer low end."),
         ),
+        view("call_revise", revise.clone()),
         view(
-            "call_revise",
-            json!({"do": "revise", "id": id, "base": made["version"], "definition": made["definition"]}),
+            "call_remove",
+            json!({"do": "remove", "id": id, "base": made["version"]}),
+        ),
+        view(
+            "call_copy",
+            json!({"do": "reuse", "id": id, "line": "Mine now."}),
         ),
         text("Noted."),
     ]);
+    let before = who(&core, &notes).await;
+    let held: Vec<(&Value, &Value, &Value)> = before["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (&a["agent"], &a["can"], &a["by"]))
+        .collect();
+    assert_eq!(held, [(&json!("alpha"), &json!("edit"), &json!("core"))]);
+    let (status, refused) = post_json(
+        &core,
+        "/desk/access/allow",
+        Some(&allow(&notes, &before, "edit")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (status, &refused["error"]["code"]),
+        (403, &json!("not_owner_device"))
+    );
+    assert_eq!(who(&core, &notes).await, before);
+    let (status, allowed) = post_json(
+        &core,
+        "/desk/access/allow",
+        Some(&allow(&notes, &before, "edit")),
+        true,
+    )
+    .await;
+    assert_eq!(
+        (status, allowed),
+        (200, json!({"agent": "beta", "can": "edit"}))
+    );
     talk_agent(&core, "beta", "Leave a note on the second mix.").await;
     let seen = tool_result(&results(&m), "call_open");
     assert_eq!(
+        seen["sources"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["notes"]
+    );
+    assert_eq!(
+        (&seen["part"]["layout"], &seen["can"]),
         (
-            &seen["sources"]["mixes"],
-            &seen["sources"]["pick"],
-            &seen["can"]["revise"]
-        ),
-        (
-            &json!({"state": "denied"}),
-            &json!({"state": "denied"}),
-            &json!(false)
+            &json!([]),
+            &json!({"revise": false, "sources": {"notes": ["read", "add", "set"]}})
         )
     );
+    let told = seen.to_string();
+    for hidden in ["mix-a.wav", "view.json", "pick", "definition", "alpha"] {
+        assert!(!told.contains(hidden), "beta was told of {hidden}: {told}");
+    }
     let noted = tool_result(&results(&m), "call_note");
     assert_eq!(noted["record"]["note"], "Warmer low end.");
-    assert!(
-        tool_result(&results(&m), "call_revise")["error"]
-            .as_str()
-            .unwrap()
-            .contains("only the agent a view belongs to")
-    );
+    // An allowance to edit a source is no way to the definition: beta revises, removes and copies nothing.
+    for call in ["call_revise", "call_remove", "call_copy"] {
+        assert_eq!(
+            tool_result(&results(&m), call),
+            json!({"error": "no view has this id"}),
+            "{call}"
+        );
+    }
     drop(core);
 
-    // The owner takes the notes back: beta's next edit writes nothing and learns nothing, and the note stays.
-    assert!(access.revoke("beta", &bound("notes")).await.unwrap());
+    // The owner takes the notes back: beta's next edit, from what it read before, writes nothing and learns
+    // nothing, and the note stays.
     let (core, m) = start(vec![
         view("call_late", note(&noted["version"], "Too bright.")),
         view("call_after", json!({"do": "open", "id": id})),
         text("I may not."),
     ]);
+    let taken = json!({"repo": notes.repo, "path": notes.path, "agent": "beta"});
+    for revoked in [true, false] {
+        let (status, answer) = post_json(&core, "/desk/access/revoke", Some(&taken), true).await;
+        assert_eq!((status, answer), (200, json!({"revoked": revoked})));
+    }
     talk_agent(&core, "beta", "Add another note.").await;
-    let late = tool_result(&results(&m), "call_late");
-    assert_eq!(
-        late,
-        json!({"error": "you are not allowed to do this with notes"})
-    );
-    assert_eq!(
-        tool_result(&results(&m), "call_after")["sources"]["notes"],
-        json!({"state": "denied"})
-    );
+    for call in ["call_late", "call_after"] {
+        assert_eq!(
+            tool_result(&results(&m), call),
+            json!({"error": "no view has this id"}),
+            "{call}"
+        );
+    }
     let shown = get_json(&core, &format!("/desk/view?id={id}")).await;
     assert_eq!(
         shown["sources"]["notes"]["records"],
@@ -414,5 +454,44 @@ async fn a_view_over_files_that_exist_keeps_its_choice_and_its_access_rules_acro
     assert_eq!(
         shown["sources"]["pick"]["records"],
         json!([{"id": "one", "chosen": "mix_1"}])
+    );
+    drop(core);
+
+    // Even allowed to edit the file of the definition itself, beta does not revise the view, and cannot write
+    // that file as a source of a view of its own. The definition stays as its agent left it.
+    let mut own = queue("Mine");
+    own["sources"]["items"]["file"] = json!({"repo": definition.repo, "path": definition.path});
+    let (core, m) = start(vec![
+        view("call_revise_again", revise),
+        view(
+            "call_own",
+            json!({"do": "make", "definition": own, "line": "A list of mine."}),
+        ),
+        text("I may not."),
+    ]);
+    let before = who(&core, &definition).await;
+    let (status, _) = post_json(
+        &core,
+        "/desk/access/allow",
+        Some(&allow(&definition, &before, "edit")),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200);
+    talk_agent(&core, "beta", "Rename the view.").await;
+    assert_eq!(
+        tool_result(&results(&m), "call_revise_again"),
+        json!({"error": "only the agent a view belongs to revises or removes it"})
+    );
+    assert!(
+        tool_result(&results(&m), "call_own")["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid")
+    );
+    let shown = get_json(&core, &format!("/desk/view?id={id}")).await;
+    assert_eq!(
+        (&shown["version"], &shown["definition"]["title"]),
+        (&made["version"], &json!("Mix comparison"))
     );
 }
