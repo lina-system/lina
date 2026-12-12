@@ -24,8 +24,22 @@ def iso(line):
 
 
 counts = []
+pending, kind_of, first_webkit = None, {}, None
 for line in open(raw, errors="replace"):
     t = iso(line)
+    if "<launching>" in line and t:
+        low = line.lower()
+        pending = "webkit" if "webkit" in low else "chromium" if "chrom" in low else "other"
+        events.append((t, f"BROWSER {pending} launching"))
+    m = re.search(r"<launched> pid=(\d+)", line)
+    if m:
+        kind_of[m[1]] = pending
+    m = re.search(r"\[pid=(\d+)\].*<process did exit", line)
+    if m and t:
+        events.append((t, f"BROWSER {kind_of.get(m[1], 'other')} exited"))
+    m = re.match(r"\[(\d+)/(\d+)\] \[([a-z-]+)\]", line)
+    if m and m[3] == "layout-webkit" and first_webkit is None:
+        first_webkit = f"ORDER first layout-webkit test is {m[1]} of {m[2]}, after {int(m[1]) - 1} tests"
     m = re.search(r"\b(GPU|Web|Network)ProcessProxy::didBecomeUnresponsive", line)
     if m and m[1] in KINDS and t:
         events.append((t, f"PROC kind={m[1]} event=unresponsive"))
@@ -63,5 +77,6 @@ for line in open(sample):
 
 for t, e in sorted(events):
     print(f"{rel(t)} {e}")
+print(first_webkit or "ORDER no layout-webkit test seen")
 print("SUMMARY " + ", ".join(counts))
 print(f"SUMMARY GPU processes seen: {sum(1 for _, e in events if e == 'GPUPROC started')}")
