@@ -6,6 +6,7 @@ mod events;
 pub mod forge;
 pub mod goals;
 mod host;
+pub mod kits;
 pub mod large_files;
 pub mod memory;
 pub mod model;
