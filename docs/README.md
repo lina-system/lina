@@ -12,7 +12,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 ## Client-core UX contract
 
-- **Primary:** [docs/design/cards.md](design/cards.md), [docs/design/chat.md](design/chat.md)
+- **Primary:** [docs/design/cards.md](design/cards.md), [docs/design/chat.md](design/chat.md), [docs/design/web-app.md](design/web-app.md)
 - **Supplementary:** [docs/core/goals.md#questions-nobody-answers](core/goals.md#questions-nobody-answers), [docs/core/talk.md](core/talk.md), [docs/core/README.md#telegram-bridge-lina-telegram](core/README.md#telegram-bridge-lina-telegram), [docs/api/talk.yaml](api/talk.yaml), [docs/api/goals.yaml](api/goals.yaml), [docs/api/world.yaml](api/world.yaml), [docs/api/permissions.yaml](api/permissions.yaml), [docs/api/platform.yaml](api/platform.yaml)
 - Visual card and chat layout rules in `docs/design/`; core-side completion, unanswered-question, kind-label, and input-normalization contracts in `docs/core/` and `docs/api/`.
 
