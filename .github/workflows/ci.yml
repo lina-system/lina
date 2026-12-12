@@ -115,6 +115,9 @@ jobs:
       - name: Agent-facing text is short and names files that exist
         run: bash scripts/ci/check_agent_text.sh
 
+      - name: Architecture sections and detailed docs stay linked
+        run: python3 scripts/ci/check_arch_doc_links.py
+
       - name: Every inherited source has a row and a notice
         run: python3 scripts/ci/check_ported_notices.py
 
