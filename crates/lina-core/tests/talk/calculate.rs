@@ -154,7 +154,10 @@ async fn a_chained_calculation_keeps_each_source_and_loses_an_invalid_span() {
         note.published_on.is_none() && note.period_start.is_none() && note.period_end.is_none()
     );
     assert!(!note.read_at.is_empty() && !report.read_at.is_empty());
-    assert_eq!(calc.inputs[1].sources, [note.clone()]);
+    assert_eq!(
+        calc.inputs[1].sources.as_slice(),
+        std::slice::from_ref(note)
+    );
     assert_eq!(
         calc.compare_printed(&parse_quantity("4", "").unwrap()),
         Some(Comparison::Matched)
