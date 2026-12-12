@@ -7,6 +7,8 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "node_suite/activity.rs"]
+mod activity;
 #[path = "node_suite/button.rs"]
 mod button;
 #[cfg(target_os = "linux")]

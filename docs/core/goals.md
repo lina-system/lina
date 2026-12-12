@@ -64,6 +64,16 @@ Never answered from the record: a `todo_open` the agent marks as another decisio
 - **Linked goals (agent delegation).** Planning a non-`code` task with `agent` atomically opens a linked `goals.goals` row (`task_id`) owned by that agent, posts its card in the taking agent's conversation, sets the parent goal `waiting`, propagates `done`/`stopped` back on commit, and stops linked goals when the parent stops.
 - **Completion notice.** When a non-linked goal reaches `done` (or non-owner `stopped` within 24h), the core queues one conversation summary turn linking verified Desk files and reports. A core with a Forge queues it only once every proven or accepted run of the goal has its files committed to the Desk, so the turn never points at a file the Desk lacks; while a commit keeps failing the end is held and the `desk_failing` notice ([storage.md](storage.md)) says the files are not saved yet. An end held past the 24h is told within 24h of the commit that saved its last file (`goals.artifacts.committed_at`), whether a commit failed first or the core was stopped. A core without a Forge has no Desk to wait for and queues the turn at once.
 
+## Run activity
+
+The app reads `GET /api/lina/runs/{run}/activity?after=0` with its app token. The response is an array in increasing `seq` order. An existing run starts with `[]`. An unknown run returns 404. Each row has a sequence number, a `kind`, its `data` and `at` in Unix seconds. The [activity schema](../api/goals.yaml) lists the fields for each kind.
+
+Use the highest `seq` received as `after` on the next request. Keep the latest `text` for each `data.message`. A newer row replaces the earlier text, so sequence numbers in the response can skip. A `usage` row gives the running total for one model. Each subagent belongs to its parent run. It gets no separate task or run. Its `start` row and terminal `end` or `failed` row share the same `id`. When a model is unavailable, `retry` keeps the running subagent's `id`. When the lead assigns the part again, `retry` comes before `start` with the new `id`. Its `from` field names the model requested for the first attempt. Keep both rows in sequence order. Model IDs describe requests and do not establish which model served them.
+
+When activity changes, the core sends a Goals event with `kind` set to `run` and `id` set to the run ID. Activity updates for a run share at most one event per second. The task view includes a short `line` for the run. After five minutes without activity, the line says how long the run has been quiet. A quiet run keeps its claim under the usual lease rules.
+
+An `end` row can carry a branch, pull request, files, pictures and numbers with their sources. The core checks the result separately. An activity row cannot approve work or change the run state.
+
 ## Run verification (`RESULT.md`)
 
 `verify::drive` (`crates/lina-core/src/goals/verify.rs`) verifies `checking` runs at startup, on `POST /api/lina/node/runs/{run}/end`, and every 10s via guarded `run_check` transitions:

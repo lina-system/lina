@@ -1,0 +1,262 @@
+//! A run's live view. Only the run state machine can finish a run or verify its result.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::{Claim, Kind, RunId, event, exec, exists, lock, query_col, query_opt_col};
+pub mod privacy;
+use crate::store::{self, Store, StoreError, Transaction};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    pub seq: i64,
+    pub at: i64,
+    #[serde(flatten)]
+    pub activity: Activity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubagentState {
+    Start,
+    End,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryReason {
+    Unavailable,
+    CheckFailed,
+    LowConfidence,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Number {
+    pub value: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "lowercase",
+    deny_unknown_fields
+)]
+pub enum Activity {
+    Step {
+        id: String,
+        name: String,
+        phase: Phase,
+        intent: Option<String>,
+        failed: Option<bool>,
+    },
+    File {
+        path: String,
+        added: u64,
+        removed: u64,
+    },
+    Command {
+        command: String,
+        exit_code: Option<i32>,
+        tail: Vec<String>,
+    },
+    Test {
+        passed: u64,
+        failed: u64,
+    },
+    Source {
+        title: String,
+        address: String,
+        read_at: i64,
+    },
+    Subagent {
+        id: String,
+        agent: String,
+        state: SubagentState,
+        model: String,
+        tokens: u64,
+    },
+    Retry {
+        id: String,
+        from: String,
+        to: String,
+        reason: RetryReason,
+    },
+    Text {
+        message: String,
+        text: String,
+    },
+    Usage {
+        model: String,
+        tokens: u64,
+    },
+    End {
+        pull_request: Option<String>,
+        branch: Option<String>,
+        files: Vec<String>,
+        pictures: Vec<String>,
+        numbers: Vec<Number>,
+    },
+}
+
+impl Activity {
+    fn progress(&self) -> Option<String> {
+        Some(match self {
+            Self::File { added, removed, .. } => {
+                format!("Changed a file with {added} lines added and {removed} removed.")
+            }
+            Self::Test { passed, failed } => format!("{passed} tests passed and {failed} failed."),
+            Self::Command {
+                exit_code: Some(0), ..
+            } => "A command finished successfully.".into(),
+            Self::Command {
+                exit_code: Some(_), ..
+            } => "A command failed.".into(),
+            Self::Command { .. } => "Running a command.".into(),
+            Self::Source { .. } => "Read a source.".into(),
+            Self::Retry { .. } => "Trying again with another model.".into(),
+            Self::Step {
+                failed: Some(true), ..
+            } => "A step failed.".into(),
+            Self::Step {
+                phase: Phase::End, ..
+            } => "Finished a step.".into(),
+            Self::Step { .. }
+            | Self::Text { .. }
+            | Self::Usage { .. }
+            | Self::Subagent { .. }
+            | Self::End { .. } => return None,
+        })
+    }
+}
+
+pub(crate) enum Append {
+    Accepted,
+    Stale,
+    Invalid,
+}
+
+const INSERT: &str = "INSERT INTO goals.run_activity (run_id, seq, kind, data, at)
+    SELECT DISTINCT ON (kind, CASE WHEN kind = 'text' THEN data->>'message' ELSE seq::text END)
+        $1, seq, kind, data, to_timestamp(at)
+    FROM jsonb_to_recordset($2) AS incoming(seq bigint, kind text, data jsonb, at bigint)
+    ORDER BY kind, CASE WHEN kind = 'text' THEN data->>'message' ELSE seq::text END, seq DESC
+    ON CONFLICT (run_id, (data->>'message')) WHERE kind = 'text'
+    DO UPDATE SET seq = excluded.seq, at = excluded.at, data = excluded.data";
+
+pub(crate) async fn cursor(tx: &Transaction<'_>, run: RunId) -> Result<i64, StoreError> {
+    query_col(
+        tx,
+        "SELECT coalesce(max(seq), 0) FROM goals.run_activity WHERE run_id = $1",
+        &[&run.0],
+    )
+    .await
+}
+
+pub(crate) async fn usage(tx: &Transaction<'_>, run: RunId) -> Result<Value, StoreError> {
+    query_col(
+        tx,
+        "SELECT coalesce(jsonb_object_agg(model, tokens), '{}'::jsonb) FROM (
+        SELECT DISTINCT ON (data->>'model') data->>'model' AS model, data->'tokens' AS tokens
+        FROM goals.run_activity WHERE run_id = $1 AND kind = 'usage'
+        ORDER BY data->>'model', seq DESC) latest",
+        &[&run.0],
+    )
+    .await
+}
+
+fn mask(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = privacy::masked(text),
+        Value::Array(items) => items.iter_mut().for_each(mask),
+        Value::Object(fields) => fields.values_mut().for_each(mask),
+        _ => (),
+    }
+}
+
+pub(crate) async fn append(
+    tx: &Transaction<'_>,
+    run: RunId,
+    node: Uuid,
+    claim: Claim,
+    lines: &[Line],
+) -> Result<Append, StoreError> {
+    if !exists(tx, "SELECT FROM goals.runs WHERE run_id = $1 AND node_id = $2 AND claim = $3 AND state = 'running' FOR UPDATE",
+        &[&run.0, &node, &claim.0]).await? {
+        return Ok(Append::Stale);
+    }
+    let last = cursor(tx, run).await?;
+    let replayed = lines.partition_point(|line| line.seq <= last);
+    let fresh = &lines[replayed..];
+    let Some(first) = fresh.first() else {
+        return Ok(Append::Accepted);
+    };
+    if first.seq != last + 1 {
+        return Ok(Append::Invalid);
+    }
+    let mut rows = serde_json::to_value(fresh).expect("activity rows serialize");
+    mask(&mut rows);
+    exec(tx, INSERT, &[&run.0, &rows]).await?;
+    let progress = fresh.iter().rev().find_map(|line| line.activity.progress());
+    exec(tx, "UPDATE goals.runs SET activity_at = clock_timestamp(),
+        line = coalesce($2, nullif(line, 'No activity for five minutes.'), 'Working.') WHERE run_id = $1",
+        &[&run.0, &progress]).await?;
+    Ok(Append::Accepted)
+}
+
+pub(crate) async fn after(
+    tx: &Transaction<'_>,
+    run: RunId,
+    after: i64,
+) -> Result<Option<Value>, StoreError> {
+    query_opt_col(
+        tx,
+        "SELECT coalesce((SELECT jsonb_agg(jsonb_build_object(
+        'seq', seq, 'kind', kind, 'data', data, 'at', extract(epoch FROM at)::bigint) ORDER BY seq)
+        FROM goals.run_activity WHERE run_id = $1 AND seq > $2), '[]'::jsonb)
+        FROM goals.runs WHERE run_id = $1",
+        &[&run.0, &after],
+    )
+    .await
+}
+
+const PENDING_OR_STALLED: &str = "UPDATE goals.runs SET activity_notified_at = clock_timestamp(),
+    line = CASE WHEN greatest(activity_at, state_at) <= now() - interval '5 minutes'
+        THEN 'No activity for five minutes.' ELSE line END
+    WHERE state = 'running' AND (activity_notified_at IS NULL OR activity_notified_at <= now() - interval '1 second')
+      AND (activity_at > coalesce(activity_notified_at, '-infinity') OR
+        ((activity_at IS NOT NULL OR tool = 'lina-engine') AND greatest(activity_at, state_at) <= now() - interval '5 minutes' AND line IS DISTINCT FROM 'No activity for five minutes.'))
+    RETURNING run_id";
+
+pub(crate) async fn notifications(store: Store, changed: std::sync::Arc<tokio::sync::Notify>) {
+    use std::time::Duration;
+    loop {
+        if let Err(error) = store.shared(async |tx| notify(tx).await).await {
+            store::report(&error);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::select! {
+            _ = changed.notified() => {},
+            _ = tokio::time::sleep(Duration::from_secs(9)) => {},
+        }
+    }
+}
+
+async fn notify(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    lock(tx).await?;
+    for row in tx.query(PENDING_OR_STALLED, &[]).await? {
+        event(tx, Kind::Run, row.get(0)).await?;
+    }
+    Ok(())
+}

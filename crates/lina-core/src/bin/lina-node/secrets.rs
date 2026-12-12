@@ -65,34 +65,40 @@ pub fn brief_note(secrets: &[Handed]) -> String {
     note
 }
 
-pub fn mask(secrets: &[Handed]) -> Exact {
+pub fn printed(value: &[u8]) -> Vec<Vec<u8>> {
     let mut values = Vec::new();
-    for handed in secrets {
-        let label = format!("[secret {}]", handed.env).into_bytes();
-        let mut printed = vec![handed.value.as_slice()];
-        let lines: Vec<&[u8]> = handed.value.split(|&b| b == b'\n').collect();
-        if lines.len() > 1 {
-            printed.extend(
-                lines
-                    .into_iter()
-                    .filter(|l| String::from_utf8_lossy(l).chars().count() >= LINE_MIN),
-            );
-        }
-        for text in printed {
-            if let Some(esc) = std::str::from_utf8(text)
-                .ok()
-                .and_then(|s| serde_json::to_string(s).ok())
-                .and_then(|q| {
-                    let inner = &q.as_bytes()[1..q.len() - 1];
-                    (inner != text).then(|| inner.to_vec())
-                })
-            {
-                values.push((esc, label.clone()));
-            }
-            values.push((text.to_vec(), label.clone()));
-        }
+    let mut printed = vec![value];
+    let lines: Vec<&[u8]> = value.split(|&b| b == b'\n').collect();
+    if lines.len() > 1 {
+        printed.extend(
+            lines
+                .into_iter()
+                .filter(|l| String::from_utf8_lossy(l).chars().count() >= LINE_MIN),
+        );
     }
-    Exact::labelled(values)
+    for text in printed {
+        if let Some(esc) = std::str::from_utf8(text)
+            .ok()
+            .and_then(|s| serde_json::to_string(s).ok())
+            .and_then(|q| {
+                let inner = &q.as_bytes()[1..q.len() - 1];
+                (inner != text).then(|| inner.to_vec())
+            })
+        {
+            values.push(esc);
+        }
+        values.push(text.to_vec());
+    }
+    values
+}
+
+pub fn mask(secrets: &[Handed]) -> Exact {
+    Exact::labelled(secrets.iter().flat_map(|handed| {
+        let label = format!("[secret {}]", handed.env).into_bytes();
+        printed(&handed.value)
+            .into_iter()
+            .map(move |value| (value, label.clone()))
+    }))
 }
 
 pub fn masked(secrets: &[Handed], line: &str) -> String {
