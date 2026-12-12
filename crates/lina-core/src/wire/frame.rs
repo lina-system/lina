@@ -223,8 +223,10 @@ pub enum ToEngine {
     },
     /// Pause before the next model request and emit `held`; dropped if the turn settles first.
     Hold,
-    ToolResult { id: String, text: String, is_error: bool },
-    Verdict { id: String, #[serde(flatten)] verdict: Verdict },
+    /// `note` is the core's own text after the result, as a part of its own.
+    ToolResult { id: String, text: String, is_error: bool, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
+    /// `note` follows the result of an allowed call.
+    Verdict { id: String, #[serde(flatten)] verdict: Verdict, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
     Masked { id: String, texts: Vec<String> },
 }
 
@@ -255,6 +257,20 @@ pub struct Ask {
     pub targets: Option<Vec<String>>,
     pub server: Option<String>,
     /// Asked for a subagent the `task` tool started (crate::talk::subagent).
+    #[serde(default)]
+    pub subagent: bool,
+    /// Asks about the files a running search found, not about a call: the count of repeats leaves it out.
+    #[serde(default)]
+    pub search: bool,
+}
+
+/// A call that failed before any gate asked about it (an unknown tool, arguments its schema refused).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Unasked {
+    pub call: String,
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: Value,
     #[serde(default)]
     pub subagent: bool,
 }
@@ -390,6 +406,7 @@ pub enum FromEngine {
     Rewrite { from: u64, lines: Vec<String>, size: u64 },
     ToolCall(Call),
     Ask(Ask),
+    Unasked(Unasked),
     /// `quote` marks outside texts (lina#575). `files` are where the texts came from (a read's file, the files a
     /// search shows), which the core reads itself into `held` before the session masks the texts (lina#297).
     Mask {
@@ -423,8 +440,8 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 12] = [
-        "hello", "line", "rewrite", "tool_call", "ask", "mask",
+    const KNOWN: [&str; 13] = [
+        "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
         "piece", "usage", "read", "settled", "held", "error",
     ];
     if line.len() > FRAME_LIMIT {
@@ -444,6 +461,14 @@ pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unasked_call_and_a_search_ask_decode() {
+        let Ok(FromEngine::Unasked(u)) = decode(br#"{"type":"unasked","call":"c1","tool":"nope","arguments":{"x":1},"subagent":true}"#) else { panic!("unasked"); };
+        assert!(u.tool == "nope" && u.arguments == serde_json::json!({"x": 1}) && u.subagent);
+        let Ok(FromEngine::Ask(ask)) = decode(br#"{"type":"ask","id":"a1","call":"c1","tool":"grep","arguments":{},"tier":"read","targets":["/x"],"search":true}"#) else { panic!("search ask"); };
+        assert!(ask.search && !ask.subagent);
+    }
 
     #[test]
     fn secrets_hidden_from_debug_and_ask_decodes() {

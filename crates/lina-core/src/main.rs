@@ -59,7 +59,6 @@ const USAGE: &str = "usage: lina-core --version
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
                        [--app <web app folder>] [--forge <git url with {repo}>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
-                       [--owner-agents <a,b>]
                        [--owner-devices <a,b>] [--owner-login <login>]
                        [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>]
@@ -118,6 +117,8 @@ enum Error {
     Voice(#[from] VoiceError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    HalfOwner(#[from] lina_core::serve::HalfOwner),
 }
 
 fn owner_config() -> Result<Config, Error> {
@@ -303,12 +304,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
-    let mut owner = Owner {
-        agents: vec![],
-        devices: vec![],
-        login: String::new(),
-        tailscale: "tailscale".into(),
-    };
+    let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
+    let mut tailscale = "tailscale".to_owned();
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
     parse_pairs(flags, |flag, value| {
         match flag {
@@ -330,12 +327,11 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .ok_or(Error::Usage)?;
             }
             "--listen" => listen = Some(value),
-            "--owner-agents" => owner.agents = names(value),
-            "--owner-devices" => owner.devices = names(value),
-            "--owner-login" => value.clone_into(&mut owner.login),
+            "--owner-devices" => owner_devices = names(value),
+            "--owner-login" => value.clone_into(&mut owner_login),
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
-            "--tailscale" => value.clone_into(&mut owner.tailscale),
+            "--tailscale" => value.clone_into(&mut tailscale),
             "--ticket-life" => ticket_life = secs(value)?,
             "--tool-limit" => tool_limit = secs(value)?,
             _ => return Err(Error::Usage),
@@ -343,6 +339,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
+    let local = owner_login.is_empty() && owner_devices.is_empty();
+    let owner = Owner::new(owner_login, owner_devices, tailscale)?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
         && !Path::new(folder).join("index.html").is_file()
@@ -361,6 +359,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "no --forge: the files of runs stay staged and the Desk answers 502 forge_error",
         ),
         (spool.is_none(), "no --spool: the keep job stores nothing"),
+        (
+            local,
+            "no --owner-login and --owner-devices: the app talks and reads, and every owner-only change is refused",
+        ),
     ] {
         if absent {
             eprintln!("lina-core: {msg}");
