@@ -89,6 +89,17 @@ All spacing is on an 8 px scale.
 - Its two buttons split the card's width.
 - Once answered, the approval is drawn settled in the turn where it was asked.
 
+## Sending
+
+- A sent message shows no delivery line. Nothing is drawn under it while it goes out except that it is a little fainter,
+  and nothing after: a message that was sent looks the same as one from the history.
+- Only a send nobody answered is marked. It stays in the thread where it was sent, with a short grey line, `보내지 못함`,
+  and a text button, `다시 보내기`, under it at the right edge, 44 px tall. Nothing goes back into the field, which stays
+  free for the next message. A refusal by the core is no such mark: it is the red line, and the words return to the field.
+- Sending again posts the same message with the same id, so a message that had arrived is never posted twice, and the
+  message shows once.
+- A card a message started is drawn under that message, before the reply.
+
 ## Back to the latest
 
 - When the owner has scrolled up, a round button returns to the newest message and counts what arrived meanwhile.
