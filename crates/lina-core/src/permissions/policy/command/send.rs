@@ -22,6 +22,8 @@ pub(super) struct Word {
 
 /// Curl's short options that take a value; the rest of a cluster after one is that value.
 const CURL_SHORT_VALUES: &str = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
+/// Wget's, from `wget --help`. None of them sends a body.
+const WGET_SHORT_VALUES: &str = "aABDeiIlOoPQRtTUwX";
 
 /// The long options that take their value as the next word: curl's from `curl --help all` (with the ones newer releases
 /// add), wget's from its manual.
@@ -131,8 +133,12 @@ pub(super) fn sends(program: Program, args: &str) -> bool {
                 };
                 found |= asks(program, name, &value);
             }
-        } else {
-            may_be_value = true;
+        } else if raw[1..]
+            .char_indices()
+            .find(|(_, c)| WGET_SHORT_VALUES.contains(*c))
+            .is_some_and(|(i, c)| i + c.len_utf8() == raw.len() - 1)
+        {
+            next();
         }
     }
     found
