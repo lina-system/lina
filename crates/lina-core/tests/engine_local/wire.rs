@@ -98,6 +98,7 @@ fn core_frame(kind: &str) -> ToEngine {
         "stop" => ToEngine::Stop,
         "retry" => ToEngine::Retry {
             images: Some(false),
+            may_end_empty: false,
         },
         "hold" => ToEngine::Hold,
         "tool_result" => ToEngine::ToolResult {

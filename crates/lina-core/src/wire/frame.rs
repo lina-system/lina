@@ -189,7 +189,11 @@ pub enum ToEngine {
     },
     Stop,
     /// `false` drops image parts from this and all later requests of the session.
-    Retry { #[serde(skip_serializing_if = "Option::is_none")] images: Option<bool> },
+    Retry {
+        #[serde(skip_serializing_if = "Option::is_none")] images: Option<bool>,
+        /// As on `say`: a turn run again on a fresh engine may still end with no words.
+        #[serde(skip_serializing_if = "std::ops::Not::not")] may_end_empty: bool,
+    },
     /// Pause before the next model request and emit `held`; dropped if the turn settles first.
     Hold,
     ToolResult { id: String, text: String, is_error: bool },

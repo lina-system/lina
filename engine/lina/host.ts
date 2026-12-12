@@ -183,7 +183,7 @@ export class Engine {
 		const failure = this.#failure, reopened = this.#turnCount === 0, id = this.#start();
 		const nothing = () => this.#failed(id, "there is no failed turn to run again", failure);
 		if (!failure && !reopened) return nothing();
-		this.#session.retry({ replayTools: false })
+		this.#session.retry({ replayTools: false, acceptTerminalEmptyStop: frame.may_end_empty })
 			.then(async started => { if (started) await this.#session.waitForIdle(); if (!this.#agentStarted) nothing(); })
 			.catch(error => { logger.error("lina: the retry did not run", { error: String(error) }); nothing(); });
 	}

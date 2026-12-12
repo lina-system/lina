@@ -912,7 +912,7 @@ impl<'a> Conversing<'a, '_> {
                 },
                 () = tokio::time::sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
                     again = None;
-                    self.handle.retry();
+                    self.retry(false);
                     pending += 1;
                 }
                 covered = length.covered() => {
@@ -1001,7 +1001,7 @@ impl<'a> Conversing<'a, '_> {
                             self.services.model.refuse(&self.setup.model);
                         }
                         if course == Course::Running && pending == 0 && retries.without_images(&outcome) {
-                            self.handle.retry_without_images();
+                            self.retry(true);
                             pending += 1;
                         } else if course == Course::Running && pending == 0 && let Some(wait) = retries.wait(&outcome) {
                             again = Some(Instant::now() + wait);
@@ -1117,6 +1117,18 @@ impl<'a> Conversing<'a, '_> {
         Ok(true)
     }
 
+    /// Runs the turn again, on this engine or a fresh one; a turn that may end without a reply still may (lina#599).
+    fn retry(&self, without_images: bool) {
+        if self.setup.awaiting {
+            self.handle.may_end_empty();
+        }
+        if without_images {
+            self.handle.retry_without_images();
+        } else {
+            self.handle.retry();
+        }
+    }
+
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
         let mut heard = compact::heard(self.services, self.turn, self.base)
             .await
@@ -1130,11 +1142,7 @@ impl<'a> Conversing<'a, '_> {
             self.base,
         )
         .await?;
-        if stripped {
-            self.handle.retry_without_images();
-        } else {
-            self.handle.retry();
-        }
+        self.retry(stripped);
         let mut said = 1;
         for steer in &self.steered {
             if !take_heard(&mut heard, &steer.text) {

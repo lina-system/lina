@@ -30,7 +30,7 @@ export interface OpenFrame {
 }
 
 export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[]; may_end_empty?: boolean }
-export interface RetryFrame { type: "retry"; images?: false }
+export interface RetryFrame { type: "retry"; images?: false; may_end_empty?: boolean }
 export interface ToolResultFrame { type: "tool_result"; id: string; text: string; is_error: boolean }
 export interface VerdictFrame { type: "verdict"; id: string; verdict: "allow" | "block"; reason?: string }
 export interface MaskedFrame { type: "masked"; id: string; texts: string[] }
@@ -158,10 +158,11 @@ export function parseCoreFrame(line: string): CoreFrame {
 			return { type: "say", text: str(frame, "text"), when, notes: opt(frame, "notes", isString, "a string"), images: imagesField(frame), may_end_empty: opt(frame, "may_end_empty", isBool, "a boolean") };
 		}
 		case "stop": case "hold": return { type: frame.type };
-		case "retry":
-			if (frame.images === undefined) return { type: "retry" };
-			if (frame.images !== false) throw malformed("retry", `"images" is false when present`);
-			return { type: "retry", images: false };
+		case "retry": {
+			if (frame.images !== undefined && frame.images !== false) throw malformed("retry", `"images" is false when present`);
+			const may_end_empty = opt(frame, "may_end_empty", isBool, "a boolean");
+			return { type: "retry", ...(frame.images === false && { images: false as const }), ...(may_end_empty !== undefined && { may_end_empty }) };
+		}
 		case "tool_result": return { type: "tool_result", id: str(frame, "id"), text: str(frame, "text"), is_error: bool(frame, "is_error") };
 		case "verdict": {
 			const verdict = str(frame, "verdict");

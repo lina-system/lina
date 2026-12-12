@@ -144,7 +144,7 @@ pub struct Session {
     asks: BTreeSet<String>,
     /// Values from `open.env`, longest first so longer secrets are masked before substrings.
     given: Vec<String>,
-    /// The next say may end its turn with no words ([`Self::may_end_empty`]).
+    /// The next say or retry may end its turn with no words ([`Self::may_end_empty`]).
     empty_ok: bool,
 }
 
@@ -239,14 +239,18 @@ impl Session {
         self.turn(ToEngine::Say { text, images, when, notes, may_end_empty })
     }
 
-    /// The turn the next say opens may end with no words; any later say does not.
+    /// The turn the next say or retry opens may end with no words; any later one does not.
     pub fn may_end_empty(&mut self) -> Vec<Act> {
         self.empty_ok = true;
         Vec::new()
     }
 
     pub fn retry(&mut self, images: Option<bool>) -> Vec<Act> {
-        self.turn(ToEngine::Retry { images })
+        let may_end_empty = mem::take(&mut self.empty_ok);
+        self.turn(ToEngine::Retry {
+            images,
+            may_end_empty,
+        })
     }
 
     #[rustfmt::skip]
@@ -344,8 +348,15 @@ mod tests {
         let (mut s, _) = Session::start(open(), vec!["stored".into()]);
         assert!(s.retry(None).is_empty());
         let acts = s.frame(FromEngine::Hello { version: VERSION });
-        assert!(matches!(acts[..], [Act::Disarm, Act::Send(ToEngine::Line { .. }), Act::Send(ToEngine::Open { .. }), Act::Send(ToEngine::Retry { images: None })]));
+        assert!(matches!(acts[..], [Act::Disarm, Act::Send(ToEngine::Line { .. }), Act::Send(ToEngine::Open { .. }), Act::Send(ToEngine::Retry { images: None, may_end_empty: false })]));
         assert_eq!(s.stop().len(), 2);
+
+        // A turn that may end empty keeps that when it runs again on a fresh engine (lina#599).
+        let (mut s, _) = Session::start(open(), vec!["stored".into()]);
+        s.may_end_empty();
+        assert!(s.retry(None).is_empty());
+        let acts = s.frame(FromEngine::Hello { version: VERSION });
+        assert!(matches!(acts.last(), Some(Act::Send(ToEngine::Retry { images: None, may_end_empty: true }))));
 
         let (mut s, _) = Session::start(open(), vec![]);
         s.retry(None); s.say("more", When::Now, None);
