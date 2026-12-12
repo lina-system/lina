@@ -1,5 +1,7 @@
 # Paid tools and goal budgets
 
+> Architecture: [Core domain rules](../../ARCHITECTURE.md#core-domain-rules)
+
 A kit asks the core to run a paid tool. Only the owner can approve spending. All amounts use one currency. The API and store use millionths of a unit. Cards show decimal units.
 
 ## Budget cards

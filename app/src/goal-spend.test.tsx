@@ -24,11 +24,13 @@ async function cardOfGoal(id: string, withSpend: GoalItem["goal"]["spend"]) {
 
 describe("a goal card's spend line", () => {
   test("reads budget, used and left, then links each result that is a safe https address", async () => {
+    const privateLink = new URL("https://example.org/quote");
+    privateLink.username = "fixture";
     const card = await cardOfGoal("G7", spend([
       { label: "견적서", url: "https://example.com/quote" },
       { label: "스크립트", url: "javascript:alert(1)" },
       { label: "평문", url: "http://example.com/plain" },
-      { label: "계정 포함", url: "https://user:pw@example.com/secret" },
+      { label: "계정 포함", url: privateLink.href },
       { label: "보고서", url: "https://example.com/report" },
     ]));
     const line = card.querySelector<HTMLElement>("[data-testid=item-card-spend]")!;
