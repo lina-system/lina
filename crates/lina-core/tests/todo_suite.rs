@@ -754,6 +754,33 @@ async fn plan_refuses_a_task_with_no_purpose() {
     assert!(scalar::<i64>(&s, "SELECT count(*) FROM goals.tasks").await == 0);
 }
 
+#[tokio::test]
+async fn plan_refuses_the_tool_subagent_whole_and_names_the_two_ways_left() {
+    let (db, s) = store("subagent_refused").await;
+    let task = |title: &str| json!({"title": title, "purpose": PURPOSE, "done_when": CHECK, "kind": "other", "brief": "Name one vendor."});
+    let mut look = task("Look up one vendor");
+    look["tool"] = json!("subagent");
+    let args = json!({"add": [task("Pick a shop"), look], "line": "I look the vendors up."});
+    let (po, pl) = (purpose_open(), text("The goal is open."));
+    let rep = vec![
+        ("app", po),
+        ("app", pl),
+        ("goal", call("call_plan", "plan", args)),
+        ("goal", text("Nothing was planned.")),
+    ];
+    let m = Magpie::keyed(session, rep);
+    let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
+    post_app(&c, "Buy a chair.").await;
+    wait_goal(&m, 2).await;
+
+    let refused = tool_result(&asked(&m, "goal")[1], "call_plan");
+    let msg = "the task 'Look up one vendor' names the tool subagent, which no longer exists: for a short look-up, call the task tool in this goal session; for longer work, plan a run on a machine, leaving tool out or naming one of the proven tools";
+    assert!(refused["error"] == msg, "{refused}");
+    drop(c);
+    let counts = "SELECT (SELECT count(*) FROM goals.tasks) + (SELECT count(*) FROM goals.runs) + (SELECT count(*) FROM goals.goals WHERE line <> '')";
+    assert!(scalar::<i64>(&s, counts).await == 0);
+}
+
 async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
     let g = |index, memory| goals::Gpu { index, memory };
     let gpus = vec![g(0, 4000), g(1, 16_000)];
@@ -770,6 +797,7 @@ async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
         gpu_slots: 1,
         steady: true,
         fast_link: true,
+        hostname: String::new(),
     };
     shared(s, async |tx| {
         goals::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;
@@ -1155,7 +1183,9 @@ async fn planning_secrets_requires_vault_and_valid_items() {
         {"item": "mail", "field": "key", "env": "MAIL_KEY_FILE", "file": true},
     ]);
     let p1 = secret_plan(secret_task(None, nope));
-    let p2 = secret_plan(secret_task(Some("subagent"), mail.clone()));
+    let mut handed = secret_task(None, mail.clone());
+    handed["agent"] = json!("beta");
+    let p2 = secret_plan(handed);
     let p3 = secret_plan(secret_task(None, mail));
     let rep2 = vec![p1, p2, p3, ("goal", text("Task 1 signs in."))];
     let m2 = Magpie::keyed(session, rep2);
@@ -1163,7 +1193,7 @@ async fn planning_secrets_requires_vault_and_valid_items() {
 
     let want_res = [
         json!({"error": "No item is titled \"nope\" in this install's vault."}),
-        json!({"error": "the task 'Sign in' is a subagent or a handed part and takes no secrets"}),
+        json!({"error": "the part 'Sign in' is handed to an agent and takes no secrets"}),
         json!({"tasks": [{"n": 1, "title": "Sign in"}]}),
     ];
     assert!(results(&m2, 4).await == want_res);
@@ -2188,6 +2218,8 @@ async fn a_goal_goes_on_with_its_recommendation_at_once_and_a_later_different_an
     .await;
     assert_eq!(open, "open", "the question left the person's list");
     assert_eq!(decided(&s, todo).await[0].0, "default");
+    // The app reads that it went ahead, so its card can say so and stay answerable (lina#709).
+    assert_eq!(read_item(&c, todo.0).await["todo"]["went_ahead"], true);
 
     let goal_turns = asked(&m, "goal").len();
     answer(&c, todo.0, json!({"option": "Pine"})).await;
@@ -2195,6 +2227,15 @@ async fn a_goal_goes_on_with_its_recommendation_at_once_and_a_later_different_an
         asked(&m, "goal").len() > goal_turns
     })
     .await;
+    let corrected = read_item(&c, todo.0).await;
+    assert_eq!(
+        (
+            &corrected["todo"]["went_ahead"],
+            &corrected["todo"]["answer"]
+        ),
+        (&json!(false), &json!("Pine")),
+        "{corrected}"
+    );
     assert!(
         asked(&m, "goal")
             .last()
@@ -2245,6 +2286,21 @@ async fn a_question_in_a_conversation_nobody_answers_in_time_goes_ahead_and_the_
     assert!(
         said.contains("Nobody answered") && said.contains("your recommendation: Friday"),
         "{said}"
+    );
+    // The card that went ahead reads so, and another option of the person's replaces the default (lina#709).
+    let todo = todo_by_what(&s, "Which day?").await;
+    assert_eq!(read_item(&c, todo).await["todo"]["went_ahead"], true);
+    let (status, _) = answer_item(&c, todo, &json!({"option": "Monday"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let corrected = read_item(&c, todo).await;
+    assert_eq!(
+        (
+            &corrected["todo"]["went_ahead"],
+            &corrected["todo"]["answer"],
+            &corrected["todo"]["answered_by"]
+        ),
+        (&json!(false), &json!("Monday"), &json!("person")),
+        "{corrected}"
     );
 }
 
@@ -2568,4 +2624,51 @@ async fn a_goal_question_goes_ahead_once_when_its_session_went_ahead_after_the_p
         state, "open",
         "the card the goal session leaves open was ended"
     );
+}
+
+#[tokio::test]
+async fn an_approval_card_or_a_matching_ended_on_its_recommendation_never_reads_as_gone_ahead() {
+    let (_db, s) = store("todo_default_gate_read").await;
+    let pay = ["Pay".to_owned(), "Wait".to_owned()];
+    let decide = ["approve".to_owned(), "reject".to_owned()];
+    let same = ["Same".to_owned(), "Not the same".to_owned()];
+    let ended = async |new: NewTodo<'_>, approval: bool, by: Option<EndedBy>| {
+        let s = s.clone();
+        let read = s
+            .shared(async |tx| {
+                let todo = goals::todo_open(tx, &AgentId::new(AGENT), new)
+                    .await?
+                    .unwrap();
+                if approval {
+                    goals::todo_approval(tx, todo, &json!({"target": "git push --force"})).await?;
+                }
+                if let Some(by) = by {
+                    goals::todo_close(tx, todo, Some(new.recommend), by, None).await?;
+                }
+                Ok(goals::item(tx, todo.0, Duration::ZERO).await?.unwrap())
+            })
+            .await
+            .unwrap();
+        serde_json::to_value(read).unwrap()["todo"]["went_ahead"].clone()
+    };
+    let question = NewTodo {
+        recommend: "Pay",
+        ..new_todo(None, None, "Pay?", &pay)
+    };
+    let approval = NewTodo {
+        recommend: "approve",
+        ..new_todo(None, None, "Force push?", &decide)
+    };
+    let linking = NewTodo {
+        recommend: "Same",
+        once_key: Some("linking"),
+        ..new_todo(None, None, "Same person?", &same)
+    };
+    // The gate is answered by the person alone (lina#112), so its card never says it went ahead (lina#709).
+    assert_eq!(ended(question, false, Some(EndedBy::Core)).await, true);
+    assert_eq!(ended(approval, true, Some(EndedBy::Core)).await, false);
+    assert_eq!(ended(linking, false, Some(EndedBy::Core)).await, false);
+    // Still open, or answered by the person, it reads false, never null: the contract says a boolean.
+    assert_eq!(ended(question, false, None).await, false);
+    assert_eq!(ended(question, false, Some(EndedBy::Person)).await, false);
 }

@@ -15,6 +15,7 @@ pub(crate) mod shells;
 pub(crate) mod speech;
 pub(crate) mod split;
 pub(crate) mod steer;
+pub mod subagent;
 pub(crate) mod tool_notice;
 
 pub(crate) use notice::notice_reference;

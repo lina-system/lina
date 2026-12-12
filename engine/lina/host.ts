@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@oh-my-pi/pi-ai";
 import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
-import { extractRetryHint, logger } from "@oh-my-pi/pi-utils";
+import { extractRetryHint, logger, prompt } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
@@ -12,11 +12,13 @@ import { listLeftoverProcesses } from "../packages/coding-agent/src/exec/session
 import type { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
+import { setLongReplyMask } from "../packages/coding-agent/src/session/async-job-delivery";
 import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from "../packages/coding-agent/src/session/exit-diagnostics";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/session/session-settle";
 import { cfgImagesBlockImages } from "../packages/coding-agent/src/session/settings";
-import { TASK_SUBAGENT_EVENT_CHANNEL, TASK_SUBAGENT_LIFECYCLE_CHANNEL, type SubagentEventPayload, type SubagentLifecyclePayload } from "../packages/coding-agent/src/task/types";
+import { loadBundledAgents } from "../packages/coding-agent/src/task/agents";
+import { TASK_SUBAGENT_EVENT_CHANNEL, TASK_SUBAGENT_LIFECYCLE_CHANNEL, type HostedSubagents, type SubagentEventPayload, type SubagentLifecyclePayload } from "../packages/coding-agent/src/task/types";
 import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
@@ -27,9 +29,14 @@ import {
 	type CoreFrame, type Effort, type EngineFrame, FrameError, type MaskedFrame, nonNegativeMs, type OpenFrame,
 	type ReadFrame, retryAfterMs, type RetryFrame, type SayFrame, sendFrame, type SettledError, type ToolResultFrame, type VerdictFrame,
 } from "./frames";
-import { createAskExtension, createHostTools, createMaskExtension, createScratchNoteExtension, createSearchGate, createToolLimitExtension, Replies } from "./host-tools";
+import {
+	createAskExtension, createDepthExtension, createHostTools, createMaskExtension, createScratchNoteExtension, createSearchGate, createToolLimitExtension, createTurnBudgetExtension, maskText,
+	Replies,
+} from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
+import subagentBlock from "./subagent-block.md" with { type: "text" };
+import { SubagentGate } from "./subagents";
 
 const SECRET_MASK = "«redacted-secret»";
 const WHOLE_LIMIT = 8 * 1024 * 1024;
@@ -56,15 +63,19 @@ export class Engine {
 	#queuing = new Set<Promise<void>>();
 	// Subagent id to the id of the `task` call that started it: the call whose tool row a subagent's reads are kept under.
 	#subagentCalls = new Map<string, string>();
+	readonly #subagents: SubagentGate;
 	#failure: SettledError | undefined;
 	#lastAnswer: AssistantMessage | undefined;
 	#streaming: { answer: number; textParts: number; firstTokenMs?: number } | undefined;
 
-	constructor(session: AgentSession, results: Replies<ToolResultFrame>, verdicts: Replies<VerdictFrame>, masks: Replies<MaskedFrame>, send: (frame: EngineFrame) => void = sendFrame) {
-		this.#session = session; this.#results = results; this.#verdicts = verdicts; this.#masks = masks; this.#send = send;
+	constructor(
+		session: AgentSession, results: Replies<ToolResultFrame>, verdicts: Replies<VerdictFrame>, masks: Replies<MaskedFrame>, subagents: SubagentGate,
+		send: (frame: EngineFrame) => void = sendFrame,
+	) {
+		this.#session = session; this.#results = results; this.#verdicts = verdicts; this.#masks = masks; this.#subagents = subagents; this.#send = send;
 		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled());
 		session.subscribe(event => this.#onEvent(event));
-		// Installed upfront on this session's agent alone so subagents are never held and no timeout bypasses hold.
+		// Installed upfront so no timeout bypasses hold; a hold reaches the subagents through their own gate (SubagentGate).
 		session.agent.addBeforeModelCall(() => this.#gate());
 	}
 
@@ -78,8 +89,13 @@ export class Engine {
 			"async.enabled": false, "bash.autoBackground.enabled": false, "bash.remindBackground": false, "compaction.enabled": false,
 			"compaction.supersedeReads": false, "compaction.dropUseless": false, "model.loopGuard.enabled": false,
 			"images.describeForTextModels": false, "magicKeywords.enabled": false, "todo.reminders": false,
-			// Keep subagents on the main thread for the ask hook and avoid auto-tier extra model requests.
-			"task.agentModelOverrides": { task: `lina-${index}/${open.model}:${THINKING[open.effort]}` },
+			// Keep subagents on the main thread for the ask hook and on the turn's model, with no auto-tier extra model requests.
+			"task.agentModelOverrides": Object.fromEntries(
+				[...loadBundledAgents(), ...open.agents].map(agent => [agent.name, `lina-${index}/${open.model}:${THINKING[open.effort]}`]),
+			),
+			"task.maxConcurrency": open.subagents.at_once,
+			// One past the core's depth: a subagent at that depth keeps `task`, so its tools are its parent's; createDepthExtension refuses the call.
+			"task.maxRecursionDepth": open.subagents.depth + 1,
 			"worktree.clone": false, "mcp.shared": false,
 		});
 		const authStorage = await AuthStorage.create(path.join(agentDir, "agent.db"));
@@ -104,33 +120,40 @@ export class Engine {
 		// The files each search shows, by call, so its result is masked by what they hold.
 		const searched = new Map<string, Set<string>>();
 		setSearchGate(createSearchGate(verdicts, searched));
+		setLongReplyMask(text => maskText(masks, text));
 		const hostToolNames = new Set(open.tools.map(t => t.name)), cwd = process.cwd();
 		const storage = new FrameSessionStorage(), sessionDir = path.join(agentDir, "sessions");
-		let sessionManager: SessionManager;
+		// The conversation's own folder, whether this is its first turn or a later one: the saved outputs a turn names stay readable
+		// in the turns after it. With no stored lines the file is missing, so `open` starts a new session at that path.
+		const file = path.join(sessionDir, `${open.session}.jsonl`);
+		if (stored.length > 0) storage.seed(file, stored);
+		const sessionManager = await SessionManager.open(file, sessionDir, storage, { initialCwd: cwd, suppressBreadcrumb: true });
 		if (stored.length > 0) {
-			const file = path.join(sessionDir, "session.jsonl");
-			storage.seed(file, stored);
-			sessionManager = await SessionManager.open(file, sessionDir, storage, { initialCwd: cwd, suppressBreadcrumb: true });
 			const branch = sessionManager.getBranch();
 			const abort = createInterruptedTurnAbortMessage(branch, { api: model.api, provider: model.provider, model: model.id }, { assumeExit: true });
 			if (abort) {
 				for (const r of createInterruptedToolResults(branch)) sessionManager.appendMessage(r);
 				sessionManager.appendMessage(abort);
 			}
-		} else {
-			sessionManager = SessionManager.create(cwd, sessionDir, storage);
-			await sessionManager.ensureOnDisk();
-		}
+		} else await sessionManager.ensureOnDisk();
 		setHostCommandEnv(open.env, SECRET_MASK);
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		let session: AgentSession;
-		const subagentEvents = new EventBus();
+		const subagentEvents = new EventBus(), gate = new SubagentGate(open.subagents);
+		const hostedSubagents: HostedSubagents = {
+			agents: open.agents.map(agent => ({ name: agent.name, description: agent.description, systemPrompt: agent.prompt, source: "bundled" })),
+			systemPrompt: (role, context) => [open.system_prompt, prompt.render(subagentBlock, { role: role.trim(), context }).trim()],
+			customTools: createHostTools(open.tools, results, true),
+			beforeRequest: (id, agent) => gate.before(id, agent),
+		};
 		try {
 			({ session } = await createAgentSession({
 				cwd, agentDir, settings, authStorage, modelRegistry, model, subagentEventBus: subagentEvents,
 				systemPrompt: open.system_prompt, thinkingLevel: THINKING[open.effort], customTools: createHostTools(open.tools, results),
+				hostedSubagents,
 				extensions: [
-					createAskExtension(hostToolNames, verdicts), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
+					createTurnBudgetExtension(() => gate.spent, open.subagents.turn_requests),
+					createAskExtension(hostToolNames, verdicts), createDepthExtension(open.subagents.depth), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
@@ -139,7 +162,7 @@ export class Engine {
 			}));
 		} catch (error) { if (mcp) await endMcp(mcp); throw error; }
 		session.agent.setSteerSkipsWaitingCalls(true);
-		const engine = new Engine(session, results, verdicts, masks);
+		const engine = new Engine(session, results, verdicts, masks, gate);
 		subagentEvents.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, payload => engine.#subagentStarted(payload as SubagentLifecyclePayload));
 		subagentEvents.on(TASK_SUBAGENT_EVENT_CHANNEL, payload => engine.#subagentEvent(payload as SubagentEventPayload));
 		if (mcp) { mcp.setOnToolsChanged(tools => session.refreshMCPTools(tools)); engine.#mcp = mcp; }
@@ -152,7 +175,7 @@ export class Engine {
 			else if (frame.type === "say") this.#say(frame);
 			else this.#retry(frame);
 		} else if (frame.type === "stop") this.#stop();
-		else if (frame.type === "hold") { if (this.#turn.phase === "running") this.#turn.hold ??= "armed"; }
+		else if (frame.type === "hold") { if (this.#turn.phase === "running") { this.#turn.hold ??= "armed"; this.#subagents.paused = true; } }
 		else if (frame.type === "tool_result") this.#results.deliver(frame.id, frame);
 		else if (frame.type === "verdict") this.#verdicts.deliver(frame.id, frame);
 		else this.#masks.deliver(frame.id, frame);
@@ -211,6 +234,7 @@ export class Engine {
 	#start(): number {
 		const id = ++this.#turnCount;
 		this.#turn = { phase: "running", id };
+		this.#subagents.newTurn();
 		this.#agentStarted = false; this.#lastAnswer = undefined; this.#failure = undefined;
 		return id;
 	}
@@ -282,7 +306,9 @@ export class Engine {
 	// A subagent's request is spent on the turn that started it, but it is not this session's last answer and not its stream.
 	// What it reads is kept under the `task` call that started it, which is the call with a row in the conversation.
 	#subagentEvent({ id, event }: SubagentEventPayload): void {
-		if (event.type === "message_end" && event.message.role === "assistant") this.#sendUsage(event.message, undefined, true);
+		if (event.type === "message_end" && event.message.role === "assistant") {
+			if (!this.#subagents.stopped(id, event.message.stopReason)) this.#sendUsage(event.message, undefined, true);
+		}
 		else if (event.type === "tool_execution_end" && !event.isError) {
 			const call = this.#subagentCalls.get(id);
 			if (call !== undefined) this.#emitRead(event.toolName, call, event.result);

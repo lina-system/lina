@@ -35,11 +35,8 @@ fn home_with_skill() -> PathBuf {
     }
     home
 }
-fn plan_with(t: &str, p: &str, d: &str, b: &str, sk: &[&str], tool: Option<&str>) -> Value {
-    let mut e = json!({"title": t, "purpose": p, "done_when": d, "kind": "other", "brief": b, "skills": sk});
-    if let Some(tl) = tool {
-        e["tool"] = json!(tl);
-    }
+fn plan_with(t: &str, p: &str, d: &str, b: &str, sk: &[&str]) -> Value {
+    let e = json!({"title": t, "purpose": p, "done_when": d, "kind": "other", "brief": b, "skills": sk});
     json!({"add": [e]})
 }
 
@@ -60,7 +57,6 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         "RESULT.md names vendors.md",
         "Collect five vendors.",
         &[SKILL],
-        None,
     );
     let p_bad = plan_with(
         "Invent a method",
@@ -68,15 +64,6 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         "RESULT.md names method.md",
         "Invent one.",
         &["fancy-name"],
-        None,
-    );
-    let p_sub = plan_with(
-        "Look up one",
-        "Look up one vendor",
-        "RESULT.md names one.md",
-        "Look up one vendor.",
-        &[SKILL],
-        Some("subagent"),
     );
     let open = json!({"title": "Find the line", "purpose": "What was said", "direction": "Read what was said."});
     let calls = vec![
@@ -99,12 +86,11 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         ("goal", Reply::Calls(calls)),
         ("goal", call_id("call_plan", "plan", p_ok)),
         ("goal", call_id("call_bad", "plan", p_bad)),
-        ("goal", call_id("call_sub", "plan", p_sub)),
         ("goal", text("The known skill is planned.")),
     ]);
     let core = driver_home(&db, &m, &home);
     talk(&core, "Find the line and plan from it.").await;
-    wait_asked(&m, "goal", 5).await;
+    wait_asked(&m, "goal", 4).await;
 
     let goal = asked(&m, "goal");
     let tools = goal[0].body["tools"].as_array().unwrap();
@@ -165,11 +151,6 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         err.contains("fancy-name") && err.contains("not in the index"),
         "{err}"
     );
-    let sub_err = tool_result(&goal[4], "call_sub")["error"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(sub_err.contains("does not load skills"));
 
     let gsql = "SELECT goal_id FROM goals.goals WHERE agent = 'alpha'";
     let goal_id = GoalId(sq1(&s, "alpha", gsql, &[]).await);
@@ -192,18 +173,26 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
 #[tokio::test]
 async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
     let (_db, s, m, _core) = {
-        let task = |tool: &str, needs: Value| json!({"add": [{"title": "Render the clip", "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "kind": "other", "brief": "Render one.", "tool": tool, "needs": needs}]});
+        let task = |who: (&str, &str), needs: Value| json!({"add": [{"title": "Render the clip", "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "kind": "other", "brief": "Render one.", who.0: who.1, "needs": needs}]});
         let open = json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it."});
         let r = vec![
             ("app", call_id("call_open_goal", "goal_open", open)),
             ("app", text("The goal is open.")),
             (
                 "goal",
-                call_id("call_unknown", "plan", task("claude", json!({"cpus": 8}))),
+                call_id(
+                    "call_unknown",
+                    "plan",
+                    task(("tool", "claude"), json!({"cpus": 8})),
+                ),
             ),
             (
                 "goal",
-                call_id("call_sub", "plan", task("subagent", json!({"os": "linux"}))),
+                call_id(
+                    "call_part",
+                    "plan",
+                    task(("agent", "beta"), json!({"os": "linux"})),
+                ),
             ),
             ("goal", text("Nothing is planned.")),
         ];
@@ -217,13 +206,73 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
         exp,
         "{unknown}"
     );
-    let sub_err = tool_result(&goal[2], "call_sub")["error"]
+    let part_err = tool_result(&goal[2], "call_part")["error"]
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(sub_err.contains("takes no needs"));
+    assert!(part_err.contains("takes no needs"));
     assert_eq!(
         q1::<i64>(&s, "SELECT count(*) FROM goals.tasks", &[]).await,
         0
+    );
+}
+
+#[tokio::test]
+async fn a_goal_session_starts_a_subagent_with_task_for_a_short_look_up() {
+    let open = json!({"title": "Look it up", "purpose": "A look-up", "direction": "Look it up."});
+    let t = json!({"context": "Check the vendor.", "tasks": [{"task": "Name one vendor.", "solutionSpace": "one vendor, named", "name": "Looker"}]});
+    let r = vec![
+        ("app", call_id("call_open_goal", "goal_open", open)),
+        ("app", text("The goal is open.")),
+        ("goal", call_id("call_task", "task", t)),
+        ("goal", text("The look-up is under way.")),
+        ("sub", text("Vendor One.")),
+    ];
+    let (_db, _s, m, _core) = boot_talk("goal_task_look_up", r, "Look it up.", "goal", 2).await;
+    let started = tool_result_text(&asked(&m, "goal")[1], "call_task");
+    assert!(started.contains(r#"status="completed""#), "{started}");
+    until("the subagent did not ask the gateway", async || {
+        asked(&m, "sub")
+            .iter()
+            .any(|r| r.body.to_string().contains("Name one vendor."))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_subagent_of_a_goal_session_only_reads() {
+    let open = json!({"title": "Look it up", "purpose": "A look-up", "direction": "Look it up."});
+    let t = json!({"context": "Check the vendor.", "tasks": [{"task": "Name one vendor.", "solutionSpace": "one vendor, named", "name": "Looker"}]});
+    let r = vec![
+        ("app", call_id("call_open_goal", "goal_open", open)),
+        ("app", text("The goal is open.")),
+        ("goal", call_id("call_task", "task", t)),
+        ("goal", text("The look-up is done.")),
+        (
+            "sub",
+            call_id(
+                "call_write",
+                "write",
+                json!({"path": "vendors.md", "content": "Vendor One.\n"}),
+            ),
+        ),
+        (
+            "sub",
+            call_id("call_read", "read", json!({"path": "vendors.md"})),
+        ),
+        ("sub", text("Vendor One.")),
+    ];
+    let (_db, _s, m, _core) = boot_talk("goal_subagent_reads", r, "Look it up.", "goal", 2).await;
+    let sub = asked(&m, "sub");
+    assert_eq!(sub.len(), 3, "one request after each call, then the answer");
+    let wrote = tool_result_text(&sub[1], "call_write");
+    assert!(
+        wrote.contains("a subagent of a goal session only reads"),
+        "{wrote}"
+    );
+    let read = tool_result_text(&sub[2], "call_read");
+    assert!(
+        !read.contains("did not run") && !read.contains("only reads"),
+        "{read}"
     );
 }

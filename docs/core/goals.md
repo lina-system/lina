@@ -16,6 +16,8 @@ A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}
    - **Wake:** wake the goal session when `reading == running`.
    - **Stuck:** `3` consecutive wakes with no record change mark the goal `stuck` and open a `stuck:<goal>` to-do (`change`/`stop`, `change` recommended).
 
+A goal session does a short look-up itself with a `task` call, which starts a subagent held to reads like the session. Longer work is a task planned as a run on a machine. `plan` refuses a task with the tool `subagent`. Migration `0217` ended the runs and dropped the unstarted tasks of that tool that an older core left.
+
 ## Questions nobody answers
 
 Every question an agent asks outside the gate carries a recommendation (lina#112). `clarify` refuses a question without one, and `todo_open` refuses a decision with options without one, judgements included. A to-do that asks the person to do something and offers no options needs none. When nobody answers, the work goes on with the recommendation:
@@ -47,7 +49,3 @@ Every question an agent asks outside the gate carries a recommendation (lina#112
 - **`TaskKind::Code`.** `blocked` transitions here; `done` waits on Forge checks.
 - **`TaskKind::Other`.** Non-`"exit"` ending, non-zero exit code, or missing/unparseable `RESULT.md` -> `unverified`. `done` with a missing artifact upload -> `rejected`. `done` with all artifacts uploaded -> `proven` (marking the task `done` atomically).
 - **Forge commit.** `crates/lina-core/src/forge.rs` commits `proven`/`accepted` non-code artifacts to `<goal id>/<name>` on the goal's `area` repo (or `inbox`), storing files above 8 MiB as `lina-large-file 1` pointers ([storage.md](storage.md)). `goals::goal_area` moves files byte-for-byte when a goal changes area.
-
-## Plain subagents
-
-Tasks with `tool: subagent` run on `lina-engine` (`crates/lina-core/src/goals/subagent.rs`), claimed via `goals::run_start` with the goal agent's model, a max of `8` reply turns (`REPLIES = 8`), the `artifact` host tool, and read-only engine tools. Their final reply uses the same `RESULT.md` contract and passes through `verify::one`.

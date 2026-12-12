@@ -4,7 +4,9 @@ export type { SubagentProgressPayload, SubagentLifecyclePayload, SubagentRunEnd 
 import { type BaseType, type FluentType, type } from "@oh-my-pi/omptype";
 import { $env, isRecord } from "@oh-my-pi/pi-utils";
 
+import type { Agent, AgentPreModelCallStop } from "@oh-my-pi/pi-agent-core";
 import type { ServiceTierInheritSettingValue } from "../config/service-tier";
+import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { AgentSessionEvent } from "../session/agent-session";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 
@@ -282,6 +284,31 @@ export function getTaskSchema(options: {
  */
 export function canSpawnAtDepth(maxRecursionDepth: number, taskDepth: number): boolean {
 	return maxRecursionDepth < 0 || taskDepth < maxRecursionDepth;
+}
+
+/**
+ * A host that owns its sessions (LINA's core) runs each subagent as the session that starts it, narrowed: the same
+ * system prompt followed by one subagent block, the same tools, and the host's limits.
+ */
+export interface HostedSubagents {
+	/** The host's agents, offered beside the bundled ones; one of a bundled agent's name replaces it. */
+	readonly agents: readonly AgentDefinition[];
+	/** The system prompt of a subagent whose agent's text is `role`, given the `task` call's shared `context`. */
+	systemPrompt(role: string, context: string): string[];
+	/** The host's tools as a subagent calls them. */
+	readonly customTools: readonly CustomTool[];
+	/** Asked before each model request of subagent `id`; a stop ends its run with the stop's reason as its result. */
+	beforeRequest(id: string, agent: Agent): AgentPreModelCallStop | undefined;
+}
+
+/** The agents `task` offers: the host's first, then each bundled or discovered one the host's do not replace. */
+export function offeredAgents(
+	found: readonly AgentDefinition[],
+	hosted: HostedSubagents | undefined,
+): AgentDefinition[] {
+	if (!hosted || hosted.agents.length === 0) return [...found];
+	const names = new Set(hosted.agents.map(agent => agent.name));
+	return [...hosted.agents, ...found.filter(agent => !names.has(agent.name))];
 }
 
 /** Agent definition (bundled or discovered) */

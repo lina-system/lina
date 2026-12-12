@@ -14,8 +14,8 @@ use crate::store::{Store, StoreError, Transaction};
 use crate::talk::failure::Cause;
 
 const RECORD: &str = "INSERT INTO public.model_calls
-        (agent_id, purpose, turn_id, run_id, model, usage, started_at, duration_ms, first_token_ms, failed)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+        (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, first_token_ms, failed)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_CHARS: usize = 512;
@@ -370,7 +370,6 @@ pub(crate) async fn record(
                 &purpose.agent().map(|agent| agent.as_str()),
                 &purpose.name(),
                 &purpose.turn(),
-                &purpose.run(),
                 &model,
                 &course.usage,
                 &course.started,

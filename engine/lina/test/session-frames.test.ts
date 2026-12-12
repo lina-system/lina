@@ -90,7 +90,7 @@ describe("a subagent's session is the core's too", () => {
 		);
 		engine.send(say("Have a helper look at the build."));
 		await engine.driveTurn();
-		expect(h.recorder.chatBodies.some(b => !textOf(b.messages[0]?.content).includes("You are the build helper."))).toBe(true);
+		expect(h.recorder.chatBodies.some(b => textOf(b.messages[0]?.content) !== "You are the build helper.")).toBe(true);
 		expect(await Array.fromAsync(new Bun.Glob("**/*.jsonl").scan({ cwd: layout.root, dot: true }))).toEqual([]);
 		expect(coreLines(engine.seen).some(l => l.includes('"role":"toolResult"') && l.includes('"toolName":"task"'))).toBe(true);
 	});

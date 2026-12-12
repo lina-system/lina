@@ -851,7 +851,18 @@ fn a_scope_over_the_caps_keeps_nothing() {
         command_within("rm -r data", &room.place(), small),
         Err(Unkept::TooLarge)
     );
+    // Past the limit only at the last file: nothing was stored on the way, so a large scope asks at once (lina#611).
+    let all: u64 = TREE.iter().map(|(_, c)| c.len() as u64).sum();
+    let late = Caps {
+        files: 100,
+        bytes: all - 1,
+    };
+    assert_eq!(
+        command_within("rm -r data", &room.place(), late),
+        Err(Unkept::TooLarge)
+    );
     assert!(fs::read_dir(room.kept.join(SNAPSHOTS)).map_or(true, |mut d| d.next().is_none()));
+    assert_eq!(store_size(&room.kept), 0);
 }
 
 #[test]
@@ -1234,4 +1245,33 @@ fn a_file_write_with_one_file_no_snapshot_holds_keeps_nothing() {
             left.display()
         );
     }
+}
+
+/// A plain `ssh` call names paths of the other machine: the snapshot holds the folder it runs in, never a path here of
+/// the same name (lina#614).
+#[test]
+fn an_ssh_call_keeps_only_the_folder_it_runs_in() {
+    let room = Room::new();
+    fs::create_dir_all(room.home.join("src")).unwrap();
+    fs::write(room.home.join("src/a.rs"), "here").unwrap();
+    fs::write(room.home.join("list"), "old list").unwrap();
+    let home = room.home.display().to_string();
+    for text in [
+        "ssh box 'ls ~/list && rm -rf ~/src'".to_owned(),
+        format!("ssh me@box 'cat {home}/list'"),
+    ] {
+        let handle = room.kept(&text);
+        let roots: Vec<&Path> = handle.roots.iter().map(|r| r.path.as_path()).collect();
+        assert_eq!(roots, [room.work.as_path()], "{text}");
+    }
+    // A local path next to the call is still kept.
+    let handle = room.kept(&format!("ssh box 'ls' > {home}/list"));
+    assert!(
+        handle
+            .roots
+            .iter()
+            .any(|r| r.path == room.home.join("list")),
+        "{:?}",
+        handle.roots
+    );
 }

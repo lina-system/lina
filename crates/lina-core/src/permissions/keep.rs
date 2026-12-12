@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::permissions::policy::command::scope;
+use crate::permissions::policy::command::{self, scope};
 
 /// The folder under the LINA home that holds the store, the snapshots and the latest manifests.
 pub const FOLDER: &str = "kept";
@@ -373,6 +373,10 @@ fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, U
     let work = own.as_ref().map(|o| o.join(WORK));
     let mut found: Vec<Root> = Vec::new();
     let (first, named): (Option<PathBuf>, Vec<PathBuf>) = match target {
+        // Every path of one plain `ssh` call to one host lies on that host, which no copy here holds (lina#614).
+        Target::Command(command) if command::ssh_host(command).is_some() => {
+            (Some(workdir.clone()), Vec::new())
+        }
         Target::Command(command) => (
             Some(workdir.clone()),
             scope::named(command)
@@ -645,19 +649,10 @@ fn snapshot(
     let walked = walk(&root.path, &leave, &mut |rel, meta| {
         budget.entry()?;
         let mut file = describe(&root.path, rel, meta)?;
-        if file.kind == Kind::File && !tracked.contains(rel) {
-            budget.file(file.size)?;
-            file.hash = Some(match last.get(rel) {
-                Some(l)
-                    if same(l, &file)
-                        && l.hash.as_deref().is_some_and(|h| object(kept, h).exists()) =>
-                {
-                    l.hash.clone().unwrap_or_default()
-                }
-                _ => put(kept, &at(&root.path, rel))?,
-            });
-        }
         file.tracked = file.kind == Kind::File && tracked.contains(rel);
+        if file.kind == Kind::File && !file.tracked {
+            budget.file(file.size)?;
+        }
         files.push(file);
         Ok(())
     });
@@ -677,20 +672,31 @@ fn snapshot(
                 file.path = at(Path::new(".git"), rel);
                 if file.kind == Kind::File {
                     budget.file(file.size)?;
-                    file.hash = Some(match last.get(&file.path) {
-                        Some(l)
-                            if same(l, &file)
-                                && l.hash.as_deref().is_some_and(|h| object(kept, h).exists()) =>
-                        {
-                            l.hash.clone().unwrap_or_default()
-                        }
-                        _ => put(kept, &at(&dir, rel))?,
-                    });
                 }
                 git_dir.push(file);
                 Ok(())
             },
         )
+    });
+    // Nothing is stored before the whole root fits the limits, so a scope too large to keep asks once it is counted,
+    // not after up to the limit's bytes were copied (lina#611).
+    let walked = walked.and_then(|()| {
+        files
+            .iter_mut()
+            .chain(git_dir.iter_mut())
+            .filter(|f| f.kind == Kind::File && !f.tracked)
+            .try_for_each(|file| {
+                file.hash = Some(match last.get(&file.path) {
+                    Some(l)
+                        if same(l, file)
+                            && l.hash.as_deref().is_some_and(|h| object(kept, h).exists()) =>
+                    {
+                        l.hash.clone().unwrap_or_default()
+                    }
+                    _ => put(kept, &at(&root.path, &file.path))?,
+                });
+                Ok(())
+            })
     });
     if let Err(e) = walked {
         if let Some(r) = &repo {
