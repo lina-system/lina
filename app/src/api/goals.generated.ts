@@ -531,6 +531,7 @@ export interface components {
             expires_at: number;
             sha256: string;
             size: number;
+            /** @description GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file. */
             url: string;
         };
         LargeFileAsk: {
@@ -661,6 +662,7 @@ export interface components {
             headers: {
                 [key: string]: string;
             };
+            /** @description PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. */
             url: string;
         };
     };
