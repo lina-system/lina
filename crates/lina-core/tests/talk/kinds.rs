@@ -56,11 +56,11 @@ fn phrase(how: &str, what: Option<&str>, code: &str) -> String {
 }
 
 fn target_block(what: &str) -> String {
-    format!("Target: {what}\n{}\n\n", part("what", what))
+    format!("{}\n\n", part("what", what))
 }
 
 fn method_block(how: &str) -> String {
-    format!("Method: {how}\n{}", part("how", how))
+    part("how", how)
 }
 
 fn playbook(how: &str, what: Option<&str>) -> String {
@@ -239,7 +239,7 @@ async fn any_method_goes_with_any_target_and_each_part_is_the_same_text_in_every
 
         let alone = got(&format!("call_{how}"));
         assert_eq!(alone, playbook(how, None));
-        assert!(!alone.contains("Target: "), "{how}: {alone}");
+        assert!(!alone.contains("# Target: "), "{how}: {alone}");
         for what in &whats {
             let pair = got(&format!("call_{how}_{what}"));
             assert_eq!(pair, playbook(how, Some(what)));

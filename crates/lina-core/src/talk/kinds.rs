@@ -189,15 +189,13 @@ impl Pair {
         }
     }
 
-    /// What the `kind` tool hands the agent: the target's part and the method's part, the turn's playbook.
+    /// What the `kind` tool hands the agent: the target's part and the method's part, the turn's playbook. Each part
+    /// opens with its own heading, so the two are told apart without one added here.
     pub fn playbook(&self) -> String {
-        let target = self.what.map_or_else(String::new, |what| {
-            format!("Target: {}\n{}\n\n", what.key, what.part)
-        });
-        format!(
-            "[LINA playbook]\n\n{target}Method: {}\n{}",
-            self.how.key, self.how.part
-        )
+        let target = self
+            .what
+            .map_or_else(String::new, |what| format!("{}\n\n", what.part));
+        format!("[LINA playbook]\n\n{target}{}", self.how.part)
     }
 
     fn json(&self) -> Value {
