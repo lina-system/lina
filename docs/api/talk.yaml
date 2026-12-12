@@ -48,6 +48,18 @@ paths:
   /agents/{agent}/talk/stop:
     parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
     post: {operationId: stopAgentTalk, responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
+  /agents/{agent}/notebook:
+    parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: listNotebookEntries
+      description: 'Lab notebook entries in reverse order of opening.'
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NotebookEntries'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {description: 'Code unknown_agent.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /agents/{agent}/notebook/{id}:
+    parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+    get:
+      operationId: getNotebookEntry
+      description: 'One entry of the agent''s lab notebook with its tries, oldest first.'
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NotebookDetail'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {description: 'Code unknown_agent or unknown_notebook_entry. An entry owned by another agent also returns unknown_notebook_entry.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /notices:
     get:
       operationId: listNotices
@@ -149,6 +161,10 @@ components:
     ProgressEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [tool.progress, assistant.commentary]}, data: {$ref: '#/components/schemas/GatewayFrame'}}}
     ErrorEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [error]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [cause], properties: {cause: {type: string, enum: [refused, unreachable, limit, ended_early, repeated, store]}, resets_at: {type: number}}}]}}}
     DoneEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [done]}, data: {$ref: '#/components/schemas/GatewayFrame'}}}
+    NotebookEntry: {type: object, additionalProperties: false, required: [id, agent, idea, expected, opened_at, verdict, verdict_at], properties: {id: {type: string, format: uuid}, agent: {type: string}, idea: {type: string}, expected: {type: string, description: 'The result line the agent predicted when it opened the entry.'}, opened_at: {type: string, format: date-time}, verdict: {type: string, enum: [kept, dropped, open]}, verdict_at: {type: string, format: date-time, description: 'When the agent opened the entry or last changed its verdict.'}}}
+    NotebookTry: {type: object, additionalProperties: false, required: [turn_id, method, measured, span_id, source_id, source_kind, changed, tried_at], properties: {turn_id: {type: string, format: uuid}, method: {type: string}, measured: {type: string, description: 'One line checked against the source at read time.'}, span_id: {type: string}, source_id: {type: string}, source_kind: {type: string, enum: [web_page, file, tool_result, pasted_text, channel_message]}, changed: {type: string, nullable: true, description: 'What changed since the agent dropped the idea.'}, tried_at: {type: string, format: date-time}}}
+    NotebookEntries: {type: object, additionalProperties: false, required: [entries], properties: {entries: {type: array, items: {$ref: '#/components/schemas/NotebookEntry'}}}}
+    NotebookDetail: {type: object, additionalProperties: false, required: [entry, tries], properties: {entry: {$ref: '#/components/schemas/NotebookEntry'}, tries: {type: array, items: {$ref: '#/components/schemas/NotebookTry'}}}}
     Notice:
       type: object
       additionalProperties: false

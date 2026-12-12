@@ -4,6 +4,45 @@
  */
 
 export interface paths {
+    "/agents/{agent}/notebook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        /** @description Lab notebook entries in reverse order of opening. */
+        get: operations["listNotebookEntries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent}/notebook/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description One entry of the agent's lab notebook with its tries, oldest first. */
+        get: operations["getNotebookEntry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/talk": {
         parameters: {
             query?: never;
@@ -347,6 +386,45 @@ export interface components {
             /** @enum {string} */
             event: "message.started";
         };
+        NotebookDetail: {
+            entry: components["schemas"]["NotebookEntry"];
+            tries: components["schemas"]["NotebookTry"][];
+        };
+        NotebookEntries: {
+            entries: components["schemas"]["NotebookEntry"][];
+        };
+        NotebookEntry: {
+            agent: string;
+            /** @description The result line the agent predicted when it opened the entry. */
+            expected: string;
+            /** Format: uuid */
+            id: string;
+            idea: string;
+            /** Format: date-time */
+            opened_at: string;
+            /** @enum {string} */
+            verdict: "kept" | "dropped" | "open";
+            /**
+             * Format: date-time
+             * @description When the agent opened the entry or last changed its verdict.
+             */
+            verdict_at: string;
+        };
+        NotebookTry: {
+            /** @description What changed since the agent dropped the idea. */
+            changed: string | null;
+            /** @description One line checked against the source at read time. */
+            measured: string;
+            method: string;
+            source_id: string;
+            /** @enum {string} */
+            source_kind: "web_page" | "file" | "tool_result" | "pasted_text" | "channel_message";
+            span_id: string;
+            /** Format: date-time */
+            tried_at: string;
+            /** Format: uuid */
+            turn_id: string;
+        };
         Notice: {
             agent: string;
             at: number;
@@ -560,6 +638,71 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listNotebookEntries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookEntries"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            /** @description Code unknown_agent. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getNotebookEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookDetail"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            /** @description Code unknown_agent or unknown_notebook_entry. An entry owned by another agent also returns unknown_notebook_entry. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     agentTalkHistory: {
         parameters: {
             query?: never;
