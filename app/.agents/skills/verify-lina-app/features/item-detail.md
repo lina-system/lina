@@ -20,6 +20,7 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
   - `이어서` box, the earlier item's title as a link: only on a task that waits for a closed task of its goal, the latest of them by its place in the plan.
   - `할 일` box, the to-do's title as a link, then `<agent> · <prepared line>` under it: only on a done item that raised an open to-do of the person; one line at most.
   - `기록`, oldest first, one line each, `<time> · <what>`: each run of a task (its state word, and its line when it has one; no tool, machine or cause), each linked to-do's question while open (its title) or once answered (title and answer), and the close (`완료`, or `완료 안 됨` for a dropped item). No line reads `등록`. The box is absent when nothing happened. A goal's page has no lines for its tasks' runs.
+- A code task's latest run draws a `브랜치` box among its run's actions, after the boxes on why and before the worker's activity (lina#600); a task with no repository draws none, and no empty box. It reads the branch's name, its repository when the core shows one, `마지막 커밋 <7 hex>` (or `올린 커밋 없음`) and one command to copy, which opens that commit in a new folder beside the person's clone and never pushes. `내가 넘겨받기` stops the task's run and gives the person a branch of their own (`<name>-<n>`), `내가 맡는 중 · 실행 없음` and a start command in place of the open command. While the person holds it, `돌려주기` is enabled only for a commit id (40 or 64 hex) typed into `push한 커밋 (git rev-parse HEAD)`; handed back, the box reads `실행이 origin에서 그 커밋을 찾는 중 · 찾을 때까지 내 브랜치` with no button until a run found that commit, and then the runs hold the branch again.
 - A run's time shows in `기록` only. The record holds no model, and one time per run, not its start and end.
 - A closed item has no control that reopens it.
 - A to-do's detail has no answer field, no answer buttons and no `대화` box (lina-app#386). Its head reads the agent that keeps it, `<agent> 챙김`, and one button `<agent>와 대화 ›` (`과` after a final consonant), which opens that agent's chat at the to-do's card (`#/talk/<agent>?card=<id>`; in the 할 일 view its panel, `#/todos?chat=<agent>&card=<id>`). Beside that agent's chat at desktop width the button is not drawn. The chat's `메시지` is the one text box for talking.
@@ -38,6 +39,7 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 - `item-check` links the to-do to check
 - `item-history` lists what happened, oldest first
 - `item-keeper` names the to-do's keeper and opens that agent's chat at the card
+- `item-branch` opens a code task's branch on the person's Mac, takes it over and hands it back
 
 ## How to get to it (user POV)
 
@@ -59,6 +61,7 @@ Preconditions:
 - **Stopped task.** `#/items/k-103`: head `중단됨 · 52분 전`; the last `기록` line reads its time and `중단됨` alone.
 - **Closed task.** `#/items/k-105`: the `할 일` box reads `복구 연습에 쓸 두 시간 확인 필요` (a link), then `<agent> · 이번 주 후보 시간 두 개를 골라 둠`; its link opens `#/items/G3-ask`; the last `기록` line is `<time> · 완료 · 지난 한 달 백업이 모두 끝까지 돌았음`; no control reopens it.
 - **Follow-up.** `#/items/k-106`: the `이어서` box reads `백업: 지난 기록 살펴보기`; the link opens `#/items/k-105`; no `기록` box is drawn.
+- **Branch.** `#/items/k-102`: `브랜치` reads `lina/k-102`, `마지막 커밋 <7 hex>` and an open command with no `push` and no address. `내가 넘겨받기`: the run reads cancelled in the scene, the box `lina/k-102-2`, `내가 맡는 중 · 실행 없음` and a start command. `돌려주기` stays disabled for an empty field, `main` and a short id; with a 40-hex id it reads `실행이 origin에서 그 커밋을 찾는 중 · 찾을 때까지 내 브랜치` with no button and the branch still the person's, then the box returns to the runs with the new run on `lina/k-102-2` at that commit. `#/items/k-103` draws no `브랜치` box and no empty box.
 - **Keeper, no box.** `#/items/T2` (choices), `#/items/T12` (a question with none), `#/items/T3` (the person's own): each reads `<agent> 챙김` and `<agent>와 대화 ›`, holds no text field, no `대화` box and no answer place; `T3` shows its due day and no `결정 필요`; `T2`'s `왜` reads `금요일 오후가 사용량이 가장 적어요.`.
 - **To the chat.** `<agent>와 대화 ›` on `#/items/T2` opens `#/talk/ag-1?card=T2`, whose one text box is `메시지`; on `#/todos?detail=T3` it opens `#/todos?chat=ag-1&card=T3`.
 - **Answer from the chat.** `&cards=demo#/talk/ag-1`: tap the title `가족 앨범을 누구까지 볼 수 있게 할까요?`. The detail in the sidebar has no way to the chat and the screen one text box, at 1280 and at 390. Tap the tile `친구까지`, open the card's title again: `기록` holds the question with `친구까지`.
@@ -66,8 +69,10 @@ Preconditions:
 ## Gotchas
 
 - A drive writes to the synthetic copy only; reloading the page starts the scene again.
+- The synthetic scene finds a handed-back commit by itself after a moment; a live core waits for a node's run, so the `찾는 중` line can stay for minutes there.
 
 ## Not goals
 
 - No reopening a closed item.
+- No push from the app or its commands: the person pushes their branch themselves.
 - No talking on a to-do's detail: that is the keeper's chat (talk-tab.md). A goal's detail has the same one way (talk.md).
