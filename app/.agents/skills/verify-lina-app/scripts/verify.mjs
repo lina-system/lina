@@ -691,6 +691,29 @@ const drivers = {
       check((await side().getByTestId("side-back").count()) === 0, "the panel button reopened on the item");
       return "me -> items/G7 -> back -> close -> panel: the agent's page";
     });
+    await step("the agent's goals and routine open above the agent page", async () => {
+      await openApp(page, "#/talk/ag-1");
+      await panel().click();
+      const goals = side().getByRole("list", { name: "목표" }).getByRole("button");
+      await goals.nth(1).waitFor();
+      check((await text(goals.first())).includes("릴리스 노트 정리") && (await text(goals.last())).includes("온보딩 문서 갱신"), "expected the running goal before the completed goal");
+      await goals.last().click();
+      await waitFor(() => location.hash === "#/talk/ag-1/items/G4");
+      await side().getByTestId("side-back").click();
+      await side().getByRole("button", { name: /아침 요약/ }).click();
+      const fires = side().getByRole("list", { name: "실행 기록" }).getByRole("listitem");
+      await fires.first().waitFor();
+      const count = await fires.count();
+      await side().getByRole("button", { name: "일시 중지" }).click();
+      await side().getByRole("button", { name: "재개" }).waitFor();
+      await side().getByRole("button", { name: "지금 실행" }).click();
+      await fires.nth(count).waitFor();
+      await side().getByRole("button", { name: "재개" }).click();
+      await side().getByRole("button", { name: "일시 중지" }).waitFor();
+      await side().getByTestId("side-back").click();
+      await side().getByRole("button", { name: /아침 요약.*사용 중/ }).waitFor();
+      return `G1 before G4, opened G4, ran the paused routine once (${count} to ${count + 1} runs), resumed`;
+    });
     await step("the status line opens the activity; a goal stacks on top and back returns to the activity", async () => {
       await openChat();
       await page.getByTestId("doing-line").click();

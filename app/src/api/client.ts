@@ -30,6 +30,8 @@ export type NodesView = Platform["schemas"]["NodesView"];
 export type MachineTool = Platform["schemas"]["RecordNode"]["tools"][number];
 export type DeviceAsk = Platform["schemas"]["DeviceAsk"];
 export type RecordNode = Platform["schemas"]["RecordNode"]; export type NodeInvite = Platform["schemas"]["NodeInvite"];
+export type Automation = Platform["schemas"]["Automation"];
+export type AutomationAction = "pause" | "resume" | "run";
 
 export type Routes = {
   items: Json<GoalsPaths["/goals/items"]["get"]>; item: Json<GoalsPaths["/goals/items/{id}"]["get"]>;
@@ -38,6 +40,7 @@ export type Routes = {
   devices: Json<PlatformPaths["/nodes"]["get"]>; status: Json<PlatformPaths["/status/checks"]["get"]>;
   reports: Json<GoalsPaths["/reports"]["get"]>; report: Json<GoalsPaths["/reports/{id}"]["get"]>;
   desk: Json<GoalsPaths["/desk/tree"]["get"]>; notices: Json<TalkPaths["/notices"]["get"]>;
+  automations: Json<PlatformPaths["/agents/{agent}/automations"]["get"]>;
 };
 export type RouteName = keyof Routes;
 
@@ -49,6 +52,10 @@ export const NOTICES_READ_PATH = `${BOARD_BASE}/notices/read`;
 export const PUSH_KEY_PATH = `${BOARD_BASE}/push/key`, PUSH_SUBSCRIPTIONS_PATH = `${BOARD_BASE}/push/subscriptions`, PUSH_REMOVE_PATH = `${PUSH_SUBSCRIPTIONS_PATH}/remove`;
 const itemAction = (id: string, action: string) => `${ITEMS_PATH}/${encodeURIComponent(id)}/${action}`;
 export const finalItems = (limit: number = FINAL_LIMIT) => `final:${limit}`, conversationItems = (id: string) => `conversation:${id}`;
+const AGENT_FINAL = "final:agent:";
+export const agentFinalItems = (agent: string) => AGENT_FINAL + agent;
+export const agentFinalOf = (id: string) => id.startsWith(AGENT_FINAL) ? id.slice(AGENT_FINAL.length) : null;
+export const automationPath = (agent: string, id: string, action: AutomationAction) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/automations/${encodeURIComponent(id)}/${action}`;
 export const noticeReadPath = (id: string) => `${BOARD_BASE}/notices/${encodeURIComponent(id)}/read`, noticesBefore = (id: string) => `before:${id}`;
 export const answerPath = (id: string) => itemAction(id, "answer"), reopenPath = (id: string) => itemAction(id, "reopen"), titlePath = (id: string) => itemAction(id, "title");
 export type EventsTicket = { ticket: string; expires_in: number };
@@ -85,6 +92,8 @@ export function routePath(name: RouteName, id?: string): string {
   const enc = id === undefined ? "" : encodeURIComponent(id);
   if (name === "items") {
     if (id === undefined) return ITEMS_PATH;
+    const scoped = agentFinalOf(id);
+    if (scoped) return `${ITEMS_PATH}?agent=${encodeURIComponent(scoped)}&final=true&limit=${FINAL_LIMIT}`;
     const [filter, value] = id.split(":");
     return filter === "conversation" ? `${ITEMS_PATH}?conversation=${encodeURIComponent(value)}`
       : filter === "final" ? `${ITEMS_PATH}?final=true&limit=${encodeURIComponent(value ?? String(FINAL_LIMIT))}` : ITEMS_PATH;
@@ -98,7 +107,7 @@ export function routePath(name: RouteName, id?: string): string {
     item: `${ITEMS_PATH}/${enc}`, agents: `${BOARD_BASE}/agents`, settings: SETTINGS_PATH,
     settingsHistory: `${SETTINGS_PATH}/history?limit=${encodeURIComponent(id ?? SETTINGS_HISTORY.recent)}`,
     settingsModels: `${SETTINGS_PATH}/models`, devices: `${BOARD_BASE}/nodes`, status: `${BOARD_BASE}/status/checks`,
-    reports: `${BOARD_BASE}/reports?item=${enc}`, desk: `${BOARD_BASE}/desk/tree`,
+    reports: `${BOARD_BASE}/reports?item=${enc}`, desk: `${BOARD_BASE}/desk/tree`, automations: `${BOARD_BASE}/agents/${enc}/automations`,
   }[name];
 }
 

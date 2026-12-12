@@ -7,6 +7,7 @@ import {
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
   type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
 } from "../api/client";
+import { automationPath, type Automation, type AutomationAction } from "../api/client";
 import { pointerSize } from "../model/desk";
 import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
@@ -132,6 +133,7 @@ export class HttpSource implements Source {
   addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body, { client: true });
   answer = (id: string, body: Answer) => this.post<Items>(answerPath(id), body, { client: true });
   reopen = (id: string) => this.post<Item>(reopenPath(id), {});
+  changeAutomation = (agent: string, id: string, action: AutomationAction) => this.post<Automation>(automationPath(agent, id, action), undefined);
   rename = (id: string, body: NewTitle) => this.post<Item>(titlePath(id), body, { client: true });
   markNoticeRead = (id: string) => this.post<Notice>(noticeReadPath(id), undefined);
   markNoticesRead = (through: string) => this.post<NoticeUnread>(NOTICES_READ_PATH, { through });

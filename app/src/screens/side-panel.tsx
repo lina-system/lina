@@ -5,7 +5,8 @@ import { useCards } from "../ui/card";
 import { BackIcon } from "../ui/icons";
 import { AgentMark, agentName, useApp, useDismiss } from "../ui/parts";
 import { FromPanel, useOpen, useSideNav } from "../ui/side-nav";
-import { REPORT_WORD, W } from "../words";
+import { AUTOMATION, REPORT_WORD, W } from "../words";
+import { AgentWork, AutomationDetail } from "./agent-work";
 import { DeskFileScreen } from "./desk-file";
 import { ItemScreen } from "./details";
 import { useTurnWord } from "./talk";
@@ -17,6 +18,7 @@ function useTitle(top: SideItem): string {
   switch (top.kind) {
     case "agent": return "";
     case "activity": return W.activity;
+    case "automation": return AUTOMATION.title;
     case "item": return KIND_WORD[store.get("item", top.id)?.kind ?? ""] ?? "";
     case "report": return REPORT_WORD.report;
     case "result": return top.path.slice(top.path.lastIndexOf("/") + 1);
@@ -24,7 +26,7 @@ function useTitle(top: SideItem): string {
 }
 
 const screenOf = (top: SideItem) =>
-  top.kind === "item" || top.kind === "report" ? `${top.kind}:${top.id}` : top.kind === "result" ? `result:${top.run}:${top.path}` : top.kind;
+  top.kind === "item" || top.kind === "report" || top.kind === "automation" ? `${top.kind}:${top.id}` : top.kind === "result" ? `result:${top.run}:${top.path}` : top.kind;
 
 function Activity({ agent }: { agent: string }) {
   const { model } = useApp(), cardFor = useCards(), open = useOpen(), turn = useTurnWord(agent), goals = model.agentGoals.find((e) => e.agent.id === agent)?.goals ?? [];
@@ -46,7 +48,13 @@ function Activity({ agent }: { agent: string }) {
 
 function Body({ agent, top }: { agent: string; top: SideItem }) {
   switch (top.kind) {
-    case "agent": return <section class="side-agent" data-testid="side-agent"><AgentMark id={agent} /><h2>{agentName(useApp().model, agent)}</h2></section>;
+    case "agent": return (
+      <>
+        <section class="side-agent" data-testid="side-agent"><AgentMark id={agent} /><h2>{agentName(useApp().model, agent)}</h2></section>
+        <AgentWork agent={agent} />
+      </>
+    );
+    case "automation": return <AutomationDetail agent={agent} id={top.id} />;
     case "activity": return <Activity agent={agent} />;
     case "item": return <ItemScreen id={top.id} />;
     case "report": return <ReportView id={top.id} version={top.version} />;

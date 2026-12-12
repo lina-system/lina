@@ -113,6 +113,11 @@ export const W = {
   stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", answer: "답",
 };
 
+export const AUTOMATION = {
+  title: "자동화", routine: "정기 실행", on: "사용 중", off: "일시 중지됨", pause: "일시 중지", resume: "재개", run: "지금 실행",
+  history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", missed: (count: number) => `${count}회 건너뜀`,
+};
+
 export const GOAL_ASK = {
   state: { stuck: "문제 생김", stopped: "한도 도달" } as Readonly<Record<string, string>>,
   choice: { continue: "계속하기", change: "방향 바꾸기", stop: "그만두기" } as Readonly<Record<string, string>>,
