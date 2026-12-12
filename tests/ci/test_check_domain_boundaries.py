@@ -61,11 +61,12 @@ def test_reports_each_crossing_by_identity(tmp_path: Path) -> None:
         'const C: &str = "UPDATE ONLY talk.messages SET id = 2";\n'
         'const D: &str = "TRUNCATE TABLE talk.messages";\n'
         'const E: &str = r#"SELECT 1 FROM "talk"."messages" JOIN "talk".lowest (1) ON true"#;\n'
+        'const F: &str = "select 1 from TALK . Messages";\n'
     )})
     code, out = run(repo)
     assert code == 1
     assert [line for line in out.splitlines() if line.startswith("new")] == [f"new crossing: {GOALS} {rule}" for rule in (
-        "call talk.lowest 2", "read talk.messages 2", "use crate::talk", "use crate::talk::admit",
+        "call talk.lowest 2", "read talk.messages 3", "use crate::talk", "use crate::talk::admit",
         "use crate::talk::run::Engine", "use crate::talk::run::Turn", "write talk.messages 3")]
 
 
@@ -135,6 +136,18 @@ def test_unqualified_tables_follow_the_migrations_search_path(tmp_path: Path) ->
         ),
         "0002_b.sql": "CREATE TABLE nodes (id bigint);",
     })
+    out = run(repo)[1]
+    assert [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")] == [
+        "services/store/migrations table goals.fires"]
+
+
+def test_ddl_inside_a_function_body_is_not_replayed_but_a_do_block_is(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {}, migrations={"0001_a.sql": (
+        "CREATE SCHEMA goals; CREATE TABLE goals.fires (id bigint); CREATE TABLE goals.nodes (id bigint);\n"
+        "CREATE FUNCTION goals.later() RETURNS void LANGUAGE plpgsql AS $body$\n"
+        "BEGIN ALTER TABLE goals.fires SET SCHEMA public; END $body$;\n"
+        "DO $$ BEGIN ALTER TABLE goals.nodes SET SCHEMA public; END $$;"
+    )})
     out = run(repo)[1]
     assert [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")] == [
         "services/store/migrations table goals.fires"]

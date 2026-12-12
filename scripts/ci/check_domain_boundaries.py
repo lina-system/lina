@@ -53,7 +53,8 @@ USE_CRATE = re.compile(r"\buse\s+crate::")
 CRATE_PATH = re.compile(rf"\bcrate::((?:{IDENT}::)*{IDENT})")
 SQL_WORD = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|MERGE|TRUNCATE|FROM|JOIN|INTO|RETURNING|WITH|VALUES|WHERE|EXISTS)\b",
                       re.I)
-QUALIFIED = re.compile(rf"(?<![A-Za-z0-9_.:@\"])\"?({'|'.join(DOMAINS)})\"?\.\"?([a-z_][a-z0-9_]*)\"?(?![A-Za-z0-9_])")
+QUALIFIED = re.compile(rf"(?<![A-Za-z0-9_.:@\"])\"?({'|'.join(DOMAINS)})\"?\s*\.\s*\"?([a-z_][a-z0-9_]*)\"?(?![A-Za-z0-9_])",
+                       re.I)
 WRITE_BEFORE = re.compile(r"(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE(?:\s+TABLE)?)\s+(?:ONLY\s+)?$",
                           re.I)
 NAME = rf"(?:\"?{IDENT}\"?\.)?\"?{IDENT}\"?"
@@ -80,9 +81,15 @@ def qualified(name: str, path: list[str], existing: dict | None = None) -> tuple
     return (found or path)[0], parts[0]
 
 
-def strip_sql_comments(sql: str) -> str:
+DOLLAR_QUOTED = re.compile(r"(\$[A-Za-z_]*\$).*?\1", re.S)
+
+
+def executed_sql(sql: str) -> str:
+    """A migration without its comments and without the bodies of the functions it defines: only a `DO` block's body
+    runs while the migration runs."""
     sql = re.sub(r"/\*.*?\*/", " ", sql, flags=re.S)
-    return re.sub(r"--[^\n]*", "", sql)
+    sql = re.sub(r"--[^\n]*", "", sql)
+    return DOLLAR_QUOTED.sub(lambda m: m[0] if re.search(r"\bDO\s*$", sql[:m.start()], re.I) else " ", sql)
 
 
 def replay(repo: Path) -> tuple[dict[tuple[str, str], str], set[tuple[str, str]]]:
@@ -93,7 +100,7 @@ def replay(repo: Path) -> tuple[dict[tuple[str, str], str], set[tuple[str, str]]
     for path in sorted((repo / MIGRATIONS).glob("*.sql")):
         rel = path.relative_to(repo).as_posix()
         search = ["public"]  # each migration runs in a fresh session
-        for m in DDL.finditer(strip_sql_comments(path.read_text(encoding="utf-8"))):
+        for m in DDL.finditer(executed_sql(path.read_text(encoding="utf-8"))):
             if m["path"]:
                 search = [part.strip(" '\"").lower() for part in m["path"].split(",")]
             elif m["cname"]:
@@ -258,7 +265,7 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
                 continue
             named = set()
             for m in QUALIFIED.finditer(text):
-                schema, name = m[1], m[2]
+                schema, name = m[1].lower(), m[2].lower()
                 if schema == owner or (schema, name) not in objects:
                     continue
                 if WRITE_BEFORE.search(text[:m.start()]):
