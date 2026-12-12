@@ -581,6 +581,30 @@ async fn a_runner_uploads_the_files_its_run_result_names_before_the_end_report()
     }
 }
 
+#[tokio::test]
+async fn authentication_beats_429_without_copying_the_refusal_or_waiting_for_quota() {
+    let h = Harness::with_args("runner_auth", &["--lease", LEASE]).await;
+    let brief = "if test -f tried; then echo repeated; exit 2; fi\ntouch tried\necho 'authentication failed: synthetic-value (429), resets at 2020-01-01T00:00:00Z'\nexit 1\n";
+    let (goal, _, run) = queued_task(&h, other(), brief).await;
+    let (_, token) = h.join("runner_auth").await;
+    let _runner = h.runner("machine", &token, 1, &[]);
+    let (cause, code, _, _) = h.reaches(run, "unverified").await;
+    assert_eq!(code, Some(1), "the node ran the same brief again");
+    assert!(cause.starts_with("authentication") && !cause.contains("synthetic-value"));
+    let line: String = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT line FROM goals.goals WHERE goal_id = $1",
+                    &[&goal.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await;
+    assert!(line.contains("authentication") && !line.contains("synthetic-value"));
+}
+
 async fn resumed(
     name: &str,
     brief: &str,
