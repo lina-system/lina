@@ -7,7 +7,7 @@ use crate::goals;
 use crate::store::{self, AgentId, Store};
 use crate::talk::tool_notice::{affix, day_of, field};
 use crate::talk::{self, Notice};
-use crate::world::voice::checks::{Language, language};
+use crate::voice::checks::{Language, language};
 
 pub(crate) const ASKING: &str = "Write one sentence for the person in the language of the reference. When the \
     reference is empty, write in English. Name the channel, the machine when a line names one, and what happened. \
