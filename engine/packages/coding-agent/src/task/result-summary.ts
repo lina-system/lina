@@ -84,6 +84,8 @@ export function formatTaskResultSummary(
 			resumable,
 			preview: escapeHarnessTags(truncated ? previewHead(output) : output),
 			truncated,
+			// With no file to point at, a cut answer says so instead of passing its tail off as the whole.
+			cut: result.outputPath === undefined && result.truncated,
 			meta: result.outputMeta
 				? {
 						lineCount: result.outputMeta.lineCount,

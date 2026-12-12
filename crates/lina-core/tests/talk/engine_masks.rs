@@ -125,6 +125,58 @@ async fn engine_masks_and_redacted_long_logs() {
     }
 }
 
+/// A result is masked by what the file it came from holds (lina#297): the lines of a private key block in a range or a
+/// search that shows none of its marker lines. An rc file's values reach no request: its read and search are refused.
+#[tokio::test]
+async fn engine_masks_by_the_file_a_text_came_from() {
+    let (pass, token) = ("rc-pass-value-3318", "rc-token-value-8842");
+    let rc = format!(
+        "# the shell's own settings\nalias ll='ls -l'\nexport GITHUB_PASSWORD={pass}\nAPI_TOKEN=\"{token}\"\n"
+    );
+    // A block long enough that a range in its middle, with the lines a read shows around it, reaches no marker.
+    let body: Vec<String> = (10..30)
+        .map(|i| format!("c3ludGhldGljIGtleSBsaW5l{i}IGZvciB0aGUgdGVzdCBvbmx5IHh5eg"))
+        .collect();
+    let notes = [
+        "Plain line before.".to_owned(),
+        ["-----BEGIN ", "PRIVATE KEY-----"].concat(),
+        body.join("\n"),
+        ["-----END ", "PRIVATE KEY-----"].concat(),
+        "Plain line after.".to_owned(),
+    ]
+    .join("\n");
+    let r = rs! {
+        rcall!("call_rc", read {"path": ".bashrc"}),
+        rcall!("call_rc_grep", grep {"pattern": "export|TOKEN", "path": ".bashrc"}),
+        rcall!("call_range", read {"path": "notes.txt:10-11"}),
+        rcall!("call_key_grep", grep {"pattern": "c3ludGhldGljIGtleSBsaW5l20", "path": "notes.txt"}),
+        says("Read and searched."),
+    };
+    let (_db, _wd, m, _c, f) = ask_wd(
+        "engine_masks_by_file",
+        &[(".bashrc", &rc), ("notes.txt", &notes)],
+        r,
+        "Look at the shell settings and the notes.",
+    )
+    .await;
+    done(&f);
+    let sent = m.requests();
+    assert!(sent.len() == 5);
+    let res = results(&sent[4].body);
+    assert!(res_ids(&sent[4].body) == ["call_rc", "call_rc_grep", "call_range", "call_key_grep"]);
+    for (_, refused) in &res[..2] {
+        has! { refused; "holds secrets in its assignments" };
+    }
+    has! { &res[2].1; "[REDACTED PRIVATE KEY]" };
+    has! { &res[3].1; "[REDACTED PRIVATE KEY]" };
+    for r in &sent {
+        lacks! { &r.body.to_string(); pass, token };
+        for line in &body {
+            lacks! { &r.body.to_string(); line };
+        }
+    }
+}
+
 #[tokio::test]
 async fn engine_search_web_search_variants_mentions_and_broken_args() {
     // 1. Grep filters denied files and masks read files.

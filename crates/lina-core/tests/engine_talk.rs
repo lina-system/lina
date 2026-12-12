@@ -76,6 +76,8 @@ mod skills;
 mod steer;
 #[path = "talk/stop.rs"]
 mod stop;
+#[path = "talk/subagent_calls.rs"]
+mod subagent_calls;
 #[path = "talk/terminal.rs"]
 mod terminal;
 #[path = "talk/todo_own.rs"]
