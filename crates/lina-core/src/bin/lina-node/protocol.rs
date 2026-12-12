@@ -72,6 +72,9 @@ pub struct Given {
     pub secrets: Vec<Handed>,
     #[serde(default)]
     pub gpu: Option<u32>,
+    /// The one path outside its folders the person allowed this run to write (lina#403).
+    #[serde(default)]
+    pub write: Option<String>,
 }
 
 /// Vault secret handed to a run. No Debug, Clone, or Serialize so values never leak via formatting.

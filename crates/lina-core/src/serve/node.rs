@@ -100,6 +100,9 @@ struct Given {
     after_rows: Vec<AfterRow>,
     secrets: Vec<Handed>,
     gpu: Option<u32>,
+    /// Left out when nothing was allowed, so a node that does not read it holds the run to its folders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    write: Option<String>,
 }
 
 /// `file` stays on the wire for nodes that read it, always `false`: [`give`] refuses a task that asks for a file.
@@ -261,6 +264,7 @@ async fn give(
         after: Vec::new(),
         after_rows,
         gpu: claimed.gpu,
+        write: claimed.write,
     };
     Ok(Some((given, entries)))
 }

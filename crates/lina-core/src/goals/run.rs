@@ -13,7 +13,7 @@ use super::{
 };
 use crate::goals::node_tools;
 use crate::nodes::MachineId;
-use crate::permissions::secrets;
+use crate::permissions::{secrets, write_grant};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const CORE: &str = "core";
@@ -194,6 +194,8 @@ pub struct Claimed {
     pub skills: Vec<String>,
     pub secrets: Vec<secrets::Entry>,
     pub gpu: Option<u32>,
+    /// The one path outside its folder the person allowed this run to write on this node (lina#403).
+    pub write: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -444,19 +446,25 @@ async fn claim_queued(
             ],
         )
         .await?;
-    granted(tx, row).await
+    granted(tx, row, machine).await
 }
 
 fn indexes(gpus: &[u32]) -> Vec<i64> {
     gpus.iter().map(|&g| i64::from(g)).collect()
 }
 
-async fn granted(tx: &Transaction<'_>, row: Option<Row>) -> Result<Option<Claimed>, StoreError> {
+async fn granted(
+    tx: &Transaction<'_>,
+    row: Option<Row>,
+    machine: MachineId,
+) -> Result<Option<Claimed>, StoreError> {
     let Some(row) = row else { return Ok(None) };
+    let (run, task) = (RunId(row.get(0)), TaskId(row.get(2)));
+    let write = write_grant::take(tx, task.0, run.0, machine.0).await?;
     let claimed = Claimed {
-        run: RunId(row.get(0)),
+        run,
         claim: Claim(row.get(1)),
-        task: TaskId(row.get(2)),
+        task,
         brief: row.get(3),
         tool: row.get(4),
         repo: row.get(6),
@@ -466,6 +474,7 @@ async fn granted(tx: &Transaction<'_>, row: Option<Row>) -> Result<Option<Claime
         gpu: row
             .get::<_, Option<i64>>(10)
             .and_then(|g| u32::try_from(g).ok()),
+        write,
     };
     emit(tx, Kind::Run, claimed.run.0, Some(row.get(5))).await?;
     Ok(Some(claimed))

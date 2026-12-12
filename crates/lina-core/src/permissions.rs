@@ -9,6 +9,7 @@ pub(crate) mod policy;
 pub mod redact;
 pub mod secrets;
 pub mod words;
+pub mod write_grant;
 
 pub use pairing::{
     Pairing, PairingId, pairing_by_token, pairing_redeem, pairing_remove, pairing_start, pairings,

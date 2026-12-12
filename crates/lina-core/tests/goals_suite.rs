@@ -70,6 +70,8 @@ mod settings;
 mod todo;
 #[path = "goals_suite/usage_agents.rs"]
 mod usage_agents;
+#[path = "goals_suite/write_grants.rs"]
+mod write_grants;
 
 #[allow(dead_code)]
 mod helpers {

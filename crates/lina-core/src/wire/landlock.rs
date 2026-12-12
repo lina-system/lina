@@ -73,7 +73,13 @@ mod linux {
         };
         let ruleset = Ruleset(owned(fd)?);
         for folder in folders {
-            ruleset.allow(folder, handled)?;
+            // A single file allowed to a run (lina#403) takes only the rights a file has; Landlock refuses the rest.
+            let access = if folder.is_dir() {
+                handled
+            } else {
+                handled & (WRITE_FILE | TRUNCATE)
+            };
+            ruleset.allow(folder, access)?;
         }
         // Terminals a tool opens for its commands write through these pty devices too.
         for device in ["/dev/null", "/dev/tty", "/dev/ptmx", "/dev/pts"] {

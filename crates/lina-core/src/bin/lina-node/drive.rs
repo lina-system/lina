@@ -81,6 +81,7 @@ pub fn held_command(
     tool: &Tool,
     mode: Mode,
     folders: &[&Path],
+    allowed: Option<&Path>,
 ) -> io::Result<Command> {
     let state = match (mode, &tool.unconfined) {
         (Mode::Unconfined, Some(u)) => u.state,
@@ -89,7 +90,7 @@ pub fn held_command(
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("HOME is not set"))?;
-    let writable = folders
+    let mut writable = folders
         .iter()
         .map(|f| f.to_path_buf())
         .chain([env::temp_dir(), PathBuf::from("/tmp")])
@@ -100,7 +101,30 @@ pub fn held_command(
             fs::canonicalize(d)
         })
         .collect::<io::Result<Vec<_>>>()?;
+    writable.extend(allowed.map(allowed_target).transpose()?);
     confinement_command(binary, &writable)
+}
+
+/// The path the person allowed (lina#403), held as it stands: the node makes nothing for it, and a path that is not
+/// there or that a link leads elsewhere is not the one the card named.
+fn allowed_target(path: &Path) -> io::Result<PathBuf> {
+    let real = fs::canonicalize(path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!(
+                "the allowed path {} is not on this machine: {e}",
+                path.display()
+            ),
+        )
+    })?;
+    if real != path {
+        return Err(io::Error::other(format!(
+            "the allowed path {} leads to {} through a link; the run is not let write there",
+            path.display(),
+            real.display()
+        )));
+    }
+    Ok(real)
 }
 
 #[cfg(target_os = "linux")]
@@ -535,7 +559,25 @@ async fn start(
         Brief::After(_) => Stdio::null(),
     };
     let [tasks, files] = folder.shared();
-    let mut command = held_command(&binary, tool, mode, &[&folder.work, &tasks, &files])?;
+    let allowed = given.write.as_deref().map(Path::new);
+    if let Some(path) = allowed
+        && mode == Mode::Confined
+    {
+        note(
+            &folder.log,
+            format_args!(
+                "{} is allowed to this run; the tool's own sandbox decides whether it can write there",
+                path.display()
+            ),
+        );
+    }
+    let mut command = held_command(
+        &binary,
+        tool,
+        mode,
+        &[&folder.work, &tasks, &files],
+        allowed,
+    )?;
     command
         .args(tool.args(mode, &prepared.brief, prepared.continued))
         .args(tool.notes.unwrap_or_default())
