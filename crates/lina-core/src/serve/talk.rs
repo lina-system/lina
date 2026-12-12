@@ -456,29 +456,39 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                     Some(next) => next,
                     None => continue,
                 },
-                None => match more(&app, conversation, last.take()).await {
-                    Some(next) => next,
-                    None => {
+                None => {
+                    let Some(ended) = last.take() else {
                         waiting.remove(&conversation);
                         return;
+                    };
+                    // The check reads the store, so every conversation's queue stays open meanwhile: this one's entry
+                    // stays, and a message that comes in steers the extra turn or, with none, is the next turn.
+                    drop(waiting);
+                    if let Some(next) = more(&app, conversation, ended).await {
+                        last = Some(turn(&app, next).await);
                     }
-                },
+                    continue;
+                }
             },
         };
         drop(waiting);
-        let (turn, frames, stops) = next;
-        last = Some((turn.agent.clone(), turn.id));
-        let stop = stopped(stops, turn.agent.clone());
-        talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
-        // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
-        app.services.refine.notify_one();
+        last = Some(turn(&app, next).await);
     }
 }
 
+/// Runs one turn of the conversation and gives back whose it was.
+async fn turn(app: &App, (turn, frames, stops): Waiting) -> (AgentId, Uuid) {
+    let ended = (turn.agent.clone(), turn.id);
+    let stop = stopped(stops, turn.agent.clone());
+    talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
+    // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
+    app.services.refine.notify_one();
+    ended
+}
+
 /// The turn for the person's messages the turn that just ended left without a reply (lina#599), run with no client
-/// reading its frames. It is held under the queue's lock, so a message that arrives meanwhile steers it.
-async fn more(app: &App, conversation: Uuid, last: Option<(AgentId, Uuid)>) -> Option<Waiting> {
-    let (agent, ended) = last?;
+/// reading its frames.
+async fn more(app: &App, conversation: Uuid, (agent, ended): (AgentId, Uuid)) -> Option<Waiting> {
     let turn = talk::awaiting::extra(&app.services.store, &agent, conversation, ended).await?;
     let (frames, _) = mpsc::unbounded_channel();
     Some((turn, frames, app.stops.subscribe()))
