@@ -96,6 +96,7 @@ impl Summary {
 pub struct Batch {
     due: Due,
     model: ModelSpec,
+    goal_turn: Option<Uuid>,
 }
 struct Due {
     conversation: Uuid,
@@ -124,7 +125,13 @@ impl Refiner for Summary {
             Some(d) => Some(d),
             None => node(self, tx).await?,
         };
-        Ok(due.map(|due| Batch { due, model }))
+        let Some(due) = due else { return Ok(None) };
+        let goal_turn = Purpose::summary_goal_turn(tx, due.conversation, due.to_turn).await?;
+        Ok(Some(Batch {
+            due,
+            model,
+            goal_turn,
+        }))
     }
 
     async fn refine(&self, model: &Magpie, agent: &AgentId, batch: &Batch) -> Option<String> {
@@ -141,7 +148,10 @@ impl Refiner for Summary {
         );
         let answer = refine::ask(
             model,
-            Purpose::Summary { agent },
+            Purpose::Summary {
+                agent,
+                goal_turn: batch.goal_turn,
+            },
             &batch.model.name,
             &batch.model.effort,
             &conv,

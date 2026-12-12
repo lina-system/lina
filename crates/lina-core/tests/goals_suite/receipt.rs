@@ -223,3 +223,56 @@ async fn a_partial_total_and_a_price_only_call_keep_their_known_amounts() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_background_summary_counts_only_for_the_goal_it_summarizes() {
+    let db = db_init("receipt_summary", &["alpha"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "long history", None).await;
+    let other = open_goal(&s, "alpha", "unrelated", None).await;
+    let o = owner(&db).await;
+    let mut turns = Vec::new();
+    for size in [72_000, 10] {
+        let turn: Uuid = o.query_one("INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, ended_at)
+            SELECT gen_random_uuid(), agent, conversation_id, 'complete', 'test', 'medium', now()
+            FROM goals.goals WHERE goal_id = $1 RETURNING turn_id", &[&goal.0]).await.unwrap().get(0);
+        turns.push(turn);
+        o.execute("INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, turn_id, speaker)
+            VALUES ($1::uuid::text, 'agent', 'alpha', 'assistant', 'agent', repeat('a', $2), 'x', now(), $1, 'agent')", &[&turn, &size]).await.unwrap();
+        o.execute("INSERT INTO public.model_calls (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, failed)
+            VALUES ('alpha','goal_turn',$1,'test','{\"total_tokens\":1,\"cost\":0}',now(),1,false)", &[&turn]).await.unwrap();
+    }
+    let magpie = Magpie::start(vec![crate::magpie::Reply::Stream(
+        vec!["A short summary.".into()],
+        Some(json!({"total_tokens":41,"cost":0.14})),
+    )]);
+    let _core = Core::start(&db, &magpie);
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while o
+            .query_opt("SELECT 1 FROM talk.summaries LIMIT 1", &[])
+            .await
+            .unwrap()
+            .is_none()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the background summary was not stored");
+    let summaries = o
+        .query(
+            "SELECT turn_id, run_id FROM public.model_calls WHERE purpose = 'summary'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].get::<_, Option<Uuid>>(0), Some(turns[0]));
+    assert_eq!(summaries[0].get::<_, Option<Uuid>>(1), None);
+    o.execute("INSERT INTO public.model_calls (agent_id, purpose, model, usage, started_at, duration_ms, failed)
+        VALUES ('alpha','summary','test','{\"total_tokens\":999,\"cost\":99}',now(),1,false)", &[]).await.unwrap();
+    let result = receipt(&db, goal);
+    assert_eq!(result["tokens"], 43);
+    assert_eq!(result["cost"], json!(0.14));
+    assert_eq!(receipt(&db, other)["tokens"], Value::Null);
+}

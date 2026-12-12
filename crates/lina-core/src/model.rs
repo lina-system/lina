@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::store::AgentId;
+use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::failure::{Cause, Failure};
 
 /// One tool call of an assistant message, as the model sent it.
@@ -108,6 +108,7 @@ pub enum Purpose<'a> {
     },
     Summary {
         agent: &'a AgentId,
+        goal_turn: Option<Uuid>,
     },
     Extraction {
         agent: &'a AgentId,
@@ -140,6 +141,27 @@ pub enum Purpose<'a> {
 }
 
 impl Purpose<'_> {
+    pub(crate) async fn summary_goal_turn(
+        tx: &Transaction<'_>,
+        conversation: Uuid,
+        to_turn: i64,
+    ) -> Result<Option<Uuid>, StoreError> {
+        let rows = tx
+            .query(
+                "SELECT t.turn_id FROM talk.turns t
+             JOIN talk.conversations c USING (conversation_id, agent_id)
+             JOIN goals.goals g ON g.conversation_id = t.conversation_id AND g.agent = t.agent_id
+             WHERE c.kind = 'goal' AND t.agent_id = public.lina_current_agent()
+               AND t.conversation_id = $1 AND t.seq = $2 LIMIT 2",
+                &[&conversation, &to_turn],
+            )
+            .await?;
+        Ok(match rows.as_slice() {
+            [turn] => Some(turn.get(0)),
+            _ => None,
+        })
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Turn { .. } => "turn",
@@ -161,7 +183,7 @@ impl Purpose<'_> {
         match self {
             Self::Turn { agent, .. }
             | Self::GoalTurn { agent, .. }
-            | Self::Summary { agent }
+            | Self::Summary { agent, .. }
             | Self::Extraction { agent }
             | Self::Promotion { agent }
             | Self::Consolidation { agent }
@@ -178,6 +200,7 @@ impl Purpose<'_> {
             Self::Turn { turn, .. } | Self::GoalTurn { turn, .. } | Self::Search { turn, .. } => {
                 Some(*turn)
             }
+            Self::Summary { goal_turn, .. } => *goal_turn,
             _ => None,
         }
     }
