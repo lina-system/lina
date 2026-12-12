@@ -36,6 +36,9 @@ const STAGED_RUNS: &str = "SELECT u.run_id, r.state, extract(epoch FROM r.state_
         EXISTS (SELECT 1 FROM goals.artifacts a WHERE a.run_id = u.run_id AND a.commit IS NULL)
     FROM unnest($1::uuid[]) AS u(run_id) LEFT JOIN goals.runs r USING (run_id)";
 
+/// Row-level security hides every agent's messages from this role, so `talk.stored_files()` reads only the pointers.
+const STORED: &str = "SELECT sha256 FROM talk.stored_files()";
+
 type StagedRun = (String, i64, bool);
 
 #[derive(Default)]
@@ -78,15 +81,19 @@ pub async fn pass(
     let rows_res = match large_files {
         Some(lf) => {
             lf.begin_gc().await;
-            Some(rows(store).await)
+            Some((rows(store).await, stored_files(store).await))
         }
         None => None,
     };
     let named = read_forge(store, forge).await;
-    if let (Some(lf), Some(rows_res)) = (large_files, rows_res) {
+    if let (Some(lf), Some((rows_res, stored))) = (large_files, rows_res) {
         match rows_res {
             Ok(rows) => {
-                remove_objects(lf, Bucket::Files, named.files.clone(), &rows, now).await;
+                let files = named.files.clone().and_then(|mut files| {
+                    files.extend(stored?);
+                    Ok(files)
+                });
+                remove_objects(lf, Bucket::Files, files, &rows, now).await;
                 let brain = named.brain.as_ref().map_err(Clone::clone).and_then(|p| {
                     p.clone()
                         .ok_or_else(|| "the forge has no brain repository".to_owned())
@@ -174,6 +181,21 @@ async fn rows(store: &Store) -> Result<Rows, String> {
         }
     }
     Ok(rows)
+}
+
+async fn stored_files(store: &Store) -> Result<HashSet<Sha256>, String> {
+    let found = store
+        .shared(async |tx| Ok(tx.query(STORED, &[]).await?))
+        .await
+        .map_err(store_err)?;
+    found
+        .iter()
+        .map(|row| {
+            row.get::<_, String>(0)
+                .parse()
+                .map_err(|_| "a message names a file by something that is not a sha256".to_owned())
+        })
+        .collect()
 }
 
 async fn remove_objects(

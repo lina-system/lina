@@ -1,8 +1,8 @@
 import {
-  agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, deskFilePath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
+  agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, deskFilePath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reopenPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, titlePath,
-  type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAsk, type EventsTicket, type Item,
+  type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
   type Items, type NewItem, type NewTitle, type NodeInvite, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
   type SettingsPatch, type SettingsWritten, type TalkRequest,
@@ -43,7 +43,8 @@ export class HttpSource implements Source {
   private readonly webSocket: (url: string) => WebSocket;
   private readonly href: () => string;
 
-  constructor(options: HttpOptions = {}) {
+  /** `client` is the one name this build sends as `X-Lina-Client` on the requests the core asks it for. */
+  constructor(private readonly client: ClientName, options: HttpOptions = {}) {
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
     this.token = options.token ?? (() => readToken());
     const Socket = options.webSocket;
@@ -127,10 +128,10 @@ export class HttpSource implements Source {
     catch { return { kind: "failed", offline: false, at }; }
   }
 
-  addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body);
-  answer = (id: string, body: Answer) => this.post<Items>(answerPath(id), body);
+  addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body, { client: true });
+  answer = (id: string, body: Answer) => this.post<Items>(answerPath(id), body, { client: true });
   reopen = (id: string) => this.post<Item>(reopenPath(id), {});
-  rename = (id: string, body: NewTitle) => this.post<Item>(titlePath(id), body);
+  rename = (id: string, body: NewTitle) => this.post<Item>(titlePath(id), body, { client: true });
   markNoticeRead = (id: string) => this.post<Notice>(noticeReadPath(id), undefined);
   markNoticesRead = (through: string) => this.post<NoticeUnread>(NOTICES_READ_PATH, { through });
   talk = (id: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(talkPath(id), body, signal);
@@ -148,7 +149,7 @@ export class HttpSource implements Source {
     return { ok: false, status: res.response.ok ? 0 : res.response.status, detail: (await readJsonError(res.response)).detail };
   }
   private async turn<E>(path: string, body: TalkRequest, signal?: AbortSignal): Promise<TalkResult<E>> {
-    const res = await this.request(path, { method: "POST", accept: "text/event-stream", body, signal });
+    const res = await this.request(path, { method: "POST", accept: "text/event-stream", body, signal, client: true });
     if ("err" in res) return { ok: false, status: res.err.status, code: null };
     if (res.response.ok && res.response.body) return { ok: true, events: talkEvents<E>(res.response.body) };
     const { code, detail } = await readJsonError(res.response);
@@ -164,17 +165,18 @@ export class HttpSource implements Source {
     const tag = this.etags.get(SETTINGS_PATH), named = tag?.match(/^(?:W\/)?"(r\d+)-/)?.[1];
     return named === undefined || named === revision ? send(tag) : Promise.resolve(NOT_THE_READ);
   }
-  private async request(path: string, opt: { method: "POST" | "PATCH"; accept: string; body?: unknown; contentType?: string; ifMatch?: string; signal?: AbortSignal; keepalive?: boolean }): Promise<{ response: Response } | { err: Extract<WriteResult<never>, { ok: false }> }> {
+  private async request(path: string, opt: { method: "POST" | "PATCH"; accept: string; body?: unknown; contentType?: string; ifMatch?: string; signal?: AbortSignal; keepalive?: boolean; client?: boolean }): Promise<{ response: Response } | { err: Extract<WriteResult<never>, { ok: false }> }> {
     const base: Record<string, string> = { Accept: opt.accept };
     if (opt.body !== undefined) base["Content-Type"] = opt.contentType ?? "application/json";
     if (opt.ifMatch) base["If-Match"] = opt.ifMatch;
+    if (opt.client) base[CLIENT_HEADER] = this.client;
     const headers = this.withToken(base);
     if (!headers) return { err: { ok: false, status: 401, detail: null } };
     try { return { response: await this.fetchImpl(path, { method: opt.method, headers, body: opt.body === undefined ? undefined : JSON.stringify(opt.body), credentials: "same-origin", signal: opt.signal, keepalive: opt.keepalive }) }; }
     catch { return { err: { ok: false, status: 0, detail: null } }; }
   }
-  private async post<T>(path: string, body: unknown, options: { method?: "POST" | "PATCH"; contentType?: string; ifMatch?: string } = {}): Promise<WriteResult<T>> {
-    const res = await this.request(path, { method: options.method ?? "POST", accept: "application/json", body, contentType: options.contentType, ifMatch: options.ifMatch, keepalive: true });
+  private async post<T>(path: string, body: unknown, options: { method?: "POST" | "PATCH"; contentType?: string; ifMatch?: string; client?: boolean } = {}): Promise<WriteResult<T>> {
+    const res = await this.request(path, { method: options.method ?? "POST", accept: "application/json", body, contentType: options.contentType, ifMatch: options.ifMatch, keepalive: true, client: options.client });
     if ("err" in res) return res.err;
     const { json, code, detail } = await readJsonError(res.response);
     return res.response.ok && json !== null ? { ok: true, data: json as T } : { ok: false, status: res.response.ok ? 0 : res.response.status, detail, code };

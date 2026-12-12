@@ -149,7 +149,11 @@ async fn owner_client(db: &Database) -> Client {
 
 #[allow(dead_code)]
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(support::client_headers("web"))
+        .build()
+        .unwrap()
 }
 
 #[allow(dead_code)]
@@ -292,9 +296,9 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
         .unwrap();
 
     let mut stream = TcpStream::connect(addr).await.unwrap();
-    let body = r#"{"message":"Run even if I leave.","after_this":true}"#;
+    let body = r#"{"parts":[{"type":"text","text":"Run even if I leave."}],"after_this":true}"#;
     let req = format!(
-        "POST /api/lina/agents/alpha/talk HTTP/1.1\r\nHost: {addr}\r\nx-lina-token: {TOKEN}\r\n\
+        "POST /api/lina/agents/alpha/talk HTTP/1.1\r\nHost: {addr}\r\nx-lina-token: {TOKEN}\r\nx-lina-client: web\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );

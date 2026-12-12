@@ -3,8 +3,8 @@
 use deadpool_postgres::ClientWrapper;
 
 use super::keep::channels::LOCK;
-use super::keep::mask;
 use crate::goals::{self, EndedBy, NewTodo, OpenedBy, Revision};
+use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 
 #[derive(Debug, thiserror::Error)]
@@ -231,7 +231,7 @@ pub async fn split(
     channel: &str,
     account: &str,
 ) -> Result<(), PeopleError> {
-    let [channel, account] = [channel, account].map(mask);
+    let [channel, account] = [channel, account].map(redact::stored);
     let tx = locked(owner).await?;
     let Some(row) = tx.query_opt(LINKED, &[&channel, &account]).await? else {
         return Err(PeopleError::NoLink { channel, account });

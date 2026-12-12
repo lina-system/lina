@@ -28,10 +28,10 @@ Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Each 
 | `rewrite` | `from`, `lines`, `size` | Replace lines `[from..]` cleanly with byte-size check. |
 | `tool_call` | `id`, `call`, `tool`, `arguments` | Run host tool; core responds with `tool_result`. |
 | `ask` | `id`, `call`, `tool`, `arguments`, `tier` (`read\|write\|exec`), `targets?`, `server?` | Gate an engine or MCP tool call; core responds with `verdict`. |
-| `mask` | `id`, `texts` | Redact engine tool output texts before model sees them (`masked`). |
+| `mask` | `id`, `texts`, optional `quote` (`source`, `count`), `files?` | Redact engine tool output texts before model sees them (`masked`). With `quote`, the first `count` texts are outside text (a web page, a search result, an MCP tool's answer) and come back inside the core's quoted `<external-data>` block, every line marked (lina#575). `files` are the absolute paths the texts came from (a read's file, the files a search shows); the core reads each itself and masks the lines of its private key blocks (lina#297). |
 | `piece` | `answer` (assistant timestamp ms), `text` | Streaming text delta (`"\n"` between text blocks). |
-| `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed` | Model call usage/timing for every completed, stopped, or failed assistant call. |
-| `read` | `tool`, `call`, `kind` (`file\|web_page\|tool_result`), `source`, (`text` or `sha256`+`bytes`) | File/page/MCP/web_search ground record (`<= 8 MiB` inline text, larger digested). |
+| `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed`, `subagent?` (`true`) | Model call usage/timing for every completed, stopped, or failed assistant call, including each request of a subagent the `task` tool starts (`subagent: true`, no `first_token_ms`). |
+| `read` | `tool`, `call`, `kind` (`file\|web_page\|tool_result`), `source`, (`text` or `sha256`+`bytes`) | File/page/MCP/web_search ground record (`<= 8 MiB` inline text, larger digested). The first one that is not a `file` marks the turn: `talk.turns.outside_tool` and `outside_call` (lina#575). |
 | `settled` | `says`, `outcome` (`completed\|stopped\|failed`), `error?` (`message`, `status?`, `retry_after_ms?`, `model_call?`, `images?`) | Turn finished; reconciles counted `say`/`retry` frames. |
 | `held` | none | Paused cleanly before next top-level model request after `hold`. |
 | `error` | `name` (`version\|malformed\|unknown_frame\|failed`), `message` | Fatal engine error; process exits. |
@@ -53,6 +53,8 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
 ```
 
+A subagent's requests are recorded like the session's own: one `public.model_calls` row per `usage` frame, with the turn's model, tied to the turn that started the subagent. A subagent runs at the turn's model and effort, so the row needs no effort of its own. A `usage` frame with `subagent: true` writes that row and nothing else: it does not change the usage stored with the turn, which the next turn's compaction trigger reads, it does not feed the retry state, and it does not count toward the conversation's length.
+
 ### Frames the core sends
 
 | Type | Fields | Meaning |
@@ -60,7 +62,7 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 | `line` | `line` | Replay stored session line after `hello` and before `open`. |
 | `open` | `version`, `system_prompt`, `tools`, `models`, `model`, `effort` (`none..max`), `session`, `mcp_servers`, `tool_limit?`, `env?`, `ended_lines?` | Open session with fixed system prompt, host tool schemas, gateway models, MCP servers ([mcp.md](mcp.md)), and turn env. |
 | `say` | `text`, `images?`, `when` (`now\|after`), `notes?` | User input (with `notes` on turn opening only). Images normalize to `200..1568` px / `<= 500 KiB` when supported. |
-| `stop` | none | Abort active turn and queued unstarted `say` frames; settles as `stopped`. The core sends no more of the answer from the moment it stops, and ends an engine that has not settled 1 s later, so a stop ends the turn within 5 s whatever the size of the answer. The stored reply keeps only the text the stream sent. |
+| `stop` | none | Abort active turn and queued unstarted `say` frames; settles as `stopped`. The core sends no more of the answer from the moment it stops, and ends an engine that has not settled 1 s later, so a stop ends the turn within 5 s whatever the size of the answer. The stored reply keeps only the text the stream sent: the core marks the stop's place among what the engine reported, sends nothing after it, and cuts each answer line after it to the text sent before the line is stored, so no store, however slow, holds text the person was not shown. |
 | `hold` | none | Pause before next top-level model request once background commands finish; responds `held`. |
 | `retry` | `images?` (`false`) | Retry failed turn without re-adding user row or re-running completed tool calls. |
 | `tool_result` | `id`, `text`, `is_error` | Host tool response. |
@@ -80,6 +82,26 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"verdict","id":"a1","verdict":"block","reason":"The folder holds the release."}
 {"type":"masked","id":"m1","texts":["1:db postgres://reader:***@db.example/app"]}
 ```
+
+## Owner input
+
+Every client sends the owner's input in one shape, and the core turns it into the `say` frame. A client posts `{"parts": [...], "after_this": <bool>}` to `POST /agents/{agent}/talk` or `POST /goals/items/{id}/talk` and names itself in the `X-Lina-Client` header (`web`, `desktop`, `mobile`, `glasses`, `telegram`, `terminal`). `terminal` is a command run in a terminal: the install command sends its first message with it, and so do lina-core's own commands. A request without the header is refused with `400 unknown_client`. `POST /goals/items/{id}/answer` requires the header too, because an answer starts a turn in the owner's name. The request and its refusals are in [talk-client.yaml](../api/talk-client.yaml). The core builds the input in `crates/lina-core/src/talk/input.rs`, and `crates/lina-core/src/talk.rs` writes an owner's row only from that input, so no other code builds an owner's message.
+
+| Part | What the client sends | What the model gets |
+| --- | --- | --- |
+| `text` | The words. | The words in `say.text`. An `@file:<path>` or `@url:<address>` inside them is read as a `reference` part. |
+| `image`, `screen_capture` | A data URL, `data:image/<type>;base64,<data>`. | One entry of `say.images`, in the order sent. |
+| `file`, sent in the message | Name, media type and the bytes in base64, at most 8 MiB. | A text file, UTF-8 or UTF-16 with a byte order mark: its content as one item of the quoted `<external-data>` block, from `a file`. Any other file: one line with its name, media type and size under `--- Attached files ---`. |
+| `file`, in the large-file store | Name, media type, sha256 and size, after `POST /talk/files` took the bytes ([storage.md](storage.md)). | One line under `--- Attached files ---`. The core never reads the file. |
+| `reference` | `kind` (`file` or `url`) and `target`. | The file from the agent's work folder or the fetched page as one item of the quoted `<external-data>` block, from `a file` or `the web`. A reference that cannot be read is listed with the reason under `--- References not expanded ---`. |
+| `forwarded` | `text`, `from` (where it came from, not empty) and an optional `date` (RFC 3339). | The text in the core's quoted block for outside data, after the words, with its source, date and origin. It is not part of the owner's words. An `@file:` or `@url:` inside it is not read. |
+
+- **Masking.** The assembled text passes once through `permissions::redact::stored`, the rule the kept external messages use, before it is stored or sent. A secret in the words, a file name, a text file, a reference target or a fetched page reaches neither the stored row nor the model. Pictures and files that are not text are not read, so they are not masked.
+- **Quoted block.** What a text file or a reference brings in is not the owner's words. It goes in the one `<external-data>` block after the words, every line marked, so a line of it cannot end the block or pass as a section of the message. A file name, a media type and a reference target are written on one line, with line breaks and backticks made plain.
+- **Limits.** The text parts, the file names and media types and the reference targets hold at most 4000 characters together, the pictures and the files sent in the message at most 20 MiB as sent, and the text files and references at most half of the model's context window.
+- **What the row keeps.** Every owner row keeps `native.input`, whether the message opens a turn, is queued, is steered, or answers a to-do: the client and, for each part in the order sent, its kind and what describes it (a file's name, media type, size, sha256 and, when it was sent in the message, its bytes; a reference's kind and target). `native.parts` holds the text and pictures the model request carries.
+- **Forwarded text.** `Input::words()` is the owner's own words only, so a to-do's card is never answered by forwarded text. The text and `from` are masked with the same rule as the words and count toward the 4000 characters. The owner's row is written as above, and `native.input.parts` lists the forwarded part with its `from` and `date` but without its text. When the input holds forwarded text, a second user row follows it in the same turn with `speaker = 'outside'` (grade `external`): its content is the `<external-data>` block of `crates/lina-core/src/quoted.rs`, one item per forwarded part with source `forwarded`, and its `native.forwarded` lists each part's `from`, `date` and `text`. The turn's opening joins the rows, so the model reads the owner's line, the words and then the block. A steered message and a goal conversation's message get the same block. Memory refinement and the memory tools read only owner rows, so forwarded text is never recorded as the owner's words, facts or preferences, and the conversation summary prints the row as `outside`. The history entry of that row carries `forwarded` for clients to show.
+- **Steering.** A message that names a file in the large-file store starts a queued turn and is never steered into a running one, so its row is committed while the core holds the file in use.
 
 ## Process isolation and `lina` entry
 

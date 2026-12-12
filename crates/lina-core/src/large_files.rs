@@ -240,8 +240,14 @@ impl LargeFiles {
 
     /// Pins `sha256` through recording its DB reference; acquires `gc_gate` first so an active `begin_gc` clears first.
     pub async fn using(&self, sha256: Sha256) -> UsingGuard {
+        self.using_all([sha256]).await
+    }
+
+    /// Pins every hash of `shas` under one read lock. A caller needing several pins asks once: the gate is fair, so a
+    /// second read lock taken while `begin_gc` waits for the first would wait for the pass that waits for the first.
+    pub async fn using_all(&self, shas: impl IntoIterator<Item = Sha256>) -> UsingGuard {
         let guard = Arc::clone(&self.gc_gate).read_owned().await;
-        self.lock_pinned().insert(sha256);
+        self.lock_pinned().extend(shas);
         UsingGuard { _guard: guard }
     }
 
@@ -607,5 +613,31 @@ mod tests {
         lf.begin_gc().await;
         assert!(lf.delete_if_unpinned(Bucket::Files, &key_a).await.unwrap());
         assert_eq!(deleted.lock().unwrap().as_slice(), &[SHA.to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn using_all_pins_every_hash_under_one_lock_so_a_waiting_pass_starts_when_it_drops() {
+        let lf = spawn_store(axum::Router::new()).await;
+        let (a, b): (Sha256, Sha256) = (SHA.parse().unwrap(), SHA_1.parse().unwrap());
+        lf.begin_gc().await;
+        let guard = lf.using_all([a, b]).await;
+        let pass = Arc::clone(&lf);
+        let pass = tokio::spawn(async move { pass.begin_gc().await });
+        tokio::task::yield_now().await;
+        assert!(!pass.is_finished(), "the pass waits for the pins");
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(10), pass).await.expect("one drop lets the pass start").unwrap();
+        assert!(lf.lock_pinned().is_empty(), "the pass clears the pins");
+    }
+
+    #[tokio::test]
+    async fn using_all_keeps_each_of_its_hashes_from_a_delete_until_the_next_pass() {
+        let lf = spawn_store(axum::Router::new()).await;
+        let (a, b): (Sha256, Sha256) = (SHA.parse().unwrap(), SHA_1.parse().unwrap());
+        lf.begin_gc().await;
+        drop(lf.using_all([a, b]).await);
+        for sha in [a, b] {
+            assert!(!lf.delete_if_unpinned(Bucket::Files, &sha.to_string()).await.unwrap());
+        }
     }
 }

@@ -410,7 +410,7 @@ step_answer() {
         there "first answer"
         return 0
     fi
-    talk --max-time 300 -N -H 'content-type: application/json' -d '{"message":"Hello"}' >"$stream" || die "the first message did not go through"
+    talk --max-time 300 -N -H 'content-type: application/json' -H 'X-Lina-Client: terminal' -d '{"parts":[{"type":"text","text":"Hello"}]}' >"$stream" || die "the first message did not go through"
     answers=$(awk '/^event: assistant.completed/ { want = 1; next } want && /^data: / { print substr($0, 7); want = 0 }' "$stream" |
         sed -n 's/.*"content":"\(\([^"\\]\|\\.\)*\)".*/\1/p' | sed 's/\\n/\n/g; s/\\"/"/g; s/\\\\/\\/g')
     if [[ -z $answers ]]; then

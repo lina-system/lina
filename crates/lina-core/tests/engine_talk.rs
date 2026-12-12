@@ -18,6 +18,8 @@ use harness::*;
 
 #[path = "talk/act_grant.rs"]
 mod act_grant;
+#[path = "talk/agent_first.rs"]
+mod agent_first;
 #[path = "talk/briefing.rs"]
 mod briefing;
 #[path = "talk/call_records.rs"]
@@ -40,6 +42,8 @@ mod external;
 mod failure;
 #[path = "talk/images.rs"]
 mod images;
+#[path = "talk/input.rs"]
+mod input;
 #[path = "talk/kept.rs"]
 mod kept;
 #[path = "talk/mcp_servers.rs"]
@@ -52,6 +56,8 @@ mod nightly;
 mod pages;
 #[path = "talk/point.rs"]
 mod point;
+#[path = "talk/question_default.rs"]
+mod question_default;
 #[path = "talk/read_file.rs"]
 mod read_file;
 #[path = "talk/references.rs"]
@@ -70,6 +76,8 @@ mod skills;
 mod steer;
 #[path = "talk/stop.rs"]
 mod stop;
+#[path = "talk/subagent_calls.rs"]
+mod subagent_calls;
 #[path = "talk/terminal.rs"]
 mod terminal;
 #[path = "talk/todo_own.rs"]

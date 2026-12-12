@@ -33,17 +33,18 @@ use crate::tools::Tools;
 /// carries the state of its turn, of a failed one its cause and when its usage limit resets, and the one of a to-do's
 /// answer turn the item it answers.
 const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, pointer, question, state, target, code, data, answers,
-        cause, resets_at
+        cause, resets_at, forwarded
     FROM (
         SELECT place, message_id, turn_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
             CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
             NULL::jsonb AS data, answers,
-            CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at
+            CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at,
+            forwarded
         FROM (
             SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
                 turns.cause, floor(extract(epoch FROM turns.resets_at))::bigint AS resets_at,
                 extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
-                messages.native ->> 'answers' AS answers,
+                messages.native ->> 'answers' AS answers, messages.native -> 'forwarded' AS forwarded,
                 coalesce(messages.native ? 'note', false) AS note,
                 coalesce(turns.seq, asked.seq,
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
@@ -67,7 +68,7 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                 'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
                 'answered_at', extract(epoch FROM calls.answered_at)::float8),
             NULL, calls.question ->> 'target', calls.question ->> 'code', calls.question -> 'data', NULL,
-            NULL, NULL
+            NULL, NULL, NULL
         FROM talk.tool_calls AS calls JOIN talk.turns ON turns.turn_id = calls.turn_id
             CROSS JOIN LATERAL (SELECT message_id FROM talk.messages
                 WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
@@ -170,6 +171,10 @@ pub(crate) struct Entry {
     /// With a usage limit whose end is known: that time, in Unix seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     resets_at: Option<i64>,
+    /// On the row of a message's forwarded text only: where each piece came from. Its `content` is the quoted block the
+    /// model reads, which a client shows from these instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forwarded: Option<Value>,
     /// On an assistant message only: the tool calls its turn made before it, which the history shows as steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<Used>>,
@@ -333,6 +338,9 @@ pub(crate) async fn entries(
             answers: row.get("answers"),
             cause: row.get("cause"),
             resets_at: row.get("resets_at"),
+            forwarded: row
+                .get::<_, Option<Json<Value>>>("forwarded")
+                .map(|Json(forwarded)| forwarded),
             tools: None,
         })
         .collect())

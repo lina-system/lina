@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { AgentTalkHistory, ChangeMessage, Items } from "../api/client";
 import type { ChangeHandlers, ReadResult, Source } from "../data/source";
+import { coreSource } from "./core";
 import { Lens, type LensBridge } from "./lens";
 
 const AGENTS = { agents: [{ id: "ag-1", name: "리나", specialty: "" }] };
@@ -154,6 +155,38 @@ describe("a press on an option", () => {
     answers[0].settle({ ok: false, status: 409, detail: "not_open" });
     await settle();
     expect(drawn.at(-1)).toBe("다음 질문");
+  });
+});
+
+describe("the glasses client's source", () => {
+  test("a tap on an option goes out as the glasses client", async () => {
+    const answers: { path: string; client: string | null; body: unknown }[] = [];
+    const reply = (json: unknown, status = 200) => new Response(JSON.stringify(json), { status, headers: { "Content-Type": "application/json" } });
+    const card = { id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } };
+    const question = { id: "q1", kind: "todo", title: "언제가 좋아요?", state: "waiting", on_person: true, todo: { options: ["화요일", "목요일"] } };
+    const hub = (async (input: URL, init?: RequestInit) => {
+      const { pathname } = input;
+      if (init?.method === "POST" && pathname.endsWith("/answer")) {
+        answers.push({ path: pathname, client: new Headers(init.headers).get("X-Lina-Client"), body: JSON.parse(String(init.body)) });
+        return reply({ items: [] });
+      }
+      if (pathname.endsWith("/events/ticket")) return reply({}, 401);
+      if (pathname.endsWith("/agents")) return reply(AGENTS);
+      if (pathname.endsWith("/settings")) return reply({});
+      if (pathname.endsWith("/goals/items")) return reply({ items: [question] });
+      return reply({ ...HISTORY, messages: [card] });
+    }) as unknown as typeof fetch;
+    let touch: (event: unknown) => void = () => {};
+    const bridge: LensBridge = {
+      createStartUpPageContainer: async () => 0,
+      rebuildPageContainer: async () => true,
+      onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
+    };
+    new Lens(bridge, coreSource("https://core.test", hub), { setTimeout: (handler) => handler(), random: () => 0 }).start();
+    await settle();
+    touch({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: 1 } });
+    await settle();
+    expect(answers).toEqual([{ path: "/api/lina/goals/items/q1/answer", client: "glasses", body: { option: "목요일" } }]);
   });
 });
 

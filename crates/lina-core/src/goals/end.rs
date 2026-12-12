@@ -9,7 +9,7 @@ use crate::events;
 use crate::goals::drive::{PENDING, scoped_or, shared_or};
 use crate::goals::session::{bullets, section, section_bullets, texts};
 use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::talk::{self, Opener, Turn};
+use crate::talk::{self, Opener, Said, Turn};
 
 macro_rules! endable {
     () => { "state IN ('done', 'stopped') AND task_id IS NULL AND NOT (state = 'done' AND state_why = 'person') AND state_at > now() - interval '1 day'" };
@@ -72,9 +72,7 @@ async fn tell(
         &turn,
         &turn.message,
         row.get("timezone"),
-        Opener::Goal,
-        &mat,
-        &[],
+        Said::Core(Opener::Goal, &mat),
         native,
     )
     .await?;
