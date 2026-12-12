@@ -61,7 +61,7 @@ export const modelSpec = (recorder: Recorder, overrides: Record<string, unknown>
 });
 
 /** The core's subagent limits (crates/lina-core/src/talk/subagent.rs). */
-export const SUBAGENT_LIMITS = { at_once: 4, answers: 30, turn_requests: 120 };
+export const SUBAGENT_LIMITS = { depth: 1, at_once: 4, answers: 30, turn_requests: 120 };
 
 export const openFrame = (recorder: Recorder, overrides: Record<string, unknown> = {}): Frame => ({
 	type: "open", version: 1, system_prompt: "You are the build helper.", tools: [],

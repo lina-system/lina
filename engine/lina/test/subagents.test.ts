@@ -155,6 +155,19 @@ describe("the core's limits hold exactly", () => {
 		expect(of("A")).toHaveLength(2);
 		expect(of("B")).toHaveLength(2);
 	}, 120_000);
+
+	test("depth: a subagent at the depth the core sets has task, its call is asked of the core, and it starts nothing", async () => {
+		const engine = await h.open(await layoutWithNotes());
+		h.recorder.scriptOnlyFor(ROOT);
+		h.recorder.script(tasks("A"), { text: "Done." });
+		h.recorder.otherwise(body => (assignment(body).includes("Look A.") && !body.messages.some(m => m.role === "tool") ? tasks("B") : { text: "Looked." }));
+		const { asked } = await turn(engine);
+		const [lead, sub] = [h.recorder.chatBodies[0]!, of("A")[0]!];
+		expect(JSON.stringify(sub.tools)).toBe(JSON.stringify(lead.tools));
+		expect(asked.filter(f => f.tool === "task").map(f => f.subagent)).toEqual([undefined, true]);
+		expect(of("B")).toHaveLength(0);
+		expect(lastTool(of("A")[1]!)).toContain("cannot start a subagent");
+	}, 120_000);
 });
 
 describe("hold reaches subagents", () => {
