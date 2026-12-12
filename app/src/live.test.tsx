@@ -78,7 +78,7 @@ describe("change stream, routesFor, settings events and socket lifecycle", () =>
 
     const [first, second] = source.scene.agents.agents.map((a) => a.id);
     const beforeTalk = { first: store.talkChanges(first), second: store.talkChanges(second), reads: source.reads };
-    const turn = await new SyntheticSource({ scene: source.scene }).agentTalk(first, { message: "배포 순서는 정해졌어요?", after_this: false, images: [] });
+    const turn = await new SyntheticSource({ scene: source.scene }).agentTalk(first, { parts: [{ type: "text", text: "배포 순서는 정해졌어요?" }], after_this: false });
     if (!turn.ok) throw new Error("turn refused");
     const frames = (async () => { for await (const _ of turn.events); })();
     await step(TALK_FRAME_MS * (AGENT_REPLY_DELTAS.length + 6));
@@ -265,7 +265,7 @@ describe("change stream, routesFor, settings events and socket lifecycle", () =>
       }
       return new Response(JSON.stringify({ items: [], agents: [], notices: [] }), { status: 200 });
     }) as typeof fetch;
-    const source = new HttpSource({ fetch: fetchImpl, token: () => "t", webSocket: FakeSocket as unknown as new (url: string) => WebSocket, location: { href: "http://h/app/" } });
+    const source = new HttpSource("web", { fetch: fetchImpl, token: () => "t", webSocket: FakeSocket as unknown as new (url: string) => WebSocket, location: { href: "http://h/app/" } });
     const messages: unknown[] = [];
     const refused: boolean[] = [];
     source.changes("c2.x", { message: (m) => messages.push(m), closed: (r) => refused.push(r) });
@@ -393,7 +393,7 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
 
   test("kept copy two minutes old draws rows immediately and updates freshness after catchup", async () => {
     const items = new Map<string, string>();
-    const copyIn = () => storedCopy(new HttpSource({ fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), {
+    const copyIn = () => storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), {
       storage: () => ({ getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), removeItem: (k) => void items.delete(k) }),
       origin: "https://hub.test",
       app: "test-1",

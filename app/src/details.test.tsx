@@ -153,10 +153,10 @@ describe("item and goal details, runs, purpose and rename", () => {
     }
 
     const calls: unknown[] = [];
-    const http = new HttpSource({ fetch: (async (url: string, init?: RequestInit) => { calls.push([init?.method, url, init?.body ? JSON.parse(String(init.body)) : null]); return new Response("{}", { status: 200 }); }) as typeof fetch, token: () => "token-a" });
+    const http = new HttpSource("web", { fetch: (async (url: string, init?: RequestInit) => { calls.push([init?.method, url, init?.body ? JSON.parse(String(init.body)) : null]); return new Response("{}", { status: 200 }); }) as typeof fetch, token: () => "token-a" });
     await http.rename("G 1", { title: "배포 안내문 정리" });
     expect(calls).toEqual([["POST", "/api/lina/goals/items/G%201/title", { title: "배포 안내문 정리" }]]);
-    const errRes = await new HttpSource({ fetch: (async () => new Response(JSON.stringify({ error: { code: "empty_title", message: "the title is empty" } }), { status: 400 })) as typeof fetch }).rename("G1", { title: "" });
+    const errRes = await new HttpSource("web", { fetch: (async () => new Response(JSON.stringify({ error: { code: "empty_title", message: "the title is empty" } }), { status: 400 })) as typeof fetch }).rename("G1", { title: "" });
     expect(errRes).toEqual({ ok: false, status: 400, detail: "the title is empty", code: "empty_title" });
   });
 });

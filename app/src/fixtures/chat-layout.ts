@@ -1,4 +1,5 @@
 import type { AgentTalkHistory, TodoItem } from "../api/client";
+import { approvalOf } from "./approvals";
 
 // One chat with every block an agent turn can produce, for the layout checks (docs/design/chat.md): words, a table, code,
 // a question open and answered, an approval settled and one waiting, with messages after it (it still docks above the
@@ -18,11 +19,11 @@ const todo = (id: string, agent: string, since: number, title: string, fields: P
 // `other` is a second agent with a newer waiting approval of its own: this chat still docks its own.
 export function layoutRows(agent: string, other: string | undefined, now: number): TodoItem[] {
   return [
-    ...(other ? [todo(LAYOUT_IDS.elsewhere, other, now - MIN, "secret_delete", { options: ["approve", "reject"], approval: { code: "secret_delete", target: "old-key", data: { title: "old-key", vault: "home" } } })] : []),
+    ...(other ? [todo(LAYOUT_IDS.elsewhere, other, now - MIN, "secret_delete", { options: ["approve", "reject"], approval: approvalOf("old-key") })] : []),
     todo(LAYOUT_IDS.answered, agent, now - 50 * MIN, "메일 백업은 몇 시에 다시 돌릴까요?", { options: ["오늘 밤", "지금 바로"], recommend: "오늘 밤", answer: "오늘 밤", answered_by: "person", answer_source: "this_turn" }, "done"),
-    todo(LAYOUT_IDS.approved, agent, now - 40 * MIN, "secret_share", { options: ["approve", "reject"], answer: "approve", answered_by: "person", approval: { code: "secret_share", target: "backup-key", data: { title: "backup-key", vault: "home", addresses: ["backup.example.com"], once: true } } }, "done"),
+    todo(LAYOUT_IDS.approved, agent, now - 40 * MIN, "secret_share", { options: ["approve", "reject"], answer: "approve", answered_by: "person", approval: approvalOf("backup-key") }, "done"),
     todo(LAYOUT_IDS.ask, agent, now - 20 * MIN, "오래된 스냅숏은 얼마나 남길까요?", { options: ["30일", "90일", "1년"], recommend: "90일", reason: "90일이면 지난 분기를 되돌릴 수 있어요." }),
-    todo(LAYOUT_IDS.waiting, agent, now - 10 * MIN, "mail_send", { options: ["approve", "reject"], approval: { code: "mail_send", target: "가족", data: { title: "백업 점검 결과", addresses: ["가족"] } } }),
+    todo(LAYOUT_IDS.waiting, agent, now - 10 * MIN, "mail_send", { options: ["approve", "reject"], approval: approvalOf("family-mail") }),
   ];
 }
 

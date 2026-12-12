@@ -277,7 +277,7 @@ async fn each_goal_tool_answers_a_goal_turn_does_no_work_itself_and_the_persons_
     let resp = client()
         .post(format!("{}/goals/items/{todo}/talk", api(&core)))
         .header("x-lina-token", TOKEN)
-        .json(&json!({"message": "Under two hundred."}))
+        .json(&json!({"parts": [{"type": "text", "text": "Under two hundred."}]}))
         .send()
         .await
         .unwrap();

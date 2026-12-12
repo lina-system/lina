@@ -45,7 +45,7 @@ impl Cors {
         if hdrs {
             r = r.header(
                 "access-control-request-headers",
-                "content-type, x-lina-token",
+                "content-type, x-lina-token, x-lina-client",
             );
         }
         r.send().await.unwrap()
@@ -69,7 +69,7 @@ async fn a_matching_origin_is_answered_on_talk_and_the_socket() {
     let opts = c.opts("/agents/alpha/talk", GLASSES, "POST", true).await;
     check_origin(&opts, 204, GLASSES);
     eq! { hdr(&opts, "access-control-allow-methods"), "GET, POST, OPTIONS" };
-    eq! { hdr(&opts, "access-control-allow-headers"), "content-type, x-lina-token" };
+    eq! { hdr(&opts, "access-control-allow-headers"), "content-type, x-lina-token, x-lina-client" };
     eq! { hdr(&opts, "vary"), "Origin" };
     check_origin(&c.get(Some(TOKEN), GLASSES).await, 200, GLASSES);
     check_origin(

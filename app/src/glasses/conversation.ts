@@ -1,7 +1,7 @@
 import type { AgentTalkHistory, Item } from "../api/client";
 import { optionOf } from "../model/card";
 import { answerLabel, choices, todoTitle } from "../model/todos";
-import { ownText } from "../screens/talk";
+import { userText } from "../screens/talk";
 
 export interface Line {
   readonly mine: boolean;
@@ -30,7 +30,7 @@ export function conversationOf(history: AgentTalkHistory, items: readonly Item[]
   let question: Question | null = null;
   for (const message of history.messages) {
     if (message.role === "user") {
-      lines.push({ mine: true, text: ownText(message.content).trim() });
+      lines.push({ mine: true, text: userText(message).trim() });
       continue;
     }
     const item = message.ref?.kind === "item" ? byId.get(message.ref.id) : undefined;

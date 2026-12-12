@@ -238,3 +238,50 @@ it("caps the response at maxBytes and reports whether bytes were discarded", asy
 	expect(complete.body?.toString()).toBe("0123456789");
 	expect(complete.truncated).toBe(false);
 });
+
+/** A public name's address, for a resolver that answers without DNS. */
+const PUBLIC = async () => ["93.184.216.34"];
+
+it("refuses a redirect to this machine or to the cloud metadata address before dispatch", async () => {
+	for (const target of ["http://127.0.0.1:9/secret", "http://169.254.169.254/latest/meta-data/", "http://[::1]/x"]) {
+		const paths: string[] = [];
+		using server = serve(request => {
+			paths.push(new URL(request.url).pathname);
+			return redirect(target);
+		});
+		const result = await new HttpSession(localFetch(server), PUBLIC).request({ url: "http://example.test/start" });
+		expect(result.status).toBe(0);
+		expect(result.error).toMatch(/private network/);
+		expect(paths).toEqual(["/start"]);
+	}
+});
+
+it("refuses a name that resolves to this machine, first or after a redirect, before dispatch", async () => {
+	const paths: string[] = [];
+	using server = serve(request => {
+		paths.push(new URL(request.url).pathname);
+		return redirect("http://inside.example/next");
+	});
+	const resolve = async (host: string) =>
+		host === "inside.example" ? ["93.184.216.34", "127.0.0.1"] : ["93.184.216.34"];
+	const session = new HttpSession(localFetch(server), resolve);
+	const first = await session.request({ url: "http://inside.example/start" });
+	expect(first.error).toMatch(/its name leads to this machine/);
+	expect(paths).toEqual([]);
+	const hop = await session.request({ url: "http://example.test/start" });
+	expect(hop.error).toMatch(/its name leads to this machine/);
+	expect(paths).toEqual(["/start"]);
+});
+
+it("reads a private address the person asked for, and refuses another private host it leads to", async () => {
+	using server = serve(request =>
+		new URL(request.url).pathname === "/start" ? redirect("/next") : new Response("inside"),
+	);
+	const session = new HttpSession();
+	const asked = await session.request({ url: new URL("/start", server.url).href });
+	expect(asked.status).toBe(200);
+	const other = new URL("/next", server.url);
+	other.hostname = "localhost";
+	const elsewhere = await session.request({ url: other.href, asked: new URL("/start", server.url).href });
+	expect(elsewhere.error).toMatch(/private network/);
+});

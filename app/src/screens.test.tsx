@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { render as renderPreact } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { AgentTalkEvent, RouteName, Routes } from "./api/client";
+import { talkText, type AgentTalkEvent, type RouteName, type Routes } from "./api/client";
 import { App } from "./app";
 import { BACKOFF_MAX_MS, LIVE_SETTLE_MS } from "./data/live";
 import type { ReadResult, Source } from "./data/source";
@@ -154,7 +154,7 @@ describe("agent talk", () => {
   const tick = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   const enter = (field: HTMLInputElement, msg: string) => { field.value = msg; fireEvent.input(field); fireEvent.keyDown(field, { key: "Enter" }); };
   const otherSend = async (source: SyntheticSource, msg = "배포 순서는 정해졌어요?") => {
-    const turn = await new SyntheticSource({ scene: source.scene }).agentTalk("ag-1", { message: msg, after_this: false, images: [] });
+    const turn = await new SyntheticSource({ scene: source.scene }).agentTalk("ag-1", { parts: [{ type: "text", text: msg }], after_this: false });
     if (!turn.ok) throw new Error("refused");
     const frames = (async () => { for await (const _ of turn.events); })();
     await tick(5_000);
@@ -554,7 +554,7 @@ describe("agent talk", () => {
     const sSnap = new SyntheticSource(), rSnap = sSnap.agentTalkHistory.bind(sSnap), tSnap = sSnap.agentTalk.bind(sSnap);
     let took: string | null = null;
     (sSnap as unknown as { talked: () => void }).talked = () => undefined;
-    sSnap.agentTalk = async (a, b, sig) => { const r = await tSnap(a, b, sig); if (r.ok) took = b.message; return r; };
+    sSnap.agentTalk = async (a, b, sig) => { const r = await tSnap(a, b, sig); if (r.ok) took = talkText(b); return r; };
     sSnap.agentTalkHistory = async (a) => {
       const r = await rSnap(a);
       if (r.kind === "data") {

@@ -100,10 +100,27 @@ impl FromRequest<Arc<App>> for FileBody {
     }
 }
 
+pub(super) fn off() -> Refusal {
+    Refusal::unavailable("large_files_off", "the core runs with no --large-files")
+}
+
+pub(super) fn size_mismatch() -> Refusal {
+    Refusal::unprocessable(
+        "size_mismatch",
+        "an object already exists at that sha256 with a different size",
+    )
+}
+
+pub(super) fn unreachable() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_GATEWAY,
+        "large_files_error",
+        "the large-file store cannot be reached",
+    )
+}
+
 pub(super) fn store(app: &App) -> Result<&LargeFiles, Refusal> {
-    app.large_files.as_ref().ok_or_else(|| {
-        Refusal::unavailable("large_files_off", "the core runs with no --large-files")
-    })
+    app.large_files.as_ref().ok_or_else(off)
 }
 
 pub(super) fn store_for(app: &App, size: u64) -> Result<&LargeFiles, Refusal> {
@@ -135,17 +152,10 @@ pub(super) async fn check_or_upload(
         .holds(bucket, &ask.sha256, ask.size)
         .await
         .map_err(|error| match error {
-            LargeFilesError::SizeMismatch => Refusal::unprocessable(
-                "size_mismatch",
-                "an object already exists at that sha256 with a different size",
-            ),
+            LargeFilesError::SizeMismatch => size_mismatch(),
             _ => {
                 eprintln!("lina-core: the large-file store: {error}");
-                Refusal::new(
-                    StatusCode::BAD_GATEWAY,
-                    "large_files_error",
-                    "the large-file store cannot be reached",
-                )
+                unreachable()
             }
         })?;
     if held {

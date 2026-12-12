@@ -89,6 +89,7 @@ export interface components {
             body: string;
             /** @enum {string} */
             kind: "ask" | "reply" | "blocked" | "question";
+            recommend?: string;
             tag: string;
             target: string;
             title: string;
@@ -96,6 +97,8 @@ export interface components {
             type: "show";
             /** @enum {integer} */
             v: 1;
+            /** @enum {boolean} */
+            worded?: true;
         };
         SubscriptionRequest: {
             endpoint: string;

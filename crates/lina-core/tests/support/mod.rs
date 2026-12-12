@@ -13,6 +13,9 @@ use std::sync::{Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[allow(dead_code, reason = "the test binaries use the parts they need")]
+pub mod s3;
+
 use rustix::io::Errno;
 use rustix::process::{Pid, setpgid, test_kill_process};
 
@@ -415,6 +418,16 @@ fn store() -> &'static Store {
         migrate(&store, "lina");
         store
     })
+}
+
+#[allow(dead_code)]
+pub fn client_headers(client: &'static str) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-lina-client",
+        reqwest::header::HeaderValue::from_static(client),
+    );
+    headers
 }
 
 /// A store of its own that no migration has run on: what an install's first `lina-core migrate` meets. It is

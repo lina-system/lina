@@ -1,4 +1,4 @@
-import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkRequest } from "../api/client";
+import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -34,6 +34,8 @@ export interface Source {
   agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
   stopAgentTalk(agent: string): Promise<WriteResult<null>>;
   agentTalkHistory(agent: string): Promise<ReadResult<AgentTalkHistory>>;
+  talkImage(agent: string, message: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
+  talkReferences(agent: string, q: string, signal?: AbortSignal): Promise<ReadResult<TalkReferences>>;
   changes(since: string | null, handlers: ChangeHandlers): ChangeSocket;
   pushKey(): Promise<ReadResult<PushKey>>;
   savePushSubscription(body: PushSubscriptionRequest): Promise<WriteResult<PushSubscriptionResult>>;

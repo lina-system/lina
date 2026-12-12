@@ -3,7 +3,7 @@ import { imagesOnly } from "../markdown";
 import { dayLabel } from "../time";
 import { READING_WORD, SEP, W } from "../words";
 import { endable, ownTodo } from "./items";
-import { answerLabel, approvalData, approvalLabel, choices, goalAsk, todoTitle } from "./todos";
+import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
 
 export type GoalCounts = Pick<GoalItem["goal"], "tasks_verified" | "tasks_planned">;
 export const goalCounts = (goal: GoalItem): GoalCounts => ({ tasks_verified: goal.goal.tasks_verified, tasks_planned: goal.goal.tasks_planned });
@@ -78,12 +78,13 @@ export function cardOf(item: Item, context: CardContext): Card {
   const struck = endable(item) && context.ticked;
   const { approval } = item.todo;
   if (approval) {
-    const data = approvalData(approval);
+    // The core's words for the approval (lina#323), laid out: what is done, what to (the item's own title, else the command
+    // as code), and the rest beside the agent.
+    const { words } = approval;
     return {
-      ...card, mark, struck, title: todoTitle(item, undefined), status: [name || item.agent, ...data.beside].join(SEP),
+      ...card, mark, struck, title: words.action, status: [name || item.agent, ...words.beside].join(SEP),
       options: choices(item).map((value): CardOption => ({ value, label: answerLabel(item, value), picture: null, recommended: false })),
-      // The line is the item's own title when it has one (a mail's subject, a secret's name), else the command as code.
-      approval: { line: approvalLabel(approval) ? (data.title ?? approval.target) : null, code: data.title === null, wraps: data.beside.length > 0 },
+      approval: { line: words.about ?? null, code: words.command, wraps: words.beside.length > 0 },
     };
   }
   const asked = goalAsk(item), recommend = item.todo.recommend;

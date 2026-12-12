@@ -32,7 +32,10 @@ const TURNS: &str = "WITH marked AS (
          FROM talk.messages AS m WHERE m.turn_id = p.turn_id)::bigint
     FROM placed AS p WHERE NOT p.covered ORDER BY p.conversation_id, p.seq";
 
-const MESSAGES: &str = "SELECT m.role, coalesce(m.content, ''), m.tool_calls
+/// A user row the owner did not say (a routine's prompt, a goal's digest) is labelled with its speaker, so the summary
+/// does not attribute it to the person.
+const MESSAGES: &str = "SELECT CASE WHEN m.role = 'user' AND m.speaker <> 'owner' THEN m.speaker ELSE m.role END,
+        coalesce(m.content, ''), m.tool_calls
     FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
     WHERE t.conversation_id = $1 AND t.seq BETWEEN $2 AND $3 AND m.forgotten_at IS NULL ORDER BY t.seq, m.message_id";
 

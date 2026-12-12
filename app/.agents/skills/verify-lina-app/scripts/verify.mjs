@@ -34,6 +34,8 @@ const viteBin = path.join(repo, "node_modules", "vite", "bin", "vite.js");
 // the three agents in core order. Doctor compares that screen, so a page showing anything else is not this
 // run's instance. The board sidebar's counts are gone (lina-app#302).
 const APP_PATH = "/app/?source=synthetic";
+// A 10 by 10 picture for the picker.
+const PICTURE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAGElEQVQYV2NkYPhfz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC";
 const FIXTURE = { todos: "6", agents: "Pesk, Mirel, Quenna" };
 const WIDTHS = [1280, 390];
 // A device that already keeps a token (the key tests/kept-token.json holds), for a page that loads /app/ without ?source=synthetic.
@@ -1417,6 +1419,60 @@ const drivers = {
       return seen.join(", ") + " texts, none under but the open pairs";
     });
     await turnControls(page, step, { hash: "#/talk/ag-1", testid: "agent-talk", earlier: ["어디까지 왔어요?"], liveReplies: 2 });
+    // lina#91: pictures and @ references. `&attached=demo` adds one earlier message of the owner with a picture and a reference.
+    const drawnPictures = (count) => page.waitForFunction((n) => [...document.querySelectorAll("[data-testid=talk-picture]")].filter((img) => img.complete && img.naturalWidth > 0).length >= n, count, { timeout: 5_000 });
+    await step("the history's message with a picture and a reference draws both, after a fresh load", async () => {
+      await openApp(page, "#/talk/ag-1", "&attached=demo");
+      const mine = box().getByTestId("talk-mine").filter({ hasText: "이 화면 좀 봐 주세요" });
+      await mine.waitFor({ timeout: 10_000 });
+      await waitCheck(drawnPictures(1), "the history's picture was not drawn");
+      const chip = (await mine.getByTestId("talk-chip").innerText()).trim();
+      check(chip === "docs/release-notes.md", "the history's chip reads " + chip);
+      check(!(await mine.innerText()).includes("@"), "the message shows its reference as text");
+      return "picture drawn, chip " + chip;
+    });
+    await step("attach a picture through the picker: a preview with a named remove button shows inside the composer, above the field", async () => {
+      const chooser = page.waitForEvent("filechooser");
+      await box().getByRole("button", { name: "사진 붙이기" }).click();
+      await (await chooser).setFiles({ name: "화면.png", mimeType: "image/png", buffer: Buffer.from(PICTURE_PNG, "base64") });
+      const preview = box().getByTestId("attach-picture");
+      await preview.waitFor({ timeout: 5_000 });
+      check((await preview.getByRole("button", { name: "사진 1 빼기" }).count()) === 1, "the preview has no remove button named 사진 1 빼기");
+      const at = await page.evaluate(() => {
+        const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const form = rect(".agent-talk-form"), row = rect("[data-testid=attach-row]"), field = rect(".agent-talk-form textarea");
+        return { inside: row.left >= form.left && row.right <= form.right && row.top >= form.top, above: row.bottom <= field.top + 1 };
+      });
+      check(at.inside && at.above, "the previews are not inside the composer above the field: " + JSON.stringify(at));
+      return "one preview, inside the composer, above the field";
+    });
+    await step("type @: the list opens above the field; choosing a file adds a chip beside the preview and takes the @word out", async () => {
+      const field = box().getByRole("textbox", { name: "메시지" });
+      await field.fill("@release");
+      const list = box().getByTestId("mention-list");
+      await list.waitFor({ timeout: 5_000 });
+      const above = await page.evaluate(() => document.querySelector("[data-testid=mention-list]").getBoundingClientRect().bottom <= document.querySelector(".agent-talk-form").getBoundingClientRect().top);
+      check(above, "the list is not above the composer");
+      await list.getByRole("option", { name: "docs/release-notes.md" }).click();
+      check((await box().getByTestId("attach-chip").innerText()).trim() === "docs/release-notes.md", "the chip reads " + (await box().getByTestId("attach-chip").allInnerTexts()));
+      check((await field.inputValue()) === "", "the field kept " + (await field.inputValue()));
+      check((await box().getByTestId("mention-list").count()) === 0, "the list stayed open");
+      return "chip docs/release-notes.md, field empty";
+    });
+    await step("send: the message shows its picture and its chip in the thread, and the composer's row is gone", async () => {
+      const field = box().getByRole("textbox", { name: "메시지" });
+      await field.fill("이 파일 봐 주세요");
+      await box().getByRole("button", { name: "보내기" }).click();
+      const mine = box().getByTestId("talk-mine").filter({ hasText: "이 파일 봐 주세요" });
+      await mine.waitFor({ timeout: 5_000 });
+      await waitCheck(drawnPictures(2), "the sent picture was not drawn");
+      const chip = (await mine.getByTestId("talk-chip").innerText()).trim();
+      check(chip === "docs/release-notes.md", "the sent chip reads " + chip);
+      check((await box().getByTestId("attach-row").count()) === 0, "the composer kept its attachments row");
+      await box().getByTestId("talk-reply").last().filter({ hasText: "알려 드릴게요." }).waitFor({ timeout: 10_000 });
+      await turnOver(page);
+      return "sent with a picture and the chip " + chip;
+    });
   },
 
   // lina-app#293: an item's card in the chat, on the synthetic cards (`&cards=demo`): its row and marks, the ring, the

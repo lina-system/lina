@@ -55,7 +55,7 @@ describe("boot error boundary & token entry", () => {
     }) as typeof fetch;
     let restart: number | null = null;
     vi.spyOn(console, "error").mockImplementation(() => { restart ??= requests.length; });
-    const sources = vi.fn(() => new HttpSource({ fetch: fetchImpl, token: () => "token-a", webSocket: FakeSocket as unknown as new (url: string) => WebSocket }));
+    const sources = vi.fn(() => new HttpSource("web", { fetch: fetchImpl, token: () => "token-a", webSocket: FakeSocket as unknown as new (url: string) => WebSocket }));
     const view = render(<Boot source={sources} label={null} />);
     await waitFor(() => expect(requests.slice(restart ?? requests.length).some((r) => r.url === AGENTS_PATH)).toBe(true));
     expect(requests.slice(restart ?? requests.length).filter((r) => r.ifNoneMatch !== null)).toEqual([]);
@@ -68,7 +68,7 @@ describe("boot error boundary & token entry", () => {
   });
 
   test("token entry screen: missing token, storage quota error, unsendable entry & kept unsendable token", async () => {
-    const http = (fetchFn: typeof fetch) => new Store(new HttpSource({ fetch: fetchFn, webSocket: FakeSocket as unknown as new (url: string) => WebSocket }));
+    const http = (fetchFn: typeof fetch) => new Store(new HttpSource("web", { fetch: fetchFn, webSocket: FakeSocket as unknown as new (url: string) => WebSocket }));
     const noopFetch = vi.fn() as unknown as typeof fetch;
     const v0 = render(<App store={http(noopFetch)} />);
     expect(v0.getByTestId("token-entry")).toBeTruthy();

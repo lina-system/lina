@@ -12,9 +12,9 @@ use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
-use lina_core::goals::{self, EndedBy, Revision, TodoId};
+use lina_core::goals::{self, EndedBy, NewTodo, Revision, TodoId};
 use lina_core::push;
-use lina_core::store::Store;
+use lina_core::store::{AgentId, Store};
 use p256::ecdsa::signature::Verifier as _;
 use p256::ecdsa::{Signature, VerifyingKey};
 use p256::elliptic_curve::Generate as _;
@@ -333,4 +333,59 @@ async fn after_a_restart_a_device_gets_what_changed_while_the_core_was_down_and_
     let mut want = vec![close(first), show(second, "Book the band")];
     want.sort_by_key(|m| m["tag"].as_str().unwrap().to_owned());
     eq! { got, want };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_is_pushed_in_the_core_s_words_and_a_question_with_its_recommended_option() {
+    let (st, ds, core) = Setup::start("push_words", &["phone"]).await;
+    let fixtures: Value =
+        serde_json::from_str(include_str!("../../../../app/src/fixtures/approvals.json")).unwrap();
+    let share = &fixtures["secret-share"];
+    let decide: Vec<String> = vec!["approve".into(), "reject".into()];
+    let approval = json!({"target": share["target"], "code": share["code"], "data": share["data"]});
+    let asked = sh! { &st.s, |tx| {
+        let todo = goals::todo_open(tx, &AgentId::new("alpha"), NewTodo { options: &decide, ..new_todo(None, None, "secret_share") }).await?.unwrap();
+        goals::todo_approval(tx, todo, &approval).await?;
+        Ok(todo)
+    } };
+    let keep: Vec<String> = vec!["30일".into(), "90일".into()];
+    let question = open_todo(
+        &st.s,
+        "alpha",
+        NewTodo {
+            options: &keep,
+            recommend: "90일",
+            ..new_todo(None, None, "오래된 스냅숏은 얼마나 남길까요?")
+        },
+    )
+    .await
+    .unwrap();
+    let pushed: Vec<Value> = st
+        .svc
+        .after(2)
+        .await
+        .iter()
+        .map(|p| ds[0].read_shown(p))
+        .collect();
+    let of = |todo: TodoId| {
+        pushed
+            .iter()
+            .find(|m| m["target"] == todo.0.to_string())
+            .cloned()
+            .unwrap_or_else(|| panic!("{pushed:?}"))
+    };
+    // The title is the same line the to-do read and the app's fixtures hold (lina#323), with no rule code.
+    let mut want = show(asked, share["words"]["text"].as_str().unwrap());
+    want["worded"] = json!(true);
+    eq! { of(asked), want };
+    ok! { !of(asked).to_string().contains("secret_share") };
+    let read = api_get(&core, &format!("/goals/items/{}", asked.0))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    eq! { read["todo"]["approval"]["words"], share["words"] };
+    let mut want = show(question, "오래된 스냅숏은 얼마나 남길까요?");
+    want["recommend"] = json!("90일");
+    eq! { of(question), want };
 }

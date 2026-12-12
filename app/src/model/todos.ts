@@ -1,6 +1,5 @@
 import type { Item, TodoItem } from "../api/client";
-import { span } from "../time";
-import { APPROVAL_RULE, DECISION_CHOICE, GOAL_ASK, SEP, W } from "../words";
+import { DECISION_CHOICE, GOAL_ASK, SEP, W } from "../words";
 
 export function quickAddKeeper(text: string, agents: readonly { readonly id: string; readonly name: string }[]): { readonly agent: string | null; readonly text: string } {
   for (const mention of text.matchAll(/(?<=^|\s)@(\S+)/g)) {
@@ -15,44 +14,15 @@ export function openTodos(items: readonly Item[]): readonly TodoItem[] {
   return items.filter((item): item is TodoItem => item.kind === "todo" && item.on_person && item.state !== "done" && item.state !== "dropped");
 }
 
-export function approvalLabel(approval: { readonly code?: string; readonly target?: string }): string | null {
-  const { code } = approval;
-  return code !== undefined && Object.hasOwn(APPROVAL_RULE, code) ? APPROVAL_RULE[code] : null;
-}
-
-export function approvalTitle(approval: { readonly code?: string; readonly target: string }): string {
-  return approvalLabel(approval) ?? approval.target;
-}
-
-export function approvalData(approval: { readonly code?: string; readonly data?: Record<string, unknown> }): { readonly title: string | null; readonly beside: readonly string[] } {
-  const data = approval.data ?? {};
-
-  const alsoGranted = Array.isArray(data.codes)
-    ? data.codes.filter((code): code is string => typeof code === "string" && code !== approval.code).map((code) => approvalLabel({ code }) ?? code)
-    : [];
-  const text = (value: unknown) => (typeof value === "string" && value ? value : null);
-  const addresses = Array.isArray(data.addresses) ? data.addresses.filter((address): address is string => typeof address === "string") : [];
-  const beside = [
-    ...alsoGranted,
-    text(data.vault),
-    addresses.length ? addresses.join(", ") : null,
-    typeof data.expires_in === "number" && data.expires_in > 0 ? W.linkFor(span(data.expires_in)) : null,
-    data.once === true ? W.opensOnce : null,
-    text(data.host),
-    data.lasts === "conversation" ? W.duringConversation : null,
-  ];
-  return { title: text(data.title), beside: beside.filter((part): part is string => part !== null) };
-}
-
 export function goalAsk(item: Item): boolean {
   return item.kind === "todo" && item.goal_id !== null && Object.hasOwn(GOAL_ASK.state, item.title);
 }
 
 const APPROVAL_CHOICE: Readonly<Record<string, string>> = { reject: W.approvalReject, approve: W.approvalApprove };
 
+/** An approval reads as the core's words for it (lina#323), the same line on every surface that shows it. */
 export function todoTitle(item: Item, goalTitle: string | undefined): string {
-
-  if (item.kind === "todo" && item.todo.approval) return approvalTitle(item.todo.approval);
+  if (item.kind === "todo" && item.todo.approval) return item.todo.approval.words.text;
   if (!goalAsk(item)) return item.title;
   return item.line || [goalTitle, GOAL_ASK.state[item.title]].filter(Boolean).join(SEP);
 }

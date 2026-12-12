@@ -1,0 +1,134 @@
+import type { ComponentChildren } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { KoreanInput } from "../korean-input";
+import { W } from "../words";
+import {
+  type Attached, hasAttached, type Mention, mentionAt, PictureGlyph, readPictures, type Reference, ReferenceList, AttachedRow,
+  useReferenceEntries, withoutMention, withPictures, withReference,
+} from "./talk-attach";
+
+export const TalkSvg = ({ d, rect }: { d?: string; rect?: boolean }) => (
+  <svg viewBox="0 0 24 24" aria-hidden="true">{rect ? <rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" /> : <path d={d} fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />}</svg>
+);
+
+const coarsePointer = () => typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+function focusFree(field: Element): boolean {
+  const held = document.activeElement;
+  if (!held || held === document.body) return true;
+  if (held.closest("input, textarea, select, [contenteditable], [role=dialog], dialog")) return false;
+  const pane = held.closest(".card-pane, .detail-pane");
+  return !pane || pane.contains(field);
+}
+
+const isImeEvent = (event: KeyboardEvent) => event.isComposing || event.keyCode === 229;
+const hasFiles = (transfer: DataTransfer | null) => transfer !== null && Array.from(transfer.types ?? []).includes("Files");
+const pastedPictures = (transfer: DataTransfer | null): File[] => {
+  if (!transfer || transfer.getData("text/plain")) return [];
+  return Array.from(transfer.items ?? []).flatMap((item) => (item.kind === "file" && item.type.startsWith("image/") ? [item.getAsFile()].filter((file): file is File => file !== null) : []));
+};
+
+interface FieldProps {
+  readonly agent: string; readonly className?: string; readonly text: string; readonly onText: (value: string) => void; readonly onEnter: () => void;
+  readonly attached: Attached; readonly onAttached: (next: Attached) => void; readonly onRefuse: (line: string) => void;
+  readonly posting: boolean; readonly streaming: boolean; readonly open: boolean; readonly afterThis: boolean;
+  readonly onAfterThis: () => void; readonly onSend: () => void; readonly onStop: () => void; readonly children?: ComponentChildren;
+}
+
+export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, children }: FieldProps) {
+  const form = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
+  const [caret, setCaret] = useState(0), [picked, setPicked] = useState<{ readonly list: string; readonly at: number }>({ list: "", at: 0 }), [dismissed, setDismissed] = useState<string | null>(null), [dropping, setDropping] = useState(false);
+  // Pictures are read one file at a time, so what is attached is read from here and not from a render that has gone by.
+  const current = useRef(attached);
+  current.current = attached;
+  const caretTo = useRef<number | null>(null);
+  const mention: Mention | null = mentionAt(text, caret), entries = useReferenceEntries(agent, mention?.query ?? null);
+  // The highlighted entry starts at the first whenever the word or what is offered for it changes.
+  const list = `${mention?.query}:${entries.map((entry) => entry.target).join("\n")}`, active = picked.list === list ? picked.at : 0, setActive = (at: number) => setPicked({ list, at });
+  const listed = mention !== null && entries.length > 0 && dismissed !== `${mention.start}:${mention.query}`;
+  const canSend = text.trim().length > 0 || hasAttached(attached);
+
+  useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, []);
+  useEffect(() => {
+    const el = form.current, host = el?.closest<HTMLElement>(".agent-talk"), turns = host?.querySelector<HTMLElement>(".agent-talk-turns");
+    if (!el || !host || !turns || typeof ResizeObserver === "undefined") return;
+    const read = () => {
+      host.style.setProperty("--composer-h", `${el.offsetHeight}px`);
+      host.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
+    };
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(el); observer.observe(turns);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const area = form.current?.querySelector("textarea");
+    if (!area) return;
+    if (caretTo.current !== null) { area.setSelectionRange(caretTo.current, caretTo.current); setCaret(caretTo.current); caretTo.current = null; }
+  }, [text]);
+  useEffect(() => {
+    const area = form.current?.querySelector("textarea");
+    if (!area) return;
+    if (listed) { area.setAttribute("aria-controls", "talk-mention"); area.setAttribute("aria-activedescendant", `talk-mention-${active}`); }
+    else { area.removeAttribute("aria-controls"); area.removeAttribute("aria-activedescendant"); }
+  }, [listed, active]);
+
+  // A send asked for while a picture is still being read waits for it, so the message never goes out without a
+  // picture the person already gave it. It goes out from the render that holds the picture.
+  const [reading, setReading] = useState(0), sendWhenRead = useRef(false);
+  const sendOnce = (send: () => void) => { if (reading > 0) sendWhenRead.current = true; else send(); };
+  useEffect(() => {
+    if (reading > 0 || !sendWhenRead.current) return;
+    sendWhenRead.current = false;
+    onSend();
+  }, [reading]);
+  const take = async (files: readonly File[]) => {
+    setReading((count) => count + 1);
+    try {
+      const urls = await readPictures(files);
+      if (!urls.length) return;
+      const next = withPictures(current.current, urls);
+      current.current = next.attached;
+      onAttached(next.attached);
+      if (next.refused) onRefuse(W.talkPicturesTooLarge);
+    } finally {
+      setReading((count) => count - 1);
+    }
+  };
+  const choose = (reference: Reference) => {
+    if (!mention) return;
+    const rest = withoutMention(text, mention);
+    caretTo.current = rest.caret;
+    current.current = withReference(current.current, reference);
+    onAttached(current.current); onText(rest.text); focusField();
+  };
+  const readCaret = () => { const area = form.current?.querySelector("textarea"); if (area) setCaret(area.selectionStart); };
+  const keys = (event: KeyboardEvent) => {
+    if (!listed || isImeEvent(event) || event.shiftKey) return;
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    if (step) setActive((active + step + entries.length) % entries.length);
+    else if (event.key === "Enter" || event.key === "Tab") choose(entries[Math.min(active, entries.length - 1)]);
+    else if (event.key === "Escape" && mention) setDismissed(`${mention.start}:${mention.query}`);
+    else return;
+    event.preventDefault(); event.stopPropagation();
+  };
+
+  return (
+    <div ref={form} class={`comment-form talk-form${className ? ` ${className}` : ""}${dropping ? " is-dropping" : ""}`}
+      onKeyDownCapture={keys} onKeyUp={readCaret} onClick={readCaret} onInput={readCaret} onCompositionEnd={readCaret}
+      onPaste={(event) => { const pictures = pastedPictures(event.clipboardData); if (pictures.length) { event.preventDefault(); void take(pictures); } }}
+      onDragOver={(event) => { if (hasFiles(event.dataTransfer)) { event.preventDefault(); setDropping(true); } }}
+      onDragLeave={(event) => { if (!form.current?.contains(event.relatedTarget as Node | null)) setDropping(false); }}
+      onDrop={(event) => { if (!hasFiles(event.dataTransfer)) return; event.preventDefault(); setDropping(false); void take(Array.from(event.dataTransfer?.files ?? [])); }}>
+      <button type="button" class="talk-attach" aria-label={W.talkAttachPicture} data-testid="talk-attach" onClick={() => picker.current?.click()}><PictureGlyph /></button>
+      <input ref={picker} type="file" accept="image/*" multiple hidden tabIndex={-1} data-testid="talk-picker"
+        onChange={(event) => { const input = event.currentTarget, files = Array.from(input.files ?? []); input.value = ""; void take(files); }} />
+      <KoreanInput label={W.talkField} value={text} onValue={onText} onEnter={() => sendOnce(onEnter)} inline multiline />
+      {streaming && !posting && canSend ? <button type="button" class="talk-after" aria-pressed={afterThis} data-testid="after-this" onClick={onAfterThis}>{W.afterThis}</button> : null}
+      {open ? <button type="button" class="talk-stop" aria-label={W.talkStop} data-testid="talk-stop" onClick={onStop}><TalkSvg rect /></button> : null}
+      <button type="button" class="talk-send" aria-label={W.send} disabled={posting || !(canSend || reading > 0)} onClick={() => { sendOnce(onSend); focusField(); }}><TalkSvg d="M12 19V5M5 12l7-7 7 7" /></button>
+      {children}
+      <AttachedRow attached={attached} onChange={onAttached} />
+      {listed ? <ReferenceList entries={entries} active={active} onActive={setActive} onChoose={choose} /> : null}
+    </div>
+  );
+}

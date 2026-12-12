@@ -198,12 +198,7 @@ async fn typed_words_during_cards_queuing_and_kill_recovery() {
         let (mut first, mut b1) = (send(&core, "alpha", "First.").await, String::new());
         read(&mut first, &mut b1, Some("event: assistant.delta")).await;
         let (mut second, mut b2) = (
-            talk(
-                &core,
-                "alpha",
-                json!({"message": "Second.", "after_this": true}),
-            )
-            .await,
+            talk(&core, "alpha", typed_after("Second.")).await,
             String::new(),
         );
         read(&mut second, &mut b2, Some("event: talk.started")).await;

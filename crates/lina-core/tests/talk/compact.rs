@@ -294,9 +294,9 @@ async fn compaction_steers_stops_and_image_refusal() {
         held(&own).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         let req = if with_image {
-            json!({"message": STEER, "images": [url()]})
+            typed_with(STEER, &[url()])
         } else {
-            json!({"message": STEER})
+            typed(STEER)
         };
         let steered = frames(&whole(talk(&core, "alpha", req).await).await);
         own.batch_execute("SELECT pg_advisory_unlock(1089)")
@@ -415,7 +415,7 @@ async fn compaction_steers_stops_and_image_refusal() {
             }
         });
         let core = two_turns(&db, &m).await;
-        let resp = talk(&core, "alpha", json!({"message": THIRD, "images": [url()]})).await;
+        let resp = talk(&core, "alpha", typed_with(THIRD, &[url()])).await;
         ev_end(&frames(&whole(resp).await), "run.completed done");
         let reqs = m.requests();
         let chats: Vec<_> = reqs

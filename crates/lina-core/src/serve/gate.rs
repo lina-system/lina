@@ -17,6 +17,7 @@ use tokio::process::Command;
 
 use super::{App, Refusal};
 use crate::forge::Author;
+use crate::talk::input::Client;
 
 const WHOIS_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -138,6 +139,28 @@ impl FromRequestParts<Arc<App>> for Device {
     }
 }
 
+impl FromRequestParts<Arc<App>> for Client {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, _: &Arc<App>) -> Result<Self, Refusal> {
+        parts
+            .headers
+            .get("x-lina-client")
+            .and_then(|v| v.to_str().ok())
+            .and_then(Client::parse)
+            .ok_or_else(|| {
+                let names: Vec<&str> = Client::ALL.iter().map(|c| c.as_str()).collect();
+                Refusal::bad_request(
+                    "unknown_client",
+                    format!(
+                        "the X-Lina-Client header names the client that sent this, one of {}",
+                        names.join(", ")
+                    ),
+                )
+            })
+    }
+}
+
 #[derive(Clone)]
 pub struct Origin(HeaderValue);
 
@@ -197,7 +220,7 @@ pub(super) async fn cors_layer(
         );
         h.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("content-type, x-lina-token"),
+            HeaderValue::from_static("content-type, x-lina-token, x-lina-client"),
         );
         return res;
     }
