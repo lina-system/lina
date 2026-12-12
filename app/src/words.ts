@@ -176,3 +176,5 @@ export const STOP_WORD = {
   timeWait: "시각 대기", timeWaitUntil: (time: string) => `시각 대기 · ${time}`,
 };
 export const ROUND9_WORD = { talkWith: (name: string) => `${name} 대화` };
+// Views an agent makes for a piece of work (lina#25): states of a view's parts and its few buttons.
+export const VIEW_WORD = { noAccess: "권한 없음", unsupported: "미지원", all: "전체", add: "추가", save: "저장", conflict: "저장 충돌", saveFailed: "저장 실패", memo: "메모", gone: "열 수 없음" } as const;
