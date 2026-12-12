@@ -3022,7 +3022,7 @@ fn last_said(requests: &[Request]) -> Vec<String> {
     };
     requests
         .iter()
-        .map(|r| said(r).chars().take(240).collect())
+        .map(|r| said(r).chars().skip(200).take(1400).collect())
         .collect()
 }
 

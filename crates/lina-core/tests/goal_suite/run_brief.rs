@@ -511,7 +511,7 @@ async fn sent_to_the_goal_and_never_answered_the_turn_fails_and_only_the_record_
         r
     };
     let p = planned("evidence_direct_silent", later).await;
-    let stream = talk_item_stream(&p.core, p.goal.0, SAID).await;
+    let stream = talk_item_stream(&p.core, p.goal.0, SAID, None).await;
     assert!(
         stream.contains("event: error") && !stream.contains("event: run.completed"),
         "{stream}"
@@ -596,4 +596,64 @@ async fn a_run_a_worker_already_holds_keeps_its_brief_and_only_the_next_run_gets
     let next = p.r.take().await;
     assert_ne!(next.task, held.task);
     assert!(next.brief.contains(REVISED), "{}", next.brief);
+}
+
+async fn tasks_now(s: &Store, goal: GoalId) -> Vec<(i32, String, String)> {
+    let sql = "SELECT n, state, brief FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
+    let rows = shared(s, async |tx| Ok(tx.query(sql, &[&goal.0]).await?)).await;
+    rows.iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect()
+}
+
+// After a turn failed with its plan change kept: the same message sent again with its id opens nothing, nothing wakes
+// the goal by itself, and a new message whose turn repeats the change queues the same task a second time.
+#[tokio::test]
+async fn resent_after_a_failed_turn_the_same_id_opens_nothing_and_a_repeated_plan_queues_the_task_twice()
+ {
+    let later = |_| {
+        let mut r = vec![("goal", call("plan", narrowed()))];
+        r.extend((0..4).map(|_| ("goal", text(""))));
+        r.extend([("goal", call("plan", narrowed())), ("goal", text(ANSWER))]);
+        r
+    };
+    let p = planned("evidence_resend", later).await;
+    let id = Uuid::new_v4();
+    let first = talk_item_stream(&p.core, p.goal.0, SAID, Some(id)).await;
+    assert!(first.contains("event: error"), "{first}");
+    answered(&p.m, &p.s, p.conv, 7).await;
+    passes().await;
+    assert_eq!(
+        asked(&p.m, "goal").len(),
+        7,
+        "a failed turn wakes nothing by itself"
+    );
+    let again = talk_item_stream(&p.core, p.goal.0, SAID, Some(id)).await;
+    passes().await;
+    assert_eq!(
+        asked(&p.m, "goal").len(),
+        7,
+        "the same id opens no turn: {again}"
+    );
+    let after_one = tasks_now(&p.s, p.goal).await;
+    let one: Vec<_> = after_one
+        .iter()
+        .map(|(n, st, _)| (*n, st.as_str()))
+        .collect();
+    assert_eq!(one, [(1, "dropped"), (2, "planned")]);
+
+    talk_item_stream(&p.core, p.goal.0, SAID, None).await;
+    answered(&p.m, &p.s, p.conv, 9).await;
+    let digest = content(&messages(&asked(&p.m, "goal")[7])[0]);
+    let tasks = tasks_now(&p.s, p.goal).await;
+    let states: Vec<_> = tasks.iter().map(|(n, st, _)| (*n, st.as_str())).collect();
+    assert_eq!(
+        states,
+        [(1, "dropped"), (2, "planned"), (3, "planned")],
+        "the turn read: {digest}"
+    );
+    assert!(tasks[1..].iter().all(|(_, _, b)| b == REVISED), "{tasks:?}");
+    let (a, b) = (p.r.take().await, p.r.take().await);
+    assert_ne!(a.task, b.task);
+    assert!(a.brief.contains(REVISED) && b.brief.contains(REVISED));
 }
