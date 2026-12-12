@@ -42,6 +42,9 @@ export type CoreFrame =
 export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string }
 export interface SettledError { message: string; status?: number; retry_after_ms?: number; model_call?: false; images?: true }
 
+/** The first `count` texts of a mask are outside text from `source`, which the core returns quoted (lina#575). */
+export interface MaskQuote { source: string; count: number }
+
 export type ReadFrame = { type: "read"; tool: string; call: string; kind: "file" | "web_page" | "tool_result"; source: string }
 	& ({ text: string } | { sha256: string; bytes: number });
 
@@ -51,9 +54,9 @@ export type EngineFrame =
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown> }
 	| AskFrame
-	| { type: "mask"; id: string; texts: string[] }
+	| { type: "mask"; id: string; texts: string[]; quote?: MaskQuote }
 	| { type: "piece"; answer: string; text: string }
-	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean }
+	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true }
 	| ReadFrame
 	| { type: "held" }
 	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }

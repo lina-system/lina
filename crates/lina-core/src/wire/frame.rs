@@ -230,6 +230,15 @@ pub struct Usage {
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
     pub failed: bool,
+    #[serde(default)]
+    pub subagent: bool,
+}
+
+/// The first `count` texts of a mask are outside text from `source`: the core quotes them (lina#575).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Quote {
+    pub source: String,
+    pub count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -340,7 +349,7 @@ pub enum FromEngine {
     Rewrite { from: u64, lines: Vec<String>, size: u64 },
     ToolCall(Call),
     Ask(Ask),
-    Mask { id: String, texts: Vec<String> },
+    Mask { id: String, texts: Vec<String>, #[serde(default)] quote: Option<Quote> },
     Piece { answer: String, text: String },
     Usage(Usage),
     Read(Read),
