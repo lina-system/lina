@@ -23,14 +23,15 @@ const SYSTEM_PATHS: &[&str] = &[
     "/private/etc", "/private/var/db", "/private/var/root",
 ];
 
-/// Credential stores and session history in LINA home and `agents/<name>`.
+/// Credential stores, session history and skills in LINA home and `agents/<name>`. A skill is the owner's: an agent
+/// reads it and never writes it (ARCHITECTURE.md, owner custom skills).
 /// `auth.json` and webhooks stay writable so the person may ask for edits there.
 #[rustfmt::skip]
 const HOME_STORES: &[&str] = &[
     ".env", ".anthropic_oauth.json", "auth/google_oauth.json", "bws_cache.json",
     "bws_cache.enc.json", "op_cache.json", "photon-sidecar.json", "cache/bws_cache.json",
     "cache/bws_cache.enc.json", "cache/op_cache.json", "runtime/photon-sidecar.json",
-    "state.db", "sessions", "mcp-tokens", "pairing", "vault", "browser-profile", "webapp",
+    "state.db", "sessions", "mcp-tokens", "pairing", "vault", "browser-profile", "webapp", "skills",
 ];
 
 #[rustfmt::skip]
@@ -178,6 +179,20 @@ fn is_credential(path: &Path, home: &Path) -> bool {
     homes
         .chain(stores)
         .any(|denied| path.starts_with(settle(&denied)))
+        || in_agent_store(path, home)
+}
+
+/// Whether `path` lies in a store of `agents/<name>` by its place alone. The core makes no folder for a new agent, so
+/// the listing of [`agent_roots`] does not show it, and a write there would make the folder with the store in it.
+fn in_agent_store(path: &Path, home: &Path) -> bool {
+    let Ok(rest) = path.strip_prefix(settle(&home.join("agents"))) else {
+        return false;
+    };
+    let mut inside = rest.components();
+    inside.next().is_some()
+        && HOME_STORES
+            .iter()
+            .any(|store| inside.as_path().starts_with(store))
 }
 
 #[cfg(test)]
@@ -259,5 +274,37 @@ mod tests {
             assert_eq!(gate(raw, Some(root)), Some(Gate::Asks), "{raw}");
         }
         assert_eq!((gate("notes.txt", Some(root)), gate("notes.txt", None)), (None, None));
+    }
+
+    /// The skills of the home and of each agent are the owner's: no path that leads to one is written, also for an
+    /// agent whose folder is not made yet. A folder named skills anywhere else is a folder like any other.
+    #[test]
+    fn the_skills_of_the_home_and_of_each_agent_are_not_written() {
+        let tmp = TempDir::new();
+        let (home, work) = (tmp.0.join("home"), tmp.0.join("work"));
+        for d in ["home/skills/standup", "home/agents/work/skills/standup", "work/skills"] {
+            fs::create_dir_all(tmp.0.join(d)).unwrap();
+        }
+        fs::write(home.join("skills/standup/SKILL.md"), "the owner's\n").unwrap();
+        symlink(home.join("skills"), work.join("link")).unwrap();
+        let refused = |raw: &str| {
+            authorize(raw, Some(&work), &home).is_err_and(|e| e["error"].as_str().unwrap().starts_with("Write denied"))
+        };
+        for skill in [
+            "skills/standup/SKILL.md", "skills/standup/scripts/run.sh", "skills/new/SKILL.md",
+            "agents/work/skills/standup/SKILL.md", "agents/work/skills/new/SKILL.md", "agents/unmade/skills/new/SKILL.md",
+        ] {
+            assert!(refused(home.join(skill).to_str().unwrap()), "{skill}");
+        }
+        for led in ["link/standup/SKILL.md", "link/new/SKILL.md", "skills/../link/new/SKILL.md"] {
+            assert!(refused(led), "{led}");
+        }
+        assert_eq!(fs::read_to_string(home.join("skills/standup/SKILL.md")).unwrap(), "the owner's\n");
+        for free in ["skills/notes.md", "notes.md"] {
+            assert!(authorize(free, Some(&work), &home).is_ok(), "{free}");
+        }
+        for free in ["agents/work/notes.md", "agents/unmade/notes.md", "skills.md"] {
+            assert!(authorize(home.join(free).to_str().unwrap(), None, &home).is_ok(), "{free}");
+        }
     }
 }

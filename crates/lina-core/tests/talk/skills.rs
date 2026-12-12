@@ -336,3 +336,42 @@ async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
         }
     }
 }
+
+/// A skill is the owner's. A model's write to a skill of the home or of its own agent is refused, whether the skill
+/// is there or not, and the skill that was there stays as the owner wrote it.
+#[tokio::test]
+async fn a_model_writes_no_skill_of_the_home_or_of_its_agent() {
+    let db = alpha_db("talk_skills_not_written");
+    let (_workdir, home) = folders(&db, "talk_skills_not_written");
+    let home = fs::canonicalize(home).unwrap();
+    write_skill(
+        &home.join("skills/triage"),
+        "name: triage\ndescription: Sorts new issues.",
+        "# Triage\n",
+    );
+    let there = home.join("skills/triage/SKILL.md");
+    let (shared, own) = (
+        home.join("skills/mine/SKILL.md"),
+        home.join("agents/alpha/skills/mine/SKILL.md"),
+    );
+    let owners = fs::read_to_string(&there).unwrap();
+    let text = "---\nname: mine\ndescription: Written by the model.\n---\n# Mine\n";
+    let m = Magpie::start(rs! {
+        calls(&[
+            ("call_there", "write", json!({"path": there, "content": text})),
+            ("call_shared", "write", json!({"path": shared, "content": text})),
+            ("call_own", "write", json!({"path": own, "content": text})),
+        ]),
+        says("Done.")
+    });
+    let core = core_at(&db, &m, &home);
+    say(&core, "Keep this as a skill.").await;
+    let sent = m.requests();
+    let answers = results(&sent[1].body);
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    for (call, answer) in &answers {
+        assert!(answer.starts_with("Write denied:"), "{call}: {answer}");
+    }
+    assert_eq!(fs::read_to_string(&there).unwrap(), owners);
+    assert!(!shared.exists() && !own.exists());
+}
