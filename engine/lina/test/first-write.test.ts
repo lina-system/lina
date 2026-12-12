@@ -165,7 +165,8 @@ describe("a file a tool writes in the session's folder", () => {
 		expect(await seenRaw()).toEqual([]);
 		const kept = await files(folderOf(layout));
 		expect(kept.map(([file, bytes]) => [file.endsWith(".txt"), bytes.toString()])).toEqual([[true, `a document that holds ${MASKED}`]]);
-		expect(toolTexts()[0]).toContain("application/octet-stream, 5 bytes) cannot be used in this session");
+		expect(toolTexts()[0]).toContain("application/octet-stream, 5 bytes");
+		expect(toolTexts()[0]).toContain("attachment://media/");
 	}, 90_000);
 });
 
@@ -252,12 +253,83 @@ describe("media in the result of an MCP call", () => {
 		expect(await holding(layout.engineHome, `Letter contains ${MASKED}.`)).toEqual(["sessions/conversation-1/local/0.log"]);
 	}, 90_000);
 
-	test("audio and video report their type and size even when the bytes are valid text", async () => {
-		const layout = await mediaTurn("recording");
-		for (const type of ["audio/wav", "video/mp4"]) expect(toolTexts()[0]).toContain(`${type}, 5 bytes) cannot be used in this session`);
-		expect(await files(folderOf(layout))).toEqual([]);
-		for (const value of ["SOUND", "MOVIE"]) expect(await holding(layout.engineHome, value)).toEqual([]);
+	const recording = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media"] };
+	const addresses = (body: ChatBody) => [...new Set(textOf(body.messages.find(m => m.role === "tool")?.content).match(/attachment:\/\/media\/[a-z0-9-]+/g))];
+	const checksum = (bytes: Buffer) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+
+	test("a command reads audio, video and HEIC bytes without a file even when the bytes are valid text", async () => {
+		const layout = await makeLayout();
+		const engine = await h.open(layout, { mcp_servers: [recording] });
+		const originals = ["sound", "movie", "photo"].map(kind => Buffer.from(`made-up-${kind}-736`));
+		const copies = originals.map(bytes => watch(layout.root, bytes));
+		h.recorder.script(call("mcp__media_recording"));
+		h.recorder.otherwise(body => {
+			const urls = addresses(body);
+			const count = body.messages.filter(m => m.role === "tool").length;
+			if (urls.length !== 3) return { text: "Missing media." };
+			if (count <= 3) return call("read", { path: urls[count - 1] });
+			if (count === 4) return call("bash", { command: `${urls.map(url => `cat ${url} | sha256sum`).join("; ")}; sleep 1` });
+			return { text: "Done." };
+		});
+		try {
+			engine.send(say("Check the recordings and photo."));
+			await engine.driveTurn();
+		} finally {
+			expect((await Promise.all(copies.map(stop => stop()))).flat()).toEqual([]);
+		}
+		const urls = addresses(h.recorder.chatBodies.at(-1)!);
+		expect(urls).toHaveLength(3);
+		const results = toolTexts();
+		for (const [i, mime] of ["audio/wav", "video/mp4", "image/heic"].entries()) {
+			expect(results[0]).toContain(`${mime}, ${originals[i]!.length} bytes`);
+			expect(results[i + 1]).toContain(`cat ${urls[i]}`);
+			expect(results[4]).toContain(checksum(originals[i]!));
+			expect(JSON.stringify(engine.framesOf("line"))).not.toContain(originals[i]!.toString("base64"));
+		}
 	}, 90_000);
+
+	test("a subagent reads the recording held by its parent", async () => {
+		const layout = await makeLayout();
+		const engine = await h.open(layout, { mcp_servers: [recording] });
+		h.recorder.script(call("mcp__media_recording"));
+		h.recorder.otherwise(body => {
+			if (isSubagent(body)) {
+				const address = JSON.stringify(body.messages).match(/attachment:\/\/media\/[a-z0-9-]+/)?.[0];
+				if (address && !body.messages.some(m => m.role === "tool")) return call("bash", { command: `cat ${address} | sha256sum` });
+			} else if (body.messages.filter(m => m.role === "tool").length === 1) {
+				return call("task", { context: `Check ${addresses(body)[0]}`, tasks: [{ task: "Check the recording.", solutionSpace: "one checksum", name: "Checker" }] });
+			}
+			return { text: "Done." };
+		});
+		engine.send(say("Have a helper check the recording."));
+		await engine.driveTurn();
+		const replies = h.recorder.chatBodies.filter(isSubagent).flatMap(body => body.messages.filter(m => m.role === "tool"));
+		expect(JSON.stringify(replies)).toContain(checksum(Buffer.from("made-up-sound-736")));
+	}, 90_000);
+
+	test("a recording over 16 MiB gets no address and no file", async () => {
+		const layout = await makeLayout();
+		const engine = await h.open(layout, { mcp_servers: [recording] });
+		const seen = watch(layout.root, Buffer.from("oversized-movie-736".repeat(3)));
+		h.recorder.script(call("mcp__media_large_recording"), { text: "Done." });
+		try {
+			engine.send(say("Check the long video."));
+			await engine.driveTurn();
+		} finally {
+			expect(await seen()).toEqual([]);
+		}
+		expect(toolTexts()[0]).toContain("video/mp4, 16777217 bytes) cannot be used in this session");
+		expect(toolTexts()[0]).not.toContain("attachment://");
+		expect(JSON.stringify(engine.framesOf("line"))).not.toContain(Buffer.from("oversized-movie-736".repeat(3)).toString("base64"));
+	}, 90_000);
+
+	test("a missing media address says the item is no longer held", async () => {
+		const engine = await h.open(await makeLayout());
+		h.recorder.script(call("read", { path: "attachment://media/missing" }), { text: "Done." });
+		engine.send(say("Check the previous recording."));
+		await engine.driveTurn();
+		expect(toolTexts()[0]).toContain("no longer held");
+	}, 60_000);
 });
 
 test("reading a document leaves no conversion in the engine home", async () => {

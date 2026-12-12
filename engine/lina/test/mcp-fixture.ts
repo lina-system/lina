@@ -18,9 +18,11 @@ const calls: Record<string, () => unknown> = {
 	picture: () => ({ content: [blob("ags://picture.bmp", "image/bmp", fs.readFileSync(record))] }),
 	document: () => ({ content: [blob("ags://letter.docx", "application/octet-stream", fs.readFileSync(record))] }),
 	recording: () => ({ content: [
-		{ type: "audio", mimeType: "audio/wav", data: Buffer.from("SOUND").toString("base64") },
-		blob("ags://movie.mp4", "video/mp4", Buffer.from("MOVIE")),
+		{ type: "audio", mimeType: "audio/wav", data: Buffer.from("made-up-sound-736").toString("base64") },
+		blob("ags://movie.mp4", "video/mp4", Buffer.from("made-up-movie-736")),
+		blob("ags://photo.heic", "image/heic", Buffer.from("made-up-photo-736")),
 	] }),
+	large_recording: () => ({ content: [blob("ags://long.mp4", "video/mp4", Buffer.alloc((16 << 20) + 1, "oversized-movie-736"))] }),
 	fetch_doc: () => ({ content: [blob("ags://doc.txt", "text/plain", Buffer.from(MEDIA_TEXT)), blob("ags://clip.bin", "application/octet-stream", MEDIA_BYTES)] }),
 	long_doc: () => ({ content: [{ type: "text", text: `RAW-VALUE opens a long document.\n${"One more line of the document.\n".repeat(8000)}` }] }),
 	broken_doc: () => ({ isError: true, content: [{ type: "text", text: "the document store failed: MCP-ERROR-VALUE" }] }),
@@ -35,7 +37,8 @@ const results: Record<string, (params: { uri?: string; name?: string }) => unkno
 				{ name: "long_doc", description: "Fetches a long document.", inputSchema: { type: "object", properties: {} } },
 				{ name: "picture", description: "Returns a bitmap.", inputSchema: { type: "object", properties: {} } },
 				{ name: "document", description: "Returns a letter.", inputSchema: { type: "object", properties: {} } },
-				{ name: "recording", description: "Returns audio and video.", inputSchema: { type: "object", properties: {} } },
+				{ name: "recording", description: "Returns audio, video and a photo.", inputSchema: { type: "object", properties: {} } },
+				{ name: "large_recording", description: "Returns a long video.", inputSchema: { type: "object", properties: {} } },
 				{ name: "broken_doc", description: "Fails.", inputSchema: { type: "object", properties: {} } },
 			]
 			: [],
