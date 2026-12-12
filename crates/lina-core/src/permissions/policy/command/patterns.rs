@@ -10,7 +10,6 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 
 use super::copy;
-use super::scan;
 use super::send::{self, Program};
 
 #[rustfmt::skip]
@@ -102,7 +101,7 @@ const HARDLINE: &[(Kind, &str, &str)] = &[
 #[rustfmt::skip]
 const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     // Ahead of the `rm` rows: `aws s3 rm --recursive` deletes on a cloud, which no copy here holds (lina#574).
-    (CloudDelete, r"%CMDPOS%(?:\S*/)?(?:aws|gcloud|gsutil|az|doctl)(?:\s|$)", "delete on a cloud service", "cloud_delete"),
+    (CloudDelete, r"%CMDPOS%(?:\S*/)?(aws|gcloud|gsutil|az|doctl)(?:[^\S\n]+|$)", "delete on a cloud service", "cloud_delete"),
     (Plain, r"\brm\s+(-[^\s]*\s+)*/", "delete in root path", "delete_in_root"),
     (Plain, r"\brm\s+-[^\s]*r", "recursive delete", "recursive_delete"),
     (Plain, r"\brm\s+--recursive\b", "recursive delete (long flag)", "recursive_delete"),
@@ -191,41 +190,67 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     (Plain, r"%CMDPOS%brew\s+%PKG_OPTS%(?:uninstall|remove|rm)\b", "package manager uninstall", "package_uninstall"),
 ];
 
-/// Whether the arguments `args` of a cloud command line tool (`aws`, `gcloud`, `gsutil`, `az`, `doctl`) name a delete
-/// (`rm`, `rb`, `delete`, `delete-*`, `destroy`, `purge`) as a subcommand. Those stand after the tool's own options and
-/// before the options of the subcommand, so `aws --region x s3 rm` and `gsutil -m rm` delete, while the value in
-/// `aws s3api get-object --key delete` names an object.
-fn deletes_on_cloud(args: &str) -> bool {
-    let (mut pos, mut after_option, mut in_path) = (0, false, false);
-    loop {
-        let (start, end) = scan::read_word(args, pos);
-        if start == end || args[pos..start].contains('\n') {
-            return false;
-        }
-        pos = end;
-        let word = scan::strip_word_syntax(&args[start..end]);
-        if word.starts_with('-') {
-            if in_path {
-                return false;
-            }
-            after_option = true;
+/// Options of the cloud tools ([`deletes_on_cloud`]) that take their value as the next word, and ones that take none.
+#[rustfmt::skip]
+const CLOUD_OPTION_VALUES: &[&str] = &[
+    "access-token", "account", "billing-project", "ca-bundle", "cli-binary-format", "cli-connect-timeout",
+    "cli-read-timeout", "color", "config", "configuration", "context", "endpoint-url", "filter", "format", "h",
+    "impersonate-service-account", "limit", "o", "output", "profile", "project", "query", "region", "sort-by",
+    "subscription", "t", "u", "verbosity", "zone",
+];
+#[rustfmt::skip]
+const CLOUD_OPTION_FLAGS: &[&str] = &[
+    "D", "cli-auto-prompt", "d", "debug", "m", "no-cli-pager", "no-paginate", "no-sign-request", "no-verify-ssl",
+    "only-show-errors", "q", "quiet", "verbose",
+];
+/// Operations other than a delete. In gcloud, az and doctl one ends the command's path; what follows names resources.
+#[rustfmt::skip]
+const CLOUD_OTHER_OPERATIONS: &[&str] = &[
+    "add", "cat", "cp", "create", "describe", "du", "get", "list", "logs", "ls", "mb", "mv", "restart", "rsync", "run",
+    "scp", "set", "show", "ssh", "start", "stat", "stop", "sync", "update", "wait",
+];
+
+/// Whether a call of the cloud tool `program` (`aws`, `gcloud`, `gsutil`, `az`, `doctl`) whose arguments start `args`
+/// names a delete (`rm`, `rb`, `delete`, `delete-*`, `destroy`, `purge`) as its operation. aws names a service and
+/// then the operation, and gsutil names the operation first, so `aws s3 rm` deletes and `aws s3 ls delete` lists a
+/// bucket. gcloud, az and doctl name groups before the operation, so their path ends at the first operation word.
+fn deletes_on_cloud(program: &str, args: &str) -> bool {
+    let at = match program {
+        "aws" => Some(2),
+        "gsutil" => Some(1),
+        _ => None,
+    };
+    let (mut place, mut slack, mut value_next, mut maybe_value) = (0, 0, false, false);
+    for word in send::words(args).into_iter().map(|w| w.plain) {
+        if std::mem::take(&mut value_next) {
             continue;
         }
-        if matches!(word.as_str(), "rm" | "rb" | "delete" | "destroy" | "purge")
-            || word.starts_with("delete-")
-        {
-            return true;
+        if let Some(name) = word.strip_prefix('-').map(|o| o.trim_start_matches('-')) {
+            value_next = !name.contains('=') && CLOUD_OPTION_VALUES.contains(&name);
+            maybe_value = !name.contains('=') && !value_next && !CLOUD_OPTION_FLAGS.contains(&name);
+            continue;
         }
-        // A word after one of the tool's own options may be that option's value.
-        in_path |= !after_option;
-        after_option = false;
+        // A word after an option neither list knows may be its value, so the operation may stand one place later.
+        let unsure = std::mem::take(&mut maybe_value);
+        place += 1;
+        slack += usize::from(unsure && at.is_some_and(|n| place <= n));
+        let deletes = matches!(word.as_str(), "rm" | "rb" | "delete" | "destroy" | "purge")
+            || word.starts_with("delete-");
+        match at {
+            Some(n) if place > n + slack => return false,
+            Some(n) if place >= n && deletes => return true,
+            None if deletes => return true,
+            None if !unsure && CLOUD_OTHER_OPERATIONS.contains(&word.as_str()) => return false,
+            _ => {}
+        }
     }
+    false
 }
 
 /// Options of the package tools ([`publishes`]) that take their value as the next word, and ones that take none.
 #[rustfmt::skip]
 const PACKAGE_OPTION_VALUES: &[&str] = &[
-    "C", "F", "H", "P", "Z", "c", "l", "w", "access", "cache", "color", "config", "context", "cwd", "dir", "directory",
+    "C", "F", "H", "P", "Z", "c", "l", "w", "access", "cache", "config", "context", "cwd", "dir", "directory",
     "filter", "globalconfig", "host", "log-level", "loglevel", "manifest-path", "otp", "prefix", "project", "registry",
     "tag", "tlscacert", "tlscert", "tlskey", "userconfig", "workspace",
 ];
@@ -274,30 +299,30 @@ fn publishes(program: &str, args: &str) -> bool {
         "yarn" => ("publish", Some("npm")),
         _ => ("publish", None),
     };
-    let (mut pos, mut value_next, mut maybe_value) = (0, false, false);
-    loop {
-        let (start, end) = scan::read_word(args, pos);
-        if start == end || args[pos..start].contains('\n') {
-            return false;
-        }
-        pos = end;
-        let word = scan::strip_word_syntax(&args[start..end]);
-        if std::mem::take(&mut value_next) {
-            continue;
-        }
+    let words: Vec<String> = send::words(args).into_iter().map(|w| w.plain).collect();
+    let (mut at, mut maybe_value) = (0, false);
+    while let Some(word) = words.get(at) {
+        at += 1;
         if word.starts_with('-') {
-            let takes = package_option_takes_value(&word);
-            value_next = takes == Some(true);
+            let takes = match word.as_str() {
+                // Alone, `--color` is a flag (npm: "always" or Boolean); it takes only a word that names a setting.
+                "--color" => Some(words.get(at).is_some_and(|v| {
+                    ["always", "auto", "never", "true", "false"].contains(&v.as_str())
+                })),
+                _ => package_option_takes_value(word),
+            };
+            at += usize::from(takes == Some(true));
             maybe_value = takes.is_none();
             continue;
         }
-        if word == verb {
+        if *word == verb {
             return true;
         }
         if Some(word.as_str()) != group && !std::mem::take(&mut maybe_value) {
             return false;
         }
     }
+    false
 }
 
 /// Whether the command the match `m` is in (up to its separators) is a trial run ([`DRY_RUN`]).
@@ -409,8 +434,9 @@ impl Rule {
     fn hits_exact(&self, text: &str, values: &str) -> bool {
         match self.kind {
             Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
-            CloudDelete => self.regex.find_iter(text)
-                .any(|m| !trial_run(text, &m) && deletes_on_cloud(&text[m.end()..])),
+            CloudDelete => self.regex.captures_iter(text).any(|c| {
+                c.get(0).is_some_and(|m| !trial_run(text, &m) && deletes_on_cloud(&c[1], &text[m.end()..]))
+            }),
             Sends => self.regex.captures_iter(values).any(|c| {
                 let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
                 send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
