@@ -596,14 +596,17 @@ pub async fn run_lost(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreErr
     move_locked(tx, run, m).await
 }
 
-/// Ends a running run whose act the person refused on its card (lina#572). It is cancelled, so no automatic retry
-/// follows, and its cause reaches the goal session's next digest.
+/// Ends a run whose act the person refused on its card (lina#572), while it still holds the claim the act was asked
+/// under. It is cancelled, so no automatic retry follows, and its cause reaches the goal session's next digest.
 pub async fn run_refused(
     tx: &Transaction<'_>,
     run: RunId,
+    claim: Claim,
     cause: &str,
 ) -> Result<bool, StoreError> {
-    let m = Move::to(&[State::Running], State::Cancelled).cause(Some(cause));
+    let m = Move::to(&[State::Running], State::Cancelled)
+        .cause(Some(cause))
+        .claim(claim);
     move_locked(tx, run, m).await
 }
 

@@ -195,3 +195,118 @@ async fn a_refusal_cancels_the_run_and_the_goal_session_reads_why_in_its_next_di
         "a refused run is not tried again by itself"
     );
 }
+
+/// Why the late answer comes after the claim it was asked under ended.
+#[derive(Clone, Copy)]
+enum Ended {
+    /// The run was queued again and claimed anew under another claim.
+    Requeued,
+    /// The run fell silent past its hold, and another run of the task took its place.
+    Replaced,
+}
+
+/// A card asked under a claim that has since ended, and the run that holds the task now.
+async fn late_card(s: &Store, ended: Ended) -> (Uuid, RunId, Claim, RunId) {
+    let (_, _, task) = one_task(s).await;
+    let (machine, first, asked) = running(s, task, "Tell the vendor.").await;
+    let todo = card(ask(s, first, asked, KEY, &draft()).await);
+    match ended {
+        Ended::Requeued => {
+            let until = SystemTime::now();
+            assert!(
+                shared(s, async |tx| goals::run_waits(
+                    tx, first, asked, until, "limit"
+                )
+                .await)
+                .await
+            );
+        }
+        Ended::Replaced => {
+            let sql =
+                "UPDATE goals.runs SET lease_until = now() - interval '1 hour' WHERE run_id = $1";
+            exec(s, sql, &[&first.0]).await;
+            let hold = Duration::ZERO;
+            assert!(
+                shared(s, async |tx| goals::run_cancel_silent(tx, first, hold)
+                    .await)
+                .await
+            );
+        }
+    }
+    let (now, held) = claim(s, machine).await;
+    assert_ne!(held, asked);
+    match ended {
+        Ended::Requeued => assert_eq!(now, first),
+        Ended::Replaced => assert_ne!(now, first),
+    }
+    (todo, now, held, first)
+}
+
+async fn run_row(s: &Store, run: RunId) -> (String, Option<Uuid>, String) {
+    let sql = "SELECT state, claim, cause FROM goals.runs WHERE run_id = $1";
+    let r = &query(s, sql, &[&run.0]).await[0];
+    (r.get(0), r.get(1), r.get(2))
+}
+
+async fn a_late_answer_moves_nothing_of_the_run_that_holds_the_task_now(
+    ended: Ended,
+    answer: &str,
+) {
+    let name = format!(
+        "outward_late_{}_{answer}",
+        match ended {
+            Ended::Requeued => "requeued",
+            Ended::Replaced => "replaced",
+        }
+    );
+    let (_db, s) = store(&name).await;
+    let (todo, now, held, first) = late_card(&s, ended).await;
+    let before = run_row(&s, now).await;
+    let earlier = run_row(&s, first).await;
+
+    approve(&s, todo, answer).await;
+    assert_eq!(todo_state(&s, todo).await, "done");
+    assert_eq!(
+        run_row(&s, now).await,
+        before,
+        "the run that holds the task now is as it was"
+    );
+    assert_eq!(before.0, "running");
+    assert_eq!(before.1, Some(held.0));
+    assert_ne!(before.2, outward::REFUSED);
+    if now != first {
+        assert_eq!(
+            run_row(&s, first).await,
+            earlier,
+            "the ended run keeps its own end"
+        );
+    }
+    let next = card(ask(&s, now, held, KEY, &draft()).await);
+    assert_ne!(
+        next, todo,
+        "the act under the claim held now waits on a card of its own"
+    );
+    assert_eq!(open_cards(&s).await, 1);
+}
+
+#[tokio::test]
+async fn a_late_approval_after_the_run_is_claimed_anew_lets_nothing_run() {
+    a_late_answer_moves_nothing_of_the_run_that_holds_the_task_now(Ended::Requeued, "approve")
+        .await;
+}
+
+#[tokio::test]
+async fn a_late_refusal_after_the_run_is_claimed_anew_cancels_nothing() {
+    a_late_answer_moves_nothing_of_the_run_that_holds_the_task_now(Ended::Requeued, "reject").await;
+}
+
+#[tokio::test]
+async fn a_late_approval_after_another_run_took_the_task_lets_nothing_run() {
+    a_late_answer_moves_nothing_of_the_run_that_holds_the_task_now(Ended::Replaced, "approve")
+        .await;
+}
+
+#[tokio::test]
+async fn a_late_refusal_after_another_run_took_the_task_cancels_nothing() {
+    a_late_answer_moves_nothing_of_the_run_that_holds_the_task_now(Ended::Replaced, "reject").await;
+}

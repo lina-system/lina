@@ -206,21 +206,22 @@ async fn decide(
 }
 
 /// The person's answer on an act's card, in the transaction that ends it: `approve` grants that act once under the
-/// claim it was asked for, and `reject` cancels the run, whose cause the goal session reads in its next digest.
+/// claim it was asked for, and `reject` cancels the run while it still holds that claim, whose cause the goal session
+/// reads in its next digest. A late answer on the card of a claim that ended moves no later claim or run.
 pub(crate) async fn answered(
     tx: &Transaction<'_>,
     once_key: &str,
     made: std::time::SystemTime,
     answer: &str,
 ) -> Result<(), StoreError> {
-    let Some(run) = once_key
-        .strip_prefix(PREFIX)
-        .and_then(|rest| rest.split(':').next())
-        .and_then(|r| r.parse().ok())
-        .map(RunId)
-    else {
+    let mut parts = once_key.strip_prefix(PREFIX).unwrap_or_default().split(':');
+    let (Some(Ok(run)), Some(Ok(claim))) = (
+        parts.next().map(str::parse::<Uuid>),
+        parts.next().map(str::parse::<Uuid>),
+    ) else {
         return Ok(());
     };
+    let (run, claim) = (RunId(run), Claim(claim));
     match answer {
         APPROVE => {
             let row = tx.query_one(CLOSED, &[&once_key, &made]).await?;
@@ -229,7 +230,7 @@ pub(crate) async fn answered(
             let agent = AgentId::new(agent);
             grant::grant(tx, &agent, row.get(3), once_key, &granted(&what, &digest)).await
         }
-        REJECT => goals::run_refused(tx, run, REFUSED).await.map(drop),
+        REJECT => goals::run_refused(tx, run, claim, REFUSED).await.map(drop),
         _ => Ok(()),
     }
 }
