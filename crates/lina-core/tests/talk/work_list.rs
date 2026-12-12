@@ -236,7 +236,7 @@ async fn work_list_spans_truncation_held_and_watcher() {
         );
         say(&core, "List them.").await;
         let content = str_in(&m.requests(), "call_cut");
-        assert!(content.chars().count() <= 16_000 && !content.contains("persisted-output"));
+        assert!(content.chars().count() <= 16_000 && !content.contains("lina-saved-result"));
         let listed: Value = serde_json::from_str(&content).unwrap();
         let gs = lines(&listed, "goals");
         assert!(

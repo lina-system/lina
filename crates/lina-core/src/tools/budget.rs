@@ -1,4 +1,4 @@
-//! Result budgets: saves oversized results under home and returns a preview + path.
+//! Result bound and budgets: saves an oversized result under home and returns a preview + path.
 
 use std::borrow::Cow;
 use std::fs;
@@ -7,12 +7,22 @@ use std::path::Path;
 use serde_json::Value;
 use uuid::Uuid;
 
-const ROUND: usize = 200_000;
 const PREVIEW: usize = 1_500;
 
-/// Shortens `text` when it exceeds `budget` (or [`ROUND`] when unbudgeted).
+/// The tag that opens LINA's own block, which know-7 of the base text tells apart from a note the route puts in place of a
+/// result: the route's notes also name a saved file, and only LINA's is the agent's to read. The engine's block opens the
+/// same way (`engine/lina/result-block.md`).
+const BLOCK_OPEN: &str = "<lina-saved-result>";
+
+/// The most UTF-8 bytes one tool result may take when it reaches the model, from the core or its engine. The gateway
+/// route swaps a larger result for a file on its own machine somewhere between 50,000 and 56,000 characters, so the
+/// model could not read it from here. Bytes are never fewer than characters, so a byte bound holds however the route
+/// counts, and 32,000 stays well under its token limit. The engine takes the same number in `open` (docs/core/engine.md).
+pub const RESULT_MAX: usize = 32_000;
+
+/// Shortens `text` when it exceeds [`RESULT_MAX`] bytes or its tool's own `budget` in characters.
 pub fn fit(home: &Path, budget: Option<usize>, text: String) -> String {
-    if text.chars().count() > budget.unwrap_or(ROUND) {
+    if text.len() > RESULT_MAX || budget.is_some_and(|b| text.chars().count() > b) {
         shorten(home, &text)
     } else {
         text
@@ -29,17 +39,17 @@ fn shorten(home: &Path, text: &str) -> String {
         .is_ok()
     {
         format!(
-            "Full output saved to: {}\nRead that file to see specific sections of this output.",
+            "LINA saved all of it to: {}\nThat file is yours to read: page through it with `read` for more than this preview.",
             path.display()
         )
     } else {
-        "The full output could not be saved.".to_owned()
+        "LINA could not save the rest of it.".to_owned()
     };
     let (preview, more) = preview(&pageable);
     let (total, head) = (text.chars().count(), preview.chars().count());
     let ellipsis = if more { "\n..." } else { "" };
     format!(
-        "<persisted-output>\nThis tool result was too large ({total} characters).\n{place}\n\nPreview (first {head} chars):\n{preview}{ellipsis}\n</persisted-output>"
+        "{BLOCK_OPEN}\nThis tool result was too large to show whole ({total} characters).\n{place}\n\nPreview (first {head} chars):\n{preview}{ellipsis}\n</lina-saved-result>"
     )
 }
 
