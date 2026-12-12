@@ -202,7 +202,7 @@ pub struct BuiltIn {
 }
 
 enum Backend {
-    S3(S3),
+    S3(Box<S3>),
     BuiltIn(BuiltIn),
 }
 
@@ -294,7 +294,7 @@ impl LargeFiles {
             .timeout(CALL_LIMIT)
             .build()
             .expect("a client with a time limit builds");
-        Self::of(Backend::S3(S3 {
+        Self::of(Backend::S3(Box::new(S3 {
             app: app.unwrap_or_else(|| address.clone()),
             address,
             key: Key {
@@ -303,7 +303,7 @@ impl LargeFiles {
                 region: region.to_owned(),
             },
             client,
-        }))
+        })))
     }
 
     /// Writes nothing to `root` until the first upload, so `storage check` reads a restored folder without changing it.

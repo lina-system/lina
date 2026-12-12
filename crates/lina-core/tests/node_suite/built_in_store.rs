@@ -212,7 +212,7 @@ async fn a_core_with_no_store_named_keeps_a_nodes_large_file_in_its_home_across_
     assert_eq!(head.status(), StatusCode::FORBIDDEN);
     let delete = signed(&core, Method::DELETE, &read).send().await.unwrap();
     assert_eq!(delete.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(kept(&home, "files"), [sha256.clone()]);
+    assert_eq!(kept(&home, "files"), std::slice::from_ref(&sha256));
 
     core.terminate();
     let core = core_on(&db, &magpie, &home, &[]);
@@ -319,7 +319,7 @@ async fn a_desk_file_over_8_mib_is_kept_apart_from_the_brains_and_read_after_a_r
     };
     let mut brain = vec![film_sha.clone(), page_sha.clone()];
     brain.sort();
-    assert_eq!(kept(&home, "files"), [film_sha.clone()]);
+    assert_eq!(kept(&home, "files"), std::slice::from_ref(&film_sha));
     assert_eq!(sorted(kept(&home, "brain")), brain);
     assert!(kept(&home, "partial").is_empty());
 
@@ -409,7 +409,7 @@ async fn a_desk_file_over_8_mib_is_kept_apart_from_the_brains_and_read_after_a_r
         .unwrap();
     assert_eq!(restored.status(), StatusCode::OK);
     assert_eq!(desk_read(&core, raw).await.bytes().await.unwrap(), old);
-    assert_eq!(kept(&home, "files"), [film_sha.clone()]);
+    assert_eq!(kept(&home, "files"), std::slice::from_ref(&film_sha));
 
     core.terminate();
     let core = core_on(&db, &magpie, &home, &args);
@@ -443,7 +443,7 @@ async fn lina_node_sends_a_runs_large_file_to_the_built_in_store_and_fetches_it_
     let big = fs::read(folder.join(format!("tasks/{}/work/big.mp4", task.0))).unwrap();
     assert_eq!(big.len() as u64, BIG_SIZE);
     let big_hex = hex(&Sha256::digest(&big));
-    assert_eq!(kept(&home, "files"), [big_hex.clone()]);
+    assert_eq!(kept(&home, "files"), std::slice::from_ref(&big_hex));
     assert!(!sizes(&home.join("artifacts")).contains(&BIG_SIZE));
     let row = async |name: &str| {
         shared(&store, async |tx| goals::artifact(tx, run, name).await)
