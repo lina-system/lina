@@ -554,7 +554,7 @@ static AWS: Options = Options {
     short_values: "",
     short_flags: "",
     settings: &[],
-    no_action_long: &["dryrun", "dry-run", "help", "version"],
+    no_action_long: &["dryrun", "dry-run", "generate-cli-skeleton", "help", "version"],
     no_action_short: "",
 };
 
