@@ -182,9 +182,12 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
 ];
 
 static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
-/// `--dry-run`, or rsync's `-n` in a cluster of short options.
+/// `--dry-run`, rsync's `-n` in a cluster of short options, or cargo's `-n` (alone or with `-v` and `-q`, its other
+/// short options that take no value).
 static DRY_RUN: LazyLock<Regex> = LazyLock::new(|| {
-    compile(r"(?:^|\s)--dry-run(?:\s|$|=true\b)|\brsync\b.*\s(?-i:-[a-zA-Z]*n[a-zA-Z]*)(?:\s|$)")
+    compile(
+        r"(?:^|\s)--dry-run(?:\s|$|=true\b)|\brsync\b.*\s(?-i:-[a-zA-Z]*n[a-zA-Z]*)(?:\s|$)|\bcargo\b.*\s(?-i:-[vq]*n[vq]*)(?:\s|$)",
+    )
 });
 static UPLOAD_FLAG_AT: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|\s)%UPLOAD_FLAG%"));
 static UPLOAD_LEAD: LazyLock<Regex> = LazyLock::new(|| compile(r"^[\s=]+"));
