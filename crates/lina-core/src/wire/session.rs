@@ -8,8 +8,8 @@ use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
 
 use super::frame::{
-    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION,
-    Verdict, When, Words,
+    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Unasked, Usage,
+    VERSION, Verdict, When, Words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub enum Timer { Start, Stop }
 #[derive(Clone, Debug, PartialEq)]
 #[rustfmt::skip]
 pub enum Event {
-    Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask),
+    Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
     /// Placed by `wire::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
@@ -185,6 +185,7 @@ impl Session {
             }
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }
+            FromEngine::Unasked(unasked) => emit(Event::Unasked(unasked)),
             // Masked inside Session so no engine session runs without redaction.
             FromEngine::Mask { id, texts, quote, held, .. } => {
                 let quoted = quote.as_ref().map_or(0, |q| q.count);
@@ -284,13 +285,13 @@ impl Session {
     }
 
     #[rustfmt::skip]
-    pub fn tool_result(&mut self, id: String, text: String, is_error: bool) -> Vec<Act> {
-        self.calls.remove(&id).then(|| Act::Send(ToEngine::ToolResult { id, text, is_error })).into_iter().collect()
+    pub fn tool_result(&mut self, id: String, text: String, is_error: bool, note: Option<String>) -> Vec<Act> {
+        self.calls.remove(&id).then(|| Act::Send(ToEngine::ToolResult { id, text, is_error, note })).into_iter().collect()
     }
 
     #[rustfmt::skip]
-    pub fn verdict(&mut self, id: String, verdict: Verdict) -> Vec<Act> {
-        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict })).into_iter().collect()
+    pub fn verdict(&mut self, id: String, verdict: Verdict, note: Option<String>) -> Vec<Act> {
+        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
     }
 
     pub fn output_closed(&mut self) -> Vec<Act> {
@@ -438,16 +439,16 @@ mod tests {
         assert_eq!(s.frame(FromEngine::Hello { version: VERSION }), vec![Act::End(End::OutOfOrder)]);
 
         let mut s = started(CommandEnv::default());
-        assert!(s.tool_result("c1".into(), "x".into(), false).is_empty());
+        assert!(s.tool_result("c1".into(), "x".into(), false, None).is_empty());
         s.frame(FromEngine::ToolCall(call("c1")));
         s.frame(FromEngine::Ask(Ask {
             id: "a1".into(), call: "call_2".into(), tool: "t".into(), arguments: Default::default(),
-            tier: crate::wire::frame::Tier::Read, targets: None, server: None, subagent: false,
+            tier: crate::wire::frame::Tier::Read, targets: None, server: None, subagent: false, search: false,
         }));
-        assert_eq!(s.tool_result("c1".into(), "x".into(), false).len(), 1);
-        assert!(s.tool_result("c1".into(), "x".into(), false).is_empty());
-        assert!(s.verdict("c1".into(), Verdict::Allow).is_empty());
-        assert_eq!(s.verdict("a1".into(), Verdict::Allow).len(), 1);
+        assert_eq!(s.tool_result("c1".into(), "x".into(), false, None).len(), 1);
+        assert!(s.tool_result("c1".into(), "x".into(), false, None).is_empty());
+        assert!(s.verdict("c1".into(), Verdict::Allow, None).is_empty());
+        assert_eq!(s.verdict("a1".into(), Verdict::Allow, None).len(), 1);
 
         let mut s = started(CommandEnv::default());
         assert!(s.stop().is_empty());

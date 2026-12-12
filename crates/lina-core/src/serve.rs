@@ -60,7 +60,7 @@ use crate::{
 
 /// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
 pub use crate::wire::pump::end_engines;
-pub use gate::{Origin, Owner};
+pub use gate::{HalfOwner, Origin, Owner};
 
 const VERSION: u32 = 1;
 type AppState = State<Arc<App>>;

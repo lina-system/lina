@@ -36,15 +36,16 @@ export interface OpenFrame {
 
 export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[]; may_end_empty?: boolean }
 export interface RetryFrame { type: "retry"; images?: false; may_end_empty?: boolean }
-export interface ToolResultFrame { type: "tool_result"; id: string; text: string; is_error: boolean }
-export interface VerdictFrame { type: "verdict"; id: string; verdict: "allow" | "block"; reason?: string }
+export interface ToolResultFrame { type: "tool_result"; id: string; text: string; is_error: boolean; note?: string }
+export interface VerdictFrame { type: "verdict"; id: string; verdict: "allow" | "block"; reason?: string; note?: string }
 export interface MaskedFrame { type: "masked"; id: string; texts: string[] }
 
 export type CoreFrame =
 	| { type: "line"; line: string } | OpenFrame | SayFrame | { type: "stop" } | RetryFrame | { type: "hold" }
 	| ToolResultFrame | VerdictFrame | MaskedFrame;
 
-export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string; subagent?: true }
+/** `search` asks about the files a running search found, not about a call: the core does not count it as a call. */
+export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string; subagent?: true; search?: true }
 export interface SettledError { message: string; status?: number; retry_after_ms?: number; model_call?: false; images?: true }
 
 /** The first `count` texts of a mask are outside text from `source`, which the core returns quoted (lina#575). */
@@ -59,6 +60,7 @@ export type EngineFrame =
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown>; subagent?: true }
 	| AskFrame
+	| { type: "unasked"; call: string; tool: string; arguments: unknown; subagent?: true }
 	| { type: "mask"; id: string; texts: string[]; quote?: MaskQuote; files?: string[] }
 	| { type: "piece"; answer: string; text: string }
 	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true }
@@ -198,11 +200,11 @@ export function parseCoreFrame(line: string): CoreFrame {
 			const may_end_empty = opt(frame, "may_end_empty", isBool, "a boolean");
 			return { type: "retry", ...(frame.images === false && { images: false as const }), ...(may_end_empty !== undefined && { may_end_empty }) };
 		}
-		case "tool_result": return { type: "tool_result", id: str(frame, "id"), text: str(frame, "text"), is_error: bool(frame, "is_error") };
+		case "tool_result": return { type: "tool_result", id: str(frame, "id"), text: str(frame, "text"), is_error: bool(frame, "is_error"), note: opt(frame, "note", isString, "a string") };
 		case "verdict": {
 			const verdict = str(frame, "verdict");
 			if (verdict !== "allow" && verdict !== "block") throw malformed("verdict", `"verdict" is "allow" or "block"`);
-			return { type: "verdict", id: str(frame, "id"), verdict, reason: opt(frame, "reason", isString, "a string") };
+			return { type: "verdict", id: str(frame, "id"), verdict, reason: opt(frame, "reason", isString, "a string"), note: opt(frame, "note", isString, "a string") };
 		}
 		case "masked": return { type: "masked", id: str(frame, "id"), texts: req(frame, "texts", isStringList, "a list of strings") };
 		default: throw new FrameError("unknown_frame", `no frame is named "${frame.type}"`);
