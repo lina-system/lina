@@ -185,7 +185,7 @@ async fn a_real_worker_runs_the_review_with_the_vendor_left_out_once_after_a_fai
         "{failed}"
     );
     wait_settled(&s, conv).await;
-    let done = send(AGAIN, Uuid::new_v4(), Some(original))
+    let done = send(AGAIN, Uuid::new_v4(), None)
         .await
         .unwrap()
         .text()
