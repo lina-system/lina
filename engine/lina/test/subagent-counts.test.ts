@@ -42,6 +42,22 @@ describe("a subagent's next request waits for the core's count", () => {
 		expect(await one).toBeUndefined();
 	});
 
+	test("a next turn ends an earlier turn's wait with a stop, not as a count", async () => {
+		const gate = new SubagentGate(limits);
+		gate.told("s1");
+		const before = gate.before("s1", agent);
+		gate.newTurn();
+		expect((await before)?.stop).toBe(true);
+		expect(await gate.before("s2", agent)).toBeUndefined();
+	});
+
+	test("a call told after the hold leaves nothing to wait for: the next request stops at once", async () => {
+		const gate = new SubagentGate(limits);
+		gate.pause();
+		gate.told("s1");
+		expect(await settled(gate.before("s1", agent))).toEqual({ stop: true, reason: expect.stringContaining("paused") });
+	});
+
 	test("a cancelled subagent stops waiting, with no request", async () => {
 		const gate = new SubagentGate(limits);
 		gate.told("s1");

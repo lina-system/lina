@@ -211,7 +211,8 @@ async fn a_subagent_that_repeats_a_call_no_gate_sees_ends_the_turn() {
 
 /// The core is slow to read the engine while a subagent repeats a call no gate sees: each subagent request leaves a row of
 /// `public.model_calls`, written as the core reads the engine, so with that table locked the core reads nothing more. The
-/// subagent waits for the count of each call, so it is asked no more often than when the core keeps up (lina#844).
+/// subagent waits for the count of each call, so it is asked once for each call up to the fifth, which ends the turn,
+/// and no more (lina#844).
 #[tokio::test]
 async fn a_subagent_waits_for_the_core_to_count_the_calls_it_repeats() {
     let db = alpha_db("talk_repeat_sub_slow_core");
@@ -228,7 +229,8 @@ async fn a_subagent_waits_for_the_core_to_count_the_calls_it_repeats() {
     let mut slow = owner(&db).await;
     let said = say(&core, "Have a helper look.");
     let slowed = async {
-        tokio::task::spawn_blocking(move || on_first.recv().unwrap()).await.unwrap();
+        let asked = tokio::task::spawn_blocking(move || on_first.recv_timeout(WAIT)).await.unwrap();
+        asked.expect("the subagent is asked");
         let lock = slow.transaction().await.unwrap();
         lock.batch_execute("LOCK TABLE public.model_calls IN EXCLUSIVE MODE").await.unwrap();
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -237,7 +239,7 @@ async fn a_subagent_waits_for_the_core_to_count_the_calls_it_repeats() {
     let (frames, ()) = tokio::join!(said, slowed);
     ended_as_repeated(&db, &frames, "no_such_tool").await;
     let asked = m.requests().iter().filter(|r| subagent(r)).count();
-    assert!(asked < 10, "the subagent is asked {asked} times");
+    assert_eq!(asked, 5, "the subagent is asked {asked} times");
 }
 
 #[tokio::test]
