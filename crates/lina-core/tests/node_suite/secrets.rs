@@ -49,12 +49,7 @@ async fn vault_core(name: &str, db: &Database, magpie: &Magpie) -> String {
         large_files: None,
         lease: Duration::from_secs(2),
         model,
-        owner: lina_core::serve::Owner {
-            agents: vec![],
-            devices: vec![],
-            login: String::new(),
-            tailscale: "tailscale".into(),
-        },
+        owner: lina_core::serve::Owner::local(),
         owner_store: lina_core::store::OwnerStore::connect(dsn, 2).await.unwrap(),
         secrets: Some(Arc::new(vault)),
         spool: None,
