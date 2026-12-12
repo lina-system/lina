@@ -1238,3 +1238,107 @@ async fn a_part_names_a_file_and_the_source_a_field_points_into_only_for_what_it
         assert!(!told.contains(hidden), "beta was told of {hidden}: {told}");
     }
 }
+
+/// Saves a file at `at` the first time a revision asks whether its agent may read `on`, as a save through the Desk
+/// can land between a revision's checks and its write. It saves only when no write is going on, as the Desk would.
+struct SavesMeanwhile<'a> {
+    desk: &'a Desk,
+    on: FileRef,
+    at: FileRef,
+    asked: std::sync::atomic::AtomicBool,
+    saved: std::sync::atomic::AtomicBool,
+}
+
+impl Access for SavesMeanwhile<'_> {
+    async fn may(&self, agent: &str, file: &FileRef, born: &str, can: Can) -> bool {
+        let first = || !self.asked.swap(true, std::sync::atomic::Ordering::SeqCst);
+        if *file == self.on && first() {
+            let wait = std::time::Duration::from_millis(200);
+            let free = tokio::time::timeout(wait, self.desk.forge.lock())
+                .await
+                .is_ok();
+            if free {
+                self.desk
+                    .save(&self.at.repo, &self.at.path, b"the owner's own file")
+                    .await;
+                self.saved.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.desk.allowed.may(agent, file, born, can).await
+    }
+    async fn made(&self, agent: &str, file: &FileRef) {
+        self.desk.allowed.made(agent, file).await;
+    }
+}
+
+#[tokio::test]
+async fn a_revision_never_writes_its_new_source_over_a_file_saved_while_it_was_checked() {
+    let desk = Desk::new("revise-collision");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let past = desk.save("inbox", "elsewhere/past.json", b"[]\n").await;
+    desk.allowed.allow("alpha", &past, Can::Read);
+    let items = bound(&made, "items");
+    let own = FileRef {
+        repo: items.repo.clone(),
+        path: items.path.replace("items.json", "extra.json"),
+    };
+
+    // The revision adds a source of its own, whose file the core makes, and binds another to a file that exists.
+    let mut next = made.definition.clone();
+    let line = json!({"line": {"type": "text"}});
+    next["sources"]["extra"] = json!({"kind": "records", "fields": line});
+    next["sources"]["past"] = json!({"kind": "records", "file": past, "fields": line});
+    for (id, source) in [("extras", "extra"), ("pasts", "past")] {
+        let shown = json!({"id": id, "kind": "collection", "source": source, "fields": [{"key": "line", "label": "Line"}]});
+        next["layout"].as_array_mut().unwrap().push(shown);
+        next["actions"][source] = json!(["add"]);
+    }
+    let access = SavesMeanwhile {
+        desk: &desk,
+        on: past,
+        at: own.clone(),
+        asked: std::sync::atomic::AtomicBool::new(false),
+        saved: std::sync::atomic::AtomicBool::new(false),
+    };
+    let (alpha, id) = (Actor::Agent("alpha"), id_of(&made));
+    let revised = views::revise(
+        &desk.forge,
+        &access,
+        alpha,
+        &REPOS,
+        &id,
+        &made.version,
+        &next,
+    )
+    .await;
+    if access.saved.load(std::sync::atomic::Ordering::SeqCst) {
+        assert_eq!(
+            (revised.is_err(), desk.bytes(&own).as_deref()),
+            (true, Some("the owner's own file")),
+            "a revision wrote its new source over a file that was saved while it was checked"
+        );
+    } else {
+        revised.unwrap();
+        assert_eq!(desk.bytes(&own).as_deref(), Some("[]\n"));
+    }
+}
+
+#[tokio::test]
+async fn a_revision_that_makes_a_kept_list_a_single_source_is_refused_unless_the_list_is_that_one_record()
+ {
+    let desk = Desk::new("revise-single");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let mut next = made.definition.clone();
+    next["sources"]["items"]["single"] = json!(true);
+    next["actions"]["items"] = json!(["set"]);
+    let refused = desk.revise(Actor::Agent("alpha"), &made, &next).await;
+    assert!(
+        matches!(refused, Err(Refused::Invalid(_))),
+        "an empty list was taken as a single source: {refused:?}"
+    );
+    let now = desk
+        .open(Actor::Agent("alpha"), &id_of(&made))
+        .await
+        .unwrap();
+    assert_eq!(now.version, made.version);
+}

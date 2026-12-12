@@ -1111,7 +1111,11 @@ async fn bind(
                 single,
                 ..
             } => {
-                if matches!(was, Some(Source::Records { file: Some(f), .. }) if f == file) {
+                // A binding that stays needs no new look, unless the source becomes a single one: then what the
+                // file holds must be that one record.
+                let stays = |f: &FileRef, held: bool| f == file && (held || !*single);
+                if matches!(was, Some(Source::Records { file: Some(f), single: held, .. }) if stays(f, *held))
+                {
                     continue;
                 }
                 let Some(now) = current(forge, file).await? else {
@@ -1147,7 +1151,8 @@ async fn bind(
     Ok(new)
 }
 
-/// Writes a new view: its definition and the files of its new sources in one commit.
+/// Writes a new view: its definition and the files of its new sources in one commit. The paths of the new files are
+/// looked at and written under the forge's one lock for writes, so a file saved in between is never written over.
 async fn create(
     forge: &Git,
     access: &impl Access,
@@ -1155,6 +1160,7 @@ async fn create(
     repo: &str,
     mut definition: Definition,
 ) -> Result<Opened, Refused> {
+    let writes = forge.lock().await;
     let new = bind(forge, access, agent, repo, &mut definition, None).await?;
     let at = FileRef {
         repo: repo.to_owned(),
@@ -1166,9 +1172,11 @@ async fn create(
             .map(|(file, bytes)| (file.path.clone(), bytes.clone())),
     );
     let message = format!("Make the view {}", definition.title);
+    let by = agent_author(agent);
     forge
-        .commit(repo, Change::Write(&files), &agent_author(agent), &message)
+        .commit_held(&writes, repo, Change::Write(&files), &by, &message)
         .await?;
+    drop(writes);
     access.made(agent, &at).await;
     for (file, _) in &new {
         access.made(agent, file).await;
@@ -1253,12 +1261,8 @@ pub async fn revise(
     if (&next.id, &next.owner, next.goal) != (&was.id, &was.owner, was.goal) {
         return Err(invalid("id, owner and goal are set by the core"));
     }
-    let new = bind(forge, access, agent, &held.at.repo, &mut next, Some(was)).await?;
-    let mut files = vec![(held.at.path.clone(), pretty(&next))];
-    files.extend(
-        new.iter()
-            .map(|(file, bytes)| (file.path.clone(), bytes.clone())),
-    );
+    // The definition's version, the files the revision binds and the paths of its new sources are looked at under
+    // the same lock the commit is made under, so nothing saved in between is bound unseen or written over.
     let writes = forge.lock().await;
     let now = current(forge, &held.at)
         .await?
@@ -1267,6 +1271,12 @@ pub async fn revise(
     if version != base {
         return Err(Refused::Stale { version });
     }
+    let new = bind(forge, access, agent, &held.at.repo, &mut next, Some(was)).await?;
+    let mut files = vec![(held.at.path.clone(), pretty(&next))];
+    files.extend(
+        new.iter()
+            .map(|(file, bytes)| (file.path.clone(), bytes.clone())),
+    );
     let message = format!("Revise the view {}", next.title);
     forge
         .commit_held(
