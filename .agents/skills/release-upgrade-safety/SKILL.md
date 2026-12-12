@@ -84,5 +84,8 @@ request's, never a live server):
    (restore the backup under the old release, which must answer again) and run the upgrade a second time.
 3. Run 1 and 2 again on the final candidate commit if anything merged after the first run.
 
+A throwaway machine in a container usually mounts `/tmp` without the right to run programs: run `data read-back`
+there with `TMPDIR` set to a folder that allows it, or every agent fails with `no_hello`.
+
 After the release is published, install once more on a clean machine by following the public README and the release
 page alone.
