@@ -7,6 +7,8 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "node_suite/button.rs"]
+mod button;
 #[cfg(target_os = "linux")]
 #[path = "node_suite/gpu_proof.rs"]
 mod gpu_proof;
@@ -438,7 +440,6 @@ impl Drop for JoinedChild {
 }
 
 fn spawn_joined(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> JoinedChild {
-    fs::create_dir_all(home).unwrap();
     let base = lina_node::base(&h.core);
     let out = Command::new(env!("CARGO_BIN_EXE_lina-core"))
         .args(["node", "invite", name, "--keeper", "alpha", "--core", base])
@@ -456,7 +457,13 @@ fn spawn_joined(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> JoinedC
         panic!("no command printed: {printed:?}")
     };
     assert_eq!(*program, "lina-node", "{printed:?}");
-    assert_eq!(args.first(), Some(&"join"), "{printed:?}");
+    spawn_node(h, args, home, extra)
+}
+
+/// Starts `lina-node` with the arguments of a printed or composed join command, after `lina-node`.
+fn spawn_node(h: &Harness, args: &[&str], home: &Path, extra: &[&str]) -> JoinedChild {
+    assert_eq!(args.first(), Some(&"join"), "{args:?}");
+    fs::create_dir_all(home).unwrap();
     let path =
         std_env::join_paths([h.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
     JoinedChild(

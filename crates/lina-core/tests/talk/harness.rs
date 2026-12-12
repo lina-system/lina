@@ -65,7 +65,32 @@ fn validator() -> &'static jsonschema::Validator {
 }
 
 pub fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(crate::support::client_headers("web"))
+        .build()
+        .unwrap()
+}
+
+pub fn typed_with(msg: &str, images: &[String]) -> Value {
+    let images = images
+        .iter()
+        .map(|url| json!({"type": "image", "url": url}));
+    let parts: Vec<Value> = [json!({"type": "text", "text": msg})]
+        .into_iter()
+        .chain(images)
+        .collect();
+    json!({"parts": parts})
+}
+
+pub fn typed(msg: &str) -> Value {
+    typed_with(msg, &[])
+}
+
+pub fn typed_after(msg: &str) -> Value {
+    let mut body = typed(msg);
+    body["after_this"] = json!(true);
+    body
 }
 
 async fn go(b: reqwest::RequestBuilder) -> reqwest::Response {
@@ -74,6 +99,14 @@ async fn go(b: reqwest::RequestBuilder) -> reqwest::Response {
 
 pub async fn post(core: &Core, agent: &str, msg: &str) -> Vec<Frame> {
     frames(&whole(send(core, agent, msg).await).await)
+}
+
+/// A message sent as a reply to the card `item`.
+pub async fn reply_to(core: &Core, item: &str, msg: &str) -> Vec<Frame> {
+    let url = format!("{}/goals/items/{item}/talk", api(core));
+    let r = go(client().post(url).json(&typed(msg))).await;
+    assert!(r.status() == 200, "{}", r.status());
+    frames(&whole(r).await)
 }
 
 pub async fn say(core: &Core, msg: &str) -> Vec<Frame> {
@@ -93,7 +126,7 @@ pub async fn whole(mut resp: reqwest::Response) -> String {
 }
 
 pub async fn send(core: &Core, agent: &str, msg: &str) -> reqwest::Response {
-    talk(core, agent, json!({"message": msg})).await
+    talk(core, agent, typed(msg)).await
 }
 
 pub async fn talk(core: &Core, agent: &str, req: Value) -> reqwest::Response {
@@ -302,15 +335,21 @@ pub async fn turns(db: &Database) -> Vec<String> {
     db_col(db, "SELECT state FROM talk.turns").await
 }
 
+/// Cargo's scratch folder, canonical: the core reports the paths it resolved (`/private/tmp/...` on
+/// macOS, where `/tmp` is a symlink), so the tests must expect those.
+pub fn tmp() -> PathBuf {
+    fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
 pub fn workdir(db: &Database, name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir = tmp().join(name);
     fs::create_dir_all(&dir).unwrap();
     db.lina_core(&["agent", "set", "alpha", "--workdir", dir.to_str().unwrap()]);
     dir
 }
 
 pub fn folders(db: &Database, name: &str) -> (PathBuf, PathBuf) {
-    let t = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let t = tmp();
     let home = t.join(format!("{name}_home"));
     let _ = (fs::remove_dir_all(t.join(name)), fs::remove_dir_all(&home));
     fs::create_dir_all(&home).unwrap();
@@ -410,7 +449,7 @@ pub async fn stored(db: &Database) -> (Vec<String>, Vec<Stored>) {
 }
 
 pub fn log(name: &str) -> PathBuf {
-    let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.log"));
+    let p = tmp().join(format!("{name}.log"));
     fs::write(&p, "").unwrap();
     p
 }
@@ -520,7 +559,7 @@ pub async fn failed(
 }
 
 pub fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir = tmp().join(name);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -785,6 +824,11 @@ pub async fn db_cnt(db: &Database, from: &str) -> i64 {
 }
 pub async fn db_col<T: for<'a> FromSql<'a>>(db: &Database, sql: &str) -> Vec<T> {
     db_rows(db, sql).await.iter().map(|r| r.get(0)).collect()
+}
+
+/// The `input` of every message row that kept one, oldest first: the client that sent it and its parts (lina#646).
+pub async fn kept_input(db: &Database) -> Vec<Value> {
+    db_col(db, "SELECT native->'input' FROM talk.messages WHERE native->'input' IS NOT NULL ORDER BY message_id").await
 }
 
 pub async fn until<T, F, Fut>(what: &str, mut check: F) -> T

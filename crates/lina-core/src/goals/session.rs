@@ -16,13 +16,16 @@ use crate::goals::{self, GoalId, TaskId};
 use crate::memory::briefing;
 use crate::prompt;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk::{self, Kind, Opener, Turn};
+use crate::talk::input::Input;
+use crate::talk::{self, Kind, Opener, Said, Turn};
 
 const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, $2, 'goal', $3)";
 const STORED: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1";
 const RENDERED: &str =
     "UPDATE talk.conversations SET system_prompt = $2 WHERE conversation_id = $1";
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
+const OF_GOAL: &str =
+    "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
 const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $2";
 
 /// Goal reading, decisions (data fallback for own writes), open to-dos, run/wake counts, and opening message id.
@@ -73,7 +76,11 @@ macro_rules! undelivered {
 const SAID: &str = concat!(
     "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid) WHERE ",
     undelivered!("'failed', 'interrupted'"),
-    " RETURNING message_id, content) SELECT message_id, content FROM told ORDER BY message_id"
+    " RETURNING message_id, content, turn_id) SELECT told.message_id, told.content,
+        (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ? 'forwarded'
+            AND o.message_id = (SELECT min(n.message_id) FROM talk.messages n
+                WHERE n.turn_id = told.turn_id AND n.message_id > told.message_id))
+    FROM told ORDER BY told.message_id"
 );
 
 /// Interrupted turns wait for the next turn so owner stop doesn't re-wake; failed turns wake until last `$4` all failed/interrupted.
@@ -224,6 +231,14 @@ pub async fn of_conversation(tx: &Transaction<'_>, conv: Uuid) -> Result<Option<
         .map(from_row))
 }
 
+pub async fn of_goal(tx: &Transaction<'_>, goal: GoalId) -> Result<Option<Goal>, StoreError> {
+    Ok(tx
+        .query_opt(OF_GOAL, &[&goal.0])
+        .await?
+        .as_ref()
+        .map(from_row))
+}
+
 pub(crate) async fn task(
     tx: &Transaction<'_>,
     goal: GoalId,
@@ -322,9 +337,7 @@ async fn wake_turn(
         &turn,
         uid,
         row.get("timezone"),
-        Opener::Goal,
-        &body,
-        &[],
+        Said::Core(Opener::Goal, &body),
         Some(json!({"note": {}})),
     )
     .await?;
@@ -347,24 +360,14 @@ pub async fn admit_words(
     goal: &Goal,
     row: &Row,
     id: Uuid,
-    words: &str,
-    images: &[String],
+    input: &Input,
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     // Digest precedes the owner's words so the request sees the state first.
     let (mut turn, _) = wake_turn(tx, goal, row, id, Some(talk::uid(&goal.agent)), WORDS).await?;
     let tz = row.get("timezone");
-    turn.content = talk::insert_message(
-        tx,
-        &turn,
-        &turn.message,
-        tz,
-        Opener::Owner,
-        words,
-        images,
-        native,
-    )
-    .await?;
+    turn.content =
+        talk::insert_message(tx, &turn, &turn.message, tz, Said::Owner(input), native).await?;
     Ok(turn)
 }
 
@@ -383,9 +386,7 @@ pub async fn note(
             turn,
             &uid,
             timezone,
-            Opener::Note,
-            &words,
-            &[],
+            Said::Core(Opener::Note, &words),
             Some(native),
         )
         .await?;
@@ -416,9 +417,7 @@ pub async fn hear(
             turn,
             &uid,
             timezone,
-            Opener::Note,
-            &words,
-            &[],
+            Said::Core(Opener::Note, &words),
             Some(json!({"note": {}})),
         )
         .await?,
@@ -558,9 +557,16 @@ async fn said(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Vec<Strin
     let rows = tx
         .query(SAID, &[&goal.agent.as_str(), &g, &c, &turn])
         .await?;
+    // Text the person forwarded with the message goes along in its quoted block, so the goal reads it as outside data.
     Ok(rows
         .iter()
-        .map(|r| format!("message {}: {}", r.get::<_, i64>(0), talk::words(r.get(1))))
+        .map(|r| {
+            let own = format!("message {}: {}", r.get::<_, i64>(0), talk::words(r.get(1)));
+            match r.get::<_, Option<&str>>(2) {
+                Some(forwarded) => format!("{}\n{forwarded}", own.trim_end()),
+                None => own,
+            }
+        })
         .collect())
 }
 

@@ -784,7 +784,8 @@ mod tests {
     use axum::extract::{FromRequest, Request};
     use serde_json::Value;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use tokio::net::TcpListener;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
 
     #[tokio::test(start_paused = true)]
     async fn a_read_the_vault_holds_past_the_limit_is_the_backend_away() {
@@ -855,9 +856,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let client = reqwest::Client::new();
-        let url = format!("http://{address}/runs/{}/artifacts/a", Uuid::new_v4());
-        let oversized = vec![b'x'; POINTER_LIMIT as usize + 1];
+        let path = format!("/runs/{}/artifacts/a", Uuid::new_v4());
+        let length = POINTER_LIMIT as usize + 1;
         for (token, status, code) in [
             (None, StatusCode::UNAUTHORIZED, "unauthorized"),
             (
@@ -866,16 +866,26 @@ mod tests {
                 "store_error",
             ),
         ] {
-            let req = client.put(&url).body(oversized.clone());
-            let resp = match token {
-                Some(t) => req.bearer_auth(t),
-                None => req,
-            }
-            .send()
-            .await
-            .unwrap();
-            assert_eq!(resp.status(), status);
-            let body: Value = resp.json().await.unwrap();
+            // The head promises an oversized body that is never sent: the answer can only come from a
+            // server that did not wait for it, and no send can race the server closing the connection.
+            let auth = token.map_or_else(String::new, |t| format!("Authorization: Bearer {t}\r\n"));
+            let head = format!(
+                "PUT {path} HTTP/1.1\r\nHost: {address}\r\nContent-Length: {length}\r\n{auth}Connection: close\r\n\r\n"
+            );
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let mut answer = Vec::new();
+            tokio::time::timeout(Duration::from_secs(30), stream.read_to_end(&mut answer))
+                .await
+                .expect("the server waited for the body before answering")
+                .unwrap();
+            let answer = String::from_utf8(answer).unwrap();
+            let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+            assert!(
+                head.starts_with(&format!("HTTP/1.1 {}", status.as_u16())),
+                "{head}"
+            );
+            let body: Value = serde_json::from_str(body).unwrap();
             assert_eq!(body["error"]["code"], code);
             assert!(!called.load(Ordering::SeqCst));
         }

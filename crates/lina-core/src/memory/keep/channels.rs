@@ -10,7 +10,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_postgres::{Client, Statement, Transaction};
 
-use super::{KeepError, mask};
+use super::KeepError;
+use crate::permissions::redact;
 
 /// Serializes intake and roster ops so extract marks cannot skip lower ids committed after higher ones.
 pub(in crate::memory) const LOCK: &str = "SELECT pg_advisory_xact_lock(4210019)";
@@ -120,7 +121,7 @@ pub async fn leave_out(
     account: &str,
     room: &str,
 ) -> Result<(), KeepError> {
-    let [channel, account, room] = [channel, account, room].map(mask);
+    let [channel, account, room] = [channel, account, room].map(redact::stored);
     let tx = client.transaction().await?;
     let Some(left) = tx
         .query_opt(LEAVE_OUT, &[&channel, &account, &room])
@@ -155,28 +156,31 @@ fn checked(line: &str) -> Result<Message, &'static str> {
     let sender = (
         channel,
         filled(&line.sender, "sender must not be empty")?,
-        [line.sender_name, line.sender_phone, line.sender_mail].map(|v| v.as_deref().map(mask)),
+        [line.sender_name, line.sender_phone, line.sender_mail]
+            .map(|v| v.as_deref().map(redact::stored)),
     );
     let attachments = line
         .attachments
         .unwrap_or_default()
         .iter()
-        .map(|a| json!({"name": mask(&a.name), "kind": mask(&a.kind)}))
+        .map(|a| json!({"name": redact::stored(&a.name), "kind": redact::stored(&a.kind)}))
         .collect();
     Ok(Message {
         own,
         sender,
         room: filled(&line.room, "room must not be empty")?,
-        room_name: [line.room_name.as_deref().map(mask)],
+        room_name: [line.room_name.as_deref().map(redact::stored)],
         key: filled(&line.id, "id must not be empty")?,
         ts: ts.to_rfc3339(),
-        text: mask(&line.text),
+        text: redact::stored(&line.text),
         attachments: Value::Array(attachments),
     })
 }
 
 fn filled(value: &str, rule: &'static str) -> Result<String, &'static str> {
-    Some(mask(value)).filter(|v| !v.is_empty()).ok_or(rule)
+    Some(redact::stored(value))
+        .filter(|v| !v.is_empty())
+        .ok_or(rule)
 }
 
 impl Intake<'_> {

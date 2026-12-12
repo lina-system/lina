@@ -33,6 +33,25 @@ fn next_frame(lines: &mut impl Iterator<Item = String>) -> Option<Value> {
     serde_json::from_str(&lines.next()?).ok()
 }
 
+/// Reads the core's frames while `until` holds of the calls still unanswered, and says whether the input lasted.
+fn read_until(
+    lines: &mut impl Iterator<Item = String>,
+    waiting: &mut Vec<(Value, Value)>,
+    says: &mut u32,
+    until: impl Fn(&[(Value, Value)]) -> bool,
+) -> bool {
+    while until(waiting) {
+        let Some(frame) = next_frame(lines) else {
+            return false;
+        };
+        if frame["type"] == "tool_result" || frame["type"] == "verdict" {
+            waiting.retain(|(id, _)| *id != frame["id"]);
+        }
+        *says += u32::from(frame["type"] == "say");
+    }
+    true
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let environment: String = std::env::vars()
@@ -228,31 +247,44 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 }
             }
             awaited if awaited.starts_with("await:") => {
-                let frames: Vec<Value> = serde_json::from_str(&awaited["await:".len()..]).unwrap();
-                let mut waiting: Vec<Value> = frames
+                // A note the core adds after the person's words (a question that went ahead) follows the frames.
+                let body = &awaited["await:".len()..];
+                let frames: Vec<Value> = serde_json::Deserializer::from_str(body)
+                    .into_iter()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+                let mut waiting: Vec<(Value, Value)> = frames
                     .iter()
                     .filter(|frame| frame["type"] == "tool_call" || frame["type"] == "ask")
-                    .map(|frame| frame["id"].clone())
+                    .map(|frame| (frame["id"].clone(), frame["call"].clone()))
                     .collect();
+                // A say read while a call waits is a steer of this turn, which settles it too.
+                let mut says = 1;
                 for frame in &frames {
                     if frame["type"] == "wait" {
                         while !Path::new(frame["file"].as_str().unwrap()).exists() {
                             sleep(Duration::from_millis(20));
                         }
-                    } else {
-                        send(&frame.to_string());
+                        continue;
                     }
+                    // The engine writes a call's result line only after the core has answered the call.
+                    if frame["type"] == "line"
+                        && let Ok(line) = serde_json::from_str::<Value>(
+                            frame["line"].as_str().unwrap_or_default(),
+                        )
+                        && line["message"]["role"] == "toolResult"
+                    {
+                        let call = line["message"]["toolCallId"].clone();
+                        let open = |w: &[(Value, Value)]| w.iter().any(|(_, c)| *c == call);
+                        if !read_until(lines, &mut waiting, &mut says, open) {
+                            return;
+                        }
+                    }
+                    send(&frame.to_string());
                 }
-                // A say read while a call waits is a steer of this turn, which settles it too.
-                let mut says = 1;
-                while !waiting.is_empty() {
-                    let Some(frame) = next_frame(lines) else {
-                        return;
-                    };
-                    if frame["type"] == "tool_result" || frame["type"] == "verdict" {
-                        waiting.retain(|id| *id != frame["id"]);
-                    }
-                    says += u32::from(frame["type"] == "say");
+                if !read_until(lines, &mut waiting, &mut says, |w| !w.is_empty()) {
+                    return;
                 }
                 send(&json!({"type": "settled", "says": says, "outcome": "completed"}).to_string());
             }

@@ -40,15 +40,7 @@ async fn read_and_grep_refusals_and_redaction() {
             .map(|f| (vs(&f.data, "call_id"), f.event.as_str()))
             .collect();
         ended.sort_unstable();
-        assert!(
-            ended
-                == [
-                    ("call_device", "tool.failed"),
-                    ("call_env", "tool.failed"),
-                    ("call_notes", "tool.completed"),
-                    ("call_store", "tool.failed")
-                ]
-        );
+        assert!(ended == [("call_notes", "tool.completed")]);
         ev_end(
             &frames,
             "message.started assistant.delta assistant.completed run.completed done",
@@ -132,7 +124,9 @@ async fn read_and_grep_refusals_and_redaction() {
         let core = core_at(&db, &m, &h);
         let frames = say(&core, "Search these.").await;
         assert!(
-            data(&frames, "tool.failed").len() == 3 && data(&frames, "tool.completed").is_empty()
+            data(&frames, "tool.started").is_empty()
+                && data(&frames, "tool.failed").is_empty()
+                && data(&frames, "tool.completed").is_empty()
         );
         let res = results(&m.requests()[1].body);
         assert!(
@@ -164,7 +158,8 @@ async fn read_and_grep_refusals_and_redaction() {
 
 #[tokio::test]
 async fn write_and_edit_files_and_approvals() {
-    // 1. Write instruction file requires approval; approve writes, reject leaves old file and asks again; plain file writes unasked.
+    // 1. A write to an instruction file the core cannot keep a copy of asks (a kept one runs, lina#613, talk/kept.rs);
+    // approve writes, reject leaves old file and asks again; plain file writes unasked.
     for (db_name, decision) in [
         ("talk_write_approve", "approve"),
         ("talk_write_reject", "reject"),
@@ -175,7 +170,12 @@ async fn write_and_edit_files_and_approvals() {
         fs::write(&file, "old\n").unwrap();
         let wr = || rcall!("call_write", write {"path": "AGENTS.md", "content": "new\n"});
         let m = Magpie::start(rs! { wr(), says("I asked."), wr(), says("Answered.") });
-        let core = core_at(&db, &m, &h);
+        let home = h.to_str().unwrap();
+        let core = Core::start_with(
+            &db,
+            &m,
+            &[("LINA_HOME", home), ("LINA_KEEP_MOST_FILES", "0")],
+        );
         let f = say(&core, "Rewrite the rules.").await;
         assert!(data(&f, "approval.request").is_empty());
         assert!(

@@ -77,7 +77,8 @@ async fn a_goal_digest_names_a_failing_tool_a_planned_task_needs() {
     shared(&s, async |tx| {
         let machine =
             goals::machine_invite(tx, "box", &alpha(), "box-code", Duration::from_secs(600))
-                .await?;
+                .await?
+                .unwrap();
         let f = |tool: &str, kind: FailureKind, tail: &str| FailingTool {
             tool: tool.into(),
             failure: Failure {

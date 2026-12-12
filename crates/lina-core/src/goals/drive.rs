@@ -5,6 +5,7 @@ use std::fmt::Write;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
+use serde_json::json;
 use tokio_postgres::Row;
 use uuid::Uuid;
 
@@ -15,10 +16,11 @@ use crate::goals::verify;
 use crate::goals::{self, GoalId, NewRun, NewTodo, OpenedBy, Reading, StartedBy, TaskId, TodoId};
 use crate::memory::briefing::Briefing;
 use crate::model;
+use crate::permissions::ask::todo::Key;
 use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::talk::point;
-use crate::talk::{self, Turn};
+use crate::talk::{self, Opener, Said, Turn};
 
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
 const GOAL_STATE: &str = "SELECT state, wakes, title FROM goals.goals WHERE goal_id = $1";
@@ -33,12 +35,14 @@ const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, 
       AND (SELECT count(*) FROM goals.runs f WHERE f.task_id = t.task_id AND f.state = 'rejected' AND f.verified_by = 'core' AND f.cause <> 'lost'
              AND f.attempt >= (SELECT coalesce(max(o.attempt), 0) FROM goals.runs o WHERE o.task_id = t.task_id AND o.started_by <> 'rule')) <= $2
       AND (SELECT count(*) FROM goals.runs a WHERE a.task_id = t.task_id AND a.cause <> 'lost') < $3
-      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open') ORDER BY t.n";
+      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
+          AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
 const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
     WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
       AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
-      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open') ORDER BY t.n";
+      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
+          AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
 /// Person answers after last admitted turn (missed by its digest) or agent answers after last turn ended; core ends ignored.
 const ANSWERED: &str = "SELECT EXISTS (SELECT FROM goals.todos w,
@@ -48,7 +52,11 @@ const ANSWERED: &str = "SELECT EXISTS (SELECT FROM goals.todos w,
       AND (w.ended_by = 'person' AND w.state_at > t.admitted OR w.ended_by = 'agent' AND w.state_at > t.ended))";
 
 const FAILED: &str = "SELECT error FROM talk.turns WHERE conversation_id = $1 AND state = 'failed' ORDER BY seq DESC LIMIT 1";
-const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || answer FROM goals.todos WHERE task_id = $1 AND state = 'done' AND answer IS NOT NULL ORDER BY created_at, todo_id";
+/// A to-do that went ahead on its recommendation (lina#112) no longer holds its task, which goes on with it.
+const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || coalesce(answer, recommend) FROM goals.todos w WHERE task_id = $1
+    AND (state = 'done' AND answer IS NOT NULL
+        OR state = 'open' AND goals.went_ahead(w.todo_id))
+    ORDER BY created_at, todo_id";
 const SKILLS: &str = "SELECT skills FROM goals.tasks WHERE task_id = $1";
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
@@ -196,6 +204,82 @@ pub(crate) async fn person_zone(store: &Store) -> Result<String, StoreError> {
         .await
 }
 
+/// Ends each question whose wait for the person is over with its recommendation (lina#112), and gives the turns that
+/// go on with it. Each is ended once: a question already ended, also before a restart, is not open any more.
+pub async fn go_ahead(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
+    let mut turns = Vec::new();
+    for todo in shared_or(store, async |tx| goals::todos_default_due(tx, now).await).await {
+        // In its keeper's scope, as the keeper's own turns are: the core's own reads see no agent's row.
+        let Some(keeper) = shared_or(store, async |tx| goals::todo_keeper(tx, todo).await).await
+        else {
+            continue;
+        };
+        let went = scoped_or(store, &keeper, async |tx| {
+            match goals::todo_default(tx, todo, goals::Ending::Due(now)).await? {
+                Some(goal) => went_on(tx, todo, goal).await,
+                None => Ok(None),
+            }
+        });
+        turns.extend(went.await);
+    }
+    turns
+}
+
+/// The turn that goes on with a question's recommendation: in the conversation that asked it, or in its goal's session
+/// while the goal is open. A stopped goal is not resumed by silence.
+async fn went_on(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    goal: Option<GoalId>,
+) -> Result<Option<Turn>, StoreError> {
+    let Some(told) = goals::todo_went(tx, todo).await? else {
+        return Ok(None);
+    };
+    let Some(row) = talk::agent(tx, &told.keeper).await? else {
+        return Ok(None);
+    };
+    let words = format!(
+        "Nobody answered \"{}\" in time, so it goes ahead with your recommendation: {}. Act on it. An answer the \
+         person gives later corrects it.",
+        told.what, told.answer
+    );
+    let native = Some(json!({"answers": todo.0}));
+    if let Some(Some(Key::Question { conversation, .. })) = told.once_key.as_deref().map(Key::parse)
+    {
+        let turn = talk::queue(
+            tx,
+            &told.keeper,
+            &row,
+            conversation,
+            Uuid::new_v4(),
+            Said::Core(Opener::Note, &words),
+            native,
+        );
+        return Ok(Some(turn.await?));
+    }
+    if let Some(goal) = goal {
+        return match session::of_goal(tx, goal).await? {
+            Some(g) if g.state == "open" => {
+                Ok(Some(session::admit_wake(tx, &g, &row, &words).await?))
+            }
+            _ => Ok(None),
+        };
+    }
+    let chat = talk::app_conversation(tx, &told.keeper, &row).await?;
+    Ok(Some(
+        talk::queue(
+            tx,
+            &told.keeper,
+            &row,
+            chat,
+            Uuid::new_v4(),
+            Said::Core(Opener::Note, &words),
+            native,
+        )
+        .await?,
+    ))
+}
+
 pub async fn show_held(store: &Store, at: DateTime<Utc>) {
     // Idle ones go first so none takes a place under the day's ceiling.
     for (todo, keeper) in shared_or(store, async |tx| goals::todos_idle(tx).await).await {
@@ -235,6 +319,7 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
 pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
     verify::drive(store).await;
     let now = SystemTime::now().into();
+    let went = go_ahead(store, now).await;
     show_held(store, now).await;
     crate::memory::channel_notice::channel_notices(store, now).await;
     let goals = shared_or(store, async |tx| {
@@ -246,7 +331,7 @@ pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
             .collect::<Vec<_>>())
     })
     .await;
-    let (mut turns, mut says) = (Vec::new(), Vec::new());
+    let (mut turns, mut says) = (went, Vec::new());
     for goal in &goals {
         match scoped_or(store, &goal.agent, async |tx| drive(tx, goal).await).await {
             Driven::Turn(t) => turns.push(t),

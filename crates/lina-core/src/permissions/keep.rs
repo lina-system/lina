@@ -242,6 +242,23 @@ pub fn command_within(command: &str, place: &Place, caps: Caps) -> Result<Option
     if scope::read_only(command) {
         return Ok(None);
     }
+    within(Target::Command(command), place, caps)
+}
+
+/// Keeps the files a file tool writes (lina#613), each as it is or, for one not there yet, the nearest folder above it
+/// that is, so an undo removes what the write made.
+pub fn files(paths: &[PathBuf], place: &Place) -> Result<Option<Handle>, Unkept> {
+    within(Target::Files(paths), place, Caps::from_env())
+}
+
+/// What a snapshot is taken for: the scope a command may write, or the files a file tool writes.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Command(&'a str),
+    Files(&'a [PathBuf]),
+}
+
+fn within(target: Target, place: &Place, caps: Caps) -> Result<Option<Handle>, Unkept> {
     // Until its manifest is written, nothing names the files a snapshot stores: collection waits for it.
     let _held = hold(place.kept, false).map_err(failed(place.kept))?;
     let id = Uuid::new_v4();
@@ -249,7 +266,7 @@ pub fn command_within(command: &str, place: &Place, caps: Caps) -> Result<Option
     // leads to is kept as a named path would be, until no link leads anywhere new.
     let mut also: Vec<PathBuf> = Vec::new();
     let (roots, scopes) = loop {
-        let roots = roots(command, place, &also)?;
+        let roots = roots(target, place, &also)?;
         if roots.is_empty() {
             return Ok(None);
         }
@@ -339,10 +356,11 @@ fn object(kept: &Path, hash: &str) -> PathBuf {
     kept.join(OBJECTS).join(&hash[..2]).join(hash)
 }
 
-/// The folder the command runs in, each existing path its text names, and the paths in `also`, each widened to the top
-/// of its git work tree, with any root inside another left out. Nothing in the scratch folder or the core's own folder
-/// (the one that holds the store) is kept, except the work folders in it ([`WORK`]).
-fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Unkept> {
+/// For a command, the folder it runs in and each existing path its text names; for a file tool, each file or the
+/// nearest folder above one not there yet. Then the paths in `also`, each widened to the top of its git work tree, with any root inside
+/// another left out. Nothing in the scratch folder or the core's own folder (the one that holds the store) is kept,
+/// except the work folders in it ([`WORK`]).
+fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Unkept> {
     let workdir = fs::canonicalize(place.workdir).unwrap_or_else(|_| place.workdir.to_owned());
     let scratch = place
         .scratch
@@ -354,9 +372,26 @@ fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Un
     let own = kept.parent().map(Path::to_owned);
     let work = own.as_ref().map(|o| o.join(WORK));
     let mut found: Vec<Root> = Vec::new();
-    let named = scope::named(command)
+    let (first, named): (Option<PathBuf>, Vec<PathBuf>) = match target {
+        Target::Command(command) => (
+            Some(workdir.clone()),
+            scope::named(command)
+                .into_iter()
+                .chain(scope::relative(command))
+                .filter_map(|w| resolve(&w, &workdir, place))
+                .collect(),
+        ),
+        Target::Files(paths) => (
+            None,
+            paths
+                .iter()
+                .filter_map(|p| p.ancestors().find(|a| a.symlink_metadata().is_ok()))
+                .map(Path::to_owned)
+                .collect(),
+        ),
+    };
+    let named = named
         .into_iter()
-        .filter_map(|w| resolve(&w, &workdir, place))
         // A named symlink is kept as itself, which `rm` removes, and its target, which a write through it changes.
         .flat_map(|p| {
             let target = p.is_symlink().then(|| fs::canonicalize(&p).ok()).flatten();
@@ -364,19 +399,26 @@ fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Un
         })
         .chain(also.iter().cloned())
         .filter(|p| p.symlink_metadata().is_ok());
-    for (n, path) in std::iter::once(workdir.clone()).chain(named).enumerate() {
+    for (n, path) in first.iter().cloned().chain(named).enumerate() {
+        // A file tool's write is let through only on a copy of every file it writes: one left out asks.
+        let leave_out = |path: PathBuf| match target {
+            Target::Command(_) => Ok(()),
+            Target::Files(_) => Err(Unkept::Inside(path)),
+        };
         if scratch.as_ref().is_some_and(|s| path.starts_with(s)) {
+            leave_out(path)?;
             continue;
         }
         // A path the command names that holds the store, or lies in it, could delete the copy an undo needs. The
         // folder it runs in may hold the core's folder: a snapshot leaves that folder out.
-        if path.starts_with(&kept) || (n > 0 && kept.starts_with(&path)) {
+        if path.starts_with(&kept) || ((first.is_none() || n > 0) && kept.starts_with(&path)) {
             return Err(Unkept::Inside(path));
         }
         // The core's own folder holds its state and the engine's, which a command's undo must never roll back.
         if own.as_ref().is_some_and(|o| path.starts_with(o))
             && !work.as_ref().is_some_and(|w| path.starts_with(w))
         {
+            leave_out(path)?;
             continue;
         }
         let dir = if path.is_dir() && !path.is_symlink() {
@@ -416,10 +458,35 @@ fn roots(command: &str, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Un
             None => found.push(root),
         }
     }
+    // A file not there yet is kept by a folder above it, and the file itself is still a path the write names: else a
+    // new `build/AGENTS.md` would be left out as build output and an undo would leave it.
+    if let Target::Files(paths) = target {
+        let real = |p: &Path| {
+            let there = p.ancestors().find(|a| a.symlink_metadata().is_ok())?;
+            Some(
+                fs::canonicalize(there)
+                    .ok()?
+                    .join(p.strip_prefix(there).ok()?),
+            )
+        };
+        for root in found.iter_mut().filter(|r| r.git) {
+            root.asked.extend(
+                paths
+                    .iter()
+                    .filter_map(|p| real(p))
+                    .filter_map(|p| Some(p.strip_prefix(&root.path).ok()?.to_owned()))
+                    .filter(|a| !a.as_os_str().is_empty()),
+            );
+        }
+    }
     found.sort_by(|a, b| a.path.cmp(&b.path));
     let mut roots: Vec<Root> = Vec::new();
     for root in found {
-        match roots.iter_mut().find(|r| root.path.starts_with(&r.path)) {
+        // A work tree's snapshot leaves its `.git` out, so a root inside it keeps a scope of its own.
+        let holds = |r: &Root| {
+            root.path.starts_with(&r.path) && !(r.git && root.path.starts_with(r.path.join(".git")))
+        };
+        match roots.iter_mut().find(|r| holds(r)) {
             Some(r) => {
                 let under = root
                     .path
@@ -685,10 +752,18 @@ impl Leave {
         } else {
             Vec::new()
         };
-        // A file marked assume-unchanged or skip-worktree keeps edits a stash leaves out: the store keeps its bytes.
+        // A file marked assume-unchanged or skip-worktree keeps edits a stash leaves out, and git, running no filter,
+        // would put back the bytes it holds of a filtered file, not the file's own: the store keeps the bytes of both.
+        let filtered = if listed.is_empty() {
+            HashSet::new()
+        } else {
+            filtered(root)
+        };
         let tracked: HashSet<PathBuf> = listed
             .iter()
-            .filter(|(tag, _)| tag.chars().all(|c| c.is_ascii_uppercase() && c != 'S'))
+            .filter(|(tag, n)| {
+                tag.chars().all(|c| c.is_ascii_uppercase() && c != 'S') && !filtered.contains(n)
+            })
             .map(|(_, n)| n.clone())
             .collect();
         let every: HashSet<PathBuf> = listed.into_iter().map(|(_, n)| n).collect();
@@ -945,10 +1020,80 @@ fn logged<R>(what: &str, step: impl FnOnce() -> R) -> R {
 /// What a git probe keeps of the core's environment: what an agent's terminal gets, and none of the core's keys.
 const GIT_ENV: [&str; 5] = ["PATH", "HOME", "USER", "LANG", "TMPDIR"];
 
-/// Runs git in a repository the agent may have configured, so with none of the core's keys in its environment, and
-/// with no fsmonitor or hook, the config that runs a program on every call.
+/// The settings the keeper's git runs with whatever the repository's or the user's config says: no config of the user
+/// or the system, and no hook, fsmonitor, external diff or submodule, each of which runs a program.
+const GIT_SETTINGS: [&str; 8] = [
+    "core.fsmonitor=false",
+    "core.hooksPath=/dev/null",
+    "diff.external=",
+    "submodule.recurse=false",
+    "core.sshCommand=",
+    "core.askPass=",
+    "credential.helper=",
+    "gpg.program=",
+];
+
+/// The settings of any config the keeper's git takes on: each only shapes the bytes git writes for a tracked file, and
+/// names no program, so an undo puts back the bytes the user's own git wrote.
+const GIT_BYTES: [&str; 4] = [
+    "core.autocrlf",
+    "core.eol",
+    "core.symlinks",
+    "core.attributesfile",
+];
+
+/// Runs git in a repository the agent may have configured, so with none of the core's keys in its environment, with
+/// no program the repository's, the user's or the system's config names (every filter runs nothing, and every merge
+/// driver is git's own text merge), and of the user's and the system's config only [`GIT_BYTES`].
 fn git_run(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let mut settings: Vec<String> = GIT_SETTINGS.iter().map(|s| (*s).to_owned()).collect();
+    let pattern = format!(
+        r"^(filter|merge)\.|^({})$",
+        GIT_BYTES.join("|").replace('.', r"\.")
+    );
+    // Reading config runs nothing, so this one call may read the user's and the system's.
+    let config = git_once(
+        dir,
+        &settings,
+        &["config", "-z", "--get-regexp", &pattern],
+        true,
+    )
+    .unwrap_or_default();
+    // Each entry is `key NL value`, or the key alone for a boolean set with no value.
+    let entries: Vec<(&str, Option<&str>)> = config
+        .split('\0')
+        .filter(|e| !e.is_empty())
+        .map(|e| e.split_once('\n').map_or((e, None), |(k, v)| (k, Some(v))))
+        .collect();
+    let mut drivers: Vec<(&str, &str)> = entries
+        .iter()
+        .filter_map(|(key, _)| {
+            let (section, rest) = key.split_once('.')?;
+            Some((section, rest.rsplit_once('.')?.0))
+        })
+        .filter(|(section, _)| matches!(*section, "filter" | "merge"))
+        .collect();
+    drivers.sort_unstable();
+    drivers.dedup();
+    for (section, name) in drivers {
+        settings.extend(match section {
+            "filter" => ["clean=", "smudge=", "process=", "required=false"]
+                .map(|s| format!("filter.{name}.{s}"))
+                .to_vec(),
+            _ => vec![format!("merge.{name}.driver=git merge-file -q %A %O %B")],
+        });
+    }
+    // The last value read is the one git uses.
+    for (key, value) in entries.iter().filter(|(k, _)| GIT_BYTES.contains(k)) {
+        settings.push(value.map_or_else(|| (*key).to_owned(), |v| format!("{key}={v}")));
+    }
+    git_once(dir, &settings, args, false)
+}
+
+/// Runs git with `settings`, reading the user's and the system's config only when `user_config`.
+fn git_once(dir: &Path, settings: &[String], args: &[&str], user_config: bool) -> Option<String> {
+    let mut command = Command::new("git");
+    command
         .env_clear()
         .envs(
             GIT_ENV
@@ -956,14 +1101,15 @@ fn git_run(dir: &Path, args: &[&str]) -> Option<String> {
                 .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
         )
         .env("LC_ALL", "C")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-C",
-        ])
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if !user_config {
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+    let out = command
+        .args(settings.iter().flat_map(|s| ["-c", s.as_str()]))
+        .arg("-C")
         .arg(dir)
         .args(args)
         .output()
@@ -980,6 +1126,32 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<RepoState>,
     pub files: Vec<File>,
+    /// The files of the work tree's own `.git` the snapshot holds that were missing once the command ended: an undo
+    /// puts each back (lina#693).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<Gone>,
+}
+
+/// A file of `.git` missing once the command ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gone {
+    pub path: PathBuf,
+    /// For a loose ref, what the ref resolved to then, packed or loose: `git pack-refs` removes the file and keeps
+    /// the ref, and an undo must not put an old value back over one packed later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+}
+
+/// What the ref a file of `.git/refs` names resolves to now; `None` for a ref that is gone or any other file.
+fn resolved(root: &Path, rel: &Path) -> Option<String> {
+    let name = rel
+        .strip_prefix(".git")
+        .ok()
+        .filter(|r| r.starts_with("refs"))?;
+    git(
+        root,
+        &["rev-parse", "-q", "--verify", &name.to_string_lossy()],
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1032,7 +1204,11 @@ fn state(root: &Root, own: Option<&Path>) -> Option<State> {
         Ok(())
     })
     .ok()?;
-    Some(State { repo, files })
+    Some(State {
+        repo,
+        files,
+        gone: Vec::new(),
+    })
 }
 
 fn after_path(kept: &Path, id: Uuid) -> PathBuf {
@@ -1042,10 +1218,27 @@ fn after_path(kept: &Path, id: Uuid) -> PathBuf {
 /// Records how each root looks once the command ended, which an undo compares with, and gives a digest per root
 /// for the decision row; `None` for a root that could not be read whole.
 pub fn prints(kept: &Path, handle: &Handle) -> Vec<Option<String>> {
+    let snapshot = read_snapshot(kept, handle.id);
     let states: Vec<Option<State>> = handle
         .roots
         .iter()
-        .map(|r| state(r, kept.parent()))
+        .enumerate()
+        .map(|(n, r)| {
+            let mut state = state(r, kept.parent())?;
+            if let Some(scope) = snapshot.as_ref().and_then(|s| s.scopes.get(n)) {
+                state.gone = scope
+                    .git_dir
+                    .iter()
+                    .filter(|f| f.kind != Kind::Dir)
+                    .filter(|f| at(&scope.root, &f.path).symlink_metadata().is_err())
+                    .map(|f| Gone {
+                        path: f.path.clone(),
+                        resolved: resolved(&scope.root, &f.path),
+                    })
+                    .collect();
+            }
+            Some(state)
+        })
         .collect();
     if let Err(e) = write_json(&after_path(kept, handle.id), &states) {
         eprintln!(
@@ -1116,6 +1309,18 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
             by_path(&after.files),
             by_path(&now.files),
         );
+        // A file of `.git` the command removed goes back, unless something stands there now or its ref moved since.
+        let gone: Vec<&File> = scope
+            .git_dir
+            .iter()
+            .filter(|f| after.gone.iter().any(|g| g.path == f.path))
+            .collect();
+        for g in &after.gone {
+            let path = at(&scope.root, &g.path);
+            if path.symlink_metadata().is_ok() || resolved(&scope.root, &g.path) != g.resolved {
+                changed.push(path);
+            }
+        }
         let paths: HashSet<&Path> = was.keys().chain(left.keys()).copied().collect();
         // A file the command began or stopped tracking (`git add`, `git rm --cached`) is git's to rewrite, though its
         // bytes did not move.
@@ -1243,14 +1448,20 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
             })
             .collect();
         files.sort_by(|a, b| a.0.cmp(&b.0));
-        plans.push((scope, by_git, files));
+        plans.push((scope, by_git, files, gone));
     }
     if !changed.is_empty() {
         changed.sort();
         changed.dedup();
         return Err(Unrestored::Changed(changed));
     }
-    for (scope, by_git, files) in plans {
+    for (scope, by_git, files, gone) in plans {
+        for file in gone {
+            let path = at(&scope.root, &file.path);
+            logged(&format!("put back {}", path.display()), || {
+                put_back(kept, file, &path)
+            })?;
+        }
         if let (true, Some(repo)) = (by_git, &scope.repo) {
             regit(kept, scope, repo)?;
             let switch = match &repo.branch {
@@ -1338,6 +1549,20 @@ fn clear_for_stash(root: &Path, stash: &str, head: &str) {
     }
 }
 
+/// The tracked files a filter applies to, whichever config sets it up. Git only reads the attributes.
+fn filtered(root: &Path) -> HashSet<PathBuf> {
+    let excluded = [":(exclude,attr:!filter)", ":(exclude,attr:-filter)"];
+    git(
+        root,
+        &[&["ls-files", "-z", "--", "."], &excluded[..]].concat(),
+    )
+    .unwrap_or_default()
+    .split('\0')
+    .filter(|n| !n.is_empty())
+    .map(PathBuf::from)
+    .collect()
+}
+
 /// Every path git tracks in the commit HEAD was on, at the branch it was on as that branch is now, in the kept changes
 /// (work tree and index), and in the index now.
 fn tracked_by(root: &Path, repo: &Repo) -> Vec<PathBuf> {
@@ -1378,7 +1603,7 @@ fn regit(kept: &Path, scope: &Scope, repo: &Repo) -> Result<(), Unrestored> {
     {
         return Ok(());
     }
-    // Git that cannot open the repository (`HEAD` or `config` gone) needs what it misses, not only objects.
+    // Git that cannot open the repository (`HEAD` gone) needs what it misses, not only objects.
     let broken = whole || git(&scope.root, &["rev-parse", "--git-dir"]).is_none();
     for file in &scope.git_dir {
         let path = at(&scope.root, &file.path);

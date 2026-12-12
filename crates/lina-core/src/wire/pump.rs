@@ -3,9 +3,11 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fs::OpenOptions;
 use std::future;
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, Read as _};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -93,6 +95,17 @@ impl Launch {
 #[rustfmt::skip]
 pub enum Report { Event(Event), End(End) }
 
+/// Whether the session was stopped, and how the lines the engine writes after the stop are kept (`wire::kept`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Running,
+    /// As the engine wrote them.
+    Whole,
+    /// Each answer cut to the text reported of it before [`Event::Stopped`], which is all a stream that stops there
+    /// has sent (lina#286).
+    ToSent,
+}
+
 #[rustfmt::skip]
 enum Order {
     Say(Words, When, Option<String>), Stop, Retry(Option<bool>), Hold,
@@ -103,7 +116,7 @@ pub struct Handle {
     commands: mpsc::UnboundedSender<Order>,
     pid: Option<u32>,
     tail: Arc<Mutex<Vec<u8>>>,
-    stopped: watch::Sender<bool>,
+    stopped: watch::Sender<Stop>,
 }
 
 #[rustfmt::skip]
@@ -114,11 +127,13 @@ impl Handle {
     pub fn retry(&self) { let _ = self.commands.send(Order::Retry(None)); }
     pub fn retry_without_images(&self) { let _ = self.commands.send(Order::Retry(Some(false))); }
     pub fn hold(&self) { let _ = self.commands.send(Order::Hold); }
-    pub fn stop(&self) {
-        self.stopped.send_replace(true);
+    pub fn stop(&self) { self.stop_with(Stop::Whole); }
+    pub fn stop_to_sent(&self) { self.stop_with(Stop::ToSent); }
+    fn stop_with(&self, stop: Stop) {
+        self.stopped.send_if_modified(|now| { let first = *now == Stop::Running; if first { *now = stop; } first });
         let _ = self.commands.send(Order::Stop);
     }
-    pub fn stopped(&self) -> watch::Receiver<bool> { self.stopped.subscribe() }
+    pub fn stopped(&self) -> watch::Receiver<Stop> { self.stopped.subscribe() }
     pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool, note: Option<String>) {
         let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error, note));
     }
@@ -223,7 +238,7 @@ pub fn start(
             commands,
             pid,
             tail,
-            stopped: watch::Sender::new(false),
+            stopped: watch::Sender::new(Stop::Running),
         },
         heard,
     ))
@@ -322,7 +337,7 @@ async fn run_pump(
         }
         acts = tokio::select! {
             read = async { match drained { Some(by) => time::timeout_at(by, lines.next()).await.unwrap_or(Ok(false)), None => lines.next().await } } => match read {
-                Ok(true) => match frame::decode(&lines.line) { Ok(frame) => session.frame(frame), Err(broken) => session.broken(&broken) },
+                Ok(true) => match frame::decode(&lines.line) { Ok(frame) => session.frame(with_held(frame)), Err(broken) => session.broken(&broken) },
                 Ok(false) | Err(_) => session.output_closed(),
             },
             _ = exited_unreaped(group, &mut sigchld), if drained.is_none() => { drained = Some(Instant::now() + DRAIN); Vec::new() }
@@ -414,6 +429,39 @@ async fn drain<R: AsyncBufRead + Unpin>(
         }
     })
     .await;
+}
+
+/// A file larger than this is not read for masking: a key file is a few KiB.
+const HELD_LIMIT: u64 = 1 << 20;
+
+/// `frame` with what the files a mask frame names hold, read by the core: the engine only names them (lina#297).
+fn with_held(mut frame: FromEngine) -> FromEngine {
+    if let FromEngine::Mask { files, held, .. } = &mut frame {
+        for text in files
+            .iter()
+            .filter(|f| f.is_absolute())
+            .filter_map(|f| whole_file(f))
+        {
+            held.join(redact::Held::of(&text));
+        }
+    }
+    frame
+}
+
+/// The text of the regular file at `path` up to [`HELD_LIMIT`]; opening never waits on a FIFO or device.
+fn whole_file(path: &Path) -> Option<String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > HELD_LIMIT {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(HELD_LIMIT).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]

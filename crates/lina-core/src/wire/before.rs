@@ -107,10 +107,7 @@ fn entry(id: &str, parent: Option<&str>, carried: Carried, emptied: &mut usize) 
                 };
                 parts.push(json!({"type": "toolCall", "id": call.id, "name": call.name, "arguments": args}));
             }
-            json!({"role": "assistant", "content": parts, "api": API, "provider": PROVIDER, "model": carried.model,
-                   "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
-                             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
-                   "stopReason": stop, "timestamp": at})
+            assistant(parts, &carried.model, stop, at)
         }
         Message::Tool { call, content, .. } => json!({
             "role": "toolResult", "toolCallId": call, "toolName": carried.tool.unwrap_or_default(),
@@ -119,6 +116,15 @@ fn entry(id: &str, parent: Option<&str>, carried: Carried, emptied: &mut usize) 
     };
     let ts = DateTime::from_timestamp_millis(at).expect("stored time in range").format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
     json!({"type": "message", "id": id, "parentId": parent, "timestamp": ts, "message": message})
+}
+
+/// An assistant message as the engine stores one, for an answer the core writes itself.
+#[rustfmt::skip]
+pub(crate) fn assistant(parts: Vec<Value>, model: &str, stop: &str, at: i64) -> Value {
+    json!({"role": "assistant", "content": parts, "api": API, "provider": PROVIDER, "model": model,
+           "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                     "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
+           "stopReason": stop, "timestamp": at})
 }
 
 fn block(part: Part) -> Value {

@@ -1,0 +1,476 @@
+#!/usr/bin/env bash
+# Installs a LINA server on this Linux machine from one release archive and ends with a first answered message.
+# A second run on an installed server changes nothing and says so.
+#
+#   curl -fsSL <url of this script> | bash -s -- [options]
+#
+# Two ways in, one script. Run alone (piped, or a copy with no lina-core beside it), it fetches the archive, checks
+# it and unpacks it into ~/lina-server, then runs the copy there with the inputs it was given. Run from ~/lina-server, it
+# sets the server up: a list of steps, each of which probes the real state and acts only when it is not there yet.
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+usage: install.sh [--from <folder>] [--gateway <url>] [--model <provider>/<id>] [--name <your name>]
+
+Installs a LINA server into ~/lina-server and sends a first message.
+
+  --from <folder>   use the lina-server archive and SHA256SUMS in this folder instead of the newest release
+  --gateway <url>   the Magpie gateway's /v1 address
+  --model <name>    the model LINA uses, as <provider>/<id>
+  --name <name>     your name
+
+The gateway key comes from the environment variable MAGPIE_API_KEY, or a hidden prompt on the terminal.
+Anything not given is asked on the terminal. A run on an installed server needs no input.
+EOF
+}
+
+repo=lina-system/lina
+root=$HOME/lina-server
+user=$(id -un)
+unit_dir=$HOME/.config/systemd/user
+store_volume=lina-server-pgdata
+
+die() {
+    echo "install: $*" >&2
+    exit 1
+}
+
+from='' gateway='' model='' name=''
+MAGPIE_API_KEY=${MAGPIE_API_KEY:-}
+while (($#)); do
+    case $1 in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    --from | --gateway | --model | --name)
+        (($# > 1)) || die "$1 needs a value"
+        printf -v "${1#--}" '%s' "$2"
+        shift 2
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+    esac
+done
+
+work=
+cleanup() {
+    [[ -z $work ]] || rm -rf "$work"
+}
+trap cleanup EXIT
+
+# --- stops that hold before any work -------------------------------------------------------------------------
+
+arch=
+preflight() {
+    [[ $(uname -s) == Linux ]] || die "this installs on Linux only"
+    case $(uname -m) in
+    x86_64) arch=x86_64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) die "this installs on x86_64 and arm64 only, not $(uname -m)" ;;
+    esac
+
+    local missing=() list
+    docker info >/dev/null 2>&1 || missing+=("docker (installed, running, and usable by $user)")
+    docker compose version >/dev/null 2>&1 || missing+=("docker compose")
+    command -v git >/dev/null || missing+=(git)
+    command -v curl >/dev/null || missing+=(curl)
+    systemctl --user show-environment >/dev/null 2>&1 || missing+=("a systemd user session")
+    if ((${#missing[@]})); then
+        printf -v list '%s, ' "${missing[@]}"
+        die "missing: ${list%, }"
+    fi
+
+    # An unpack of this command's archive ends with an install.sh beside lina-core; the manual steps' archives have none.
+    if [[ ! -e $root/env ]]; then
+        if [[ -e $root/lina-core && ! -e $root/install.sh ]]; then
+            die "$root holds an install this command did not make: nothing was changed"
+        fi
+        if docker volume inspect "$store_volume" >/dev/null 2>&1; then
+            die "the store volume $store_volume exists but $root/env does not: it is an install this command did not make, nothing was changed"
+        fi
+    fi
+}
+
+# --- inputs ------------------------------------------------------------------------------------------------------
+
+have_terminal() {
+    { : </dev/tty; } 2>/dev/null
+}
+
+# inputs NAME...: the variables named must be filled; ask for the empty ones, or stop naming all of them at once
+inputs() {
+    local var label prompt reply missing=() list
+    for var in "$@"; do
+        [[ -n ${!var} ]] && continue
+        case $var in
+        gateway) label="--gateway <url>" ;;
+        model) label="--model <provider>/<id>" ;;
+        name) label="--name <your name>" ;;
+        MAGPIE_API_KEY) label="MAGPIE_API_KEY (an environment variable)" ;;
+        esac
+        missing+=("$label")
+    done
+    ((${#missing[@]})) || return 0
+    if ! have_terminal; then
+        printf -v list '%s, ' "${missing[@]}"
+        die "no terminal to ask on. Missing: ${list%, }. Give them and run again"
+    fi
+    for var in "$@"; do
+        [[ -n ${!var} ]] && continue
+        case $var in
+        gateway) prompt="Magpie gateway address (its /v1 URL): " ;;
+        model) prompt="Model (<provider>/<id>): " ;;
+        name) prompt="Your name: " ;;
+        MAGPIE_API_KEY) prompt="Magpie gateway key (hidden): " ;;
+        esac
+        printf '%s' "$prompt" >/dev/tty
+        if [[ $var == MAGPIE_API_KEY ]]; then
+            read -rs reply </dev/tty
+            echo >/dev/tty
+        else
+            read -r reply </dev/tty
+        fi
+        printf -v "$var" '%s' "$reply"
+        [[ -n ${!var} ]] || die "$var is empty"
+    done
+}
+
+# env lines are read raw by systemd, docker compose and this script, so a value may not hold anything one of them
+# reads differently
+plain() {
+    [[ $2 =~ ^[A-Za-z0-9._~:/@%+=,-]+$ ]] || die "$1 may hold only letters, digits and . _ ~ : / @ % + = , - (it is stored as a raw line in $root/env)"
+}
+
+# The first run needs all four before it changes anything; a run on an installed server needs none.
+first_run_inputs() {
+    inputs gateway MAGPIE_API_KEY model name
+    plain "the gateway address" "$gateway"
+    plain "the gateway key" "$MAGPIE_API_KEY"
+    plain "the folder $root" "$root"
+}
+
+secret() {
+    od -An -tx1 -N24 /dev/urandom | tr -d ' \n'
+}
+
+# --- bootstrap: fetch, check, unpack, hand over -----------------------------------------------------------------
+
+bootstrap() {
+    local file version releases tag installed found part checksum_line
+
+    if [[ -n $from ]]; then
+        shopt -s nullglob
+        found=("$from"/lina-server-*-linux-"$arch".tar.gz)
+        shopt -u nullglob
+        ((${#found[@]} == 1)) || die "$from must hold exactly one lina-server-<version>-linux-$arch.tar.gz, it holds ${#found[@]}"
+        file=${found[0]##*/}
+        version=${file#lina-server-}
+        version=${version%-linux-"$arch".tar.gz}
+    else
+        # No pipe from curl: a reader that stops at the first tag would fail the pipe under pipefail.
+        releases=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=1")
+        tag=$(awk -F'"' '/^ *"tag_name":/ { print $4; exit }' <<<"$releases")
+        [[ -n $tag ]] || die "could not read the newest release of $repo"
+        version=${tag#v}
+        file=lina-server-$version-linux-$arch.tar.gz
+    fi
+
+    if [[ -e $root/lina-core ]]; then
+        installed=$("$root/lina-core" --version | awk '{print $2}')
+        [[ $installed == "$version" ]] ||
+            die "$root holds lina-server $installed and this archive is $version: upgrading is described in docs/install.md, nothing was changed"
+        echo "unpack: lina-server $version is already in $root"
+        return 0
+    fi
+
+    work=$(mktemp -d)
+    if [[ -n $from ]]; then
+        from=$(cd "$from" && pwd)
+        cp "$from/$file" "$from/SHA256SUMS" "$work/"
+    else
+        echo "download: $file from release $tag"
+        for part in "$file" SHA256SUMS; do
+            curl -fsSL -o "$work/$part" "https://github.com/$repo/releases/download/$tag/$part"
+        done
+    fi
+
+    checksum_line=$(awk -v f="$file" '$2 == f || $2 == "*" f' "$work/SHA256SUMS")
+    [[ -n $checksum_line ]] || die "SHA256SUMS has no line for $file"
+    (cd "$work" && sha256sum -c --status <<<"$checksum_line") || die "the checksum of $file does not match SHA256SUMS: nothing was changed"
+    echo "checksum: $file matches SHA256SUMS"
+
+    if [[ -n $from ]]; then
+        echo "attestation: not checked, the archive came from --from and not from a release"
+    elif command -v gh >/dev/null; then
+        gh attestation verify "$work/$file" --repo "$repo" >/dev/null || die "the build attestation of $file does not verify: nothing was changed"
+        echo "attestation: $file verifies against $repo"
+    else
+        echo "attestation: not checked, gh is not installed (gh attestation verify $file --repo $repo)"
+    fi
+
+    # Unpack beside the target and rename, so a run cut short leaves nothing in $root.
+    local stage
+    stage=$(mktemp -d "$HOME/.lina-server-unpack.XXXXXX")
+    tar -xzf "$work/$file" -C "$stage" --strip-components=1
+    [[ ! -d $root ]] || rmdir "$root" 2>/dev/null || { rm -rf "$stage"; die "$root exists, is not empty and holds no install: nothing was changed"; }
+    mv "$stage" "$root"
+    echo "unpack: lina-server $version into $root"
+}
+
+# --- set-up: the steps --------------------------------------------------------------------------------------------
+
+changed=()
+acted() {
+    changed+=("$1")
+    echo "$1: $2"
+}
+there() {
+    echo "$1: already there"
+}
+
+core() {
+    "$root/lina-core" "$@"
+}
+
+compose() {
+    docker compose --env-file "$root/env" -f "$root/store/compose.yaml" "$@"
+}
+
+step_settings() {
+    if [[ -e $root/env ]]; then
+        there settings
+        return 0
+    fi
+    first_run_inputs
+    local store_password app_password
+    store_password=$(secret)
+    app_password=$(secret)
+    # Mode 600 from the first byte; the rename means a cut run never leaves a half-written env.
+    (
+        umask 077
+        cat >"$root/env.new" <<EOF
+LINA_HOME=$root
+LINA_LISTEN=127.0.0.1:8642
+LINA_APP_TOKEN=$(secret)
+LINA_STORE_PASSWORD=$store_password
+LINA_APP_PASSWORD=$app_password
+LINA_STORE_DSN=postgres://lina_app:$app_password@127.0.0.1:54320/lina
+LINA_STORE_OWNER_DSN=postgres://lina:$store_password@127.0.0.1:54320/lina
+MAGPIE_BASE_URL=$gateway
+MAGPIE_API_KEY=$MAGPIE_API_KEY
+LINA_SERVE_FLAGS=
+EOF
+    )
+    mv "$root/env.new" "$root/env"
+    acted settings "wrote $root/env"
+}
+
+# Raw lines, as systemd reads them: LINA_SERVE_FLAGS holds spaces, which a shell would run as a command.
+load_env() {
+    local key value
+    while IFS='=' read -r key value; do
+        if [[ $key =~ ^[A-Z_]+$ ]]; then
+            export "$key=$value"
+        fi
+    done <"$root/env"
+}
+
+store_healthy() {
+    local id
+    id=$(compose ps -q db 2>/dev/null) || return 1
+    [[ -n $id && $(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$id") == "running healthy" ]]
+}
+
+step_store() {
+    if store_healthy; then
+        there store
+        return 0
+    fi
+    compose up -d --wait --wait-timeout 180 --quiet-pull || {
+        compose logs --tail 30 db >&2 || true
+        die "the store did not become healthy"
+    }
+    acted store "started ($store_volume)"
+}
+
+step_tables() {
+    local out
+    out=$(core migrate) || die "lina-core migrate failed"
+    if [[ -n $out ]]; then
+        acted tables "applied $(grep -c '^Applied store migration' <<<"$out" || true) migrations"
+    else
+        there tables
+    fi
+}
+
+machine_zone() {
+    local zone
+    zone=$(timedatectl show -p Timezone --value 2>/dev/null || true)
+    if [[ -z $zone || $zone == n/a ]]; then
+        zone=$(readlink /etc/localtime 2>/dev/null || true)
+        zone=${zone#*/zoneinfo/}
+    fi
+    [[ -n $zone ]] || die "cannot read this machine's time zone"
+    echo "$zone"
+}
+
+# The agent and the person are two commits, so a run cut short between them leaves the agent alone: probe each.
+step_agent() {
+    local agents person did=() list
+    agents=$(core agent list)
+    person=$(core person show)
+    if ! awk -F'\t' '$1 == "lina" { found = 1 } END { exit !found }' <<<"$agents"; then
+        inputs model
+        core agent set lina --model "$model" --display-name LINA --timezone "$(machine_zone)"
+        did+=("set up LINA as $model")
+    fi
+    if [[ -z ${person%%$'\t'*} ]]; then
+        inputs name
+        core person set --lina-agent lina --name "$name"
+        did+=("made LINA the agent of $name")
+    fi
+    if ((${#did[@]})); then
+        printf -v list '%s, ' "${did[@]}"
+        acted agent "${list%, }"
+    else
+        there agent
+    fi
+}
+
+journal_tail() {
+    journalctl --user -u lina-server -n 30 --no-pager >&2 || true
+}
+
+# Bounded: the unit restarts a core that stops at once, so a server that never listens is a failed unit or a timeout.
+wait_listening() {
+    local i
+    for ((i = 0; i < 60; i++)); do
+        curl -s -o /dev/null --max-time 2 "http://$LINA_LISTEN/" && return 0
+        if systemctl --user is-failed --quiet lina-server; then
+            break
+        fi
+        sleep 1
+    done
+    journal_tail
+    die "lina-server does not listen on $LINA_LISTEN"
+}
+
+step_service() {
+    local unit=$unit_dir/lina-server.service fresh=0 did=() list
+    if ! cmp -s "$root/lina-server.service" "$unit"; then
+        mkdir -p "$unit_dir"
+        install -m 644 "$root/lina-server.service" "$unit"
+        systemctl --user daemon-reload
+        fresh=1
+        did+=("installed the unit")
+    fi
+    if ! systemctl --user is-enabled --quiet lina-server; then
+        systemctl --user enable --quiet lina-server
+        did+=("enabled it")
+    fi
+    if ! systemctl --user is-active --quiet lina-server; then
+        systemctl --user start lina-server
+        did+=("started it")
+    elif ((fresh)); then
+        systemctl --user restart lina-server
+        did+=("restarted it")
+    fi
+    if [[ ! -e /var/lib/systemd/linger/$user ]]; then
+        if loginctl enable-linger "$user" 2>/dev/null; then
+            did+=("turned on linger")
+        else
+            linger_hint=1
+        fi
+    fi
+    wait_listening
+    if ((${#did[@]})); then
+        printf -v list '%s, ' "${did[@]}"
+        acted service "${list%, }"
+    else
+        there service
+    fi
+}
+
+talk() {
+    curl -sS "$@" -K - "http://$LINA_LISTEN/api/lina/agents/lina/talk" <<EOF
+header = "X-Lina-Token: $LINA_APP_TOKEN"
+EOF
+}
+
+step_answer() {
+    # A token in a curl config on stdin, not on its command line, so it never shows in ps.
+    local history stream=$work/talk.out answers
+    # A first message that failed is in the history with no answer after it, and the next run sends it again.
+    history=$(talk --max-time 10)
+    if [[ $history == *'"role":"assistant"'* ]]; then
+        there "first answer"
+        return 0
+    fi
+    talk --max-time 300 -N -H 'content-type: application/json' -H 'X-Lina-Client: terminal' -d '{"parts":[{"type":"text","text":"Hello"}]}' >"$stream" || die "the first message did not go through"
+    answers=$(awk '/^event: assistant.completed/ { want = 1; next } want && /^data: / { print substr($0, 7); want = 0 }' "$stream" |
+        sed -n 's/.*"content":"\(\([^"\\]\|\\.\)*\)".*/\1/p' | sed 's/\\n/\n/g; s/\\"/"/g; s/\\\\/\\/g')
+    if [[ -z $answers ]]; then
+        cat "$stream" >&2
+        journal_tail
+        die "the first message ended without an answer"
+    fi
+    echo "first answer: LINA says:"
+    echo "    ${answers//$'\n'/$'\n'    }"
+    changed+=("first answer")
+}
+
+linger_hint=0
+setup() {
+    work=$(mktemp -d)
+    step_settings
+    load_env
+    step_store
+    step_tables
+    step_agent
+    step_service
+    step_answer
+
+    echo
+    if ((${#changed[@]})); then
+        local list
+        printf -v list '%s, ' "${changed[@]}"
+        echo "Changed: ${list%, }."
+    else
+        echo "Nothing changed: LINA server was already installed."
+    fi
+    echo "The app:       http://$LINA_LISTEN/app/"
+    echo "The app token: $root/env (LINA_APP_TOKEN)"
+    echo "Join a node:   LINA_STORE_DSN=\$(sed -n 's/^LINA_STORE_DSN=//p' $root/env) $root/lina-core node invite <name> --keeper lina --core http://<this machine>:${LINA_LISTEN##*:}"
+    echo "               then on the node: lina-node join <url> <code> (docs/core/nodes.md)"
+    if ((linger_hint)); then
+        echo
+        echo "LINA stops when you log out until you run, with administrator rights: loginctl enable-linger $user"
+    fi
+    # The app changes nothing but talk until the owner's device is named, and this command never asks for it.
+    if [[ ${LINA_SERVE_FLAGS:-} != *--owner-* ]]; then
+        echo "Register your device: set LINA_SERVE_FLAGS=--owner-login <Tailscale login> --owner-devices <device> in $root/env, then systemctl --user restart lina-server"
+    fi
+}
+
+# --- main ---------------------------------------------------------------------------------------------------------
+
+here=
+src=${BASH_SOURCE[0]:-}
+if [[ -f $src ]]; then
+    here=$(dirname "$src")
+fi
+
+preflight
+if [[ -n $here && -x $here/lina-core && -d $root && $here -ef $root ]]; then
+    setup
+else
+    # Ask now, before anything is unpacked; the copy in $root gets the answers.
+    [[ -e $root/env ]] || first_run_inputs
+    bootstrap
+    export MAGPIE_API_KEY
+    "$root/install.sh" --gateway "$gateway" --model "$model" --name "$name"
+fi
