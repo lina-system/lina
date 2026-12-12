@@ -851,7 +851,18 @@ fn a_scope_over_the_caps_keeps_nothing() {
         command_within("rm -r data", &room.place(), small),
         Err(Unkept::TooLarge)
     );
+    // Past the limit only at the last file: nothing was stored on the way, so a large scope asks at once (lina#611).
+    let all: u64 = TREE.iter().map(|(_, c)| c.len() as u64).sum();
+    let late = Caps {
+        files: 100,
+        bytes: all - 1,
+    };
+    assert_eq!(
+        command_within("rm -r data", &room.place(), late),
+        Err(Unkept::TooLarge)
+    );
     assert!(fs::read_dir(room.kept.join(SNAPSHOTS)).map_or(true, |mut d| d.next().is_none()));
+    assert_eq!(store_size(&room.kept), 0);
 }
 
 #[test]
