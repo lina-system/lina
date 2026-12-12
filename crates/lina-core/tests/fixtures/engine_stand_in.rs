@@ -7,7 +7,7 @@
 //! goes on writing to its output, `send:<frames>` writes the frames, a JSON list, as they are and goes on, and `send-and-die:<frames>`
 //! writes them and then aborts in the middle of the turn, `complain-and-die:<text>` writes the text to its standard error
 //! and aborts in the middle of the turn, `linger:<frames>` settles completed, waits for its input to close and then for a later stand-in to start on the same record, and only then writes the frames, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, and `await:<frames>` writes the frames, waits
-//! until each `tool_call` and `ask` among them has its answer, and settles completed, with the says it read meanwhile; a frame `{"type":"wait","file":<path>}` among them is not written: the stand-in waits there until the file exists. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
+//! until each `tool_call` and `ask` among them has its answer, and settles completed, with the says it read meanwhile; a frame `{"type":"wait","file":<path>}` among them is not written: the stand-in waits there until the file exists, and `{"type":"wait","for":<type>}` until the core sends a frame of that type. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
 //! text after them is what is read. A fourth argument is a file that gets the lines the core sent before `open`, as a JSON list; with it the stand-in does not echo `open`, and every frame
 //! from `open` on is added, one to a line, to the same path with `.sent` after it. A turn whose `say` a test does not write, as a goal's wake, takes its frames from that path with `.next` after it: the
 //! file is removed and read as `await:<frames>`; the same path with `.every` after it is read so at every `say` and stays.
@@ -271,6 +271,22 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 let mut says = 1;
                 for frame in &frames {
                     if frame["type"] == "wait" {
+                        // `{"type":"wait","for":"stop"}` reads the core's frames up to the first of that type, so each is recorded.
+                        if let Some(kind) = frame["for"].as_str() {
+                            loop {
+                                let Some(read) = next_frame(lines) else {
+                                    return;
+                                };
+                                if read["type"] == "tool_result" || read["type"] == "verdict" {
+                                    waiting.retain(|(id, _)| *id != read["id"]);
+                                }
+                                says += u32::from(read["type"] == "say");
+                                if read["type"] == kind {
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
                         while !Path::new(frame["file"].as_str().unwrap()).exists() {
                             sleep(Duration::from_millis(20));
                         }
