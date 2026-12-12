@@ -74,6 +74,30 @@ describe("pictures in the write field", () => {
     expect(previews()).toHaveLength(1);
   });
 
+  test("a send while a picture is still being read waits for it: the message goes out with the picture, not without it", async () => {
+    const reads: (() => void)[] = [];
+    class SlowReader {
+      result: string | null = null; onload: (() => void) | null = null; onerror: (() => void) | null = null; error = null;
+      readAsDataURL() { reads.push(() => { this.result = "data:image/png;base64,AAAA"; this.onload?.(); }); }
+    }
+    vi.stubGlobal("FileReader", SlowReader);
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), bodies = sentBodies(source);
+    const { box, field, previews } = await openTalk(source);
+    typeText(field, "이 사진이에요");
+    fireEvent.change(box.getByTestId("talk-picker"), { target: { files: [png("slow.png")] } });
+    await waitFor(() => expect(reads).toHaveLength(1));
+    fireEvent.click(box.getByRole("button", { name: W.send }));
+    await act(async () => { await settle(); });
+    expect(bodies).toHaveLength(0);
+    expect(field.value).toBe("이 사진이에요");
+
+    await act(async () => { reads[0](); await settle(); });
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].parts.map((part) => part.type)).toEqual(["text", "image"]);
+    expect(field.value).toBe("");
+    expect(previews()).toHaveLength(0);
+  });
+
   test("send is enabled by a picture alone, and posts the text, then the pictures, then the references", async () => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), bodies = sentBodies(source);
     const { box, field, attach, typeAt, options } = await openTalk(source);

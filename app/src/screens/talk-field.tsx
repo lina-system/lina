@@ -72,13 +72,27 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
     else { area.removeAttribute("aria-controls"); area.removeAttribute("aria-activedescendant"); }
   }, [listed, active]);
 
+  // A send asked for while a picture is still being read waits for it, so the message never goes out without a
+  // picture the person already gave it. It goes out from the render that holds the picture.
+  const [reading, setReading] = useState(0), sendWhenRead = useRef(false);
+  const sendOnce = (send: () => void) => { if (reading > 0) sendWhenRead.current = true; else send(); };
+  useEffect(() => {
+    if (reading > 0 || !sendWhenRead.current) return;
+    sendWhenRead.current = false;
+    onSend();
+  }, [reading]);
   const take = async (files: readonly File[]) => {
-    const urls = await readPictures(files);
-    if (!urls.length) return;
-    const next = withPictures(current.current, urls);
-    current.current = next.attached;
-    onAttached(next.attached);
-    if (next.refused) onRefuse(W.talkPicturesTooLarge);
+    setReading((count) => count + 1);
+    try {
+      const urls = await readPictures(files);
+      if (!urls.length) return;
+      const next = withPictures(current.current, urls);
+      current.current = next.attached;
+      onAttached(next.attached);
+      if (next.refused) onRefuse(W.talkPicturesTooLarge);
+    } finally {
+      setReading((count) => count - 1);
+    }
   };
   const choose = (reference: Reference) => {
     if (!mention) return;
@@ -108,10 +122,10 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
       <button type="button" class="talk-attach" aria-label={W.talkAttachPicture} data-testid="talk-attach" onClick={() => picker.current?.click()}><PictureGlyph /></button>
       <input ref={picker} type="file" accept="image/*" multiple hidden tabIndex={-1} data-testid="talk-picker"
         onChange={(event) => { const input = event.currentTarget, files = Array.from(input.files ?? []); input.value = ""; void take(files); }} />
-      <KoreanInput label={W.talkField} value={text} onValue={onText} onEnter={onEnter} inline multiline />
+      <KoreanInput label={W.talkField} value={text} onValue={onText} onEnter={() => sendOnce(onEnter)} inline multiline />
       {streaming && !posting && canSend ? <button type="button" class="talk-after" aria-pressed={afterThis} data-testid="after-this" onClick={onAfterThis}>{W.afterThis}</button> : null}
       {open ? <button type="button" class="talk-stop" aria-label={W.talkStop} data-testid="talk-stop" onClick={onStop}><TalkSvg rect /></button> : null}
-      <button type="button" class="talk-send" aria-label={W.send} disabled={posting || !canSend} onClick={() => { onSend(); focusField(); }}><TalkSvg d="M12 19V5M5 12l7-7 7 7" /></button>
+      <button type="button" class="talk-send" aria-label={W.send} disabled={posting || !(canSend || reading > 0)} onClick={() => { sendOnce(onSend); focusField(); }}><TalkSvg d="M12 19V5M5 12l7-7 7 7" /></button>
       {children}
       <AttachedRow attached={attached} onChange={onAttached} />
       {listed ? <ReferenceList entries={entries} active={active} onActive={setActive} onChoose={choose} /> : null}
