@@ -19,7 +19,9 @@ use super::magpie::Magpie;
 use super::server::{Core, TOKEN, owner_args};
 use super::support::Database;
 use super::support::s3::hex;
-use super::{ScriptedRunner, env, eventually, join_machine, run_state, shared};
+use super::{
+    ScriptedRunner, TaskOpts, env, eventually, join_machine, queue_one, run_state, shared,
+};
 
 fn core_on(db: &Database, magpie: &Magpie, home: &Path, args: &[&str]) -> Core {
     Core::launch(db, magpie, &[("LINA_HOME", home.to_str().unwrap())], args)
@@ -429,7 +431,14 @@ async fn lina_node_sends_a_runs_large_file_to_the_built_in_store_and_fetches_it_
     fs::create_dir_all(&forge).unwrap();
     git(&forge, &["init", "--quiet", "--bare", "inbox.git"]);
     let forge_url = format!("file://{}/{{repo}}.git", forge.display());
-    let (goal, task, run) = queued_task(&store, BIG_AND_SMALL).await;
+    let opts = TaskOpts {
+        title: "film",
+        purpose: "film",
+        done_when: r#"{"nonempty_files":["big.mp4","notes.md"]}"#,
+        brief: BIG_AND_SMALL,
+        ..Default::default()
+    };
+    let (goal, task, run) = queue_one(&store, "film", opts).await;
     let (_, token) = join_machine(&store, "filmer").await;
     let core = core_on(&db, &magpie, &home, &["--forge", &forge_url]);
     let bin = lina_node::stand_in(&scratch.0);
