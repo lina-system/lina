@@ -5,7 +5,7 @@ import { type OpenFrame, parseCoreFrame } from "../frames";
 
 const open = (extra: Record<string, unknown> = {}) =>
 	JSON.stringify({
-		type: "open", version: 1, system_prompt: "", tools: [], models: [], model: "m", effort: "none", session: "conversation-1", mcp_servers: [],
+		type: "open", version: 1, system_prompt: "", tools: [], models: [], model: "m", effort: "none", session: "conversation-1", mcp_servers: [], result_max: 32_000,
 		subagents: limits, agents: [], ...extra,
 	});
 const limits = { depth: 1, at_once: 4, answers: 30, turn_requests: 120 };
@@ -90,6 +90,15 @@ test.each([["a negative limit", -1], ["a part of a second", 1.5], ["a limit that
 		expect(() => parseCoreFrame(open({ tool_limit }))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"tool_limit"') }));
 	},
 );
+
+test("the result bound is read in whole bytes, and an open without one is malformed", () => {
+	expect((parseCoreFrame(open({ result_max: 32_000 })) as OpenFrame).result_max).toBe(32_000);
+	expect(() => parseCoreFrame(open({ result_max: undefined }))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"result_max"') }));
+});
+
+test.each([["0", 0], ["negative", -1], ["fractional", 1.5], ["not a number", "32000"]])("a result bound that is %s is malformed", (_name, result_max) => {
+	expect(() => parseCoreFrame(open({ result_max }))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"result_max"') }));
+});
 
 test.each(["conversation-1", "0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d"])("the session %s is a folder name", session => {
 	expect((parseCoreFrame(open({ session })) as OpenFrame).session).toBe(session);

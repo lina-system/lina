@@ -78,6 +78,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     },
                 ],
                 tool_limit: 60,
+                result_max: 32_000,
                 env: CommandEnv(BTreeMap::from([(
                     "DEPLOY_TOKEN".into(),
                     "invented-token".into(),

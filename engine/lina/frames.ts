@@ -30,7 +30,7 @@ export interface AgentSpec { name: string; description: string; prompt: string }
 
 export interface OpenFrame {
 	type: "open"; version: number; system_prompt: string; tools: HostToolSpec[]; models: ModelSpec[];
-	model: string; effort: Effort; session: string; mcp_servers: McpServerSpec[]; tool_limit: number;
+	model: string; effort: Effort; session: string; mcp_servers: McpServerSpec[]; tool_limit: number; result_max: number;
 	env: Record<string, string>; ended_lines: number; subagents: SubagentLimits; agents: AgentSpec[];
 }
 
@@ -102,6 +102,12 @@ function wholeOrZero(open: JsonObject, key: string, unit: string): number {
 	return value;
 }
 
+function resultMax(open: JsonObject): number {
+	const value = num(open, "result_max");
+	if (!Number.isInteger(value) || value < 1) throw malformed("open", `"result_max" must be a whole number of bytes above 0`);
+	return value;
+}
+
 function parseSubagents(open: JsonObject): SubagentLimits {
 	const limits = req(open, "subagents", isObject, "an object");
 	const count = (key: keyof SubagentLimits): number => {
@@ -169,7 +175,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	return {
 		type: "open", version, system_prompt: str(frame, "system_prompt"), tools, models,
 		model: str(frame, "model"), effort: effort as Effort, session: req(frame, "session", isFolderName, "a name of letters, digits and hyphens that starts with a letter or digit"),
-		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"),
+		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"), result_max: resultMax(frame),
 		env: { ...opt(frame, "env", isStringMap, "an object of strings") }, ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
 		subagents: parseSubagents(frame), agents: parseAgents(frame),
 	};

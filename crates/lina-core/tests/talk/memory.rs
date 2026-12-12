@@ -59,9 +59,9 @@ async fn search_open_isolation_and_paging() {
                 && res[1].1.get("text").is_none()
         );
     }
-    // 3. Long message opens in 25,000-char pages joining to whole text.
+    // 3. Long message opens in 8,000-char pages joining to whole text.
     {
-        const PAGE: usize = 25_000;
+        const PAGE: usize = 8_000;
         let long: String = (0..3_000)
             .map(|n| format!("{n} 오늘은 날씨가 좋아요, ok. "))
             .collect();

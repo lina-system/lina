@@ -641,6 +641,69 @@ pub async fn todo_revise(
     Ok(true)
 }
 
+/// Where a decision was asked, the only place its earlier answer stands for it (lina#766).
+#[derive(Clone, Copy, Debug)]
+pub enum AskedIn {
+    Goal(GoalId),
+    /// A conversation, for a decision outside goals.
+    Conversation(Uuid),
+}
+
+/// The person's answer to the same decision this agent asked before in the same place (lina#766): the same text up to
+/// case, spacing and end punctuation, and the same options as a set. A judgement never counts: it is asked each time.
+/// Outside goals only a to-do asked in this very conversation counts (`$5`); one with no known conversation never does.
+const ANSWERED_BEFORE: &str = "SELECT todo_id, answer FROM goals.todos
+    WHERE keeper = $1 AND (goal_id = $2 OR $2::uuid IS NULL AND goal_id IS NULL AND asked_in = $5)
+        AND opened_by = 'agent' AND once_key IS NULL
+        AND state = 'done' AND ended_by = 'person' AND answer IS NOT NULL AND answer <> '' AND NOT judgement
+        AND cardinality(options) > 0
+        AND lower(regexp_replace(regexp_replace(btrim(what), '\\s+', ' ', 'g'), '[\\s?.!？。！]+$', ''))
+            = lower(regexp_replace(regexp_replace(btrim($3), '\\s+', ' ', 'g'), '[\\s?.!？。！]+$', ''))
+        AND (SELECT array_agg(o ORDER BY o) FROM unnest(options) AS o)
+            = (SELECT array_agg(o ORDER BY o) FROM unnest($4::text[]) AS o)
+    ORDER BY state_at DESC, todo_id LIMIT 1";
+
+pub async fn todo_answered_before(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    asked_in: AskedIn,
+    what: &str,
+    options: &[String],
+) -> Result<Option<(TodoId, String)>, StoreError> {
+    if options.is_empty() {
+        return Ok(None);
+    }
+    let (goal, conversation) = match asked_in {
+        AskedIn::Goal(g) => (Some(g.0), None),
+        AskedIn::Conversation(c) => (None, Some(c)),
+    };
+    let row = tx
+        .query_opt(
+            ANSWERED_BEFORE,
+            &[&keeper.as_str(), &goal, &what, &options, &conversation],
+        )
+        .await?;
+    Ok(row.map(|r| (TodoId(r.get(0)), r.get(1))))
+}
+
+/// A to-do outside goals opened in `$2` (`$3`) is asked there; one asked again from another conversation no longer has
+/// a known one.
+const ASKED_IN: &str = "UPDATE goals.todos SET asked_in = CASE WHEN $3 THEN $2::uuid WHEN asked_in = $2::uuid THEN asked_in END
+    WHERE todo_id = $1";
+
+/// Records the conversation a to-do outside goals was asked in (lina#766): `opened` for a new to-do, otherwise one
+/// asked again.
+pub async fn todo_asked_in(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    conversation: Uuid,
+    opened: bool,
+) -> Result<(), StoreError> {
+    tx.execute(ASKED_IN, &[&todo.0, &conversation, &opened])
+        .await?;
+    Ok(())
+}
+
 pub async fn todo_ask_again(
     tx: &Transaction<'_>,
     keeper: &AgentId,

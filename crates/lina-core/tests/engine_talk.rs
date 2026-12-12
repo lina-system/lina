@@ -20,6 +20,8 @@ use harness::*;
 mod act_grant;
 #[path = "talk/agent_first.rs"]
 mod agent_first;
+#[path = "talk/asked_again.rs"]
+mod asked_again;
 #[path = "talk/awaiting.rs"]
 mod awaiting;
 #[path = "talk/briefing.rs"]
@@ -70,6 +72,8 @@ mod refine;
 mod remember;
 #[path = "talk/repeat.rs"]
 mod repeat;
+#[path = "talk/result_bound.rs"]
+mod result_bound;
 #[path = "talk/round.rs"]
 mod round;
 #[path = "talk/safe_retry.rs"]
