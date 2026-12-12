@@ -90,15 +90,41 @@ test.describe("chat layout", () => {
     for (const colorScheme of ["dark", "light"] as const) {
       for (const panel of [false, true]) {
         test(`${size.name} ${colorScheme} panel ${panel ? "open" : "closed"}: one column, one agent edge, no overlap, the approval card docked above the composer`, async ({ page }, info) => {
+          // lina#828 diagnostic only (branch test/828-diag, never merged): frame, scroll and button times after the scroll.
+          await page.addInitScript(() => {
+            const w = window as unknown as { rec: { raf: number[]; scroll: number[]; jump: number } };
+            w.rec = { raf: [], scroll: [], jump: -1 };
+            const raf = (t: number) => { w.rec.raf.push(Math.round(t)); requestAnimationFrame(raf); }; requestAnimationFrame(raf);
+            document.addEventListener("scroll", () => w.rec.scroll.push(Math.round(performance.now())), true);
+            new MutationObserver(() => { if (w.rec.jump < 0 && document.querySelector('[data-testid="talk-jump"]')) w.rec.jump = Math.round(performance.now()); })
+              .observe(document, { childList: true, subtree: true });
+          });
           await page.setViewportSize(size.viewport);
           await page.emulateMedia({ colorScheme });
           await openLayout(page, panel);
           const m = await page.evaluate(measure, false);
           await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}.png`) });
           // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
-          await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el) => el.scrollTo({ top: 0, behavior: "instant" }));
+          await page.evaluate(() => { (window as unknown as { rec: { jump: number } }).rec.jump = -1; });
+          const sent = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el) => { const t = performance.now(); el.scrollTo({ top: 0, behavior: "instant" }); return Math.round(t); });
+          const read = (t: number) => page.evaluate((t0) => {
+            const r = (window as unknown as { rec: { raf: number[]; scroll: number[]; jump: number } }).rec;
+            const after = r.raf.filter((x) => x >= t0);
+            return { now: Math.round(performance.now()) - t0, scroll: r.scroll.filter((x) => x >= t0).map((x) => x - t0), jump: r.jump > 0 ? r.jump - t0 : -1, raf: after.slice(0, 6).map((x) => x - t0), rafCount: after.length, lastRafBefore: t0 - Math.max(0, ...r.raf.filter((x) => x < t0)) };
+          }, t);
+          const label = `${info.project.name} ${size.name} ${colorScheme} ${panel ? "open" : "closed"}`;
           // Read up, the button back to the latest joins the floating layer and is measured with it.
-          await expect(page.getByTestId("talk-jump")).toBeVisible();
+          try {
+            await expect(page.getByTestId("talk-jump")).toBeVisible();
+            console.log(`DIAG828 pass ${label} ${JSON.stringify(await read(sent))}`);
+          } catch (e) {
+            console.log(`DIAG828 FAIL ${label} ${JSON.stringify(await read(sent))}`);
+            await expect.poll(() => page.evaluate(() => (window as unknown as { rec: { jump: number } }).rec.jump), { timeout: 8_000 }).toBeGreaterThan(0).catch(() => {});
+            console.log(`DIAG828 LATE ${label} ${JSON.stringify(await read(sent))}`);
+            await page.screenshot({ path: info.outputPath("diag-after-fail.png") });
+            console.log(`DIAG828 SHOT ${label} ${JSON.stringify(await read(sent))}`);
+            throw e;
+          }
           await settledAnimations(page);
           const top = await page.evaluate(measure, true);
           await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}-top.png`) });

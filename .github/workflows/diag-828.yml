@@ -1,0 +1,63 @@
+# lina#828 diagnostic only, on branch test/828-diag, never merged: the App job's steps on its runner, with the Playwright
+# suite run up to three times per shard and stopped at the first failure. The chat layout test logs DIAG828 lines.
+name: diag-828
+on:
+  push:
+    branches: [test/828-diag]
+permissions:
+  contents: read
+jobs:
+  app:
+    name: App suite (diag ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Install Chromium and WebKit
+        run: npx playwright install --with-deps chromium webkit
+
+      - name: The App job's Playwright suite, up to three times, stopping at the first failure
+        run: |
+          for k in 1 2 3; do
+            echo "::group::suite run $k"
+            if npx playwright test > "run-$k.log" 2>&1; then status=pass; else status=fail; fi
+            echo "SUITE $k $status"
+            grep -E "DIAG828|[0-9]+ (passed|failed|flaky)" "run-$k.log" || true
+            echo "::endgroup::"
+            if [ "$status" = fail ]; then grep -E "DIAG828|✘|Error:|Timeout" "run-$k.log" | head -40; exit 1; fi
+            rm -rf test-results
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: diag-828-shard-${{ matrix.shard }}
+          path: |
+            app/test-results/
+            app/run-*.log
+          if-no-files-found: ignore
