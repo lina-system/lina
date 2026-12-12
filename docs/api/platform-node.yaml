@@ -18,6 +18,13 @@ paths:
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EndReport'}}}}
       responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/push:
+    post:
+      operationId: nodePush
+      description: 'Asked before each push of a run''s branch with the commit it pushes, and told the commit origin is at after it (lina#600). 204 while the claim holds the running run and the person does not hold the branch; 409 otherwise, and the node does not push. head is the commit origin''s branch is at as the node saw it last and pushing the commit it pushes next; the core keeps them as the run''s head and pushing. The run of a hand-back asks first with branch_at as head, which gives the branch back to runs.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [claim, head], properties: {claim: {type: string, format: uuid}, head: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}, pushing: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}}}}}}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/artifacts/{name}:
     put:
       operationId: nodeArtifactPut
@@ -87,7 +94,7 @@ components:
       properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}}}}, lease: {type: number}}
     Given:
       type: object
-      required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu]
+      required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu, branch, branch_pushed, branch_at]
       properties:
         run: {type: string, format: uuid}
         claim: {type: string, format: uuid}
@@ -97,6 +104,9 @@ components:
         repo: {type: string, nullable: true}
         base: {type: string, nullable: true}
         gpu: {type: integer, nullable: true, minimum: 0}
+        branch: {type: string, nullable: true, description: 'The branch a code task''s run works on and pushes to (lina#600): lina/<task id>, then lina/<task id>-<n> after the person took it over n-1 times.'}
+        branch_pushed: {type: boolean, description: 'The branch was the person''s: the run starts only from it on origin, as they pushed it, and fails its set-up when it is not there.'}
+        branch_at: {type: string, nullable: true, description: 'The commit the person handed the branch back at, for the run of that hand-back: it starts only from a new clone with the branch on origin at exactly this commit, and ends with cause not_handed otherwise.'}
         skills: {nullable: true, allOf: [{$ref: '#/components/schemas/Skills'}]}
         secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean, description: 'Always false: no value is handed in a file. Kept for nodes that read it.'}, value: {type: string, format: byte}}}}
         after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
@@ -109,7 +119,7 @@ components:
       required: [claim, cause, exit_code, result, head]
       properties:
         claim: {type: string, format: uuid}
-        cause: {type: string, enum: [exit, timeout, stopped]}
+        cause: {type: string, enum: [exit, timeout, stopped, not_handed], description: 'not_handed: the run of a hand-back did not find the branch on origin at branch_at; the run is cancelled and the person keeps the branch (lina#600).'}
         exit_code: {type: integer, nullable: true}
         result: {type: string, nullable: true}
         head: {type: string, nullable: true}

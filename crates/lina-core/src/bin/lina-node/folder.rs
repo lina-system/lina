@@ -142,6 +142,14 @@ pub enum SetUp {
     Git(String),
     #[error("the tool {0:?} is not on this machine")]
     Missing(String),
+    #[error("the branch {0} is not on origin; the person pushes it before handing it back")]
+    NotPushed(String),
+    #[error(
+        "the branch {branch} is not on origin at {at}, the commit the person handed it back at"
+    )]
+    NotHanded { branch: String, at: String },
+    #[error("the core did not give the branch back: the run's claim answers nothing any more")]
+    NotGiven,
 }
 
 pub struct Folder {
@@ -455,10 +463,27 @@ impl Folder {
             Some(repo) => {
                 let checkout = Checkout {
                     work: self.work.clone(),
-                    branch: format!("lina/{}", given.task),
+                    branch: given
+                        .branch
+                        .clone()
+                        .unwrap_or_else(|| format!("lina/{}", given.task)),
                     repo: repo.clone(),
                 };
-                if continued && !checkout.follows(&self.log).await? {
+                if continued && given.branch_at.is_some() {
+                    note(
+                        &self.log,
+                        "the run of a hand-back starts from a new clone of the person's branch",
+                    );
+                    fs::remove_dir_all(&self.work)?;
+                    continued = false;
+                } else if continued && !checkout.on_branch().await {
+                    note(
+                        &self.log,
+                        "the folder holds another branch of the task, the one before the person took it over; the run starts from a new clone",
+                    );
+                    fs::remove_dir_all(&self.work)?;
+                    continued = false;
+                } else if continued && !checkout.follows(&self.log).await? {
                     note(
                         &self.log,
                         "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone",
@@ -469,9 +494,7 @@ impl Folder {
                 if !continued {
                     let partial = self.root.join("work.partial");
                     let _ = disk::present(fs::remove_dir_all(&partial))?;
-                    checkout
-                        .make(&partial, given.base.as_deref(), &self.log)
-                        .await?;
+                    checkout.make(&partial, given, &self.log).await?;
                     fs::rename(&partial, &self.work)?;
                 }
                 exclude(&self.work, "/large/")?;
@@ -501,7 +524,14 @@ impl Folder {
 }
 
 impl Checkout {
-    async fn make(&self, into: &Path, base: Option<&str>, log: &File) -> Result<(), SetUp> {
+    async fn on_branch(&self) -> bool {
+        read_git(&self.work, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .await
+            .as_deref()
+            == Some(self.branch.as_str())
+    }
+
+    async fn make(&self, into: &Path, given: &Given, log: &File) -> Result<(), SetUp> {
         fs::create_dir(into)?;
         git(
             into,
@@ -512,10 +542,23 @@ impl Checkout {
         .await?;
         let pushed = format!("refs/remotes/origin/{}", self.branch);
         let has_pushed = read_git(into, &["rev-parse", "--verify", "--quiet", &pushed]).await;
+        if let Some(at) = &given.branch_at
+            && has_pushed.as_ref() != Some(at)
+        {
+            return Err(SetUp::NotHanded {
+                branch: self.branch.clone(),
+                at: at.clone(),
+            });
+        }
         let start = if has_pushed.is_some() {
             format!("origin/{}", self.branch)
+        } else if given.branch_pushed {
+            return Err(SetUp::NotPushed(self.branch.clone()));
         } else {
-            base.map_or_else(|| "HEAD".to_owned(), |b| format!("origin/{b}"))
+            given
+                .base
+                .as_deref()
+                .map_or_else(|| "HEAD".to_owned(), |b| format!("origin/{b}"))
         };
         git(into, log, "checkout", &["-b", &self.branch, &start]).await?;
         let info = into.join(".git/info");
@@ -548,7 +591,13 @@ impl Checkout {
         Ok(true)
     }
 
-    pub async fn push(&self, log: &File, secrets: &[Handed]) -> Option<Leak> {
+    /// Pushes the branch when it is ahead of origin, as the one commit `may` lets through (lina#600).
+    pub async fn push(
+        &self,
+        log: &File,
+        secrets: &[Handed],
+        may: impl AsyncFnOnce(&str) -> bool,
+    ) -> Option<Leak> {
         let seal = sealed(&self.work, &self.repo, log)
             .await
             .map_err(|e| note(log, e))
@@ -562,13 +611,20 @@ impl Checkout {
         if ahead.is_none_or(|c| c == "0") {
             return None;
         }
-        let (pushed, tags) = if secrets.is_empty() {
-            (self.branch.clone(), None)
+        let (commit, tags) = if secrets.is_empty() {
+            let tip = format!("{local}^{{commit}}");
+            let Some(commit) =
+                read_git(seal.dir(), &["rev-parse", "--verify", "--quiet", &tip]).await
+            else {
+                note(log, "the push was not made: git rev-parse failed");
+                return None;
+            };
+            (commit, None)
         } else {
             match check_secrets(seal.dir(), &local, secrets, log).await {
                 Ok((_, Some(leak))) => return Some(leak),
                 // Push only the scanned commit and skip tags, which are not scanned.
-                Ok((commit, None)) => (format!("{commit}:{local}"), Some("--no-follow-tags")),
+                Ok((commit, None)) => (commit, Some("--no-follow-tags")),
                 Err(e) => {
                     note(
                         log,
@@ -578,6 +634,10 @@ impl Checkout {
                 }
             }
         };
+        if !may(commit.as_str()).await {
+            return None;
+        }
+        let pushed = format!("{commit}:{local}");
         let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
         if let Err(e) = git(seal.dir(), log, "push", &args).await {
             note(log, e);

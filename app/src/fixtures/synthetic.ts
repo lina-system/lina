@@ -35,7 +35,13 @@ const day = (now: number, offsetDays: number) => localDay(now + offsetDays * DAY
 interface Fields { id: string; title: string; state: Item["state"]; since: number; owner: string; doer?: string; line?: string; detail?: string[]; goal?: string; task?: string; due?: string | null; }
 const common = (f: Fields, onPerson: boolean) => ({ id: f.id, title: f.title, state: f.state, detail: f.detail ?? [], since: Math.round(f.since), line: f.line ?? "", agent: f.owner, doer: f.doer ?? null, on_person: onPerson, goal_id: f.goal ?? null, task_id: f.task ?? null, conversation_id: f.goal ? `conv-${f.goal}` : null, due: f.due ?? null });
 const goalRow = (f: Fields & { purpose?: string; direction: string; counts?: GoalCounts; waits?: GoalItem["goal"]["waits"]; decisions?: GoalItem["goal"]["decisions"] }): GoalItem => ({ ...common(f, false), kind: "goal", conversation_id: `conv-${f.id}`, goal: { area: null, purpose: f.purpose ?? null, direction: f.direction, decided: [], decisions: f.decisions ?? [], ...(f.counts ?? { tasks_verified: null, tasks_planned: null }), waits: f.waits ?? [] } });
-const taskRow = (f: Fields & { n: number; purpose?: string; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(f, false), kind: "task", task: { n: f.n, purpose: f.purpose ?? null, done_when: f.doneWhen, after: f.after ?? [], runs: f.runs } });
+const BRANCH_HEAD = "3f9c2a1b7d4e6f8091a2b3c4d5e6f708192a3b4c";
+// A run on a code task: names the core makes, on a repository of the reserved example domain.
+const syntheticBranch = (task: string): Run["branch"] => ({
+  repository: "https://git.example.com/home/payments.git", name: `lina/${task}`, head: BRANCH_HEAD,
+  open_command: `git fetch origin lina/${task} && git worktree add --detach ../lina-${task} ${BRANCH_HEAD}`,
+});
+const taskRow = (f: Fields & { n: number; purpose?: string; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(f, false), kind: "task", task: { n: f.n, purpose: f.purpose ?? null, done_when: f.doneWhen, after: f.after ?? [], branch_holder: "run", owner_branch: null, runs: f.runs } });
 const todoRow = (f: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({ ...common({ ...f, state: "waiting" }, true), kind: "todo", todo: { options: f.options ?? [], recommend: f.recommend ?? "", reason: f.reason ?? "", material: f.material ?? "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: f.goal || f.options ? "agent" : "person", judgement: false, went_ahead: false, endable: !(f.goal || f.options) } });
 
 type Machine = Scene["devices"]["nodes"][number];
@@ -54,7 +60,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   }));
   const agentId = (i: number) => agents[i].id, weekOffset = Math.min(2, daysToNextWeek(now) - 1), delegate = options.delegatedTodos ? agentId(3) : undefined;
   let runs = 0;
-  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, line: string | null = null, artifacts: string[] = [], noMachine = false): Run => ({ run: `00000000-0000-4000-8000-${String(++runs).padStart(12, "0")}`, attempt, state, no_node: noMachine, silent_since: null, line, node: machine, at: Math.round(at), pull_request: null, artifacts });
+  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, line: string | null = null, artifacts: string[] = [], noMachine = false): Run => ({ run: `00000000-0000-4000-8000-${String(++runs).padStart(12, "0")}`, attempt, state, no_node: noMachine, silent_since: null, line, node: machine, at: Math.round(at), pull_request: null, branch: null, artifacts });
 
   const goals: GoalItem[] = [
     goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), purpose: "배포 뒤에 무엇이 바뀌었는지 다시 묻지 않으려고", direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에서 보고 싶어요.", decisions: [{ sentence: "노트는 기능별로 묶는다", data: null, origin: "person", tier: 3 }, { sentence: "내부 변경은 노트에서 뺀다", data: null, origin: "agent", tier: 1 }, { sentence: "노트는 문서 폴더에 올린다", data: null, origin: "default", tier: null }] }),
@@ -69,7 +75,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
 
   const tasks: TaskItem[] = [
     taskRow({ id: "k-101", goal: "G1", owner: agentId(0), doer: delegate ?? agentId(0), title: options.delegatedTodos ? "Review invoices" : "릴리스 변경 목록 정리", state: options.delegatedTodos ? "done" : "running", since: options.delegatedTodos ? now : now - 12 * MIN, line: "변경마다 한 줄 요약을 붙이는 중", n: 1, purpose: "릴리스 노트에 바뀐 점을 빠짐없이 실으려고", doneWhen: options.delegatedTodos ? "변경 목록의 항목마다 근거가 있음" : "병합된 변경이 빠짐없이 목록에 있음", runs: [run(1, "accepted", now - 2 * HOUR - 40 * MIN, machines[0], "초안을 남김"), run(2, "rejected", now - 40 * MIN, machines[1], "변경마다 한 줄 요약이 빠짐"), run(3, options.delegatedTodos ? "accepted" : "running", options.delegatedTodos ? now : now - 12 * MIN, machines[0])] }),
-    taskRow({ id: "k-102", goal: "G2", owner: agentId(1), doer: agentId(1), title: "위키: 결제 화면 문서 정리", state: "running", since: now - 2 * HOUR, n: 1, doneWhen: "입력 폼이 모든 화면 폭에서 맞음", runs: [run(1, "running", now - 2 * HOUR, machines[1])] }),
+    taskRow({ id: "k-102", goal: "G2", owner: agentId(1), doer: agentId(1), title: "위키: 결제 화면 문서 정리", state: "running", since: now - 2 * HOUR, n: 1, doneWhen: "입력 폼이 모든 화면 폭에서 맞음", runs: [{ ...run(1, "running", now - 2 * HOUR, machines[1]), branch: syntheticBranch("k-102") }] }),
     taskRow({ id: "k-103", goal: "G2", owner: agentId(1), doer: agentId(1), title: "결제: 오류 문구 바꾸기", state: "stopped", since: now - 52 * MIN, detail: ["응답이 없어 멈췄어요"], n: 2, doneWhen: "오류 문구가 새 문체로 바뀜", runs: [run(1, "accepted", now - 2 * HOUR, machines[2], "오류 문구 초안을 남김"), run(2, "accepted", now - 90 * MIN, machines[2]), run(3, "cancelled", now - 52 * MIN, machines[2])] }),
     taskRow({ id: "k-104", goal: "G2", owner: agentId(1), doer: agentId(1), title: "결제: 실패 화면 검토", state: "waiting", since: now - 3 * HOUR, detail: ["검토를 기다리는 중"], line: "실패 화면 세 곳의 문구와 버튼을 비교함", n: 3, doneWhen: "실패 화면 검토를 마침", runs: [run(1, "unverified", now - 3 * HOUR, machines[0])] }),
     taskRow({ id: "k-105", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 지난 기록 살펴보기", state: "done", since: now - 2 * HOUR, line: "지난 한 달 백업이 모두 끝까지 돌았음", n: 1, doneWhen: "지난 한 달 백업 기록을 확인함", runs: [run(1, "accepted", now - 2 * HOUR - 9 * MIN, machines[1], "지난 한 달 기록을 살펴봄", ["백업 기록 요약"])] }),

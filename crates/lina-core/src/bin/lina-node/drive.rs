@@ -284,12 +284,54 @@ enum Ending {
     Leak(Leak),
 }
 
-async fn pushes(
-    checkout: Option<&Checkout>,
-    log: &File,
-    every: Duration,
-    secrets: &[Handed],
-) -> Leak {
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+
+/// Pushes only while the core answers that the run holds its branch (lina#600): not after the person took it over,
+/// and not while the core cannot be asked. The core is told each commit before it is pushed, so it knows what origin
+/// may hold when the person takes the branch before the node reported the push, and the commit origin is at after it.
+async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
+    let before = checkout.pushed();
+    let may = async |commit: &str| match gate
+        .core
+        .may_push(gate.held, before.as_deref(), Some(commit))
+        .await
+    {
+        Ok(true) => true,
+        Ok(false) => {
+            note(
+                log,
+                "the push was not made: the run does not hold its branch any more",
+            );
+            false
+        }
+        Err(e) => {
+            note(log, format_args!("the push was not made: {e}"));
+            false
+        }
+    };
+    let leak = checkout.push(log, gate.secrets, may).await;
+    let after = checkout.pushed();
+    if after != before
+        && let Err(e) = gate.core.may_push(gate.held, after.as_deref(), None).await
+    {
+        note(
+            log,
+            format_args!("the core was not told the commit pushed: {e}"),
+        );
+    }
+    leak
+}
+
+/// What a run's pushes need: the core that lets each one through, the claim it asks with, and the secrets every pushed
+/// commit is scanned for.
+#[derive(Clone, Copy)]
+struct Gate<'a> {
+    core: &'a Core,
+    held: Held,
+    secrets: &'a [Handed],
+}
+
+async fn pushes(gate: Gate<'_>, checkout: Option<&Checkout>, log: &File, every: Duration) -> Leak {
     let Some(checkout) = checkout else {
         return future::pending().await;
     };
@@ -297,7 +339,7 @@ async fn pushes(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        if let Some(leak) = checkout.push(log, secrets).await {
+        if let Some(leak) = push(gate, checkout, log).await {
             return leak;
         }
     }
@@ -517,7 +559,35 @@ fn spawn_piped(
     ))
 }
 
+/// The run of a hand-back found the person's branch on origin at the commit they handed it back at; it starts its tool
+/// only once the core recorded that, which gives the branch back to runs (lina#600). An answer that does not come is
+/// asked for again: asking again after the core recorded it changes nothing, and until then the branch is the person's.
+async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), SetUp> {
+    loop {
+        match core.may_push(held, Some(at), None).await {
+            Ok(true) => {
+                note(
+                    log,
+                    format_args!("the person's branch is on origin at {at}; runs hold it again"),
+                );
+                return Ok(());
+            }
+            Ok(false) => return Err(SetUp::NotGiven),
+            Err(e) => {
+                note(
+                    log,
+                    format_args!(
+                        "the core did not answer that the branch was found; asked again: {e}"
+                    ),
+                );
+                time::sleep(ASK_AGAIN).await;
+            }
+        }
+    }
+}
+
 async fn start(
+    core: &Core,
     folder: &Folder,
     given: &Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
@@ -528,6 +598,13 @@ async fn start(
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let prepared = folder.prepare(given, tool, disk).await?;
+    if let Some(at) = given.branch_at.as_deref() {
+        let held = Held {
+            run: given.run,
+            claim: given.claim,
+        };
+        handed(core, held, at, &folder.log).await?;
+    }
     let (log_from, events) = (folder.log.metadata()?.len(), tool.notes.is_some());
     let stdin = match tool.brief {
         _ if events => Stdio::piped(),
@@ -638,27 +715,27 @@ async fn ended(
 }
 
 async fn watch(
+    gate: Gate<'_>,
     folder: &Folder,
     mut tool: Process,
     checkout: Option<Checkout>,
-    secrets: &[Handed],
     limits: Limits,
     wall: Instant,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
-    let before = checkout.as_ref().and_then(Checkout::pushed);
+    let (before, secrets) = (checkout.as_ref().and_then(Checkout::pushed), gate.secrets);
     let ending = tokio::select! {
         status = tool.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
         () = time::sleep_until(wall) => Ending::Wall,
         _ = &mut *stop => Ending::Stop,
-        leak = pushes(checkout.as_ref(), &folder.log, limits.push_every, secrets) => Ending::Leak(leak),
+        leak = pushes(gate, checkout.as_ref(), &folder.log, limits.push_every) => Ending::Leak(leak),
     };
     let mut report = ended(folder, tool, ending, secrets).await?;
     report.line = report.line.map(|l| secrets::masked(secrets, &l));
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
             tokio::select! {
-                leak = checkout.push(&folder.log, secrets) => report.leak = leak,
+                leak = push(gate, checkout, &folder.log) => report.leak = leak,
                 () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
                 _ = &mut *stop => return None,
             }
@@ -721,31 +798,28 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        res = start(&folder, &given, tool, limits.disk, ties.led, ties.notes) => match res {
+        res = start(core, &folder, &given, tool, limits.disk, ties.led, ties.notes) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
-                return Some(failed(Cause::Exit));
+                let handed = matches!(e, SetUp::NotHanded { .. });
+                return Some(failed(if handed { Cause::NotHanded } else { Cause::Exit }));
             }
         },
     };
-    let mut report = watch(
-        &folder,
-        started.0,
-        started.1,
-        &given.secrets,
-        limits,
-        wall,
-        stop,
-    )
-    .await?;
+    let held = Held {
+        run: given.run,
+        claim: given.claim,
+    };
+    let gate = Gate {
+        core,
+        held,
+        secrets: &given.secrets,
+    };
+    let mut report = watch(gate, &folder, started.0, started.1, limits, wall, stop).await?;
     if report.limit_until.is_none()
         && let Some(text) = &report.result
     {
-        let held = Held {
-            run: given.run,
-            claim: given.claim,
-        };
         let leak = tokio::select! {
             leak = upload_artifacts(core, held, &folder, text, &given.secrets) => leak,
             _ = &mut *stop => return None,

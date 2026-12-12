@@ -94,6 +94,9 @@ export class Actions {
   }
 
   async reopen(id: string) { await this.guarded(cardKey(id), (s) => s.reopen(id), (r) => (r.ok ? this.hiddenKeys.delete(`decide:${id}`) : this.errors.set(cardKey(id), { line: writeError("reopen", r) }))); }
+  async takeOver(id: string) { await this.branch(id, (s) => s.takeOver(id)); }
+  async handBack(id: string, head: string) { await this.branch(id, (s) => s.handBack(id, head)); }
+  private async branch(id: string, write: (s: Source) => Promise<WriteResult<unknown>>) { await this.guarded(cardKey(id), write, (r) => { if (!r.ok) this.errors.set(cardKey(id), { line: writeError("branch", r) }); }); }
   rename(id: string, title: string): Promise<boolean> { return this.guarded(`title:${id}`, (s) => s.rename(id, { title }), (r) => { if (!r.ok) this.errors.set(`title:${id}`, { line: (r.code && W.renameRefused[r.code]) || W.renameFailed }); }); }
   async choose(id: string, body: Answer) { await this.guarded(cardKey(id), (s) => s.answer(id, body), (r) => { if (!r.ok) this.errors.set(cardKey(id), { line: writeError("answer", r) }); }); }
 

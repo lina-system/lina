@@ -905,3 +905,455 @@ async fn a_run_that_names_its_result_as_an_artifact_keeps_no_artifact_of_that_na
         assert_eq!(stored.is_some(), kept, "{name}");
     }
 }
+
+#[tokio::test]
+async fn a_late_write_of_a_run_never_reaches_the_person_s_branch_and_the_run_after_starts_from_their_push()
+ {
+    const WORK: &str = "if [ -f owner.txt ]; then\n  test ! -f late.txt; echo two > two.txt; git add two.txt; git commit -qm two\nelse\n  echo first > first.txt; git add first.txt; git commit -qm first; sleep 20\nfi\n";
+    let h = Harness::with_args("runner_branch_held", &["--lease", LEASE]).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let kind = TaskKind::Code {
+        repo: origin.to_str().unwrap().into(),
+        base: None,
+    };
+    let (_, task, first) = queued_task(&h, kind, WORK).await;
+    let (_, token) = h.join("here").await;
+    let _runner = h.runner("here", &token, 1, &["--push-every", "1"]);
+    let (old, mine) = (format!("lina/{}", task.0), format!("lina/{}-2", task.0));
+    let pushed = eventually("branch not pushed", async || lina_node::tip(&origin, &old)).await;
+    let item = async || {
+        let item = h
+            .shared(async |tx| goals::item(tx, task.0, Duration::ZERO).await)
+            .await
+            .unwrap();
+        serde_json::to_value(item).unwrap()
+    };
+    eventually("the push not reported", async || {
+        (item().await["task"]["runs"][0]["branch"]["head"] == json!(pushed)).then_some(())
+    })
+    .await;
+
+    let take = h
+        .shared(async |tx| goals::branch_take_over(tx, task).await)
+        .await;
+    assert_eq!(take, goals::Moved::Moved);
+    eventually("the run goes on", async || {
+        (run_info(&h.store, first).await.0 == "cancelled").then_some(())
+    })
+    .await;
+    // A write of the stopped run that reaches the origin late, as from a node killed mid-push: only its own branch.
+    let work = h.task_dir("here", task).join("work");
+    fs::write(work.join("late.txt"), "late\n").unwrap();
+    git(&work, &["add", "late.txt"]);
+    git(&work, &["commit", "-qm", "late"]);
+    git(&work, &["push", "-q", "origin", &format!("HEAD:{old}")]);
+    let late = git(&work, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        (
+            lina_node::tip(&origin, &old),
+            lina_node::tip(&origin, &mine)
+        ),
+        (Some(late), None)
+    );
+
+    let owner = item().await["task"]["owner_branch"].clone();
+    assert_eq!(
+        (&owner["name"], &owner["start"], &owner["unconfirmed"]),
+        (&json!(mine), &json!(pushed), &Value::Null)
+    );
+    git(
+        &h.scratch.0,
+        &["clone", "-q", origin.to_str().unwrap(), "clone"],
+    );
+    let clone = h.dir("clone");
+    let started = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(owner["start_command"].as_str().unwrap())
+        .current_dir(&clone)
+        .status()
+        .unwrap();
+    assert!(started.success());
+    assert_eq!(
+        lina_node::tip(&origin, &mine),
+        None,
+        "the start command writes nothing to the origin"
+    );
+    let theirs = clone
+        .parent()
+        .unwrap()
+        .join(format!("lina-{}-2", &task.0.simple().to_string()[..8]));
+    assert_eq!(git(&theirs, &["rev-parse", "HEAD"]), pushed);
+    fs::write(theirs.join("owner.txt"), "owner\n").unwrap();
+    git(&theirs, &["add", "owner.txt"]);
+    git(&theirs, &["commit", "-qm", "owner"]);
+    git(&theirs, &["push", "-q", "origin", &mine]);
+    let owners = git(&theirs, &["rev-parse", "HEAD"]);
+
+    let back = h
+        .shared(async |tx| goals::branch_hand_back(tx, task, &owners).await)
+        .await;
+    assert_eq!(back, goals::Moved::Moved);
+    let next = RunId(
+        eventually("no run after the hand-back", async || {
+            second_attempt(&h.store, task).await
+        })
+        .await,
+    );
+    let (cause, exit_code, _, head) = h.reaches(next, "checking").await;
+    assert_eq!(item().await["task"]["branch_holder"], json!("run"));
+    let log = fs::read_to_string(h.task_dir("here", task).join("log.txt")).unwrap_or_default();
+    assert_eq!(
+        (cause.as_str(), exit_code),
+        ("exit", Some(0)),
+        "log.txt:\n{log}"
+    );
+    let head = head.unwrap();
+    assert_eq!(git(&origin, &["rev-parse", &format!("{head}^")]), owners);
+    assert_eq!(lina_node::tip(&origin, &mine), Some(head.clone()));
+    assert_eq!(
+        git(&origin, &["ls-tree", "-r", "--name-only", &head])
+            .lines()
+            .collect::<Vec<_>>(),
+        ["README.md", "first.txt", "owner.txt", "two.txt"]
+    );
+}
+
+#[tokio::test]
+async fn a_hand_back_starts_nothing_until_origin_holds_the_person_s_branch_at_their_commit() {
+    let h = Harness::with_args("runner_branch_unpushed", &["--lease", LEASE]).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let kind = TaskKind::Code {
+        repo: origin.to_str().unwrap().into(),
+        base: None,
+    };
+    let (_, task, first) = queued_task(
+        &h,
+        kind,
+        "echo first > first.txt; git add first.txt; git commit -qm first; sleep 20",
+    )
+    .await;
+    let (_, token) = h.join("here").await;
+    let _runner = h.runner("here", &token, 1, &["--push-every", "1"]);
+    let (old, mine) = (format!("lina/{}", task.0), format!("lina/{}-2", task.0));
+    let pushed = eventually("branch not pushed", async || lina_node::tip(&origin, &old)).await;
+    assert_eq!(
+        h.shared(async |tx| goals::branch_take_over(tx, task).await)
+            .await,
+        goals::Moved::Moved
+    );
+    eventually("the run goes on", async || {
+        (run_info(&h.store, first).await.0 == "cancelled").then_some(())
+    })
+    .await;
+    // Someone else made the person's branch name on origin, at a commit the person's would fast-forward from.
+    git(
+        &h.scratch.0,
+        &["clone", "-q", origin.to_str().unwrap(), "other"],
+    );
+    let other = h.dir("other");
+    git(
+        &other,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{pushed}:refs/heads/{mine}"),
+        ],
+    );
+    git(&other, &["checkout", "-q", "-b", "theirs", &pushed]);
+    fs::write(other.join("owner.txt"), "owner\n").unwrap();
+    git(&other, &["add", "owner.txt"]);
+    git(&other, &["commit", "-qm", "owner"]);
+    let owners = git(&other, &["rev-parse", "HEAD"]);
+    let log = h.task_dir("here", task).join("log.txt");
+    let holder = async || {
+        let item = h
+            .shared(async |tx| goals::item(tx, task.0, Duration::ZERO).await)
+            .await;
+        serde_json::to_value(item).unwrap()["task"]["branch_holder"].clone()
+    };
+
+    // Handed back before the person pushed: the run finds another commit there and the branch stays theirs.
+    assert_eq!(
+        h.shared(async |tx| goals::branch_hand_back(tx, task, &owners).await)
+            .await,
+        goals::Moved::Moved
+    );
+    let next = RunId(
+        eventually("no run after the hand-back", async || {
+            second_attempt(&h.store, task).await
+        })
+        .await,
+    );
+    eventually("the run of the hand-back goes on", async || {
+        (run_info(&h.store, next).await.0 == "cancelled").then_some(())
+    })
+    .await;
+    let said = format!(
+        "the set-up failed: the branch {mine} is not on origin at {owners}, the commit the person handed it back at"
+    );
+    assert!(fs::read_to_string(&log).unwrap().contains(&said));
+    let (_, cause, exit_code, _, head) = run_info(&h.store, next).await;
+    assert_eq!(
+        (cause.as_str(), exit_code, head),
+        (
+            "the core did not record the person's branch on origin at the commit they handed it back at",
+            None,
+            None
+        )
+    );
+    assert_eq!(
+        (holder().await, lina_node::tip(&origin, &mine)),
+        (json!("owner"), Some(pushed))
+    );
+
+    // Pushed and handed back again: the run starts from exactly their commit and the branch is the runs' again.
+    git(&other, &["push", "-q", "origin", &format!("HEAD:{mine}")]);
+    assert_eq!(
+        h.shared(async |tx| goals::branch_hand_back(tx, task, &owners).await)
+            .await,
+        goals::Moved::Moved
+    );
+    eventually("the branch is not the runs' again", async || {
+        (holder().await == json!("run")).then_some(())
+    })
+    .await;
+    let work = h.task_dir("here", task).join("work");
+    git(&work, &["merge-base", "--is-ancestor", &owners, "HEAD"]);
+}
+
+/// When origin takes the last push the core let through before the take-over, which the node never reported.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lands {
+    BeforeTheTakeOver,
+    BeforeTheStartCommand,
+    AfterTheStartCommand,
+}
+
+#[tokio::test]
+async fn the_person_starts_from_a_push_origin_took_before_the_take_over_and_never_from_a_write_after_it()
+ {
+    let h = Harness::with_args("runner_branch_unreported", &["--lease", LEASE]).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let (machine, token) = h.join("here").await;
+    h.scripted(&token).poll(0, &[]).await;
+    for lands in [
+        Lands::BeforeTheTakeOver,
+        Lands::BeforeTheStartCommand,
+        Lands::AfterTheStartCommand,
+    ] {
+        let kind = TaskKind::Code {
+            repo: origin.to_str().unwrap().into(),
+            base: None,
+        };
+        let (_, task, run) = queued_task(&h, kind, "build").await;
+        let tools = ["claude".to_owned()];
+        let claimed = h
+            .shared(async |tx| {
+                goals::run_claim(tx, machine, &tools, &[], Duration::from_secs(600)).await
+            })
+            .await
+            .unwrap();
+        let (old, mine) = (format!("lina/{}", task.0), format!("lina/{}-2", task.0));
+        assert_eq!(
+            (claimed.run, claimed.branch.as_deref()),
+            (run, Some(old.as_str()))
+        );
+        let claim = claimed.claim;
+        let work = h.dir(&format!("node-{lands:?}"));
+        git(
+            &h.scratch.0,
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                work.to_str().unwrap(),
+            ],
+        );
+        let commit = |name: &str| {
+            fs::write(work.join(name), name).unwrap();
+            git(&work, &["add", name]);
+            git(&work, &["commit", "-qm", name]);
+            git(&work, &["rev-parse", "HEAD"])
+        };
+        let push = || git(&work, &["push", "-q", "origin", &format!("HEAD:{old}")]);
+        let may_push = async |head: &str, pushing: Option<&str>| {
+            h.shared(async |tx| goals::run_may_push(tx, run, claim, Some(head), pushing).await)
+                .await
+        };
+        let reported = commit("reported.txt");
+        assert!(may_push(reported.as_str(), Some(reported.as_str())).await);
+        push();
+        assert!(may_push(reported.as_str(), None).await);
+        let unreported = commit("unreported.txt");
+        assert!(may_push(reported.as_str(), Some(unreported.as_str())).await);
+        if lands == Lands::BeforeTheTakeOver {
+            push();
+        }
+        assert_eq!(
+            h.shared(async |tx| goals::branch_take_over(tx, task).await)
+                .await,
+            goals::Moved::Moved
+        );
+        // After the take-over the core lets nothing through, the same push asked again included.
+        assert!(!may_push(reported.as_str(), Some(unreported.as_str())).await);
+        if lands == Lands::BeforeTheStartCommand {
+            push();
+        }
+        if lands != Lands::AfterTheStartCommand {
+            // A write the core never let through that reaches origin anyway is not where the person starts.
+            let late = commit("late.txt");
+            assert!(!may_push(unreported.as_str(), Some(late.as_str())).await);
+            push();
+            assert_eq!(
+                (
+                    lina_node::tip(&origin, &old),
+                    lina_node::tip(&origin, &mine)
+                ),
+                (Some(late), None)
+            );
+        }
+
+        let item = h
+            .shared(async |tx| goals::item(tx, task.0, Duration::ZERO).await)
+            .await;
+        let owner = serde_json::to_value(item).unwrap()["task"]["owner_branch"].clone();
+        assert_eq!(
+            (&owner["start"], &owner["unconfirmed"]),
+            (&json!(reported), &json!(unreported))
+        );
+        let clone = h.dir(&format!("clone-{lands:?}"));
+        git(
+            &h.scratch.0,
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        );
+        let command = owner["start_command"].as_str().unwrap();
+        let started = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .current_dir(&clone)
+            .status()
+            .unwrap();
+        assert!(started.success(), "{command}");
+        let theirs = h.dir(&format!("lina-{}-2", &task.0.simple().to_string()[..8]));
+        let at = if lands == Lands::AfterTheStartCommand {
+            &reported
+        } else {
+            &unreported
+        };
+        let made = (
+            git(&theirs, &["rev-parse", "HEAD"]),
+            git(&theirs, &["symbolic-ref", "--short", "HEAD"]),
+        );
+        assert_eq!(made, (at.clone(), mine.clone()), "{lands:?}");
+        if lands == Lands::AfterTheStartCommand {
+            // Origin took it after the person started: it is on the earlier branch only, and theirs stays where it began.
+            push();
+            assert_eq!(lina_node::tip(&origin, &old), Some(unreported.clone()));
+            assert_eq!(git(&theirs, &["rev-parse", "HEAD"]), reported);
+        }
+        assert_eq!(
+            lina_node::tip(&origin, &mine),
+            None,
+            "the start command writes nothing to the origin"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_run_of_a_hand_back_starts_its_tool_only_once_the_core_recorded_its_find_whichever_answer_is_lost()
+ {
+    const WORK: &str =
+        "echo the tool started; echo two > two.txt; git add two.txt; git commit -qm two";
+    let h = Harness::with_args("runner_branch_find", &["--lease", LEASE]).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let kind = TaskKind::Code {
+        repo: origin.to_str().unwrap().into(),
+        base: None,
+    };
+    let (_, task, _) = queued_task(&h, kind, WORK).await;
+    assert_eq!(
+        h.shared(async |tx| goals::branch_take_over(tx, task).await)
+            .await,
+        goals::Moved::Moved
+    );
+    let mine = format!("lina/{}-2", task.0);
+    git(
+        &h.scratch.0,
+        &["clone", "-q", origin.to_str().unwrap(), "mine"],
+    );
+    let theirs = h.dir("mine");
+    git(&theirs, &["checkout", "-q", "-b", &mine]);
+    fs::write(theirs.join("owner.txt"), "owner\n").unwrap();
+    git(&theirs, &["add", "owner.txt"]);
+    git(&theirs, &["commit", "-qm", "owner"]);
+    git(&theirs, &["push", "-q", "origin", &mine]);
+    let owners = git(&theirs, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        h.shared(async |tx| goals::branch_hand_back(tx, task, &owners).await)
+            .await,
+        goals::Moved::Moved
+    );
+    let next = RunId(
+        eventually("no run after the hand-back", async || {
+            second_attempt(&h.store, task).await
+        })
+        .await,
+    );
+
+    // The first ask never reaches the core; the core records the second and its answer is lost.
+    let gate = h.gate().await;
+    gate.open();
+    gate.lose_pushes(1, 1);
+    let (_, token) = h.join("here").await;
+    let _runner = Runner::start_at(&h.dir("here"), &gate.base, &token, 1, &h.bin, &[]);
+    let (cause, exit_code, _, head) = h.reaches(next, "checking").await;
+    let log = fs::read_to_string(h.task_dir("here", task).join("log.txt")).unwrap_or_default();
+    assert_eq!(
+        (cause.as_str(), exit_code),
+        ("exit", Some(0)),
+        "log.txt:\n{log}"
+    );
+    let asked = log
+        .matches("the core did not answer that the branch was found; asked again")
+        .count();
+    let (found, started) = (log.find("runs hold it again"), log.find("the tool started"));
+    assert!(
+        asked == 2 && found.is_some() && found < started,
+        "log.txt:\n{log}"
+    );
+    let runs: i64 = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT count(*) FROM goals.runs WHERE task_id = $1",
+                    &[&task.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await;
+    let holder = h
+        .shared(async |tx| goals::item(tx, task.0, Duration::ZERO).await)
+        .await;
+    assert_eq!(
+        (
+            runs,
+            serde_json::to_value(holder).unwrap()["task"]["branch_holder"].clone()
+        ),
+        (2, json!("run"))
+    );
+    let head = head.unwrap();
+    assert_eq!(
+        (
+            git(&origin, &["rev-parse", &format!("{head}^")]),
+            lina_node::tip(&origin, &mine)
+        ),
+        (owners, Some(head))
+    );
+}

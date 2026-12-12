@@ -586,6 +586,55 @@ const drivers = {
       await waitHash(page, "#/items/k-105", "the link opened " + page.url());
       return title + " → " + hashOf(page);
     });
+    await step("a code task's branch (lina#600): its commit and open command, a take-over to the person's own branch and start command, and a hand-back at their pushed commit that keeps the branch theirs until the run found it; a task with no repository draws no box", async () => {
+      await openApp(page, "#/items/k-102");
+      const box = page.getByTestId("run-branch");
+      await box.waitFor();
+      const text = async (id) => (await box.getByTestId(id).innerText()).trim();
+      const scene = () => page.evaluate(() => { const row = window.__linaScene.rows.find((r) => r.id === "k-102"); return { holder: row.task.branch_holder, runs: row.task.runs.map((r) => [r.state, r.branch?.name, r.branch?.head]) }; });
+      // A word of a command, an option such as --detach or a commit id, stays on one line wherever the box wraps.
+      const splitWords = (id) => box.getByTestId(id).locator(".command-word").evaluateAll((words) => words.filter((word) => word.getClientRects().length > 1).map((word) => word.textContent));
+      const opened = { name: await text("branch-name"), head: await text("branch-head"), command: await text("branch-command") };
+      check((await splitWords("branch-command")).length === 0, "the open command splits " + JSON.stringify(await splitWords("branch-command")));
+      check(opened.name === "lina/k-102", "the branch reads " + opened.name);
+      check(/^마지막 커밋 [0-9a-f]{7}$/.test(opened.head), "the commit reads " + opened.head);
+      check(opened.command.startsWith("git fetch origin lina/k-102 && git worktree add --detach ") && !/push|:\/\//.test(opened.command), "the open command reads " + opened.command);
+      await box.getByRole("button", { name: "내가 넘겨받기" }).click();
+      await waitCheck(box.getByTestId("branch-yours").waitFor({ timeout: 5_000 }), "the take-over drew no branch of the person's");
+      const mine = { name: await text("branch-name"), yours: await text("branch-yours"), start: await text("branch-start-command") };
+      check(mine.name === "lina/k-102-2" && mine.yours === "내가 맡는 중 · 실행 없음", "the person's branch reads " + JSON.stringify(mine));
+      check(mine.start.includes("git worktree add -b lina/k-102-2 ") && !mine.start.includes("push") && (await box.getByTestId("branch-command").count()) === 0, "the start command reads " + mine.start);
+      check((await splitWords("branch-start-command")).length === 0, "the start command splits " + JSON.stringify(await splitWords("branch-start-command")));
+      check((await scene()).runs[0][0] === "cancelled", "the run goes on: " + JSON.stringify(await scene()));
+      const rows = await box.locator(".branch-line").evaluateAll((lines) => lines.map((line) => Math.round(line.getBoundingClientRect().top)));
+      check(rows.length === 3 && new Set(rows).size === 3, "the repository, the commit and who holds the branch share a row: " + JSON.stringify(rows));
+      const field = box.getByRole("textbox", { name: "올린 커밋 ID" });
+      const handBack = box.getByRole("button", { name: "돌려주기" });
+      check((await box.getByTestId("branch-hand-back-note").count()) === 0 && !(await box.innerText()).includes("push한 뒤"), "a note on pushing is drawn beside 돌려주기");
+      for (const typed of ["", "main", "c0ffee", "c0ffee".padEnd(41, "0"), "g".repeat(40), "C0FFEE".padEnd(40, "0")]) {
+        await field.fill(typed);
+        check(await handBack.isDisabled(), "돌려주기 is enabled for " + JSON.stringify(typed));
+      }
+      // A pasted id is in view whole, its first and last digits included, with nothing scrolled out of the field.
+      const whole = () => field.evaluate((el) => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1 && el.scrollTop === 0);
+      const pushed = "c0ffee".padEnd(39, "0") + "9";
+      for (const id of ["b".repeat(63) + "c", pushed]) {
+        await field.fill(id);
+        check(!(await handBack.isDisabled()) && (await whole()) && (await field.inputValue()) === id, "a " + id.length + " digit id is not in view whole or not taken");
+      }
+      await handBack.click();
+      await waitCheck(page.waitForFunction(() => document.querySelector("[data-testid=branch-yours]")?.textContent?.includes("찾는 중"), null, { timeout: 5_000 }), "the hand-back did not read that the run looks for the commit");
+      const looking = { yours: await text("branch-yours"), buttons: await box.getByRole("button", { name: /돌려주기|넘겨받기/ }).count(), holder: (await scene()).holder };
+      check(looking.yours === "실행이 origin에서 그 커밋을 찾는 중 · 찾을 때까지 내 브랜치" && looking.buttons === 0 && looking.holder === "owner", "while the run looks: " + JSON.stringify(looking));
+      await waitCheck(box.getByTestId("branch-yours").waitFor({ state: "detached", timeout: 5_000 }), "the branch never went back to the runs");
+      const back = await scene();
+      check(back.holder === "run" && JSON.stringify(back.runs[1]) === JSON.stringify(["running", "lina/k-102-2", pushed]), "after the run found it: " + JSON.stringify(back));
+      check((await box.getByRole("button", { name: "내가 넘겨받기" }).count()) === 1, "no take-over is offered once the runs hold it again");
+      await openApp(page, "#/items/k-103");
+      await page.getByTestId("item-history").waitFor();
+      check((await page.getByTestId("run-branch").count()) === 0 && (await page.getByTestId("screen-item").locator(".box:empty").count()) === 0, "a task with no repository draws a branch box or an empty one");
+      return opened.name + " → " + mine.name + " → " + back.runs[1].join(" ");
+    });
     const article = page.getByTestId("screen-item");
     // lina-app#386: who keeps the to-do, and no place to type or answer on its detail.
     const keptOnly = async (id) => {

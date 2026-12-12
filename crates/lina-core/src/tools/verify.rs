@@ -128,8 +128,9 @@ async fn retry(
         started_by: StartedBy::Agent,
         tool: row.get(1),
     };
-    let msg =
-        format!("task {n} has a run on its way, is handed to an agent or is no longer planned");
+    let msg = format!(
+        "task {n} has a run on its way, is handed to an agent, is held by the person on their own Mac or is no longer planned"
+    );
     ensure!(goals::run_queue(tx, task, new).await?.is_some(), msg);
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;

@@ -19,6 +19,7 @@ import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp, useDism
 import { CRUMB, DETAIL_WORD, SEP, W } from "../words";
 import { SendButton } from "./comments";
 import { StoryBoxes } from "./item-detail";
+import { RunActions } from "./run-actions";
 
 export const Header = ({ title, line, children }: { title: ComponentChildren; line?: string | null; children?: ComponentChildren }) =>
   <header class="detail-head"><FrameClose /><h1 class="detail-title">{title}</h1>{line ? <p class="head-line" data-testid="head-line">{line}</p> : null}{children}</header>;
@@ -158,7 +159,7 @@ function TodoBody({ item }: { item: Item }) {
   return (
     <article class="detail" data-testid="screen-item">
       <Header title={title}><DoneHead item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}{parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}</Header>
-      <StoryBoxes id={item.id} />{WORK_ONLY ? <ItemDecision key={item.id} item={item} /> : <CardReports id={item.id} />}
+      <StoryBoxes id={item.id} />{item.kind === "task" ? <RunActions item={item} /> : null}{WORK_ONLY ? <ItemDecision key={item.id} item={item} /> : <CardReports id={item.id} />}
     </article>
   );
 }
