@@ -22,6 +22,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent}/talk/messages/{message}/images/{position}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                /** @description The id of a history message of the owner. */
+                message: string;
+                /** @description Among the message's pictures (its image and screen_capture parts, in the order they were sent), counting from 0. */
+                position: number;
+            };
+            cookie?: never;
+        };
+        /** @description The picture the owner sent at that position of the message, as it was sent. A type that is not a common picture type is served as application/octet-stream. */
+        get: operations["getTalkMessageImage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent}/talk/references": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        /** @description What @ can name for this agent: the files of its work folder whose path contains q, ignoring case, in path order, at most 50. A folder is walked without following links, leaves out folders that start with a dot, node_modules and target, and looks at a fixed number of entries at most. Only files that @file: would read are listed. An agent with no work folder has none. */
+        get: operations["listTalkReferences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/talk/stop": {
         parameters: {
             query?: never;
@@ -100,6 +142,8 @@ export interface components {
                 }[];
                 id: string;
                 kind_label?: components["schemas"]["KindLabel"];
+                /** @description On the owner's message only: its pictures, files and references in the order they were sent. Its text is text and its forwarded text is on its own row. Absent on a message stored before the core kept them. */
+                parts?: components["schemas"]["MessagePart"][];
                 question?: {
                     answer: string | null;
                     answered_at: number | null;
@@ -117,8 +161,11 @@ export interface components {
                 /** @enum {string} */
                 state?: "queued" | "running" | "complete" | "failed" | "interrupted";
                 target?: string;
+                /** @description On the owner's message only: what the person typed, masked, without the first line and without anything the core added to it. Absent on a message stored before the core kept it. */
+                text?: string;
                 timestamp: number | null;
                 tools?: components["schemas"]["UsedTool"][];
+                words?: components["schemas"]["ApprovalWords"];
             }[];
             reply?: {
                 content: string;
@@ -136,6 +183,13 @@ export interface components {
             };
             /** @enum {string} */
             event: "talk.started";
+        };
+        ApprovalWords: {
+            about?: string;
+            action: string;
+            beside: string[];
+            command: boolean;
+            text: string;
         };
         AssistantCompletedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
@@ -188,10 +242,48 @@ export interface components {
             ts: number;
         };
         KindLabel: string;
+        MessageFile: {
+            media_type: string;
+            name: string;
+            /** Format: int64 */
+            size: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "file";
+        };
+        /** @description A picture the person sent. Fetch it by its position among the message's image and screen_capture parts. */
+        MessageImage: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "image";
+        };
+        MessagePart: components["schemas"]["MessageImage"] | components["schemas"]["MessageScreenCapture"] | components["schemas"]["MessageFile"] | components["schemas"]["MessageReference"];
         MessageRef: {
             id: string;
             /** @enum {string} */
             kind: "item" | "report";
+        };
+        MessageReference: {
+            /** @enum {string} */
+            kind: "file" | "url";
+            target: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "reference";
+        };
+        /** @description A picture of the client's screen. Fetch it like an image. */
+        MessageScreenCapture: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "screen_capture";
         };
         MessageStartedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
@@ -308,6 +400,12 @@ export interface components {
              */
             type: "reference";
         };
+        TalkReferences: {
+            files: {
+                /** @description Relative to the agent's work folder; send it as the target of a file reference. */
+                path: string;
+            }[];
+        };
         TalkRequest: {
             /** @default false */
             after_this: boolean;
@@ -379,6 +477,7 @@ export interface components {
     parameters: {
         /** @description The client that sends the message. A client names itself once per build. */
         Client: "web" | "desktop" | "mobile" | "glasses" | "telegram" | "terminal";
+        IfNoneMatch: string;
     };
     requestBodies: never;
     headers: never;
@@ -440,6 +539,81 @@ export interface operations {
             422: components["responses"]["ErrorResponse"];
             502: components["responses"]["ErrorResponse"];
             503: components["responses"]["ErrorResponse"];
+        };
+    };
+    getTalkMessageImage: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path: {
+                agent: string;
+                /** @description The id of a history message of the owner. */
+                message: string;
+                /** @description Among the message's pictures (its image and screen_capture parts, in the order they were sent), counting from 0. */
+                position: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control"?: "private" | "max-age=3600";
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "image/avif": string;
+                    "image/gif": string;
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "image/webp": string;
+                };
+            };
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["ErrorResponse"];
+            /** @description Code unknown_image: the agent has no such message, or the message has no picture at that position. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listTalkReferences: {
+        parameters: {
+            query?: {
+                q?: string;
+            };
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TalkReferences"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
         };
     };
     stopAgentTalk: {

@@ -8,7 +8,7 @@ import type { ChatBody } from "./recorder";
 const h = useHarness();
 const RAW = "RAW-VALUE", MASKED = "MASKED-VALUE";
 const maskRaw = (engine: EngineProcess) => { engine.masks = texts => texts.map(t => t.replaceAll(RAW, MASKED)); };
-const isSubagent = (body: ChatBody) => !textOf(body.messages[0]?.content).includes("You are the build helper.");
+const isSubagent = (body: ChatBody) => textOf(body.messages[0]?.content) !== "You are the build helper.";
 const task = (name: string) => call("task", { context: "Check the build.", tasks: [{ task: "Look.", solutionSpace: "one look", name }] });
 const toolTexts = () => h.recorder.chatBodies.at(-1)!.messages.filter(m => m.role === "tool").map(m => textOf(m.content));
 
@@ -127,6 +127,47 @@ describe("the files of a conversation are kept for its next turns", () => {
 		expect(await filesOf(layout, "conversation-a")).toEqual({ "local/a.md": "ONLY-IN-A" });
 		expect(await filesOf(layout, "conversation-b")).toEqual({ "local/b.md": "ONLY-IN-B" });
 	});
+
+	test("a later turn of a session reads and writes local:// in its own folder: the same names in another session's folder stay as they were", async () => {
+		const layout = await makeLayout();
+		// A later turn of `session`, opened from the lines its first turn left, as the core opens every turn after the first.
+		const laterTurn = async (session: string) => {
+			h.recorder.reset();
+			const first = await h.open(layout, { session });
+			h.recorder.script({ text: "Hello." });
+			first.send(say("Hello."));
+			await first.driveTurn();
+			const lines = coreLines(first.seen);
+			first.endInput();
+			await first.exited;
+			h.recorder.reset();
+			return h.open(layout, { session }, lines);
+		};
+		const a = await laterTurn("conversation-a");
+		h.recorder.script(call("write", { path: "local://note.md", content: "ONLY-IN-A" }), call("bash", { command: "echo OUTPUT-OF-A; seq 1 100000" }), { text: "Done." });
+		a.send(say("Write a note and count."));
+		await a.driveTurn();
+		a.endInput();
+		await a.exited;
+
+		const b = await laterTurn("conversation-b");
+		h.recorder.script(
+			call("read", { path: "local://note.md" }), call("read", { path: "local://0.log:1-3" }),
+			call("write", { path: "local://note.md", content: "WRITTEN-BY-B" }), call("bash", { command: "echo OUTPUT-OF-B; seq 1 100000" }), { text: "Done." },
+		);
+		b.send(say("Read the note and the saved output, then write your own."));
+		await b.driveTurn();
+		const seenByB = toolTexts().join("\n");
+		expect(seenByB).not.toContain("ONLY-IN-A");
+		expect(seenByB).not.toContain("OUTPUT-OF-A");
+		const ofA = await filesOf(layout, "conversation-a"), ofB = await filesOf(layout, "conversation-b");
+		expect(Object.keys(ofA).sort()).toEqual(["local/0.log", "local/note.md"]);
+		expect(ofA["local/note.md"]).toBe("ONLY-IN-A");
+		expect(ofA["local/0.log"]).toContain("OUTPUT-OF-A");
+		expect(ofA["local/0.log"]).not.toContain("OUTPUT-OF-B");
+		expect(ofB["local/note.md"]).toBe("WRITTEN-BY-B");
+		expect(ofB["local/0.log"]).toContain("OUTPUT-OF-B");
+	});
 });
 
 describe("what an MCP tool saves in the session's folder", () => {
@@ -145,4 +186,25 @@ describe("what an MCP tool saves in the session's folder", () => {
 		expect(kept[text!]).toBe("a document that holds MASKED-VALUE");
 		expect([...new Uint8Array(await Bun.file(path.join(layout.engineHome, "sessions", "conversation-1", media!)).arrayBuffer())]).toEqual([0xff, 0xfe, 0x00, 0x01, 0x80]);
 	}, 90_000);
+});
+
+describe("a file another call is still writing", () => {
+	test("is masked once, whole, when the last call ends, however slow the core is", async () => {
+		const layout = await makeLayout();
+		const engine = await h.open(layout);
+		maskRaw(engine);
+		engine.maskDelayMs = 800;
+		const file = path.join(layout.engineHome, "sessions", "conversation-1", "local", "shared.txt");
+		const writer = `mkdir -p ${path.dirname(file)}; echo "${RAW} first part" > ${file}; sleep 0.8; echo " SECOND PART" >> ${file}; sleep 1`;
+		h.recorder.scriptOnlyFor("You are the build helper.");
+		h.recorder.script(call("task", { context: "Two helpers.", tasks: ["Alpha", "Beta"].map(name => ({ task: `${name}.`, solutionSpace: "one", name })) }), { text: "Done." });
+		h.recorder.otherwise(body => {
+			if (!isSubagent(body)) return undefined;
+			if (body.messages.some(m => m.role === "tool")) return { text: "Finished." };
+			return call("bash", { command: JSON.stringify(body.messages).includes("Beta.") ? writer : "sleep 0.4" });
+		});
+		engine.send(say("Have two helpers work."));
+		await engine.driveTurn();
+		expect(await Bun.file(file).text()).toBe(`${MASKED} first part\n SECOND PART\n`);
+	}, 60_000);
 });

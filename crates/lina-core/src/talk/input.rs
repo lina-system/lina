@@ -167,12 +167,13 @@ impl Input {
 
     /// One text, masked and otherwise as it is: the words the core writes for the owner, such as a to-do's answer.
     pub fn from_words(client: Client, text: &str) -> Self {
+        let words = redact::stored(text);
         Self {
             client,
-            words: redact::stored(text),
+            parts: vec![json!({"type": "text", "text": words})],
+            words,
             images: Vec::new(),
             forwarded: Vec::new(),
-            parts: vec![json!({"type": "text"})],
             stored: false,
         }
     }
@@ -307,7 +308,9 @@ impl Taken {
                 if text.is_empty() {
                     return Ok(());
                 }
-                self.parts.push(json!({"type": "text"}));
+                // The part keeps what was typed so the history can show it apart from what the core added.
+                self.parts
+                    .push(json!({"type": "text", "text": redact::stored(text)}));
                 for found in references::parse(text) {
                     self.keep_reference(&found);
                     self.refs.push(found);
@@ -597,7 +600,7 @@ mod tests {
         assert!(kept.text.starts_with("@file:/etc/passwd\n") && !kept.text.contains("sk-aB3"));
         assert_eq!(
             input.native()["input"]["parts"],
-            json!([{"type": "text"}, {"type": "forwarded", "from": "Ann Lee", "date": null}])
+            json!([{"type": "text", "text": "Look."}, {"type": "forwarded", "from": "Ann Lee", "date": null}])
         );
         let block = input.outside().unwrap();
         assert!(

@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { approvalOf } from "../src/fixtures/approvals";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 import { agentTalkPath, routePath, talkText, type AgentTalkHistory, type Item, type Items, type TalkRequest, type TodoItem } from "../src/api/client";
 import { AGENT_REPLY_DELTAS, TALK_FRAME_MS } from "../src/data/synthetic-source";
@@ -245,9 +246,9 @@ test.describe("turn controls, approvals and secret writes", () => {
       const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
       const make = (id: string, title: string, approval: NonNullable<TodoItem["todo"]["approval"]>): TodoItem => ({ ...base, id, title, todo: { ...asked, approval } });
       const TODOS = [
-        make("ap-del", "secret_delete", { code: "secret_delete", target: "mail", data: { title: "mail", vault: "test-vault" } }),
-        make("ap-share", "secret_share", { code: "secret_share", target: "mail", data: { title: "mail", vault: "test-vault", addresses: ["mira.ops"], expires_in: 604_800, once: true } }),
-        make("ap-find", "find -delete", { code: "find_delete", target: COMMAND }),
+        make("ap-del", "secret_delete", approvalOf("secret-delete")),
+        make("ap-share", "secret_share", approvalOf("secret-share")),
+        make("ap-find", "find -delete", approvalOf("find-delete")),
       ];
       await serveCore(page, { mutate: (_s, bodies) => { (bodies.get(routePath("items")) as Items).items.push(...TODOS); }, talk: { agent: "ag-1", session_id: "s", messages: TODOS.map((todo, at) => ({ id: `m${at}`, role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: todo.id } })) } as AgentTalkHistory });
       await page.goto("/app/#/talk/ag-1");

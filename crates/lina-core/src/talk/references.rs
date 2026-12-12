@@ -13,6 +13,7 @@ use reqwest::{Client, header::LOCATION, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
+use crate::permissions::policy::read::Grant;
 use crate::permissions::policy::{self, read};
 use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
@@ -221,21 +222,95 @@ pub async fn expand(
     Ok(msg)
 }
 
+/// The most entries, files and folders, a listing looks at, so a huge folder cannot stall the request.
+const VISITED: usize = 5000;
+/// The most paths a listing gives.
+pub const LISTED: usize = 50;
+/// Folders a listing does not enter, besides those that start with a dot.
+const LEFT_OUT: [&str; 2] = ["node_modules", "target"];
+
+/// What `@` can name in the working folder: the files whose path contains `q` (ignoring case), relative to the
+/// folder, in path order, among the [`VISITED`] entries the walk reads. No link is followed or listed, and a file is
+/// listed only when `@file:<path>` would read it by place.
+pub fn files(workdir: &Path, home: &Path, q: &str) -> Vec<String> {
+    let Ok(folder) = fs::canonicalize(workdir) else {
+        return Vec::new();
+    };
+    let q = q.to_lowercase();
+    let (mut found, mut left) = (Vec::new(), VISITED);
+    let mut open = vec![(PathBuf::new(), entries(&folder, &mut left))];
+    while let Some((at, children)) = open.last_mut() {
+        let Some((name, kind)) = children.next() else {
+            open.pop();
+            continue;
+        };
+        let path = at.join(&name);
+        if kind.is_dir() {
+            let skipped = name
+                .to_str()
+                .is_none_or(|name| name.starts_with('.') || LEFT_OUT.contains(&name));
+            if !skipped {
+                let children = entries(&folder.join(&path), &mut left);
+                open.push((path, children));
+            }
+            continue;
+        }
+        let Some(shown) = path.to_str().filter(|_| kind.is_file()) else {
+            continue;
+        };
+        if shown.to_lowercase().contains(&q) && granted(shown, workdir, &folder, home).is_ok() {
+            found.push(shown.to_owned());
+            if found.len() == LISTED {
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// A folder's entries by name, so a listing visits paths in path order. A folder that cannot be read has none. It
+/// reads `left` entries at most and takes what it read off `left`: the budget is spent while the folder is read, so
+/// a folder of any size costs no more than the budget to read, hold and sort.
+fn entries(
+    folder: &Path,
+    left: &mut usize,
+) -> std::vec::IntoIter<(std::ffi::OsString, fs::FileType)> {
+    let mut read = 0;
+    let mut found: Vec<_> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .take(*left)
+        .inspect(|_| read += 1)
+        .flatten()
+        .filter_map(|entry| Some((entry.file_name(), entry.file_type().ok()?)))
+        .collect();
+    *left -= read;
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.into_iter()
+}
+
 fn refused<T>(msg: impl Into<String>) -> Result<T, Missed> {
     Err(Missed::Refused(msg.into()))
+}
+
+/// The one rule for what `@file:` reads and what the listing offers: the read policy, and a place inside the working
+/// folder, whose resolved path is `folder`.
+fn granted(target: &str, workdir: &Path, folder: &Path, home: &Path) -> Result<Grant, Missed> {
+    let grant = read::authorize(target, Some(workdir), home)
+        .map_err(|r| Missed::Refused(r["error"].as_str().unwrap_or_default().to_owned()))?;
+    if !grant.resolved.starts_with(folder) {
+        return refused("the file is outside the agent's working folder");
+    }
+    Ok(grant)
 }
 
 fn file(target: &str, scope: &Scope<'_>, most: usize) -> Result<String, Missed> {
     let workdir = scope.workdir.as_ref().ok_or_else(|| {
         Missed::Refused("this agent has no working folder, so it reads no file".into())
     })?;
-    let grant = read::authorize(target, Some(workdir), scope.home)
-        .map_err(|r| Missed::Refused(r["error"].as_str().unwrap_or_default().to_owned()))?;
     let folder = fs::canonicalize(workdir)
         .map_err(|e| Missed::Refused(format!("the working folder cannot be resolved: {e}")))?;
-    if !grant.resolved.starts_with(&folder) {
-        return refused("the file is outside the agent's working folder");
-    }
+    let grant = granted(target, workdir, &folder, scope.home)?;
     if grant.identity.size > most as u64 {
         return Err(Missed::TooLarge);
     }
@@ -329,4 +404,34 @@ async fn public(address: &Url) -> Result<(Option<String>, Vec<SocketAddr>), Miss
         ));
     }
     Ok((Some(domain.to_owned()), at))
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_read_only_as_far_as_the_budget_goes() {
+        let folder =
+            std::env::temp_dir().join(format!("lina-listing-budget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        for n in 0..40 {
+            fs::write(folder.join(format!("f{n:02}.txt")), "").unwrap();
+        }
+        let mut left = 15;
+        let read: Vec<_> = entries(&folder, &mut left).collect();
+        assert_eq!((read.len(), left), (15, 0));
+        assert!(read.is_sorted_by(|a, b| a.0 <= b.0));
+        assert_eq!(
+            entries(&folder, &mut left).count(),
+            0,
+            "a spent budget reads nothing"
+        );
+
+        let mut left = 100;
+        assert_eq!(entries(&folder, &mut left).count(), 40);
+        assert_eq!(left, 60);
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }
