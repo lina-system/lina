@@ -1071,12 +1071,7 @@ async fn start_driver(
         .map(PathBuf::from)
         .unwrap_or_else(|| stand_in_engine(&home));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let owner_cfg = lina_core::serve::Owner {
-        agents: Vec::new(),
-        devices: Vec::new(),
-        login: String::new(),
-        tailscale: "tailscale".into(),
-    };
+    let owner_cfg = lina_core::serve::Owner::local();
     let owner_store = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
         .await
         .unwrap();

@@ -1045,12 +1045,7 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
     let api = format!("http://{}/api/lina", listener.local_addr().unwrap());
     let dsn = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(dsn, 2).await.unwrap();
-    let owner = lina_core::serve::Owner {
-        agents: Vec::new(),
-        devices: Vec::new(),
-        login: String::new(),
-        tailscale: "tailscale".into(),
-    };
+    let owner = lina_core::serve::Owner::local();
     let core = lina_core::serve::Core {
         app: None,
         cors: None,
