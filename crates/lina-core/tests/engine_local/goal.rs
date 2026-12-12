@@ -481,7 +481,7 @@ async fn a_turn_the_repeats_end_holds_the_engine_before_the_refused_ask_is_answe
 }
 
 #[tokio::test]
-async fn a_turn_the_repeats_end_from_result_lines_holds_the_engine_before_the_stop() {
+async fn a_turn_the_repeats_end_at_calls_no_gate_saw_holds_the_engine_before_the_stop() {
     let f = fixture("hold_lines").await;
     let ids: Vec<String> = (1..=5).map(|i| format!("u{i}")).collect();
     let calls: Vec<Value> = ids
@@ -492,6 +492,9 @@ async fn a_turn_the_repeats_end_from_result_lines_holds_the_engine_before_the_st
         json!({"type": "message", "id": "t1", "message": {"role": "assistant", "timestamp": 1, "content": calls}}),
     )];
     for id in &ids {
+        frames.push(
+            json!({"type": "unasked", "call": id, "tool": "no_such_tool", "arguments": {"x": 1}}),
+        );
         frames.push(line_frame(json!({"type": "message", "id": format!("l-{id}"), "message": {"role": "toolResult", "toolCallId": id, "toolName": "no_such_tool", "content": [{"type": "text", "text": "unknown tool"}], "isError": true}})));
     }
     let sent = sent_when_repeats_end(&f, &frames).await;
