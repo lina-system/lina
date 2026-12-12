@@ -29,7 +29,11 @@ pub struct OutsideSync {
 
 impl OutsideSync {
     /// `None` when neither the address nor the repositories are named: the forge is copied nowhere.
-    pub fn new(url: Option<&str>, repos: Vec<String>, forge: bool) -> Result<Option<Self>, HalfSync> {
+    pub fn new(
+        url: Option<&str>,
+        repos: Vec<String>,
+        forge: bool,
+    ) -> Result<Option<Self>, HalfSync> {
         match url {
             None if repos.is_empty() => Ok(None),
             Some(url) if forge && !repos.is_empty() && url.contains("{repo}") => Ok(Some(Self {

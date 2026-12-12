@@ -1134,6 +1134,7 @@ async fn prepare_driver(
         cors: None,
         engine,
         forge: None,
+        forge_sync: None,
         goal_driver: true,
         hold: Duration::from_secs(1800),
         home,

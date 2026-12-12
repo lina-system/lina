@@ -304,6 +304,7 @@ async fn serve_core(
         cors: None,
         engine: server::engine(),
         forge: None,
+        forge_sync: None,
         goal_driver: gd,
         hold: Duration::from_secs(1800),
         home,
