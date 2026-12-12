@@ -2,6 +2,7 @@
 
 pub(crate) mod awaiting;
 mod compact;
+pub(crate) mod desk_notice;
 pub mod failure;
 pub(crate) mod frames;
 pub(crate) mod history;
@@ -22,8 +23,8 @@ pub(crate) mod tool_notice;
 
 pub(crate) use notice::notice_reference;
 pub use notice::{
-    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say,
-    notices_owed, notices_read_through,
+    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_desk_saved,
+    notice_read, notice_say, notices_owed, notices_read_through,
 };
 
 use std::path::PathBuf;
