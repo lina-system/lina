@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::response::sse::{KeepAlive, Sse};
 use axum::routing::{delete, get, post};
@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::large_files::{self, Ask, check_or_upload, store_for};
-use super::{App, AppState, JsonRes, Refusal, Res, items};
+use super::{App, AppState, JsonRes, Refusal, Res, etag_hash, items, query, tagged_bytes};
 use crate::goals::drive;
 use crate::goals::tick;
 use crate::goals::{self, Automation, Job, Move, RoutineId};
@@ -35,7 +35,7 @@ use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Delivery, Envelope, Frame};
 use crate::talk::history::History;
 use crate::talk::input::{self, Client, Input, Refused, Sent};
-use crate::talk::references::Scope;
+use crate::talk::references::{self, Scope};
 use crate::talk::steer::Steer;
 use crate::talk::{self, Admission, Opener, Said, Target, Turn};
 
@@ -68,6 +68,11 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents/{agent}/talk", post(talk).layer(limit).get(history))
         .route("/agents/{agent}/talk/stop", post(stop))
+        .route("/agents/{agent}/talk/references", get(references))
+        .route(
+            "/agents/{agent}/talk/messages/{message}/images/{position}",
+            get(picture),
+        )
         .route("/talk/files", post(ask_file))
         .route(
             "/goals/items/{id}/talk",
@@ -492,6 +497,52 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
 
 async fn stopped(mut stops: broadcast::Receiver<AgentId>, agent: AgentId) {
     while stops.recv().await.is_ok_and(|stopped| stopped != agent) {}
+}
+
+/// A message's picture never changes, so the browser may keep it for as long as it keeps an agent's avatar.
+const PICTURE_CACHE: &str = "private, max-age=3600";
+
+async fn picture(
+    State(app): AppState,
+    Path((agent, message, position)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Res {
+    let missing =
+        || Refusal::not_found("unknown_image", "no such picture in this agent's messages");
+    let position = position.parse().map_err(|_| missing())?;
+    let agent = AgentId::new(agent);
+    let picture = talk::picture::of(&app.services.store, &agent, &message, position)
+        .await
+        .map_err(Refusal::store)?
+        .ok_or_else(missing)?;
+    Ok(tagged_bytes(
+        &headers,
+        etag_hash(picture.bytes.as_slice()),
+        picture.media,
+        picture.bytes,
+        Some(PICTURE_CACHE),
+    ))
+}
+
+async fn references(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> JsonRes {
+    let agent = AgentId::new(agent);
+    let (workdir, _) = talk::workspace(&app.services.store, &agent)
+        .await
+        .map_err(Refusal::store)?
+        .ok_or_else(|| Refusal::unknown_agent(&agent))?;
+    let q = query(&uri, "q").unwrap_or_default();
+    let home = app.services.home.clone();
+    let files = match workdir {
+        Some(workdir) => {
+            tokio::task::spawn_blocking(move || references::files(&workdir, &home, &q))
+                .await
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    Ok(Json(
+        json!({"files": files.iter().map(|path| json!({"path": path})).collect::<Vec<_>>()}),
+    ))
 }
 
 async fn history(State(app): AppState, Path(agent): Path<String>) -> JsonRes<History> {

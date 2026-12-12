@@ -527,7 +527,7 @@ async fn a_picture_with_no_text_is_a_message() {
 }
 
 /// Which conversation a model request belongs to: a goal's session has the `plan` tool, the app's chat has not.
-fn session(request: &Request) -> &'static str {
+pub(crate) fn session(request: &Request) -> &'static str {
     let tools = request.body["tools"].as_array();
     if tools.is_some_and(|t| t.iter().any(|x| x["function"]["name"] == "plan")) {
         "goal"
