@@ -216,6 +216,11 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
       "#/runs/first/a%20b/notes.md", `#/runs/${current.run}/a%20b/notes.md`, "https://example.test/pull/7",
     ]);
     expect(results.getByRole("link", { name: "example.test" })).toBeTruthy();
+    for (const [state, id] of [["검증 실패", "first"], ["검증 통과", current.run]]) {
+      const group = within(results.getByRole("group", { name: new RegExp(state) }));
+      expect(group.getByRole("heading").textContent).toContain(task.title);
+      expect(group.getByRole("link", { name: "a b/notes.md" }).getAttribute("href")).toBe(`#/runs/${id}/a%20b/notes.md`);
+    }
   });
 
   test("goal card in chat updates line/done state live and opens attached run file in sidebar", async () => {

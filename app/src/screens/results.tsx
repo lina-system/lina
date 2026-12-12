@@ -5,9 +5,10 @@ import type { Store } from "../data/store";
 import { resultTasks } from "../model/card";
 import { previewOf } from "../model/desk";
 import { href } from "../router";
+import { dateClock } from "../time";
 import { Box, Link, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
-import { REPORT_WORD, W } from "../words";
+import { REPORT_WORD, RUN_STATE_WORD, SEP, W } from "../words";
 import { DeskFileScreen } from "./desk-file";
 import { useAddress, type Content } from "./desk-media";
 
@@ -70,8 +71,18 @@ export function CardResults({ item }: { item: Item }) {
     const task = store.get("item", item.task_id);
     if (task) rows.set(task.id, task);
   }
-  const results = resultTasks(item, [...rows.values()]).flatMap(({ task }) => task.runs.flatMap(runRows));
-  return results.length ? <Box title={W.results} testid="item-results"><ul class="rows">{results}</ul></Box> : null;
+  const groups = resultTasks(item, [...rows.values()]).flatMap(({ title, task }) => task.runs.map((run) => ({
+    id: run.run, label: [title, dateClock(run.at), RUN_STATE_WORD[run.state]].filter(Boolean).join(SEP), files: runRows(run),
+  }))).filter(({ files }) => files.length);
+  if (!groups.length) return null;
+  return <Box title={W.results} testid="item-results">{groups.map(({ id, label, files }) => {
+    const list = <ul class="rows" key={id}>{files}</ul>;
+    if (groups.length === 1) return list;
+    return <div class="result-group" key={id} role="group" aria-labelledby={`results-${id}`}>
+      <h3 class="box-head wrap-line" id={`results-${id}`}>{label}</h3>
+      {list}
+    </div>;
+  })}</Box>;
 }
 
 function galleryRun(store: Store, run: string) {

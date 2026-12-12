@@ -33,7 +33,7 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 ## Sub-features
 
 - `item-head` shows the title, state and time
-- `item-results` lists files by run and name. A task shows its runs, a goal shows its tasks' runs, and a to-do with a task ID shows that task's runs. Each saved web address in `pull_request` shows its site name. An absent address leaves no row.
+- `item-results` lists files by run and name. When several runs have results, each group shows the task title, time, and verification state. A task shows its runs, a goal shows its tasks' runs, and a to-do with a task ID shows that task's runs. Each saved web address in `pull_request` shows its site name. An absent address leaves no row.
 - `item-why` says why the item is
 - `item-follows` links the earlier item
 - `item-check` links the to-do to check
