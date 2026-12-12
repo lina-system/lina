@@ -104,6 +104,9 @@ jobs:
       - name: Store migrations remove no data
         run: python3 scripts/ci/check_migration_data.py --base HEAD^1
 
+      - name: Core domains cross only along the architecture's arrows
+        run: python3 scripts/ci/check_domain_boundaries.py
+
       - name: Released store migrations are immutable
         run: |
           git fetch --no-tags --depth=2 origin 'refs/tags/v*:refs/tags/v*'
