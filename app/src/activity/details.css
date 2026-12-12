@@ -1,0 +1,20 @@
+.worker-activity { display: grid; gap: var(--gap); overflow-wrap: anywhere; }
+.act-status { display: flex; gap: var(--gap); align-items: center; justify-content: space-between; font-weight: 600; }
+.act-status button { flex: none; min-height: var(--hit, var(--row-dense)); color: var(--red-fill); }
+.act { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; color: var(--label); font-size: var(--text-body); line-height: 1.35; }
+.act code, .act pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-small); }
+.act code { min-width: 0; overflow-wrap: anywhere; }
+.act-words { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.act-retry { margin: 0; color: var(--label-2); font-size: var(--text-small); overflow-wrap: anywhere; }
+.act-block { display: flex; flex-direction: column; gap: calc(var(--gap) / 3); padding-top: var(--gap); border-top: var(--line) solid var(--separator); }
+.act-title { margin: 0; color: var(--label-2); font-size: var(--text-small); font-weight: 600; }
+.act-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.act-row { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(68%); column-gap: var(--gap); align-items: baseline; padding: calc(var(--gap) / 3) 0; }
+.act-row.is-failed .act-side, .act-row.is-failed .act-main { color: var(--red-text); }
+.act-main { min-width: 0; overflow-wrap: anywhere; }
+.act-side { color: var(--label-2); font-size: var(--text-small); font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; min-width: 0; }
+.act-sub { grid-column: 1 / -1; min-width: 0; color: var(--label-2); font-size: var(--text-small); overflow-wrap: anywhere; }
+.act-link { color: var(--accent); }
+.act-raw { padding-top: var(--gap); border-top: var(--line) solid var(--separator); }
+.act-raw > summary { min-height: var(--hit, var(--row-dense)); color: var(--label-2); font-size: var(--text-small); font-weight: 600; cursor: pointer; }
+.act-tail { grid-column: 1 / -1; max-height: 160px; margin: calc(var(--gap) / 3) 0 0; padding: calc(var(--gap) / 2) calc(var(--inset) / 2); overflow: auto; border-radius: var(--r-ctl); background: var(--fill); color: var(--label-2); white-space: pre-wrap; overflow-wrap: anywhere; }

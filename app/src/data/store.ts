@@ -45,6 +45,7 @@ export class Store {
   private keptAt: { readonly cursor: string; readonly version: number } | null = null;
   private refused = false;
   private readonly talks = new Map<string, number>();
+  private readonly runListeners = new Set<(ids?: ReadonlySet<string>) => void>();
   private readonly reportEvents = new Map<string, number>();
   private reportResyncs = 0; private talkResyncs = 0; private talkTails = 0;
   private reading: Promise<void> = Promise.resolve();
@@ -115,6 +116,12 @@ export class Store {
   talkChanges = (agent: string) => (this.talks.get(agent) ?? 0) + this.talkResyncs;
   talkWindowChanges = (agent: string) => this.talkChanges(agent) + this.talkTails;
   reportChanges = (id: string) => (this.reportEvents.get(id) ?? 0) + this.reportResyncs;
+  watchRun(run: string, read: () => void): () => void {
+    const listener = (ids?: ReadonlySet<string>) => { if (!ids || ids.has(run)) read(); };
+    this.runListeners.add(listener);
+    return () => this.runListeners.delete(listener);
+  }
+  runsChanged(ids?: ReadonlySet<string>): void { for (const listener of this.runListeners) listener(ids); }
   talkTailed(): void { this.talkTails += 1; this.notify(); }
   reportsChanged(ids?: readonly string[]): void { if (!ids) this.reportResyncs += 1; else for (const id of ids) this.reportEvents.set(id, (this.reportEvents.get(id) ?? 0) + 1); this.notify(); }
   talkChanged(agents?: readonly string[]): void { if (!agents) this.talkResyncs += 1; else for (const a of agents) this.talks.set(a, (this.talks.get(a) ?? 0) + 1); this.notify(); }

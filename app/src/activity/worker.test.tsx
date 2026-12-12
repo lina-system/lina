@@ -1,0 +1,224 @@
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { afterEach, expect, test, vi } from "vitest";
+import type { ChangeEvent, TaskItem } from "../api/client";
+import { HttpSource } from "../data/http-source";
+import type { ChangeHandlers } from "../data/source";
+import { Store } from "../data/store";
+import { SyntheticSource } from "../data/synthetic-source";
+import { latestRun } from "../model/items";
+import { openApp, settle } from "../test/helpers";
+import { RUN_STATE_WORD, W } from "../words";
+import { ActivityDetails } from "./Details";
+import { activityBatch, appendActivity, type ActivityLine } from "./lines";
+import { WorkerActivity } from "./WorkerActivity";
+import css from "./details.css?raw";
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+const at = 1_800_000_000;
+const text = (seq: number, text: string, message = "m1"): ActivityLine => ({ seq, kind: "text", at, data: { message, text } });
+const batch = (...data: ActivityLine[]) => ({ kind: "data" as const, data, at });
+function deferredBatch() {
+  let resolve!: (value: ReturnType<typeof batch>) => void;
+  const promise = new Promise<ReturnType<typeof batch>>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+function scene() {
+  const source = new SyntheticSource();
+  const task = source.scene.rows.find((item): item is TaskItem => item.kind === "task" && item.id === "k-101");
+  if (!task) throw new Error("Missing task");
+  task.task.runs.reverse();
+  const run = latestRun(task);
+  run.line = "Reading files";
+  return { source, task, run, store: new Store(source) };
+}
+
+test("a full read and a resumption across gaps keep exactly the last body per message in sequence order", () => {
+  const first = [text(2, "draft"), text(4, "keep", "m2")];
+  const next = [text(11, "updated"), text(16, "final")];
+  expect(appendActivity(first, next)).toEqual([first[1], next[1]]);
+  expect(appendActivity([], [...first, ...next])).toEqual([first[1], next[1]]);
+  expect(activityBatch(next, 4)).toBe(true);
+  expect(activityBatch(next, 11)).toBe(false);
+  expect(activityBatch([...next].reverse(), 4)).toBe(false);
+  expect(activityBatch([{ seq: 1, at, kind: "command", data: { command: "test", tail: 1 } }], 0)).toBe(false);
+});
+
+test("a task follows its latest run, catches a change during the read and resumes on resync and reconnect", async () => {
+  const { source, task, run } = scene();
+  let socket: ChangeHandlers | undefined;
+  vi.spyOn(source, "changes").mockImplementation((since, handlers) => {
+    socket = handlers;
+    if (!since) queueMicrotask(() => handlers.message({ cursor: "a", events: [] }));
+    return { close() {} };
+  });
+  const first = deferredBatch();
+  const cursors: number[] = [];
+  const answers = [first.promise, batch(text(11, "checked")), batch(text(13, "resumed")), batch(text(15, "reconnected"))];
+  vi.spyOn(source, "runActivity").mockImplementation(async (id, after) => {
+    expect(id).toBe(run.run);
+    cursors.push(after);
+    return answers.shift() ?? batch();
+  });
+  const view = await openApp(`#/items/${task.id}`, { source });
+  await waitFor(() => expect(socket).toBeDefined());
+  const region = within(view.getByRole("region", { name: W.runs }));
+  expect(region.getByRole("status").textContent).toContain(run.line);
+  const event: ChangeEvent = { source: "goals", kind: "run", id: run.run, at };
+  await act(async () => {
+    socket?.message({ cursor: "b", events: [event, event] });
+    first.resolve(batch(text(10, "draft")));
+  });
+  await region.findByText("checked");
+  expect(region.queryByText("draft")).toBeNull();
+  await act(async () => {
+    socket?.message({ cursor: "c", events: [{ ...event, id: "other" }, { ...event, kind: "task" }] });
+    await settle();
+  });
+  expect(cursors).toEqual([0, 10]);
+  await act(async () => socket?.message({ cursor: "d", resync: true }));
+  await region.findByText("resumed");
+  await act(async () => socket?.closed(false));
+  await waitFor(() => expect(source.changes).toHaveBeenCalledTimes(2), { timeout: 2500 });
+  await act(async () => socket?.message({ cursor: "e", events: [] }));
+  await region.findByText("reconnected");
+  expect(cursors).toEqual([0, 10, 11, 13]);
+});
+
+test("run changes abort stale reads and drop previous text, missing and refused runs keep no old activity", async () => {
+  const { task, run, source, store } = scene();
+  const pending = deferredBatch();
+  const reads = vi.spyOn(source, "runActivity").mockReturnValueOnce(pending.promise).mockResolvedValueOnce(batch(text(1, "new run")))
+    .mockResolvedValueOnce({ kind: "missing", at }).mockResolvedValueOnce({ kind: "failed", denied: true, offline: false, at });
+  const view = render(<WorkerActivity task={task} store={store} />);
+  expect(view.queryByRole("button")).toBeNull();
+  task.task.runs = [{ ...run, run: "second" }];
+  view.rerender(<WorkerActivity task={task} store={store} />);
+  await view.findByText("new run");
+  expect(reads.mock.calls[0][2].aborted).toBe(true);
+  expect(reads.mock.calls[1][1]).toBe(0);
+  await act(async () => pending.resolve(batch(text(8, "old run"))));
+  expect(view.queryByText("old run")).toBeNull();
+  await act(async () => store.runsChanged());
+  await view.findByText(W.notFound);
+  expect(view.getByRole("status").textContent).toContain(run.line);
+  expect(view.queryByRole("button")).toBeNull();
+  expect(view.queryByText("new run")).toBeNull();
+  await act(async () => store.runsChanged());
+  await view.findByText(W.appTokenRefused);
+  expect(store.denied).toBe(true);
+  expect(view.queryByRole("button")).toBeNull();
+});
+
+test("a failed last read retries from the same cursor and a refusal clears the result", async () => {
+  const { source, task, store } = scene();
+  const reads = vi.spyOn(source, "runActivity").mockResolvedValueOnce(batch(text(4, "draft")))
+    .mockResolvedValueOnce({ kind: "failed", offline: true, at }).mockResolvedValueOnce(batch(text(8, "complete")))
+    .mockResolvedValueOnce({ kind: "failed", denied: true, offline: false, at });
+  const view = render(<WorkerActivity task={task} store={store} />);
+  await view.findByText("draft");
+  await act(async () => store.runsChanged());
+  await view.findByText(W.readFailed());
+  await view.findByText("complete", {}, { timeout: 2500 });
+  expect(reads.mock.calls.map(([, after]) => after)).toEqual([0, 4, 4]);
+  await act(async () => store.runsChanged());
+  await view.findByText(W.appTokenRefused);
+  expect(view.queryByText("complete")).toBeNull();
+});
+
+test("empty runs show just progress and a single stop while running, and no controls when cancelled", async () => {
+  const { source, task, run } = scene();
+  const stop = vi.spyOn(source, "cancelRun");
+  const view = await openApp(`#/items/${task.id}`, { source });
+  const activity = view.getByRole("region", { name: W.runs });
+  const region = within(activity);
+  expect(await region.findAllByRole("button")).toHaveLength(1);
+  expect(activity.querySelector("details, ul")).toBeNull();
+  fireEvent.click(region.getByRole("button", { name: W.talkStop }));
+  await waitFor(() => expect(region.queryByRole("button")).toBeNull());
+  expect(stop).toHaveBeenCalledExactlyOnceWith(run.run);
+  expect(region.getByRole("status").textContent).toContain(RUN_STATE_WORD.cancelled);
+});
+
+test("activity reads and stop use the app token, a fresh cursor request and the run's own URL", async () => {
+  const requests: Request[] = [];
+  const source = new HttpSource("web", { token: () => "fixture", fetch: async (url, init) => {
+    const request = new Request(new URL(String(url), "https://example.org"), init);
+    requests.push(request);
+    if (request.method === "POST") return new Response(null, { status: 204 });
+    if (requests.length === 2) return new Response(null, { status: 403 });
+    return Response.json([text(12, "done")], { headers: { ETag: "sample" } });
+  } });
+  const signal = new AbortController().signal;
+  expect(await source.runActivity("a/b", 10, signal)).toMatchObject({ kind: "data", data: [text(12, "done")] });
+  expect(await source.runActivity("a/b", 10, signal)).toMatchObject({ kind: "failed", denied: true });
+  const fixture = scene();
+  const transport = vi.spyOn(fixture.source, "cancelRun").mockImplementation(source.cancelRun);
+  fixture.run.run = "a/b";
+  const view = render(<WorkerActivity store={fixture.store} task={fixture.task} />);
+  fireEvent.click(await view.findByRole("button", { name: W.talkStop }));
+  await waitFor(() => expect(transport).toHaveBeenCalledExactlyOnceWith("a/b"));
+  expect(requests[2].body).toBeNull();
+  expect(new URL(requests[2].url).searchParams.has("retry_silent")).toBe(false);
+  expect(requests.map((r) => [r.method, r.url.replace("https://example.org", "")])).toEqual([
+    ["GET", "/api/lina/runs/a%2Fb/activity?after=10"], ["GET", "/api/lina/runs/a%2Fb/activity?after=10"], ["POST", "/api/lina/runs/a%2Fb/cancel"],
+  ]);
+  for (const request of requests) {
+    expect(request.headers.get("X-Lina-Token")).toBe("fixture");
+    expect(request.headers.has("If-None-Match")).toBe(false);
+  }
+});
+
+test("the last usage per model, sources and proof are visible with raw output folded and unsafe addresses inert", () => {
+  const { run } = scene();
+  const lines: ActivityLine[] = [
+    { seq: 1, at, kind: "step", data: { id: "a", name: "Inspect", phase: "start", failed: null, intent: "Check totals" } },
+    { seq: 2, at, kind: "usage", data: { model: "small", tokens: 20 } },
+    { seq: 3, at, kind: "usage", data: { model: "small", tokens: 70 } },
+    { seq: 4, at, kind: "source", data: { title: "Source", address: "https://example.org/data", read_at: at } },
+    { seq: 5, at, kind: "command", data: { command: "check", exit_code: 0, tail: ["last line"] } },
+    { seq: 6, at, kind: "end", data: { branch: "topic", pull_request: "javascript:void(0)", files: ["result.txt"], pictures: ["proof.png"], numbers: [{ value: "11", source: "totals" }] } },
+  ];
+  const view = render(<ActivityDetails run={run} lines={lines} />);
+  expect(view.getByRole("link").getAttribute("href")).toBe("https://example.org/data");
+  expect(view.getByText("last line").closest("details")?.open).toBe(false);
+  expect(view.getByText(/^70 /)).toBeTruthy();
+  expect(view.queryByText(/^20 /)).toBeNull();
+  for (const value of ["topic", "result.txt", "proof.png", "totals"]) expect(view.getByText(value)).toBeTruthy();
+});
+
+test("retries require an agent ID and show each reason with the requested model ID", () => {
+  const { run } = scene();
+  const agent = (seq: number, id: string, state: "start" | "failed"): ActivityLine => ({ seq, at, kind: "subagent", data: { id, agent: `editor ${id}`, model: `model ${id}`, state, tokens: 1 } });
+  const lines: ActivityLine[] = [
+    agent(1, "1", "start"), agent(2, "2", "start"), agent(3, "3", "start"),
+    { seq: 4, at, kind: "retry", data: { id: "1", from: "a", to: "b", reason: "check_failed" } },
+    { seq: 5, at, kind: "retry", data: { id: "1", from: "b", to: "c", reason: "unavailable" } },
+    { seq: 6, at, kind: "retry", data: { id: "2", from: "c", to: "d", reason: "check_failed" } },
+    { seq: 7, at, kind: "retry", data: { id: "3", from: "b", to: "d", reason: "low_confidence" } },
+    { seq: 8, at, kind: "subagent", data: { id: "2", agent: "editor 2", state: "end", model: "requested-id", tokens: 34 } },
+    agent(9, "3", "failed"),
+  ];
+  expect(activityBatch(lines, 0)).toBe(true);
+  const retry = { from: "a", to: "b", reason: "unavailable" };
+  for (const data of [retry, { ...retry, id: 1 }, { ...retry, id: "1", reason: "timeout" }]) {
+    expect(activityBatch([{ seq: 1, at, kind: "retry", data }], 0)).toBe(false);
+  }
+  const view = render(<ActivityDetails run={run} lines={lines} />);
+  for (const value of ["editor 1 · a → b · 검사 실패", "editor 1 · b → c · 모델 사용 불가", "editor 2 · c → d · 검사 실패", "editor 3 · b → d · 확신 부족"]) {
+    expect(view.container.textContent).toContain(value);
+  }
+  for (const value of ["진행 중 · 요청 모델 model 1", "완료 · 요청 모델 requested-id", "실패 · 요청 모델 model 3"]) expect(view.getByText(value)).toBeTruthy();
+  expect(view.queryByText(/model 2/)).toBeNull();
+});
+
+test("activity corners use shared radius tokens", () => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css);
+  for (const rule of sheet.cssRules) {
+    if (!(rule instanceof CSSStyleRule)) continue;
+    for (const property of Array.from(rule.style).filter((name) => name.endsWith("radius"))) {
+      expect(rule.style.getPropertyValue(property)).toMatch(/^var\(--r-(row|ctl|box|bubble)\)$/);
+    }
+  }
+});

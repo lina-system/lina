@@ -7,6 +7,7 @@ import {
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
   type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
 } from "../api/client";
+import { activityBatch, type ActivityLine } from "../activity/lines";
 import { pointerSize } from "../model/desk";
 import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
@@ -145,8 +146,17 @@ export class HttpSource implements Source {
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });
   private freshGet<T>(url: string): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url); }
 
-  async stopAgentTalk(agent: string): Promise<WriteResult<null>> {
-    const res = await this.request(agentTalkStopPath(agent), { method: "POST", accept: "application/json", keepalive: true });
+  async runActivity(run: string, after: number, signal: AbortSignal): Promise<ReadResult<ActivityLine[]>> {
+    const result = await this.get<unknown>(`${BOARD_BASE}/runs/${encodeURIComponent(run)}/activity?after=${after}`, signal, false);
+    if (result.kind !== "data") return result;
+    return activityBatch(result.data, after) ? { ...result, data: result.data } : { kind: "failed", at: result.at, offline: false };
+  }
+
+  cancelRun = (run: string) => this.postEmpty(`${BOARD_BASE}/runs/${encodeURIComponent(run)}/cancel`);
+  stopAgentTalk = (agent: string) => this.postEmpty(agentTalkStopPath(agent));
+
+  private async postEmpty(path: string): Promise<WriteResult<null>> {
+    const res = await this.request(path, { method: "POST", accept: "application/json", keepalive: true });
     if ("err" in res) return res.err;
     if (res.response.status === 204) return { ok: true, data: null };
     return { ok: false, status: res.response.ok ? 0 : res.response.status, detail: (await readJsonError(res.response)).detail };
