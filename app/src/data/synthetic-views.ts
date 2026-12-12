@@ -29,11 +29,13 @@ const placeOf = (def: ViewDefinition): DeskRef => {
 
 export class SyntheticViews {
   readonly edits: ViewEdit[] = [];
-  private readonly answered = new Map<string, ViewEditResult>();
+  private readonly answered = new Map<string, { source: string; answer: ViewEditResult }>();
   private readonly kept = new Map<string, { definition: ViewDefinition; data: Record<string, SourceData>; can: Can }>();
   private n = 0;
   /** How many of the next answers are lost on the way back, after the core has written. */
   lose = 0;
+  /** How many of the next requests are lost on the way there, before the core sees them. */
+  drop = 0;
   /** Edits wait on this before the core looks at them. */
   hold: Promise<void> | null = null;
 
@@ -51,7 +53,21 @@ export class SyntheticViews {
 
   async open(id: string): Promise<ViewOpen> {
     const v = this.kept.get(id);
-    return v ? { ok: true, view: { definition: v.definition, version: "v1:def", at: placeOf(v.definition), sources: v.data, can: { revise: false, sources: v.can } } } : { ok: false, code: "unknown_view" };
+    return v ? { ok: true, view: { definition: v.definition, version: "v1:def", at: placeOf(v.definition), sources: { ...v.data }, can: { revise: false, sources: structuredClone(v.can) } } } : { ok: false, code: "unknown_view" };
+  }
+
+  /** The source's file deleted and made again: new records, a new version, and no memory of requests made to the old one. */
+  recreate(id: string, source: string, records: ViewRecord[]): void {
+    const v = this.kept.get(id)!;
+    v.data = { ...v.data, [source]: { state: "ok", version: `v2:${source}:${(this.n += 1)}`, records } };
+    for (const [request, a] of this.answered) if (a.source === source) this.answered.delete(request);
+  }
+
+  /** The owner takes back what this caller may do with a source. */
+  revoke(id: string, source: string, left: ("read" | Action)[] = []): void {
+    const v = this.kept.get(id)!;
+    v.can[source] = left;
+    if (!left.includes("read")) v.data = { ...v.data, [source]: { state: "denied" } };
   }
 
   /** A write by someone else: another device, another agent. */
@@ -69,8 +85,9 @@ export class SyntheticViews {
 
   async edit(e: ViewEdit): Promise<ViewEditResult> {
     if (this.hold) await this.hold;
+    if (this.drop > 0) { this.drop -= 1; throw new Error("request lost"); }
     const first = this.answered.get(e.request_id);
-    if (first) return first;
+    if (first) return first.answer;
     this.edits.push(e);
     const v = this.kept.get(e.id), verb = Object.keys(e.change)[0] as Action;
     let r: ViewEditResult;
@@ -82,7 +99,7 @@ export class SyntheticViews {
       else if ((now.version ?? "") !== e.base) r = { ok: false, code: "conflict", source: e.source, current: { version: now.version ?? "", records: (now.records ?? []) as ViewRecord[] } };
       else { const record = this.apply(e.id, e.source, e.change), after = v.data[e.source]; r = { ok: true, version: after.version ?? "", record }; }
     }
-    this.answered.set(e.request_id, r);
+    this.answered.set(e.request_id, { source: e.source, answer: r });
     if (this.lose > 0) { this.lose -= 1; throw new Error("answer lost"); }
     return r;
   }

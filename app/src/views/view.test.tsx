@@ -174,6 +174,61 @@ describe("a choice is one value of the one record, moved by one set", () => {
     expect(new Set(core.edits.map((e) => e.request_id)).size).toBe(2);
   });
 
+  test("a pick lost on the way, its source then made again: sent again as it was, it meets the new file as a conflict", async () => {
+    const core = compareCore();
+    await opened(core, COMPARE);
+    core.drop = 1;
+    fireEvent.click(within(part("pick")).getByRole("button", { name: "1" }));
+    await waitFor(() => expect(within(part("pick")).getByRole("alert").textContent).toBe(VIEW_WORD.saveFailed));
+    core.recreate(COMPARE.id, "pick", [{ id: "one", chosen: "f_c3" }]);
+    await act(async () => cleanup());
+    await opened(core, COMPARE);
+    expect(chips("pick")).toEqual(["1~", "2", "3*~"]);
+    fireEvent.click(within(part("pick")).getByRole("button", { name: "1" }));
+    await waitFor(() => expect(within(part("pick")).getByRole("alert").textContent).toBe(VIEW_WORD.conflict));
+    expect(core.edits).toHaveLength(1);
+    expect(core.edits[0]).toMatchObject({ base: "v1:pick:0", change: { set: { record: "one", values: { chosen: "f_a1" } } } });
+    expect(records(core, COMPARE.id, "pick")).toEqual([{ id: "one", chosen: "f_c3" }]);
+    expect(chips("pick")).toEqual(["1~", "2", "3*~"]);
+    // Only a new tap, over what the new file holds, moves it.
+    fireEvent.click(within(part("pick")).getByRole("button", { name: "1" }));
+    await waitFor(() => expect(chips("pick")).toEqual(["1*", "2", "3"]));
+    expect(core.edits[1].base).toMatch(/^v2:pick:/);
+    expect(core.edits[1].request_id).not.toBe(core.edits[0].request_id);
+  });
+
+  test("a pick written but its answer lost, then moved by another device: sent again, the screen shows what the core has", async () => {
+    const core = compareCore();
+    await opened(core, COMPARE);
+    core.lose = 1;
+    fireEvent.click(within(part("pick")).getByRole("button", { name: "1" }));
+    await waitFor(() => expect(within(part("pick")).getByRole("alert").textContent).toBe(VIEW_WORD.saveFailed));
+    core.other(COMPARE.id, "pick", { set: { record: "one", values: { chosen: "f_c3" } } });
+    await act(async () => cleanup());
+    await opened(core, COMPARE);
+    fireEvent.click(within(part("pick")).getByRole("button", { name: "1" }));
+    await waitFor(() => expect(chips("pick")).toEqual(["1", "2", "3*"]));
+    expect(within(part("pick")).queryByRole("alert")).toBeNull();
+    expect(core.edits).toHaveLength(1);
+  });
+
+  test("access taken back after a lost save: sent again it is refused, the part turns read-only, the typed text stays", async () => {
+    const core = queueCore();
+    await opened(core, QUEUE);
+    core.drop = 1;
+    const form = () => within(part("new_item"));
+    fireEvent.input(form().getByLabelText("What to review"), { target: { value: "Invoice" } });
+    fireEvent.click(form().getByRole("button", { name: VIEW_WORD.add }));
+    await waitFor(() => expect(form().getByRole("alert").textContent).toBe(VIEW_WORD.saveFailed));
+    core.revoke(QUEUE.id, "items", ["read"]);
+    fireEvent.click(form().getByRole("button", { name: VIEW_WORD.add }));
+    await waitFor(() => expect(states()).toContain("new_item:read-only"));
+    expect(form().getByRole("alert").textContent).toBe(VIEW_WORD.noAccess);
+    expect((form().getByLabelText("What to review") as HTMLInputElement).value).toBe("Invoice");
+    expect(form().queryByRole("button", { name: VIEW_WORD.add })).toBeNull();
+    expect(records(core, QUEUE.id, "items")).toHaveLength(0);
+  });
+
   test("several picks are one list, changed by one set each time", async () => {
     const core = new SyntheticViews().put(MANY);
     await opened(core, MANY);

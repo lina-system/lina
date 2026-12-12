@@ -10,13 +10,14 @@ import { CheckIcon } from "../ui/icons";
 import { SEP, VIEW_WORD, W } from "../words";
 import {
   choiceShape, confirmed, SINGLE_RECORD, fieldOf, hiddenSources, itemLabel, linkField, optionOf, partState, rowsOf, shown,
-  type DeskRef, type EditRefusal, type LayoutPart, type PartState, type Row, type SourceData, type ViewChange, type ViewDefinition, type ViewIO, type ViewRead,
+  type DeskRef, type EditRefusal, type LayoutPart, type PartState, type Row, type SourceData, type ViewChange, type ViewDefinition, type ViewEdit, type ViewIO, type ViewRead,
 } from "./view-model";
 
 /** Typed but not saved, per view, part and item, so the same view opened again from a card or the Desk shows it. */
 const DRAFTS = new Map<string, Readonly<Record<string, string>>>();
-/** One request id per pending edit, sent again unchanged after a lost answer so the core writes it once. */
-const PENDING = new Map<string, string>();
+/** An edit whose answer was lost, kept whole: sent again it is the same request (id, source, base and change), so the
+ *  core writes it once, and a source changed or made again since then answers it as a conflict instead of taking it. */
+const PENDING = new Map<string, ViewEdit>();
 const newRequest = () => globalThis.crypto?.randomUUID?.() ?? `r${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 
 type Notice = EditRefusal;
@@ -46,16 +47,35 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
   const draft = (slot: string) => DRAFTS.get(`${id}/${slot}`);
   const setDraft = (slot: string, values: Readonly<Record<string, string>> | null) => { if (values) DRAFTS.set(`${id}/${slot}`, values); else DRAFTS.delete(`${id}/${slot}`); redraw((n) => n + 1); };
 
+  /** The view as the core has it now: its sources and what this caller may still do with them. */
+  async function reread(source: string): Promise<SourceData | null> {
+    const r = await io.open(id).catch(() => null);
+    if (!r?.ok) { if (r) setGone(r.code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone); return null; }
+    setView(r.view);
+    return r.view.sources[source] ?? null;
+  }
+
   async function edit(part: LayoutPart, slot: string, source: string, change: ViewChange, base: SourceData | undefined): Promise<SourceData | null> {
-    const pending = `${id}/${slot}`, request = PENDING.get(pending) ?? newRequest();
+    const pending = `${id}/${slot}`, lost = PENDING.get(pending);
+    const again = lost !== undefined && lost.source === source && JSON.stringify(lost.change) === JSON.stringify(change);
+    const request: ViewEdit = again ? lost : { id, source, base: base?.state === "ok" ? base.version ?? "" : "", request_id: newRequest(), change };
     PENDING.set(pending, request);
     setBusy((b) => new Set(b).add(slot));
-    const r = await io.edit({ id, source, base: base?.state === "ok" ? base.version ?? "" : "", request_id: request, change }).catch(() => ({ ok: false as const, code: "failed" as const }));
+    const r = await io.edit(request).catch(() => ({ ok: false as const, code: "failed" as const }));
     setBusy((b) => { const n = new Set(b); n.delete(slot); return n; });
-    if (r.ok) { PENDING.delete(pending); const next = confirmed(base, change, r); setData(source, next); setNotices((n) => ({ ...n, [part.id]: null })); return next; }
+    if (r.ok) {
+      PENDING.delete(pending);
+      setNotices((n) => ({ ...n, [part.id]: null }));
+      // A request sent again may have been written over data older than the screen shows: read what the core has.
+      const shown = base?.state === "ok" ? base.version ?? "" : "";
+      if (request.base !== shown) return (await reread(source)) ?? { state: "ok", version: r.version, records: [] };
+      const next = confirmed(base, change, r); setData(source, next); return next;
+    }
     if (r.code !== "failed") PENDING.delete(pending);
     if (r.code === "conflict" && r.current) setData(source, { state: "ok", version: r.current.version, records: [...r.current.records] });
     if (r.code === "source_missing") setData(source, { state: "missing" });
+    // Access taken back, a source gone: what the screen may still do comes from the core again, the typed values stay.
+    if (r.code === "not_allowed" || r.code === "source_missing" || r.code === "unknown_view") void reread(source);
     setNotices((n) => ({ ...n, [part.id]: r.code }));
     return null;
   }
