@@ -14,6 +14,7 @@ macro_rules! str_enum {
 }
 
 mod artifact;
+pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
 mod goal;
