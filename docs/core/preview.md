@@ -27,13 +27,13 @@ Only a run whose task asked for it. The goal session sets `needs.preview: true` 
 ## What the page can reach
 
 - Every answer carries `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads`, without `allow-same-origin`. The page runs at an opaque origin: it cannot read the app's stored token, and a call it makes to `/api/lina/*` carries no token and is refused.
-- Every answer also carries `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. Of the run's own headers only `Accept-Ranges`, `Content-Disposition`, `Content-Language`, `Content-Range`, `Content-Type`, `ETag` and `Last-Modified` pass. A `Location` that starts with `/` is put under the address, a relative one is kept, and one that names another origin is dropped. `Set-Cookie`, `Clear-Site-Data`, `Service-Worker-Allowed` and every other header are dropped.
+- Every answer also carries `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. Of the run's own headers only `Accept-Ranges`, `Content-Disposition`, `Content-Language`, `Content-Range`, `Content-Type`, `ETag` and `Last-Modified` pass. A `Location` under the address or a relative one is kept, another one that starts with `/` is put under the address, and one that names another origin is dropped. `Set-Cookie`, `Clear-Site-Data`, `Service-Worker-Allowed` and every other header are dropped.
 - Of the owner's request only `Accept`, `Accept-Language`, `Content-Type`, `If-Modified-Since`, `If-None-Match` and `Range` reach the run. Cookies, `Authorization` and `X-Lina-*` headers never do.
 - The app opens the address in a new tab that cannot reach back to the app.
 
 ## Limits
 
 - A request body is at most 1 MiB, an answer at most 8 MiB, and an answer comes within 30 seconds. A WebSocket or a streamed answer does not pass.
-- The page lives under `/preview/<run>/`, so links from the server's root (`/assets/app.js`) leave the address and are not found. Relative links work, and so does a server started with `LINA_PREVIEW_BASE` as its base path.
+- The run's server gets each request with its whole path, `/preview/<run>/` included, so it serves under `LINA_PREVIEW_BASE`, as the notice says. Links under that base and relative links work. A link from the server's root (`/assets/app.js`) leaves the address and is not found.
 - The run serves on the node's own `127.0.0.1`, in the same environment as the run itself. Runs are host processes today (#163, #111); in a container slot the same port is the slot's own, and the node's gate (#619) holds the rest of the run's traffic. Tests check a host-process run only.
 - Offers live in the core's memory. After a restart of the core, nodes offer again, and earlier addresses are gone.

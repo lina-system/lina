@@ -15,9 +15,10 @@ use super::lina_node;
 use super::server::{self, Core, OWNER_ADDRESS};
 use super::{Harness, LEASE, TaskOpts, eventually};
 
-/// Serves `site/` on the preview port in the background, the way a run starts a dev server, and ends the run when
+/// Serves `site/` on the preview port under `LINA_PREVIEW_BASE` in the background, as the notice asks a run's dev
+/// server to, and ends the run when
 /// `../stop` appears. It never stops the server itself: ending the run must.
-const SERVES: &str = "echo $LINA_PREVIEW_PORT > ../preview.port\necho $LINA_PREVIEW_BASE > ../preview.base\nmkdir site; echo '<p>hello preview</p>' > site/index.html\npython3 -m http.server \"$LINA_PREVIEW_PORT\" --bind 127.0.0.1 --directory site >/dev/null 2>&1 &\nuntil [ -e ../stop ]; do sleep 0.2; done\nprintf 'result: done\\nstands: It was served.\\nnext: Nothing.\\n\\nDone.\\n' > RESULT.md\n";
+const SERVES: &str = "echo $LINA_PREVIEW_PORT > ../preview.port\necho $LINA_PREVIEW_BASE > ../preview.base\nmkdir -p \"site$LINA_PREVIEW_BASE\"; echo '<p>hello preview</p>' > \"site${LINA_PREVIEW_BASE}index.html\"\npython3 -m http.server \"$LINA_PREVIEW_PORT\" --bind 127.0.0.1 --directory site >/dev/null 2>&1 &\nuntil [ -e ../stop ]; do sleep 0.2; done\nprintf 'result: done\\nstands: It was served.\\nnext: Nothing.\\n\\nDone.\\n' > RESULT.md\n";
 /// Serves nothing: the port is left to whoever takes it.
 const IDLES: &str = "echo $LINA_PREVIEW_PORT > ../preview.port\nuntil [ -e ../stop ]; do sleep 0.2; done\nprintf 'result: done\\nstands: Nothing was served.\\nnext: Nothing.\\n\\nDone.\\n' > RESULT.md\n";
 

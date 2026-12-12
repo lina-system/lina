@@ -583,12 +583,13 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
         .find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
 }
 
-/// `/preview/<run>/<rest>` as the run and the path its server sees, query included.
+/// `/preview/<run>/<rest>` as the run and the path its server sees: the whole path, query included, since the run
+/// serves under `LINA_PREVIEW_BASE`, which is that address.
 fn parts(uri: &Uri) -> Option<(Uuid, String)> {
     let rest = uri.path().strip_prefix("/preview/")?;
-    let (run, rest) = rest.split_once('/')?;
+    let (run, _) = rest.split_once('/')?;
     let query = uri.query().map_or_else(String::new, |q| format!("?{q}"));
-    Some((run.parse().ok()?, format!("/{rest}{query}")))
+    Some((run.parse().ok()?, format!("{}{query}", uri.path())))
 }
 
 /// What a closed, unknown or unadmitted address answers alike, so it tells nothing.
@@ -695,9 +696,15 @@ fn answered(answer: Answer, prefix: &str) -> Response {
     guarded(res)
 }
 
-/// A redirect stays inside the address: a path from the server's root is put under it, a relative one is kept as it
-/// is, and one to another origin is dropped.
+/// A redirect stays inside the address: a path under it or a relative one is kept as it is, another path from the
+/// server's root is put under it, and one to another origin is dropped.
 fn moved(location: &str, prefix: &str) -> Option<String> {
+    let under = location
+        .strip_prefix(prefix.trim_end_matches('/'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']));
+    if under {
+        return Some(location.to_owned());
+    }
     if let Some(path) = location.strip_prefix('/') {
         return (!path.starts_with('/') && !path.starts_with('\\'))
             .then(|| format!("{prefix}{path}"));
@@ -893,6 +900,9 @@ mod tests {
     fn a_redirect_never_leaves_the_address() {
         let prefix = "/preview/r/";
         for (location, kept) in [
+            ("/preview/r/x?y=1", Some("/preview/r/x?y=1")),
+            ("/preview/r", Some("/preview/r")),
+            ("/preview/rr/x", Some("/preview/r/preview/rr/x")),
             ("/x?y=1", Some("/preview/r/x?y=1")),
             ("sub/", Some("sub/")),
             ("../up", Some("../up")),
@@ -929,6 +939,9 @@ mod tests {
         let uri: Uri = "/preview/6e2c7d1e-8a4f-4c1a-9a43-6b1f0e7f6f21/a/b.js?v=2"
             .parse()
             .unwrap();
-        assert_eq!(parts(&uri).unwrap().1, "/a/b.js?v=2");
+        assert_eq!(
+            parts(&uri).unwrap().1,
+            "/preview/6e2c7d1e-8a4f-4c1a-9a43-6b1f0e7f6f21/a/b.js?v=2"
+        );
     }
 }
