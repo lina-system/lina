@@ -9,6 +9,8 @@ mod support;
 mod goal;
 #[path = "engine_local/subagent.rs"]
 mod subagent;
+#[path = "engine_local/sweep.rs"]
+mod sweep;
 #[path = "engine_local/turn.rs"]
 mod turn;
 #[path = "engine_local/wire.rs"]

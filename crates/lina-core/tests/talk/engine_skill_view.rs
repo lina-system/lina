@@ -90,6 +90,10 @@ async fn held_nowhere(db: &Database, m: &Magpie, core: &Core) {
     let mut found = Vec::new();
     holding(&core.home, &mut found);
     assert!(found.is_empty(), "{found:?}");
+    // The turn is over and its engine has ended, so no file of the engine's session is left, masked or not.
+    let mut left = Vec::new();
+    files_under(&core.home.join("engine/sessions"), &mut left);
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// Prints the length of `VAR` in the command's shell, then how many times `VAR` is in the
