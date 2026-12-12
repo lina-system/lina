@@ -597,6 +597,8 @@ export interface components {
                 options: string[];
                 reason: string;
                 recommend?: string;
+                /** @description It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal's session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts. */
+                went_ahead: boolean;
             };
         };
         Undone: {
