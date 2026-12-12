@@ -36,7 +36,7 @@ async fn a_question_answered_in_this_conversation_gets_its_answer_back_and_a_new
     ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
     let card = on_person(&core).await.remove(0);
     ans_ok(&core, vs(&card, "id"), json!({"option": "Monday"})).await;
-    until_requests(&m, 4).await;
+    settled(&db, &m, 4).await;
     let again = result(&m, "call_2");
     assert!(
         again.contains("Monday") && !again.contains("\"asked\""),
@@ -78,7 +78,7 @@ async fn a_judgement_or_a_question_about_an_act_is_asked_again_whatever_was_answ
         ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
         let card = on_person(&core).await.remove(0);
         ans_ok(&core, vs(&card, "id"), json!({"option": "Monday"})).await;
-        until_requests(&m, 4).await;
+        settled(&db, &m, 4).await;
         assert!(
             result(&m, "call_2").contains("\"asked\""),
             "{name}: an earlier answer stood in for the gate"
@@ -98,7 +98,7 @@ async fn a_decision_the_person_answered_is_not_opened_again_by_todo_open() {
     ev_end(&say(&core, "Paint the wall.").await, "run.completed done");
     let card = on_person(&core).await.remove(0);
     ans_ok(&core, vs(&card, "id"), json!({"option": "Grey"})).await;
-    until_requests(&m, 4).await;
+    settled(&db, &m, 4).await;
     let again = result(&m, "call_2");
     assert!(again.contains("\"answered\":\"Grey\""), "{again}");
     assert_eq!(
@@ -141,7 +141,7 @@ async fn an_answer_by_default_is_asked_again_and_the_persons_answer_is_given_bac
         .find(|c| vs(c, "title") == DAY)
         .unwrap();
     ans_ok(&core, vs(&card, "id"), json!({"option": "Monday"})).await;
-    until_requests(&m, 7).await;
+    settled(&db, &m, 7).await;
     let again = result(&m, "call_3");
     assert!(again.contains("\"answered\":\"Monday\""), "{again}");
     assert_eq!(cards_for(&db, DAY).await, 2);
@@ -169,7 +169,7 @@ async fn an_answer_given_in_another_conversation_is_not_taken() {
     ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
     let card = on_person(&core).await.remove(0);
     ans_ok(&core, vs(&card, "id"), json!({"option": "Monday"})).await;
-    until_requests(&m, 3).await;
+    settled(&db, &m, 3).await;
     ev_end(&say(&core, "Paint the wall.").await, "run.completed done");
     let card = on_person(&core)
         .await
@@ -177,7 +177,7 @@ async fn an_answer_given_in_another_conversation_is_not_taken() {
         .find(|c| vs(c, "title") == "Pick the paint")
         .unwrap();
     ans_ok(&core, vs(&card, "id"), json!({"option": "Grey"})).await;
-    until_requests(&m, 6).await;
+    settled(&db, &m, 6).await;
     // Both answers move to another conversation of the same agent: the question's key, and the to-do's conversation.
     let (here, there) = (
         vs(&hist(&core).await, "session_id").to_owned(),
@@ -196,7 +196,7 @@ async fn an_answer_given_in_another_conversation_is_not_taken() {
         &say(&core, "Check the day and the paint.").await,
         "run.completed done",
     );
-    until_requests(&m, 9).await;
+    settled(&db, &m, 9).await;
     assert!(
         result(&m, "call_3").contains("\"asked\""),
         "a clarify answer crossed conversations"
