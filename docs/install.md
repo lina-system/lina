@@ -161,6 +161,14 @@ upgrade command with automated rollback is tracked in #554.
    docker exec -i lina-server-db-1 pg_restore -U lina --create --dbname postgres < <backup folder>/<UTC date>/db.dump
    ```
 
+   A server upgraded from `v0.0.1-alpha.1.1` with the hand backup above has its store in `lina-server-db` and its dump
+   in `<backup folder>/db.dump`:
+
+   ```sh
+   docker exec lina-server-db dropdb -U lina --force lina
+   docker exec -i lina-server-db pg_restore -U lina --create --dbname postgres < <backup folder>/db.dump
+   ```
+
    Then run `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous
    release binaries, `skills/`, and `app/`, and start the previous build. A dump taken before store migration `0204` names a
    database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
