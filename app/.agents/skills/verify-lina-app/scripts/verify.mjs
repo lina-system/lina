@@ -520,6 +520,21 @@ const drivers = {
       check(read.G3 === "결정 필요", "the goal waiting on the person reads " + read.G3);
       return JSON.stringify(read);
     });
+    await step("a goal keeps each task's state and shows current work when folded", async () => {
+      await openApp(page, "#/items/G2");
+      const plan = page.getByTestId("goal-plan"), rows = plan.getByTestId("row");
+      await rows.nth(2).waitFor();
+      const states = await rows.getByTestId("state").allTextContents();
+      check(states.join(",") === "진행 중,중단됨,대기", "step states read " + states.join(","));
+      const toggle = plan.getByText("계획", { exact: true });
+      await toggle.click();
+      check(await plan.getByRole("link", { name: /위키: 결제 화면 문서 정리/ }).isVisible(), "current work disappeared");
+      await toggle.click();
+      await rows.nth(1).getByRole("link").click();
+      await page.getByTestId("screen-item").waitFor();
+      check(new URL(page.url()).hash === "#/items/k-103", "the stopped task did not open");
+      return states.join(", ");
+    });
     await step("a goal shows its own line and one way to its agent's chat, no talk box, the same after a reload (lina-app#337, #430)", async () => {
       await openApp(page, "#/items/G1");
       const goal = page.getByTestId("screen-goal");
@@ -538,21 +553,6 @@ const drivers = {
       const after = await read();
       check(JSON.stringify(after) === JSON.stringify(before), "after a reload it reads " + JSON.stringify(after));
       return before.line + " | " + before.way;
-    });
-    await step("a goal keeps each task's state and shows current work when folded", async () => {
-      await openApp(page, "#/items/G2");
-      const plan = page.getByTestId("goal-plan"), rows = plan.getByTestId("row");
-      await rows.nth(2).waitFor();
-      const states = await rows.getByTestId("state").allTextContents();
-      check(states.join(",") === "진행 중,중단됨,대기", "step states read " + states.join(","));
-      const toggle = plan.getByText("계획", { exact: true });
-      await toggle.click();
-      check(await plan.getByRole("link", { name: /위키: 결제 화면 문서 정리/ }).isVisible(), "current work disappeared");
-      await toggle.click();
-      await rows.nth(1).getByRole("link").click();
-      await page.getByTestId("screen-item").waitFor();
-      check(new URL(page.url()).hash === "#/items/k-103", "the stopped task did not open");
-      return states.join(", ");
     });
     await step("an unverified run reads 검증 중, never 완료", async () => {
       await openApp(page, "#/items/k-104");
