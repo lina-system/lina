@@ -251,6 +251,25 @@ pub async fn set(
     Ok(Committed { event })
 }
 
+pub(crate) async fn current_role(
+    tx: &crate::store::Transaction<'_>,
+) -> Result<String, crate::store::StoreError> {
+    let sql = "SELECT role FROM world.agents WHERE agent_id = public.lina_current_agent()";
+    Ok(tx.query_one(sql, &[]).await?.get(0))
+}
+
+pub(crate) async fn requested_model(
+    tx: &crate::store::Transaction<'_>,
+    agent: &str,
+) -> Result<Option<(String, String)>, crate::store::StoreError> {
+    let sql =
+        "SELECT model, reasoning_effort FROM world.agent_list WHERE id = $1 AND model IS NOT NULL";
+    Ok(tx
+        .query_opt(sql, &[&agent])
+        .await?
+        .map(|r| (r.get(0), r.get(1))))
+}
+
 pub async fn list(client: &Client, levels: &Levels) -> Result<(), tokio_postgres::Error> {
     let sql = "SELECT agent_id, model, reasoning_effort FROM world.agents WHERE deleted_at IS NULL ORDER BY agent_id";
     for row in client.query(sql, &[]).await? {

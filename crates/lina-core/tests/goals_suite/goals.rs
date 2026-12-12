@@ -374,6 +374,74 @@ async fn reading_the_record_changes_no_row() {
     eq! { fp().await, before };
 }
 
+#[tokio::test]
+async fn unchanged_retry_asks_once_and_a_note_never_starts_an_attempt() {
+    let r = Rec::new("retry_conditions", 2).await;
+    let goal = r.goal("Review").await;
+    let task = r.t(goal, "Read the draft").await;
+    let machine = r.m("box").await;
+    let first = r.end_q(task, machine).await;
+    assert!(r.chk(first, Check::Rejected("missing evidence")).await);
+    let attempt = async |brief| {
+        let new = goals::NewRun {
+            brief,
+            started_by: goals::StartedBy::Agent,
+            tool: Some("claude"),
+        };
+        sh! { &r.s, |tx| goals::run_queue(tx, task, new).await }
+    };
+    assert_eq!(attempt("go").await, None);
+    assert_eq!(attempt("go").await, None);
+    let cards: i64 = q1! { &r.s, "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND state = 'open'", task.0 };
+    assert_eq!(cards, 1);
+    let second = attempt("Read the new draft").await.unwrap();
+    assert_eq!(r.c(machine, "claude").await.run, second);
+    eq! { sh! { &r.s, |tx| goals::run_note(tx, second, "Read the new draft").await }, goals::Noted::Left };
+    let runs: i64 = q1! { &r.s, "SELECT count(*) FROM goals.runs WHERE task_id = $1", task.0 };
+    assert_eq!(runs, 2);
+    let open: i64 = q1! { &r.s, "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND state = 'open'", task.0 };
+    assert_eq!(open, 0);
+}
+
+#[tokio::test]
+async fn retry_conditions_follow_the_requested_model_kit_repository_and_access() {
+    let r = Rec::new("retry_snapshot", 2).await;
+    let goal = r.goal("Draft").await;
+    let task = r
+        .add(
+            goal,
+            &[NewTask {
+                kind: TaskKind::Code {
+                    repo: "draft".into(),
+                    base: Some("v1".into()),
+                },
+                ..new_task("Review", &[])
+            }],
+        )
+        .await[0];
+    let machine = r.m("box").await;
+    let reject = async || {
+        let run = r.end_q(task, machine).await;
+        assert!(r.chk(run, Check::Rejected("missing proof")).await);
+        assert!(r.q(task, None).await.is_none());
+    };
+    reject().await;
+    r.db.lina_core(&["agent", "set", "alpha", "--model", "revised-model"]);
+    reject().await;
+    for assignment in [
+        "skills = ARRAY['review']",
+        "needs = jsonb_set(needs, '{skills}', '\"v2\"')",
+        "base = 'v2'",
+        "repo = 'revised'",
+        "secrets = '[{\"item\":\"example\",\"field\":\"value\",\"env\":\"EXAMPLE\"}]'::jsonb",
+    ] {
+        ex! { &r.s, &format!("UPDATE goals.tasks SET {assignment} WHERE task_id = $1"), task.0 };
+        reject().await;
+    }
+    let snapshots: i64 = q1! { &r.s, "SELECT count(DISTINCT fingerprint) FROM goals.runs WHERE task_id = $1", task.0 };
+    assert_eq!(snapshots, 7);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Case {
     Queued,
@@ -435,7 +503,13 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
             };
             ok! { r.verd(run, v, "seen").await, "{case:?}" };
         }
-        eq! { (r.rst(run).await, r.q(task, Some(&tool)).await.is_some()), (state.into(), frees), "{case:?}" };
+        let revised = goals::NewRun {
+            brief: "use the revised plan",
+            started_by: goals::StartedBy::Agent,
+            tool: Some(&tool),
+        };
+        let queued = sh! { &r.s, |tx| goals::run_queue(tx, task, revised).await };
+        eq! { (r.rst(run).await, queued.is_some()), (state.into(), frees), "{case:?}" };
     }
 }
 

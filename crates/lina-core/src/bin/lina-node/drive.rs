@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
 use lina_core::goals::node_tools::{Brief, Mode, Tool};
+use lina_core::goals::recovery::{Cause as Failure, classify};
 use lina_core::goals::run_result::RunResult;
 use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
@@ -135,9 +136,6 @@ fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Comman
     Ok(cmd)
 }
 
-static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b429\b|usage[ _-]limit|rate[ _-]limit|too many requests|exceeded your current quota|quota exceeded").unwrap()
-});
 static AT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)reset\w*[^0-9\n]{0,40}(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):?(\d{2}))?").unwrap()
 });
@@ -158,12 +156,20 @@ fn parse_reset_at(found: &Captures) -> Option<i64> {
     Some(date.and_time(time).and_utc().timestamp() - off * 60)
 }
 
-fn reset_limit(text: &str, now: SystemTime) -> Option<i64> {
-    if !LIMIT.is_match(text) {
-        return None;
+fn failure(text: &str, now: SystemTime) -> (Cause, Option<i64>) {
+    match classify(None, text) {
+        Failure::Authentication => (Cause::Authentication, None),
+        Failure::Permission => (Cause::Permission, None),
+        Failure::MissingBinary => (Cause::MissingBinary, None),
+        Failure::Stalled => (Cause::Timeout, None),
+        Failure::Limit => (Cause::Exit, Some(reset_limit(text, now))),
+        Failure::Lost | Failure::Other => (Cause::Exit, None),
     }
+}
+
+fn reset_limit(text: &str, now: SystemTime) -> i64 {
     if let Some(at) = AT.captures(text).and_then(|c| parse_reset_at(&c)) {
-        return Some(at);
+        return at;
     }
     let now_s = now
         .duration_since(UNIX_EPOCH)
@@ -176,7 +182,7 @@ fn reset_limit(text: &str, now: SystemTime) -> Option<i64> {
         };
         c[1].parse::<i64>().ok()?.checked_mul(unit)
     });
-    Some(now_s.saturating_add(wait.unwrap_or(LIMIT_WAIT_SECS)))
+    now_s.saturating_add(wait.unwrap_or(LIMIT_WAIT_SECS))
 }
 
 fn stream_event(line: &[u8]) -> Option<Value> {
@@ -617,14 +623,15 @@ async fn ended(
         Ending::Leak(leak) => report.leak = Some(leak),
         Ending::Exit(code) => {
             let (added, line) = read_tail_and_last(folder, &tool, secrets).await;
-            report.limit_until = (code != Some(0))
-                .then(|| {
-                    added
-                        .as_deref()
-                        .and_then(|t| reset_limit(t, SystemTime::now()))
-                })
-                .flatten();
             report.line = line;
+            if code != Some(0)
+                && let Some(text) = added
+            {
+                (report.cause, report.limit_until) = failure(&text, SystemTime::now());
+                if report.cause != Cause::Exit {
+                    report.line = None;
+                }
+            }
             report.exit_code = code;
         }
         Ending::Wall => {
@@ -824,7 +831,7 @@ mod tests {
             ("commit a429b1c", None),
             ("retry in 5 minutes", None),
         ] {
-            assert_eq!(reset_limit(text, now), expected, "{text}");
+            assert_eq!(failure(text, now).1, expected, "{text}");
         }
     }
 }

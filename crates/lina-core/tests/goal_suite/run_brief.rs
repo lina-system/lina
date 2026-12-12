@@ -99,6 +99,98 @@ async fn reject_and_wake(
 }
 
 #[tokio::test]
+async fn a_retry_uses_the_installed_skills_before_comparing_conditions() {
+    use lina_core::goals::run_skills::{self, Folder};
+
+    for change in ["repaired", "revoked", "unreadable"] {
+        let name = format!("retry_skill_{change}");
+        let (db, s) = store(&name).await;
+        let (_, token) = invite_join(&s, "box").await;
+        let home = temp_dir(&name);
+        let root = home.join("skills");
+        let dir = root.join("review");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("SKILL.md");
+        fs::write(&file, "---\nname: review\n---\nRead the draft.").unwrap();
+        let mut spec = task("Review", other(), "Review the draft.", &["review"]);
+        let kit = Folder::read(&root)
+            .unwrap()
+            .gather(&spec.skills, |_, _| true)
+            .unwrap();
+        spec.needs.own.steady = true;
+        spec.needs = run_skills::join(&spec.needs.own, spec.tool.as_deref(), &kit).unwrap();
+        let (_, conv, tasks) = open_goal(&s, "alpha", "Review", "Check the draft", &[spec]).await;
+        let retry = if change == "repaired" {
+            ver(1, "retry", "Check the installed skill.")
+        } else {
+            call(
+                "verify",
+                json!({"task": 1, "verdict": "retry", "note": "The list changed.", "brief": "Review the second draft."}),
+            )
+        };
+        let m = keyed(vec![
+            ("goal", retry),
+            ("goal", text("I checked the skill.")),
+            ("goal", ver(1, "retry", "Try once more.")),
+            ("goal", text("Waiting for input.")),
+        ]);
+        let core = driver_home(&db, &m, &home);
+        let runner = Runner::new(&core, &token);
+        let first = runner.take().await;
+        match change {
+            "repaired" => fs::write(
+                &file,
+                "---\nname: review\nneeds:\n  memory: 128\n---\nRead the revised draft.",
+            )
+            .unwrap(),
+            "revoked" => fs::write(
+                &file,
+                "---\nname: review\nroles: [another_role]\n---\nRead the draft.",
+            )
+            .unwrap(),
+            _ => {
+                fs::rename(&root, home.join("previous")).unwrap();
+                fs::write(&root, "not a directory").unwrap();
+            }
+        }
+        runner.exit(&first, "unreadable result").await;
+        answered(&m, &s, conv, 2).await;
+        let attempts = runs(&s, tasks[0]).await;
+        if change == "repaired" {
+            assert_eq!(attempts.len(), 2, "a repaired skill changes the conditions");
+            let versions: Vec<String> = col1(&s, "SELECT fingerprint->>'version' FROM goals.runs WHERE task_id = $1 ORDER BY attempt", &[&tasks[0].0]).await;
+            assert_eq!(
+                versions,
+                [kit.version, Folder::read(&root).unwrap().version]
+            );
+            let needs: Value = q1::<String>(
+                &s,
+                "SELECT (needs->'joined')::text FROM goals.tasks WHERE task_id = $1",
+                &[&tasks[0].0],
+            )
+            .await
+            .parse()
+            .unwrap();
+            assert_eq!(needs["steady"], true);
+            assert_eq!(needs["memory"], 128);
+            runner.take_exit("unreadable result").await;
+            answered(&m, &s, conv, 4).await;
+            assert_eq!(runs(&s, tasks[0]).await.len(), 2);
+            let cards: i64 = q1(
+                &s,
+                "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND state = 'open'",
+                &[&tasks[0].0],
+            )
+            .await;
+            assert_eq!(cards, 1);
+        } else {
+            assert_eq!(attempts.len(), 1, "{change}");
+            assert!(runner.poll().await.is_none(), "{change}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
     let (db, s) = store("brief_rules").await;
     let (_, tok) = invite_join(&s, "box").await;

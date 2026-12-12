@@ -109,7 +109,7 @@ components:
       required: [claim, cause, exit_code, result, head]
       properties:
         claim: {type: string, format: uuid}
-        cause: {type: string, enum: [exit, timeout, stopped]}
+        cause: {type: string, enum: [exit, timeout, stopped, authentication, permission, missing_binary]}
         exit_code: {type: integer, nullable: true}
         result: {type: string, nullable: true}
         head: {type: string, nullable: true}

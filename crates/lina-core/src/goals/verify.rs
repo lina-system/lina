@@ -26,6 +26,12 @@ pub fn check(
     text: Option<&str>,
     uploaded: &[String],
 ) -> Option<Found> {
+    if matches!(
+        ended,
+        "authentication" | "permission denied" | "executable not found"
+    ) {
+        return Some(Found::Unverified(ended.to_owned()));
+    }
     let run_result = text.and_then(RunResult::parse);
     if let Some(rr) = run_result.as_ref().filter(|r| r.result == Outcome::Blocked) {
         let msg = if rr.needs.is_empty() {

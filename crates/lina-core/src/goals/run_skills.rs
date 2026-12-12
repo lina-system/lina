@@ -76,6 +76,19 @@ impl Folder {
         })
     }
 
+    pub(crate) fn requirements(
+        &self,
+        names: &[String],
+        role: &str,
+        own: &Needs,
+        tool: Option<&str>,
+    ) -> Result<TaskNeeds, String> {
+        let selected = self
+            .gather(names, |_, text| crate::skills::role_may_start(text, role))
+            .map_err(|error| error.to_string())?;
+        join(own, tool, &selected)
+    }
+
     /// Breadth-first closure of `names` and their `related_skills`, checking `may_start` on every skill.
     pub fn gather(
         &self,

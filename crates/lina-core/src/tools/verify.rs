@@ -1,5 +1,7 @@
 //! verify: records the goal session's verdict on an unverified run or retries the task.
 
+use std::path::Path;
+
 use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, goal_task, parse_args};
 use crate::events;
 use crate::goals::drive::{self, LIMITS, Rejected};
@@ -14,8 +16,7 @@ const UNVERIFIED: &str =
     "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state = 'unverified'";
 const ATTEMPTS: &str = "SELECT count(*) FROM goals.runs WHERE task_id = $1 AND cause <> 'lost'";
 const TASK: &str = "SELECT brief, tool FROM goals.tasks WHERE task_id = $1";
-const LAST: &str =
-    "SELECT state, cause, result FROM goals.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
+const LAST: &str = "SELECT state, cause, result, verified_by = 'core' FROM goals.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -48,15 +49,20 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Step::Goal,
         Some(BUDGET),
         |args| format!("task {} {}", args["task"], args["verdict"].as_str().unwrap_or_default()),
-        Ctx::new(needs),
-        |ctx, args, _| async move {
+        (Ctx::new(needs), needs.services.home.clone()),
+        |(ctx, home), args, _| async move {
             let arguments = parse_args::<Arguments>("verify", args)?;
-            Ok(ctx.tx(async |tx| verify(tx, &ctx, &arguments).await).await)
+            Ok(ctx.tx(async |tx| verify(tx, &ctx, &arguments, &home).await).await)
         },
     );
 }
 
-async fn verify(tx: &Transaction<'_>, ctx: &Ctx, args: &Arguments) -> Result<Value, ToolErr> {
+async fn verify(
+    tx: &Transaction<'_>,
+    ctx: &Ctx,
+    args: &Arguments,
+    home: &Path,
+) -> Result<Value, ToolErr> {
     let n = args.task;
     let goal = conv_goal(tx, ctx.conv).await?;
     let task = goal_task(tx, goal.id, n).await?;
@@ -67,7 +73,7 @@ async fn verify(tx: &Transaction<'_>, ctx: &Ctx, args: &Arguments) -> Result<Val
     let verdict = match args.verdict {
         Verdict::Accept => goals::Verdict::Accepted,
         Verdict::Reject => goals::Verdict::Rejected,
-        Verdict::Retry => return retry(tx, ctx, &goal, task, unverified, args).await,
+        Verdict::Retry => return retry(tx, ctx, &goal, task, unverified, args, home).await,
     };
     let verified = match unverified {
         Some(run) => goals::run_verdict(tx, run, &ctx.agent, verdict, &args.note).await?,
@@ -90,6 +96,7 @@ async fn retry(
     task: TaskId,
     unverified: Option<RunId>,
     args: &Arguments,
+    home: &Path,
 ) -> Result<Value, ToolErr> {
     // Share the driver lock so the live-run count stays valid until commit.
     tx.execute(events::LOCK, &[]).await?;
@@ -118,19 +125,33 @@ async fn retry(
     );
     let rej = last.as_ref().filter(|l| l.get::<_, &str>(0) == "rejected");
     let rejected = rej.map(|l| Rejected {
+        by_core: l.get(3),
         cause: l.get(1),
         result: l.get(2),
     });
-    let raw = args.brief.as_deref().unwrap_or(row.get(0));
-    let brief = drive::brief(tx, task, raw, rejected).await?;
     let new = NewRun {
-        brief: &brief,
+        brief: args.brief.as_deref().unwrap_or(row.get(0)),
         started_by: StartedBy::Agent,
         tool: row.get(1),
     };
-    let msg =
-        format!("task {n} has a run on its way, is handed to an agent or is no longer planned");
-    ensure!(goals::run_queue(tx, task, new).await?.is_some(), msg);
+    match drive::attempt(tx, goal, task, new, rejected, home).await? {
+        goals::Admission::Queued(_) => {}
+        goals::Admission::Unchanged(_) => {
+            return Ok(
+                json!({"not_queued": n, "reason": "unchanged_conditions", "waiting_for_input": true}),
+            );
+        }
+        goals::Admission::SkillsUnavailable => {
+            return super::refuse(format!(
+                "task {n} cannot use its current skills. Check the files and the agent's role before retrying."
+            ));
+        }
+        goals::Admission::Unavailable => {
+            return super::refuse(format!(
+                "task {n} has a run on its way, is handed to an agent or is no longer planned"
+            ));
+        }
+    }
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;
     }

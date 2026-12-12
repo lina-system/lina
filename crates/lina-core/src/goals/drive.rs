@@ -2,6 +2,7 @@
 //! and admits session turns and post-commit sentence requests (`phrase`, `tell`).
 
 use std::fmt::Write;
+use std::path::Path;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -11,6 +12,7 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::goals::end;
+use crate::goals::run::{Admission, queue_attempt};
 use crate::goals::session::{self, Goal};
 use crate::goals::verify;
 use crate::goals::{self, GoalId, NewRun, NewTodo, OpenedBy, Reading, StartedBy, TaskId, TodoId};
@@ -57,7 +59,8 @@ const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || coalesce(answer, recomme
     AND (state = 'done' AND answer IS NOT NULL
         OR state = 'open' AND goals.went_ahead(w.todo_id))
     ORDER BY created_at, todo_id";
-const SKILLS: &str = "SELECT skills FROM goals.tasks WHERE task_id = $1";
+const SKILLS: &str = "SELECT skills, needs FROM goals.tasks t WHERE task_id = $1
+    AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking','unverified'))";
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
 
@@ -101,6 +104,7 @@ pub(crate) const LIMITS: Limits = Limits {
 };
 
 pub(crate) struct Rejected<'a> {
+    pub by_core: bool,
     pub cause: &'a str,
     pub result: Option<&'a str>,
 }
@@ -144,26 +148,19 @@ pub(crate) async fn scoped_ok(
     or_report(store.scoped(agent, work).await);
 }
 
-pub(crate) async fn brief(
+async fn brief(
     tx: &Transaction<'_>,
     task: TaskId,
     base: &str,
-    rejected: Option<Rejected<'_>>,
+    skills: &[String],
 ) -> Result<String, StoreError> {
     let mut brief = base.to_owned();
     let answers = session::texts(&tx.query(ANSWERS, &[&task.0]).await?);
     if !answers.is_empty() {
         let _ = write!(brief, "{BRIEF_ANSWERS}{}", answers.join("\n"));
     }
-    let skills: Vec<String> = tx.query_one(SKILLS, &[&task.0]).await?.get(0);
     if !skills.is_empty() {
         let _ = write!(brief, "{BRIEF_SKILLS}{}", skills.join(", "));
-    }
-    if let Some(rej) = rejected {
-        let _ = write!(brief, "{BRIEF_REJECTED}{}", rej.cause);
-        if let Some(res) = rej.result {
-            let _ = write!(brief, "\n\nIts result:\n{res}");
-        }
     }
     Ok(brief)
 }
@@ -316,8 +313,8 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
     .await;
 }
 
-/// `desk`: the core commits the files of runs to a forge, so a goal's end waits for them (`end::admit`).
-pub async fn pass(store: &Store, desk: bool) -> (Vec<Turn>, Vec<Say>) {
+pub async fn pass(services: &Services) -> (Vec<Turn>, Vec<Say>) {
+    let store = &services.store;
     verify::drive(store).await;
     let now = SystemTime::now().into();
     let went = go_ahead(store, now).await;
@@ -334,17 +331,21 @@ pub async fn pass(store: &Store, desk: bool) -> (Vec<Turn>, Vec<Say>) {
     .await;
     let (mut turns, mut says) = (went, Vec::new());
     for goal in &goals {
-        match scoped_or(store, &goal.agent, async |tx| drive(tx, goal).await).await {
+        match scoped_or(store, &goal.agent, async |tx| {
+            drive(tx, goal, &services.home).await
+        })
+        .await
+        {
             Driven::Turn(t) => turns.push(t),
             Driven::Say(s) => says.push(s),
             Driven::None => {}
         }
     }
-    turns.extend(end::admit(store, desk).await);
+    turns.extend(end::admit(store, services.forge.is_some()).await);
     (turns, says)
 }
 
-async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> {
+async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven, StoreError> {
     // Take events::LOCK before any read so concurrent core rejections/resumes cannot race this pass.
     tx.execute(events::LOCK, &[]).await?;
     let Some(row) = talk::agent(tx, &goal.agent).await? else {
@@ -405,16 +406,19 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
             break;
         }
         let rej = Rejected {
+            by_core: true,
             cause: r.get(3),
             result: r.get(4),
         };
         live += i64::from(
             queue(
                 tx,
+                goal,
                 &r,
                 follow_base(r.get(1), r.get(5)),
                 StartedBy::Rule,
                 Some(rej),
+                home,
             )
             .await?,
         );
@@ -423,7 +427,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
         if live >= LIMITS.live {
             break;
         }
-        live += i64::from(queue(tx, &r, r.get(1), StartedBy::Plan, None).await?);
+        live += i64::from(queue(tx, goal, &r, r.get(1), StartedBy::Plan, None, home).await?);
     }
     let stand = goals::stand(tx, goal.id)
         .await?
@@ -477,24 +481,74 @@ async fn stuck(tx: &Transaction<'_>, goal: &Goal, row: &Row) -> Result<Option<Sa
 
 async fn queue(
     tx: &Transaction<'_>,
+    goal: &Goal,
     task: &Row,
     base: &str,
     started_by: StartedBy,
     rejected: Option<Rejected<'_>>,
+    home: &Path,
 ) -> Result<bool, StoreError> {
     let id = TaskId(task.get(0));
-    let brief = brief(tx, id, base, rejected).await?;
-    Ok(goals::run_queue(
-        tx,
-        id,
-        NewRun {
-            brief: &brief,
-            started_by,
-            tool: task.get(2),
-        },
-    )
-    .await?
-    .is_some())
+    let new = NewRun {
+        brief: base,
+        started_by,
+        tool: task.get(2),
+    };
+    Ok(matches!(
+        attempt(tx, goal, id, new, rejected, home).await?,
+        Admission::Queued(_)
+    ))
+}
+
+pub(crate) async fn attempt(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    task: TaskId,
+    new: NewRun<'_>,
+    rejected: Option<Rejected<'_>>,
+    home: &Path,
+) -> Result<Admission, StoreError> {
+    let Some(row) = tx.query_opt(SKILLS, &[&task.0]).await? else {
+        return Ok(Admission::Unavailable);
+    };
+    let skills: Vec<String> = row.get(0);
+    if !skills.is_empty() {
+        let old = row
+            .get::<_, tokio_postgres::types::Json<goals::TaskNeeds>>(1)
+            .0;
+        let role = crate::world::agent::current_role(tx).await?;
+        let current = goals::run_skills::Folder::read(&home.join("skills"))
+            .map_err(|e| e.to_string())
+            .and_then(|folder| folder.requirements(&skills, &role, &old.own, new.tool));
+        match current {
+            Ok(needs) if needs != old => goals::task_needs_set(tx, task, &needs).await?,
+            Err(_) if new.started_by != StartedBy::Plan => return Ok(Admission::SkillsUnavailable),
+            _ => {}
+        }
+    }
+    let mut text = brief(tx, task, new.brief, &skills).await?;
+    let mut instruction_len = text.len();
+    if let Some(rej) = rejected {
+        let _ = write!(text, "{BRIEF_REJECTED}{}", rej.cause);
+        if let Some(res) = rej.result {
+            let _ = write!(text, "\n\nIts result:\n{res}");
+        }
+        if rej.by_core {
+            instruction_len = text.len();
+        }
+    }
+    let run = NewRun {
+        brief: &text,
+        ..new
+    };
+    let admission = queue_attempt(tx, task, run, &text[..instruction_len]).await?;
+    if let Admission::Unchanged(Some(todo)) = &admission
+        && let Some(row) = talk::agent(tx, &goal.agent).await?
+    {
+        let chat = talk::app_conversation(tx, &goal.agent, &row).await?;
+        point::card(tx, chat, todo.0).await?;
+    }
+    Ok(admission)
 }
 
 async fn ask(

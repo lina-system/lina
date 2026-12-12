@@ -581,6 +581,30 @@ async fn a_runner_uploads_the_files_its_run_result_names_before_the_end_report()
     }
 }
 
+#[tokio::test]
+async fn authentication_beats_429_without_copying_the_refusal_or_waiting_for_quota() {
+    let h = Harness::with_args("runner_auth", &["--lease", LEASE]).await;
+    let brief = "if test -f tried; then echo repeated; exit 2; fi\ntouch tried\necho 'authentication failed: synthetic-value (429), resets at 2020-01-01T00:00:00Z'\nexit 1\n";
+    let (goal, _, run) = queued_task(&h, other(), brief).await;
+    let (_, token) = h.join("runner_auth").await;
+    let _runner = h.runner("machine", &token, 1, &[]);
+    let (cause, code, _, _) = h.reaches(run, "unverified").await;
+    assert_eq!(code, Some(1), "the node ran the same brief again");
+    assert!(cause.starts_with("authentication") && !cause.contains("synthetic-value"));
+    let line: String = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT line FROM goals.goals WHERE goal_id = $1",
+                    &[&goal.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await;
+    assert!(line.contains("authentication") && !line.contains("synthetic-value"));
+}
+
 async fn resumed(
     name: &str,
     brief: &str,
@@ -695,14 +719,15 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
     let (_, task, first) = queued_task(&h, kind, ONE_MORE).await;
     let (_, here_token) = h.join("here").await;
     let (_, there_token) = h.join("there").await;
-    let again = async |run: RunId| {
+    let again = async |run: RunId, head: &str| {
+        let brief = format!("test \"$(git rev-parse HEAD)\" = '{head}' || exit 1\n{ONE_MORE}");
         h.shared(async |tx| {
             assert!(goals::run_check(tx, run, Check::Rejected("once more")).await?);
             Ok(goals::run_queue(
                 tx,
                 task,
                 NewRun {
-                    brief: ONE_MORE,
+                    brief: &brief,
                     started_by: StartedBy::Agent,
                     tool: None,
                 },
@@ -727,11 +752,11 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
     let here = h.runner("here", &here_token, 1, &[]);
     let first_head = pushed(first, "here").await;
     drop(here);
-    let second = again(first).await;
+    let second = again(first, &first_head).await;
     let there = h.runner("there", &there_token, 1, &[]);
     let second_head = pushed(second, "there").await;
     drop(there);
-    let third = again(second).await;
+    let third = again(second, &second_head).await;
     let _here = h.runner("here", &here_token, 1, &[]);
     let third_head = pushed(third, "here").await;
 
