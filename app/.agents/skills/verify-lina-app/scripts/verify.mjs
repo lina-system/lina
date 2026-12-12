@@ -1474,6 +1474,19 @@ const drivers = {
       return "sent with a picture and the chip " + chip;
     });
     // lina#32: `&talk=lost` takes the page's first send in full and gives it no answer, as a dropped link does.
+    await step("a send nobody answered that the core had is found in the history: one message and its reply, no mark, no button", async () => {
+      await openApp(page, "#/talk/ag-1", "&talk=arrived");
+      const field = box().getByRole("textbox", { name: "메시지" });
+      await field.fill("오늘 어디까지 했어요?");
+      await field.press("Enter");
+      await box().getByTestId("talk-reply").last().filter({ hasText: "알려 드릴게요." }).waitFor({ timeout: 10_000 });
+      const sent = await box().getByTestId("talk-mine").filter({ hasText: "오늘 어디까지 했어요?" }).count();
+      check(sent === 1, "the message shows " + sent + " times");
+      check((await box().getByTestId("talk-unsent").count()) === 0 && (await box().getByTestId("talk-resend").count()) === 0, "a mark or a button stayed");
+      check((await box().getByTestId("talk-reply").count()) === 2, "the thread holds " + (await box().getByTestId("talk-reply").count()) + " replies");
+      await turnOver(page);
+      return "one message, its reply from the history, no mark";
+    });
     await step("a send nobody answered stays in the thread marked 보내지 못함 with 다시 보내기, and the field stays free", async () => {
       await openApp(page, "#/talk/ag-1", "&talk=lost");
       const field = box().getByRole("textbox", { name: "메시지" });

@@ -98,6 +98,8 @@ All spacing is on an 8 px scale.
   free for the next message. A refusal by the core is no such mark: it is the red line, and the words return to the field.
 - Sending again posts the same message with the same id, so a message that had arrived is never posted twice, and the
   message shows once.
+- A message the history already holds, found by the id the contract gives it, is no longer marked: the history's entry is
+  the message, and the mark and the button go without a press. The thread never draws a message twice.
 - A card a message started is drawn under that message, before the reply.
 
 ## Back to the latest
