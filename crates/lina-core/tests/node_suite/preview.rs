@@ -129,8 +129,14 @@ async fn offered(owner: &Owner, run: RunId) {
     .await;
 }
 
-fn stop(h: &Harness, task: TaskId) {
+/// Lets the run's tool end on its own and waits until the run has ended, so no test returns with the tool still
+/// waiting in a folder the harness then removes, where `../stop` never appears and the tool outlives the test.
+async fn stop(h: &Harness, task: TaskId, run: RunId) {
     fs::write(h.task_dir("machine", task).join("stop"), "").unwrap();
+    eventually("the run did not end after its stop", async || {
+        (h.run_state(run).await != "running").then_some(())
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -206,7 +212,7 @@ async fn a_run_s_web_result_answers_only_its_signed_in_owner_and_closes_when_the
         .trim()
         .parse()
         .unwrap();
-    stop(&h, task);
+    stop(&h, task, run).await;
     eventually("the run's server outlived the run", async || {
         std::net::TcpStream::connect(("127.0.0.1", port))
             .is_err()
@@ -250,7 +256,7 @@ async fn an_address_refuses_once_its_time_runs_out() {
         [run.0.to_string()],
         "the run still offers it"
     );
-    stop(&h, task);
+    stop(&h, task, run).await;
 }
 
 #[tokio::test]
@@ -275,7 +281,7 @@ async fn a_port_another_process_holds_is_never_offered() {
         )
         .await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    stop(&h, task);
+    stop(&h, task, run).await;
 }
 
 fn owner_folder(name: &str) -> PathBuf {
@@ -331,7 +337,7 @@ async fn removing_a_paired_device_closes_the_address_it_was_given() {
         owner.page(&address, Some(&cookie)).await.status(),
         StatusCode::NOT_FOUND
     );
-    stop(&h, task);
+    stop(&h, task, run).await;
 }
 
 /// Writes what the run was given of the preview into `../env.txt`, then waits like a run serving it.
@@ -342,7 +348,7 @@ const NOTICE: &str =
 #[tokio::test]
 async fn only_a_task_that_asked_gets_a_port_a_base_and_the_notice() {
     let h = Harness::with_args("preview_asked", &["--lease", LEASE]).await;
-    let (_, plain, _) = task(&h, RECORDS, false).await;
+    let (_, plain, plain_run) = task(&h, RECORDS, false).await;
     let (_, asked, asked_run) = task(&h, RECORDS, true).await;
     let (_, token) = h.join("previewer").await;
     let _runner = h.runner("machine", &token, 2, &[]);
@@ -388,8 +394,8 @@ async fn only_a_task_that_asked_gets_a_port_a_base_and_the_notice() {
             .1
     );
     assert_eq!(without, plain_brief);
-    stop(&h, plain);
-    stop(&h, asked);
+    stop(&h, plain, plain_run).await;
+    stop(&h, asked, asked_run).await;
 }
 
 #[tokio::test]
