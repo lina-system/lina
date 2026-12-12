@@ -707,6 +707,8 @@ mod tests {
             ("rsync -a --delete site/ build-host:/srv/www/", "unkept"),
             ("rsync -a --delete-after site/ me@Build-Host:/srv/www/", "unkept"),
             ("rsync -an site/ /tmp/x/ && rsync -a site/ other-host:/srv/www/", "remote_copy"),
+            ("aws s3 ls s3://reports # list first\naws s3 rm s3://reports/old.txt", "cloud_delete"),
+            ("aws s3 rm 's3://reports/ #old'", "cloud_delete"), ("scp notes.md other-host:/srv/notes/ # backup", "remote_copy"),
         ] {
             for held in [false, true] {
                 match command_rule(text, scratch, held, &own) {
@@ -719,7 +721,8 @@ mod tests {
             "git push origin main", "git push", "gh pr merge 12 --merge", "cargo build --release", "cargo test",
             "npm test", "make", "git add -A && git commit -m 'notes'", "scp other-host:/srv/a.txt .", "rsync -a src/ build/",
             "curl -fsSL https://example.com/a -o a.html", "curl -D headers.txt https://example.com/",
-            "aws s3 ls s3://reports", "npm run publish-docs --dry-run", "npm publish --dry-run", "npm --dry-run publish",
+            "aws s3 ls s3://reports", "aws s3 ls s3://reports # delete old reports after review",
+            "scp other-host:/srv/a.txt . # then copy it to other-host:/srv/b/", "npm run publish-docs --dry-run", "npm publish --dry-run", "npm --dry-run publish",
             "cargo publish --dry-run", "cargo publish -n", "cargo publish -vn -p lina-core", "pnpm publish --dry-run --no-git-checks", "rsync -an site/ other-host:/srv/www/",
             "rsync -a --dry-run site/ other-host:/srv/www/", "rsync -a --delete --dry-run site/ build-host:/srv/www/", "curl -d 'q=lina' https://api.example.com/search",
             "curl -X POST https://api.example.com/builds", "scp notes.md build-host:/srv/notes/",

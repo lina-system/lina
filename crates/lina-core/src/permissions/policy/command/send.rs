@@ -105,6 +105,8 @@ fn asks(program: Program, name: &str, value: &Word) -> bool {
         }
         (Program::Curl, "data-raw" | "form-string")
         | (Program::Wget, "post-data" | "body-data") => value.expands,
+        // `--url-query +text` sends the text as it is (curl(1)).
+        (Program::Curl, "url-query") if plain.starts_with('+') => value.expands,
         (Program::Curl, "data-urlencode" | "url-query") => file_named() || value.expands,
         (Program::Curl, "form") => {
             let content = plain.split_once('=').map_or(plain, |(_, c)| c);

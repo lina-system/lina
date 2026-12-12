@@ -141,6 +141,14 @@ fn subst_close(text: &str, i: usize, naive_bt: bool) -> Option<usize> {
 
 pub(super) const TOP_LEVEL_COMMENTS: u8 = COMMENTS;
 
+/// `text` without its shell comments: from an unquoted `#` that starts a word to the end of its line.
+pub(super) fn drop_comments(text: &str) -> String {
+    scan(text, 0, text.len(), COMMENTS)
+        .filter(|s| s.kind != Kind::Comment)
+        .map(|s| &text[s.i..s.j])
+        .collect()
+}
+
 pub(super) fn next_char(text: &str, i: usize) -> usize {
     i + text[i..].chars().next().map_or(1, char::len_utf8)
 }

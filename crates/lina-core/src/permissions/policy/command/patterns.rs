@@ -63,12 +63,16 @@ enum Kind {
     /// A `curl` or `wget` call that sends content of this machine ([`send::sends`]), on the text with each declared
     /// secret hidden, so a declared secret is not what the shell brings in. The pattern finds the program's name.
     Sends,
-    /// As `Plain`, unless the command the match is in (up to its separators) is a dry run.
+    /// As `Uncommented`, unless the command the match is in (up to its separators) is a dry run.
     UnlessDryRun,
+    /// As `Plain`, on the text with its shell comments taken out, for a row whose pattern reads past the command's
+    /// name to its arguments.
+    Uncommented,
 }
 
 use Kind::{
-    DeleteWithoutWhere, Plain, ProseMasked, QuoteMasked, Sends, UnlessDryRun, UploadSecret,
+    DeleteWithoutWhere, Plain, ProseMasked, QuoteMasked, Sends, Uncommented, UnlessDryRun,
+    UploadSecret,
 };
 
 #[rustfmt::skip]
@@ -92,7 +96,7 @@ const HARDLINE: &[(Kind, &str, &str)] = &[
 #[rustfmt::skip]
 const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     // Ahead of the `rm` rows: `aws s3 rm --recursive` deletes on a cloud, which no copy here holds (lina#574).
-    (Plain, r"%CMDPOS%(?:\S*/)?(?:aws|gcloud|gsutil|az|doctl)\b[^;|&\n]*?\s(?:rm|rb|delete(?:-[\w-]+)?|destroy|purge)(?:\s|$)", "delete on a cloud service", "cloud_delete"),
+    (Uncommented, r"%CMDPOS%(?:\S*/)?(?:aws|gcloud|gsutil|az|doctl)\b[^;|&\n]*?\s(?:rm|rb|delete(?:-[\w-]+)?|destroy|purge)(?:\s|$)", "delete on a cloud service", "cloud_delete"),
     (Plain, r"\brm\s+(-[^\s]*\s+)*/", "delete in root path", "delete_in_root"),
     (Plain, r"\brm\s+-[^\s]*r", "recursive delete", "recursive_delete"),
     (Plain, r"\brm\s+--recursive\b", "recursive delete (long flag)", "recursive_delete"),
@@ -235,6 +239,7 @@ pub(super) static REACHES_PAST_HOLD: LazyLock<Regex> = LazyLock::new(|| {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Masking {
     None,
+    Comments,
     Quotes,
     QuotesUnlessShellCarrier,
 }
@@ -257,7 +262,8 @@ impl Rule {
         match self.kind {
             QuoteMasked => Masking::Quotes,
             ProseMasked => Masking::QuotesUnlessShellCarrier,
-            Plain | DeleteWithoutWhere | UploadSecret | Sends | UnlessDryRun => Masking::None,
+            Uncommented | UnlessDryRun => Masking::Comments,
+            Plain | DeleteWithoutWhere | UploadSecret | Sends => Masking::None,
         }
     }
 
@@ -269,7 +275,7 @@ impl Rule {
 
     fn hits_exact(&self, text: &str, values: &str) -> bool {
         match self.kind {
-            Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
+            Plain | QuoteMasked | ProseMasked | Uncommented => self.regex.is_match(text),
             Sends => self.regex.captures_iter(values).any(|c| {
                 let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
                 send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
