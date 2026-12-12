@@ -12,10 +12,10 @@ pub(super) enum Program {
 
 /// One shell word up to the end of its command.
 #[derive(Clone, Default)]
-struct Word {
+pub(super) struct Word {
     raw: String,
     /// With its quotes and escapes taken out.
-    plain: String,
+    pub(super) plain: String,
     /// A `$` that starts an expansion or a backtick, outside single quotes: the shell puts something in it.
     expands: bool,
 }
@@ -134,7 +134,7 @@ fn asks(program: Program, name: &str, value: &Word) -> bool {
 
 /// The shell words of `text` up to the end of its command (`;`, `|`, `&`, a newline or `)` outside quotes, or a
 /// comment). A redirect (`>`, `2>&1`, `<<EOF`) and the file or word it names are no words of the program's.
-fn words(text: &str) -> Vec<Word> {
+pub(super) fn words(text: &str) -> Vec<Word> {
     let mut out = Vec::new();
     let mut word: Option<Word> = None;
     let mut quote: Option<char> = None;

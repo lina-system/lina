@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use super::copy;
 use super::scan;
 use super::send::{self, Program};
 
@@ -65,18 +66,19 @@ enum Kind {
     /// secret hidden, so a declared secret is not what the shell brings in. The pattern finds the program's name.
     Sends,
     /// As `Plain` on the text with its shell comments taken out, unless the command the match is in (up to its
-    /// separators) is a dry run.
-    UnlessDryRun,
-    /// As `UnlessDryRun`, unless the package manager runs a script or a program by that name (`npm --silent run
+    /// separators) is a trial run, or the package manager runs a script or a program by that name (`npm --silent run
     /// publish`).
     Publish,
+    /// An `scp` or `rsync` call whose destination is another machine ([`copy::destination_host`]), on the text with
+    /// its shell comments taken out, unless the command is a trial run. The pattern finds the program's name.
+    RemoteCopy,
     /// A cloud command line tool that deletes ([`deletes_on_cloud`]), on the text with its shell comments taken out.
     /// The pattern finds the program's name.
     CloudDelete,
 }
 
 use Kind::{
-    CloudDelete, DeleteWithoutWhere, Plain, ProseMasked, Publish, QuoteMasked, Sends, UnlessDryRun,
+    CloudDelete, DeleteWithoutWhere, Plain, ProseMasked, Publish, QuoteMasked, RemoteCopy, Sends,
     UploadSecret,
 };
 
@@ -143,7 +145,7 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     // A dry run in the same command only reports what it would publish.
     (Publish, r"(?:%CMDPOS%(?:\S*/)?(?:npm|pnpm|yarn|bun)\s+%PKG_OPTS%(?:npm\s+)?publish|%CMDPOS%(?:cargo|poetry|flit|hatch)\s+%PKG_OPTS%publish|%CMDPOS%twine\s+upload|%CMDPOS%gem\s+push|%CMDPOS%(?:docker|podman)\s+%PKG_OPTS%(?:image\s+)?push)(?:\s|$|[;|&)])", "publish a package", "package_publish"),
     // The last operand is on another machine (`host:path`, `rsync://`): a copy there, not a copy from there.
-    (UnlessDryRun, r"%CMDPOS%(?:\S*/)?(?:scp|rsync)\b[^;|&\n]*\s(?:[\w.-]+@)?(?:[\w.-]+:[^\s;|&]*|rsync://\S+)[^\S\n]*(?:$|[;|&\n)])", "copy files to another machine", "remote_copy"),
+    (RemoteCopy, r"%CMDPOS%(?:\S*/)?(scp|rsync)(?:[^\S\n]+|$)", "copy files to another machine", "remote_copy"),
     (Plain, r"%CMDPOS%(?:\S*/)?(?:sendmail|msmtp|swaks|mutt)\b|%CMDPOS%(?:\S*/)?mailx?(?:\s+(?:-[fu]\s+\S+|-[fu]\S+|-[^\sfu]\S*))*\s+[^\s<>|;&\-]", "send mail", "mail_send"),
     // The approval card must show what runs. A zero-width joiner between emoji is ordinary text.
     (Plain, r"[\x{200b}\x{200c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2060}-\x{2064}\x{2066}-\x{2069}\x{feff}\x{180e}\x{e0000}-\x{e007f}]|(?:^|[^\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{fe0f}])\x{200d}|\x{200d}(?:[^\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}]|$)", "invisible or bidirectional Unicode control character (possible obfuscation)", "hidden_unicode"),
@@ -224,6 +226,22 @@ fn deletes_on_cloud(args: &str) -> bool {
 /// A package manager's subcommand that runs a script or a program, named before `publish`: `npm run publish`.
 static RUNS_SCRIPT: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b(?:npm|pnpm|yarn|bun)\s(?:.*\s)?(?:run|run-script|exec)\s"));
+/// Whether the command the match `m` is in (up to its separators) is a trial run ([`DRY_RUN`]).
+fn trial_run(text: &str, m: &regex::Match) -> bool {
+    let start = text[..m.start()]
+        .rfind([';', '|', '&', '\n'])
+        .map_or(0, |i| i + 1);
+    // From before the separator a pattern may end on, so the next command is never read as this one's.
+    let from = m.start()
+        + m.as_str()
+            .trim_end_matches([';', '|', '&', '\n', ')'])
+            .len();
+    let end = text[from..]
+        .find([';', '|', '&', '\n'])
+        .map_or(text.len(), |i| from + i);
+    DRY_RUN.is_match(&text[start..end])
+}
+
 static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
 /// `--dry-run`, rsync's `-n` in a cluster of short options, cargo's `-n` (alone or with `-v` and `-q`, its other
 /// short options that take no value), rsync's `--list-only`, which lists the files instead of copying them, or
@@ -303,7 +321,7 @@ impl Rule {
         match self.kind {
             QuoteMasked => Masking::Quotes,
             ProseMasked => Masking::QuotesUnlessShellCarrier,
-            CloudDelete | UnlessDryRun | Publish => Masking::Comments,
+            CloudDelete | Publish | RemoteCopy => Masking::Comments,
             Plain | DeleteWithoutWhere | UploadSecret | Sends => Masking::None,
         }
     }
@@ -322,13 +340,12 @@ impl Rule {
                 let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
                 send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
             }),
-            UnlessDryRun | Publish => self.regex.find_iter(text).any(|m| {
-                let start = text[..m.start()].rfind([';', '|', '&', '\n']).map_or(0, |i| i + 1);
-                // From before the separator a pattern may end on, so the next command is never read as this one's.
-                let from = m.start() + m.as_str().trim_end_matches([';', '|', '&', '\n', ')']).len();
-                let end = text[from..].find([';', '|', '&', '\n']).map_or(text.len(), |i| from + i);
-                !DRY_RUN.is_match(&text[start..end])
-                    && !(matches!(self.kind, Publish) && RUNS_SCRIPT.is_match(m.as_str()))
+            Publish => self.regex.find_iter(text)
+                .any(|m| !trial_run(text, &m) && !RUNS_SCRIPT.is_match(m.as_str())),
+            RemoteCopy => self.regex.captures_iter(text).any(|c| {
+                c.get(0).is_some_and(|m| {
+                    !trial_run(text, &m) && copy::destination_host(&c[1], &text[m.end()..]).is_some()
+                })
             }),
             DeleteWithoutWhere => self.regex.find_iter(text)
                 .any(|m| !DELETE_WHERE.is_match(text[m.end()..].split('\n').next().unwrap_or_default())),

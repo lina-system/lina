@@ -3,6 +3,7 @@
 //! Reads command text only, so it is a net under model mistakes rather than a security boundary:
 //! anything the shell builds at run time (`$var`, `$(cmd)`, a script file) is beyond it.
 
+mod copy;
 mod normalize;
 mod patterns;
 mod scan;
@@ -143,28 +144,19 @@ pub fn keepable(command: &str) -> bool {
             .any(|v| REACHES_PAST_HOLD.is_match(&v.to_lowercase()))
 }
 
-/// The host one plain `scp` or `rsync` call copies to (`[user@]host:path` or `rsync://host/...` as its last word), when
-/// the whole command is that call. Any other form is not read as a copy to one host (lina#574).
+/// The host one plain `scp` or `rsync` call copies to ([`copy::destination_host`]), when the whole command is that
+/// call. Any other form is not read as a copy to one host (lina#574).
 pub fn copy_host(command: &str) -> Option<String> {
     let text = command.trim();
     if text.contains(['\n', ';', '|', '&', '`', '<', '>']) || text.contains("$(") {
         return None;
     }
-    let program = text.split_whitespace().next()?.rsplit('/').next()?;
+    let (program, args) = text.split_once(char::is_whitespace)?;
+    let program = program.rsplit('/').next()?;
     if !matches!(program, "scp" | "rsync") {
         return None;
     }
-    let last = text.split_whitespace().last()?.trim_matches(['"', '\'']);
-    let host = match last.strip_prefix("rsync://") {
-        Some(rest) => rest.split('/').next()?,
-        None => last.split_once(':')?.0,
-    };
-    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
-    (!host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-    .then(|| host.to_owned())
+    copy::destination_host(program, args)
 }
 
 /// Whether a copy removes files on the side it copies to (`rsync --delete` and its kind).
