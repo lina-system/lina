@@ -44,7 +44,8 @@ export type CoreFrame =
 	| { type: "line"; line: string } | OpenFrame | SayFrame | { type: "stop" } | RetryFrame | { type: "hold" }
 	| ToolResultFrame | VerdictFrame | MaskedFrame;
 
-export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string; subagent?: true }
+/** `search` asks about the files a running search found, not about a call: the core does not count it as a call. */
+export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string; subagent?: true; search?: true }
 export interface SettledError { message: string; status?: number; retry_after_ms?: number; model_call?: false; images?: true }
 
 /** The first `count` texts of a mask are outside text from `source`, which the core returns quoted (lina#575). */
@@ -59,6 +60,7 @@ export type EngineFrame =
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown>; subagent?: true }
 	| AskFrame
+	| { type: "unasked"; call: string; tool: string; arguments: unknown; subagent?: true }
 	| { type: "mask"; id: string; texts: string[]; quote?: MaskQuote; files?: string[] }
 	| { type: "piece"; answer: string; text: string }
 	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true }

@@ -251,6 +251,20 @@ pub struct Ask {
     /// Asked for a subagent the `task` tool started (crate::talk::subagent).
     #[serde(default)]
     pub subagent: bool,
+    /// Asks about the files a running search found, not about a call: the count of repeats leaves it out.
+    #[serde(default)]
+    pub search: bool,
+}
+
+/// A call that failed before any gate asked about it (an unknown tool, arguments its schema refused).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Unasked {
+    pub call: String,
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: Value,
+    #[serde(default)]
+    pub subagent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -384,6 +398,7 @@ pub enum FromEngine {
     Rewrite { from: u64, lines: Vec<String>, size: u64 },
     ToolCall(Call),
     Ask(Ask),
+    Unasked(Unasked),
     /// `quote` marks outside texts (lina#575). `files` are where the texts came from (a read's file, the files a
     /// search shows), which the core reads itself into `held` before the session masks the texts (lina#297).
     Mask {

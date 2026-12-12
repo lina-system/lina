@@ -61,15 +61,31 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 
 export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts: Replies<VerdictFrame>): ExtensionFactory {
 	return pi => {
+		// A subagent and the session can carry the same call id, so a call is keyed by its agent as well.
+		const key = (agent: string, call: string) => `${agent}\0${call}`;
 		// The core's note on an allowed call follows that call's result.
 		const notes = new Map<string, string>();
-		pi.on("tool_result", event => {
-			const note = notes.get(event.toolCallId);
+		pi.on("tool_result", (event, ctx) => {
+			const k = key(ctx.agent.id, event.toolCallId), note = notes.get(k);
 			if (note === undefined) return undefined;
-			notes.delete(event.toolCallId);
+			notes.delete(k);
 			return { content: [...event.content, { type: "text", text: note }] };
 		});
+		// A call that fails before its `tool_call` hook (an unknown tool, arguments its schema refuses) asks the core
+		// nothing, so its end is told to the core, which counts it as it counts the others (docs/core/engine.md).
+		const hooked = new Set<string>(), unasked = new Map<string, unknown>();
+		pi.on("tool_execution_start", (event, ctx) => {
+			const k = key(ctx.agent.id, event.toolCallId);
+			if (!hooked.has(k)) unasked.set(k, event.args);
+		});
+		pi.on("tool_execution_end", (event, ctx) => {
+			const k = key(ctx.agent.id, event.toolCallId), args = unasked.get(k);
+			hooked.delete(k);
+			if (!unasked.delete(k)) return;
+			sendFrame({ type: "unasked", call: event.toolCallId, tool: event.toolName, arguments: args, ...(ctx.agent.kind === "sub" && { subagent: true as const }) });
+		});
 		pi.on("tool_call", async (event, ctx) => {
+			hooked.add(key(ctx.agent.id, event.toolCallId));
 			// A host tool call of the session itself only runs on the core; a subagent's is asked first, as all its calls are.
 			const subagent = ctx.agent.kind === "sub";
 			if (hostToolNames.has(event.toolName) && !subagent) return undefined;
@@ -85,7 +101,7 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 				type: "ask", id, call: event.toolCallId, tool: event.toolName, arguments: input, tier: resolveToolTier(tool, input),
 				...(targets.length > 0 && { targets }), ...(typeof server === "string" && { server }), ...(subagent && { subagent }),
 			}));
-			if (answer.verdict === "allow" && answer.note !== undefined) notes.set(event.toolCallId, answer.note);
+			if (answer.verdict === "allow" && answer.note !== undefined) notes.set(key(ctx.agent.id, event.toolCallId), answer.note);
 			return answer.verdict === "allow" ? undefined : { block: true, reason: answer.reason ?? "The core did not allow this tool call." };
 		});
 	};
@@ -109,7 +125,7 @@ export function createDepthExtension(depth: number): ExtensionFactory {
 
 export function createSearchGate(verdicts: Replies<VerdictFrame>, searched: Map<string, Set<string>>): SearchGate {
 	const blocked = async (request: SearchGateRequest, files: readonly string[]): Promise<string[]> => {
-		const answer = await verdicts.request(id => ({ type: "ask", id, call: request.call, tool: request.tool, arguments: request.input as Record<string, unknown>, tier: "read", targets: [...files] }));
+		const answer = await verdicts.request(id => ({ type: "ask", id, call: request.call, tool: request.tool, arguments: request.input as Record<string, unknown>, tier: "read", targets: [...files], search: true }));
 		if (answer.verdict === "allow") return [];
 		if (files.length === 1) return [...files];
 		const half = files.length >> 1;

@@ -107,6 +107,83 @@ async fn calls_that_cycle_through_a_few_tools_end_the_turn_at_the_fifth_round() 
     }
 }
 
+fn one_helper() -> Reply {
+    let tasks = json!([{"task": "Look.", "solutionSpace": "one look", "name": "Looker"}]);
+    call1(
+        "call_task",
+        "task",
+        json!({"context": "Check.", "tasks": tasks}),
+    )
+}
+
+/// A subagent's call ids are its own: a call that has the id of one of the session's is counted as the call it is.
+#[tokio::test]
+async fn a_subagents_call_with_a_call_id_of_the_session_is_counted_as_its_own() {
+    let db = alpha_db("talk_repeat_sub_id");
+    let wd = workdir(&db, "talk_repeat_sub_id");
+    fs::write(wd.join("a.txt"), "the session's file\n").unwrap();
+    fs::write(wd.join("b.txt"), format!("{MARKER}\n")).unwrap();
+    // The session's fourth read of a.txt, `call_4`, is refused; the subagent's one read of b.txt is `call_4` too.
+    let m = Magpie::answering(|req| {
+        let done = results(&req.body).len();
+        if subagent(req) {
+            return if done == 0 {
+                call1("call_4", "read", json!({"path": "b.txt"}))
+            } else {
+                says("Looked.")
+            };
+        }
+        match done {
+            0..=3 => call1(
+                &format!("call_{}", done + 1),
+                "read",
+                json!({"path": "a.txt"}),
+            ),
+            4 => one_helper(),
+            _ => says("Done."),
+        }
+    });
+    let core = Core::start(&db, &m);
+    done(&say(&core, "Read a.txt, then have a helper look.").await);
+    let sent = m.requests();
+    let after = sent
+        .iter()
+        .find(|r| subagent(r) && !results(&r.body).is_empty())
+        .expect("the subagent is asked after its read");
+    let (_, read) = &results(&after.body)[0];
+    has! { read; MARKER };
+    lacks! { read; REFUSED, NOTE };
+}
+
+/// A subagent's call that no gate sees (an unknown tool, arguments the tool's schema refuses) counts as the session's
+/// does, so a subagent that repeats one ends the turn long before its own limit of requests.
+#[tokio::test]
+async fn a_subagent_that_repeats_a_call_no_gate_sees_ends_the_turn() {
+    for (name, tool, args) in [
+        ("talk_repeat_sub_unknown", "no_such_tool", json!({"x": 1})),
+        ("talk_repeat_sub_bad_args", "read", json!({"no_path": 1})),
+    ] {
+        let db = alpha_db(name);
+        let called = args.clone();
+        let m = Magpie::answering(move |req| {
+            let done = results(&req.body).len();
+            if subagent(req) {
+                return call1(&format!("sub_{done}"), tool, called.clone());
+            }
+            if done == 0 {
+                one_helper()
+            } else {
+                says("Done.")
+            }
+        });
+        let core = Core::start(&db, &m);
+        let frames = say(&core, "Have a helper look.").await;
+        ended_as_repeated(&db, &frames, tool).await;
+        let asked = m.requests().iter().filter(|r| subagent(r)).count();
+        assert!(asked < 10, "{name}: the subagent is asked {asked} times");
+    }
+}
+
 #[tokio::test]
 async fn an_unknown_tool_called_the_same_way_again_and_again_ends_the_turn() {
     let db = alpha_db("talk_repeat_unknown");

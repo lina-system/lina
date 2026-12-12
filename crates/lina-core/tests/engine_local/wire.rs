@@ -146,6 +146,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Rewrite { .. } => "rewrite",
         FromEngine::ToolCall(_) => "tool_call",
         FromEngine::Ask(_) => "ask",
+        FromEngine::Unasked(_) => "unasked",
         FromEngine::Mask { .. } => "mask",
         FromEngine::Piece { .. } => "piece",
         FromEngine::Usage(_) => "usage",

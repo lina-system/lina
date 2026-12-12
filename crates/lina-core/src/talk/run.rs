@@ -968,7 +968,9 @@ impl<'a> Conversing<'a, '_> {
                 }
                 report = self.reports.recv() => match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
-                        match self.gate(&call.call, &call.tool, &call.arguments, course) {
+                        // A subagent's host tool call was counted at its `ask`, which it passed to get here.
+                        let gate = if call.subagent { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
+                        match gate {
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let (text, is_error) = host.tool_call(&call).await;
                                 Answer::Result { id: call.id, text, is_error, note }
@@ -989,7 +991,8 @@ impl<'a> Conversing<'a, '_> {
                         };
                         // Only a subagent asks about a host tool, which its `tool_call` holds to its own rules.
                         let hosted = host.tools.hosts(&ask.tool);
-                        match self.gate(&ask.call, &ask.tool, &ask.arguments, course) {
+                        let gate = if ask.search { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
+                        match gate {
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let verdict = match refused {
                                     Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
@@ -1012,12 +1015,6 @@ impl<'a> Conversing<'a, '_> {
                     }
                     Some(Report::Event(Event::Line(line))) => {
                         self.stream.line(&line, &host.tools);
-                        if let Some(tool) = self.tally(&line) && course == Course::Running {
-                            self.repeated = Some(repeats::failure(&tool));
-                            // The engine goes on to its next model request until it reads the stop (see `shut`).
-                            self.handle.hold();
-                            self.stop_turn(&mut length, &mut course);
-                        }
                         self.keep_reads(host, &line).await;
                         host.ended(&line).await;
                     }
@@ -1063,6 +1060,15 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Rewrite { lines, .. })) => {
                         for line in &lines { self.keep_reads(host, line).await; }
                     }
+                    // The call already failed, so only the end of the turn can follow from its count.
+                    Some(Report::Event(Event::Unasked(call))) => {
+                        if self.repeats.call(&call.tool, &call.arguments) == repeats::Step::End && course == Course::Running {
+                            self.repeated = Some(repeats::failure(&call.tool));
+                            // The engine goes on to its next model request until it reads the stop (see `shut`).
+                            self.handle.hold();
+                            self.stop_turn(&mut length, &mut course);
+                        }
+                    }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
                     Some(Report::Event(Event::Held)) => {
                         if course != Course::Running { return Ended::Stopped; }
@@ -1104,8 +1110,8 @@ impl<'a> Conversing<'a, '_> {
 
     /// Counts a call the engine made and says what it may do. The turn ends at the second refusal of a call, but only
     /// when it still runs: a person's stop already ends it.
-    fn gate(&mut self, call: &str, tool: &str, args: &Map<String, Value>, course: Course) -> Gate {
-        match self.repeats.call(call, tool, &Value::Object(args.clone())) {
+    fn gate(&mut self, tool: &str, args: &Map<String, Value>, course: Course) -> Gate {
+        match self.repeats.call(tool, &Value::Object(args.clone())) {
             repeats::Step::Run => Gate::Open(None),
             repeats::Step::Warn => Gate::Open(Some(repeats::note(tool))),
             step @ (repeats::Step::Refuse | repeats::Step::End) => {
@@ -1132,22 +1138,6 @@ impl<'a> Conversing<'a, '_> {
         } else {
             self.deliver(answer, length);
         }
-    }
-
-    /// The tool of a call that no gate saw and that the count now ends the turn for.
-    fn tally(&mut self, line: &str) -> Option<String> {
-        let mut ended = None;
-        for row in lines::derive(line, None) {
-            match row {
-                Derived::Assistant { calls, .. } => calls.iter().for_each(|c| self.repeats.made(c)),
-                Derived::Tool { call_id, name, .. } => {
-                    if self.repeats.finished(&call_id) == Some(repeats::Step::End) {
-                        ended = Some(name);
-                    }
-                }
-            }
-        }
-        ended
     }
 
     fn push_answer(

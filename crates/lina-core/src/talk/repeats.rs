@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use super::failure::{Cause, Failure};
-use crate::model::Call;
 use crate::permissions::ask::todo::content_version;
 
 const WARN_AT: u32 = 3;
@@ -20,26 +19,21 @@ pub(crate) enum Step {
     End,
 }
 
+/// Each call of a turn comes here once: at its `tool_call` or `ask`, or, when it failed before any gate asked about it,
+/// at its `unasked` frame. A search's later asks about the files it found and a subagent's `tool_call` after its own
+/// `ask` are not calls.
 #[derive(Default)]
 pub(crate) struct Repeats {
     calls: HashMap<String, u32>,
     refused: HashMap<String, u32>,
-    /// A call id counts once: the search gate asks again, with the same id, for halves of a refused call, and they
-    /// must get the same answer.
-    seen: HashMap<String, Step>,
-    /// Calls of assistant lines until their results show whether a gate counted them.
-    made: HashMap<String, (String, Value)>,
 }
 
 impl Repeats {
-    pub(crate) fn call(&mut self, id: &str, tool: &str, args: &Value) -> Step {
-        if let Some(step) = self.seen.get(id) {
-            return *step;
-        }
+    pub(crate) fn call(&mut self, tool: &str, args: &Value) -> Step {
         let signature = content_version(tool, args);
         let count = self.calls.entry(signature.clone()).or_default();
         *count += 1;
-        let step = match *count {
+        match *count {
             n if n < WARN_AT => Step::Run,
             WARN_AT => Step::Warn,
             _ => {
@@ -51,22 +45,7 @@ impl Repeats {
                     Step::Refuse
                 }
             }
-        };
-        self.seen.insert(id.to_owned(), step);
-        step
-    }
-
-    pub(crate) fn made(&mut self, call: &Call) {
-        let args = serde_json::from_str(&call.arguments)
-            .unwrap_or_else(|_| Value::String(call.arguments.clone()));
-        self.made.insert(call.id.clone(), (call.name.clone(), args));
-    }
-
-    /// Counts a call whose result arrived and that no gate saw (an unknown tool, bad arguments, a denial by the
-    /// engine itself): it ran or failed already, so only the end of the turn can follow.
-    pub(crate) fn finished(&mut self, id: &str) -> Option<Step> {
-        let (tool, args) = self.made.remove(id)?;
-        (!self.seen.contains_key(id)).then(|| self.call(id, &tool, &args))
+        }
     }
 }
 
@@ -99,9 +78,7 @@ mod tests {
     use super::*;
 
     fn steps(repeats: &mut Repeats, tool: &str, args: &Value, from: usize, to: usize) -> Vec<Step> {
-        (from..=to)
-            .map(|i| repeats.call(&format!("{tool}{i}"), tool, args))
-            .collect()
+        (from..=to).map(|_| repeats.call(tool, args)).collect()
     }
 
     #[test]
@@ -125,23 +102,10 @@ mod tests {
         let mut repeats = Repeats::default();
         let first = json!({"path": "a", "limit": 1});
         let again = json!({"limit": 1, "path": "a"});
-        repeats.call("c1", "read", &first);
-        repeats.call("c2", "read", &again);
-        assert_eq!(repeats.call("c3", "read", &first), Step::Warn);
-        assert_eq!(repeats.call("c4", "read", &json!({"path": "b"})), Step::Run);
-    }
-
-    #[test]
-    fn a_call_id_counts_once_and_keeps_its_answer() {
-        let mut repeats = Repeats::default();
-        let args = json!({"path": "a"});
-        steps(&mut repeats, "read", &args, 1, 3);
-        let refused = repeats.call("again", "read", &args);
-        assert_eq!(refused, Step::Refuse);
-        for _ in 0..3 {
-            assert_eq!(repeats.call("again", "read", &args), Step::Refuse);
-        }
-        assert_eq!(repeats.call("later", "read", &args), Step::End);
+        repeats.call("read", &first);
+        repeats.call("read", &again);
+        assert_eq!(repeats.call("read", &first), Step::Warn);
+        assert_eq!(repeats.call("read", &json!({"path": "b"})), Step::Run);
     }
 
     #[test]
@@ -151,31 +115,11 @@ mod tests {
         let mut ended = None;
         for round in 1..=5 {
             for (name, args) in [("a", &a), ("b", &b)] {
-                if repeats.call(&format!("{name}{round}"), "read", args) == Step::End {
+                if repeats.call("read", args) == Step::End {
                     ended.get_or_insert(format!("{name}{round}"));
                 }
             }
         }
         assert_eq!(ended.as_deref(), Some("a5"));
-    }
-
-    #[test]
-    fn a_call_no_gate_saw_counts_from_its_result() {
-        let mut repeats = Repeats::default();
-        let made = |id: &str| Call {
-            id: id.into(),
-            name: "nope".into(),
-            arguments: "{\"x\":1}".into(),
-        };
-        let mut ends = Vec::new();
-        for i in 1..=5 {
-            let id = format!("c{i}");
-            repeats.made(&made(&id));
-            ends.push(repeats.finished(&id));
-        }
-        assert_eq!(ends[4], Some(Step::End));
-        repeats.made(&made("gated"));
-        repeats.call("gated", "nope", &json!({"x": 1}));
-        assert_eq!(repeats.finished("gated"), None);
     }
 }
