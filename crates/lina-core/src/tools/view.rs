@@ -9,10 +9,10 @@ use uuid::Uuid;
 use super::{Ctx, Needs, Step, Tools, arg_str, err, one_line};
 use crate::forge::{Author, Git, INBOX};
 use crate::goals::{self, GoalId};
-use crate::permissions::desk::DeskAccess;
 use crate::store::{self, StoreError};
 use crate::talk;
 use crate::talk::point;
+use crate::views::access::DeskAccess;
 use crate::views::{self, Actor, Edit, Place, Refused, Write};
 
 const GUIDE: &str = include_str!("view_guide.md");

@@ -3,6 +3,8 @@
 //! is entered lives in the sources, files of their own, so a revised definition never touches an entry. The core is
 //! the only writer, and every open and every write asks [`Access`] anew: a definition grants nothing.
 
+pub mod access;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

@@ -15,7 +15,7 @@ use super::desk::{areas, forge, refused};
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res, query};
 use crate::forge::INBOX;
-use crate::permissions::desk::DeskAccess;
+use crate::views::access::DeskAccess;
 use crate::views::{self, Actor, Edit, Refused, Seen, Write};
 
 pub(super) fn routes() -> Router<Arc<App>> {

@@ -46,7 +46,7 @@ use crate::store::{StoreError, Transaction};
 pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
-    artifacts_after,
+    artifacts_after, result_keepers,
 };
 pub use drive::{go_ahead, show_held};
 pub use end::admit as ends;

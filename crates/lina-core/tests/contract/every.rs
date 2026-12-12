@@ -249,7 +249,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     // A view the Desk holds before the core starts, made as an agent's call makes one.
     let view = {
         let git = lina_core::forge::Git::new(&forge.url, &out.join("seed-home"));
-        let access = permissions::desk::DeskAccess {
+        let access = lina_core::views::access::DeskAccess {
             store: &store,
             forge: &git,
         };

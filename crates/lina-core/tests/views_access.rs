@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use lina_core::forge::{Author, Change, Forge, Git};
-use lina_core::permissions::desk::{DeskAccess, From};
 use lina_core::store::Store;
+use lina_core::views::access::{DeskAccess, From};
 use lina_core::views::{self, Access, Actor, Can, Edit, FileRef, Place, Refused, Shown, Write};
 use serde_json::json;
 use support::Database;

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lina_core::forge::{Author, Change, Forge as _, Git};
-use lina_core::permissions::desk::DeskAccess;
+use lina_core::views::access::DeskAccess;
 use lina_core::views::{self, Place, Refused};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
