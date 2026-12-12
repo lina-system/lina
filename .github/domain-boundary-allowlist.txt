@@ -48,8 +48,6 @@ crates/lina-core/src/memory/channel_notice.rs use crate::talk::Notice
 crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::affix
 crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::day_of
 crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::field
-crates/lina-core/src/memory/channel_notice.rs use crate::world::voice::checks::Language
-crates/lina-core/src/memory/channel_notice.rs use crate::world::voice::checks::language
 crates/lina-core/src/memory/keep.rs read talk.messages
 crates/lina-core/src/memory/keep.rs write talk.messages
 crates/lina-core/src/memory/people.rs use crate::goals
@@ -65,7 +63,6 @@ crates/lina-core/src/memory/refine/embed.rs use crate::talk::failure::Cause
 crates/lina-core/src/memory/refine/extract.rs read talk.messages
 crates/lina-core/src/memory/refine/person.rs read talk.messages 3
 crates/lina-core/src/memory/refine/person.rs read talk.turns 3
-crates/lina-core/src/memory/refine/person.rs use crate::world::voice::checks::same_script
 crates/lina-core/src/memory/refine/promote.rs read talk.messages 2
 crates/lina-core/src/memory/refine/summary.rs read talk.messages 3
 crates/lina-core/src/memory/refine/summary.rs read talk.summaries 2
@@ -96,27 +93,6 @@ crates/lina-core/src/talk/point.rs write goals.report_versions
 crates/lina-core/src/talk/point.rs write goals.reports
 crates/lina-core/src/talk/run.rs read world.agents
 crates/lina-core/src/talk/run.rs read world.person
-crates/lina-core/src/world/voice.rs read goals.items
-crates/lina-core/src/world/voice.rs read goals.todos
-crates/lina-core/src/world/voice.rs read talk.conversations
-crates/lina-core/src/world/voice.rs use crate::talk
-crates/lina-core/src/world/voice.rs use crate::talk::Admission
-crates/lina-core/src/world/voice.rs use crate::talk::Target
-crates/lina-core/src/world/voice.rs use crate::talk::frames::Frame
-crates/lina-core/src/world/voice.rs use crate::talk::input
-crates/lina-core/src/world/voice.rs use crate::talk::input::Input
-crates/lina-core/src/world/voice.rs use crate::talk::point::Pointer
-crates/lina-core/src/world/voice.rs use crate::talk::point::PointerKind
-crates/lina-core/src/world/voice.rs use crate::talk::run::Engine
-crates/lina-core/src/world/voice.rs use crate::talk::running::Running
-crates/lina-core/src/world/voice.rs use crate::talk::shells::Shells
-crates/lina-core/src/world/voice.rs use crate::talk::steer::Steers
-crates/lina-core/src/world/voice.rs write goals.todos
-crates/lina-core/src/world/voice.rs write memory.lines
-crates/lina-core/src/world/voice.rs write memory.pages
-crates/lina-core/src/world/voice.rs write talk.conversations
-crates/lina-core/src/world/voice.rs write talk.messages 2
-crates/lina-core/src/world/voice.rs write talk.turns
 services/store/migrations table goals.fires
 services/store/migrations table goals.node_asks
 services/store/migrations table goals.nodes
