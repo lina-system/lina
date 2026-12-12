@@ -12,11 +12,11 @@ use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
-use lina_core::goals;
 use lina_core::large_files::{Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
+use lina_core::nodes;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
 use lina_core::scheduler::RoutineChange;
 use lina_core::scheduler::cron::{self as routine, RoutineError};
@@ -606,14 +606,14 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (keeper, core) = keeper.zip(core).ok_or(Error::Usage)?;
-    let code = goals::invite_code();
+    let code = nodes::invite_code();
     let (store, keeper) = (
         Store::connect(&required("LINA_STORE_DSN")?, 1).await?,
         AgentId::new(keeper),
     );
     let invited = store
         .shared(async |tx| {
-            goals::machine_invite(tx, name, &keeper, &code, goals::INVITE_LIFE).await
+            nodes::machine_invite(tx, name, &keeper, &code, nodes::INVITE_LIFE).await
         })
         .await?;
     if invited.is_none() {

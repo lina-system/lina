@@ -18,7 +18,8 @@ use lina_core::forge::{
     self, Author, Change, Entry, Forge, ForgeError, Git, Hit, ListedKind, Version, Writes,
 };
 use lina_core::goals::verify;
-use lina_core::goals::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
+use lina_core::goals::{self, End, GoalId, NewRun, NewTask, RunId, StartedBy, TaskKind};
+use lina_core::nodes::{self, MachineId};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use magpie::Magpie;
 use server::{Core, TOKEN};
@@ -200,10 +201,10 @@ impl Ctx {
         let (goal, m) = store
             .shared(async |tx| {
                 let g = goals::goal_open(tx, &owner, conv, "write", "do it", area, None).await?;
-                goals::machine_invite(tx, "box", &owner, "box", Duration::from_secs(600)).await?;
+                nodes::machine_invite(tx, "box", &owner, "box", Duration::from_secs(600)).await?;
                 Ok((
                     g,
-                    goals::machine_join(tx, "box", "synthetic-token-box")
+                    nodes::machine_join(tx, "box", "synthetic-token-box")
                         .await?
                         .unwrap(),
                 ))
