@@ -16,6 +16,9 @@ use super::{
     owner_client, scalar, skill_md, wait_until,
 };
 
+#[path = "notebook.rs"]
+mod notebook;
+
 const CARD: &str = "This call did not run: it needs the person's yes.";
 const MISSING: &str = "does not exist";
 
@@ -350,6 +353,7 @@ fn arguments(tool: &str) -> Value {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries"})
         }
         "goal_tell" => json!({"goal": "no-such-goal"}),
+        "notebook" => json!({"action": "search", "query": "notes"}),
         "open" => json!({"ref": "no-such-ref"}),
         "remember" => json!({"text": "The person likes short notes."}),
         "report" => {

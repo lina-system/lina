@@ -10,6 +10,7 @@ mod items;
 mod large_files;
 mod magpie;
 mod node;
+mod notebook;
 mod push;
 mod settings;
 mod talk;
@@ -266,6 +267,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .route("/events", get(changes))
         .merge(items::routes())
         .merge(magpie::routes())
+        .merge(notebook::routes())
         .merge(push::routes())
         .merge(settings::routes())
         .merge(talk::routes())

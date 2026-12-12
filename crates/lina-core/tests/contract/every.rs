@@ -159,6 +159,21 @@ async fn picture_message(store: &Store, conversation: Uuid, uid: &str) {
         .unwrap();
 }
 
+async fn notebook_entries(store: &Store) -> (Uuid, Uuid) {
+    let q = "INSERT INTO memory.notebook (agent_id, idea, expected) VALUES ($1, 'Warm the pan first', 'sear: even') RETURNING id";
+    let mut ids = Vec::new();
+    for agent in ["alpha", "beta"] {
+        let id = store
+            .scoped(&AgentId::new(agent), async |tx| {
+                Ok(tx.query_one(q, &[&agent]).await?.get::<_, Uuid>(0))
+            })
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    (ids[0], ids[1])
+}
+
 #[tokio::test]
 async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_yet() {
     let (database, store) = setup_store("contract").await;
@@ -171,6 +186,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
+    let (note, foreign_note) = notebook_entries(&store).await;
     let water = plan(&store, garden, &[task("Water them", None)]).await[0];
     seq! {
         todo(&store, "alpha", Some(packed), "Which bag?").await;
@@ -290,6 +306,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "POST /agents/{agent}/talk/stop" => to("/agents/alpha/talk/stop");
         "talk" "GET /agents/{agent}/talk/messages/{message}/images/{position}" => to(format!("/agents/alpha/talk/messages/{picture}/images/0")), to(format!("/agents/alpha/talk/messages/{picture}/images/1"));
         "talk" "GET /agents/{agent}/talk/references" => to("/agents/alpha/talk/references?q=notes"), to("/agents/nobody/talk/references");
+        "talk" "GET /agents/{agent}/notebook" => to("/agents/alpha/notebook"), to("/agents/nobody/notebook");
+        "talk" "GET /agents/{agent}/notebook/{id}" => to(format!("/agents/alpha/notebook/{note}")), to(format!("/agents/alpha/notebook/{foreign_note}"));
         "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
         "goals" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");
         "goals" "GET /goals/items/{id}" => to(format!("/goals/items/{g}")), to(format!("/goals/items/{z}"));
