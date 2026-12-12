@@ -358,7 +358,7 @@ async fn the_approval_floor_asks_first_under_every_kind_and_the_label_is_the_kin
 async fn a_reply_carries_the_label_only_where_the_agent_commits() {
     let r = rs! {
         rcall!("call_k1", kind {"kind": "tidy-up"}),
-        rcall!("call_search", search {"query": "old notes"}),
+        bash("call_tidy", "true"),
         says("The notes are tidy."),
         rcall!("call_k2", kind {"kind": "tidy-up", "reading": "I read it as: sort the notes into folders and delete none."}),
         says("I sorted the notes and deleted none."),
@@ -403,6 +403,27 @@ async fn a_reply_carries_the_label_only_where_the_agent_commits() {
     let f = say_ok(&core, "What does done mean?").await;
     assert!(labels(&f).is_empty());
     assert_eq!(stored().await.len(), 2);
+}
+
+#[tokio::test]
+async fn looking_something_up_does_not_start_work_but_a_command_does() {
+    let r = rs! {
+        rcall!("call_k1", kind {"kind": "weigh-the-reasons"}),
+        rcall!("call_view", skill_view {"name": "why"}),
+        rcall!("call_search", search {"query": "the old plan"}),
+        says("Both paths cost the same, so take the shorter one."),
+        rcall!("call_k2", kind {"kind": "weigh-the-reasons"}),
+        bash("call_true", "true"),
+        says("Take the shorter one."),
+    };
+    let (db, _m, core) = start_alpha("talk_kind_lookup", r);
+    let stored = async || -> i64 { db_cnt(&db, "talk.messages WHERE native ? 'kind_label'").await };
+    let f = say_ok(&core, "Is it worth it?").await;
+    assert!(labels(&f).is_empty());
+    assert_eq!(stored().await, 0);
+    let f = say_ok(&core, "Is the shorter one worth it?").await;
+    assert_eq!(labels(&f), ["Weigh the reasons"]);
+    assert_eq!(stored().await, 1);
 }
 
 struct Row {

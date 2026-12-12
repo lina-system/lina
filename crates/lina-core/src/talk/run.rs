@@ -267,7 +267,7 @@ enum Label {
     Pending {
         /// The kind the turn named last, and whether a reading came with it.
         named: Option<(&'static RequestKind, bool)>,
-        /// A call other than the kind, goal and question tools started.
+        /// A call that does more than look something up started.
         worked: bool,
     },
     Carded,
@@ -317,9 +317,17 @@ impl Label {
         }
     }
 
-    fn started(&mut self, tool: &str) {
+    fn started(&mut self, call: &ToolCall) {
+        // A lookup reads and starts nothing, so a plain answer that took one stays unlabelled.
+        let lookup = matches!(
+            call.step,
+            Step::ReadingAFile | Step::ReadingAPage | Step::SearchingTheWeb | Step::AskingThePerson
+        ) || matches!(
+            call.tool_name.as_str(),
+            "kind" | "goal_open" | "search" | "open" | "skills_list" | "work_list"
+        );
         if let Self::Pending { worked, .. } = self
-            && !matches!(tool, "kind" | "goal_open" | "clarify")
+            && !lookup
         {
             *worked = true;
         }
@@ -508,7 +516,7 @@ impl<'a> Stream<'a> {
     }
 
     fn start(&mut self, call: ToolCall) -> Shown {
-        self.label.started(&call.tool_name);
+        self.label.started(&call);
         send(self.frames, Frame::ToolStarted(call.clone()));
         Shown::Open(call)
     }
