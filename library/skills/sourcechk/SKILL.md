@@ -14,11 +14,13 @@ One JSON object with two lists.
 
 ## Workflow
 
-1. Write the sources file beside the report, one claim per fact the report states.
-2. Run `node scripts/check.mjs <sources.json>` from this skill's folder. It prints one JSON result.
+1. Write `sources.json` in the run's result folder, one claim per fact the report states.
+2. From the result folder, run `node <skills>/sourcechk/scripts/check.mjs`. It takes no arguments, reads `sources.json` there and prints one JSON result.
 3. Exit `0`: every claim is `verified`. Exit `1`: a claim is `failed` (its source did not open, its quote is not in the source, or its computed value differs) or `unverified` (no evidence). Exit `2`: the file cannot be checked as written; fix each listed problem and rerun.
 
 ## Rules
 
-- A source opens when it answers with a success status as HTML or text. Quotes are matched after tags are dropped and spaces are collapsed; the text inside scripts and styles is not the page.
+- The sources file grants no read, and the script opens no address. It hands each source's address to the core's approved read path, which judges the first address and each redirect and returns the final original, or a refusal, no answer, or a failed read. Only a final original is evidence. Run inside a run there is no such path, so every source is refused and only exit `2` tells you something about the file.
+- Read the exit and the output's `result` together: `0` with `passed`, `1` with `failed`, `2` with `invalid`. Any other pair, such as a crash that exits `1` with no JSON, means the check did not run, and that is never a pass.
+- A source opens when its final original is HTML or text. Quotes are matched after tags are dropped and spaces are collapsed; the text inside scripts and styles is not the page.
 - Say in the report that a fact is unconfirmed instead of listing it as a claim without evidence.

@@ -1,7 +1,5 @@
 # A sample owner config for the research kit. The owner's own config is owner data in core storage.
+# It only chooses within what the manifest declares: it adds no host, paid tool, secret name or permission.
 sources:
-  # Documents or sites to search first, such as https://stats.example.org/.
+  # Documents or sites to search first. Naming one grants no read, sign-in or spend.
   preferred: []
-  # Signed-in or paid sources, each {name, url, secret, estimate}: the secret is a vault name, the
-  # estimate the cost of one call. Empty here, so a run with this config signs in nowhere and spends nothing.
-  paid: []

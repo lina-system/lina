@@ -1,73 +1,123 @@
-import { test, before, after } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, Socket } from 'node:net';
 import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { main } from './check.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'check.mjs');
-const dir = mkdtempSync(join(tmpdir(), 'sourcechk-'));
+const temps = [];
 
+// Reads in these tests go only through the reader each test hands in. Any real connection or fetch
+// from this process is counted, and there must be none.
+const reached = [];
+const connect = Socket.prototype.connect;
+Socket.prototype.connect = function (...args) {
+  reached.push(args[0]);
+  return connect.apply(this, args);
+};
+const realFetch = globalThis.fetch;
+globalThis.fetch = (url) => {
+  reached.push(String(url));
+  return realFetch(url);
+};
+after(() => {
+  for (const dir of temps) rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(reached, [], 'a test reached the network');
+});
+
+const SITE = 'https://reports.example';
 // A made-up town report, with the figures split by tags and entities the way pages carry them.
 const PAGES = {
-  '/report.html': ['text/html; charset=utf-8',
+  [`${SITE}/report.html`]: { status: 200, type: 'text/html; charset=utf-8', body:
     '<html><head><style>p{}</style><script>var total = "9,999 mm";</script></head><body>' +
     '<h1>Harbor Town Water Report</h1><p>Rainfall in 2024 was <b>1,240</b>&nbsp;mm, up from 1,100 mm in 2023.</p>' +
-    '<p>Reservoir use fell to 61&#37; of capacity.</p></body></html>'],
-  '/notes.txt': ['text/plain', 'Field notes.\nThe survey counted   412 wells\nacross the district.\n'],
-  '/scan.pdf': ['application/pdf', '%PDF-1.7 412 wells'],
+    '<p>Reservoir use fell to 61&#37; of capacity.</p></body></html>' },
+  [`${SITE}/notes.txt`]: { status: 200, type: 'text/plain', body: 'Field notes.\nThe survey counted   412 wells\nacross the district.\n' },
+  [`${SITE}/scan.pdf`]: { status: 200, type: 'application/pdf', body: '%PDF-1.7 412 wells' },
+  [`${SITE}/moved`]: { status: 302, location: '/report.html' },
+  [`${SITE}/hop1`]: { status: 301, location: `${SITE}/hop2` },
+  [`${SITE}/hop2`]: { status: 307, location: '/hop3' },
+  [`${SITE}/hop3`]: { status: 308, location: 'https://elsewhere.example/report.html' },
+  [`${SITE}/to-unknown`]: { status: 302, location: 'https://unknown.example/report.html' },
+  [`${SITE}/loop`]: { status: 302, location: '/loop' },
+  [`${SITE}/nowhere`]: { status: 302 },
+  'https://elsewhere.example/report.html': { status: 200, type: 'text/html', body: 'Rainfall in 2024 was 1,240 mm' },
+  'https://unknown.example/report.html': { status: 200, type: 'text/html', body: 'Rainfall in 2024 was 1,240 mm' },
 };
-let base;
-const server = createServer((req, res) => {
-  if (req.url === '/moved') return res.writeHead(302, { location: '/report.html' }).end();
-  const page = PAGES[req.url];
-  if (!page) return res.writeHead(404).end('not here');
-  res.writeHead(200, { 'content-type': page[0] }).end(page[1]);
-});
 
-before(async () => {
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  base = `http://127.0.0.1:${server.address().port}`;
-});
-after(() => {
-  server.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+// A mock permission side, injected only here. It judges the first address and each redirect on its own
+// (allowed hosts, or no answer), requests only what it allowed from PAGES, and records every step.
+function reader({ allow = [SITE], unknown = [], judge } = {}) {
+  const asked = [], judged = [], got = [];
+  const decide = judge ?? ((url) => {
+    const origin = new URL(url).origin;
+    if (unknown.includes(origin)) return undefined;
+    return allow.includes(origin) ? 'allow' : 'deny';
+  });
+  const read = async (url) => {
+    asked.push(url);
+    const hops = [];
+    for (let at = url; ; ) {
+      judged.push(at);
+      let decision;
+      try { decision = decide(at); } catch { decision = 'unknown'; }
+      if (decision !== 'allow') {
+        const outcome = decision === 'deny' ? 'deny' : 'unknown';
+        hops.push({ url: at, decision: outcome });
+        return { outcome, hops };
+      }
+      got.push(at);
+      const page = PAGES[at] ?? { status: 404 };
+      if (page.status === 'down') return { outcome: 'failed', reason: 'connection refused', hops: [...hops, { url: at, decision }] };
+      hops.push({ url: at, decision, status: page.status });
+      if ([301, 302, 303, 307, 308].includes(page.status)) {
+        if (hops.length > 5) return { outcome: 'failed', reason: 'too many redirects', hops };
+        if (!page.location) return { outcome: 'failed', reason: 'a redirect without a location', hops };
+        at = new URL(page.location, at).href;
+        continue;
+      }
+      if (page.status !== 200) return { outcome: 'failed', reason: `HTTP ${page.status}`, hops };
+      return { outcome: 'read', type: page.type, body: page.body, hops };
+    }
+  };
+  return Object.assign(read, { asked, judged, got });
+}
+
+function folder(body) {
+  const dir = mkdtempSync(join(tmpdir(), 'sourcechk-'));
+  temps.push(dir);
+  writeFileSync(join(dir, 'sources.json'), JSON.stringify(body));
+  return dir;
+}
+const run = (body, read = reader()) => main([], { cwd: folder(body), read });
 
 const source = (id, path, extra = {}) => ({
-  id, title: `Harbor Town ${id}`, url: `${base}${path}`,
+  id, title: `Harbor Town ${id}`, url: `${SITE}${path}`,
   published_on: '2025-03-14', period_start: '2024-01-01', period_end: '2024-12-31',
   read_at: '2026-12-10T09:30:00+09:00', ...extra,
 });
 const RAIN = { source: 'report', quote: 'Rainfall in 2024 was 1,240 mm', value: '1,240 mm' };
-
-let files = 0;
-function run(body) {
-  const file = join(dir, `sources-${files++}.json`);
-  writeFileSync(file, JSON.stringify(body));
-  return new Promise((done) => {
-    execFile(process.execPath, [script, file, '--timeout-ms', '5000'], (err, stdout) => {
-      done({ status: err ? err.code : 0, stdout, out: JSON.parse(stdout) });
-    });
-  });
-}
+const RISE = [
+  { ...RAIN, value: '1,240', name: 'now' },
+  { source: 'report', quote: 'up from 1,100 mm in 2023', value: '1,100', name: 'before' },
+];
 const verdicts = (out) => Object.fromEntries(out.claims.map((c) => [c.id, c.verdict]));
+const only = (id, path, extra) => ({ sources: [source(id, path, extra)], claims: [{ id: 'rain', evidence: [{ ...RAIN, source: id }] }] });
 
 test('a report whose quotes and computed values hold passes', async () => {
-  const { status, out } = await run({
+  const { code, out } = await run({
     sources: [source('report', '/report.html'), source('notes', '/notes.txt', { published_on: null, period_start: null, period_end: null })],
     claims: [
       { id: 'rain', evidence: [RAIN] },
       { id: 'wells', evidence: [{ source: 'notes', quote: 'counted 412 wells across', value: '412 wells' }] },
-      { id: 'rise', value: '12.7%', calc: { expr: '(now - before) / before * 100', digits: 1 }, evidence: [
-        { ...RAIN, value: '1,240', name: 'now' },
-        { source: 'report', quote: 'up from 1,100 mm in 2023', value: '1,100', name: 'before' },
-      ] },
+      { id: 'rise', value: '12.7%', calc: { expr: '(now - before) / before * 100', digits: 1 }, evidence: RISE },
     ],
   });
-  assert.equal(status, 0);
+  assert.equal(code, 0);
   assert.equal(out.result, 'passed');
   assert.deepEqual(verdicts(out), { rain: 'verified', wells: 'verified', rise: 'verified' });
   const [span] = out.claims[0].evidence.map((e) => e.span);
@@ -76,7 +126,7 @@ test('a report whose quotes and computed values hold passes', async () => {
 });
 
 test('a quoted value the source does not hold fails its claim', async () => {
-  const { status, out } = await run({
+  const { code, out } = await run({
     sources: [source('report', '/report.html')],
     claims: [
       { id: 'rain', evidence: [RAIN] },
@@ -84,20 +134,16 @@ test('a quoted value the source does not hold fails its claim', async () => {
       { id: 'script', evidence: [{ source: 'report', quote: 'total = "9,999 mm"', value: '9,999 mm' }] },
     ],
   });
-  assert.equal(status, 1);
+  assert.equal(code, 1);
   assert.equal(out.result, 'failed');
   assert.deepEqual(verdicts(out), { rain: 'verified', wrong: 'failed', script: 'failed' });
   assert.equal(out.claims[1].evidence[0].found, false);
 });
 
 test('a source that does not open fails the claims resting on it', async () => {
-  const { status, out } = await run({
-    sources: [
-      source('report', '/moved'),
-      source('gone', '/gone'),
-      source('scan', '/scan.pdf'),
-      source('down', '/', { url: 'http://127.0.0.1:9/' }),
-    ],
+  PAGES[`${SITE}/down`] = { status: 'down' };
+  const { code, out } = await run({
+    sources: [source('report', '/moved'), source('gone', '/gone'), source('scan', '/scan.pdf'), source('down', '/down')],
     claims: [
       { id: 'rain', evidence: [RAIN] },
       { id: 'gone', evidence: [{ source: 'gone', quote: 'not here', value: 'here' }] },
@@ -105,51 +151,44 @@ test('a source that does not open fails the claims resting on it', async () => {
       { id: 'down', evidence: [{ source: 'down', quote: 'anything', value: 'any' }] },
     ],
   });
-  assert.equal(status, 1);
+  delete PAGES[`${SITE}/down`];
+  assert.equal(code, 1);
   assert.deepEqual(verdicts(out), { rain: 'verified', gone: 'failed', scan: 'failed', down: 'failed' });
   assert.deepEqual(out.sources.map((s) => s.opens), [true, false, false, false]);
-  assert.equal(out.sources[1].status, 404);
+  assert.equal(out.sources[1].reason, 'did not open: HTTP 404');
 });
 
 test('a computed value that does not match its recomputation fails', async () => {
-  const { status, out } = await run({
+  const { code, out } = await run({
     sources: [source('report', '/report.html')],
-    claims: [{ id: 'rise', value: '13.5%', calc: { expr: '(now - before) / before * 100', digits: 1 }, evidence: [
-      { ...RAIN, value: '1,240', name: 'now' },
-      { source: 'report', quote: 'up from 1,100 mm in 2023', value: '1,100', name: 'before' },
-    ] }],
+    claims: [{ id: 'rise', value: '13.5%', calc: { expr: '(now - before) / before * 100', digits: 1 }, evidence: RISE }],
   });
-  assert.equal(status, 1);
+  assert.equal(code, 1);
   assert.equal(verdicts(out).rise, 'failed');
   assert.equal(out.claims[0].calc.matches, false);
 });
 
 test('a claim with no evidence is unverified and the report does not pass', async () => {
-  const { status, out } = await run({
+  const { code, out } = await run({
     sources: [source('report', '/report.html')],
     claims: [{ id: 'rain', evidence: [RAIN] }, { id: 'hunch' }],
   });
-  assert.equal(status, 1);
-  assert.equal(out.result, 'failed');
+  assert.equal(code, 1);
   assert.deepEqual(verdicts(out), { rain: 'verified', hunch: 'unverified' });
 });
 
 test('the same file gives the same result twice', async () => {
-  const body = { sources: [source('report', '/report.html')], claims: [{ id: 'rain', evidence: [RAIN] }] };
+  const body = { sources: [source('report', '/moved'), source('notes', '/notes.txt')], claims: [{ id: 'rain', evidence: [RAIN] }] };
   const [one, two] = [await run(body), await run(body)];
-  assert.equal(one.stdout, two.stdout);
+  assert.equal(JSON.stringify(one), JSON.stringify(two));
 });
 
 test('dates follow the source record: a local publication day, an inclusive period, a read time', async () => {
   // Published 00:30 on 12-13 in its own zone (UTC+9) and read ten minutes later, which is still 12-12 in UTC.
-  const ok = await run({
-    sources: [source('report', '/report.html', {
-      published_on: '2026-12-13', period_start: '2024-06-30', period_end: '2024-06-30',
-      read_at: '2026-12-12T15:40:00Z',
-    })],
-    claims: [{ id: 'rain', evidence: [RAIN] }],
-  });
-  assert.equal(ok.status, 0);
+  const ok = await run(only('report', '/report.html', {
+    published_on: '2026-12-13', period_start: '2024-06-30', period_end: '2024-06-30', read_at: '2026-12-12T15:40:00Z',
+  }));
+  assert.equal(ok.code, 0);
 
   const cases = {
     'year zero': { published_on: '0000-01-01' },
@@ -159,27 +198,126 @@ test('dates follow the source record: a local publication day, an inclusive peri
     'a period that ends first': { period_start: '2025-01-01' },
     'a read time without its offset': { read_at: '2026-12-10T09:30:00' },
     'no read time': { read_at: undefined },
-    'the site address as the title': { title: base },
+    'the site address as the title': { title: SITE },
   };
   for (const [name, extra] of Object.entries(cases)) {
-    const { status, out } = await run({ sources: [source('report', '/report.html', extra)], claims: [{ id: 'rain', evidence: [RAIN] }] });
-    assert.equal(status, 2, name);
+    const read = reader();
+    const { code, out } = await run(only('report', '/report.html', extra), read);
+    assert.equal(code, 2, name);
     assert.equal(out.result, 'invalid', name);
+    assert.deepEqual(read.asked, [], name);
   }
 });
 
-test('evidence that cannot be checked as written is refused before any source opens', async () => {
+test('evidence that cannot be checked as written is refused before any address is judged', async () => {
   const cases = {
     'a value outside its quote': [{ ...RAIN, value: '1,100' }],
     'an unknown source': [{ ...RAIN, source: 'elsewhere' }],
     'a calculation over a name no evidence has': { calc: { expr: 'now * 2', digits: 0 }, value: '2480', evidence: [{ ...RAIN, value: '1,240', name: 'then' }] },
     'a calculation that is not arithmetic': { calc: { expr: 'now; process.exit()', digits: 0 }, value: '1', evidence: [{ ...RAIN, value: '1,240', name: 'now' }] },
+    'no claim at all': null,
     'a calculation over a value that is not a number': { calc: { expr: 'now', digits: 0 }, value: '1', evidence: [{ ...RAIN, name: 'now', value: 'mm' }] },
   };
   for (const [name, evidence] of Object.entries(cases)) {
-    const claim = Array.isArray(evidence) ? { id: 'c', evidence } : { id: 'c', ...evidence };
-    const { status, out } = await run({ sources: [source('report', '/report.html')], claims: [claim] });
-    assert.equal(status, 2, name);
+    const read = reader();
+    const claims = evidence === null ? [] : [Array.isArray(evidence) ? { id: 'c', evidence } : { id: 'c', ...evidence }];
+    const { code, out } = await run({ sources: [source('report', '/report.html')], claims }, read);
+    assert.equal(code, 2, name);
     assert.equal(out.result, 'invalid', name);
+    assert.deepEqual(read.asked, [], name);
   }
+});
+
+test('the checker asks the permission side once per source and a refused hop is never requested', async () => {
+  const hop = (url, decision, status) => (status === undefined ? { url, decision } : { url, decision, status });
+
+  // Allowed, then a redirect to a host that is not.
+  let read = reader();
+  let { code, out } = await run(only('r', '/hop3'), read);
+  assert.equal(code, 1);
+  assert.deepEqual(read.got, [`${SITE}/hop3`]);
+  assert.deepEqual(out.sources[0].hops, [hop(`${SITE}/hop3`, 'allow', 308), hop('https://elsewhere.example/report.html', 'deny')]);
+
+  // Allowed, then a redirect the judge has no answer for, or fails on.
+  read = reader({ unknown: ['https://unknown.example'] });
+  ({ out } = await run(only('r', '/to-unknown'), read));
+  assert.deepEqual(read.got, [`${SITE}/to-unknown`]);
+  assert.equal(out.sources[0].hops.at(-1).decision, 'unknown');
+  read = reader({ judge: (url) => { if (url.startsWith('https://unknown.example')) throw new Error('no answer'); return 'allow'; } });
+  ({ out } = await run(only('r', '/to-unknown'), read));
+  assert.deepEqual(read.got, [`${SITE}/to-unknown`]);
+  assert.equal(out.sources[0].opens, false);
+
+  // Three allowed hops on one host, then a refused one.
+  read = reader();
+  ({ out } = await run(only('r', '/hop1'), read));
+  assert.deepEqual(read.got, [`${SITE}/hop1`, `${SITE}/hop2`, `${SITE}/hop3`]);
+  assert.deepEqual(read.judged, [...read.got, 'https://elsewhere.example/report.html']);
+  assert.equal(out.sources[0].reason, 'reading this address is not approved');
+
+  // Every hop allowed: each is judged before it is requested, and the source opens.
+  read = reader({ allow: [SITE, 'https://elsewhere.example'] });
+  ({ code, out } = await run(only('r', '/hop1'), read));
+  assert.equal(code, 0);
+  const chain = [`${SITE}/hop1`, `${SITE}/hop2`, `${SITE}/hop3`, 'https://elsewhere.example/report.html'];
+  assert.deepEqual([read.judged, read.got], [chain, chain]);
+  assert.deepEqual(out.sources[0].hops.map((h) => h.status), [301, 307, 308, 200]);
+
+  // A redirect loop and a redirect with no location stop.
+  read = reader();
+  ({ out } = await run({ sources: [source('loop', '/loop'), source('nowhere', '/nowhere')], claims: [{ id: 'c', evidence: [{ ...RAIN, source: 'loop' }] }] }, read));
+  assert.deepEqual(out.sources.map((s) => s.reason), ['did not open: too many redirects', 'did not open: a redirect without a location']);
+  assert.equal(read.got.filter((u) => u.endsWith('/loop')).length, 6);
+  assert.deepEqual(read.asked, [`${SITE}/loop`, `${SITE}/nowhere`]);
+});
+
+test('only the final allowed original counts: a body sent with a refusal or a failure is never evidence', async () => {
+  const page = PAGES[`${SITE}/report.html`];
+  for (const outcome of ['deny', 'unknown', 'failed']) {
+    const read = async () => ({ outcome, type: page.type, body: page.body, reason: 'blocked after a redirect' });
+    const { code, out } = await run(only('report', '/report.html'), read);
+    assert.equal(code, 1, outcome);
+    assert.equal(out.claims[0].evidence[0].found, false, outcome);
+  }
+});
+
+test('a permission side that fails or answers nothing usable leaves the source unopened', async () => {
+  for (const read of [async () => { throw new Error('gate down'); }, async () => undefined, async () => ({ outcome: 'allow' }), async () => ({ outcome: 'read' })]) {
+    const { code, out } = await run(only('report', '/report.html'), read);
+    assert.equal(code, 1);
+    assert.equal(out.sources[0].opens, false);
+  }
+});
+
+function cli(cwd, ...args) {
+  return new Promise((done) => {
+    execFile(process.execPath, [script, ...args], { cwd }, (err, stdout) => done({ code: err ? err.code : 0, out: JSON.parse(stdout) }));
+  });
+}
+
+test('run as a command, it has no approved read path: every source is refused and nothing is reached', async () => {
+  let hits = 0;
+  const server = createServer((sock) => { hits++; sock.destroy(); });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const local = `http://127.0.0.1:${server.address().port}`;
+  const dir = folder({
+    sources: [source('report', '/report.html', { url: `${local}/report.html`, title: 'Harbor Town Water Report' })],
+    claims: [{ id: 'rain', evidence: [RAIN] }],
+  });
+  const { code, out } = await cli(dir);
+  server.close();
+  assert.equal(code, 1);
+  assert.equal(hits, 0);
+  assert.equal(out.sources[0].reason, 'reading this address is not approved');
+});
+
+test('run as a command, it takes no arguments and needs sources.json in its folder', async () => {
+  const dir = folder(only('report', '/report.html'));
+  assert.equal((await cli(dir)).code, 1);
+  assert.equal((await cli(dir, 'other.json')).code, 2);
+  const empty = mkdtempSync(join(tmpdir(), 'sourcechk-'));
+  temps.push(empty);
+  const { code, out } = await cli(empty);
+  assert.equal(code, 2);
+  assert.match(out.problems[0], /sources\.json/);
 });

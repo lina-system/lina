@@ -11,10 +11,10 @@ Answer a research question with a report whose every claim a reader can trace to
 2. Search the owner's preferred sources first, then the open web. Open and read each source; a search result is not a source.
 3. Check each claim against its sources in both directions with [factchk](../factchk/SKILL.md): could the claim be false, and could its opposite be true.
 4. Write `report.md`: each claim with the document's name, its publication date or "unknown", and the day it was read. A figure you computed states the inputs and the arithmetic.
-5. Write `sources.json` beside it and run [sourcechk](../sourcechk/SKILL.md) until it exits `0`.
+5. Write `sources.json` beside it in the format of [sourcechk](../sourcechk/SKILL.md), and run sourcechk until it no longer exits `2`. The core reruns it to judge the report.
 
 ## Rules
 
-- A paid or signed-in source is used only when the owner's config names it, and asks first.
+- The kit declares no paid source, sign-in or outbound target. A source behind payment or sign-in is not read: say so in the report.
 - A fact no source confirms is written as unconfirmed and is not listed as a claim.
 - The publication date is the document's own; never put the day you read it in its place.

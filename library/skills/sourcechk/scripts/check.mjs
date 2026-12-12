@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Check a research report's sources file: each source opens, each quoted value is in its source,
 // and each computed value matches its recomputation.
-// Usage: node check.mjs <sources.json> [--timeout-ms <n>]
+// Usage: from the result folder, node check.mjs (it reads ./sources.json and takes no arguments).
 // Prints one JSON result. Exit codes: 0 passed; 1 failed; 2 invalid input or usage.
 import { readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
 
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
@@ -66,6 +66,7 @@ function parse(raw) {
     }
     sources.set(s.id, { id: s.id, url: url.href });
   });
+  if (!raw.claims.length) fail('claims', 'lists no claim, so there is nothing to check');
   const claims = [];
   const claimIds = new Set();
   raw.claims.forEach((c, i) => {
@@ -165,27 +166,27 @@ function decode(html) {
     });
 }
 
-// Open one source and return its text, or why it did not open.
-async function open(url, fetchImpl, timeoutMs) {
-  let response;
-  try {
-    response = await fetchImpl(url, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
-  } catch (err) {
-    return { opens: false, reason: `did not open: ${err.cause?.code ?? err.name}` };
+// The permission side judges the first address and each redirect on its own and returns the final
+// outcome; this script hands it the address and opens nothing itself.
+async function open(url, read) {
+  let got;
+  try { got = await read(url); } catch (err) { got = { outcome: 'failed', reason: err.message }; }
+  const hops = Array.isArray(got?.hops) ? got.hops : [];
+  if (got?.outcome === 'read' && typeof got.body === 'string') {
+    const type = String(got.type ?? 'text/plain').split(';')[0].trim().toLowerCase();
+    if (HTML_TYPES.test(type)) return { opens: true, text: normalize(decode(got.body)), hops };
+    if (TEXT_TYPES.test(type)) return { opens: true, text: normalize(got.body), hops };
+    return { opens: false, reason: `cannot read ${type}`, hops };
   }
-  if (!response.ok) return { opens: false, status: response.status, reason: `HTTP ${response.status}` };
-  const type = (response.headers.get('content-type') ?? 'text/plain').split(';')[0].trim().toLowerCase();
-  const body = await response.text();
-  if (HTML_TYPES.test(type)) return { opens: true, status: response.status, text: normalize(decode(body)) };
-  if (TEXT_TYPES.test(type)) return { opens: true, status: response.status, text: normalize(body) };
-  return { opens: false, status: response.status, reason: `cannot read ${type}` };
+  if (got?.outcome === 'deny') return { opens: false, reason: 'reading this address is not approved', hops };
+  if (got?.outcome === 'failed') return { opens: false, reason: `did not open: ${got.reason ?? 'no reason given'}`, hops };
+  return { opens: false, reason: 'no answer on whether this address may be read', hops };
 }
 
 // Judge a parsed sources file. Every claim must carry evidence that is found; a claim with none is unverified.
-async function check(input, { fetch: fetchImpl = fetch, timeoutMs = 20000 } = {}) {
-  const opened = new Map(
-    await Promise.all(input.sources.map(async (s) => [s.id, await open(s.url, fetchImpl, timeoutMs)])),
-  );
+async function check(input, read) {
+  const opened = new Map();
+  for (const s of input.sources) opened.set(s.id, await open(s.url, read));
   const sources = input.sources.map((s) => {
     const { text, ...rest } = opened.get(s.id);
     return { id: s.id, url: s.url, ...rest };
@@ -213,34 +214,28 @@ async function check(input, { fetch: fetchImpl = fetch, timeoutMs = 20000 } = {}
   return { result, sources, claims };
 }
 
-async function main(argv) {
-  const invalid = (problems) => {
-    process.stdout.write(`${JSON.stringify({ result: 'invalid', problems }, null, 2)}\n`);
-    return 2;
-  };
-  let args;
-  try {
-    args = parseArgs({ args: argv, allowPositionals: true, options: { 'timeout-ms': { type: 'string' } } });
-  } catch (err) {
-    return invalid([err.message]);
-  }
-  const timeoutMs = Number(args.values['timeout-ms'] ?? 20000);
-  if (args.positionals.length !== 1 || !Number.isInteger(timeoutMs) || timeoutMs <= 0) {
-    return invalid(['usage: node check.mjs <sources.json> [--timeout-ms <n>]']);
-  }
+// The run has no approved read path of its own, and the sources file grants none: until the core
+// gives one, every address is refused before any request.
+export const NO_APPROVED_READ = async () => ({ outcome: 'deny' });
+
+// `read(url)` resolves to { outcome: 'read', type, body, hops } or { outcome: 'deny' | 'unknown' | 'failed', reason, hops }.
+export async function main(argv, { cwd, read }) {
+  const invalid = (problems) => ({ code: 2, out: { result: 'invalid', problems } });
+  if (argv.length) return invalid(['usage: node check.mjs, run from the result folder that holds sources.json']);
   let raw;
   try {
-    raw = JSON.parse(readFileSync(args.positionals[0], 'utf8'));
+    raw = JSON.parse(readFileSync(join(cwd, 'sources.json'), 'utf8'));
   } catch (err) {
-    return invalid([`cannot read ${args.positionals[0]}: ${err.message}`]);
+    return invalid([`cannot read sources.json: ${err.message}`]);
   }
   const parsed = parse(raw);
   if (parsed.problems) return invalid(parsed.problems);
-  const result = await check(parsed.input, { timeoutMs });
-  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  return result.result === 'passed' ? 0 : 1;
+  const out = await check(parsed.input, read);
+  return { code: out.result === 'passed' ? 0 : 1, out };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
-  process.exitCode = await main(process.argv.slice(2));
+  const { code, out } = await main(process.argv.slice(2), { cwd: process.cwd(), read: NO_APPROVED_READ });
+  process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+  process.exitCode = code;
 }
