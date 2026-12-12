@@ -39,6 +39,19 @@ paths:
         '500': {$ref: '#/components/responses/StoreError'}
         '502': {$ref: '#/components/responses/LargeFilesError'}
         '503': {$ref: '#/components/responses/LargeFilesOff'}
+  /runs/{run}/preview/next:
+    post:
+      operationId: nodePreviewNext
+      description: 'The node offers the preview of a run it holds and waits for the next request of the owner''s client. The first call opens the offer; it stays open while the node keeps calling. `204` when no request came within the wait.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PreviewAsk'}}}}, '204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/preview/answers/{ask}:
+    post:
+      operationId: nodePreviewAnswer
+      description: 'What the run''s web server answered to one request. `404` when the owner''s client no longer waits for it.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: ask, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PreviewAnswer'}}}}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '413': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /large-files/{sha256}:
     get:
       operationId: nodeLargeFile
@@ -116,6 +129,10 @@ components:
         line: {type: string, nullable: true}
         limit_until: {type: integer, nullable: true}
         leak: {type: object, nullable: true, required: [item, file], properties: {item: {type: string}, file: {type: string}}}
+    # One request of the owner's client for a run's preview (lina#601). `path` starts with `/` and carries the query; `body` is base64.
+    PreviewAsk: {type: object, required: [ask, method, path, headers, body], properties: {ask: {type: string, format: uuid}, method: {type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE]}, path: {type: string}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
+    PreviewAnswer: {type: object, required: [status, headers, body], properties: {status: {type: integer, minimum: 200, maximum: 599}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
+    PreviewHeaders: {type: array, items: {type: array, minItems: 2, maxItems: 2, items: {type: string}}}
     LargeFile: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
     Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
     Download: {type: object, required: [url, expires_at], properties: {url: {type: string}, expires_at: {type: integer}}}
