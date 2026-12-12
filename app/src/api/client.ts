@@ -55,6 +55,9 @@ export const noticeReadPath = (id: string) => `${BOARD_BASE}/notices/${encodeURI
 export const answerPath = (id: string) => itemAction(id, "answer"), reopenPath = (id: string) => itemAction(id, "reopen"), titlePath = (id: string) => itemAction(id, "title");
 export type EventsTicket = { ticket: string; expires_in: number };
 export type TalkRequest = JsonBody<TalkPaths["/goals/items/{item_id}/talk"]["post"]>;
+export type ClientName = Talk["parameters"]["Client"];
+export const CLIENT_HEADER = "X-Lina-Client";
+export const talkText = (body: TalkRequest): string => body.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
 export type AgentTalkEvent = Talk["schemas"]["AgentTalkEvent"]; export type ToolStep = Talk["schemas"]["ToolStep"]; export type UsedTool = Talk["schemas"]["UsedTool"];
 export type AgentTalkHistory = Talk["schemas"]["AgentTalkHistory"]; export type PushKey = Push["schemas"]["PushKey"];
 export type PushSubscriptionRequest = Push["schemas"]["SubscriptionRequest"]; export type PushSubscriptionResult = Push["schemas"]["SubscriptionResult"];

@@ -198,7 +198,11 @@ impl Answer {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(support::client_headers("web"))
+        .build()
+        .unwrap()
 }
 fn url(c: &Core, p: &str) -> String {
     format!("{}{p}", c.agents.strip_suffix("/agents").unwrap())
@@ -410,7 +414,13 @@ async fn talk_msgs(c: &Core, agent: &str) -> Vec<Value> {
 }
 async fn talk(c: &Core, agent: &str, msg: &str) {
     let p = format!("/agents/{agent}/talk");
-    let a = post(c, "POST /agents/{agent}/talk", &p, json!({"message": msg})).await;
+    let a = post(
+        c,
+        "POST /agents/{agent}/talk",
+        &p,
+        json!({"parts": [{"type": "text", "text": msg}]}),
+    )
+    .await;
     let fs = frames(&a.body);
     let evs = mapv(&fs, |f| f["event"].as_str().unwrap());
     seq! { assert_eq!(a.status, 200); assert!(evs.ends_with(&["run.completed", "done"]), "turn of {agent} incomplete: {fs:?}"); }

@@ -119,12 +119,8 @@ async fn references_file_url_refusals_and_window_limit() {
         )
         .await;
         let (_m, core) = run(&db, vec![]);
-        let (st, body) = post_json(
-            &core,
-            "/agents/alpha/talk",
-            &json!({"message": "Read @file:long.txt"}),
-        )
-        .await;
+        let (st, body) =
+            post_json(&core, "/agents/alpha/talk", &typed("Read @file:long.txt")).await;
         assert!(
             st == 413
                 && body["error"]["code"] == "references_too_large"

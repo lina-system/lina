@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { AgentTalkEvent, AgentTalkHistory } from "./api/client";
+import { talkText, type AgentTalkEvent, type AgentTalkHistory, type TalkRequest } from "./api/client";
 import { App, WIDE_QUERY } from "./app";
 import { routesFor } from "./data/live";
 import { SEEN_KEY } from "./data/seen";
@@ -203,7 +203,7 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     const g1 = openGate();
     let reads = 0;
     class Held extends SyntheticSource {
-      override async agentTalk(a: string, b: { message: string; after_this: boolean; images: string[] }, s?: AbortSignal) { await g1.promise; return super.agentTalk(a, b, s); }
+      override async agentTalk(a: string, b: TalkRequest, s?: AbortSignal) { await g1.promise; return super.agentTalk(a, b, s); }
       override async agentTalkHistory(a: string) { reads += 1; return super.agentTalkHistory(a); }
     }
     const src1 = new Held({ now: Math.floor(Date.now() / 1000) });
@@ -240,7 +240,7 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     const g2 = openGate();
     let failing = true;
     class Away extends SyntheticSource {
-      override async agentTalk(a: string, b: { message: string; after_this: boolean; images: string[] }, s?: AbortSignal) { await g2.promise; return super.agentTalk(a, b, s); }
+      override async agentTalk(a: string, b: TalkRequest, s?: AbortSignal) { await g2.promise; return super.agentTalk(a, b, s); }
       override async agentTalkHistory(a: string) { return failing ? { kind: "failed" as const, offline: true, at: Math.floor(Date.now() / 1000) } : super.agentTalkHistory(a); }
     }
     const v2 = await openApp("#/talk/ag-1", { source: new Away({ now: Math.floor(Date.now() / 1000) }) });
@@ -279,7 +279,7 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
 
     const g4 = openGate();
     class Grow extends SyntheticSource {
-      override async agentTalk(a: string, b: { message: string; after_this: boolean; images: string[] }, s?: AbortSignal) { await g4.promise; return super.agentTalk(a, b, s); }
+      override async agentTalk(a: string, b: TalkRequest, s?: AbortSignal) { await g4.promise; return super.agentTalk(a, b, s); }
     }
     const v4 = await openApp("#/talk/ag-1", { source: new Grow({ now: Math.floor(Date.now() / 1000) }) });
     const t4 = v4.getByTestId("agent-talk");
@@ -853,11 +853,11 @@ describe("doing line, agent rows, unseen dots and preview throttling", () => {
           return res;
         });
       }
-      override async agentTalk(agent: string, body: { message: string }) {
+      override async agentTalk(agent: string, body: TalkRequest) {
         const src = this;
         async function* gen(): AsyncGenerator<AgentTalkEvent> {
           let first = true;
-          for (const ev of syntheticAgentTalkFrames(agent, body.message, Date.now() / 1000)) {
+          for (const ev of syntheticAgentTalkFrames(agent, talkText(body), Date.now() / 1000)) {
             if (ev.event === "talk.started" && ev.data.message_id) src.ids.set("user", ev.data.message_id);
             if (ev.event === "message.started") src.ids.set("assistant", ev.data.message.id);
             if (ev.event === "assistant.completed") src.reply = ev.data.content;

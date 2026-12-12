@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use regex::Regex;
 use reqwest::{Client, header::LOCATION, redirect::Policy};
+use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::permissions::policy::{self, read};
@@ -26,7 +27,8 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// The most redirects an `@url:` fetch follows.
 const HOPS: usize = 10;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     File,
     Url,
@@ -106,14 +108,59 @@ fn trimmed(mut value: &str) -> &str {
     value
 }
 
-pub async fn expand(words: &str, scope: &Scope<'_>) -> Result<String, TooLarge> {
-    let refs = parse(words);
-    if refs.is_empty() {
-        return Ok(words.to_owned());
+/// Neutralizes line breaks and backticks so a client-supplied name or target cannot end its label or forge a section
+/// header.
+pub fn plain(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| match c {
+            '`' => '\'',
+            // U+2028 and U+2029 end a line and are no control characters.
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => ' ',
+            c => c,
+        })
+        .collect()
+}
+
+impl Reference {
+    /// The label the words show is made plain; the target that is read stays as the client sent it.
+    pub fn sent(kind: Kind, target: &str) -> Self {
+        let name = match kind {
+            Kind::File => "file",
+            Kind::Url => "url",
+        };
+        let shown = plain(target);
+        let bare =
+            !shown.is_empty() && !shown.contains(|c: char| c.is_whitespace() || "`\"'".contains(c));
+        let raw = if bare {
+            format!("@{name}:{shown}")
+        } else {
+            format!("@{name}:`{shown}`")
+        };
+        Self {
+            raw,
+            kind,
+            target: target.to_owned(),
+        }
     }
+}
+
+pub async fn expand(
+    words: &str,
+    refs: &[Reference],
+    files: &[(&str, &str)],
+    scope: &Scope<'_>,
+) -> Result<String, TooLarge> {
     let limit = scope.window / 2;
     let most = limit * TOKEN_BYTES;
     let (mut missed, mut attached, mut held) = (Vec::new(), Vec::new(), 0);
+    for (name, text) in files {
+        held += text.len();
+        if held > most {
+            return Err(TooLarge { limit });
+        }
+        attached.push((*name, Kind::File, (*text).to_owned()));
+    }
     for (i, r) in refs.iter().enumerate() {
         let read = if i >= MOST {
             refused(format!("a message expands at most {MOST} references"))
@@ -139,7 +186,7 @@ pub async fn expand(words: &str, scope: &Scope<'_>) -> Result<String, TooLarge> 
                 }
                 attached.push((&r.raw, r.kind, text));
             }
-            Err(Missed::Refused(reason)) => missed.push((&r.raw, reason)),
+            Err(Missed::Refused(reason)) => missed.push((&r.raw, plain(&reason))),
             Err(Missed::TooLarge) => return Err(TooLarge { limit }),
         }
     }
@@ -151,7 +198,8 @@ pub async fn expand(words: &str, scope: &Scope<'_>) -> Result<String, TooLarge> 
         }
     }
     if !attached.is_empty() {
-        // What a reference brings in is not the owner's words: it goes in the quoted block, every line marked.
+        // What a reference or an attached file brings in is not the owner's words: it goes in the quoted block,
+        // every line marked.
         let date = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
             .format("%Y-%m-%d")
             .to_string();

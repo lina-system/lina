@@ -585,6 +585,12 @@ pub fn url_credentials(text: &str) -> String {
     URL_USERINFO.replace_all(&text, "//***:***@").into_owned()
 }
 
+/// Masks text before storing or sending to a model (shared by owner input and the memory spool).
+/// Strips NUL bytes first because Postgres text columns reject them and a NUL must not split a secret.
+pub fn stored(text: &str) -> String {
+    url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true))
+}
+
 fn form_decoded(text: &str) -> String {
     // Escape decoded `&` and `=` so the form parser treats them as characters of the text.
     let escaped = text.replace('&', "%26").replace('=', "%3D");
@@ -732,6 +738,35 @@ fn closing_quote(value: &str, quote: char) -> Option<usize> {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_leaves_text_without_a_secret_as_it_is() {
+        for text in [
+            "Plan the week, then book the dentist for Tuesday.",
+            "한국어 문장도 그대로 남아야 합니다. 비밀번호를 바꾸는 방법을 알려 주세요.",
+            "let x = 1;\nlet total = x + 2;\nPATH=/usr/bin\nHOME=/home/lina\nexport EDITOR=vim",
+            "See https://example.com/docs/page?lang=en#top for the details.",
+            "The call is at 12:30, and the next one at 9:05:30.",
+            "git clone https://github.com/lina-system/lina.git && cd lina",
+        ] {
+            assert_eq!(stored(text), text);
+        }
+    }
+
+    #[test]
+    fn stored_masks_what_the_memory_spool_masks() {
+        let key = format!("sk-{}", "a".repeat(30));
+        let masked = stored(&format!("use {key} on https://user:pw@example.com/x?token={key}"));
+        assert!(!masked.contains(&key) && !masked.contains("user:pw"), "{masked}");
+    }
+
+    #[test]
+    fn stored_drops_a_nul_before_it_can_split_a_secret() {
+        let (head, tail) = ("a".repeat(15), "a".repeat(15));
+        let masked = stored(&format!("use sk-{head}\0{tail} now\0"));
+        assert!(!masked.contains('\0') && !masked.contains(&head) && masked.starts_with("use ") && masked.ends_with(" now"), "{masked:?}");
+        assert_eq!(stored("Plan\0 the week."), "Plan the week.");
+    }
 
     #[test]
     fn a_part_of_a_file_is_masked_by_the_key_blocks_the_whole_file_holds() {

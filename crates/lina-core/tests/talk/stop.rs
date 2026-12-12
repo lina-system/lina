@@ -76,7 +76,7 @@ async fn stop_stream_history_auth_and_idle() {
         let (db, m, core) = start_alpha("talk_stop_stream", r);
         let (mut f1, mut b1) = (send(&core, "alpha", "First.").await, String::new());
         read(&mut f1, &mut b1, Some("an answer")).await;
-        let q = json!({"message": "Second.", "after_this": true});
+        let q = typed_after("Second.");
         let (mut f2, mut b2) = (talk(&core, "alpha", q).await, String::new());
         read(&mut f2, &mut b2, Some("event: talk.started")).await;
         stop_204(&core).await;
@@ -372,7 +372,7 @@ async fn stop_during_stalled_reader_fetch_steer_and_db_locks() {
             let r = client()
                 .post(format!("{agents}/alpha/talk"))
                 .header("x-lina-token", TOKEN)
-                .json(&json!({"message": msg}))
+                .json(&typed(&msg))
                 .send()
                 .await
                 .unwrap();
@@ -395,7 +395,7 @@ async fn stop_during_stalled_reader_fetch_steer_and_db_locks() {
         let (db, m, core) = start_alpha("talk_stop_steer", r);
         let (mut f1, mut b1) = (send(&core, "alpha", "First.").await, String::new());
         read(&mut f1, &mut b1, Some("an answer")).await;
-        let q = json!({"message": "Wait, one more thing.", "images": [url()]});
+        let q = typed_with("Wait, one more thing.", &[url()]);
         let (mut f2, mut b2) = (talk(&core, "alpha", q).await, String::new());
         read(&mut f2, &mut b2, Some("event: talk.started")).await;
         stop_204(&core).await;

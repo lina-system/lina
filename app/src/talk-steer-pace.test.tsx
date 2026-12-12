@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { AgentTalkEvent, AgentTalkHistory } from "./api/client";
+import { talkText, type AgentTalkEvent, type AgentTalkHistory } from "./api/client";
 import { APP_FIRST_LINE, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { navigate } from "./router";
 import { bubbleFrames, FAKE_TIMERS, openFakeApp, openGate, talkFrame, typeText } from "./test/helpers";
@@ -62,24 +62,24 @@ describe("stop, steer and after-this queue", () => {
     const s2 = new SyntheticSource(), t2 = vi.spyOn(s2, "agentTalk");
     const { v: v2, b: b2 } = await openTalk(s2);
     sendMsg(b2, "먼저"); await live(b2);
-    typeText(fieldOf(b2).field, "이어서");
+    typeText(fieldOf(b2).field, "  이어서 ");
     expect(b2.getByTestId("after-this").getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(fieldOf(b2).send);
     await tickZero();
     expect(b2.getAllByTestId("talk-mine").map((l) => l.textContent)).toEqual(["어디까지 왔어요?", "먼저", "이어서"]);
-    expect(t2.mock.calls.at(-1)?.[1]).toMatchObject({ message: "이어서", after_this: false });
+    expect(t2.mock.calls.at(-1)?.[1]).toEqual({ parts: [{ type: "text", text: "이어서" }], after_this: false });
     v2.unmount();
 
     const s3 = new SyntheticSource(), t3 = vi.spyOn(s3, "agentTalk");
     const { b: b3 } = await openTalk(s3);
     sendMsg(b3, "먼저"); await live(b3);
-    typeText(fieldOf(b3).field, "나중");
+    typeText(fieldOf(b3).field, " 나중\n");
     fireEvent.click(b3.getByTestId("after-this"));
     fireEvent.click(fieldOf(b3).send);
     await tickZero();
     expect(b3.getAllByTestId("talk-mine").map((l) => l.textContent)).toEqual(["어디까지 왔어요?", "먼저", "나중"]);
     const baseReplies = b3.getAllByTestId("talk-reply").length;
-    expect(t3.mock.calls.at(-1)?.[1]).toMatchObject({ message: "나중", after_this: true });
+    expect(t3.mock.calls.at(-1)?.[1]).toEqual({ parts: [{ type: "text", text: "나중" }], after_this: true });
     await act(async () => { await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 30); });
     expect(b3.getAllByTestId("talk-reply")).toHaveLength(baseReplies + 1);
   });
@@ -113,12 +113,12 @@ describe("stop, steer and after-this queue", () => {
     vi.spyOn(sTool, "agentTalk").mockImplementation(async (_a, body) => {
       callTool += 1;
       if (callTool === 1) {
-        extra.push({ id: "u-start", role: "user", content: `${APP_FIRST_LINE}\n${body.message}`, timestamp: 1 });
+        extra.push({ id: "u-start", role: "user", content: `${APP_FIRST_LINE}\n${talkText(body)}`, timestamp: 1 });
         return stream(async function* () { yield started("u-start"); yield talkFrame("run.started", session); yield toolEv("started"); await toolDone.promise; yield toolEv("completed"); await steerDone.promise; yield* bubbleFrames(session, "a-answer", "바꿨어요."); extra.push({ id: "a-answer", role: "assistant", content: "바꿨어요.", timestamp: 2 }); yield runDone("a-answer"); yield talkFrame("done", session); });
       }
-      if (callTool === 2) return stream(async function* () { yield started("u-steer", "steered"); await toolDone.promise; yield talkFrame("done", session); extra.push({ id: "u-steer", role: "user", content: `${APP_FIRST_LINE}\n${body.message}`, timestamp: 1 }); steerDone.open(); });
+      if (callTool === 2) return stream(async function* () { yield started("u-steer", "steered"); await toolDone.promise; yield talkFrame("done", session); extra.push({ id: "u-steer", role: "user", content: `${APP_FIRST_LINE}\n${talkText(body)}`, timestamp: 1 }); steerDone.open(); });
       const id = `u-next-${callTool}`, aid = `a-next-${callTool}`;
-      extra.push({ id, role: "user", content: `${APP_FIRST_LINE}\n${body.message}`, timestamp: 1 }, { id: aid, role: "assistant", content: "이어서 답.", timestamp: 2 });
+      extra.push({ id, role: "user", content: `${APP_FIRST_LINE}\n${talkText(body)}`, timestamp: 1 }, { id: aid, role: "assistant", content: "이어서 답.", timestamp: 2 });
       return stream(async function* () { yield started(id); yield talkFrame("run.started", session); yield* bubbleFrames(session, aid, "이어서 답."); yield runDone(aid); yield talkFrame("done", session); });
     });
     const { v: vTool, b: bTool, root } = await openTalk(sTool);
