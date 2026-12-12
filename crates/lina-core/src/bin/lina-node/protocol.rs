@@ -96,12 +96,7 @@ pub struct Leak {
     pub file: String,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Cause {
-    Exit,
-    Timeout,
-}
+pub use lina_core::goals::recovery::ReportCause as Cause;
 
 #[derive(Serialize)]
 pub struct Report {

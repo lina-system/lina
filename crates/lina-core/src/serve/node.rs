@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
 use super::{App, AppState, JsonRes, Refusal, Res, hex, mint};
 use crate::artifacts::{self, KeepError};
+use crate::goals::recovery::ReportCause as Cause;
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
 use crate::goals::run_skills::{self, Folder, Skills};
@@ -109,24 +110,6 @@ struct Handed {
     env: String,
     file: bool,
     value: String,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Cause {
-    Exit,
-    Timeout,
-    Stopped,
-}
-
-impl Cause {
-    fn as_str(self) -> &'static str {
-        match self {
-            Cause::Exit => "exit",
-            Cause::Timeout => "timeout",
-            Cause::Stopped => "stopped",
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -463,6 +446,12 @@ async fn read_after(
 }
 
 fn recorded_cause(kind: &str, report: &Report) -> String {
+    if matches!(
+        report.cause,
+        Cause::Authentication | Cause::Permission | Cause::MissingBinary
+    ) {
+        return report.cause.as_str().to_owned();
+    }
     let readable = report
         .result
         .as_deref()
@@ -641,6 +630,7 @@ async fn end(
     Path(run): Path<Uuid>,
     Json(report): Json<Report>,
 ) -> Res<StatusCode> {
+    let limit = report.limit_until.filter(|_| report.cause == Cause::Exit);
     let ended = app
         .shared(async |tx| {
             let (run, claim) = (RunId(run), Claim(report.claim));
@@ -651,7 +641,7 @@ async fn end(
                 );
                 return goals::run_unstarted(tx, run, claim, &cause).await;
             }
-            if let Some(until) = report.limit_until {
+            if let Some(until) = limit {
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
                 return goals::run_waits(tx, run, claim, until, "usage limit").await;
             }
@@ -673,7 +663,7 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    if report.limit_until.is_some() || report.leak.is_some() {
+    if limit.is_some() || report.leak.is_some() {
         return Ok(StatusCode::NO_CONTENT);
     }
     let store = app.services.store.clone();

@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::goals::end;
+use crate::goals::run::{Admission, queue_attempt};
 use crate::goals::session::{self, Goal};
 use crate::goals::verify;
 use crate::goals::{self, GoalId, NewRun, NewTodo, OpenedBy, Reading, StartedBy, TaskId, TodoId};
@@ -101,6 +102,7 @@ pub(crate) const LIMITS: Limits = Limits {
 };
 
 pub(crate) struct Rejected<'a> {
+    pub by_core: bool,
     pub cause: &'a str,
     pub result: Option<&'a str>,
 }
@@ -144,12 +146,7 @@ pub(crate) async fn scoped_ok(
     or_report(store.scoped(agent, work).await);
 }
 
-pub(crate) async fn brief(
-    tx: &Transaction<'_>,
-    task: TaskId,
-    base: &str,
-    rejected: Option<Rejected<'_>>,
-) -> Result<String, StoreError> {
+async fn brief(tx: &Transaction<'_>, task: TaskId, base: &str) -> Result<String, StoreError> {
     let mut brief = base.to_owned();
     let answers = session::texts(&tx.query(ANSWERS, &[&task.0]).await?);
     if !answers.is_empty() {
@@ -158,12 +155,6 @@ pub(crate) async fn brief(
     let skills: Vec<String> = tx.query_one(SKILLS, &[&task.0]).await?.get(0);
     if !skills.is_empty() {
         let _ = write!(brief, "{BRIEF_SKILLS}{}", skills.join(", "));
-    }
-    if let Some(rej) = rejected {
-        let _ = write!(brief, "{BRIEF_REJECTED}{}", rej.cause);
-        if let Some(res) = rej.result {
-            let _ = write!(brief, "\n\nIts result:\n{res}");
-        }
     }
     Ok(brief)
 }
@@ -405,12 +396,14 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
             break;
         }
         let rej = Rejected {
+            by_core: true,
             cause: r.get(3),
             result: r.get(4),
         };
         live += i64::from(
             queue(
                 tx,
+                goal,
                 &r,
                 follow_base(r.get(1), r.get(5)),
                 StartedBy::Rule,
@@ -423,7 +416,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
         if live >= LIMITS.live {
             break;
         }
-        live += i64::from(queue(tx, &r, r.get(1), StartedBy::Plan, None).await?);
+        live += i64::from(queue(tx, goal, &r, r.get(1), StartedBy::Plan, None).await?);
     }
     let stand = goals::stand(tx, goal.id)
         .await?
@@ -477,24 +470,54 @@ async fn stuck(tx: &Transaction<'_>, goal: &Goal, row: &Row) -> Result<Option<Sa
 
 async fn queue(
     tx: &Transaction<'_>,
+    goal: &Goal,
     task: &Row,
     base: &str,
     started_by: StartedBy,
     rejected: Option<Rejected<'_>>,
 ) -> Result<bool, StoreError> {
     let id = TaskId(task.get(0));
-    let brief = brief(tx, id, base, rejected).await?;
-    Ok(goals::run_queue(
-        tx,
-        id,
-        NewRun {
-            brief: &brief,
-            started_by,
-            tool: task.get(2),
-        },
-    )
-    .await?
-    .is_some())
+    let new = NewRun {
+        brief: base,
+        started_by,
+        tool: task.get(2),
+    };
+    Ok(matches!(
+        attempt(tx, goal, id, new, rejected).await?,
+        Admission::Queued(_)
+    ))
+}
+
+pub(crate) async fn attempt(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    task: TaskId,
+    new: NewRun<'_>,
+    rejected: Option<Rejected<'_>>,
+) -> Result<Admission, StoreError> {
+    let mut text = brief(tx, task, new.brief).await?;
+    let mut instruction_len = text.len();
+    if let Some(rej) = rejected {
+        let _ = write!(text, "{BRIEF_REJECTED}{}", rej.cause);
+        if let Some(res) = rej.result {
+            let _ = write!(text, "\n\nIts result:\n{res}");
+        }
+        if rej.by_core {
+            instruction_len = text.len();
+        }
+    }
+    let run = NewRun {
+        brief: &text,
+        ..new
+    };
+    let admission = queue_attempt(tx, task, run, &text[..instruction_len]).await?;
+    if let Admission::Unchanged(Some(todo)) = &admission
+        && let Some(row) = talk::agent(tx, &goal.agent).await?
+    {
+        let chat = talk::app_conversation(tx, &goal.agent, &row).await?;
+        point::card(tx, chat, todo.0).await?;
+    }
+    Ok(admission)
 }
 
 async fn ask(

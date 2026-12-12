@@ -503,7 +503,13 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
             };
             ok! { r.verd(run, v, "seen").await, "{case:?}" };
         }
-        eq! { (r.rst(run).await, r.q(task, Some(&tool)).await.is_some()), (state.into(), frees), "{case:?}" };
+        let revised = goals::NewRun {
+            brief: "use the revised plan",
+            started_by: goals::StartedBy::Agent,
+            tool: Some(&tool),
+        };
+        let queued = sh! { &r.s, |tx| goals::run_queue(tx, task, revised).await };
+        eq! { (r.rst(run).await, queued.is_some()), (state.into(), frees), "{case:?}" };
     }
 }
 

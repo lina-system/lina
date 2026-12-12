@@ -11,15 +11,31 @@ use super::{
     Claim, Kind, RunId, TaskId, TaskNeeds, emit, event, exec, exec_hit, lock, query_map,
     query_opt_col,
 };
-use crate::goals::node_tools;
+use crate::goals::recovery::Cause;
+use crate::goals::{self, EndedBy, GoalId, NewTodo, OpenedBy, TodoId, node_tools};
 use crate::nodes::MachineId;
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::world::agent::requested_model;
 
 const CORE: &str = "core";
 
-const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool)
-    SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5
+const CONDITIONS: &str = "SELECT g.goal_id, g.agent, t.n,
+        jsonb_build_object('kit', t.kind, 'skills', t.skills, 'version', t.needs->>'skills',
+            'brief_sha256', encode(sha256(convert_to($2, 'UTF8')), 'hex'),
+            'repo', t.repo, 'base', t.base,
+            'access_sha256', encode(sha256(convert_to(jsonb_build_array(
+                ARRAY(SELECT DISTINCT p FROM jsonb_array_elements_text(t.needs #> '{joined,permissions}') p ORDER BY p),
+                ARRAY(SELECT DISTINCT s FROM jsonb_array_elements(t.secrets) s ORDER BY s)
+            )::text, 'UTF8')), 'hex')) AS fingerprint,
+        failed.fingerprint, failed.failure_kind
+    FROM goals.tasks t JOIN goals.goals g USING (goal_id)
+    LEFT JOIN LATERAL (SELECT fingerprint, failure_kind FROM goals.runs WHERE task_id = t.task_id
+        AND state = 'rejected' AND failure_kind IS DISTINCT FROM 'lost' ORDER BY attempt DESC LIMIT 1) failed ON true
+    WHERE t.task_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
+      AND NOT EXISTS (SELECT FROM goals.runs WHERE task_id = t.task_id AND state IN ('queued','running','checking','unverified'))";
+const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, fingerprint)
+    SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5, $6
     FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $2 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
@@ -146,6 +162,7 @@ const SILENT: &str =
       AND r.lease_until < now() - make_interval(secs => $2) FOR UPDATE OF r";
 const MOVE: &str = "UPDATE goals.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL,
         cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
+        failure_kind = coalesce(r.failure_kind, $11),
         exit_code = coalesce($6, r.exit_code), result = coalesce($7, r.result), head = coalesce($8, r.head)
     FROM goals.tasks t
     WHERE r.run_id = $1 AND r.state = ANY ($2) AND t.task_id = r.task_id
@@ -283,6 +300,18 @@ async fn move_run(
     m: Move<'_>,
 ) -> Result<Option<TaskId>, StoreError> {
     let leaves: Vec<&str> = m.leaves.iter().map(|s| s.as_str()).collect();
+    let failure = match m.enters {
+        State::Rejected if m.lapsed => Some(Cause::Lost),
+        State::Rejected => Some(Cause::Other),
+        State::Unverified => match m.cause {
+            Some("authentication") => Some(Cause::Authentication),
+            Some("permission denied") => Some(Cause::Permission),
+            Some("executable not found") => Some(Cause::MissingBinary),
+            Some(reason) if reason.starts_with("timeout") => Some(Cause::Stalled),
+            _ => None,
+        },
+        _ => None,
+    };
     let Some(row) = tx
         .query_opt(
             MOVE,
@@ -297,6 +326,7 @@ async fn move_run(
                 &m.end.and_then(|e| e.head),
                 &m.claim.map(|c| c.0),
                 &m.lapsed,
+                &failure.map(Cause::as_str),
             ],
         )
         .await?
@@ -304,6 +334,12 @@ async fn move_run(
         return Ok(None);
     };
     emit(tx, Kind::Run, run.0, Some(row.get(1))).await?;
+    if let Some(cause) = failure
+        && cause != Cause::Lost
+        && (m.verified_by.is_none() || m.verified_by == Some(CORE))
+    {
+        goals::line_set(tx, row.get(1), cause.line()).await?;
+    }
     Ok(Some(TaskId(row.get(0))))
 }
 
@@ -343,7 +379,41 @@ pub async fn run_queue(
     task: TaskId,
     new: NewRun<'_>,
 ) -> Result<Option<RunId>, StoreError> {
+    Ok(match queue_attempt(tx, task, new, new.brief).await? {
+        Admission::Queued(run) => Some(run),
+        Admission::Unchanged(_) | Admission::Unavailable => None,
+    })
+}
+
+pub(crate) enum Admission {
+    Queued(RunId),
+    Unchanged(Option<TodoId>),
+    Unavailable,
+}
+
+pub(crate) async fn queue_attempt(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    new: NewRun<'_>,
+    instruction: &str,
+) -> Result<Admission, StoreError> {
     lock(tx).await?;
+    let Some(row) = tx.query_opt(CONDITIONS, &[&task.0, &instruction]).await? else {
+        return Ok(Admission::Unavailable);
+    };
+    let Some((model, effort)) = requested_model(tx, row.get(1)).await? else {
+        return Ok(Admission::Unavailable);
+    };
+    let Json(mut fingerprint): Json<serde_json::Value> = row.get(3);
+    fingerprint["model"] = model.into();
+    fingerprint["effort"] = effort.into();
+    let previous: Option<Json<serde_json::Value>> = row.get(4);
+    let key = format!("retry:{}", task.0);
+    if previous.as_ref().is_some_and(|last| last.0 == fingerprint) {
+        let cause = Cause::recorded(row.get(5));
+        let card = ask_for_change(tx, task, &row, &key, cause).await?;
+        return Ok(Admission::Unchanged(card));
+    }
     let run = RunId(Uuid::new_v4());
     let Some(goal) = query_opt_col(
         tx,
@@ -354,14 +424,53 @@ pub async fn run_queue(
             &new.brief,
             &new.started_by.as_str(),
             &new.tool,
+            &Json(fingerprint),
         ],
     )
     .await?
     else {
-        return Ok(None);
+        return Ok(Admission::Unavailable);
     };
+    if previous.is_some() && let Some(todo) = query_opt_col(tx,
+        "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND state = 'open' AND task_id = $2", &[&key, &task.0]).await? {
+        goals::todo_close(tx, TodoId(todo), None, EndedBy::Core, None).await?;
+    }
     emit(tx, Kind::Run, run.0, Some(goal)).await?;
-    Ok(Some(run))
+    Ok(Admission::Queued(run))
+}
+
+async fn ask_for_change(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    row: &Row,
+    key: &str,
+    cause: Cause,
+) -> Result<Option<TodoId>, StoreError> {
+    let goal = GoalId(row.get(0));
+    let agent = AgentId::new(row.get::<_, String>(1));
+    let n: i32 = row.get(2);
+    let new = NewTodo {
+        goal: Some(goal),
+        task: Some(task),
+        what: &format!("What should change before task {n} runs again?"),
+        why: &format!(
+            "{} The same conditions would repeat the last attempt.",
+            cause.line()
+        ),
+        recommend: "",
+        material: "",
+        once_key: Some(key),
+        options: &[],
+        due: None,
+        judgement: false,
+        held: false,
+        opened_by: OpenedBy::Agent,
+    };
+    let card = goals::todo_open(tx, &agent, new).await?;
+    if card.is_some() {
+        goals::line_set(tx, goal.0, new.why).await?;
+    }
+    Ok(card)
 }
 
 pub async fn run_claim(

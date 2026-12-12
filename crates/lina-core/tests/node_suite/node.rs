@@ -719,14 +719,15 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
     let (_, task, first) = queued_task(&h, kind, ONE_MORE).await;
     let (_, here_token) = h.join("here").await;
     let (_, there_token) = h.join("there").await;
-    let again = async |run: RunId| {
+    let again = async |run: RunId, head: &str| {
+        let brief = format!("test \"$(git rev-parse HEAD)\" = '{head}' || exit 1\n{ONE_MORE}");
         h.shared(async |tx| {
             assert!(goals::run_check(tx, run, Check::Rejected("once more")).await?);
             Ok(goals::run_queue(
                 tx,
                 task,
                 NewRun {
-                    brief: ONE_MORE,
+                    brief: &brief,
                     started_by: StartedBy::Agent,
                     tool: None,
                 },
@@ -751,11 +752,11 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
     let here = h.runner("here", &here_token, 1, &[]);
     let first_head = pushed(first, "here").await;
     drop(here);
-    let second = again(first).await;
+    let second = again(first, &first_head).await;
     let there = h.runner("there", &there_token, 1, &[]);
     let second_head = pushed(second, "there").await;
     drop(there);
-    let third = again(second).await;
+    let third = again(second, &second_head).await;
     let _here = h.runner("here", &here_token, 1, &[]);
     let third_head = pushed(third, "here").await;
 

@@ -14,8 +14,7 @@ const UNVERIFIED: &str =
     "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state = 'unverified'";
 const ATTEMPTS: &str = "SELECT count(*) FROM goals.runs WHERE task_id = $1 AND cause <> 'lost'";
 const TASK: &str = "SELECT brief, tool FROM goals.tasks WHERE task_id = $1";
-const LAST: &str =
-    "SELECT state, cause, result FROM goals.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
+const LAST: &str = "SELECT state, cause, result, verified_by = 'core' FROM goals.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -118,19 +117,28 @@ async fn retry(
     );
     let rej = last.as_ref().filter(|l| l.get::<_, &str>(0) == "rejected");
     let rejected = rej.map(|l| Rejected {
+        by_core: l.get(3),
         cause: l.get(1),
         result: l.get(2),
     });
-    let raw = args.brief.as_deref().unwrap_or(row.get(0));
-    let brief = drive::brief(tx, task, raw, rejected).await?;
     let new = NewRun {
-        brief: &brief,
+        brief: args.brief.as_deref().unwrap_or(row.get(0)),
         started_by: StartedBy::Agent,
         tool: row.get(1),
     };
-    let msg =
-        format!("task {n} has a run on its way, is handed to an agent or is no longer planned");
-    ensure!(goals::run_queue(tx, task, new).await?.is_some(), msg);
+    match drive::attempt(tx, goal, task, new, rejected).await? {
+        goals::Admission::Queued(_) => {}
+        goals::Admission::Unchanged(_) => {
+            return Ok(
+                json!({"not_queued": n, "reason": "unchanged_conditions", "waiting_for_input": true}),
+            );
+        }
+        goals::Admission::Unavailable => {
+            return super::refuse(format!(
+                "task {n} has a run on its way, is handed to an agent or is no longer planned"
+            ));
+        }
+    }
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;
     }

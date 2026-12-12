@@ -20,6 +20,26 @@ A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}
 
 A goal session does a short look-up itself with a `task` call, which starts a subagent held to reads like the session. Longer work is a task planned as a run on a machine. `plan` refuses a task with the tool `subagent`. Migration `0217` ended the runs and dropped the unstarted tasks of that tool that an older core left.
 
+## Run recovery
+
+The node classifies a failed worker before it chooses a reset time. The goal line names the cause. An authentication refusal takes precedence even when the same response mentions `429`.
+
+| Cause or state | Recovery rule |
+| --- | --- |
+| Authentication | Check the sign-in or credential reference. A quota reset cannot fix a refusal. |
+| Usage limit | Wait for the reset and resume the same run. This consumes no new attempt. |
+| Permission denied | Check the required access or narrow the work. A retry grants no permission. |
+| Stalled progress | Check what completed and revise the brief before retrying. |
+| Missing program | Restore the required program or revise the work to avoid it. |
+| Lost node | Follow the lease and reassignment rules. Losing a node does not count as a failed attempt. |
+| Other failure | Review the result. A failed core check can supply a new instruction for the automatic follow-up. |
+| Waiting for input | This is not a failure. Keep the question open and use the answer when it arrives. |
+| Stopped by the person | Leave the work stopped. |
+
+Each new run records the requested model and effort, task kind, skills and kit version, repository and base, and hashes of the instructions and access requirements. The model is the request known at queue time. The fingerprint contains no tool name or credential value. Earlier runs without a snapshot keep a null fingerprint.
+
+The core compares the new attempt with the last failed attempt of that task in the same transaction that queues it. A person's answer and new core check evidence change the brief. Rewording the agent's verdict alone changes nothing. A match leaves one open card asking what should change. A note sent to the running worker stays on its run and skips this check.
+
 ## Questions nobody answers
 
 Every question an agent asks outside the gate carries a recommendation (lina#112). `clarify` refuses a question without one, and `todo_open` refuses a decision with options without one, judgements included. A to-do that asks the person to do something and offers no options needs none. When nobody answers, the work goes on with the recommendation:
