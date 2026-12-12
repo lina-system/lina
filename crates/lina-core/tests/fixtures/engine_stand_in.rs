@@ -6,7 +6,7 @@
 //! is no frame, `invented` writes a frame of an unknown type, `fail` writes an error frame, `vanish` exits, `leave-a-child` exits and leaves a child that
 //! goes on writing to its output, `send:<frames>` writes the frames, a JSON list, as they are and goes on, and `send-and-die:<frames>`
 //! writes them and then aborts in the middle of the turn, `complain-and-die:<text>` writes the text to its standard error
-//! and aborts in the middle of the turn, `linger:<frames>` settles completed, waits for its input to close and then for a later stand-in to start on the same record, and only then writes the frames, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, and `await:<frames>` writes the frames, waits
+//! and aborts in the middle of the turn, `linger:<frames>` settles completed, waits for its input to close and then for a later stand-in to start on the same record, and only then writes the frames, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, `after-stop:<frames>` writes a piece, reads until the stop and then writes the frames, a JSON list, so the core reads them after the stop (the list sits in backticks, which a message sets aside as code, and words after it are ignored: they are the message's own, whose script a test sets), and `await:<frames>` writes the frames, waits
 //! until each `tool_call` and `ask` among them has its answer, and settles completed, with the says it read meanwhile; a frame `{"type":"wait","file":<path>}` among them is not written: the stand-in waits there until the file exists. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
 //! text after them is what is read. A fourth argument is a file that gets the lines the core sent before `open`, as a JSON list; with it the stand-in does not echo `open`, and every frame
 //! from `open` on is added, one to a line, to the same path with `.sent` after it. A turn whose `say` a test does not write, as a goal's wake, takes its frames from that path with `.next` after it: the
@@ -242,6 +242,21 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 send(r#"{"type":"piece","answer":"1","text":"working"}"#);
                 while lines.next().is_some() {}
                 let frames: Vec<Value> = serde_json::from_str(&late["late:".len()..]).unwrap();
+                for frame in frames {
+                    send(&frame.to_string());
+                }
+            }
+            after if after.starts_with("after-stop:") => {
+                send(r#"{"type":"piece","answer":"1","text":"working"}"#);
+                while let Some(frame) = next_frame(lines)
+                    && frame["type"] != "stop"
+                {}
+                let frames: Vec<Value> =
+                    serde_json::Deserializer::from_str(&after["after-stop:`".len()..])
+                        .into_iter()
+                        .next()
+                        .unwrap()
+                        .unwrap();
                 for frame in frames {
                     send(&frame.to_string());
                 }

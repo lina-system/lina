@@ -553,6 +553,63 @@ async fn a_stop_ends_the_turn_on_the_engine_as_interrupted() {
 }
 
 #[tokio::test]
+async fn a_bubble_shown_at_a_stop_is_stored_though_its_line_that_comes_after_carries_calls() {
+    let c = TurnCtx::new("stop_shown").await;
+    // The person writes in Korean, so a bubble in Latin letters before tool calls is narration and is held back; the
+    // stream cannot know at a stop whether calls follow, so it shows it, and the answer's line arrives after the stop.
+    let line = json!({"type": "message", "id": "e1", "message": {"role": "assistant", "timestamp": 1,
+        "content": [{"type": "text", "text": "working"},
+            {"type": "toolCall", "id": "call_1", "name": "search", "arguments": {"query": "file"}}]}});
+    let frames = json!([
+        {"type": "line", "line": line.to_string()},
+        {"type": "settled", "says": 1, "outcome": "stopped"},
+    ]);
+    let stream = c
+        .stop_after(
+            &format!("after-stop:`{frames}` 파일을 다시 찾아 볼게요 부탁해요"),
+            Duration::from_millis(500),
+        )
+        .await;
+    let mut shown: Vec<(String, String)> = Vec::new();
+    for (event, data) in &stream {
+        match event.as_str() {
+            "message.started" => shown.push((
+                data["message"]["id"].as_str().unwrap().to_owned(),
+                String::new(),
+            )),
+            "assistant.delta" => shown
+                .iter_mut()
+                .find(|(id, _)| data["message_id"] == *id)
+                .unwrap()
+                .1
+                .push_str(data["delta"].as_str().unwrap()),
+            _ => {}
+        }
+    }
+    let texts: Vec<&str> = shown.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(texts, ["working"], "{stream:?}");
+    c.settled(1).await;
+    let stored: Vec<(String, String)> = wait_until("the answer's line was never stored", async || {
+        let rows = c
+            .owner
+            .query(
+                "SELECT uid, content FROM talk.messages WHERE role = 'assistant' ORDER BY message_id",
+                &[],
+            )
+            .await
+            .unwrap();
+        (!rows.is_empty())
+            .then(|| rows.iter().map(|r| (r.get(0), r.get(1))).collect::<Vec<(String, String)>>())
+    })
+    .await;
+    let stored: Vec<(String, String)> = stored
+        .into_iter()
+        .filter(|(_, text)| !text.is_empty())
+        .collect();
+    assert_eq!(stored, shown, "what was shown is what was stored");
+}
+
+#[tokio::test]
 async fn no_line_of_an_engine_reaches_the_store_after_the_next_turn_read_the_lines() {
     let c = TurnCtx::new("linger").await;
     c.post(&format!(
