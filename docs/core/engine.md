@@ -26,14 +26,14 @@ Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Each 
 | `hello` | `version` | Engine started (always first). |
 | `line` | `line` | Append one session line to store immediately. |
 | `rewrite` | `from`, `lines`, `size` | Replace lines `[from..]` cleanly with byte-size check. |
-| `tool_call` | `id`, `call`, `tool`, `arguments` | Run host tool; core responds with `tool_result`. |
-| `ask` | `id`, `call`, `tool`, `arguments`, `tier` (`read\|write\|exec`), `targets?`, `server?` | Gate an engine or MCP tool call; core responds with `verdict`. |
+| `tool_call` | `id`, `call`, `tool`, `arguments`, `subagent?` (`true`) | Run host tool; core responds with `tool_result`. `subagent` marks a subagent's call ([Subagents](#subagents)). |
+| `ask` | `id`, `call`, `tool`, `arguments`, `tier` (`read\|write\|exec`), `targets?`, `server?`, `subagent?` (`true`) | Gate an engine or MCP tool call, or a subagent's host tool call; core responds with `verdict`. `subagent` marks a subagent's call. |
 | `mask` | `id`, `texts`, optional `quote` (`source`, `count`) | Redact engine tool output texts before model sees them (`masked`). With `quote`, the first `count` texts are outside text (a web page, a search result, an MCP tool's answer) and come back inside the core's quoted `<external-data>` block, every line marked (lina#575). |
 | `piece` | `answer` (assistant timestamp ms), `text` | Streaming text delta (`"\n"` between text blocks). |
 | `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed`, `subagent?` (`true`) | Model call usage/timing for every completed, stopped, or failed assistant call, including each request of a subagent the `task` tool starts (`subagent: true`, no `first_token_ms`). |
 | `read` | `tool`, `call`, `kind` (`file\|web_page\|tool_result`), `source`, (`text` or `sha256`+`bytes`) | File/page/MCP/web_search ground record (`<= 8 MiB` inline text, larger digested). The first one that is not a `file` marks the turn: `talk.turns.outside_tool` and `outside_call` (lina#575). A subagent's reads arrive under the `call` of the `task` call that started it. |
 | `settled` | `says`, `outcome` (`completed\|stopped\|failed`), `error?` (`message`, `status?`, `retry_after_ms?`, `model_call?`, `images?`) | Turn finished; reconciles counted `say`/`retry` frames. |
-| `held` | none | Paused cleanly before next top-level model request after `hold`. |
+| `held` | none | Paused cleanly after `hold`: no model request of the session or of any of its subagents will go out. Sent once. |
 | `error` | `name` (`version\|malformed\|unknown_frame\|failed`), `message` | Fatal engine error; process exits. |
 
 Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
@@ -62,10 +62,10 @@ A file or page that a tool of the session reads is kept as a row of `memory.sour
 | Type | Fields | Meaning |
 | --- | --- | --- |
 | `line` | `line` | Replay stored session line after `hello` and before `open`. |
-| `open` | `version`, `system_prompt`, `tools`, `models`, `model`, `effort` (`none..max`), `session`, `mcp_servers`, `tool_limit?`, `env?`, `ended_lines?` | Open session with fixed system prompt, host tool schemas, gateway models, MCP servers ([mcp.md](mcp.md)), and turn env. |
+| `open` | `version`, `system_prompt`, `tools`, `models`, `model`, `effort` (`none..max`), `session`, `mcp_servers`, `tool_limit?`, `env?`, `ended_lines?`, `subagents` (`at_once`, `answers`, `turn_requests`), `agents` (`name`, `description`, `prompt`) | Open session with fixed system prompt, host tool schemas, gateway models, MCP servers ([mcp.md](mcp.md)), turn env, the limits on its subagents, and the agents `task` offers beside the engine's own ([Subagents](#subagents)). |
 | `say` | `text`, `images?`, `when` (`now\|after`), `notes?` | User input (with `notes` on turn opening only). Images normalize to `200..1568` px / `<= 500 KiB` when supported. |
 | `stop` | none | Abort active turn and queued unstarted `say` frames; settles as `stopped`. The core sends no more of the answer from the moment it stops, and ends an engine that has not settled 1 s later, so a stop ends the turn within 5 s whatever the size of the answer. The stored reply keeps only the text the stream sent. |
-| `hold` | none | Pause before next top-level model request once background commands finish; responds `held`. |
+| `hold` | none | Pause before the next model request of the session once background commands finish, and before the next one of each running subagent; responds `held`. |
 | `retry` | `images?` (`false`) | Retry failed turn without re-adding user row or re-running completed tool calls. |
 | `tool_result` | `id`, `text`, `is_error` | Host tool response. |
 | `verdict` | `id`, `verdict` (`allow\|block`), `reason?` | Approval decision for `ask`. |
@@ -84,6 +84,17 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"verdict","id":"a1","verdict":"block","reason":"The folder holds the release."}
 {"type":"masked","id":"m1","texts":["1:db postgres://reader:***@db.example/app"]}
 ```
+
+### Subagents
+
+A subagent that the `task` tool starts is its session narrowed (lina#582):
+
+- **Prompt.** Its system prompt is the session's `system_prompt` byte for byte, then one block (`engine/lina/subagent-block.md`): it is a subagent of that session for one piece of work, it answers with the result, which goes back to the session and not to the person, it asks the person nothing and starts no subagent, its agent's text as its role, and the `context` of the `task` call. The engine's own prompt is not used. The gateway models the core gives (`openai-completions`) take the two as one system message joined by a blank line, or as two system messages where the model takes several, so either way the session's prompt is the prefix of the subagent's.
+- **Tools.** Its requests carry the session's tools: the same names, schemas and descriptions in the same order, host tools included. Every call it makes is an `ask` marked `subagent`, a host tool's too, and a host tool's `tool_call` that follows is marked as well.
+- **Rights.** The core refuses `task` (a subagent never starts a subagent, so depth is 1) and every host tool except the ones that only read: `open`, `search`, `skill_view`, `skills_list` and `work_list` (`crates/lina-core/src/talk/subagent.rs`), also when a marked `tool_call` comes without an `ask`. A host tool call that would ask the person is refused. Any other call meets the rules of its turn: in a conversation its policy, grants and cards, as a call of the session would; in a goal turn only reads pass. The refusal is the tool's result, and the subagent goes on in the next round.
+- **Limits.** The core sets them in `open` and the engine holds each as a hard stop: `at_once` subagents of a turn run at the same time and the rest wait their turn; one subagent makes at most `answers` model requests; all subagents of a turn make at most `turn_requests`. A subagent stopped by a limit ends with a result that says which limit and what it had written so far, and a later `task` call of a turn whose subagents have made `turn_requests` is refused. The counts start again with each turn.
+- **Agents.** `task` offers the engine's bundled agents and the agents of `open.agents`, by name with their description; one of the core's replaces a bundled one of the same name. An agent's text is the role in the subagent's block. No agent file is read from disk.
+- **Hold.** A `hold` stops each running subagent before its next model request. It ends with a result that says it was paused before it finished, so the `task` call settles with a line the core keeps, and the session holds at its own next request. `held` follows once.
 
 ## Process isolation and `lina` entry
 
