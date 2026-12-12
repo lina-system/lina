@@ -437,6 +437,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 	}
 
 	async #writeArchiveEntry(
+		toolCallId: string,
 		resolved: ResolvedArchiveWritePath,
 		displayPath: string,
 		content: string,
@@ -462,6 +463,9 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 			finalPath,
 			async () => {
 				signal?.throwIfAborted();
+				const afterWrite = await this.session.getArtifactManager?.()?.beforeContainerWrite?.(
+					this.session.getAgentId?.() ?? "", toolCallId, finalPath,
+				);
 				// A second writer may have created the archive while this one waited.
 				const exists = resolved.exists || (await statIfExists(finalPath)) !== undefined;
 				let entries: Map<string, ArchiveMemberContent> = new Map();
@@ -487,6 +491,8 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 				const tmpPath = `${finalPath}.tmp-${process.pid}-${Bun.randomUUIDv7()}`;
 				try {
 					await writeArchive(tmpPath, format, entries);
+					// Inspect the bytes before another writer can replace the published file.
+					await afterWrite?.(tmpPath);
 					signal?.throwIfAborted();
 					await fs.rename(tmpPath, finalPath);
 				} catch (error) {
@@ -649,6 +655,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 				const displayPath = `${formatPathRelativeToCwd(archive.absolutePath, this.session.cwd)}:${archive.archiveSubPath}`;
 				emitWriteProgress(cleanBytes, displayPath, archive.absolutePath);
 				const result = await this.#writeArchiveEntry(
+					toolCallId,
 					archive,
 					displayPath,
 					cleanContent,
@@ -664,7 +671,11 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 			if (sqlite) {
 				await enforcePlanModeWrite(this.session, sqlite.sqlitePath, { op: "update", signal });
 				emitWriteProgress(cleanBytes, path, sqlite.absolutePath);
+				const afterWrite = sqlite.exists && await this.session.getArtifactManager?.()?.beforeContainerWrite?.(
+					this.session.getAgentId?.() ?? "", toolCallId, await fs.realpath(sqlite.absolutePath),
+				);
 				const result = await this.#writeSqliteRow(path, cleanContent, sqlite);
+				if (afterWrite) await afterWrite(sqlite.absolutePath);
 				if (stripped) appendNoteToResult(result, STRIPPED_NOTE);
 				return result;
 			}

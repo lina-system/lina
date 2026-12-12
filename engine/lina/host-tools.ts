@@ -1,4 +1,5 @@
 /** Host tools and core approval/redaction extensions over wire frames. */
+import { isUtf8 } from "node:buffer";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -11,7 +12,7 @@ import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibi
 import { resolveLocalRoot } from "../packages/coding-agent/src/internal-urls/local-root";
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
-import type { KeepText } from "../packages/coding-agent/src/session/artifacts";
+import type { ArtifactManagerApi, KeepText } from "../packages/coding-agent/src/session/artifacts";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
 import { isReadableUrlPath, type ReadToolDetails } from "../packages/coding-agent/src/tools/details/read";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
@@ -180,6 +181,13 @@ export function keepMasked(masks: Replies<MaskedFrame>, kept: Set<string>): Keep
 // A command can replace a file in the same call. Only identical bytes can reuse the core's answer.
 const digest = (value: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 
+async function fileStamp(file: string): Promise<string | undefined> {
+	try {
+		const stat = await Bun.file(file).stat();
+		return `${stat.mtimeMs}:${stat.size}`;
+	} catch (error) { if (isEnoent(error)) return undefined; throw error; }
+}
+
 /** The files under a session's folder with the size and change time each had, so a later look finds what a call wrote. */
 async function sessionFiles(root: string): Promise<Map<string, string>> {
 	const found = new Map<string, string>();
@@ -188,7 +196,8 @@ async function sessionFiles(root: string): Promise<Map<string, string>> {
 	for (const entry of entries) {
 		if (!entry.isFile()) continue;
 		const file = path.join(entry.parentPath, entry.name);
-		try { const stat = await Bun.file(file).stat(); found.set(file, `${stat.mtimeMs}:${stat.size}`); } catch (error) { if (!isEnoent(error)) throw error; }
+		const stamp = await fileStamp(file);
+		if (stamp !== undefined) found.set(file, stamp);
 	}
 	return found;
 }
@@ -235,7 +244,7 @@ function sourceFiles(event: { toolName: string; toolCallId: string; details?: un
  * the folder against the listing the last pass left, so a file written while no call ran is masked by the next pass.
  */
 class Writers {
-	readonly #running = new Set<string>();
+	readonly #running = new Map<string, "started" | "masked">();
 	#listing: Promise<Map<string, string>> | undefined;
 	#left: Map<string, string> | undefined;
 	#folder = "";
@@ -248,15 +257,35 @@ class Writers {
 	/** Registers a call that may write, after any masking pass in progress, and returns once the listing it is judged by exists. */
 	async begin(agent: string, call: string, folder: string): Promise<void> {
 		while (this.#masking) await this.#masking;
-		this.#running.add(`${agent}\0${call}`);
+		this.#running.set(`${agent}\0${call}`, "started");
 		this.#listing ??= (this.#folder = folder, this.#left ? Promise.resolve(this.#left) : sessionFiles(folder));
 		await this.#listing;
 	}
 
+	masked(agent: string, call: string, artifacts: ArtifactManagerApi): void {
+		const key = `${agent}\0${call}`;
+		if (!this.#running.has(key)) return;
+		this.#running.set(key, "masked");
+		artifacts.beforeContainerWrite = this.#beforeContainerWrite;
+	}
+
+	// All gates in a batch can run before its first command. Check the actual file when the writer opens it.
+	readonly #beforeContainerWrite: ArtifactManagerApi["beforeContainerWrite"] = async (agent, call, file) => {
+		if (this.#running.get(`${agent}\0${call}`) !== "masked" || !file.startsWith(this.#folder + path.sep)) return;
+		const listing = this.#listing!;
+		const earlier = await listing;
+		const stamp = await fileStamp(file);
+		if (stamp !== undefined && earlier.get(file) !== stamp && !this.kept.has(digest(await Bun.file(file).bytes()))) return;
+		return async (output: string) => {
+			const bytes = await Bun.file(output).bytes();
+			if (this.#listing === listing && !isUtf8(bytes)) this.kept.add(digest(bytes));
+		};
+	};
+
 	/** Ends one call, or every call of an agent when `call` is undefined. The last call to end masks what changed since the quiet folder was listed. */
 	end(agent: string, call?: string): Promise<void> {
 		const before = this.#running.size;
-		for (const key of this.#running) if (call === undefined ? key.startsWith(`${agent}\0`) : key === `${agent}\0${call}`) this.#running.delete(key);
+		for (const key of this.#running.keys()) if (call === undefined ? key.startsWith(`${agent}\0`) : key === `${agent}\0${call}`) this.#running.delete(key);
 		if (this.#running.size > 0 || before === this.#running.size) return Promise.resolve();
 		const listing = this.#listing!, folder = this.#folder;
 		this.#listing = undefined;
@@ -284,6 +313,7 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 			const artifacts = ctx.sessionManager.getArtifactManager();
 			const kept = await Promise.all(strings(event.input).map(text => artifacts.keep(text)));
 			if (kept.some(text => text === undefined)) return { block: true, reason: NOT_WRITTEN };
+			if (event.toolName === "write") writers.masked(ctx.agent.id, event.toolCallId, artifacts);
 			let next = 0;
 			return { input: withStrings(event.input, () => kept[next++]!) as typeof event.input };
 		});
