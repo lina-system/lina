@@ -12,8 +12,13 @@ struct Call {
 
 fn read(program: &str, args: &str) -> Call {
     let table = options::of(program);
+    let words: Vec<String> = words(args).into_iter().map(|w| w.plain).collect();
+    // A trial run, a listing or a batch written here copies nothing there.
+    if table.only_reports(&words) {
+        return Call::default();
+    }
     let (mut call, mut options_end) = (Call::default(), false);
-    let mut it = words(args).into_iter().map(|w| w.plain);
+    let mut it = words.into_iter();
     while let Some(word) = it.next() {
         if options_end || !word.starts_with('-') || word == "-" {
             call.operands.push(word);

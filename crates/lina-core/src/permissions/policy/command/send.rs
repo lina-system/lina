@@ -22,9 +22,6 @@ pub(super) struct Word {
     expands: bool,
 }
 
-/// Options that print help or the version and send nothing.
-const NO_REQUEST: &[&str] = &["--help", "-h", "--manual", "-M", "--version", "-V"];
-
 /// Whether the call whose arguments start `args` (after the program's name) sends a file or what the shell puts in
 /// its data. Data written in the command, `--data-raw` and `--form-string` literals, options of no request body, and a
 /// call that only prints help or its version do not count.
@@ -41,7 +38,7 @@ pub(super) fn sends(program: Program, args: &str) -> bool {
         at += 1;
         // Quotes do not stop an option: curl gets `'-T'` as `-T`.
         let raw = word.plain.as_str();
-        if NO_REQUEST.contains(&raw) && !may_be_value {
+        if table.reports_only(raw) && !may_be_value {
             return false;
         }
         // After `--` every word is an operand.

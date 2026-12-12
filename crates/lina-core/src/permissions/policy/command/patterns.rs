@@ -66,13 +66,13 @@ enum Kind {
     /// secret hidden, so a declared secret is not what the shell brings in. The pattern finds the program's name.
     Sends,
     /// A package tool whose subcommand publishes ([`publishes`]), on the text with its shell comments taken out,
-    /// unless the command is a trial run. The pattern finds the program's name.
+    /// unless the call only reports (`Options::only_reports`). The pattern finds the program's name.
     Publish,
     /// An `scp` or `rsync` call whose destination is another machine ([`copy::destination_host`]), on the text with
-    /// its shell comments taken out, unless the command is a trial run. The pattern finds the program's name.
+    /// its shell comments taken out, unless the call only reports (`Options::only_reports`). The pattern finds the program's name.
     RemoteCopy,
     /// A cloud command line tool that deletes ([`deletes_on_cloud`]), on the text with its shell comments taken out,
-    /// unless the command is a trial run. The pattern finds the program's name.
+    /// unless the call only reports (`Options::only_reports`). The pattern finds the program's name.
     CloudDelete,
 }
 
@@ -209,8 +209,12 @@ fn deletes_on_cloud(program: &str, args: &str) -> bool {
         _ => None,
     };
     let table = options::of(program);
+    let words: Vec<String> = send::words(args).into_iter().map(|w| w.plain).collect();
+    if table.only_reports(&words) {
+        return false;
+    }
     let (mut place, mut slack, mut value_next, mut maybe_value) = (0, 0, false, false);
-    for word in send::words(args).into_iter().map(|w| w.plain) {
+    for word in words {
         if std::mem::take(&mut value_next) {
             continue;
         }
@@ -250,6 +254,9 @@ fn publishes(program: &str, args: &str) -> bool {
         _ => ("publish", None),
     };
     let words: Vec<String> = send::words(args).into_iter().map(|w| w.plain).collect();
+    if options::of(program).only_reports(&words) {
+        return false;
+    }
     let (mut at, mut maybe_value) = (0, false);
     while let Some(word) = words.get(at) {
         at += 1;
@@ -278,32 +285,7 @@ fn publishes(program: &str, args: &str) -> bool {
     false
 }
 
-/// Whether the command the match `m` is in (up to its separators) is a trial run ([`DRY_RUN`]).
-fn trial_run(text: &str, m: &regex::Match) -> bool {
-    let start = text[..m.start()]
-        .rfind([';', '|', '&', '\n'])
-        .map_or(0, |i| i + 1);
-    // From before the separator a pattern may end on, so the next command is never read as this one's.
-    let from = m.start()
-        + m.as_str()
-            .trim_end_matches([';', '|', '&', '\n', ')'])
-            .len();
-    let end = text[from..]
-        .find([';', '|', '&', '\n'])
-        .map_or(text.len(), |i| from + i);
-    DRY_RUN.is_match(&text[start..end])
-}
-
 static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
-/// `--dry-run` (aws: `--dryrun`), rsync's `-n` in a cluster of short options, cargo's `-n` (alone or with `-v` and `-q`, its other
-/// short options that take no value), rsync's `--list-only`, which lists the files instead of copying them, or
-/// `--help`, which prints usage and does nothing else. Not `-h`: rsync reads it
-/// as `--human-readable` beside other options.
-static DRY_RUN: LazyLock<Regex> = LazyLock::new(|| {
-    compile(
-        r"(?:^|\s)--dry-?run(?:\s|$|=true\b)|(?:^|\s)--help(?:\s|$)|\brsync\b.*\s--list-only(?:\s|$)|\brsync\b.*\s(?-i:-[a-zA-Z]*n[a-zA-Z]*)(?:\s|$)|\bcargo\b.*\s(?-i:-[vq]*n[vq]*)(?:\s|$)",
-    )
-});
 static UPLOAD_FLAG_AT: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|\s)%UPLOAD_FLAG%"));
 static UPLOAD_LEAD: LazyLock<Regex> = LazyLock::new(|| compile(r"^[\s=]+"));
 static SECRET_VAR: LazyLock<Regex> = LazyLock::new(|| compile("%SECRET_VAR%"));
@@ -388,18 +370,18 @@ impl Rule {
         match self.kind {
             Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
             CloudDelete => self.regex.captures_iter(text).any(|c| {
-                c.get(0).is_some_and(|m| !trial_run(text, &m) && deletes_on_cloud(&c[1], &text[m.end()..]))
+                c.get(0).is_some_and(|m| deletes_on_cloud(&c[1], &text[m.end()..]))
             }),
             Sends => self.regex.captures_iter(values).any(|c| {
                 let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
                 send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
             }),
             Publish => self.regex.captures_iter(text).any(|c| {
-                c.get(0).is_some_and(|m| !trial_run(text, &m) && publishes(&c[1], &text[m.end()..]))
+                c.get(0).is_some_and(|m| publishes(&c[1], &text[m.end()..]))
             }),
             RemoteCopy => self.regex.captures_iter(text).any(|c| {
                 c.get(0).is_some_and(|m| {
-                    !trial_run(text, &m) && copy::destination_host(&c[1], &text[m.end()..]).is_some()
+                    copy::destination_host(&c[1], &text[m.end()..]).is_some()
                 })
             }),
             DeleteWithoutWhere => self.regex.find_iter(text)

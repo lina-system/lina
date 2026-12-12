@@ -10,9 +10,56 @@ pub(super) struct Options {
     pub(super) long_flags: &'static [&'static str],
     pub(super) short_values: &'static str,
     pub(super) short_flags: &'static str,
+    /// Options after which the call only reports (help, version, a trial run) and changes or sends nothing.
+    pub(super) no_action_long: &'static [&'static str],
+    pub(super) no_action_short: &'static str,
 }
 
 impl Options {
+    /// Whether the option `word` makes the call only report. `--dry-run=false` does not. In a cluster of one-letter
+    /// options (`-an`, `-vn`) any letter may, when the others are flags.
+    pub(super) fn reports_only(&self, word: &str) -> bool {
+        if let Some(long) = word.strip_prefix("--") {
+            let (name, value) = long
+                .split_once('=')
+                .map_or((long, None), |(n, v)| (n, Some(v)));
+            return self.no_action_long.contains(&name) && value.is_none_or(|v| v != "false");
+        }
+        let letters = word.strip_prefix('-').unwrap_or_default();
+        letters.chars().any(|c| self.no_action_short.contains(c))
+            && letters
+                .chars()
+                .all(|c| self.short_flags.contains(c) || self.no_action_short.contains(c))
+    }
+
+    /// Whether a call whose arguments are `words` only reports ([`Self::reports_only`]). Such an option counts where it
+    /// stands as an option: not as the value of the option before it, and not after `--`. After an option this table
+    /// does not know, the next word may be its value, so it does not count.
+    pub(super) fn only_reports(&self, words: &[String]) -> bool {
+        let (mut value_next, mut unsure) = (false, false);
+        for word in words {
+            if std::mem::take(&mut value_next) {
+                continue;
+            }
+            if word == "--" {
+                return false;
+            }
+            if !word.starts_with('-') || word == "-" {
+                unsure = false;
+                continue;
+            }
+            if !std::mem::take(&mut unsure) && self.reports_only(word) {
+                return true;
+            }
+            match self.takes_value(word) {
+                Some(true) => value_next = true,
+                Some(false) => {}
+                None => unsure = true,
+            }
+        }
+        false
+    }
+
     /// Whether the option `word` takes the next word as its value: `None` when the table does not know it. `--name=value`
     /// takes none, and neither does a `--no-name` the table does not name, which turns a flag off. A cluster of one-letter options (`-vv`, `-rC`)
     /// is read letter by letter: its letters before the last are flags, and the last says whether it takes the value.
@@ -69,6 +116,8 @@ static NONE: Options = Options {
     long_flags: &[],
     short_values: "",
     short_flags: "",
+    no_action_long: &[],
+    no_action_short: "",
 };
 
 #[rustfmt::skip]
@@ -117,6 +166,8 @@ static CURL: Options = Options {
     ],
     short_values: "ACDEFHKPQTUXYbcdemortuwxyz",
     short_flags: "#012346:BGIJLMNORSVZafghijklnpqsv",
+    no_action_long: &["help", "manual", "version"],
+    no_action_short: "hMV",
 };
 
 #[rustfmt::skip]
@@ -152,6 +203,8 @@ static WGET: Options = Options {
     ],
     short_values: "ABDIOPQRTUXaeilnotw",
     short_flags: "46EFHKLNSVbcdhkmpqrvx",
+    no_action_long: &["help", "version"],
+    no_action_short: "hV",
 };
 
 #[rustfmt::skip]
@@ -183,6 +236,8 @@ static RSYNC: Options = Options {
     ],
     short_values: "@BMTef",
     short_flags: "0468ACDEFHIJKLNOPRSUVWXabcdghiklmnopqrstuvxyz",
+    no_action_long: &["dry-run", "list-only", "only-write-batch", "help", "version"],
+    no_action_short: "nV",
 };
 
 #[rustfmt::skip]
@@ -195,6 +250,8 @@ static SCP: Options = Options {
     ],
     short_values: "DFJPSXcilo",
     short_flags: "346ABCORTpqrsv",
+    no_action_long: &[],
+    no_action_short: "",
 };
 
 #[rustfmt::skip]
@@ -233,6 +290,8 @@ static NPM: Options = Options {
     ],
     short_values: "CLcmw",
     short_flags: "?BDEHOPSadfghlnpqsvy",
+    no_action_long: &["dry-run", "help", "usage", "version"],
+    no_action_short: "?Hhv",
 };
 
 #[rustfmt::skip]
@@ -275,6 +334,8 @@ static PNPM: Options = Options {
     ],
     short_values: "CF",
     short_flags: "hrvwy",
+    no_action_long: &["dry-run", "help", "version"],
+    no_action_short: "hv",
 };
 
 #[rustfmt::skip]
@@ -287,6 +348,8 @@ static YARN: Options = Options {
     ],
     short_values: "",
     short_flags: "hv",
+    no_action_long: &["dry-run", "help", "version"],
+    no_action_short: "hv",
 };
 
 #[rustfmt::skip]
@@ -313,6 +376,8 @@ static BUN: Options = Options {
     ],
     short_values: "Fcdelpr",
     short_flags: "bhiv",
+    no_action_long: &["dry-run", "help", "version"],
+    no_action_short: "hv",
 };
 
 #[rustfmt::skip]
@@ -325,6 +390,8 @@ static CARGO: Options = Options {
     ],
     short_values: "CZ",
     short_flags: "Vhqv",
+    no_action_long: &["dry-run", "help", "version", "list"],
+    no_action_short: "hnV",
 };
 
 #[rustfmt::skip]
@@ -337,6 +404,8 @@ static POETRY: Options = Options {
     ],
     short_values: "CP",
     short_flags: "Vhnqv",
+    no_action_long: &["dry-run", "help", "version"],
+    no_action_short: "hV",
 };
 
 #[rustfmt::skip]
@@ -349,6 +418,8 @@ static DOCKER: Options = Options {
     ],
     short_values: "Hcl",
     short_flags: "Dhv",
+    no_action_long: &["help", "version"],
+    no_action_short: "hv",
 };
 
 #[rustfmt::skip]
@@ -364,6 +435,8 @@ static PODMAN: Options = Options {
     ],
     short_values: "Hc",
     short_flags: "Dhrv",
+    no_action_long: &["help", "version"],
+    no_action_short: "hv",
 };
 
 #[rustfmt::skip]
@@ -378,6 +451,8 @@ static AWS: Options = Options {
     ],
     short_values: "",
     short_flags: "",
+    no_action_long: &["dryrun", "dry-run", "help", "version"],
+    no_action_short: "",
 };
 
 #[rustfmt::skip]
@@ -391,6 +466,8 @@ static GCLOUD: Options = Options {
     ],
     short_values: "",
     short_flags: "hqv",
+    no_action_long: &["help", "version"],
+    no_action_short: "h",
 };
 
 #[rustfmt::skip]
@@ -403,6 +480,8 @@ static AZ: Options = Options {
     ],
     short_values: "o",
     short_flags: "h",
+    no_action_long: &["help"],
+    no_action_short: "h",
 };
 
 #[rustfmt::skip]
@@ -416,6 +495,8 @@ static DOCTL: Options = Options {
     ],
     short_values: "cotu",
     short_flags: "hv",
+    no_action_long: &["help"],
+    no_action_short: "h",
 };
 
 #[rustfmt::skip]
@@ -428,4 +509,6 @@ static GSUTIL: Options = Options {
     ],
     short_values: "hiou",
     short_flags: "?Ddmqv",
+    no_action_long: &["help", "version"],
+    no_action_short: "",
 };

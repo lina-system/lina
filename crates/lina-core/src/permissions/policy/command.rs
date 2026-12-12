@@ -470,14 +470,14 @@ mod own_tests {
         }
     }
     /// Every option each tool defines (`options.rs`), read around a word that would ask: an option that takes a value
-    /// takes that word, and one that takes none leaves the next word to the program. Trial runs, help and version are
-    /// left out, as they ask nothing on their own (lina#574).
+    /// takes that word, and one that takes none leaves the next word to the program. An option after which the call only
+    /// reports (help, version, a trial run) makes the call that would ask run (lina#574).
     #[test]
     fn every_option_a_tool_defines_is_read_with_its_value_or_without_one() {
         use super::{asked_codes, options};
-        let opts = |program: &str, skip: &[&str]| {
+        let opts = |program: &str| {
             let t = options::of(program);
-            let keep = |n: &str| !skip.contains(&n);
+            let keep = |n: &str| !t.no_action_long.contains(&n) && !t.no_action_short.contains(n);
             let long = |names: &[&str]| -> Vec<String> {
                 names
                     .iter()
@@ -501,23 +501,18 @@ mod own_tests {
         let check = |cmd: String, code: &str, asks: bool| {
             assert_eq!(asked_codes(&cmd).contains(&code), asks, "{cmd}");
         };
-        let quiet: &[&str] = &[
-            "help",
-            "version",
-            "manual",
-            "dry-run",
-            "dryrun",
-            "list-only",
-            "h",
-            "V",
-            "M",
-            "n",
-            "?",
-            "v",
-        ];
+        let reports = |program: &str| {
+            let t = options::of(program);
+            let long = t.no_action_long.iter().map(|n| format!("--{n}"));
+            long.chain(t.no_action_short.chars().map(|c| format!("-{c}")))
+                .collect::<Vec<_>>()
+        };
         let url = "https://api.example.com/notes";
 
-        let (values, flags) = opts("curl", quiet);
+        for r in reports("curl") {
+            check(format!("curl {r} -T notes.md {url}"), "data_send", false);
+        }
+        let (values, flags) = opts("curl");
         for v in values
             .iter()
             .filter(|v| !["--upload-file", "--config", "-T", "-K"].contains(&v.as_str()))
@@ -529,7 +524,14 @@ mod own_tests {
             check(format!("curl {f} -d q {url}"), "data_send", false);
             check(format!("curl {f} -T notes.md {url}"), "data_send", true);
         }
-        let (values, flags) = opts("wget", quiet);
+        for r in reports("wget") {
+            check(
+                format!("wget {r} --post-file notes.md {url}"),
+                "data_send",
+                false,
+            );
+        }
+        let (values, flags) = opts("wget");
         for v in values
             .iter()
             .filter(|v| !["--post-file", "--body-file"].contains(&v.as_str()))
@@ -550,7 +552,14 @@ mod own_tests {
             );
         }
         for program in ["rsync", "scp"] {
-            let (values, flags) = opts(program, quiet);
+            for r in reports(program) {
+                check(
+                    format!("{program} {r} notes.md other-host:/srv/"),
+                    "remote_copy",
+                    false,
+                );
+            }
+            let (values, flags) = opts(program);
             for v in &values {
                 check(
                     format!("{program} {v} other-host:x notes.md backup/"),
@@ -586,7 +595,10 @@ mod own_tests {
             ("docker", "push example/app:1", "ps push"),
             ("podman", "push example/app:1", "ps push"),
         ] {
-            let (values, flags) = opts(program, quiet);
+            for r in reports(program) {
+                check(format!("{program} {publish} {r}"), "package_publish", false);
+            }
+            let (values, flags) = opts(program);
             for v in &values {
                 check(
                     format!("{program} {v} x {publish}"),
@@ -615,7 +627,10 @@ mod own_tests {
                 "compute droplet get delete",
             ),
         ] {
-            let (values, flags) = opts(program, quiet);
+            for r in reports(program) {
+                check(format!("{program} {delete} {r}"), "cloud_delete", false);
+            }
+            let (values, flags) = opts(program);
             for v in &values {
                 check(format!("{program} {v} x {delete}"), "cloud_delete", true);
                 check(format!("{program} {v} x {read}"), "cloud_delete", false);
