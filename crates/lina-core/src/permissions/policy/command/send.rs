@@ -129,19 +129,41 @@ fn asks(program: Program, name: &str, value: &Word) -> bool {
 }
 
 /// The shell words of `text` up to the end of its command (`;`, `|`, `&`, a newline or `)` outside quotes, or a
-/// comment). A redirect splits words as a blank does.
+/// comment). A redirect (`>`, `2>&1`, `<<EOF`) and the file or word it names are no words of the program's.
 fn words(text: &str) -> Vec<Word> {
     let mut out = Vec::new();
     let mut word: Option<Word> = None;
     let mut quote: Option<char> = None;
+    let mut redirected = false;
+    let mut end_word = |word: &mut Option<Word>, redirected: &mut bool| {
+        if let Some(w) = word.take()
+            && !std::mem::take(redirected)
+        {
+            out.push(w);
+        }
+    };
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if quote.is_none() {
             if matches!(c, ';' | '|' | '&' | '\n' | ')') {
                 break;
             }
-            if c.is_whitespace() || matches!(c, '<' | '>') {
-                out.extend(word.take());
+            if c.is_whitespace() {
+                end_word(&mut word, &mut redirected);
+                continue;
+            }
+            if matches!(c, '<' | '>') {
+                // `2>`: the digits before the operator name a file descriptor.
+                if !word
+                    .as_ref()
+                    .is_some_and(|w| !w.raw.is_empty() && w.raw.chars().all(|d| d.is_ascii_digit()))
+                {
+                    end_word(&mut word, &mut redirected);
+                }
+                word = None;
+                while chars.next_if(|n| matches!(n, '<' | '>' | '&')).is_some() {}
+                chars.next_if_eq(&'|');
+                redirected = true;
                 continue;
             }
             // A `#` that starts a word starts a comment.
@@ -185,7 +207,7 @@ fn words(text: &str) -> Vec<Word> {
             _ => w.plain.push(c),
         }
     }
-    out.extend(word);
+    end_word(&mut word, &mut redirected);
     out
 }
 

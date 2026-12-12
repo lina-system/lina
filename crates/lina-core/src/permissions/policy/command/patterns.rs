@@ -67,13 +67,16 @@ enum Kind {
     /// As `Plain` on the text with its shell comments taken out, unless the command the match is in (up to its
     /// separators) is a dry run.
     UnlessDryRun,
+    /// As `UnlessDryRun`, unless the package manager runs a script or a program by that name (`npm --silent run
+    /// publish`).
+    Publish,
     /// A cloud command line tool that deletes ([`deletes_on_cloud`]), on the text with its shell comments taken out.
     /// The pattern finds the program's name.
     CloudDelete,
 }
 
 use Kind::{
-    CloudDelete, DeleteWithoutWhere, Plain, ProseMasked, QuoteMasked, Sends, UnlessDryRun,
+    CloudDelete, DeleteWithoutWhere, Plain, ProseMasked, Publish, QuoteMasked, Sends, UnlessDryRun,
     UploadSecret,
 };
 
@@ -138,7 +141,7 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     // the text with each declared secret hidden, so a sign-in with one passes.
     (Sends, r"%CMDPOS%(?:\S*/)?(curl|wget)(?:\s|$)", "send content of this machine to an address", "data_send"),
     // A dry run in the same command only reports what it would publish.
-    (UnlessDryRun, r"%CMDPOS%(?:\S*/)?(?:npm|pnpm|yarn|bun)\s+%PKG_OPTS%(?:npm\s+)?publish\b|%CMDPOS%(?:cargo|poetry|flit|hatch)\s+%PKG_OPTS%publish\b|%CMDPOS%twine\s+upload\b|%CMDPOS%gem\s+push\b|%CMDPOS%(?:docker|podman)\s+%PKG_OPTS%(?:image\s+)?push\b", "publish a package", "package_publish"),
+    (Publish, r"%CMDPOS%(?:\S*/)?(?:npm|pnpm|yarn|bun)\s+%PKG_OPTS%(?:npm\s+)?publish\b|%CMDPOS%(?:cargo|poetry|flit|hatch)\s+%PKG_OPTS%publish\b|%CMDPOS%twine\s+upload\b|%CMDPOS%gem\s+push\b|%CMDPOS%(?:docker|podman)\s+%PKG_OPTS%(?:image\s+)?push\b", "publish a package", "package_publish"),
     // The last operand is on another machine (`host:path`, `rsync://`): a copy there, not a copy from there.
     (UnlessDryRun, r"%CMDPOS%(?:\S*/)?(?:scp|rsync)\b[^;|&\n]*\s(?:[\w.-]+@)?(?:[\w.-]+:[^\s;|&]*|rsync://\S+)[^\S\n]*(?:$|[;|&\n)])", "copy files to another machine", "remote_copy"),
     (Plain, r"%CMDPOS%(?:\S*/)?(?:sendmail|msmtp|swaks|mutt)\b|%CMDPOS%(?:\S*/)?mailx?(?:\s+(?:-[fu]\s+\S+|-[fu]\S+|-[^\sfu]\S*))*\s+[^\s<>|;&\-]", "send mail", "mail_send"),
@@ -218,6 +221,9 @@ fn deletes_on_cloud(args: &str) -> bool {
     }
 }
 
+/// A package manager's subcommand that runs a script or a program, named before `publish`: `npm run publish`.
+static RUNS_SCRIPT: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"\b(?:npm|pnpm|yarn|bun)\s(?:.*\s)?(?:run|run-script|exec)\s"));
 static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
 /// `--dry-run`, rsync's `-n` in a cluster of short options, cargo's `-n` (alone or with `-v` and `-q`, its other
 /// short options that take no value), rsync's `--list-only`, which lists the files instead of copying them, or
@@ -297,7 +303,7 @@ impl Rule {
         match self.kind {
             QuoteMasked => Masking::Quotes,
             ProseMasked => Masking::QuotesUnlessShellCarrier,
-            CloudDelete | UnlessDryRun => Masking::Comments,
+            CloudDelete | UnlessDryRun | Publish => Masking::Comments,
             Plain | DeleteWithoutWhere | UploadSecret | Sends => Masking::None,
         }
     }
@@ -316,10 +322,11 @@ impl Rule {
                 let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
                 send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
             }),
-            UnlessDryRun => self.regex.find_iter(text).any(|m| {
+            UnlessDryRun | Publish => self.regex.find_iter(text).any(|m| {
                 let start = text[..m.start()].rfind([';', '|', '&', '\n']).map_or(0, |i| i + 1);
                 let end = text[m.end()..].find([';', '|', '&', '\n']).map_or(text.len(), |i| m.end() + i);
                 !DRY_RUN.is_match(&text[start..end])
+                    && !(matches!(self.kind, Publish) && RUNS_SCRIPT.is_match(m.as_str()))
             }),
             DeleteWithoutWhere => self.regex.find_iter(text)
                 .any(|m| !DELETE_WHERE.is_match(text[m.end()..].split('\n').next().unwrap_or_default())),
