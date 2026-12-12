@@ -226,7 +226,8 @@ function Thread({ lines, agent, after, mark, inPage = false, onResend }: { lines
   }, () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !seen.current.lines.length) return;
-    if (scroller.scrollTop !== lastTop.current) moved(scroller);
+    // Only a move up counts as the owner reading up: a move down is the layout's, and the anchor below brings it back.
+    if (scroller.scrollTop < lastTop.current) moved(scroller);
     if (atEnd.current && !springing.current) pin(scroller);
     else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
   });
