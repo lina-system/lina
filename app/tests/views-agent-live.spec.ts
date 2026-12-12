@@ -72,10 +72,10 @@ test("an agent's tool: asked for, opened from its card, kept across a restart, n
   await expect(talk.getByTestId("view-card")).toHaveCount(2, { timeout: 60_000 });
   await expect(talk.getByTestId("view-card").nth(1)).toContainText("A fresh copy to start over.");
   await expect(talk.getByTestId("talk-chip")).toHaveText("도구");
-  // The cards and the message name no id. The agent's step line comes from the core's tool summary (#26), checked
-  // softly so the rest of the flow still runs while it shows one.
-  for (const card of await talk.getByTestId("view-card").all()) await expect(card).not.toContainText("view_");
-  await expect.soft(talk, "the chat shows a view id (the core's step line)").not.toContainText("view_");
+  // The cards, the message and the agent's step lines name no id; a step says what it did, with the agent's own words.
+  await expect(talk).not.toContainText("view_");
+  await expect(talk).toContainText("도구 만들기Reading list");
+  await expect(talk).toContainText("도구 만들기A fresh copy to start over.");
   await shot(page, "chat-reused-1280");
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(talk.getByTestId("view-card")).toHaveCount(2, { timeout: 60_000 });

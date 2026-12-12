@@ -80,6 +80,9 @@ test("the owner lets beta edit the notes alone, beta works on them alone, and af
   expect(await notes()).toContain(`beta ${tag}`);
   expect((await read(`/desk/view?id=${COMPARE}`)).sources.pick.records).toEqual(pickBefore);
   await expect(talk).not.toContainText("view_");
+  // beta's steps say what it did, opening and changing, and nothing of the view: no title, no id.
+  await expect(talk).toContainText("도구 열기");
+  await expect(talk).not.toContainText("Mix comparison");
 
   // The owner's screen shows beta's note.
   await page.goto(`/app/#/views/${COMPARE}`);
