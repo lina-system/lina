@@ -25,7 +25,7 @@ The file is read, its access asked and the change written under the forge's one 
 
 The definition holds no access rule, so putting back an older definition gives nothing back. Access is asked on every open and every write:
 
-- **An owner device** reads every source and changes records as the definition's `actions` allow. It does not write definitions.
+- **An owner device** reads every source and changes records as the definition's `actions` allow. It does not write definitions. Another device with the session token reads, and the view it opens offers it `read` alone.
 - **The view's agent** revises and removes its definition. It reads and changes a source only where it is allowed that file.
 - **Another agent** has what the owner allowed it for a file, to read or to read and edit, until the owner takes it back. To an agent that may not read a definition the view does not exist.
 

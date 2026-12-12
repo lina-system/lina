@@ -275,7 +275,7 @@ components:
         at: {$ref: '#/components/schemas/DeskFileRef'}
         sources: {type: object, additionalProperties: {$ref: '#/components/schemas/ViewShown'}}
         can:
-          description: 'What this caller may do now, as Permissions answers at the time of the call. A source the caller may not read is absent.'
+          description: 'What this caller may do now, as Permissions answers at the time of the call. A source the caller may not read is absent. A device that is not the owner''s is offered `read` alone, since `POST /desk/view/edit` refuses it.'
           type: object
           additionalProperties: false
           required: [revise, sources]

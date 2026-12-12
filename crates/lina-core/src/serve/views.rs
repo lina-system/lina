@@ -89,7 +89,7 @@ async fn list(State(app): AppState) -> JsonRes {
     Ok(Json(json!({"views": views})))
 }
 
-async fn open(State(app): AppState, uri: Uri) -> Res {
+async fn open(State(app): AppState, device: Option<Device>, uri: Uri) -> Res {
     let id = query(&uri, "id").ok_or_else(unknown_view)?;
     let forge = forge(&app)?;
     let repos = repos(&app).await?;
@@ -100,7 +100,15 @@ async fn open(State(app): AppState, uri: Uri) -> Res {
     };
     Ok(
         match views::open(forge, &access, Actor::Owner, &repos, &id).await {
-            Ok(view) => Json(view.answer()).into_response(),
+            Ok(mut view) => {
+                // What the edit route would refuse is not offered: a device that is not the owner's reads.
+                if device.is_none() {
+                    for can in view.can.values_mut() {
+                        can.retain(|action| action == "read");
+                    }
+                }
+                Json(view.answer()).into_response()
+            }
             Err(refused_as) => answer(refused_as),
         },
     )

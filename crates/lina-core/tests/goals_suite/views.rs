@@ -148,12 +148,20 @@ async fn an_owner_device_edits_a_views_source_once_and_only_the_file_and_the_con
     let empty = d.items().await;
     eq! { (&empty["state"], &empty["records"]), (&json!("ok"), &json!([])) };
 
-    // A device that is not the owner's writes nothing.
+    // A device that is not the owner's writes nothing, and the view it opens says so: what it can do with a
+    // source is to read it.
     let first = d.add(&empty["version"], "req-1", "Contract draft");
     let before = d.commits();
+    let can = async |from: Option<&str>| {
+        let path = format!("/desk/view?id={}", d.id);
+        let r = api_req(Method::GET, &d.core, &path, Some(TOKEN), from);
+        r.send().await.unwrap().json::<Value>().await.unwrap()["can"]["sources"]["items"].clone()
+    };
     for from in [Some(OTHER_ADDRESS), None] {
+        eq! { can(from).await, json!(["read"]), "{from:?}" };
         refused(&d.edit(from, &first).await, 403, "not_owner_device");
     }
+    eq! { can(owner).await, json!(["read", "add", "set", "remove"]) };
     eq! { d.commits(), before };
 
     // An edit is one commit by the owner's device, and its answer is the source as it then is.

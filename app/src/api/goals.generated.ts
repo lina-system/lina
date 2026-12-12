@@ -517,7 +517,7 @@ export interface components {
         };
         DeskView: {
             at: components["schemas"]["DeskFileRef"];
-            /** @description What this caller may do now, as Permissions answers at the time of the call. A source the caller may not read is absent. */
+            /** @description What this caller may do now, as Permissions answers at the time of the call. A source the caller may not read is absent. A device that is not the owner's is offered `read` alone, since `POST /desk/view/edit` refuses it. */
             can: {
                 revise: boolean;
                 sources: {
