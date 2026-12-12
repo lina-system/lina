@@ -241,7 +241,7 @@ async fn change(
         }
     }
     // A turn that retries an instruction an earlier turn already read keeps what that turn saved (lina#827).
-    let tried = attempts::earlier(tx, &goal.agent, ctx.turn, ctx.conv).await?;
+    let tried = attempts::earlier(tx, &goal.agent, ctx.turn, ctx.conv, None).await?;
     let mut kept = Vec::new();
     let mut fresh = Vec::with_capacity(add.len());
     for task in add {

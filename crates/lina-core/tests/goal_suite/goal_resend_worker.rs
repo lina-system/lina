@@ -160,8 +160,11 @@ async fn a_real_worker_runs_the_review_with_the_vendor_left_out_once_after_a_fai
 
     let path = format!("/goals/items/{}/talk", goal.0);
     let original = Uuid::new_v4();
+    // after_this: the end of the first run may wake the goal at any moment, and a message steered into that wake
+    // would not open the turn that fails. A message with retry_of is never steered.
     let send = |msg: &'static str, id: Uuid, retry_of: Option<Uuid>| {
-        let mut body = json!({"parts": [{"type": "text", "text": msg}], "id": id});
+        let mut body =
+            json!({"parts": [{"type": "text", "text": msg}], "id": id, "after_this": true});
         if let Some(earlier) = retry_of {
             body["retry_of"] = json!(earlier);
         }

@@ -263,7 +263,13 @@ pub(crate) async fn chat(
     }
 }
 
-pub async fn digest(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<String, StoreError> {
+/// `retried` is the message the person's words of `turn` try again, which is stored after the digest is written.
+pub async fn digest(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    turn: Uuid,
+    retried: Option<i64>,
+) -> Result<String, StoreError> {
     let (g, a) = (&goal.id.0, goal.agent.as_str());
     let record = tx.query_one(RECORD, &[g]).await?;
     let tasks = tx.query(TASKS.as_str(), &[g]).await?;
@@ -320,7 +326,7 @@ pub async fn digest(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Str
         .collect();
     section(&mut lines, "Earlier in this conversation:", recent);
     section_bullets(&mut lines, "The person said about this goal:", &said);
-    let tried = attempts::earlier(tx, &goal.agent, turn, goal.conversation).await?;
+    let tried = attempts::earlier(tx, &goal.agent, turn, goal.conversation, retried).await?;
     let mut before = Vec::new();
     for t in &tried {
         before.push(attempts::line(
@@ -354,10 +360,11 @@ async fn wake_turn(
     row: &Row,
     id: Uuid,
     digest_uid: Option<String>,
+    retried: Option<i64>,
     why: &str,
 ) -> Result<(Turn, String), StoreError> {
     let turn = talk::queue_turn(tx, &goal.agent, row, goal.conversation, id).await?;
-    let digest = digest(tx, goal, turn.id).await?;
+    let digest = digest(tx, goal, turn.id, retried).await?;
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
     let body = format!("{digest}\n\nWhy you are woken: {why}");
     let content = talk::insert_message(
@@ -378,7 +385,7 @@ pub async fn admit_wake(
     row: &Row,
     why: &str,
 ) -> Result<Turn, StoreError> {
-    let (mut turn, content) = wake_turn(tx, goal, row, Uuid::new_v4(), None, why).await?;
+    let (mut turn, content) = wake_turn(tx, goal, row, Uuid::new_v4(), None, None, why).await?;
     turn.content = content;
     Ok(turn)
 }
@@ -392,7 +399,9 @@ pub async fn admit_words(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     // Digest precedes the owner's words so the request sees the state first.
-    let (mut turn, _) = wake_turn(tx, goal, row, id, Some(talk::uid(&goal.agent)), WORDS).await?;
+    let retried = native.as_ref().and_then(|n| n["retry_of"].as_i64());
+    let uid = Some(talk::uid(&goal.agent));
+    let (mut turn, _) = wake_turn(tx, goal, row, id, uid, retried, WORDS).await?;
     let tz = row.get("timezone");
     turn.content =
         talk::insert_message(tx, &turn, &turn.message, tz, Said::Owner(input), native).await?;

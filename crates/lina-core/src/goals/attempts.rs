@@ -18,7 +18,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 const EARLIER: &str = "WITH RECURSIVE up AS (
         SELECT m.message_id, m.native FROM talk.messages m
         WHERE m.agent_id = $1 AND m.role = 'user' AND m.speaker = 'owner'
-            AND (m.turn_id = $2 OR m.native ->> 'told' = $2::text)
+            AND (m.turn_id = $2 OR m.native ->> 'told' = $2::text OR m.message_id = $4)
         UNION
         SELECT o.message_id, o.native FROM talk.messages o JOIN up u ON o.message_id = (u.native ->> 'retry_of')::bigint
         WHERE o.agent_id = $1),
@@ -87,9 +87,10 @@ pub(crate) async fn earlier(
     agent: &AgentId,
     turn: Uuid,
     conversation: Uuid,
+    retried: Option<i64>,
 ) -> Result<Vec<Uuid>, StoreError> {
     let rows = tx
-        .query(EARLIER, &[&agent.as_str(), &turn, &conversation])
+        .query(EARLIER, &[&agent.as_str(), &turn, &conversation, &retried])
         .await?;
     Ok(rows.iter().map(|r| r.get(0)).collect())
 }
