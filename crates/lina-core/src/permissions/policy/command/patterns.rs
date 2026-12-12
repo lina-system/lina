@@ -192,12 +192,13 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
 ];
 
 /// The verbs gcloud, az and doctl name operations other than a delete with, alone or starting a compound
-/// (`get-serial-port-output`, `add-tags`). One ends the command's path: what follows names resources. Not `run` or
-/// `deploy`, which name gcloud's Cloud Run and Cloud Deploy groups.
+/// (`get-serial-port-output`, `add-tags`). One ends the command's path: what follows names resources. `help` (`gcloud
+/// help compute instances delete`) only shows a command's help. Not `run` or `deploy`, which name gcloud's Cloud Run
+/// and Cloud Deploy groups.
 #[rustfmt::skip]
 const CLOUD_OTHER_VERBS: &[&str] = &[
     "add", "apply", "attach", "call", "cancel", "cat", "check", "connect", "cp", "create", "describe", "detach",
-    "disable", "download", "du", "enable", "execute", "export", "generate", "get", "import", "invoke", "list", "logs",
+    "disable", "download", "du", "enable", "execute", "export", "generate", "get", "help", "import", "invoke", "list", "logs",
     "ls", "mb", "move", "mv", "print", "query", "read", "reboot", "remove", "rename", "reset", "resize", "restart",
     "restore", "resume", "rsync", "scp", "search", "set", "show", "ssh", "start", "stat", "stop", "suspend", "sync",
     "tail", "update", "upload", "validate", "view", "wait", "watch", "write",
@@ -206,7 +207,8 @@ const CLOUD_OTHER_VERBS: &[&str] = &[
 /// Whether a call of the cloud tool `program` (`aws`, `gcloud`, `gsutil`, `az`, `doctl`) whose arguments start `args`
 /// names a delete (`rm`, `rb`, `delete`, `delete-*`, `destroy`, `purge`) as its operation. aws names a service and
 /// then the operation, and gsutil names the operation first, so `aws s3 rm` deletes and `aws s3 ls delete` lists a
-/// bucket. gcloud, az and doctl name groups before the operation, so their path ends at the first operation word.
+/// bucket. aws shows an operation's help when `help` is all that follows it (`aws s3 rm help`). gcloud, az and doctl
+/// name groups before the operation, so their path ends at the first operation word.
 fn deletes_on_cloud(program: &str, args: &str) -> bool {
     let at = match program {
         "aws" => Some(2),
@@ -219,12 +221,12 @@ fn deletes_on_cloud(program: &str, args: &str) -> bool {
         return false;
     }
     let (mut place, mut slack, mut value_next, mut maybe_value) = (0, 0, false, false);
-    for word in words {
+    for (k, word) in words.iter().enumerate() {
         if std::mem::take(&mut value_next) {
             continue;
         }
         if word.starts_with('-') {
-            let takes = table.takes_value(&word);
+            let takes = table.takes_value(word);
             value_next = takes == Some(true);
             maybe_value = takes.is_none();
             continue;
@@ -237,7 +239,9 @@ fn deletes_on_cloud(program: &str, args: &str) -> bool {
             || word.starts_with("delete-");
         match at {
             Some(n) if place > n + slack => return false,
-            Some(n) if place >= n && deletes => return true,
+            Some(n) if place >= n && deletes => {
+                return !(program == "aws" && words[k + 1..] == ["help"]);
+            }
             None if deletes => return true,
             None if !unsure
                 && CLOUD_OTHER_VERBS.iter().any(|v| {
