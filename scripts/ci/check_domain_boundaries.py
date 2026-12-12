@@ -49,12 +49,64 @@ CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\
 CFG_TEST = re.compile(r"#\[cfg\(test\)\]")
 USE_CRATE = re.compile(r"\buse\s+crate::")
 CRATE_PATH = re.compile(rf"\bcrate::((?:{IDENT}::)*{IDENT})")
-SQL_WORD = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|MERGE|TRUNCATE|FROM|JOIN|INTO|RETURNING|WITH|VALUES|WHERE|EXISTS)\b",
-                      re.I)
-QUALIFIED = re.compile(rf"(?<![A-Za-z0-9_.:@\"])\"?({'|'.join(DOMAINS)})\"?\s*\.\s*\"?([a-z_][a-z0-9_]*)\"?(?![A-Za-z0-9_])",
-                       re.I)
-WRITE_BEFORE = re.compile(r"(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE(?:\s+TABLE)?)\s+(?:ONLY\s+)?$",
-                          re.I)
+ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+SQL_TOKEN = re.compile(r"""
+    (?P<space>\s+|--[^\n]*|/\*.*?\*/)       # blanks and comments
+  | (?P<value>[Ee]'(?:''|\\.|[^'\\])*'|'(?:''|[^'])*')  # a string value, never a name
+  | (?P<quoted>"(?:""|[^"])*")                 # a quoted identifier
+  | (?P<word>[A-Za-z_][A-Za-z0-9_$]*)
+  | (?P<other>.)
+""", re.S | re.X)
+SQL_WORDS = {"select", "insert", "update", "delete", "merge", "truncate", "from", "join", "into", "returning", "with",
+             "values", "where", "exists"}
+
+
+def sql_tokens(text: str) -> list[tuple[str, str]]:
+    """(kind, text) of each SQL token, without blanks and comments; a word lower-cased, a quoted name unquoted."""
+    out = []
+    for m in SQL_TOKEN.finditer(text):
+        kind = m.lastgroup
+        if kind == "space":
+            continue
+        if kind == "word":
+            out.append(("name", m[0].lower()))
+        elif kind == "quoted":
+            out.append(("name", m[0][1:-1].replace('""', '"')))
+        else:
+            out.append((kind, m[0]))
+    return out
+
+
+def sql_references(text: str, owner: str, objects: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """(rule, schema.object) of each object of another domain the SQL names: written, called or read."""
+    tokens = sql_tokens(text)
+    if not any(kind == "name" and word in SQL_WORDS for kind, word in tokens):
+        return set()
+    found, truncating = set(), False
+    for k, (kind, word) in enumerate(tokens):
+        before = [w for _, w in tokens[max(0, k - 3):k]]
+        if kind == "name" and word == "truncate":
+            truncating = True
+        elif truncating and not (kind == "name" or word in {",", "."}):
+            truncating = False
+        if kind != "name" or k + 2 >= len(tokens) or tokens[k + 1][1] != "." or tokens[k + 2][0] != "name":
+            continue
+        if k and tokens[k - 1][1] == ".":
+            continue
+        schema, name = word, tokens[k + 2][1]
+        if schema == owner or (schema, name) not in objects:
+            continue
+        lead = [w for w in before if w != "only"][-2:]
+        if truncating or lead[-1:] == ["update"] or lead in (["insert", "into"], ["merge", "into"], ["delete", "from"]):
+            rule = "write"
+        elif k + 3 < len(tokens) and tokens[k + 3][1] == "(":
+            rule = "call"
+        else:
+            rule = "read"
+        found.add((rule, f"{schema}.{name}"))
+    return found
+
+
 NAME = rf"(?:\"?{IDENT}\"?\s*\.\s*)?\"?{IDENT}\"?"
 # Every way a migration gives a domain schema an object name. Function bodies, strings and conditional blocks are read
 # too: a name that never existed only widens the inventory, and the inventory only tells SQL from prose.
@@ -134,8 +186,12 @@ def lex(src: str) -> tuple[str, list[tuple[int, str]]]:
             j, buf = i + (2 if c == "b" else 1), []
             while j < n and src[j] != '"':
                 if src[j] == "\\" and j + 1 < n:
-                    if src[j + 1] != "\n":
-                        buf.append(src[j + 1])
+                    if src[j + 1] == "\n":  # a line continuation drops the break and the next line's indent
+                        j += 2
+                        while j < n and src[j] in " \t\n\r":
+                            j += 1
+                        continue
+                    buf.append(ESCAPES.get(src[j + 1], src[j + 1]))
                     j += 2
                     continue
                 buf.append(src[j])
@@ -232,23 +288,8 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
             if domain in DOMAINS and domain != owner and domain not in ARROWS[owner] and not in_test(offset):
                 found[(rel, "use", "crate::" + target)] = 1
         for offset, text in literals:
-            # A comment between a command and its target must not turn a write into a read.
-            text = re.sub(r"--[^\n]*", " ", re.sub(r"/\*.*?\*/", " ", text, flags=re.S))
-            if in_test(offset) or not SQL_WORD.search(text):
-                continue
-            named = set()
-            for m in QUALIFIED.finditer(text):
-                schema, name = m[1].lower(), m[2].lower()
-                if schema == owner or (schema, name) not in objects:
-                    continue
-                if WRITE_BEFORE.search(text[:m.start()]):
-                    rule = "write"
-                elif text[m.end():].lstrip().startswith("("):
-                    rule = "call"
-                else:
-                    rule = "read"
-                named.add((rel, rule, f"{schema}.{name}"))
-            found.update(named)
+            if not in_test(offset):
+                found.update({(rel, rule, target) for rule, target in sql_references(text, owner, objects)})
     return found
 
 

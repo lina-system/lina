@@ -113,6 +113,24 @@ def test_a_commented_write_replacing_a_listed_read_fails(tmp_path: Path) -> None
     assert f"new crossing: {GOALS} write talk.messages" in out
     assert f"remove from .github/domain-boundary-allowlist.txt: {GOALS} read talk.messages" in out
 
+
+@pytest.mark.parametrize(("literal", "expected"), [
+    ('"SELECT \'--\' FROM talk.messages"', ["read talk.messages"]),
+    ('"SELECT \'/*\' FROM talk.messages, \'*/\'"', ["read talk.messages"]),
+    ('"-- source rows\\nSELECT * FROM talk.messages"', ["read talk.messages"]),
+    ('"-- source rows\\\n    SELECT 1"', []),
+    ('"SELECT \'talk.messages\' FROM goals.todos"', []),
+    ('"SELECT E\'it\\\\\'s\' FROM talk.messages"', ["read talk.messages"]),
+    ('"TRUNCATE goals.todos, ONLY talk.messages"', ["write talk.messages"]),
+    ('"DELETE FROM ONLY talk.messages"', ["write talk.messages"]),
+])
+def test_sql_values_comments_and_escapes_do_not_hide_or_invent_a_crossing(tmp_path: Path, literal: str,
+                                                                          expected: list[str]) -> None:
+    repo = tree(tmp_path, {GOALS: f"const Q: &str = {literal};\n"})
+    assert crossings(run(repo)[1]) == [f"{GOALS} {line}" for line in expected]
+
+
+
 def crossings(out: str) -> list[str]:
     return [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")]
 
