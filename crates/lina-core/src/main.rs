@@ -373,14 +373,15 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         required("LINA_APP_TOKEN")?,
         magpie()?,
     );
-    // Probe before printing listening so tests and the embed refiner do not race the first request.
-    model.probe_embedding().await;
     let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
     let (store, owner_store) = (
         Store::connect(&dsn, 8).await?,
         OwnerStore::connect(owner_config()?, 2).await?,
     );
+    // Probe before printing listening so tests and the embed refiner do not race the first request, and once the
+    // store is open, which keeps the probe's row.
+    model.probe_embedding(&store).await;
     let listener = TcpListener::bind(listen).await?;
     // Register signal streams before printing listening so a stop right after startup still ends engines.
     let (mut terminate, mut interrupt) = (

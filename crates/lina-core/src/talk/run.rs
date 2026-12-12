@@ -1330,6 +1330,7 @@ impl<'a> Conversing<'a, '_> {
             first_token: usage.first_token_ms.map(Duration::from_millis),
             usage: object.clone(),
             failed: usage.failed,
+            texts: None,
         };
         let (agent, turn) = (&self.turn.agent, self.turn.id);
         let purpose = match self.setup.kind {

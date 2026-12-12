@@ -646,16 +646,17 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         program: run.engine,
         home: engine_home,
     };
+    let model = run.model.recording(store.clone());
     let services = Services {
         app_tools: if run.all_tools {
             AppTools::All
         } else {
             AppTools::Cards
         },
-        embed: run.model.embedding(),
+        embed: model.embedding(),
         forge: None,
         home: run.home,
-        model: run.model.recording(store.clone()),
+        model,
         // Silence background refiners so model calls happen strictly in turn/comparison order.
         refine: Notify::new(),
         running: Running::default(),
