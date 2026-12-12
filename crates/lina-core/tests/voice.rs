@@ -340,7 +340,7 @@ fn fixed_check_failures_lower_score_and_record_positions() {
 #[test]
 fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
     let ta = json!({"what": "Pick the lamp oil", "why": "The tank runs low", "recommend": "Colza"});
-    let ga = json!({"title": "Restock the lighthouse", "purpose": "The light stays lit", "direction": "Oil and wicks for the winter", "kind": "run-operations"});
+    let ga = json!({"title": "Restock the lighthouse", "purpose": "The light stays lit", "direction": "Oil and wicks for the winter", "how": "proceed"});
     let c0 = ("todo_open", "todo", "Pick the lamp oil", ta, (0, 4));
     let c1 = ("goal_open", "goal", "Restock the lighthouse", ga, (2, 2));
     for (tool, kind, title, args, want_wt) in [c0, c1] {
@@ -538,7 +538,7 @@ fn card_questions_and_approvals_score_as_the_person_sees_them_and_continue() {
             json!({"command": "git push --force"}),
         )
     };
-    let kind = |id: &str| call(id, "kind", json!({"kind": "run-operations"}));
+    let kind = |id: &str| call(id, "kind", json!({"how": "proceed"}));
     let mut s3 = fresh(GREETING);
     s3[0] = kind("call_kind");
     s3.insert(1, app());

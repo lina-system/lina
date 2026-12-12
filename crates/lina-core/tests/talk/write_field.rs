@@ -242,7 +242,7 @@ async fn a_message_told_to_a_goal_shows_the_same_text_and_parts_in_the_items_his
     let open = call1(
         "open",
         "goal_open",
-        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey.", "kind": "run-operations"}),
+        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey.", "how": "proceed"}),
     );
     let replies = rs! { ("app", open), ("app", says("Opened.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
     let m = Magpie::keyed(session, replies);

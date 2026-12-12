@@ -79,7 +79,7 @@ async fn call_records_clarify_bash_and_secrets() {
     }
     // 2. Bash approval card with reject and typed answer.
     {
-        let r = rs! { rcall!("call_kind", kind {"kind": "run-operations"}), bash("call_ls", "true"), bash("call_push", PUSH), says("I will wait."), says("Left alone."), rcall!("call_kind_other", kind {"kind": "run-operations"}), bash("call_other", "git push --force origin release"), says("I will wait."), says("As you say.") };
+        let r = rs! { rcall!("call_kind", kind {"how": "proceed", "what": "operations"}), bash("call_ls", "true"), bash("call_push", PUSH), says("I will wait."), says("Left alone."), rcall!("call_kind_other", kind {"how": "proceed", "what": "operations"}), bash("call_other", "git push --force origin release"), says("I will wait."), says("As you say.") };
         let (db, m, core) = start_alpha("engine_records_ask", r);
         say(&core, "Push it.").await;
         let entry = questions(&hist(&core).await);
@@ -133,7 +133,7 @@ async fn call_records_clarify_bash_and_secrets() {
         let r = rs! {
             rcall!("call_add", secrets {"action": "add", "title": "chat", "fields": [{"label": "password", "source": "generate"}]}),
             rcall!("call_change", secrets {"action": "change", "title": "chat", "field": {"label": "password", "source": "generate"}}),
-            rcall!("call_kind", kind {"kind": "run-operations"}),
+            rcall!("call_kind", kind {"how": "proceed", "what": "operations"}),
             call1("call_delete", "secrets", del.clone()), says("I will wait."),
             call1("call_again", "secrets", del), says("Deleted."),
         };

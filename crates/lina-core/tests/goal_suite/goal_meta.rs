@@ -216,8 +216,9 @@ async fn a_goal_keeps_why_the_person_wants_it_apart_from_its_direction() {
 
 #[tokio::test]
 async fn goal_open_refuses_a_goal_with_no_purpose() {
-    let omit = json!({"title": "Buy chairs", "direction": DIRECTION, "kind": "run-operations"});
-    let blank = json!({"title": "Buy chairs", "purpose": "   ", "direction": DIRECTION, "kind": "run-operations"});
+    let omit = json!({"title": "Buy chairs", "direction": DIRECTION, "how": "proceed"});
+    let blank =
+        json!({"title": "Buy chairs", "purpose": "   ", "direction": DIRECTION, "how": "proceed"});
     let replies = vec![
         ("app", call_id("call_omit", "goal_open", omit)),
         ("app", call_id("call_blank", "goal_open", blank)),

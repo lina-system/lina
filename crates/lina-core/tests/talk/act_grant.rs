@@ -103,7 +103,7 @@ fn replies(command: &str, other: &str) -> Vec<Reply> {
     });
     rs! {
         bash("call_guard", &guard()), call1("call_ask", "clarify", ask), says("I asked."),
-        rcall!("call_kind", kind {"kind": "run-operations"}), bash("call_act", command), bash("call_other", other), says("Done.")
+        rcall!("call_kind", kind {"how": "proceed", "what": "operations"}), bash("call_act", command), bash("call_other", other), says("Done.")
     }
 }
 

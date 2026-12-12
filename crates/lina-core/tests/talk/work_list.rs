@@ -332,7 +332,7 @@ async fn work_search_from_another_agent_finds_the_goal_the_todo_and_the_decision
             lacks! { sys(r); TOK };
         }
     };
-    let r = rs! { rcall!("call_goal", goal_open {"title": TOK, "purpose": "the bed should last", "direction": "hold it", "kind": "run-operations"}), rcall!("call_todo", todo_open {"what": TOK, "why": "needed"}), says("Opened.") };
+    let r = rs! { rcall!("call_goal", goal_open {"title": TOK, "purpose": "the bed should last", "direction": "hold it", "how": "proceed"}), rcall!("call_todo", todo_open {"what": TOK, "why": "needed"}), says("Opened.") };
     let (db, m1, c1) = start_agents("talk_work_search", &["alpha", "beta"], r);
     say(&c1, "Open a goal and a to-do.").await;
     assert_eq!(m1.requests().len(), 3);

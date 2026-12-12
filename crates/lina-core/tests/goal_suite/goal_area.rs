@@ -9,7 +9,8 @@ const OPEN_AREA: &str = "One of the person's areas, by its exact name. Leave it 
 const SET_AREA: &str = "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area.";
 
 fn open_with(area: Option<&str>) -> Value {
-    let mut args = json!({"title": TITLE, "purpose": PURPOSE, "direction": DIRECTION, "kind": "run-operations"});
+    let mut args =
+        json!({"title": TITLE, "purpose": PURPOSE, "direction": DIRECTION, "how": "proceed"});
     if let Some(area) = area {
         args["area"] = json!(area);
     }
@@ -166,7 +167,7 @@ async fn goal_open_with_an_area_a_goal_already_has_puts_the_goal_there() {
 
 #[tokio::test]
 async fn goal_open_refuses_an_unknown_area_and_none_leaves_the_goal_in_the_inbox() {
-    let blank = json!({"title": "Blank area", "purpose": PURPOSE, "direction": DIRECTION, "kind": "run-operations", "area": "   "});
+    let blank = json!({"title": "Blank area", "purpose": PURPOSE, "direction": DIRECTION, "how": "proceed", "area": "   "});
     let replies = vec![
         (
             "app",
