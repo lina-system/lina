@@ -261,8 +261,9 @@ struct Stream<'a> {
     label: Label,
 }
 
-/// Whether and where the turn's reply carries its kind's label (lina#522): only where the agent commits, and in a
-/// turn that opens a goal the goal's card carries it.
+/// Whether and where the turn's reply carries its kind's label (lina#522): at most one reply of a turn does, and only
+/// where the agent commits. A goal card and an approval-floor card carry their own, and after a goal opened no later
+/// reply of the turn carries one.
 enum Label {
     Pending {
         /// The kind the turn named last, and whether a reading came with it.
@@ -302,18 +303,22 @@ impl Label {
         let Self::Pending { named, .. } = self else {
             return;
         };
-        match call.name.as_str() {
-            "kind" => {
-                let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
-                if let Some(kind) = args["kind"].as_str().and_then(kinds::get) {
-                    let reading = args["reading"]
-                        .as_str()
-                        .is_some_and(|r| !r.trim().is_empty());
-                    *named = Some((kind, reading));
-                }
+        if call.name == "kind" {
+            let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+            if let Some(kind) = args["kind"].as_str().and_then(kinds::get) {
+                let reading = args["reading"]
+                    .as_str()
+                    .is_some_and(|r| !r.trim().is_empty());
+                *named = Some((kind, reading));
             }
-            "goal_open" => *self = Self::Carded,
-            _ => {}
+        }
+    }
+
+    /// The card of a goal that opened carries the label. A refused `goal_open` opened none, and a reply already
+    /// labelled keeps its label.
+    fn ended(&mut self, tool: &str, failed: bool) {
+        if matches!(self, Self::Pending { .. }) && tool == "goal_open" && !failed {
+            *self = Self::Carded;
         }
     }
 
@@ -471,6 +476,7 @@ impl<'a> Stream<'a> {
                     ..
                 } => match self.calls.remove(call_id) {
                     Some(Shown::Open(call)) => {
+                        self.label.ended(&call.tool_name, *failed);
                         send(
                             self.frames,
                             Frame::ToolEnded {

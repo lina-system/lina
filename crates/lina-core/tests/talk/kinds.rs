@@ -426,6 +426,23 @@ async fn looking_something_up_does_not_start_work_but_a_command_does() {
     assert_eq!(stored().await, 1);
 }
 
+#[tokio::test]
+async fn a_refused_goal_open_leaves_the_reply_its_label() {
+    let open = json!({"title": "Fix the login", "purpose": "It bounces", "direction": "Fix it.", "kind": "work-on-code", "area": "no-such-area"});
+    let r = rs! {
+        rcall!("call_kind", kind {"kind": "work-on-code"}),
+        call1("call_open", "goal_open", open),
+        bash("call_true", "true"),
+        says("I fixed it here."),
+    };
+    let (db, m, core) = start_alpha("talk_kind_goal_refused", r);
+    let f = say_ok(&core, "The login bounces, fix it.").await;
+    let refusal = result_of(&m.requests()[2].body, "call_open");
+    assert!(refusal["error"].is_string(), "{refusal}");
+    assert_eq!(db_cnt(&db, "goals.goals").await, 0);
+    assert_eq!(labels(&f), ["Work on code"]);
+}
+
 struct Row {
     agent: String,
     said: String,
