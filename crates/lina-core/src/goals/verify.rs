@@ -17,6 +17,16 @@ pub enum Found {
     Unverified(String),
 }
 
+impl Found {
+    pub fn as_check(&self) -> Check<'_> {
+        match self {
+            Found::Proven => Check::Proven,
+            Found::Rejected(cause) => Check::Rejected(cause),
+            Found::Unverified(cause) => Check::Unverified(cause),
+        }
+    }
+}
+
 /// Verifies an ended run from its cause, result text, and uploaded artifact names; returns None for
 /// code tasks (forge-checked) unless blocked for approval, which only the goal session can ask the person.
 pub fn check(
@@ -27,40 +37,55 @@ pub fn check(
     uploaded: &[String],
 ) -> Option<Found> {
     let run_result = text.and_then(RunResult::parse);
-    if let Some(rr) = run_result.as_ref().filter(|r| r.result == Outcome::Blocked) {
-        let msg = if rr.needs.is_empty() {
-            format!("{ended}: the run says it is blocked")
-        } else {
-            format!("{ended}: the run says it is blocked, needs {}", rr.needs)
-        };
-        return Some(Found::Unverified(msg));
-    }
     if matches!(kind, TaskKind::Code { .. }) {
-        return None;
+        return run_result
+            .as_ref()
+            .and_then(|rr| blocked(ended, rr))
+            .map(Found::Unverified);
     }
-    let Some(rr) = run_result else {
-        return Some(Found::Unverified(format!(
-            "{ended}: RESULT.md is missing or does not parse"
-        )));
+    let rr = match settled(ended, exit_code, run_result) {
+        Ok(rr) => rr,
+        Err(cause) => return Some(Found::Unverified(cause)),
     };
-    if ended != "exit" && !ended.starts_with("exit ") {
-        return Some(Found::Unverified(format!(
-            "{ended}: the run did not exit cleanly"
-        )));
-    }
-    if exit_code != Some(0) {
-        let msg = match exit_code {
-            Some(c) => format!("{ended}: the run exited with code {c}"),
-            None => format!("{ended}: the run has no exit code"),
-        };
-        return Some(Found::Unverified(msg));
-    }
     Some(
         match rr.artifacts.iter().find(|name| !uploaded.contains(name)) {
             Some(name) => Found::Rejected(format!("{ended}: {name} was not uploaded")),
             None => Found::Proven,
         },
     )
+}
+
+fn blocked(ended: &str, rr: &RunResult) -> Option<String> {
+    (rr.result == Outcome::Blocked).then(|| {
+        if rr.needs.is_empty() {
+            format!("{ended}: the run says it is blocked")
+        } else {
+            format!("{ended}: the run says it is blocked, needs {}", rr.needs)
+        }
+    })
+}
+
+/// The result a run's end must show before its work is looked at, whatever the task: a RESULT.md that parses and does
+/// not say blocked, a clean exit, and exit code 0. Otherwise the cause a person reads, for an unverified run.
+pub fn settled(
+    ended: &str,
+    exit_code: Option<i32>,
+    run_result: Option<RunResult>,
+) -> Result<RunResult, String> {
+    if let Some(cause) = run_result.as_ref().and_then(|rr| blocked(ended, rr)) {
+        return Err(cause);
+    }
+    let Some(rr) = run_result else {
+        return Err(format!("{ended}: RESULT.md is missing or does not parse"));
+    };
+    if ended != "exit" && !ended.starts_with("exit ") {
+        return Err(format!("{ended}: the run did not exit cleanly"));
+    }
+    match exit_code {
+        Some(0) => Ok(rr),
+        Some(c) => Err(format!("{ended}: the run exited with code {c}")),
+        None => Err(format!("{ended}: the run has no exit code")),
+    }
 }
 
 pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
@@ -84,12 +109,7 @@ pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
                 Option<i32>,
             ) = (r.get(1), r.get(2), r.get(3), r.get(4));
             if let Some(found) = check(&kind, &ended, exit_code, text.as_deref(), &uploaded) {
-                let check = match &found {
-                    Found::Proven => Check::Proven,
-                    Found::Rejected(c) => Check::Rejected(c),
-                    Found::Unverified(c) => Check::Unverified(c),
-                };
-                goals::run_check(tx, run, check).await?;
+                goals::run_check(tx, run, found.as_check()).await?;
             }
             Ok(())
         })

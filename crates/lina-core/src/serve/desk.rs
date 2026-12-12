@@ -96,7 +96,7 @@ fn forge_error(context: &str, message: &str, error: &dyn Display) -> Refusal {
     Refusal::new(StatusCode::BAD_GATEWAY, "forge_error", message)
 }
 
-fn refused(error: ForgeError) -> Refusal {
+pub(super) fn refused(error: ForgeError) -> Refusal {
     match error {
         ForgeError::Missing => {
             Refusal::not_found("unknown_file", "the repository has no such file or version")
@@ -114,7 +114,7 @@ fn refused(error: ForgeError) -> Refusal {
     }
 }
 
-fn forge(app: &App) -> Result<&Git, Refusal> {
+pub(super) fn forge(app: &App) -> Result<&Git, Refusal> {
     app.services.forge.as_deref().ok_or_else(|| {
         forge_error(
             "the Desk's forge",
@@ -146,7 +146,7 @@ async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
     app.shared(async |tx| goals::area_repos(tx).await).await
 }
 
-async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
+pub(super) async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     let repo = repo.ok_or_else(unknown_repo)?;
     if repo == forge::INBOX || (goals::valid_area(&repo) && areas(app).await?.contains(&repo)) {
         return Ok(repo);
@@ -623,9 +623,11 @@ pub(super) async fn committing(app: Arc<App>) {
         eprintln!("lina-core: checking out the inbox: {error}");
     }
     let mut interval = tokio::time::interval(TICK);
+    let mut pulls_failed = HashMap::new();
     loop {
         interval.tick().await;
         forge::drive(&app.services.store, &app.services.home, forge).await;
+        forge::pulls::drive(&app.services.store, forge, &mut pulls_failed).await;
     }
 }
 
