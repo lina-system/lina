@@ -30,11 +30,13 @@ function setup(t, { maxMinutes = 5, env = {} } = {}) {
   const ledger = () => (existsSync(files.ledger) ? read(files.ledger).leases : {});
   const record = () => read(files.record);
   const gateLog = () => readFileSync(files.gateLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  // The child creates its pid file before it writes the number, and a pid of 0 would mean this test's own group.
+  const childPid = () => (existsSync(files.pid) ? Number(readFileSync(files.pid, 'utf8')) : 0);
   t.after(() => {
-    if (existsSync(files.pid)) try { process.kill(Number(readFileSync(files.pid, 'utf8')), 'SIGKILL'); } catch { /* already gone */ }
+    if (childPid() > 0) try { process.kill(childPid(), 'SIGKILL'); } catch { /* already gone */ }
     rmSync(dir, { recursive: true, force: true });
   });
-  return { files, run, ledger, record, gateLog };
+  return { files, run, ledger, record, gateLog, childPid };
 }
 
 const active = ledger => Object.values(ledger).filter(l => l.state !== 'released');
@@ -67,8 +69,8 @@ test('a command that fails still releases the rental and keeps its exit code', a
 test('a stopped run stops the command, then releases the rental', async t => {
   const s = setup(t);
   const proc = s.run('--', process.execPath, ...SLEEP);
-  await until(() => existsSync(s.files.pid));
-  const pid = Number(readFileSync(s.files.pid, 'utf8'));
+  await until(() => s.childPid() > 0);
+  const pid = s.childPid();
   proc.kill('SIGTERM');
   const late = new Promise(resolve => setTimeout(() => resolve('still running 15s after the stop'), 15_000).unref());
   assert.equal(await Promise.race([proc.done, late]), 143);
@@ -81,7 +83,7 @@ test('a stopped run stops the command, then releases the rental', async t => {
 test('a rental left active by a killed run is released by the next run before it rents again', async t => {
   const s = setup(t);
   const proc = s.run('--', process.execPath, ...SLEEP);
-  await until(() => existsSync(s.files.pid));
+  await until(() => s.childPid() > 0);
   proc.kill('SIGKILL');
   await proc.done;
   assert.equal(active(s.ledger()).length, 1);
@@ -95,7 +97,7 @@ test('a rental left active by a killed run is released by the next run before it
 test('release-only releases what a killed run left and rents nothing', async t => {
   const s = setup(t);
   const proc = s.run('--', process.execPath, ...SLEEP);
-  await until(() => existsSync(s.files.pid));
+  await until(() => s.childPid() > 0);
   proc.kill('SIGKILL');
   await proc.done;
 

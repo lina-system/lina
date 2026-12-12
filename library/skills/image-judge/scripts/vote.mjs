@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const usage = `Usage: node vote.mjs record --votes <votes.jsonl> --brief <brief file> --judge <name> --image <path> (--score <n> | --no-answer) [--reason <text>]
-       node vote.mjs tally --votes <votes.jsonl> --judging <judging.json> --files <files.json> --out <vote.json>
-judging.json holds the judges' names, the quorum (votes an image needs) and the threshold its mean score must reach.`;
+       node vote.mjs tally --votes <votes.jsonl> --config <kit config> --files <files.json> --out <vote.json>
+The config's judging holds the judges' names, the quorum (votes an image needs) and the threshold its mean score must reach.`;
 
-export function readJudging(text) {
-  const j = JSON.parse(text);
+export function readJudging(config) {
+  const j = config.judging ?? {};
   const names = Array.isArray(j.judges) && j.judges.length > 0 && j.judges.every(n => typeof n === 'string' && n !== '');
   if (!names || new Set(j.judges).size !== j.judges.length) throw new Error('judging: judges must be a list of distinct names');
   if (!Number.isInteger(j.quorum) || j.quorum < 1 || j.quorum > j.judges.length) throw new Error('judging: quorum must be a whole number from 1 to the number of judges');
@@ -59,7 +59,7 @@ function main(argv) {
   const { values } = parseArgs({ args: rest, options: {
     votes: { type: 'string' }, brief: { type: 'string' }, judge: { type: 'string' }, image: { type: 'string' },
     score: { type: 'string' }, 'no-answer': { type: 'boolean' }, reason: { type: 'string' },
-    judging: { type: 'string' }, files: { type: 'string' }, out: { type: 'string' },
+    config: { type: 'string' }, files: { type: 'string' }, out: { type: 'string' },
   } });
   if (verb === 'record' && values.votes && values.brief && values.judge && values.image && (values.score !== undefined) !== Boolean(values['no-answer'])) {
     const score = values['no-answer'] ? null : Number(values.score);
@@ -68,9 +68,9 @@ function main(argv) {
     appendFileSync(values.votes, `${JSON.stringify({ judge: values.judge, image: values.image, brief_sha256, score, reason: values.reason ?? '', at: new Date().toISOString() })}\n`);
     return 0;
   }
-  if (verb === 'tally' && values.votes && values.judging && values.files && values.out) {
+  if (verb === 'tally' && values.votes && values.config && values.files && values.out) {
     const images = JSON.parse(readFileSync(values.files, 'utf8')).files.map(f => f.path);
-    const result = tally(readVotes(readFileSync(values.votes, 'utf8')), readJudging(readFileSync(values.judging, 'utf8')), images);
+    const result = tally(readVotes(readFileSync(values.votes, 'utf8')), readJudging(JSON.parse(readFileSync(values.config, 'utf8'))), images);
     writeFileSync(values.out, `${JSON.stringify(result, null, 2)}\n`);
     return 0;
   }

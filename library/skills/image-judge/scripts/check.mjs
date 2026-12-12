@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { readVotes, tally } from './vote.mjs';
 
 const usage = `Usage: node check.mjs files <run folder> <image...>   writes files.json with each image's size and hash
-       node check.mjs verify <run folder>               rereads files.json, rental.json, votes.jsonl and vote.json
+       node check.mjs [verify <run folder>]             rereads files.json, rental.json, votes.jsonl and vote.json
+                                                       (with no arguments, in the current folder)
 verify prints one JSON object and exits 0 only when every proven fact holds; the vote's verdict never changes the exit code.`;
 
 const sha256 = path => createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -82,8 +83,8 @@ function main([verb, run, ...images]) {
     recordFiles(run, images);
     return 0;
   }
-  if (verb === 'verify' && run && images.length === 0) {
-    const result = verify(run);
+  if (verb === undefined || (verb === 'verify' && run && images.length === 0)) {
+    const result = verify(run ?? '.');
     console.log(JSON.stringify(result, null, 2));
     return result.problems.length === 0 ? 0 : 1;
   }

@@ -17,13 +17,13 @@ function finishedRun(t) {
   writeFileSync(at('one.png'), 'first image bytes');
   writeFileSync(at('two.png'), 'second image bytes');
   writeFileSync(at('brief.md'), 'a red kite over a field\n');
-  writeFileSync(at('judging.json'), JSON.stringify({ judges: ['judge-a', 'judge-b', 'judge-c'], quorum: 2, threshold: 6 }));
+  writeFileSync(at('config.json'), JSON.stringify({ judging: { judges: ['judge-a', 'judge-b', 'judge-c'], quorum: 2, threshold: 6 } }));
   writeFileSync(at('rental.json'), JSON.stringify({ leases: [{ lease: 'lease-1', state: 'released', end: 'done' }] }));
   assert.equal(node('check.mjs', 'files', run, at('one.png'), at('two.png')).status, 0);
   for (const [judge, image, score] of [['judge-a', 'one.png', 8], ['judge-b', 'one.png', 7], ['judge-c', 'one.png', 6], ['judge-a', 'two.png', 3], ['judge-b', 'two.png', 4]]) {
     assert.equal(node('vote.mjs', 'record', '--votes', at('votes.jsonl'), '--brief', at('brief.md'), '--judge', judge, '--image', image, '--score', String(score)).status, 0);
   }
-  assert.equal(node('vote.mjs', 'tally', '--votes', at('votes.jsonl'), '--judging', at('judging.json'), '--files', at('files.json'), '--out', at('vote.json')).status, 0);
+  assert.equal(node('vote.mjs', 'tally', '--votes', at('votes.jsonl'), '--config', at('config.json'), '--files', at('files.json'), '--out', at('vote.json')).status, 0);
   const verify = () => {
     const out = node('check.mjs', 'verify', run);
     return { status: out.status, ...JSON.parse(out.stdout) };

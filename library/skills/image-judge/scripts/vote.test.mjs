@@ -45,9 +45,9 @@ test('votes that cannot count refuse the whole tally and are each named', () => 
 });
 
 test('judging settings are refused when the quorum cannot be met or a judge is named twice', () => {
-  assert.throws(() => readJudging(JSON.stringify({ ...judging, quorum: 4 })), /quorum/);
-  assert.throws(() => readJudging(JSON.stringify({ ...judging, judges: ['judge-a', 'judge-a'] })), /distinct/);
-  assert.deepEqual(readJudging(JSON.stringify(judging)), judging);
+  assert.throws(() => readJudging({ judging: { ...judging, quorum: 4 } }), /quorum/);
+  assert.throws(() => readJudging({ judging: { ...judging, judges: ['judge-a', 'judge-a'] } }), /distinct/);
+  assert.deepEqual(readJudging({ judging }), judging);
 });
 
 test('record appends one vote per call with the hash of the brief it was judged against', t => {
