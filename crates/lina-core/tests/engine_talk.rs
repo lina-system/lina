@@ -22,6 +22,8 @@ mod act_grant;
 mod agent_first;
 #[path = "talk/briefing.rs"]
 mod briefing;
+#[path = "talk/bubbles.rs"]
+mod bubbles;
 #[path = "talk/call_records.rs"]
 mod call_records;
 #[path = "talk/channels.rs"]
