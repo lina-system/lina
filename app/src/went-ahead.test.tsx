@@ -35,6 +35,12 @@ describe("a card that went ahead on its recommendation", () => {
     expect([card.folded, card.status, tiles(card)]).toEqual([false, `${W.byDefault}${SEP}금요일`, ["금요일", "월요일"]]);
   });
 
+  test("gone ahead in its goal's session with another question of that goal, it still answers the rest as recommended", () => {
+    const first = question({ goal_id: "g-1", todo: { went_ahead: true } }), second = question({ id: "q-2", goal_id: "g-1", todo: { went_ahead: true } });
+    expect(cardOf(first, { ...context, rows: [first, second] }).rest).toBe(true);
+    expect(cardOf(endedByDefault({ goal_id: "g-1" }), { ...context, rows: [first, second] }).rest).toBe(false);
+  });
+
   test("answered by the person, or never gone ahead, it does not", () => {
     expect(cardOf(question({ state: "done", on_person: false, todo: { answer: "월요일", answered_by: "person" } }), context)).toMatchObject({ folded: true, status: "월요일" });
     expect(cardOf(question(), context).status).not.toContain(W.byDefault);
