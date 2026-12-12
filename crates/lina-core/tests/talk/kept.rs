@@ -118,7 +118,7 @@ async fn a_terminal_starts_in_its_own_work_folder_where_a_delete_is_kept_and_nev
     let (db, m, core) = start_alpha(
         "kept_work_folder",
         rs! {
-            bash("call_pwd", "pwd"), bash("call_plant", plant), bash("call_rm", "rm notes.txt"), says("Asked."),
+            bash("call_pwd", "pwd"), bash("call_plant", plant), bash("call_make", "printf 'old notes' > notes.txt"),
             bash("call_rm", "rm notes.txt"), says("Done.")
         },
     );
@@ -134,22 +134,21 @@ async fn a_terminal_starts_in_its_own_work_folder_where_a_delete_is_kept_and_nev
     )
     .await;
     assert_eq!(refused, [plant]);
+    assert_eq!(ended_turns(&db, 1).await, ["complete"]);
     if lina_core::wire::landlock::available() {
         // The terminal is held to its scratch folder: it cannot write its work folder, so nothing needs keeping.
-        assert_eq!(ended_turns(&db, 1).await, ["complete"]);
+        assert!(!work.join("notes.txt").exists());
         return;
     }
-    fs::write(work.join("notes.txt"), "old notes").unwrap();
-    let cs = on_person(&core).await;
-    ans_ok(&core, vs(&cs[0], "id"), json!({"option": "approve"})).await;
-    assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+    // With no hold, the delete in the work folder runs on a kept copy with no card (lina#611).
+    assert!(on_person(&core).await.is_empty());
     assert!(!work.join("notes.txt").exists());
     let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
     let kept: i64 = s
         .shared(async |tx| {
             let r = tx
                 .query_one(
-                    "SELECT decision_id FROM permissions.decisions WHERE kind = 'kept'",
+                    "SELECT decision_id FROM permissions.decisions WHERE kind = 'kept' AND what = 'rm notes.txt'",
                     &[],
                 )
                 .await?;
@@ -305,4 +304,81 @@ async fn a_kept_write_of_which_no_copy_can_be_kept_asks() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
     let cards = on_person(&core).await;
     assert!(cards.len() == 1, "{cards:?}");
+}
+
+/// With no hold, a command that writes outside the scratch folder (an app's settings under `~/Library`) runs with no
+/// card on a kept copy, its row names the copy, and an undo puts the file back; so does a delete a rule asks about
+/// (lina#611). Where the copy would be too large, it asks. The home is a folder of the test's own.
+#[tokio::test]
+async fn with_no_hold_a_write_outside_the_scratch_folder_runs_on_a_kept_copy_or_asks() {
+    let home = scratch("kept_unheld_home");
+    let app = home.join("Library/Application Support/Demo");
+    let cache = home.join("Library/Caches/Demo");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(app.join("settings.json"), "{\"theme\":\"light\"}\n").unwrap();
+    fs::write(cache.join("blob"), "cached").unwrap();
+    let before = (files(&app), files(&cache));
+    let edit =
+        r#"printf '{"theme":"dark"}\n' > "$HOME/Library/Application Support/Demo/settings.json""#;
+    let clear = r#"rm -rf "$HOME/Library/Caches/Demo""#;
+    let db = alpha_db("kept_unheld");
+    let m =
+        Magpie::start(rs! { bash("call_edit", edit), bash("call_clear", clear), says("Done.") });
+    let core = Core::start_with(&db, &m, &[("HOME", home.to_str().unwrap())]);
+    say(&core, "Switch the app to dark and clear its cache.").await;
+    assert_eq!(ended_turns(&db, 1).await, ["complete"]);
+    if lina_core::wire::landlock::available() {
+        // The terminal is held to its scratch folder: neither write lands, and nothing needs keeping.
+        assert_eq!((files(&app), files(&cache)), before);
+        return;
+    }
+    assert!(on_person(&core).await.is_empty());
+    assert_eq!(
+        fs::read_to_string(app.join("settings.json")).unwrap(),
+        "{\"theme\":\"dark\"}\n"
+    );
+    assert!(!cache.exists());
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let rows: Vec<(i64, String)> = s
+        .shared(async |tx| {
+            let r = tx
+                .query(
+                    "SELECT decision_id, what FROM permissions.decisions WHERE kind = 'kept' ORDER BY decision_id",
+                    &[],
+                )
+                .await?;
+            Ok(r.iter().map(|r| (r.get(0), r.get(1))).collect())
+        })
+        .await
+        .unwrap();
+    let what: Vec<&str> = rows.iter().map(|(_, w)| w.as_str()).collect();
+    assert_eq!(what, [edit, clear]);
+    for (id, _) in rows.iter().rev() {
+        let undone = decision::undo(&s, &core.home.join(keep::FOLDER), *id)
+            .await
+            .unwrap();
+        assert!(undone.is_ok(), "{id}: {undone:?}");
+    }
+    assert_eq!((files(&app), files(&cache)), before);
+
+    // Past the limit of what is kept, the same kind of write asks, on the card that says it could not be undone.
+    let db = alpha_db("kept_unheld_large");
+    let copy = r#"cp "$HOME/Library/Application Support/Demo/settings.json" "$HOME/Library/Application Support/Demo/old.json""#;
+    let m = Magpie::start(rs! { bash("call_copy", copy), says("Asked.") });
+    let core = Core::start_with(
+        &db,
+        &m,
+        &[
+            ("HOME", home.to_str().unwrap()),
+            ("LINA_KEEP_MOST_FILES", "1"),
+        ],
+    );
+    say(&core, "Keep the old settings.").await;
+    let cs = on_person(&core).await;
+    assert!(
+        cs.len() == 1 && vs(&cs[0], "title").contains("too large to keep"),
+        "{cs:?}"
+    );
+    assert!(!app.join("old.json").exists());
 }

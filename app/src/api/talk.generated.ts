@@ -165,6 +165,7 @@ export interface components {
                 text?: string;
                 timestamp: number | null;
                 tools?: components["schemas"]["UsedTool"][];
+                words?: components["schemas"]["ApprovalWords"];
             }[];
             reply?: {
                 content: string;
@@ -176,12 +177,19 @@ export interface components {
             data: {
                 agent: string;
                 /** @enum {string} */
-                delivery?: "steered" | "queued";
+                delivery?: "steered" | "queued" | "duplicate";
                 message_id?: components["schemas"]["SentMessageId"];
                 session_id: string;
             };
             /** @enum {string} */
             event: "talk.started";
+        };
+        ApprovalWords: {
+            about?: string;
+            action: string;
+            beside: string[];
+            command: boolean;
+            text: string;
         };
         AssistantCompletedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
@@ -324,6 +332,7 @@ export interface components {
             /** @enum {string} */
             event: "run.started";
         };
+        /** @description The id the history gives the message. A message sent with a client-made id has the message id agent:<agent>:<the id as 32 lowercase hex digits, no hyphens>, and that is the id of its history entry, so a client that made the id knows the entry without asking. A message sent without an id gets a message id the client learns from talk.started. */
         SentMessageId: string;
         /** @description A file has one of two bodies, never both and never neither (400 invalid_file). An inline file above 8 MiB is refused with 413 file_too_large. A stored file the large-file store does not hold is refused with 422 file_not_uploaded, and a core with no large-file store refuses it with 503 large_files_off. The core never reads a stored file: the model is told its name, media type and size, and the row keeps the pointer. A message that holds a stored file is never steered into a running turn: it is queued, and its talk.started frame says delivery queued. */
         TalkFile: components["schemas"]["TalkFileInline"] | components["schemas"]["TalkFileStored"];
@@ -401,6 +410,11 @@ export interface components {
         TalkRequest: {
             /** @default false */
             after_this: boolean;
+            /**
+             * Format: uuid
+             * @description A UUID the client makes for this message, once, and sends again unchanged when it retries after no answer. A request whose id the core already took for this agent posts nothing: it answers 200 with talk.started carrying the first request's message_id and delivery duplicate, then done, and the client reads the outcome from the history. The message id of a message sent with an id is agent:<agent>:<the id as 32 lowercase hex digits, no hyphens>, also for a message steered into a running turn. A request with no id is a new message each time. An id that is not a UUID is refused with 400 invalid_talk_body. An id that already names a turn or a message of something else is refused with 409 id_in_use, and nothing is stored.
+             */
+            id?: string;
             /** @description At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent. */
             parts: components["schemas"]["TalkPart"][];
         };
@@ -527,6 +541,7 @@ export interface operations {
             };
             400: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             413: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             502: components["responses"]["ErrorResponse"];
@@ -678,6 +693,7 @@ export interface operations {
             };
             400: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             413: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             502: components["responses"]["ErrorResponse"];

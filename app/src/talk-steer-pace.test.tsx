@@ -13,6 +13,7 @@ afterEach(async () => {
   document.body.innerHTML = "";
 });
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const session = { session_id: "app-ag-1", run_id: "run-test", seq: 1, ts: 1 };
 const started = (id: string, delivery?: "steered"): AgentTalkEvent => talkFrame("talk.started", { agent: "ag-1", session_id: session.session_id, message_id: id, ...(delivery ? { delivery } : {}) });
 const msgStart = (id: string, extra?: Record<string, unknown>) => talkFrame("message.started", { ...session, message: { id, role: "assistant", ...extra } });
@@ -67,7 +68,7 @@ describe("stop, steer and after-this queue", () => {
     fireEvent.click(fieldOf(b2).send);
     await tickZero();
     expect(b2.getAllByTestId("talk-mine").map((l) => l.textContent)).toEqual(["어디까지 왔어요?", "먼저", "이어서"]);
-    expect(t2.mock.calls.at(-1)?.[1]).toEqual({ parts: [{ type: "text", text: "이어서" }], after_this: false });
+    expect(t2.mock.calls.at(-1)?.[1]).toEqual({ parts: [{ type: "text", text: "이어서" }], after_this: false, id: expect.stringMatching(UUID) });
     v2.unmount();
 
     const s3 = new SyntheticSource(), t3 = vi.spyOn(s3, "agentTalk");
@@ -79,7 +80,7 @@ describe("stop, steer and after-this queue", () => {
     await tickZero();
     expect(b3.getAllByTestId("talk-mine").map((l) => l.textContent)).toEqual(["어디까지 왔어요?", "먼저", "나중"]);
     const baseReplies = b3.getAllByTestId("talk-reply").length;
-    expect(t3.mock.calls.at(-1)?.[1]).toEqual({ parts: [{ type: "text", text: "나중" }], after_this: true });
+    expect(t3.mock.calls.at(-1)?.[1]).toEqual({ parts: [{ type: "text", text: "나중" }], after_this: true, id: expect.stringMatching(UUID) });
     await act(async () => { await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 30); });
     expect(b3.getAllByTestId("talk-reply")).toHaveLength(baseReplies + 1);
   });

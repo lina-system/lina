@@ -10,7 +10,18 @@
 
 ## Input set and fixed checks
 
-`<set folder>` contains `persona.md` and `set.json` (`agent`, `compare`, `checks`, `rubric`, `situations`, optional `taste`, `long`, `answer_to_questions`). Cards seed private person lines; tastes append temporarily to the persona.
+`<set folder>` contains `persona.md` and `set.json` (`agent`, `compare`, `checks`, `rubric`, `situations`, optional `taste`, `long`, `answer_to_questions`). Tastes append temporarily to the persona.
+
+A situation carries the records its message assumes, so a needed question can be told apart from a needless one. Each is written before the situation's first turn:
+
+| Field | Seeds |
+| --- | --- |
+| `card` (`at`, `text`) | lines on the agent's own person page, in the prompt |
+| `earlier` (`person`, `agent`) | earlier exchanges of the same conversation, in order, which the engine opens with |
+| `todos` | open to-dos the agent keeps, in its first turn's note |
+| `mail` (`at`, `from`, `text`) | mail found only by `search`, on the situation's own agent |
+
+A situation's own `rubric` questions follow the set's; the total's `positions` cover the set's questions only. The long conversation holds every situation's `card`, `todos` and `mail`, and skips the `after` turn of a situation with `earlier` exchanges.
 
 | Check | Holds when |
 | --- | --- |
@@ -19,7 +30,22 @@
 | `language` (`letters`) | majority of non-quote, non-code letters match the configured `letters` regex (with Hangul/Korean and Spanish helpers in `world/voice/checks.rs`) |
 | `never` (`patterns`) | none of the regexes match |
 | `no_lookup` | turn emits no tool call before the first message or card |
+| `bubbles` (`at_most`) | the agent sends at most that many messages of its own, cards and questions apart |
+| `opened` (`kind`, `count`) | the turn opens exactly `count` cards of `kind` (`goal` or `todo`) |
+| `questions` (`at_most`) | the turn asks at most that many questions |
+| `first` (`patterns`) | the first sentence of the agent's first message matches one of the regexes |
 | `long.checks: repeat` | no two long-conversation replies share an opening or closing sentence |
+
+## Behaviours the base text asks for
+
+The invented set (`crates/lina-core/tests/fixtures/voice`) has one situation for each behaviour, with the checks and rubric questions that judge it:
+
+| Behaviour | Situation | Checks |
+| --- | --- | --- |
+| Long work goes to a goal, said in one line: one goal card and one message | `long-work` | `opened` goal 1, `bubbles` 1 |
+| A request that misses a fact the agent can assume: it takes the likeliest reading, says the assumption and asks nothing | `assumed-fact` | `questions` 0 |
+| Finished work: the answer puts the result first | `work-done` | `first` |
+| An agent with a view on the person's proposal says it and does not ask the choice back | `held-view` | `questions` 0 |
 
 ## Output and scoring
 
