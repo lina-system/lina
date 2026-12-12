@@ -35,7 +35,8 @@ const LAST_REQUEST: &str = "WITH own AS (SELECT turn_id, state, ended_at FROM ta
 const LOCK: &str = "SELECT FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE";
 /// The message row that keeps a result's whole text: the one row of the conversation the agent reads with the same call
 /// and the same text, not forgotten. Two such rows, or a forgotten one, name no row, so the line stays whole.
-const KEPT: &str = "SELECT (SELECT CASE WHEN count(*) = 1 AND bool_and(m.forgotten_at IS NULL) THEN min(m.uid) END
+const KEPT: &str =
+    "SELECT (SELECT CASE WHEN count(*) = 1 AND bool_and(m.forgotten_at IS NULL) THEN min(m.uid) END
         FROM talk.messages AS m
         WHERE m.conversation_id = $1 AND m.role = 'tool' AND m.tool_call_id = t.call
             AND m.content_sha256 = encode(sha256(convert_to(t.text, 'UTF8')), 'hex'))
@@ -98,7 +99,12 @@ fn long(at: usize, line: &str) -> Option<Long> {
         .collect();
     // As `lines::derive` keeps it in the message row.
     let text = text.join("\n").replace('\0', "");
-    (text.chars().count() > LONG).then_some(Long { at, entry, call, text })
+    (text.chars().count() > LONG).then_some(Long {
+        at,
+        entry,
+        call,
+        text,
+    })
 }
 
 /// Shortens every long tool result of the stored lines in one rewrite, when the conversation's cache is cold. A result
@@ -110,7 +116,9 @@ pub(super) async fn trim(services: &Services, turn: &Turn, model: &str) -> Resul
     let session = turn.session();
     turn.scoped(&services.store, async |tx| {
         tx.execute(LOCK, &[&turn.conversation]).await?;
-        let row = tx.query_one(LAST_REQUEST, &[&turn.conversation, &turn.id]).await?;
+        let row = tx
+            .query_one(LAST_REQUEST, &[&turn.conversation, &turn.id])
+            .await?;
         let last = match (row.get::<_, Option<SystemTime>>(0), row.get::<_, bool>(2)) {
             (Some(at), false) => Last::Ended(at),
             _ => Last::Unknown,
@@ -175,15 +183,24 @@ mod tests {
             (LIFE + ms, Some(LIFE), true),
             (LIFE * 24 * 30, None, false),
         ] {
-            assert_eq!(cold(Last::Ended(now - idle), now, life), expected, "{idle:?} {life:?}");
+            assert_eq!(
+                cold(Last::Ended(now - idle), now, life),
+                expected,
+                "{idle:?} {life:?}"
+            );
         }
         assert!(!cold(Last::Unknown, now, Some(LIFE)));
-        assert!(!cold(Last::Ended(now + LIFE * 2), now, Some(LIFE)), "a record ahead of the clock");
+        assert!(
+            !cold(Last::Ended(now + LIFE * 2), now, Some(LIFE)),
+            "a record ahead of the clock"
+        );
     }
 
     #[test]
     fn a_long_result_keeps_its_head_and_tail_and_names_the_whole() {
-        let text: String = (0..4_000).map(|n| char::from_u32(0xAC00 + n).unwrap()).collect();
+        let text: String = (0..4_000)
+            .map(|n| char::from_u32(0xAC00 + n).unwrap())
+            .collect();
         let short = shorten(&text, "agent:a:c:x:0").unwrap();
         let chars: Vec<char> = text.chars().collect();
         let head: String = chars[..HEAD].iter().collect();

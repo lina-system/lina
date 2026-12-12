@@ -715,7 +715,7 @@ async fn start(
         Kind::Goal => Granted::default(),
     };
     setup.servers = granted.servers;
-    let (handle, reports) = launch(services, engine, turn, &setup, &tools, base).await?;
+    let (handle, reports) = launch(services, engine, turn, &setup, &tools).await?;
     Ok((setup, tools, granted.access, handle, reports, base))
 }
 
@@ -725,7 +725,6 @@ async fn launch(
     turn: &Turn,
     setup: &Setup,
     tools: &Tools,
-    base: usize,
 ) -> Result<(Handle, UnboundedReceiver<Report>), Failure> {
     let effort: Effort = setup
         .effort
@@ -1255,15 +1254,8 @@ impl<'a> Conversing<'a, '_> {
         let mut heard = compact::heard(self.services, self.turn, self.base)
             .await
             .map_err(Failure::store)?;
-        (self.handle, self.reports) = launch(
-            self.services,
-            self.engine,
-            self.turn,
-            &self.setup,
-            tools,
-            self.base,
-        )
-        .await?;
+        (self.handle, self.reports) =
+            launch(self.services, self.engine, self.turn, &self.setup, tools).await?;
         self.retry(stripped);
         let mut said = 1;
         for steer in &self.steered {

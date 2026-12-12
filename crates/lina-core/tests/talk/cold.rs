@@ -9,7 +9,13 @@ const MIDDLE: &str = "중간에만 있는 줄";
 /// A file whose read is over 3,000 characters and well under the result bound, with one line only its middle holds.
 fn file(name: &str) -> String {
     (0..600)
-        .map(|n| if n == 300 { format!("{MIDDLE} {name}\n") } else { format!("가나다라 {name} {n}\n") })
+        .map(|n| {
+            if n == 300 {
+                format!("{MIDDLE} {name}\n")
+            } else {
+                format!("가나다라 {name} {n}\n")
+            }
+        })
         .collect()
 }
 
@@ -24,11 +30,19 @@ async fn conversation(name: &str, args: &[&str], replies: Vec<Reply>) -> (Databa
 }
 
 fn carried(msgs: &[Value]) -> Vec<String> {
-    results(&json!({"messages": msgs})).into_iter().map(|(_, c)| c).collect()
+    results(&json!({"messages": msgs}))
+        .into_iter()
+        .map(|(_, c)| c)
+        .collect()
 }
 
 async fn uid_of(db: &Database, call: &str) -> String {
-    q1(db, "SELECT uid FROM talk.messages WHERE role = 'tool' AND tool_call_id = $1", &[&call]).await
+    q1(
+        db,
+        "SELECT uid FROM talk.messages WHERE role = 'tool' AND tool_call_id = $1",
+        &[&call],
+    )
+    .await
 }
 
 /// The shortened form `docs/core/engine.md` names: the first 1,500 and last 1,000 characters around the ref.
@@ -45,10 +59,13 @@ fn short(whole: &str, uid: &str) -> String {
 
 /// Moves every recorded request of the session and every turn's end `by` back.
 async fn age(db: &Database, by: &str) {
-    db_batch(db, &format!(
-        "UPDATE public.model_calls SET started_at = started_at - interval '{by}';
+    db_batch(
+        db,
+        &format!(
+            "UPDATE public.model_calls SET started_at = started_at - interval '{by}';
          UPDATE talk.turns SET ended_at = ended_at - interval '{by}'"
-    ))
+        ),
+    )
     .await;
 }
 
@@ -78,12 +95,19 @@ async fn old_results_stay_whole_while_warm_and_shorten_together_once_cold() {
     assert!(carried(&sent[4]) == [first.clone(), second.clone()]);
     assert!(sent[4][..sent[3].len()] == sent[3][..]);
     // Past it: every long result shortened in the one request, each naming the row that keeps it whole.
-    let (u1, u2) = (uid_of(&db, "call_read").await, uid_of(&db, "call_other").await);
+    let (u1, u2) = (
+        uid_of(&db, "call_read").await,
+        uid_of(&db, "call_other").await,
+    );
     assert!(carried(&sent[5]) == [short(first, &u1), short(second, &u2)]);
     // Then warm again: the shortened start stays as it went.
     assert!(sent[6][..sent[5].len()] == sent[5][..]);
     let (_, msgs) = stored(&db).await;
-    let tools: Vec<&str> = msgs.iter().filter(|(r, ..)| r == "tool").map(|(_, c, ..)| c.as_str()).collect();
+    let tools: Vec<&str> = msgs
+        .iter()
+        .filter(|(r, ..)| r == "tool")
+        .map(|(_, c, ..)| c.as_str())
+        .collect();
     assert!(tools == [first.as_str(), second.as_str()]);
 }
 
@@ -104,13 +128,17 @@ async fn shortened_after(name: &str, args: &[&str], tamper: &str) -> bool {
     if now == whole {
         return false;
     }
-    assert!(*now == short(whole, &uid_of(&db, "call_read").await), "{name}");
+    assert!(
+        *now == short(whole, &uid_of(&db, "call_read").await),
+        "{name}"
+    );
     true
 }
 
 #[tokio::test]
 async fn the_cut_waits_for_a_set_life_and_a_proven_last_request() {
-    const BACK: &str = "UPDATE public.model_calls SET started_at = now() - interval '2 hours', duration_ms = 0;";
+    const BACK: &str =
+        "UPDATE public.model_calls SET started_at = now() - interval '2 hours', duration_ms = 0;";
     let other = ["--cache-life", "other-model=60"];
     let cases: [(&str, &[&str], String, bool); 10] = [
         ("talk_cold_under", &LIFE, "UPDATE public.model_calls SET started_at = now() - interval '59 minutes', duration_ms = 0".into(), false),
@@ -124,7 +152,7 @@ async fn the_cut_waits_for_a_set_life_and_a_proven_last_request() {
         ("talk_cold_unfinished", &LIFE, format!("{BACK} UPDATE talk.turns SET state = 'interrupted'"), false),
         // A subagent's request carries another prefix: it keeps nothing of the session warm.
         ("talk_cold_subagent", &LIFE, format!("{BACK} INSERT INTO public.model_calls (agent_id, purpose, turn_id, model, started_at, duration_ms, failed)
-            SELECT 'alpha', 'subagent', turn_id, 'test-model', now(), 10, false FROM talk.turns")), true),
+            SELECT 'alpha', 'subagent', turn_id, 'test-model', now(), 10, false FROM talk.turns"), true),
         // Two rows with the result's call and text: no one row names it, so it stays whole.
         ("talk_cold_two_rows", &LIFE, format!("{BACK} INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                 role, scope, content, content_sha256, ts, tool_call_id, tool_name)
@@ -133,7 +161,10 @@ async fn the_cut_waits_for_a_set_life_and_a_proven_last_request() {
         ("talk_cold_forgotten", &LIFE, format!("{BACK} UPDATE talk.messages SET forgotten_at = now() WHERE role = 'tool'"), false),
     ];
     for (name, args, tamper, expected) in cases {
-        assert!(shortened_after(name, args, &tamper).await == expected, "{name}");
+        assert!(
+            shortened_after(name, args, &tamper).await == expected,
+            "{name}"
+        );
     }
 }
 
@@ -167,7 +198,12 @@ async fn a_shortened_result_opens_whole_for_its_own_agent_and_no_other() {
     let other = str_in(&m.requests(), "call_peek");
     has! { &other; "is not readable" };
     lacks! { &other; MIDDLE, "가나다라" };
-    db_exec(&db, "UPDATE talk.messages SET forgotten_at = now() WHERE uid = $1", &[&uid]).await;
+    db_exec(
+        &db,
+        "UPDATE talk.messages SET forgotten_at = now() WHERE uid = $1",
+        &[&uid],
+    )
+    .await;
     say(&core, "And again?").await;
     let forgotten = str_in(&m.requests(), "call_after");
     has! { &forgotten; "is not readable" };
