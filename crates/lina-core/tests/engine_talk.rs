@@ -34,6 +34,8 @@ mod channels;
 mod compact;
 #[path = "talk/compress.rs"]
 mod compress;
+#[path = "talk/embed_calls.rs"]
+mod embed_calls;
 #[path = "talk/engine_masks.rs"]
 mod engine_masks;
 #[path = "talk/engine_skill_view.rs"]
