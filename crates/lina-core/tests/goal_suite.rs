@@ -29,6 +29,8 @@ mod goal_nodes;
 mod goal_owner;
 #[path = "goal_suite/goal_read.rs"]
 mod goal_read;
+#[path = "goal_suite/goal_resend.rs"]
+mod goal_resend;
 #[path = "goal_suite/goal_todos.rs"]
 mod goal_todos;
 #[path = "goal_suite/goal_watch.rs"]
