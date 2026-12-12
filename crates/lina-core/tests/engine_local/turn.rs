@@ -921,17 +921,23 @@ async fn the_skills_note_names_skill_view_and_tells_each_skill_once() {
     let magpie = Magpie::answering(|_| Reply::Stream(vec!["Hi.".into()], None));
     let stand_in = StandIn::new("engine-turn", "skills-note");
     skill_md(&stand_in.home, "tidy", "tidy", "Tidies the notes.");
+    // Each turn answers, so no message is left owed a turn of its own (lina#599) that a stopping core would race.
     let mut core = stand_in.core(&database, &magpie, &[]);
-    post(&core, &awaiting(&json!([]))).await;
+    post(&core, &replying("s1")).await;
     core.terminate();
     skill_md(&stand_in.home, "sort", "sort", "Sorts the notes.");
 
     let mut core = stand_in.core(&database, &magpie, &[]);
-    post(&core, &awaiting(&json!([]))).await;
-    post(&core, &awaiting(&json!([]))).await;
+    post(&core, &replying("s2")).await;
+    post(&core, &replying("s3")).await;
     core.terminate();
 
     let says = stand_in.of("say");
+    assert_eq!(
+        says.len(),
+        3,
+        "a say for each message and no other: {says:?}"
+    );
     let first = says[0]["notes"]
         .as_str()
         .expect("the opening say has notes");
