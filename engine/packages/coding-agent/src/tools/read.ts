@@ -3304,10 +3304,15 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			const mimeType = resource.contentType.toLowerCase();
 			const image = SUPPORTED_INPUT_IMAGE_MIME_TYPES.has(mimeType);
 			// An attachment without a file must stay in memory even when its format is unsupported.
-			if (this.session.getArtifactManager?.()?.streams === false && (image || extractUriScheme(url) === "attachment")) {
+			if (
+				this.session.getArtifactManager?.()?.streams === false &&
+				(image || extractUriScheme(url) === "attachment")
+			) {
 				if (!image && resource.url.startsWith(MEDIA_ATTACHMENT_PREFIX)) {
 					return toolResult<ReadToolDetails>({ contentType: mimeType })
-						.text(`Only a command can open this ${mimeType} item. Pipe the bytes with cat ${resource.url} | <program>.`)
+						.text(
+							`Only a command can open this ${mimeType} item. Pipe the bytes with cat ${resource.url} | <program>.`,
+						)
 						.sourceInternal(url)
 						.done();
 				}
