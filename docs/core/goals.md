@@ -59,6 +59,6 @@ Never answered from the record: a `todo_open` the agent marks as another decisio
 
 - **`RESULT.md` format.** Required header lines `result` (`done|blocked`), `stands`, and `next`; optional `title`, `artifacts`, and `needs`; followed by a blank line and notes.
 - **`result: blocked`** marks the run `unverified` (`cause: <end>: the run says it is blocked[, needs <needs>]`).
-- **`TaskKind::Code`.** `blocked` transitions here; `done` waits on Forge checks.
+- **`TaskKind::Code`.** The core rejects a run that has spent at least five minutes in `checking` and records the wait in seconds. It also rejects an abnormal exit or a missing or nonzero exit code. These rules take precedence over `blocked`. After exit zero, a blocked run goes to the goal session even without a push. Otherwise a missing branch head means `rejected`. A reported head means `unverified` so the goal session can review the result against `done_when`. Rejections use the usual follow-up limits.
 - **`TaskKind::Other`.** Non-`"exit"` ending, non-zero exit code, or missing/unparseable `RESULT.md` -> `unverified`. `done` with a missing artifact upload -> `rejected`. `done` with all artifacts uploaded -> `proven` (marking the task `done` atomically).
 - **Forge commit.** `crates/lina-core/src/forge.rs` commits `proven`/`accepted` non-code artifacts to `<goal id>/<name>` on the goal's `area` repo (or `inbox`), storing files above 8 MiB as `lina-large-file 1` pointers ([storage.md](storage.md)). `goals::goal_area` moves files byte-for-byte when a goal changes area.

@@ -398,7 +398,14 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
     for (case, state, frees) in cases {
         let tool = format!("{case:?}");
         let goal = r.goal(&tool).await;
-        let task = r.t(goal, "one").await;
+        let mut spec = new_task("one", &[]);
+        if matches!(case, Checking) {
+            spec.kind = TaskKind::Code {
+                repo: "example/chairs".into(),
+                base: None,
+            };
+        }
+        let task = r.add(goal, &[spec]).await[0];
         let run = r.q(task, Some(&tool)).await.unwrap();
         if !matches!(case, Queued | Cancelled) {
             let cl = r
@@ -435,7 +442,24 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
             };
             ok! { r.verd(run, v, "seen").await, "{case:?}" };
         }
-        eq! { (r.rst(run).await, r.q(task, Some(&tool)).await.is_some()), (state.into(), frees), "{case:?}" };
+        let next = r.q(task, Some(&tool)).await;
+        eq! { (r.rst(run).await, next.is_some()), (state.into(), frees), "{case:?}" };
+        match case {
+            Queued => assert_eq!(r.c(m, &tool).await.run, run),
+            Running => {
+                sh! { &r.s, |tx| goals::goal_stop(tx, goal, "stop").await };
+                assert_eq!(r.rst(run).await, "cancelled");
+            }
+            Checking => {
+                goals::verify::one(&r.s, run).await.unwrap();
+                assert_eq!(r.rst(run).await, "rejected");
+            }
+            Unverified => assert!(r.verd(run, Verdict::Accepted, "seen").await),
+            Proven | Accepted => assert_eq!(r.tst(task).await, "done"),
+            RejectedByCheck | RejectedByVerdict | Lost | Cancelled => {
+                assert_eq!(r.rst(next.unwrap()).await, "queued");
+            }
+        }
     }
 }
 
