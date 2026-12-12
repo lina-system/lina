@@ -17,10 +17,11 @@ crates/lina-core/src/goals/end.rs use crate::talk
 crates/lina-core/src/goals/end.rs use crate::talk::Opener
 crates/lina-core/src/goals/end.rs use crate::talk::Said
 crates/lina-core/src/goals/end.rs use crate::talk::Turn
-crates/lina-core/src/goals/node.rs use crate::talk::Notice
-crates/lina-core/src/goals/node.rs use crate::talk::notice_add
+crates/lina-core/src/goals/read.rs read public.nodes 2  # existing read of the node registry table, listed when the check began to cover it (lina#839)
 crates/lina-core/src/goals/read.rs read world.agent_list 2
 crates/lina-core/src/goals/read.rs read world.person
+crates/lina-core/src/goals/run.rs read public.nodes 2  # existing read of the node registry table, listed when the check began to cover it (lina#839)
+crates/lina-core/src/goals/session.rs read public.nodes 3  # existing read of the node registry table, listed when the check began to cover it (lina#839)
 crates/lina-core/src/goals/session.rs read talk.conversations
 crates/lina-core/src/goals/session.rs read talk.messages 5
 crates/lina-core/src/goals/session.rs read talk.turns 4

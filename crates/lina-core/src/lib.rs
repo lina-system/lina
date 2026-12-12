@@ -9,6 +9,7 @@ mod host;
 pub mod large_files;
 pub mod memory;
 pub mod model;
+pub mod nodes;
 pub mod permissions;
 mod process;
 mod prompt;
