@@ -3,7 +3,7 @@ use tokio_postgres::error::SqlState;
 
 #[tokio::test]
 async fn upgrading_preserves_sources_without_inventing_dates() {
-    let (store, c) = migrate::store_below("0234").await;
+    let (store, c) = migrate::store_below("0230").await;
     batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
         WITH conv AS (INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
             VALUES (gen_random_uuid(), 'alpha', 'app', '') RETURNING conversation_id),
