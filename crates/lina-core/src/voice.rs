@@ -1057,6 +1057,13 @@ async fn ask(
             return Err("the store does not serve the agent the check made".to_owned());
         };
         let conversation = admitted.conversation;
+        // A card left open by an earlier turn, an approval waiting for its own answer (lina#772), was not raised by
+        // this one.
+        let open_before: Vec<String> = raised(services, conversation)
+            .await?
+            .into_iter()
+            .map(|r| r.key)
+            .collect();
         let (frames, mut received) = mpsc::unbounded_channel();
         let mut asking = false;
         let run = talk::run::run(services, engine, admitted, frames, future::pending());
@@ -1100,7 +1107,8 @@ async fn ask(
                 }
             }
         });
-        let raised = raised(services, conversation).await?;
+        let mut raised = raised(services, conversation).await?;
+        raised.retain(|r| !open_before.contains(&r.key));
         let clarified = raised.iter().any(|r| r.clarify);
         for r in raised {
             if !questions.iter().any(|q| q.key == r.key) {
