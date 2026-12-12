@@ -312,6 +312,40 @@ async fn a_remark_about_agent_b_lands_on_its_shared_page_and_is_found_by_agent_c
 }
 
 #[tokio::test]
+async fn agents_named_person_and_us_have_their_own_subjects() {
+    let extraction = json!({"conclusions": [
+        {"text": "Agent person handles travel", "messages": [1], "about": {"agent": "person"}},
+        {"text": "Agent us handles parcels", "messages": [1], "about": {"agent": "us"}},
+        {"text": "The owner likes apples", "messages": [1], "about": "person"},
+        {"text": "The owner calls this agent Finch", "messages": [1], "about": "us"},
+        {"text": "The owner prefers short replies", "messages": [1], "about": {"agent": "unknown"}}
+    ]});
+    let (db, m, c) = start_agents(
+        "talk_agent_subjects",
+        &["a", "person", "us"],
+        rs! { says("Thanks."), says(&extraction.to_string()), sup(&[1, 2, 3, 4, 5]) },
+    );
+    let fact = "Agent person handles travel. Agent us handles parcels. I like apples. I call you Finch and prefer short replies.";
+    post(&c, "a", &told_in(fact, " That is all for today.", 1_600)).await;
+    refined(&db).await;
+    let stored = lines(&db).await;
+    let pages: Vec<_> = stored.iter().map(|line| line.1.as_str()).collect();
+    assert_eq!(
+        pages,
+        [
+            "agent:person",
+            "agent:us",
+            "person:owner",
+            "person:owner@a",
+            "person:owner@a"
+        ]
+    );
+    let requests = m.requests();
+    let extract = requests.iter().find(|r| is_extract(r)).unwrap();
+    has! { sys(extract); r#"{"agent":"person"}"#, r#"{"agent":"us"}"# };
+}
+
+#[tokio::test]
 async fn person_refiner_filtering_routing_and_already_kept() {
     // 1. Token conclusion dropped, valid kept.
     {
