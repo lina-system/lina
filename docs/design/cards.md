@@ -47,7 +47,7 @@ The core attaches the classified request kind's label only where the agent commi
   - "Send the draft to the landlord": the agent shows an approval-floor card, and `Write a draft` sits above the card.
   - "Tidy up the downloads": the agent reads it one way and states that reading in one line, and `Tidy up` sits above its reply.
 - **Turns without a label:** a plain answer ("What time is the build?"), an explanation, a catch-up, or a discussion.
-- **Phrases.** The list of kinds and their phrases is in [lina#522](https://github.com/lina-system/lina/issues/522).
+- **Phrases.** The list of kinds and their phrases is in [`library/kinds.yaml`](../../library/kinds.yaml); the rules the core applies are in [kinds.md](../core/kinds.md).
 
 ## Examples
 
