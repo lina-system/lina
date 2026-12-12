@@ -3,6 +3,7 @@
 //! for. A brief, an answer to another question and a kind off the list never stand for that approval.
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::events;
 use crate::goals::{
@@ -11,7 +12,7 @@ use crate::goals::{
 use crate::permissions::ask::grant;
 use crate::permissions::ask::todo::{APPROVE, REJECT, content_version};
 use crate::permissions::floor;
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::store::{self, AgentId, StoreError, Transaction};
 use crate::talk::point;
 
 /// An outward act a run may ask about: one of [`KINDS`], so a kind off the list cannot be named.
@@ -102,6 +103,9 @@ const WHY: &str = "The run waits for this answer before it acts.";
 const RUN: &str = "SELECT t.task_id, t.n, g.goal_id, g.agent, g.conversation_id
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' FOR UPDATE OF r";
+/// The agent the transaction acts for, to put back once the act is decided; unset (NULL) and '' both mean the core.
+const SCOPE: &str = "SELECT current_setting('lina.agent_id', true)";
+const RESCOPE: &str = "SELECT set_config('lina.agent_id', $1, true)";
 /// The act's open card, when it shows this draft; a card of another draft is closed by [`ask`] and asked again.
 const OPEN: &str = "SELECT todo_id FROM goals.todos
     WHERE once_key = $1 AND state = 'open' AND approval #>> '{data,digest}' = $2";
@@ -139,17 +143,36 @@ pub async fn ask(tx: &Transaction<'_>, asked: Asked<'_>) -> Result<Option<Answer
         AgentId::new(row.get::<_, String>(3)),
         row.get(4),
     );
+    // The grant the person's approval wrote, like the card and its pointer, is a row of the goal's agent, which only
+    // that agent's scope reads. The agent is the one of the run that holds this claim, never one the caller names, and
+    // the caller's scope comes back before the transaction goes on.
+    let was: Option<String> = tx.query_one(SCOPE, &[]).await?.get(0);
+    store::scope(tx, &agent).await?;
+    let answer = decide(tx, &asked, task, n, goal, &agent, conversation).await?;
+    tx.query_one(RESCOPE, &[&was.unwrap_or_default()]).await?;
+    Ok(Some(answer))
+}
+
+async fn decide(
+    tx: &Transaction<'_>,
+    asked: &Asked<'_>,
+    task: TaskId,
+    n: i32,
+    goal: GoalId,
+    agent: &AgentId,
+    conversation: Uuid,
+) -> Result<Answer, StoreError> {
     let once = once_key(asked.run, asked.claim, asked.key);
     let what = what(n, asked.kind);
     let digest = content_version(asked.kind.code, asked.draft);
     if grant::take(tx, conversation, &once, &granted(&what, &digest)).await? {
         let floor = floor::ground(asked.kind.code).is_some();
-        return Ok(Some(Answer::Go { floor }));
+        return Ok(Answer::Go { floor });
     }
     if let Some(open) = tx.query_opt(OPEN, &[&once, &digest]).await? {
-        return Ok(Some(Answer::Wait {
+        return Ok(Answer::Wait {
             todo: TodoId(open.get(0)),
-        }));
+        });
     }
     for stale in tx.query(STALE, &[&once]).await? {
         goals::todo_close(tx, TodoId(stale.get(0)), None, EndedBy::Core, None).await?;
@@ -169,17 +192,17 @@ pub async fn ask(tx: &Transaction<'_>, asked: Asked<'_>) -> Result<Option<Answer
         held: false,
         opened_by: OpenedBy::Agent,
     };
-    let todo = goals::todo_open(tx, &agent, new)
+    let todo = goals::todo_open(tx, agent, new)
         .await?
         .expect("under the lock no card of this act is open");
     let code = asked.kind.code;
     let data = json!({"run": asked.run.0, "task": n, "draft": asked.draft, "digest": digest});
     let approval = json!({"target": code, "code": code, "data": data});
     goals::todo_approval(tx, todo, &approval).await?;
-    if let Some(chat) = session::chat(tx, &agent).await? {
+    if let Some(chat) = session::chat(tx, agent).await? {
         point::card(tx, chat, todo.0).await?;
     }
-    Ok(Some(Answer::Wait { todo }))
+    Ok(Answer::Wait { todo })
 }
 
 /// The person's answer on an act's card, in the transaction that ends it: `approve` grants that act once under the
