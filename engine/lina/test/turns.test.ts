@@ -43,7 +43,7 @@ function setup() {
 	const session = new ScriptedSession();
 	const frames: EngineFrame[] = [];
 	const engine = new Engine(session as unknown as AgentSession, new Replies<ToolResultFrame>("c"), new Replies<VerdictFrame>("a"), new Replies<MaskedFrame>("m"),
-		new SubagentGate({ at_once: 4, answers: 30, turn_requests: 120 }), f => frames.push(f));
+		new SubagentGate({ depth: 1, at_once: 4, answers: 30, turn_requests: 120 }), f => frames.push(f));
 	const settled = () => frames.filter(f => f.type === "settled");
 	const until = async (done: () => boolean) => { while (!done()) await Bun.sleep(1); };
 	return { session, engine, settled, until };

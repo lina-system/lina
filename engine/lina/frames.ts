@@ -23,8 +23,8 @@ export type McpServerSpec = { name: string; timeout_ms?: number } & (
 	| { url: string; headers?: Record<string, string> }
 );
 
-/** The core's limits on the subagents of one turn: how many run at once, and how many model requests one and all may make. */
-export interface SubagentLimits { at_once: number; answers: number; turn_requests: number }
+/** The core's limits on the subagents of one turn: how deep they nest, how many run at once, and how many model requests one and all may make. */
+export interface SubagentLimits { depth: number; at_once: number; answers: number; turn_requests: number }
 /** An agent the core gives for `task` to offer: its prompt is the role text of the subagent's block. */
 export interface AgentSpec { name: string; description: string; prompt: string }
 
@@ -105,7 +105,7 @@ function parseSubagents(open: JsonObject): SubagentLimits {
 		if (!isNumber(value) || !Number.isInteger(value) || value < 1) throw malformed("open", `in "subagents", "${key}" must be a whole number above 0`);
 		return value;
 	};
-	return { at_once: count("at_once"), answers: count("answers"), turn_requests: count("turn_requests") };
+	return { depth: count("depth"), at_once: count("at_once"), answers: count("answers"), turn_requests: count("turn_requests") };
 }
 
 function parseAgents(open: JsonObject): AgentSpec[] {

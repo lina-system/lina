@@ -29,7 +29,7 @@ import {
 	type ReadFrame, retryAfterMs, type RetryFrame, type SayFrame, sendFrame, type SettledError, type ToolResultFrame, type VerdictFrame,
 } from "./frames";
 import {
-	createAskExtension, createHostTools, createMaskExtension, createScratchNoteExtension, createSearchGate, createToolLimitExtension, createTurnBudgetExtension, Replies,
+	createAskExtension, createDepthExtension, createHostTools, createMaskExtension, createScratchNoteExtension, createSearchGate, createToolLimitExtension, createTurnBudgetExtension, Replies,
 } from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
@@ -92,8 +92,8 @@ export class Engine {
 				[...loadBundledAgents(), ...open.agents].map(agent => [agent.name, `lina-${index}/${open.model}:${THINKING[open.effort]}`]),
 			),
 			"task.maxConcurrency": open.subagents.at_once,
-			// A subagent keeps the `task` tool so its tools are its parent's; the core refuses its calls of it.
-			"task.maxRecursionDepth": 2,
+			// One past the core's depth: a subagent at that depth keeps `task`, so its tools are its parent's; createDepthExtension refuses the call.
+			"task.maxRecursionDepth": open.subagents.depth + 1,
 			"worktree.clone": false, "mcp.shared": false,
 		});
 		const authStorage = await AuthStorage.create(path.join(agentDir, "agent.db"));
@@ -152,7 +152,7 @@ export class Engine {
 				hostedSubagents,
 				extensions: [
 					createTurnBudgetExtension(() => gate.spent, open.subagents.turn_requests),
-					createAskExtension(hostToolNames, verdicts), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
+					createAskExtension(hostToolNames, verdicts), createDepthExtension(open.subagents.depth), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],

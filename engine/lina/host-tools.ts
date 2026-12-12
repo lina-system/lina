@@ -21,6 +21,7 @@ import { kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import pastTheLimit from "./past-the-limit.md" with { type: "text" };
 import scratchOnly from "./scratch-only.md" with { type: "text" };
 import searchLeftOut from "./search-left-out.md" with { type: "text" };
+import subagentDepth from "./subagent-depth.md" with { type: "text" };
 import taskTurnSpent from "./task-turn-spent.md" with { type: "text" };
 
 export class Replies<T> {
@@ -85,6 +86,14 @@ export function createTurnBudgetExtension(spent: () => boolean, turnRequests: nu
 	const reason = prompt.render(taskTurnSpent, { turnRequests }).trim();
 	return pi => {
 		pi.on("tool_call", (event, ctx) => (event.toolName === "task" && ctx.agent.kind === "main" && spent() ? { block: true, reason } : undefined));
+	};
+}
+
+/** Refuses a `task` call of a subagent at the core's depth. After the ask extension, so the core answers the ask first. */
+export function createDepthExtension(depth: number): ExtensionFactory {
+	const reason = prompt.render(subagentDepth, { depth }).trim();
+	return pi => {
+		pi.on("tool_call", (event, ctx) => (event.toolName === "task" && ctx.agent.kind === "sub" && ctx.agent.depth >= depth ? { block: true, reason } : undefined));
 	};
 }
 
