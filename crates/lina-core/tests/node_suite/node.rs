@@ -924,7 +924,8 @@ async fn a_late_write_of_a_run_never_reaches_the_person_s_branch_and_the_run_aft
     git(&work, &["add", "late.txt"]);
     git(&work, &["commit", "-qm", "late"]);
     git(&work, &["push", "-q", "origin", &format!("HEAD:{old}")]);
-    assert_eq!(lina_node::tip(&origin, &mine), None);
+    let late = git(&work, &["rev-parse", "HEAD"]);
+    assert_eq!((lina_node::tip(&origin, &old), lina_node::tip(&origin, &mine)), (Some(late), None));
 
     let owner = item().await["task"]["owner_branch"].clone();
     assert_eq!((&owner["name"], &owner["start"]), (&json!(mine), &json!(pushed)));

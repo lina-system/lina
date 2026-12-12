@@ -169,3 +169,16 @@ async fn each_take_over_gives_the_person_a_new_branch_that_no_earlier_run_can_re
     eq! { (&last["task"]["owner_branch"]["name"], &last["task"]["owner_branch"]["start"]), (&json!(name(4)), &json!(LATER)) };
     ok! { last["task"]["owner_branch"]["start_command"].as_str().is_some_and(|c| !c.contains("push")), "{last}" };
 }
+
+#[tokio::test]
+async fn a_branch_taken_before_any_push_offers_no_start() {
+    let db = db_init("branch_no_head", &["alpha"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Ship the site", None).await;
+    let task = plan(&s, goal, &[code("Build", REPO)]).await[0];
+    let m = node(&s).await;
+    queue(&s, task, None).await.unwrap();
+    claim(&s, m).await;
+    eq! { sh! { &s, |tx| goals::branch_take_over(tx, task).await }, goals::Moved::Moved };
+    eq! { item(&s, task).await["task"]["owner_branch"], json!({"name": format!("lina/{}-2", task.0), "start": null, "start_command": null}) };
+}
