@@ -368,19 +368,22 @@ fn literal_body(text: &str, from: usize, op: usize) -> Option<(usize, usize)> {
     let after = text[op + 2..line_end].strip_prefix('-');
     let tabs = after.is_some();
     let token = after.unwrap_or(&text[op + 2..line_end]).trim_start();
-    let name_len = |s: &str| {
-        s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(s.len())
-    };
+    // The whole quoted word is the delimiter (`'END-OF-FILE'`); in double quotes a `\\`, `$` or backtick would change
+    // it, so that one does not count.
     let (delimiter, rest) = match token.chars().next()? {
         q @ ('\'' | '"') => {
-            let inner = &token[1..];
-            let n = name_len(inner);
-            (&inner[..n], inner[n..].strip_prefix(q)?)
+            let (inner, rest) = token[1..].split_once(q)?;
+            if q == '"' && inner.contains(['\\', '$', '`']) {
+                return None;
+            }
+            (inner, rest)
         }
         '\\' => {
-            let n = name_len(&token[1..]);
-            (&token[1..1 + n], &token[1 + n..])
+            let word = &token[1..];
+            let n = word
+                .find(|c: char| c.is_whitespace() || "<>|;&()'\"\\$`".contains(c))
+                .unwrap_or(word.len());
+            (&word[..n], &word[n..])
         }
         _ => return None,
     };
