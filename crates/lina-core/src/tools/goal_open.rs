@@ -82,7 +82,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             if let Some(Value::String(card)) = res.as_object_mut().and_then(|m| m.remove("card")) {
                 let id = res["goal"].as_str().unwrap_or_default().to_owned();
                 let label = label.as_ref().and_then(Value::as_str);
-                talk::pointed(&ctx.frames, card, Pointer { kind: PointerKind::Item, id }, "", None, label);
+                talk::pointed(&ctx.frames, card, Pointer::to(PointerKind::Item, id), "", None, label);
             }
             Ok(res)
         },
