@@ -203,7 +203,7 @@ async fn a_picture_is_given_back_as_it_was_sent_by_its_place_among_the_pictures(
 
 #[tokio::test]
 async fn another_agents_message_has_no_picture_to_fetch() {
-    let db = crate::support::database("write_field_other_agent");
+    let db = database("write_field_other_agent");
     for agent in ["alpha", "beta"] {
         db.lina_core(&["agent", "set", agent, "--model", "test-model"]);
     }
