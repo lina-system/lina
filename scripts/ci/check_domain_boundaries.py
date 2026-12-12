@@ -47,12 +47,12 @@ RULES = ("use", "read", "write", "call")
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])'")
 CFG_TEST = re.compile(r"#\[cfg\(test\)\]")
-USE_CRATE = re.compile(r"\buse\s+crate::")
-CRATE_PATH = re.compile(rf"\bcrate::((?:{IDENT}::)*{IDENT})")
+USE_CRATE = re.compile(r"\buse\s+crate\s*::")
+CRATE_PATH = re.compile(rf"\bcrate\s*::\s*((?:{IDENT}\s*::\s*)*{IDENT})")
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
 SQL_TOKEN = re.compile(r"""
     (?P<space>\s+|--[^\n]*|/\*.*?\*/)       # blanks and comments
-  | (?P<value>[Ee]'(?:''|\\.|[^'\\])*'|'(?:''|[^'])*')  # a string value, never a name
+  | (?P<value>[Ee]'(?:''|\\.|[^'\\])*'|'(?:''|[^'])*'|(?P<tag>\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$).*?(?P=tag))  # a value
   | (?P<quoted>"(?:""|[^"])*")                 # a quoted identifier
   | (?P<word>[A-Za-z_][A-Za-z0-9_$]*)
   | (?P<other>.)
@@ -275,7 +275,7 @@ def use_paths(code: str) -> list[tuple[int, str]]:
         spans.append((m.start(), end))
     for m in CRATE_PATH.finditer(code):
         if not any(a <= m.start() < b for a, b in spans):
-            found.append((m.start(), m[1]))
+            found.append((m.start(), re.sub(r"\s+", "", m[1])))
     return found
 
 

@@ -56,6 +56,7 @@ def test_reports_each_crossing_by_identity(tmp_path: Path) -> None:
     repo = tree(tmp_path, {GOALS: (
         "use crate::talk::{self, run::{Engine, Turn as T}};\n"
         "fn f() { crate::talk::admit(); }\n"
+        "use crate /* owning module */ ::talk :: Said;\n"
         'const A: &str = "INSERT INTO talk.messages (id) SELECT talk.lowest(1)";\n'
         'const B: &str = r#"SELECT id FROM talk.messages"#;\n'
         'const C: &str = "UPDATE ONLY talk.messages SET id = 2";\n'
@@ -66,8 +67,8 @@ def test_reports_each_crossing_by_identity(tmp_path: Path) -> None:
     code, out = run(repo)
     assert code == 1
     assert [line for line in out.splitlines() if line.startswith("new")] == [f"new crossing: {GOALS} {rule}" for rule in (
-        "call talk.lowest 2", "read talk.messages 3", "use crate::talk", "use crate::talk::admit",
-        "use crate::talk::run::Engine", "use crate::talk::run::Turn", "write talk.messages 3")]
+        "call talk.lowest 2", "read talk.messages 3", "use crate::talk", "use crate::talk::Said",
+        "use crate::talk::admit", "use crate::talk::run::Engine", "use crate::talk::run::Turn", "write talk.messages 3")]
 
 
 def test_a_new_crossing_fails_even_when_an_old_one_goes_and_the_count_stays(tmp_path: Path) -> None:
@@ -125,6 +126,8 @@ def test_a_commented_write_replacing_a_listed_read_fails(tmp_path: Path) -> None
     ('"DELETE FROM ONLY talk.messages"', ["write talk.messages"]),
     ('"COPY talk.messages (id) FROM STDIN"', ["write talk.messages"]),
     ('"COPY talk.messages TO STDOUT"', ["read talk.messages"]),
+    ('"SELECT $$--$$ FROM talk.messages"', ["read talk.messages"]),
+    ('"SELECT $x$ talk.messages -- $x$ FROM goals.todos"', []),
 ])
 def test_sql_values_comments_and_escapes_do_not_hide_or_invent_a_crossing(tmp_path: Path, literal: str,
                                                                           expected: list[str]) -> None:
