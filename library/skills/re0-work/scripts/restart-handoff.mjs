@@ -80,16 +80,15 @@ try {
   let readback = `${snapshot}-readback`; for (let suffix = 1; existsSync(readback); suffix++) readback = `${snapshot}-readback-${suffix}`;
   const cloneSource = existsSync(resolve(repo, url)) ? portable(realpathSync(resolve(repo, url))) : url, pathQuote = p => quote(portable(p)), inRepo = f => pathQuote(resolve(repo, f));
   const restore = () => files.flatMap(f => [`mkdir -p ${pathQuote(dirname(resolve(repo, f)))}`, `cp ${pathQuote(resolve(snapshot, f))} ${inRepo(f)}`]);
-  const lines = ['set -eu', `cd ${pathQuote(repo)}`], human = action => lines.push({ action });
+  const lines = ['set -eu', `cd ${pathQuote(repo)}`], human = (action, note = '') => lines.push({ action, note });
   if (snapshotOnly) lines.push(`git branch ${quote(archive)} ${quote(oldTip)}`);
-  else { lines.push(`git switch -c ${quote(archive)} ${quote(oldTip)}`, ...restore()); if (files.length) lines.push(`git add -f -- ${files.map(inRepo).join(' ')}`); lines.push('git diff --cached --stat'); human('commit'); lines.push(`git commit -m ${quote(archiveMessage)}${files.length ? '' : ' --allow-empty'}`); }
+  else { lines.push(`git switch -c ${quote(archive)} ${quote(oldTip)}`, ...restore()); if (files.length) lines.push(`git add -f -- ${files.map(inRepo).join(' ')}`); lines.push('git diff --cached --stat', `git commit -m ${quote(archiveMessage)}${files.length ? '' : ' --allow-empty'}`); }
   human('push'); lines.push(`git push ${quote(remote)} ${quote(`refs/heads/${archive}:refs/heads/${archive}`)}`);
   if (branchMode) lines.push('git switch --detach --quiet', `git update-ref -m ${quote(`restart: main to ${options['prepared-branch']}`)} refs/heads/main ${preparedTip} ${oldTip}`, 'git switch main');
-  else { lines.push(`git switch --orphan ${quote(restart)}`, `cp -R ${pathQuote(`${prepared}/.`)} .`, 'git add --all'); if (files.length) lines.push(`test -z "$(git ls-files -- ${files.map(inRepo).join(' ')})"`); human('commit'); lines.push(`git commit -m ${quote(restartMessage)}`, 'git branch -M main'); }
+  else { lines.push(`git switch --orphan ${quote(restart)}`, `cp -R ${pathQuote(`${prepared}/.`)} .`, 'git add --all'); if (files.length) lines.push(`test -z "$(git ls-files -- ${files.map(inRepo).join(' ')})"`); lines.push(`git commit -m ${quote(restartMessage)}`, 'git branch -M main'); }
   if (!snapshotOnly) lines.push(...restore());
-  human('push'); lines.push(`git push --force-with-lease=refs/heads/main:${oldTip} ${quote(remote)} main`, `git clone --branch main -- ${quote(cloneSource)} ${pathQuote(readback)}`, `cd ${pathQuote(readback)}`, `git checkout ${quote(archive)}`);
+  human('forced push', ' In a conversation or goal session the core asks at this command, and that ask is the go.'); lines.push(`git push --force-with-lease=refs/heads/main:${oldTip} ${quote(remote)} main`, `git clone --branch main -- ${quote(cloneSource)} ${pathQuote(readback)}`, `cd ${pathQuote(readback)}`, `git checkout ${quote(archive)}`);
   if (snapshotOnly) lines.push(`test "$(git rev-parse HEAD)" = ${oldTip}`, ...files.map(f => `test -f ${pathQuote(resolve(snapshot, f))}`)); else lines.push(...files.map(f => `cat ${pathQuote(resolve(readback, f))}`));
   lines.push(...(branchMode ? ['git rev-parse main', `test "$(git rev-parse main)" = ${preparedTip}`] : ['git rev-list --count main', 'test "$(git rev-list --count main)" = 1']));
-  const total = lines.filter(l => typeof l !== 'string').length; let number = 0;
-  console.log(lines.map(l => typeof l === 'string' ? l : `# STOP: human action ${++number} of ${total}; the skill does not execute this ${l.action}.`).join('\n'));
+  console.log(lines.map(l => typeof l === 'string' ? l : `# STOP: the person's go comes before this ${l.action}.${l.note}`).join('\n'));
 } catch (error) { console.error(`FAIL: ${error.message.replace(/[\r\n]+/g, ' ')}`); process.exitCode = 2; }

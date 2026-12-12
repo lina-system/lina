@@ -61,11 +61,13 @@ test('--snapshot-only prints a handoff whose archive branch sits at the old tip 
   const run = cli('--repo', f.repo, '--prepared', f.prepared, '--snapshot-only', '--snapshot', join(f.root, 'snap'));
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stderr, /PASS: archive branch name unused locally and remotely: archive\/20260102-030405/);
-  assert.match(run.stdout, /# STOP: human action 1 of 3; .* push\./);
-  assert.match(run.stdout, /# STOP: human action 2 of 3; .* commit\./);
-  assert.match(run.stdout, /# STOP: human action 3 of 3; .* push\./);
+  // Each push waits at a stop for the person's go; the local commits, which the commit before them undoes, do not.
+  const out = run.stdout.split('\n'), after = (pattern) => out.flatMap((line, i) => (pattern.test(line) ? [out[i - 1]] : []));
+  assert.deepEqual(after(/^git push /).map((line) => line.startsWith('# STOP:')), [true, true]);
+  assert.match(after(/^git push --force-with-lease=/)[0], /forced push/);
+  assert.ok(after(/^git commit /).length > 0 && after(/^git commit /).every((line) => !line.startsWith('#')));
 
-  // The script only prints; running its output is the human step it stops at.
+  // The script only prints; running its output stands in for the steps it lists.
   const script = join(f.root, 'handoff.sh');
   writeFileSync(script, run.stdout);
   const ran = spawnSync('sh', [script], { encoding: 'utf8' });
