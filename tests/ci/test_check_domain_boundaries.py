@@ -185,3 +185,32 @@ def test_the_scheduler_calls_any_domain_and_owns_its_tables(tmp_path: Path) -> N
 def test_direct_access_across_the_scheduler_fails(tmp_path: Path, path: str, code: str, found: str) -> None:
     code_, out = run(tree(tmp_path, {path: code + "\n"}))
     assert code_ == 1 and f"new crossing: {path} {found}" in out, out
+
+
+NODES = "crates/lina-core/src/nodes.rs"
+
+
+def test_the_node_registry_calls_any_domain_and_alone_writes_its_tables(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {NODES: (
+        "use crate::talk::{Notice, notice_add};\nuse crate::goals;\n"
+        'const A: &str = "UPDATE public.nodes SET seen_at = now()";\n'
+        'const B: &str = "INSERT INTO public.node_asks (id) VALUES (1)";\n'
+    )})
+    assert run(repo) == (0, "check_domain_boundaries: 0 known crossing(s), 0 new, 0 gone\n")
+
+
+@pytest.mark.parametrize(("path", "code", "found"), [
+    (NODES, 'const Q: &str = "SELECT 1 FROM goals.todos WHERE id = 1";', "read goals.todos"),
+    (GOALS, 'const Q: &str = "UPDATE public.nodes SET id = 1";', "write public.nodes"),
+    (TALK, 'const Q: &str = "SELECT id FROM public.node_asks";', "read public.node_asks"),
+])
+def test_direct_access_across_the_node_registry_fails(tmp_path: Path, path: str, code: str, found: str) -> None:
+    code_, out = run(tree(tmp_path, {path: code + "\n"}))
+    assert code_ == 1 and f"new crossing: {path} {found}" in out, out
+
+
+def test_a_listed_read_of_the_registry_does_not_admit_a_write(tmp_path: Path) -> None:
+    listed = f"{GOALS} read public.nodes\n"
+    repo = tree(tmp_path, {GOALS: 'const Q: &str = "UPDATE public.nodes SET id = 1";\n'}, listed)
+    code, out = run(repo)
+    assert code == 1 and f"new crossing: {GOALS} write public.nodes" in out, out

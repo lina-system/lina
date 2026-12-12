@@ -21,8 +21,9 @@ use crate::artifacts::{self, KeepError};
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
 use crate::goals::run_skills::{self, Folder, Skills};
-use crate::goals::{self, AfterRow, Claim, Claimed, End, MachineId, RunId, guidance, verify};
+use crate::goals::{self, AfterRow, Claim, Claimed, End, RunId, guidance, verify};
 use crate::large_files::Pointer;
+use crate::nodes::{self, MachineId};
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
 use crate::permissions::{self, SecretAction, SecretBy, SecretUse};
 use crate::skills;
@@ -58,9 +59,9 @@ struct Poll {
     free_gpus: Vec<u32>,
     tools: Vec<String>,
     claims: Vec<Held>,
-    facts: goals::Facts,
+    facts: nodes::Facts,
     #[serde(default)]
-    failing: Vec<goals::FailingTool>,
+    failing: Vec<nodes::FailingTool>,
 }
 
 #[derive(Deserialize)]
@@ -531,7 +532,7 @@ where
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or_else(unauthorized)?;
         let machine = Store::from_ref(state)
-            .shared(async |tx| goals::machine_by_token(tx, token).await)
+            .shared(async |tx| nodes::machine_by_token(tx, token).await)
             .await
             .map_err(Refusal::store)?
             .ok_or_else(unauthorized)?;
@@ -542,7 +543,7 @@ where
 async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
     let token = mint();
     let machine = app
-        .shared(async |tx| goals::machine_join(tx, &join.code, &token).await)
+        .shared(async |tx| nodes::machine_join(tx, &join.code, &token).await)
         .await?
         .ok_or_else(|| {
             Refusal::new(
@@ -565,8 +566,8 @@ async fn poll(
     let (stop, notes, run) = app
         .shared(async |tx| {
             // machine_tools reads tools as the set that was working, before this poll replaces it.
-            goals::machine_tools(tx, machine, &poll.failing).await?;
-            goals::machine_seen(tx, machine, &poll.tools, &poll.facts).await?;
+            nodes::machine_tools(tx, machine, &poll.failing).await?;
+            nodes::machine_seen(tx, machine, &poll.tools, &poll.facts).await?;
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             for held in &poll.claims {
                 if goals::run_renew(tx, RunId(held.run), Claim(held.claim), app.lease).await? {
