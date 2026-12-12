@@ -137,8 +137,15 @@ pub struct Opened {
     pub can: BTreeMap<String, Vec<String>>,
 }
 
+/// A file's own name, the last part of its path.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 impl Shown {
-    fn answer(&self) -> Value {
+    /// `placed` is false for a caller that was allowed files and not the view: it reads a file by its name, not by
+    /// its place in the Desk.
+    fn answer(&self, placed: bool) -> Value {
         match self {
             Shown::Records { version, records } => {
                 json!({"state": "ok", "version": version, "records": records})
@@ -146,7 +153,13 @@ impl Shown {
             Shown::Files(files) => {
                 let files: Vec<Value> = files
                     .iter()
-                    .map(|f| json!({"id": f.id, "repo": f.file.repo, "path": f.file.path, "version": f.version}))
+                    .map(|f| {
+                        if placed {
+                            json!({"id": f.id, "repo": f.file.repo, "path": f.file.path, "version": f.version})
+                        } else {
+                            json!({"id": f.id, "name": file_name(&f.file.path), "version": f.version})
+                        }
+                    })
                     .collect();
                 json!({"state": "ok", "files": files})
             }
@@ -165,7 +178,7 @@ impl Seen {
                 let sources: Map<String, Value> = part
                     .sources
                     .iter()
-                    .map(|(name, source)| (name.clone(), source.answer()))
+                    .map(|(name, source)| (name.clone(), source.answer(false)))
                     .collect();
                 json!({
                     "id": part.id,
@@ -185,7 +198,7 @@ impl Opened {
         let sources: Map<String, Value> = self
             .sources
             .iter()
-            .map(|(name, source)| (name.clone(), source.answer()))
+            .map(|(name, source)| (name.clone(), source.answer(true)))
             .collect();
         json!({
             "definition": self.definition,
@@ -281,6 +294,43 @@ impl Actor<'_> {
         match self {
             Actor::Owner => true,
             Actor::Agent(agent) => agent == d.owner,
+        }
+    }
+}
+
+impl Source {
+    /// The source as a caller reads it that was allowed it and not the view: what its records take, or its files by
+    /// name. Not where it is kept in the Desk, and not the name of the source a field points into unless the caller
+    /// reads that one too (`readable`).
+    fn told(&self, readable: &BTreeMap<String, Shown>) -> Value {
+        match self {
+            Source::Records { single, fields, .. } => {
+                let fields: Map<String, Value> = fields
+                    .iter()
+                    .map(|(key, field)| {
+                        let mut told = json!(field);
+                        if let Field::Item { of } | Field::Items { of } = field
+                            && !readable.contains_key(of)
+                            && let Some(told) = told.as_object_mut()
+                        {
+                            told.remove("of");
+                        }
+                        (key.clone(), told)
+                    })
+                    .collect();
+                let mut told = json!({"kind": "records", "fields": fields});
+                if *single {
+                    told["single"] = json!(true);
+                }
+                told
+            }
+            Source::Files { files } => {
+                let files: Vec<Value> = files
+                    .iter()
+                    .map(|item| json!({"id": item.id, "name": file_name(&item.path)}))
+                    .collect();
+                json!({"kind": "files", "files": files})
+            }
         }
     }
 }
@@ -845,8 +895,13 @@ fn part(d: &Definition, (mut sources, can): Sources) -> Option<Part> {
         .collect();
     cut.layout
         .retain(|c| !matches!(c, Component::Status { of, .. } if !collections.contains(of)));
+    let told: Map<String, Value> = cut
+        .sources
+        .iter()
+        .map(|(name, source)| (name.clone(), source.told(&sources)))
+        .collect();
     Some(Part {
-        definition: json!({"sources": cut.sources, "layout": cut.layout, "actions": cut.actions}),
+        definition: json!({"sources": told, "layout": cut.layout, "actions": cut.actions}),
         id: cut.id,
         title: cut.title,
         sources,

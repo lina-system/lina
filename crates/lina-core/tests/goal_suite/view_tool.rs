@@ -440,8 +440,25 @@ async fn a_view_over_files_that_exist_keeps_its_choice_and_its_access_rules_acro
             &json!({"revise": false, "sources": {"notes": ["read", "add", "set"]}})
         )
     );
-    let told = seen.to_string();
-    for hidden in ["mix-a.wav", "view.json", "pick", "definition", "alpha"] {
+    // Of the notes it gets what it needs to work on them: the fields and what each takes. Not the source a field
+    // points into, which it was not allowed, and not where the notes are kept in the Desk.
+    assert_eq!(
+        seen["part"]["sources"]["notes"],
+        json!({"kind": "records", "fields": {"item": {"type": "item"}, "note": {"type": "text"}}})
+    );
+    let (told, folder) = (seen.to_string(), goal.0.to_string());
+    let hidden = [
+        "mix-a.wav",
+        "view.json",
+        "pick",
+        "mixes",
+        "definition",
+        "alpha",
+    ];
+    for hidden in hidden
+        .into_iter()
+        .chain([folder.as_str(), "notes.json", "\"path\"", "\"repo\""])
+    {
         assert!(!told.contains(hidden), "beta was told of {hidden}: {told}");
     }
     let noted = tool_result(&results(&m), "call_note");

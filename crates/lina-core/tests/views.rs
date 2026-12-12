@@ -1112,8 +1112,16 @@ async fn an_agent_allowed_one_source_alone_edits_it_and_gets_nothing_else_of_the
         .map(|c| c["id"].as_str().unwrap())
         .collect();
     assert_eq!(kept, ["new_item", "queue"]);
-    let told = format!("{part:?}");
-    for hidden in ["log", "history", "view.json", "alpha"] {
+    let told = Seen::Part(part.clone()).answer().to_string();
+    for hidden in [
+        "log",
+        "history",
+        "view.json",
+        "alpha",
+        "items.json",
+        "views/",
+        "inbox",
+    ] {
         assert!(!told.contains(hidden), "beta was told of {hidden}: {told}");
     }
 
@@ -1174,4 +1182,59 @@ async fn an_agent_allowed_one_source_alone_edits_it_and_gets_nothing_else_of_the
         Err(Refused::UnknownView)
     ));
     assert_eq!(desk.bytes(&items), stored);
+}
+
+#[tokio::test]
+async fn a_part_names_a_file_and_the_source_a_field_points_into_only_for_what_its_reader_was_allowed()
+ {
+    let desk = Desk::new("part-files");
+    let mixes = [
+        desk.save("album", "song/mix-a.wav", b"a").await,
+        desk.save("album", "song/mix-b.wav", b"b").await,
+    ];
+    for mix in &mixes {
+        desk.allowed.allow("alpha", mix, Can::Read);
+    }
+    let place = Place {
+        repo: "album",
+        goal: None,
+    };
+    let made = desk.make("alpha", &place, &compare(&mixes)).await.unwrap();
+    let (id, notes, beta) = (id_of(&made), bound(&made, "notes"), Actor::Agent("beta"));
+    let part = async || match desk.seen(beta, &id).await.unwrap() {
+        seen @ Seen::Part(_) => seen.answer(),
+        Seen::Whole(_) => panic!("beta was given the whole view"),
+    };
+    let item = |part: &Value| part["part"]["sources"]["notes"]["fields"]["item"].clone();
+
+    // The notes alone: their field takes an item, and the source the item is of has no name for beta.
+    desk.allowed.allow("beta", &notes, Can::Edit);
+    let alone = part().await;
+    assert_eq!(item(&alone), json!({"type": "item"}));
+    assert!(!alone.to_string().contains("mix"), "{alone}");
+
+    // With one of the two files as well, the field names the source, and that file is there by its own name.
+    desk.allowed.allow("beta", &mixes[0], Can::Read);
+    let both = part().await;
+    assert_eq!(item(&both), json!({"type": "item", "of": "mixes"}));
+    assert_eq!(
+        both["part"]["sources"]["mixes"],
+        json!({"kind": "files", "files": [{"id": "mix_0", "name": "mix-a.wav"}]})
+    );
+    let files = both["sources"]["mixes"]["files"].as_array().unwrap();
+    let told: Vec<(&Value, &Value)> = files.iter().map(|f| (&f["id"], &f["name"])).collect();
+    assert_eq!(told, [(&json!("mix_0"), &json!("mix-a.wav"))]);
+    assert!(files[0]["version"].is_string());
+    let told = both.to_string();
+    for hidden in [
+        "song/",
+        "album",
+        "mix-b",
+        "mix_1",
+        "notes.json",
+        "view.json",
+        "pick",
+    ] {
+        assert!(!told.contains(hidden), "beta was told of {hidden}: {told}");
+    }
 }

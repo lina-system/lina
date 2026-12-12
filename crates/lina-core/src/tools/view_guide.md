@@ -62,7 +62,9 @@ For each records source, which of `add`, `set`, `remove` the view offers. A sing
 - `make` with `definition` and `line` answers the view with its `id`, the `version` of the definition, and each
   source with its `version` and records. `goal` puts it in the folder of a goal you keep.
 - `open` with `id` answers the same, as it is now. `can` says what you may do with each source now. A view of
-  another agent answers only the `part` you were allowed: its sources, the components on them, their actions.
+  another agent answers only the `part` you were allowed: its sources, the components on them, their actions. A
+  file of such a part has a `name` and no place in the Desk, and a field that points into a source you were not
+  allowed names no `of`.
 - `revise` with `id`, the whole new `definition` and `base`, the definition's `version` you read. Keep `lina_view`,
   `id`, `owner` and `goal` as `open` gave them, and each source's `file`. Entries stay, also under a field you no
   longer show. A source whose file is gone is bound again here, by naming a file.
