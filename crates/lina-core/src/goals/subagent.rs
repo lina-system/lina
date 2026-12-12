@@ -220,7 +220,7 @@ async fn on_engine(
                 retries.piece(&answer, &text);
                 continue;
             }
-            Report::Event(Event::Read(_) | Event::Held) => continue,
+            Report::Event(Event::Read(_) | Event::Held | Event::Stopped) => continue,
             Report::Event(Event::Settled { outcome, .. }) => {
                 if let Some(wait) = retries.wait(&outcome) {
                     again = Some(Instant::now() + wait);

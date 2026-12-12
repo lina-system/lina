@@ -21,6 +21,9 @@ pub enum Timer { Start, Stop }
 pub enum Event {
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
+    /// Placed by `wire::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
+    /// and the ones after it after.
+    Stopped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

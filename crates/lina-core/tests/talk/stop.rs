@@ -1,9 +1,12 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use super::*;
 
 const STOPPED: Duration = Duration::from_secs(5);
 const UNREAD: usize = 16 << 20;
+const ANSWERS: &str = "SELECT content FROM talk.messages WHERE role = 'assistant'";
+const SLOW_ANSWERS: &str = "BEGIN; SELECT 1 FROM talk.messages WHERE role = 'assistant' FOR UPDATE";
 const REL: &str = "DROP TRIGGER hold ON talk.messages; SELECT pg_advisory_unlock(1089);";
 
 fn streamed(frames: &[Frame]) -> String {
@@ -320,6 +323,41 @@ async fn stop_during_stalled_reader_fetch_steer_and_db_locks() {
             (m.written() > 0).then_some(())
         })
         .await;
+        // Every answer row stored while the stop settles is watched, and the store is made slow on the first one that
+        // holds anything but the model's `x`: no store, however slow, may hold text the stream did not send (lina#735).
+        let (watch, locker, done) = (
+            owner(&db).await,
+            owner(&db).await,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let watcher = tokio::spawn({
+            let done = done.clone();
+            async move {
+                let (mut seen, mut locked, mut held) =
+                    (Vec::<String>::new(), false, None::<tokio::time::Instant>);
+                while !done.load(Ordering::SeqCst) {
+                    for row in watch.query(ANSWERS, &[]).await.unwrap() {
+                        let c: String = row.get(0);
+                        if !locked && c.contains(|ch| ch != 'x') {
+                            locker.batch_execute(SLOW_ANSWERS).await.unwrap();
+                            (locked, held) = (true, Some(tokio::time::Instant::now()));
+                        }
+                        if !seen.contains(&c) {
+                            seen.push(c);
+                        }
+                    }
+                    if held.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
+                        locker.batch_execute("COMMIT").await.unwrap();
+                        held = None;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                if held.is_some() {
+                    locker.batch_execute("COMMIT").await.unwrap();
+                }
+                seen
+            }
+        });
         stop_204(&core).await;
         tokio::time::timeout(STOPPED, async {
             while turns(&db).await != ["interrupted"] {
@@ -332,8 +370,23 @@ async fn stop_during_stalled_reader_fetch_steer_and_db_locks() {
         read(&mut unread, &mut body, None).await;
         let f = frames(&body);
         ev_end(&f, "run.cancelled done");
-        // The stored reply keeps only what the stream sent, not the rest of what the model produced.
+        done.store(true, Ordering::SeqCst);
+        // The stored reply keeps only what the stream sent, not the rest of what the model produced, at every moment.
         let said = streamed(&f);
+        for c in watcher.await.unwrap() {
+            assert!(
+                said.starts_with(&c),
+                "stored for a moment: {} characters ending {:?}",
+                c.chars().count(),
+                c.chars()
+                    .rev()
+                    .take(60)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+            );
+        }
         let (_, msgs) = stored(&db).await;
         let kept: Vec<_> = msgs.iter().filter(|m| m.0 == "assistant").collect();
         assert!(
