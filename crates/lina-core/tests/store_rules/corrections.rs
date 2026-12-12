@@ -1,4 +1,4 @@
-//! The corrections a person made of how an agent read or did something (0218): each agent keeps its own rows, a
+//! The corrections a person made of how an agent read or did something (0224): each agent keeps its own rows, a
 //! row holds what it was given or the defaults, and a value outside a column's set is refused.
 
 use tokio_postgres::error::SqlState;
