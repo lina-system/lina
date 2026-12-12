@@ -542,7 +542,7 @@ async fn a_message_in_a_goals_conversation_keeps_its_client() {
     let open = call1(
         "open",
         "goal_open",
-        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey."}),
+        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey.", "kind": "run-operations"}),
     );
     let replies = rs! { ("app", open), ("app", says("Opened.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
     let m = Magpie::keyed(session, replies);
@@ -921,7 +921,7 @@ async fn a_message_in_a_goals_conversation_gives_the_model_its_forwarded_text_as
     let open = call1(
         "open",
         "goal_open",
-        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey."}),
+        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey.", "kind": "run-operations"}),
     );
     let replies = rs! { ("app", open), ("app", says("Opened.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
     let m = Magpie::keyed(session, replies);
