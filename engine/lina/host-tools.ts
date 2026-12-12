@@ -119,7 +119,10 @@ async function sessionFiles(root: string): Promise<Map<string, string>> {
 	return found;
 }
 
-/** Masks the files a tool call wrote to the session's `local://` root, whichever tool or command wrote them. */
+/**
+ * Masks the text files a tool call wrote anywhere in the session's folder, whichever tool or command wrote them. A file
+ * that is not text (media a tool saved) cannot be masked and stays as it came.
+ */
 async function maskWritten(files: readonly string[], masks: Replies<MaskedFrame>, done: Map<string, number>): Promise<void> {
 	const wait = AbortSignal.timeout(MASK_WAIT_MS);
 	for (const file of files) {

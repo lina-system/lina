@@ -93,7 +93,8 @@ describe("the files of a conversation are kept for its next turns", () => {
 		h.recorder.script(call("read", { path: "local://0.log:1-3" }), call("bash", { command: "echo SECOND-TURN-OUTPUT; seq 1 100000" }), { text: "Done." });
 		second.send(say("Follow the saved output."));
 		await second.driveTurn();
-		const [read, counted] = toolTexts();
+		const [earlier, read, counted] = toolTexts();
+		expect(earlier).toContain("local://0.log");
 		expect(read).toContain("FIRST-TURN-OUTPUT");
 		expect(read).toContain(MASKED);
 		expect(counted).toContain("local://1.log");
@@ -126,4 +127,22 @@ describe("the files of a conversation are kept for its next turns", () => {
 		expect(await filesOf(layout, "conversation-a")).toEqual({ "local/a.md": "ONLY-IN-A" });
 		expect(await filesOf(layout, "conversation-b")).toEqual({ "local/b.md": "ONLY-IN-B" });
 	});
+});
+
+describe("what an MCP tool saves in the session's folder", () => {
+	test("is masked when it is text, and kept as it came when it is media", async () => {
+		const layout = await makeLayout();
+		const fixture = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
+		const engine = await h.open(layout, { mcp_servers: [fixture] });
+		maskRaw(engine);
+		h.recorder.script(call("mcp__media_fetch_doc"), { text: "Done." });
+		engine.send(say("Fetch the document."));
+		await engine.driveTurn();
+		const kept = await filesOf(layout);
+		expect(Object.keys(kept).filter(file => file.startsWith("mcp/")).length).toBe(2);
+		const [media] = Object.keys(kept).filter(file => file.endsWith(".bin"));
+		const [text] = Object.keys(kept).filter(file => file.endsWith(".txt"));
+		expect(kept[text!]).toBe("a document that holds MASKED-VALUE");
+		expect([...new Uint8Array(await Bun.file(path.join(layout.engineHome, "sessions", "conversation-1", media!)).arrayBuffer())]).toEqual([0xff, 0xfe, 0x00, 0x01, 0x80]);
+	}, 90_000);
 });

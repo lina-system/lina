@@ -1,11 +1,9 @@
 /** One session driven by wire frames (docs/core/engine.md). */
-import type { Dirent } from "node:fs";
-import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@oh-my-pi/pi-ai";
 import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
-import { extractRetryHint, isEnoent, logger } from "@oh-my-pi/pi-utils";
+import { extractRetryHint, logger } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
@@ -108,22 +106,19 @@ export class Engine {
 		setLongReplyMask(text => maskText(masks, text));
 		const hostToolNames = new Set(open.tools.map(t => t.name)), cwd = process.cwd();
 		const storage = new FrameSessionStorage(), sessionDir = path.join(agentDir, "sessions");
-		let sessionManager: SessionManager;
+		// The conversation's own folder, whether this is its first turn or a later one: the saved outputs a turn names stay readable
+		// in the turns after it. With no stored lines the file is missing, so `open` starts a new session at that path.
+		const file = path.join(sessionDir, `${open.session}.jsonl`);
+		if (stored.length > 0) storage.seed(file, stored);
+		const sessionManager = await SessionManager.open(file, sessionDir, storage, { initialCwd: cwd, suppressBreadcrumb: true });
 		if (stored.length > 0) {
-			// A folder of its own for each process, so closing this session removes only its files.
-			const file = path.join(sessionDir, `${Bun.randomUUIDv7()}.jsonl`);
-			storage.seed(file, stored);
-			sessionManager = await SessionManager.open(file, sessionDir, storage, { initialCwd: cwd, suppressBreadcrumb: true });
 			const branch = sessionManager.getBranch();
 			const abort = createInterruptedTurnAbortMessage(branch, { api: model.api, provider: model.provider, model: model.id }, { assumeExit: true });
 			if (abort) {
 				for (const r of createInterruptedToolResults(branch)) sessionManager.appendMessage(r);
 				sessionManager.appendMessage(abort);
 			}
-		} else {
-			sessionManager = SessionManager.create(cwd, sessionDir, storage);
-			await sessionManager.ensureOnDisk();
-		}
+		} else await sessionManager.ensureOnDisk();
 		setHostCommandEnv(open.env, SECRET_MASK);
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		let session: AgentSession;
@@ -161,18 +156,7 @@ export class Engine {
 	}
 
 	async endMcp(): Promise<void> { if (this.#mcp) await endMcp(this.#mcp); }
-	async close(): Promise<void> { await this.endMcp(); await this.#session.dispose(); await this.#removeFiles(); }
-
-	/** The core's home must hold nothing of a session that has ended: a spill, a `local://` file, whatever a tool kept. */
-	async #removeFiles(): Promise<void> {
-		const folder = this.#session.sessionManager.getArtifactsDir();
-		if (!folder) return;
-		let entries: Dirent[];
-		try { entries = await fs.readdir(folder, { recursive: true, withFileTypes: true }); } catch (error) { if (isEnoent(error)) return; throw error; }
-		await fs.rm(folder, { recursive: true, force: true });
-		const files = entries.filter(entry => entry.isFile()).length;
-		if (files > 0) logger.info("lina: removed the files of a closed session", { folder, files });
-	}
+	async close(): Promise<void> { await this.endMcp(); await this.#session.dispose(); }
 
 	#say(frame: SayFrame): void {
 		this.#says++;
