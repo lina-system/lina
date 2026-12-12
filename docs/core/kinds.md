@@ -98,4 +98,40 @@ Character counts of part text after YAML front matter (trimmed, matching `crates
 
 ## Measured
 
-MEASURED_BLOCK
+The agent's own model names the pair inside its turn. That way was compared with a table of words and patterns, the one alternative that adds no delay, on labelled real requests kept outside the repository and on an invented set.
+
+- **Real requests.** Two labellers from different model vendors labelled every request on both parts on their own (method agreement 76.8%, Cohen's kappa 0.707; target 77.1%, 0.675; the pair 70.3%, 0.639), and a person-led pass settled the rows where they differed. The split into development and held-out rows was fixed before anything was built. The tool's text and the rule table were built from development rows only and frozen before the 235 held-out rows were scored.
+- **Invented requests.** An author who saw no real request wrote requests for the pairings, including pairings no real request held, in Korean and English. A second reader labelled them without the author's answers, and the 152 requests where both gave the same pair were kept.
+- **Selection cost.** Per request: plain talk named as work costs 1, a request with steps left unnamed costs 2, a wrong method costs 1, a right method with a wrong target costs 0.5, and a right pair costs 0.
+
+Held-out real requests (235; 143 need steps, 92 are plain talk):
+
+| Way | Selection cost (95% interval) | Requests with steps named | Plain talk named | Named method right | Named pair right | Wrong method named | Added delay before the first model call |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Rule table, no model | 0.721 (0.63 to 0.81) | 73% | 26% | 34.9% | 20.2% | 35.7% of requests | 0 |
+| In the turn, `claude-opus-5-5`, two passes | 0.591 and 0.611 (0.49 to 0.72) | 62% and 59% | 7% and 3% | 75.8% and 78.2% | 58.9% and 63.2% | 9.8% and 8.1% | 0 |
+| In the turn, `claude-fable-5-2`, one pass | 0.291 (0.23 to 0.36) | 92% | 15% | 76.6% | 62.1% | 14.5% | 0 |
+
+Invented requests (152; 129 need steps, 23 are plain talk):
+
+| Way | Selection cost (95% interval) | Requests with steps named | Method right | Pair right |
+| --- | --- | --- | --- | --- |
+| Rule table, no model | 1.197 (1.06 to 1.33) | 46% | 30.9% | 21.7% |
+| In the turn, `claude-opus-5-5` | 0.086 (0.05 to 0.13) | 99% | 96.7% | 87.5% |
+| In the turn, `claude-fable-5-2` | 0.053 (0.03 to 0.08) | 100% | 98.0% | 91.4% |
+
+- **Pairings no real request held.** Of 59 such invented requests, the pair is right on 52 and 53 and the method on 56 and 57. Of 38 with pairings real requests held, the pair is right on 34 and 37.
+- **Review only against review and fix.** All ten review-only requests are named `review` and all ten review-and-fix requests are named `work-on`, with both models.
+- **Budgets.** Nothing is called before the turn's first model call, so the delay budgets (95th percentile: voice 300 ms, glasses 300 ms, app 1,000 ms, Telegram 1,500 ms) hold by construction. The tool adds 1,568 prompt tokens to each request of a turn, in the cached tool list. `kind` is the only call of its step, which costs one more model round, on 0 to 5 of the 87 to 145 named turns.
+
+**Chosen: in the turn.** The rule fixed before the run keeps the in-turn way unless the rule table's selection cost on the held-out rows is lower with intervals that do not overlap. It is higher. On the real requests the intervals of the rule table and `claude-opus-5-5` overlap, so selection cost alone does not separate the two there. The rule table names a wrong method on 36% of requests against 8% to 10%, and on the invented requests the two are far apart.
+
+The sorters that call a model or an embedding before the turn were measured on 2026-12-12 against 18 fixed kinds, an earlier shape of this table, and were not run again: nearest examples by embedding (95th percentile 2,464 to 8,271 ms), two small models (1,686 and 3,122 ms), a large model (3,601 ms) and a cascade (4,394 ms) each broke every channel budget by the time one call takes, which does not depend on what is sorted. Those figures are not results for the two-part table.
+
+Limits of the result:
+
+- The labels come from models and one person-led pass. Two labellers agree on the pair for 70% of real requests, so pair accuracy between 60% and 70% on real requests is inside the labels' own noise.
+- The in-turn rows are a simulated turn with the real base text and tool list and stand-in lookups, not the engine. The simulation stops at the agent's first question, so it does not show whether a goal opens: of 20 requests expected to become a goal, 16 to 20 are named and at most one opens a goal before the turn asks.
+- The real requests are one person's, mostly Korean, and most are fragments of a conversation the simulation does not hold. On the 183 held-out requests where both labellers gave the same method the selection cost is 0.42 to 0.47 (`claude-opus-5-5`) and 0.18 (`claude-fable-5-2`); on the other 52 it is 1.1 to 1.2 and 0.67.
+- About four in ten real requests that need steps get no pair from `claude-opus-5-5` in the simulation, mostly review requests and bare go-aheads that end in a question, and one in twelve from `claude-fable-5-2`. Those turns run on the base rules, as before this change. `claude-fable-5-2` names a pair on 15% of plain talk, which shows no label and starts nothing.
+- A request with no target gets one added on 4 to 7 of 12 invented requests. `sharpen` with a target other than `plan` is not checked: the second reader gave `plan` each time, since the table counts the request itself as a plan.
