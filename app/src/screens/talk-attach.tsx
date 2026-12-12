@@ -10,7 +10,9 @@ export const MAX_PICTURE_CHARS = 20 * 1024 * 1024;
 const REFERENCE_DEBOUNCE_MS = 150;
 
 export interface Picture { readonly id: number; readonly url: string; }
-export interface Reference { readonly kind: "file" | "url"; readonly target: string; }
+/** A view (lina#26) is sent by its id and shown by its title, which never goes to the core. */
+export type Reference = { readonly kind: "file" | "url"; readonly target: string } | { readonly kind: "view"; readonly target: string; readonly title: string };
+const nameOf = (reference: Reference) => (reference.kind === "view" ? reference.title : reference.target);
 export interface Attached { readonly pictures: readonly Picture[]; readonly references: readonly Reference[]; }
 export const NO_ATTACHED: Attached = { pictures: [], references: [] };
 export const hasAttached = (attached: Attached) => attached.pictures.length > 0 || attached.references.length > 0;
@@ -32,7 +34,7 @@ export type Shown =
 
 export const shownOfSent = (attached: Attached): Shown[] => [
   ...attached.pictures.map((picture): Shown => ({ kind: "sent-picture", url: picture.url })),
-  ...attached.references.map((reference): Shown => ({ kind: "reference", reference: reference.kind, target: reference.target })),
+  ...attached.references.map((reference): Shown => (reference.kind === "view" ? { kind: "view", id: reference.target } : { kind: "reference", reference: reference.kind, target: reference.target })),
 ];
 
 export function shownOfHistory(message: AgentTalkHistory["messages"][number]): Shown[] {
@@ -93,10 +95,18 @@ export function withoutMention(text: string, mention: Mention): { readonly text:
   return { text: before + after, caret: before.length };
 }
 
-/** What the list offers for the word at the caret: the address typed, then the files the core lists for it. */
+/** What the list offers for the word at the caret: the address typed, this agent's own views whose title holds the
+ *  word (a view is named in its agent's conversation, lina#26), then the files the core lists for it. */
 export function useReferenceEntries(agent: string, query: string | null): readonly Reference[] {
   const { store } = useApp(), [listed, setListed] = useState<readonly string[]>([]);
+  const [views, setViews] = useState<readonly { readonly id: string; readonly title: string }[]>([]), mentioning = query !== null;
   const address = query !== null && isAddress(query);
+  useEffect(() => {
+    if (!mentioning) return;
+    let current = true;
+    void store.source.views().then((r) => { if (current) setViews(r.ok ? r.views.filter((v) => v.owner === agent).map(({ id, title }) => ({ id, title })) : []); }, () => current && setViews([]));
+    return () => { current = false; };
+  }, [store, agent, mentioning]);
   useEffect(() => {
     if (query === null || address) { setListed([]); return; }
     const abort = new AbortController();
@@ -111,7 +121,8 @@ export function useReferenceEntries(agent: string, query: string | null): readon
   // core's own rule (the path holds the word, whatever its case). So Enter never names a file of an earlier word.
   const word = query?.toLowerCase() ?? "";
   const files = query === null || address ? [] : listed.filter((path) => path.toLowerCase().includes(word));
-  return [...(address && query !== null ? [{ kind: "url" as const, target: query }] : []), ...files.map((path) => ({ kind: "file" as const, target: path }))];
+  const mine = query === null || address ? [] : views.filter((v) => v.title.toLowerCase().includes(word));
+  return [...(address && query !== null ? [{ kind: "url" as const, target: query }] : []), ...mine.map((v) => ({ kind: "view" as const, target: v.id, title: v.title })), ...files.map((path) => ({ kind: "file" as const, target: path }))];
 }
 
 const Glyph = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" aria-hidden="true"><path d={d} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>;
@@ -119,9 +130,10 @@ export const PictureGlyph = () => <Glyph d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9
 const FileGlyph = () => <Glyph d="M7 3h7l4 4v14H7zM14 3v4h4" />;
 const LinkGlyph = () => <Glyph d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />;
 const CloseGlyph = () => <Glyph d="M6 6l12 12M18 6L6 18" />;
-const glyphOf = (kind: "file" | "url") => (kind === "url" ? <LinkGlyph /> : <FileGlyph />);
+const ViewGlyph = () => <Glyph d="M4 4h16v16H4zM4 10h16M10 10v10" />;
+const glyphOf = (kind: Reference["kind"]) => (kind === "url" ? <LinkGlyph /> : kind === "view" ? <ViewGlyph /> : <FileGlyph />);
 
-function Chip({ kind, label, remove, testid }: { kind: "file" | "url" | null; label: string; remove?: { readonly label: string; readonly onClick: () => void }; testid: string }) {
+function Chip({ kind, label, remove, testid }: { kind: Reference["kind"] | null; label: string; remove?: { readonly label: string; readonly onClick: () => void }; testid: string }) {
   return (
     <span class="talk-chip" data-testid={testid}>
       {kind ? glyphOf(kind) : null}
@@ -143,8 +155,8 @@ export function AttachedRow({ attached, onChange }: { attached: Attached; onChan
         </div>
       ))}
       {attached.references.map((reference) => (
-        <Chip key={`${reference.kind}:${reference.target}`} kind={reference.kind} label={reference.target} testid="attach-chip"
-          remove={{ label: W.talkRemoveReference(reference.target), onClick: () => onChange({ ...attached, references: attached.references.filter((each) => each !== reference) }) }} />
+        <Chip key={`${reference.kind}:${reference.target}`} kind={reference.kind} label={nameOf(reference)} testid="attach-chip"
+          remove={{ label: W.talkRemoveReference(nameOf(reference)), onClick: () => onChange({ ...attached, references: attached.references.filter((each) => each !== reference) }) }} />
       ))}
     </div>
   );
@@ -159,7 +171,7 @@ export function ReferenceList({ entries, active, onActive, onChoose }: { entries
       {entries.map((entry, index) => (
         <li key={`${entry.kind}:${entry.target}`} ref={index === active ? current : undefined} id={`talk-mention-${index}`} role="option" aria-selected={index === active} class={index === active ? "is-active" : undefined}
           data-testid="mention-option" onMouseDown={(event) => event.preventDefault()} onMouseMove={() => onActive(index)} onClick={() => onChoose(entry)}>
-          {glyphOf(entry.kind)}<span class="talk-chip-name">{entry.target}</span>
+          {glyphOf(entry.kind)}<span class="talk-chip-name">{nameOf(entry)}</span>
         </li>
       ))}
     </ul>
