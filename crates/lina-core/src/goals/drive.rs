@@ -594,9 +594,8 @@ impl Sentence<'_> {
             .ok()?
             .text;
         let s = text.trim();
-        (crate::world::voice::checks::sole_sentence(s)
-            && crate::world::voice::checks::keeps(self.reference, s))
-        .then(|| s.to_owned())
+        (crate::voice::checks::sole_sentence(s) && crate::voice::checks::keeps(self.reference, s))
+            .then(|| s.to_owned())
     }
 }
 

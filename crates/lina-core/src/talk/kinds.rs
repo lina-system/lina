@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::Turn;
 use crate::store::{StoreError, Transaction};
-use crate::world::voice::checks::{Language, language};
+use crate::voice::checks::{Language, language};
 
 /// Embedded, never read from the home: a file written at runtime cannot change a part.
 const SOURCE: &str = include_str!("../../../../library/workflows/index.yaml");

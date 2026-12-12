@@ -43,7 +43,7 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         CASE WHEN l.state = 'stopped' THEN l.state_why END, coalesce(({}), false), r.run_id,
         CASE WHEN r.state IN ('proven', 'accepted') THEN ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name) END, m.name
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
-        LEFT JOIN goals.nodes m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
+        LEFT JOIN public.nodes m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1 ORDER BY t.n, r.attempt",
         crate::goals::no_node()
     )
@@ -51,14 +51,14 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
 
 /// Proven tools on joined nodes (tools that failed proof are omitted by the node).
 const PROVEN: &str =
-    "SELECT m.name, k, (coalesce(m.facts->'unconfined', '[]'::jsonb) ? k) FROM goals.nodes m,
+    "SELECT m.name, k, (coalesce(m.facts->'unconfined', '[]'::jsonb) ? k) FROM public.nodes m,
     jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
     WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL ORDER BY m.name, k";
 
 const NEEDED: &str = "SELECT DISTINCT ON (m.name, f.key) format('%s on %s: %s, exit %s, since %s',
         f.key, m.name, f.value->>'kind', coalesce(f.value->>'exit_code', 'none'),
         to_char(to_timestamp((f.value->>'since')::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'))
-    FROM goals.tasks t JOIN goals.goals g ON g.goal_id = t.goal_id JOIN goals.nodes m ON m.keeper = g.agent AND m.removed_at IS NULL
+    FROM goals.tasks t JOIN goals.goals g ON g.goal_id = t.goal_id JOIN public.nodes m ON m.keeper = g.agent AND m.removed_at IS NULL
     CROSS JOIN LATERAL jsonb_each(m.failing) AS f
     WHERE t.goal_id = $1 AND t.state = 'planned' AND t.tool = f.key ORDER BY m.name, f.key";
 

@@ -1,5 +1,7 @@
 # Storage, backups, and consistency checks
 
+> Architecture: [Storage layout](../../ARCHITECTURE.md#storage-layout), [Work, knowledge, and client contract](../../ARCHITECTURE.md#work-knowledge-and-client-contract)
+
 `lina-core` owns placement across three stores ([ARCHITECTURE.md](../../ARCHITECTURE.md#storage-layout)): the PostgreSQL database ([docs/store.md](../store.md)), the Forge, and the large-file store. Local `LINA_HOME` folders (`artifacts/`, `desk/inbox/`, `forge/`, `scratch/`, `tool-results/`, `work/`) are caches and staging only, never source of truth.
 
 ## Current storage layout

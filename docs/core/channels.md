@@ -1,5 +1,7 @@
 # Spool ingest, external channels, and roster
 
+> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains), [Core domain rules](../../ARCHITECTURE.md#core-domain-rules)
+
 Read-only external message ingestion and owner-confirmed identity linking live in the `memory` schema (`channel_accounts`, `channel_rooms`, `channel_messages`, `channel_passes`, `channel_silences`, `people`, `person_links`, `link_proposals`, `link_answers`, `people_joined`). Only the database owner connection (`LINA_STORE_OWNER_DSN`) writes these tables; `lina_app` gets `EXECUTE` only on `memory.channel_extract_next(text)`, `memory.add_channel_line(...)`, and `memory.channel_notices_due(now)`.
 
 ## Spool ingest (`lina-core keep <spool>`)

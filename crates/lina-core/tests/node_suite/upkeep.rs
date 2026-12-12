@@ -75,7 +75,7 @@ async fn tools_map(store: &Store, machine: MachineId) -> Value {
     shared(store, async |tx| {
         let t: String = tx
             .query_one(
-                "SELECT tools::text FROM goals.nodes WHERE node_id = $1",
+                "SELECT tools::text FROM public.nodes WHERE node_id = $1",
                 &[&machine.0],
             )
             .await?
@@ -177,7 +177,7 @@ async fn facts_of(store: &Store, machine: MachineId) -> Value {
         let f: Value = shared(store, async |tx| {
             Ok(tx
                 .query_one(
-                    "SELECT facts FROM goals.nodes WHERE node_id = $1",
+                    "SELECT facts FROM public.nodes WHERE node_id = $1",
                     &[&machine.0],
                 )
                 .await?
@@ -399,7 +399,7 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
         .shared(async |tx| {
             let f: String = tx
                 .query_one(
-                    "SELECT failing::text FROM goals.nodes WHERE node_id = $1",
+                    "SELECT failing::text FROM public.nodes WHERE node_id = $1",
                     &[&machine.0],
                 )
                 .await?

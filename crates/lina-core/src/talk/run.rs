@@ -35,6 +35,7 @@ use crate::talk::kinds::{self, Pair};
 use crate::talk::running::Running;
 use crate::talk::split::{Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
+use crate::voice::checks::{Language, language};
 use crate::wire::before;
 use crate::wire::frame::{
     self, Body, CommandEnv, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
@@ -45,7 +46,6 @@ use crate::wire::lines::{self, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
-use crate::world::voice::checks::{Language, language};
 
 pub struct Engine {
     pub program: PathBuf,

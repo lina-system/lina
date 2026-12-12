@@ -30,7 +30,7 @@ impl Served {
         let s = store(&db, 1).await;
         let m = sh! { &s, |tx| {
             let m = goals::machine_invite(tx, "box", &AgentId::new("alpha"), "code-1", Duration::from_secs(60)).await?.unwrap();
-            tx.execute("UPDATE goals.nodes SET tools = '{\"codex\": {}, \"claude\": {}}' WHERE node_id = $1", &[&m.0]).await?;
+            tx.execute("UPDATE public.nodes SET tools = '{\"codex\": {}, \"claude\": {}}' WHERE node_id = $1", &[&m.0]).await?;
             Ok(m)
         } };
         let (dir, magpie) = (
@@ -101,7 +101,7 @@ impl Served {
         sh! { &self.s, |tx| goals::run_claim(tx, self.m, &["codex".into()], &[], Duration::from_secs(60)).await }.expect("takes run")
     }
     async fn asks(&self) -> Vec<(String, String, String)> {
-        sh! { &self.s, |tx| Ok(tx.query("SELECT action, target, state FROM goals.node_asks ORDER BY asked_at, ask_id", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
+        sh! { &self.s, |tx| Ok(tx.query("SELECT action, target, state FROM public.node_asks ORDER BY asked_at, ask_id", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
     }
     async fn events(&self) -> Vec<String> {
         sh! { &self.s, |tx| Ok(tx.query("SELECT id FROM public.events WHERE source = 'goals' AND kind = 'machine' ORDER BY seq", &[]).await?.iter().map(|r| r.get(0)).collect()) }

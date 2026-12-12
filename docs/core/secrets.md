@@ -1,5 +1,7 @@
 # Secrets and redaction
 
+> Architecture: [Core domain rules](../../ARCHITECTURE.md#core-domain-rules)
+
 Secrets are managed solely by the `permissions` domain (`crates/lina-core/src/permissions/{secrets,redact}.rs`, [ARCHITECTURE.md](../../ARCHITECTURE.md#core-domain-rules)). Startup requires `--secrets <vault>` and `LINA_SECRETS_TOKEN` (under `test-tools`, `LINA_CORE_STAND_IN` selects `StandIn`). When unconfigured, secrets operations refuse cleanly.
 
 ## Vault invariants and `op` backend

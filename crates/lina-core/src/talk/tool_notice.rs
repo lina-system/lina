@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::world::voice::checks::{Language, language};
+use crate::voice::checks::{Language, language};
 
 pub(crate) const ASKING: &str = "Write one sentence for the person in the language of the reference. When the \
     reference is empty, write in English. Name the machine, each tool, the day it stopped, and sign in again when a \

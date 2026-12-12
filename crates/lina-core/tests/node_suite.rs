@@ -256,7 +256,7 @@ async fn polls(store: &Store, machine: MachineId, n: usize) {
         shared(store, async |tx| {
             Ok(tx
                 .query_one(
-                    "SELECT seen_at FROM goals.nodes WHERE node_id = $1",
+                    "SELECT seen_at FROM public.nodes WHERE node_id = $1",
                     &[&machine.0],
                 )
                 .await?
@@ -576,7 +576,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     assert_eq!(names_in(&folder), ["state.json", "tasks"]);
 
     let (box_id, facts, tools, seen): (Uuid, Value, Value, bool) = h.shared(async |tx| {
-        let r = tx.query_one("SELECT node_id, facts, tools, seen_at IS NOT NULL FROM goals.nodes WHERE name = 'box'", &[]).await?;
+        let r = tx.query_one("SELECT node_id, facts, tools, seen_at IS NOT NULL FROM public.nodes WHERE name = 'box'", &[]).await?;
         Ok((r.get(0), r.get(1), r.get(2), r.get(3)))
     }).await;
     assert_eq!(
@@ -656,7 +656,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
         let f: Value = h
             .shared(async |tx| {
                 Ok(tx
-                    .query_one("SELECT facts FROM goals.nodes WHERE name = 'marked'", &[])
+                    .query_one("SELECT facts FROM public.nodes WHERE name = 'marked'", &[])
                     .await?
                     .get(0))
             })

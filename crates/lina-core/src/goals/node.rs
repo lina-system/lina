@@ -14,35 +14,36 @@ use crate::talk::{Notice, notice_add};
 const ASKED_OF: &str = "SELECT m.node_id,
         EXISTS (SELECT 1 FROM goals.runs r WHERE r.node_id = m.node_id AND r.state = 'running'),
         jsonb_typeof(m.tools) = 'object' AND (m.tools ? $2 OR m.failing ? $2)
-    FROM goals.nodes m WHERE m.name = $1 AND m.removed_at IS NULL";
+    FROM public.nodes m WHERE m.name = $1 AND m.removed_at IS NULL";
 const ASK: &str =
-    "INSERT INTO goals.node_asks (ask_id, node_id, action, target) VALUES ($1, $2, $3, $4)
+    "INSERT INTO public.node_asks (ask_id, node_id, action, target) VALUES ($1, $2, $3, $4)
     ON CONFLICT (node_id, action, target) WHERE ended_at IS NULL DO NOTHING";
 /// Invalid states match no row instead of failing a CHECK constraint, which would log raw target/state text.
-const END: &str = "UPDATE goals.node_asks a SET state = $4, ended_at = now()
-    FROM goals.nodes m
+const END: &str = "UPDATE public.node_asks a SET state = $4, ended_at = now()
+    FROM public.nodes m
     WHERE m.node_id = a.node_id AND m.name = $1 AND a.action = $2 AND a.target = $3 AND a.ended_at IS NULL
       AND $4 ~ '^[a-z_]{1,32}$' AND $4 <> 'started'
     RETURNING a.node_id";
 /// A name that never joined takes the new code in place of the old one, so pressing the button again after a code
 /// ran out leaves nothing to clean up. A joined or removed node keeps its name and its row.
-const INVITE: &str = "INSERT INTO goals.nodes (node_id, name, keeper, join_code_sha256, join_until)
+const INVITE: &str =
+    "INSERT INTO public.nodes (node_id, name, keeper, join_code_sha256, join_until)
     VALUES ($1, $2, $3, sha256(convert_to($4, 'UTF8')), now() + make_interval(secs => $5))
     ON CONFLICT (name) DO UPDATE SET keeper = EXCLUDED.keeper,
         join_code_sha256 = EXCLUDED.join_code_sha256, join_until = EXCLUDED.join_until
-    WHERE goals.nodes.token_sha256 IS NULL AND goals.nodes.removed_at IS NULL
+    WHERE public.nodes.token_sha256 IS NULL AND public.nodes.removed_at IS NULL
     RETURNING node_id";
-const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM goals.nodes
+const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM public.nodes
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now())";
-const JOIN: &str = "UPDATE goals.nodes
+const JOIN: &str = "UPDATE public.nodes
     SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8'))
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now()
     RETURNING node_id";
-const SEEN: &str = "UPDATE goals.nodes SET seen_at = now(),
+const SEEN: &str = "UPDATE public.nodes SET seen_at = now(),
         tools = (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') FROM unnest($2::text[]) AS tool)
     WHERE node_id = $1";
 const FACTS: &str =
-    "UPDATE goals.nodes SET facts = $2 WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
+    "UPDATE public.nodes SET facts = $2 WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
 /// Preserves existing `since`; call before `machine_seen` so `tools` still reflects previously working tools.
 const FAILING: &str = "WITH next AS (
         SELECT m.node_id, m.failing AS was, m.tools AS working, (
@@ -51,8 +52,8 @@ const FAILING: &str = "WITH next AS (
                 'since', coalesce(m.failing->(f->>'tool')->'since',
                                   to_jsonb(floor(extract(epoch FROM now()))::bigint)))), '{}')
             FROM jsonb_array_elements($2) AS f) AS failing
-        FROM goals.nodes m WHERE m.node_id = $1)
-    UPDATE goals.nodes m SET failing = next.failing FROM next
+        FROM public.nodes m WHERE m.node_id = $1)
+    UPDATE public.nodes m SET failing = next.failing FROM next
     WHERE m.node_id = next.node_id AND m.failing IS DISTINCT FROM next.failing
     RETURNING m.name, m.keeper, (
         SELECT coalesce(jsonb_agg(jsonb_build_object(
@@ -60,12 +61,12 @@ const FAILING: &str = "WITH next AS (
             'since', t.value->'since') ORDER BY t.key), '[]')
         FROM jsonb_each(next.failing) AS t
         WHERE NOT next.was ? t.key AND next.working ? t.key)";
-const REMOVE: &str = "UPDATE goals.nodes
+const REMOVE: &str = "UPDATE public.nodes
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
     WHERE node_id = $1 AND removed_at IS NULL";
-const OWN: &str = "SELECT name, coalesce(facts->>'hostname', '') FROM goals.nodes
+const OWN: &str = "SELECT name, coalesce(facts->>'hostname', '') FROM public.nodes
     WHERE token_sha256 IS NOT NULL AND removed_at IS NULL";
-const BY_TOKEN: &str = "SELECT node_id FROM goals.nodes
+const BY_TOKEN: &str = "SELECT node_id FROM public.nodes
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]

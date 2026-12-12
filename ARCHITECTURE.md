@@ -2,7 +2,7 @@
 
 The architecture baseline built on the [LINA Manifesto](MANIFESTO.md).
 
-All code, comments, docs, issues, and the roadmap follow this baseline. When implementation differs from this document, the code is fixed. Detailed specs and implementation docs live in `docs/`. Like the manifesto, this document changes only with the owner's approval.
+All code, comments, docs, issues, and the roadmap follow this baseline. When implementation differs from this document, the code is fixed. Detailed specs and implementation docs are indexed in [docs/README.md](docs/README.md). Like the manifesto, this document changes only with the owner's approval.
 
 ## Design principles
 
@@ -29,7 +29,7 @@ All code, comments, docs, issues, and the roadmap follow this baseline. When imp
 7. **Code-enforced permissions and the approval floor**  
    Whether to ask for approval or act immediately is decided in code in one place, the core's permission rules, never left to prompts or model judgment. Routine decisions outside the approval floor proceed without asking via proxy judgment grounded in the owner's recorded decisions and facts. The owner's approval is always required for three things only, called the **approval floor**. First, direct billed spending such as payments, purchases, and pay-per-use API calls. Second, actions delivered directly to other people or public channels such as email, messages, public posts, and orders. Third, actions that a backup cannot undo. Pay-per-use calls within a budget the owner approved after seeing its amount are answered by that approval; exceeding the budget, purchases, and subscriptions ask again right before execution. Routine reversible work such as using subscription model quota, pushing branches, or opening pull requests is not on the approval floor. Floor actions ask again right before execution even if allowed earlier, and neither learned memory nor proxy judgment can exempt them. Silence is not approval. An approval card accepts only an explicit response submitted on that card; ordinary chat messages never count as approval.
 8. **Trust boundary between instructions and external data**  
-   Only direct input from registered and authenticated owner clients counts as an instruction. External channel messages, forwarded text, web pages, and outputs from tools and plugins are marked by the core as untrusted external data. Prompt-injection defense never relies on prompt wording alone. Even if a model is influenced by text inside external data, core code blocks floor actions, rule or persona edits, and privilege escalation at the execution boundary.
+   Only direct input from registered and authenticated owner clients counts as an instruction. External channel messages, forwarded text, web pages and search results, connector and plugin outputs, and attached or referenced external files are marked by the core as untrusted external data. Prompt-injection defense never relies on prompt wording alone. Even if a model is influenced by text inside external data or local tool output, core code blocks floor actions, rule or persona edits, and privilege escalation at the execution boundary.
 9. **Core prompt assembly and write boundaries**  
    The core assembles every prompt and context sent to a model. Fixed leading context keeps the same content and order across calls, while per-turn dynamic data goes at the end to preserve prompt-cache hit rates. Prompt inputs are split into three write boundaries. System base rules change only through code releases. Behavioral rules and personas are updated only by the core from direct owner settings or explicit instructions and approval in conversation. Experience-driven state such as memory, relationships, and mood is updated autonomously by the `memory` and `world` domains, cannot override higher rules, and is injected only into slots designated by the core.
 
@@ -56,17 +56,21 @@ flowchart LR
 - **Automations, external channel ingestion, and proactive notices.** Owners can attach scheduled and recurring routines to agents with pause, resume, immediate run, and fire-history controls. Read-only ingestion from external channels such as email and messengers captures loose ends and context so LINA can proactively send completion reports, anomaly notices, and useful suggestions via push notifications.
 - **Agent world and internal feed.** Conversation and experience accumulate per-agent relationships, closeness, mood, and tastes, driving inner reflection and voluntary posts or owner interactions in the internal feed (SNS). Emotional state never overrides task-completion rules or permission boundaries.
 
+> Detailed docs: [docs/README.md#work-knowledge-and-client-contract](docs/README.md#work-knowledge-and-client-contract)
+
 ### Client-core UX contract
 
 Screen layouts, components, and visual styling live in separate app UI design docs under `docs/`. Seven UX contracts that couple directly to backend data models are fixed at the architecture level.
 
-- **Unified to-do and goal board projection.** Backend ownership stays split between `goals` (goals, tasks, to-dos) and `permissions` (approval decisions, audits), while the core projects owner to-dos, pending question and approval cards, and per-agent active goals into a single read view for clients. Every client renders this shared board model.
+- **Unified to-do and goal board projection.** Backend ownership stays split between `goals` (goals, tasks, to-dos) and `permissions` (approval decisions, audits), while the core projects owner to-dos, pending question and approval cards, and per-agent active goals into a single read view for clients. Every app client (web, desktop, mobile) renders this shared board model; lightweight and messaging channels (such as glasses and Telegram) render the subset of conversation, card, and notice views their medium supports from the same core API.
 - **Direct links across talk, goals, and Desk.** Conversation threads render goals, questions, approvals, and reports inline as live status cards. Opening a card jumps straight to task details, reports, and linked Desk files so the owner never copies context between screens.
 - **Deterministic card completion rules.** Owner to-dos complete by checking them off, or by a numbered chat reply from an authenticated owner client whose number points into a list sent to the owner. Clarification questions (`clarify`) complete via card option selection or an ordinary chat reply. Approval-floor cards complete only via an explicit approve or reject response submitted directly on that card.
 - **Unanswered questions proceed on the recommendation (single active question).** Every question outside the approval floor carries a recommended option. A chat waits only until the owner's next message or a short timeout, whichever comes first; goals and workers do not wait, proceed on the recommendation, and leave the question open. A different answer arriving later is taken as a correction and the work follows it. Approval-floor and identity-linking questions wait for an answer. A chat shows at most one open question card at a time.
-- **Kind labels on commitments.** A kind label is the short action phrase for the request kind classified in `talk`. The core attaches it to the reply or card only when the agent starts work, opens a goal, shows an approval-floor card, or reads an ambiguous request one way. Plain answers, explanations, and discussions carry no label. Every client and channel renders it for display only.
-- **Verified progress and live sync.** Goal progress displays only the real ratio of tasks verified by the core, never model estimates. All clients subscribe to the core's live event stream so state stays synchronized across devices.
+- **Kind labels on commitments.** A kind label is the short action phrase produced by combining the two routing axes classified in `talk`: what is being worked on (work target or type such as code, draft, doc, or operations) and how it is carried out (method such as write, work on, investigate, tidy, or verify). The core attaches it to the reply or card only when the agent starts work, opens a goal, shows an approval-floor card, or reads an ambiguous request one way. Plain answers, explanations, and discussions carry no label. Every client and channel renders it for display only.
+- **Verified progress and live sync.** Goal progress displays only the real ratio of tasks verified by the core, never model estimates. App clients subscribe to the core's live event stream so state stays synchronized across devices, while lightweight and messaging channels receive live updates within the surfaces they support.
 - **Multimodal and cross-device input normalization.** Text, images, file attachments, URL or file references, and screen captures arriving from web, desktop, mobile, smart glasses, and Telegram are normalized by the core into one common input shape with secrets masked before entering conversations or goals.
+
+> Detailed docs: [docs/README.md#client-core-ux-contract](docs/README.md#client-core-ux-contract)
 
 ## Runtime layout
 
@@ -119,6 +123,8 @@ flowchart TB
 | Storage | Persistent stores | Consists of the database, forge (internal Git server), and large-file store. Only the core decides placement |
 | Model gateway | Required external service | Single egress path for engine agent calls and core embedding or one-shot calls. The only external service LINA requires to run |
 
+> Detailed docs: [docs/README.md#runtime-layout](docs/README.md#runtime-layout)
+
 ### Storage layout
 
 | Store | What it holds | Persistence model | Placement and backend |
@@ -131,6 +137,8 @@ flowchart TB
 - **Large files always use pointers and temporary signed URLs regardless of backend.** File payloads above the size threshold live in the large-file store by content hash, while the database and forge store only pointers. Workers and clients transfer large files only through temporary signed URLs issued by the core, either directly with external object storage or streamed through core-issued signed endpoints when using the built-in local store.
 - **The core handles backups, consistency checks, and cleanup.** The core backs up the database, forge, and built-in local large-file store, and after restore verifies that references and payloads match across all three stores. Unreferenced objects and unverified staging files are garbage-collected periodically, failing closed whenever reference enumeration is incomplete. Backup schedule and retention live in install configuration.
 
+> Detailed docs: [docs/README.md#storage-layout](docs/README.md#storage-layout)
+
 ### Device and execution boundaries
 
 - **Clients are input and display interfaces.** All clients talk only through the single core API. State and rules live in the core while clients render views and accept input. Any conversation started on one client continues unchanged on any other. Devices store only display caches and never let clients control the OS directly.
@@ -138,12 +146,16 @@ flowchart TB
 - **Clients, helpers, and nodes separate cleanly by device role.** Daily owner devices run clients and, when needed, the companion `lina-helper`, never `lina-node`. All worker jobs run on always-on dedicated work machines or a `lina-node` colocated on the `lina-server` host, returning finished outputs via Desk and clients. Work machines manage their own runtime environment and OS permissions inside `lina-node`.
 - **Owner-device screen control belongs exclusively to the helper.** Screen reading and input control permissions on owner devices live only in `lina-helper`. Any agent screen request routes through the core's `permissions` domain to that device's helper. The moment the owner touches the keyboard or mouse, the helper yields control immediately.
 
+> Detailed docs: [docs/README.md#device-and-execution-boundaries](docs/README.md#device-and-execution-boundaries)
+
 ### Concurrency and failure recovery
 
 - **Single-core exclusive lock.** Only one `lina-core` instance attaches to a store at a time under an exclusive session lock. If the lock drops, the core exits immediately to prevent split-brain writes.
 - **Crash recovery without mutating replays.** On restart after an unexpected exit, the core marks interrupted turns cleanly and records unfinished mutating tool calls as `outcome_unknown` so they are never re-executed automatically.
 - **Turn serialization and steering.** Only one turn runs at a time per conversation session. New owner input arriving mid-turn either steers the active run immediately or queues for the next turn.
 - **Event sequence resync and optimistic locking.** The core assigns a monotonically increasing sequence (`seq`) to every committed state change, resyncing long-disconnected clients from a full snapshot rather than partial patches. Concurrent edits across devices enforce version checks (`ETag` and `If-Match`) to block silent overwrites, and key settings retain revision history with rollback.
+
+> Detailed docs: [docs/README.md#concurrency-and-failure-recovery](docs/README.md#concurrency-and-failure-recovery)
 
 ## Core domains
 
@@ -167,13 +179,15 @@ flowchart LR
 
 | Domain | Code and schema | Owned data and responsibilities | Connection to engine and model calls |
 |---|---|---|---|
-| Talk | `talk` | Turns, session lifecycle, request-kind classification and routing, steering (stop and redirect), context compression | Opens conversation sessions on `lina-engine` and relays user input, turn records, and streaming replies. Classifies each request by kind to answer under base rules alone, attach that kind's playbook to the turn, or hand off to a goal. Runs long-conversation compression as one-shot core calls |
+| Talk | `talk` | Turns, session lifecycle, two-axis request classification and routing, steering (stop and redirect), context compression | Opens conversation sessions on `lina-engine` and relays user input, turn records, and streaming replies. Classifies each request along two axes (`what`: work target or type, and `how`: execution method) to answer under base rules alone, compose and attach the matching playbook parts to the turn, or hand off to a goal. Runs long-conversation compression as one-shot core calls |
 | Goals | `goals` | Goals, task breakdown, run tracking, completion verification, to-dos | Wakes goal sessions on `lina-engine` for planning and review, and dispatches tasks to node workers (`lina-engine`). Preserves verified deliverables, code, and docs in Desk on the Forge and runs mechanical verification directly in the core |
 | Memory | `memory` | Raw-memory layer (conversation and external channel sources, agent-private memories) and Brain layer (Forge markdown knowledge index, compiled truths, source-linked lines, briefings, semantic search, preference and rule learning) | Injects the fixed briefing (behavioral rules, person and relationship cards) at session start and provides search, open, and remember tools to the engine. Runs Forge Brain indexing, embeddings, and background refinement directly in the core |
 | World | `world` | Agent identity and personas, relationships and closeness, mood, tastes, inner reflection, internal feed (SNS) | Injects the agent's persona and relationship or mood state into the session bundle. Runs inner reflection, state updates, and internal feed activity as background one-shot calls or jobs |
 | Permissions | `permissions` | Approval floor decisions, proxy judgment, policies and rules, secret management, audit logs | Gates every engine tool and risky call beforehand (allow, block, or approval card), masks secrets before model I/O and persistence, and injects secrets only into approved execution environments |
 
 Domains are logical module boundaries inside `lina-core`, not separate processes. Each domain owns its database schema and rules, delegating only tool-using or multi-turn work to `lina-engine` sessions while allowing tool-free one-shot data processing directly in the core. Every risky call from any domain must pass through the `permissions` domain first. Code directories, database schemas, APIs, and docs all use the five names `talk`, `goals`, `memory`, `world`, and `permissions` verbatim.
+
+> Detailed docs: [docs/README.md#core-domains](docs/README.md#core-domains)
 
 ### Core domain rules
 
@@ -183,6 +197,8 @@ Domains are logical module boundaries inside `lina-core`, not separate processes
 - **Person-and-group isolation and boundary with `world`.** Memories stay isolated per person or group (`holder`) by default without cross-holder access unless explicitly promoted, and linking external accounts into one identity (`roster`) requires owner confirmation. Source-backed facts, events, rules, and shared knowledge belong to `memory`, while subjective agent state and expression such as identity, persona, mood, closeness, tastes, and the internal feed belong to `world`.
 - **Minimal clarification questions.** Outside the approval floor, agents ask a clarification question only when an instruction has two readings that lead to substantially different outcomes and records cannot decide between them, or when the owner asks to be asked. Otherwise they proceed with the most reasonable interpretation, record their assumptions, and keep answered questions on record so they are never asked twice.
 - **Secret isolation and defense in depth.** Secrets such as API keys and tokens are managed solely by `permissions`. Models and task definitions reference secrets only by name; the core resolves actual values and injects only the minimal required subset into approved execution environments. Prompts, tool outputs, and stored records mask secret values, while recognizing that transformed or encoded values can evade string masking; the node outbound gate and pre-egress secret scanning provide the hard boundary.
+
+> Detailed docs: [docs/README.md#core-domain-rules](docs/README.md#core-domain-rules)
 
 ## Sessions and execution flow
 
@@ -223,6 +239,8 @@ flowchart LR
   work -.-> perm
 ```
 
+> Detailed docs: [docs/README.md#sessions-and-execution-flow](docs/README.md#sessions-and-execution-flow)
+
 ## Nodes and workers
 
 ```mermaid
@@ -258,6 +276,8 @@ flowchart LR
 - **Worker outbound traffic passes through a single node gate with pre-egress secret scanning.** Inbound reads such as search, web pages, code repositories, packages, and input materials are open by default. Outbound writes open only to the core, the model gateway, and destinations declared in advance in that task's work kit. Attempts to send data to undeclared destinations are blocked by the gate and routed to `permissions` for judgment. Before commits, logs, completion reports, or artifacts leave a node, pre-egress scanning checks for leaked secrets and aborts the run as unverified if any match is found.
 - **The core enforces version pinning and zero-interruption upgrades.** Nodes prefetch engines and base tools, while work kits travel as data in the session bundle. The core records exact engine, work-kit, and node versions per run, and any started run finishes on those pinned versions. On server upgrade, nodes prefetch the new release and only upgraded nodes accept new work; busy nodes finish active runs cleanly before switching over.
 
+> Detailed docs: [docs/README.md#nodes-and-workers](docs/README.md#nodes-and-workers)
+
 ## Library and extensions
 
 LINA separates its repository-reviewed **built-in library** (how LINA works) from **optional extensions** (what LINA connects to and adds) chosen by the owner.
@@ -269,11 +289,13 @@ The built-in library stores only **certified assets** admitted through repositor
 | Layer | Contents | When loaded | Boundaries and constraints |
 |---|---|---|---|
 | Base rules | Shared behavior, response, and safety guidelines for all agents | Start of every session (leading fixed prompt) | Changed only via code release. Always overrides conflicting playbooks, work kits, or custom skills |
-| Playbooks | Reasoning and action steps, in-chat scope, and goal-handoff criteria for each request kind that needs a procedure | Only on conversation turns routed to that kind by `talk`, attached as a turn record so the leading fixed prompt stays intact | Shared across all agents. Holds reasoning and procedure only, never execution scripts or secrets |
+| Playbooks | Composable two-axis parts: per-target criteria, deliverables, and constraints (`what`) paired with reasoning steps, in-chat scope, and goal-handoff criteria (`how`) instead of fixed per-combination files | Only on conversation turns routed by `talk`, composed from the matched two-axis parts and attached as a turn record so the leading fixed prompt stays intact | Shared across all agents. Holds target criteria, reasoning, and procedure only, never execution scripts or secrets |
 | Work kits | Skill docs, execution scripts, mechanical verification checks, small tools, plus declarations for allowed outbound targets, pay-per-use calls, and secret names | Only for worker sessions using that work kit | Runs only inside node execution space. Undeclared outbound transfers and billed calls are blocked |
 
 - **Billed calls and outbound targets are declared in advance in work kits.** Pay-per-use API calls and outbound destinations must be declared in the work kit manifest, and at runtime route through `permissions` to enforce the approval floor (Principle 7) and execution limits.
 - **Mechanical work-kit checks run in the core.** Under Principle 3, the core executes verification checks directly to judge completion, recording mechanical verification results separately from model reviews.
+
+> Detailed docs: [docs/README.md#built-in-library](docs/README.md#built-in-library)
 
 ### Optional extensions (connectors, plugins, and custom skills)
 
@@ -282,3 +304,5 @@ Under Principle 6, owners attach optional extensions as needed, and LINA runs no
 - **Connectors (external services and MCP servers).** Integration bridges to external services such as mail, calendars, external GitHub, document or note tools, and local MCP servers. Once the owner approves connection via OAuth or tokens, `permissions` stores credentials out of model sight and restricts visibility per agent allowlist. Outbound writes or external mutations pass through `permissions` first, and every response enters strictly as untrusted external data under Principle 8.
 - **Third-party plugins.** External work-kit packages installed with owner approval and pinned versions, restricted strictly to isolated container-slot nodes rather than whole-device nodes.
 - **Owner custom skills.** Custom procedures registered and approved directly by the owner for personal workflows. They live in owner storage separate from the code-released built-in library, cannot be created or edited autonomously by models, and always yield to Base rules on conflict.
+
+> Detailed docs: [docs/README.md#optional-extensions-connectors-plugins-and-custom-skills](docs/README.md#optional-extensions-connectors-plugins-and-custom-skills)

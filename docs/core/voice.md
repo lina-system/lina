@@ -27,7 +27,7 @@ A situation's own `rubric` questions follow the set's; the total's `positions` c
 | --- | --- |
 | `address` (`forms`) | response contains one required address form |
 | `register` (`sentence`, `endings`) | all statements/questions (excluding code, names, and quotes) end with listed suffixes |
-| `language` (`letters`) | majority of non-quote, non-code letters match the configured `letters` regex (with Hangul/Korean and Spanish helpers in `world/voice/checks.rs`) |
+| `language` (`letters`) | majority of non-quote, non-code letters match the configured `letters` regex (with Hangul/Korean and Spanish helpers in `voice/checks.rs`) |
 | `never` (`patterns`) | none of the regexes match |
 | `no_lookup` | turn emits no tool call before the first message or card |
 | `bubbles` (`at_most`) | the agent sends at most that many messages of its own, cards and questions apart |
@@ -51,3 +51,7 @@ The invented set (`crates/lina-core/tests/fixtures/voice`) has one situation for
 
 - A blind judge with randomized `a`/`b` labels evaluates `rubric` booleans, picks `choice` (`new` or `accepted`), and compares `taste` completeness (`a|b|same`). Re-prompts once on malformed JSON; exits non-zero only if zero situations scored.
 - `<output folder>/<agent id>.json` records only numeric scores, booleans, IDs, and check failure indexes (never prompt or reply text).
+
+## Where the code lives
+
+The check is an offline tool, not part of a core domain, so it sits outside the five domain modules in `crates/lina-core/src/voice.rs`. To set up a situation it writes rows into `world`, `memory`, `talk` and `goals` and drives a `talk` turn, which no domain may do across another's boundary. `crates/lina-core/src/voice/checks.rs` holds the language, script and one-sentence helpers that `talk`, `goals`, `memory` and the core tools also use.

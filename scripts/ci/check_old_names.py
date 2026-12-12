@@ -93,6 +93,9 @@ ALLOWED = {
     "docs/core/README.md": {"agent folder"},
     # The migration renames the events' source, and its test seeds the old one.
     "services/store/migrations/0212_events_source_goals.sql": {"events source"},
+    # An applied migration names the node table where it was, and 0220 moves the platform tables to public.
+    "services/store/migrations/0213_todo_default.sql": {"store"},
+    "services/store/migrations/0220_platform_tables.sql": {"store"},
     # The upgrade notes name what an installed server still holds and what its clients still send.
     "docs/upgrade-domain-names.md": {"program", "settings key", "header", "route", "agent folder", "events source", "tool field",
                                       "placeholder", "home"},

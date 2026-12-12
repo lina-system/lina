@@ -1,5 +1,7 @@
 # Request kinds
 
+> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains)
+
 `talk` sorts a person's request by two independent parts ([ARCHITECTURE.md](../../ARCHITECTURE.md#core-domains)):
 
 - `how`: the method, meaning what the person wants done.
@@ -33,7 +35,7 @@ The agent's own model sorts the request inside its turn with the `kind` tool (`c
 
 `Pair::label` composes the short display phrase (`kind_label`) from `library/workflows/index.yaml`. There is no per-pair phrase table. When `what` is present, `{what}` in the method's `with` template is replaced by the target's piece. When `what` is omitted, the method's `alone` phrase is used.
 
-The core picks the language with `crate::world::voice::checks::language` from the person's message (a goal card or approval-floor card reads the person's newest message of the turn; a reply reads the turn's message). The table holds `en` and `ko` pieces, and any language missing from the table reads as English (`en`).
+The core picks the language with `crate::voice::checks::language` from the person's message (a goal card or approval-floor card reads the person's newest message of the turn; a reply reads the turn's message). The table holds `en` and `ko` pieces, and any language missing from the table reads as English (`en`).
 
 The core stores the composed string as `native.kind_label` on the reply or card row and sends it as `kind_label` on the live `message.started` frame and in conversation history. Because the composed string is stored, a reload shows the same words. Clients render the label as received, with no picker and no way to edit the pair from it.
 
@@ -79,7 +81,7 @@ Every change to the table or part files is a normal pull request; nothing change
 
 - **Method (`how`).** Add one entry (`key`, `when`, and `label` with `with` and `alone` for every supported language) to `how` in `library/workflows/index.yaml`, and add `library/workflows/how/<key>.md` with `sources:` front matter and a body of at most 1,500 characters. No pairing table or per-pair file is needed.
 - **Target (`what`).** Add one entry (`key`, `when`, and `label` for every supported language) to `what` in `library/workflows/index.yaml`, and add `library/workflows/what/<key>.md` with `sources:` front matter and a body of at most 1,500 characters. Every existing method pairs with it automatically.
-- **Language.** Add the language code to every `how` (`with`, `alone`) and `what` entry in `library/workflows/index.yaml`, and ensure `crate::world::voice::checks::language` and `Pair::label` map that language.
+- **Language.** Add the language code to every `how` (`with`, `alone`) and `what` entry in `library/workflows/index.yaml`, and ensure `crate::voice::checks::language` and `Pair::label` map that language.
 - If a new part translates material from `library/skills/` or another source, list its folders in `sources:` and keep `library/NOTICES.md` and `docs/licenses.md` in sync.
 
 ## Sizes

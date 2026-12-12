@@ -46,7 +46,7 @@ How LINA is built is in [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITEC
 | `helper/macos/` | macOS helper (`lina-helper`) and screen/accessibility driver |
 | `services/` | `server/`: the install command and the `lina-server` service unit; `store/`: PostgreSQL + `pgvector` schema migrations and row-level security |
 | `library/` | Built-in library ([library/README.md](library/README.md)): `base/` (base rules) and `skills/` (playbooks and work kits, not yet split into separate folders) |
-| `docs/` | [Core docs](docs/core/README.md), [install and upgrade guide](docs/install.md), OpenAPI schemas (`docs/api/`), and [delivery rules](docs/delivery.md) |
+| `docs/` | [Documentation map](docs/README.md), [Core docs](docs/core/README.md), [install and upgrade guide](docs/install.md), OpenAPI schemas (`docs/api/`), and [delivery rules](docs/delivery.md) |
 | `scripts/` | CI and tooling scripts |
 | `tests/` | CI script tests |
 | `.agents/` | Skills for agents developing this repository |

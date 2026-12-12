@@ -22,5 +22,6 @@ pub mod skills;
 pub mod store;
 pub mod talk;
 mod tools;
+pub mod voice;
 pub mod wire;
 pub mod world;

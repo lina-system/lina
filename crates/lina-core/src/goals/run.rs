@@ -36,9 +36,9 @@ fn claim_sql() -> &'static str {
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
         gpu = goals.gpu_for(m.facts, task.needs->'joined', $6)
-    FROM goals.tasks task, goals.nodes m
+    FROM goals.tasks task, public.nodes m
     WHERE r.run_id = (
-        SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), goals.nodes f
+        SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), public.nodes f
         WHERE f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND {fit}
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
@@ -74,7 +74,7 @@ fn open_sql() -> &'static str {
         );
         format!(
             "SELECT r.run_id, r.task_id, r.brief, t.tool
-    FROM goals.runs r JOIN goals.tasks t USING (task_id), goals.nodes m
+    FROM goals.runs r JOIN goals.tasks t USING (task_id), public.nodes m
     WHERE m.node_id = $3 AND r.state = 'running' AND r.node_id IS NOT NULL
       AND {fit}
       AND (t.needs->'joined'->>'gpu_memory' IS NULL OR goals.gpu_for(m.facts, t.needs->'joined', $4) IS NOT NULL)

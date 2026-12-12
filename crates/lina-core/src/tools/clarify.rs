@@ -51,7 +51,7 @@ fn parse(args: &Value) -> Result<Parsed, String> {
     if question.is_empty() {
         return Err("question must be non-empty text.".into());
     }
-    if !crate::world::voice::checks::sole_sentence(question) {
+    if !crate::voice::checks::sole_sentence(question) {
         return Err("question must be one sentence, the question alone. Put the recommendation in `recommend`, and leave out which question of how many it is, answering the rest as recommended, or claiming silence picks an option.".into());
     }
     let choices = if args["choices"].is_null() {

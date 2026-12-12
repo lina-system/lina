@@ -106,10 +106,10 @@ async fn a_report_taken_before_the_nodes_took_their_name_pairs_renamed_columns_a
     let db = db_init("data_report_nodes", &["ada"]);
     let c = connect_pg(&db.owner_dsn()).await;
     // The tables as migration 0207 found them: the machine's id column and the settings key under their earlier names.
-    batch! { c, "INSERT INTO goals.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'ada');
+    batch! { c, "INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'ada');
         INSERT INTO public.settings (rev, by, base, settings)
             SELECT coalesce(max(rev), 0) + 1, '{\"agent\": \"ada\"}', coalesce(max(rev), 0), '{\"devices\": {\"workers\": {\"box\": {\"cap\": 2}}}}' FROM public.settings;
-        ALTER TABLE goals.nodes RENAME COLUMN node_id TO machine_id; ALTER TABLE goals.runs RENAME COLUMN node_id TO machine_id" };
+        ALTER TABLE public.nodes RENAME COLUMN node_id TO machine_id; ALTER TABLE goals.runs RENAME COLUMN node_id TO machine_id" };
     let taken = file("data_report_nodes_taken");
     cli_ok(&report(&db.owner_dsn(), &taken, None));
     // The same report under the names of the last release, and under those a store had between 0206 and 0207.
@@ -118,7 +118,7 @@ async fn a_report_taken_before_the_nodes_took_their_name_pairs_renamed_columns_a
         for t in report["tables"].as_array_mut().unwrap() {
             let was = match (t["schema"].as_str().unwrap(), t["table"].as_str().unwrap()) {
                 ("public", "settings") => settings,
-                ("goals", "nodes") => nodes,
+                ("public", "nodes") => nodes,
                 _ => continue,
             };
             (t["schema"], t["table"]) = (json!(was.0), json!(was.1));
@@ -137,7 +137,7 @@ async fn a_report_taken_before_the_nodes_took_their_name_pairs_renamed_columns_a
         ("goals", "machines"),
         "data_report_nodes_between",
     );
-    batch! { c, "ALTER TABLE goals.nodes RENAME COLUMN machine_id TO node_id; ALTER TABLE goals.runs RENAME COLUMN machine_id TO node_id" };
+    batch! { c, "ALTER TABLE public.nodes RENAME COLUMN machine_id TO node_id; ALTER TABLE goals.runs RENAME COLUMN machine_id TO node_id" };
     let paired = file("data_report_nodes_paired");
     ok! { cli_ok(&report(&db.owner_dsn(), &paired, Some(&between))).contains("verdict: only additions") };
     let cmp = &read_json(&paired)["compared"];
@@ -152,12 +152,12 @@ async fn a_report_taken_before_the_nodes_took_their_name_pairs_renamed_columns_a
     eq! { (&cmp["missing"], &cmp["changed"], &cmp["added_columns"]), (&json!([]), &json!([]), &json!([])) };
     eq! { cmp["rewritten"], json!([{"table": "public.settings", "rows": settings}]) };
 
-    batch! { c, "UPDATE goals.nodes SET name = 'other'; DELETE FROM public.settings WHERE settings ? 'devices'" };
+    batch! { c, "UPDATE public.nodes SET name = 'other'; DELETE FROM public.settings WHERE settings ? 'devices'" };
     let lost = file("data_report_nodes_lost");
     let out = report(&db.owner_dsn(), &lost, Some(&before));
     eq! { out.status.code(), Some(1), "{out:?}" };
     eq! { read_json(&lost)["compared"]["changed"], json!([
-        {"table": "goals.nodes", "before_rows": 1, "rows": 1},
+        {"table": "public.nodes", "before_rows": 1, "rows": 1},
         {"table": "public.settings", "before_rows": settings, "rows": settings - 1},
     ]) };
 }

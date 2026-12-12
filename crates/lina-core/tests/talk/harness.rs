@@ -309,7 +309,7 @@ pub fn alpha(db: &Database) {
 pub fn database(name: &str) -> Database {
     let d = crate::support::database(name);
     d.sh(&format!(
-        "psql --quiet --dbname {name} --command \"UPDATE goals.routines SET state = 'off', state_at = now() WHERE job = 'nightly'\""
+        "psql --quiet --dbname {name} --command \"UPDATE public.routines SET state = 'off', state_at = now() WHERE job = 'nightly'\""
     ));
     d
 }
