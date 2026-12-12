@@ -195,7 +195,19 @@ async fn a_reply_without_usage_leaves_the_usage_out_and_is_not_a_failure() {
 #[tokio::test]
 async fn a_failed_request_a_batch_too_long_and_its_retry_each_leave_a_row() {
     let db = alpha_db("talk_embed_calls_failed");
-    let m = Magpie::start(rs! { says("네."), says("네.") });
+    // Due before the core starts, so its first pass sends them in one batch, newest first: the long page makes the
+    // batch too long and each page is sent alone; the page with the fact fails once and is sent again later.
+    db_batch(
+        &db,
+        &format!(
+            "INSERT INTO memory.pages (slug, page_id, path, type, title, compiled_truth, content_sha256, compiled_at) VALUES
+                ('long', 11, 'concepts/long.md', 'concept', 'long', 'POISON 모델에 너무 긴 글.', 'a', now() - interval '1 minute'),
+                ('plain', 12, 'concepts/plain.md', 'concept', 'plain', '평범한 글.', 'b', now() - interval '2 minutes'),
+                ('fact', 13, 'concepts/fact.md', 'concept', 'fact', '{FACT}', 'c', now() - interval '3 minutes')"
+        ),
+    )
+    .await;
+    let m = Magpie::start(rs! { says("네.") });
     // The gateway answers a request with the first text it fails on, so each refusal is one failed request.
     let refused = Arc::new(AtomicUsize::new(0));
     let (counted, failed_once) = (Arc::clone(&refused), AtomicBool::new(false));
@@ -217,32 +229,33 @@ async fn a_failed_request_a_batch_too_long_and_its_retry_each_leave_a_row() {
     });
     m.embedding_usage(USAGE());
     let core = Core::start(&db, &m);
-    say(&core, FACT).await;
-    say(&core, "POISON 이 글은 모델에 너무 깁니다").await;
-    let embedded = "SELECT count(*) FROM memory.embeddings WHERE kind = 'msg'";
+    // The fact's failure leaves the first pass's pages for a later one, which a turn starts.
+    until("the fact's request failed", || async {
+        m.embedding_requests()
+            .iter()
+            .any(|r| inputs(r).iter().any(|t| t.contains(FACT)))
+            .then_some(())
+    })
+    .await;
+    say(&core, "안녕").await;
+    let pages = "SELECT count(*) FROM memory.embeddings WHERE kind = 'page'";
     let passed = "SELECT count(*) FROM memory.refine_passed WHERE refiner = 'embed'";
-    until(
-        "three messages embedded and the long one passed",
-        || async {
-            (q1::<i64>(&db, embedded, &[]).await == 3 && q1::<i64>(&db, passed, &[]).await == 1)
-                .then_some(())
-        },
-    )
+    until("two pages embedded and the long one passed", || async {
+        (q1::<i64>(&db, pages, &[]).await == 2 && q1::<i64>(&db, passed, &[]).await == 1)
+            .then_some(())
+    })
     .await;
     let (rows, sent) = one_row_each(&db, &m, |_| true).await;
-    let failed: Vec<&Call> = rows.iter().filter(|r| r.failed).collect();
-    assert_eq!(failed.len(), refused.load(Ordering::SeqCst));
-    assert!(
-        failed.len() >= 3,
-        "a failed request, the long batch and the long text alone: {}",
-        failed.len()
+    assert_eq!(
+        rows.iter().filter(|r| r.failed).count(),
+        refused.load(Ordering::SeqCst),
+        "a failed row for each request the gateway refused"
     );
-    for r in &rows {
-        assert_eq!(
-            (r.purpose.as_str(), r.usage.clone()),
-            (r.purpose.as_str(), (!r.failed).then(USAGE))
-        );
-    }
+    let long = |t: &Vec<String>| t.iter().any(|t| t.contains("POISON"));
+    assert!(
+        sent.iter().any(|t| long(t) && t.len() > 1) && sent.iter().any(|t| long(t) && t.len() == 1),
+        "the batch too long, then the long page alone: {sent:?}"
+    );
     let fact_sent = sent
         .iter()
         .filter(|t| t.iter().any(|t| t.contains(FACT)))
@@ -251,6 +264,12 @@ async fn a_failed_request_a_batch_too_long_and_its_retry_each_leave_a_row() {
         fact_sent >= 2,
         "the failed batch is sent again on a later pass: {fact_sent}"
     );
+    for r in &rows {
+        assert_eq!(
+            (r.purpose.as_str(), r.usage.clone()),
+            (r.purpose.as_str(), (!r.failed).then(USAGE))
+        );
+    }
 }
 
 #[tokio::test]
