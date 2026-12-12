@@ -63,3 +63,9 @@ Never answered from the record: a `todo_open` the agent marks as another decisio
 - **`TaskKind::Code`.** `blocked` transitions here; `done` waits on Forge checks.
 - **`TaskKind::Other`.** Non-`"exit"` ending, non-zero exit code, or missing/unparseable `RESULT.md` -> `unverified`. `done` with a missing artifact upload -> `rejected`. `done` with all artifacts uploaded -> `proven` (marking the task `done` atomically).
 - **Forge commit.** `crates/lina-core/src/forge.rs` commits `proven`/`accepted` non-code artifacts to `<goal id>/<name>` on the goal's `area` repo (or `inbox`), storing files above 8 MiB as `lina-large-file 1` pointers ([storage.md](storage.md)). `goals::goal_area` moves files byte-for-byte when a goal changes area.
+
+## Stopping a run
+
+`POST /api/lina/runs/{run}/cancel` cancels a running attempt and clears its claim. The node sees the stop on its next poll. A late result cannot change the cancelled attempt. The task stays planned, and the goal stays open. The next goal turn sees `stopped by the person` in its digest. The usual wake rules still apply.
+
+A stop never asks for a replacement. To recover a silent node, use `retry_silent=true` on the same route. Recovery requires the lease and hold period to have expired. If recovery wins a race with a stop, the core can stop the replacement only when the recovery decision links both run IDs to the same task. It never follows a later attempt by its number alone.

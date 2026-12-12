@@ -12,7 +12,7 @@ const SSE_EVENTS = [
 			role: "assistant",
 			model: "claude-sonnet-4-5",
 			content: [],
-			usage: { input_tokens: 1, output_tokens: 0 },
+			usage: { input_tokens: 1, output_tokens: 0, cache_read_input_tokens: 0 },
 		},
 	},
 	{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
@@ -91,6 +91,12 @@ describe("anthropic stream after message_stop", () => {
 			}).result();
 			expect(reply.stopReason).toBe("stop");
 			expect(reply.content).toMatchObject([{ type: "text", text: "ok" }]);
+			expect(reply.usage).toMatchObject({
+				measured: true,
+				provided: ["input", "output", "cache_read"],
+				promptTokens: 1,
+				output: 1,
+			});
 		}
 		expect(cancelled).toEqual([false, false, false]);
 		expect(clientPorts).toHaveLength(3);

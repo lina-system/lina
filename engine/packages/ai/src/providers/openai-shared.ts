@@ -70,6 +70,7 @@ import {
 	type Usage,
 } from "../types";
 import { mergeHeaders } from "./anthropic-headers";
+import { reportedCounts, tokenCount } from "./token-counts";
 import { resolveCopilotRequestIdentity } from "./github-copilot-headers";
 import { applyCopilotUsageFrame } from "./github-copilot-billing";
 import { resolveXaiBaseUrl } from "./xai-base-url";
@@ -564,12 +565,12 @@ function responsesCacheWriteTokens(
 	cacheWriteTokens: number | null | undefined,
 	ttlDetails: ResponsesCacheWriteTtlDetails | null | undefined,
 ): number | undefined {
-	if (typeof cacheWriteTokens === "number") return cacheWriteTokens;
+	if (tokenCount(cacheWriteTokens)) return cacheWriteTokens;
 	// The Responses payload is unvalidated JSON: a non-number bucket counts as absent.
 	const ttl30m = ttlDetails?.ttl_30m_tokens;
 	const ttl12h = ttlDetails?.ttl_12h_tokens;
-	const total = (typeof ttl30m === "number" ? ttl30m : 0) + (typeof ttl12h === "number" ? ttl12h : 0);
-	return total > 0 ? total : undefined;
+	const counts = [ttl30m, ttl12h].filter(tokenCount);
+	return counts.length ? counts.reduce((sum, n) => sum + n, 0) : undefined;
 }
 
 export interface OpenAIUsageAccountingInput {
@@ -4630,9 +4631,14 @@ export function populateResponsesUsageFromResponse(
 	if (!usage) return;
 	const details = usage.input_tokens_details;
 	const outputDetails = usage.output_tokens_details;
-	const reportedInputTokens = usage.input_tokens ?? 0;
-	const reportedOutputTokens = usage.output_tokens ?? 0;
-	const reportedCachedTokens = details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? 0;
+	const reportedInputTokens = tokenCount(usage.input_tokens) ? usage.input_tokens : 0;
+	const reportedOutputTokens = tokenCount(usage.output_tokens) ? usage.output_tokens : 0;
+	const cacheRead = [details?.cached_tokens, usage.prompt_cache_hit_tokens].find(tokenCount);
+	const reportedCachedTokens = cacheRead ?? 0;
+	const cacheWrite = responsesCacheWriteTokens(
+		details?.cache_write_tokens,
+		details?.cache_write_tokens_details ?? usage.cache_write_tokens_details,
+	);
 	const orchestrationInputTokens = details?.orchestration_input_tokens ?? 0;
 	const orchestrationInputCachedTokens = details?.orchestration_input_cached_tokens ?? 0;
 	const orchestrationOutputTokens = outputDetails?.orchestration_output_tokens ?? 0;
@@ -4652,14 +4658,11 @@ export function populateResponsesUsageFromResponse(
 		outputTokens: Math.max(0, reportedOutputTokens - (primaryIncludesOrchestration ? orchestrationOutputTokens : 0)),
 		cachedTokens: Math.max(0, reportedCachedTokens - (primaryIncludesOrchestration ? orchestrationInputCached : 0)),
 		reasoningTokens: outputDetails?.reasoning_tokens ?? 0,
-		cacheWriteOpenRouter: responsesCacheWriteTokens(
-			details?.cache_write_tokens,
-			details?.cache_write_tokens_details ?? usage.cache_write_tokens_details,
-		),
-		cacheWriteDeepSeek: usage.prompt_cache_miss_tokens ?? undefined,
-		hasDeepSeekCacheHitAndMiss:
-			usage.prompt_cache_hit_tokens !== undefined && usage.prompt_cache_miss_tokens !== undefined,
+		cacheWriteOpenRouter: cacheWrite,
+		cacheWriteDeepSeek: undefined,
+		hasDeepSeekCacheHitAndMiss: false,
 	});
+	if (tokenCount(usage.input_tokens)) accounting.totalTokens = reportedPrimaryTokens;
 	const orchestrationTotal = orchestrationInput + orchestrationInputCached + orchestrationOutputTokens;
 	if (orchestrationTotal > 0) {
 		accounting.orchestration = {
@@ -4676,6 +4679,13 @@ export function populateResponsesUsageFromResponse(
 	const premiumRequests = output.usage.premiumRequests;
 	output.usage = {
 		...accounting,
+		...reportedCounts({
+			input: usage.input_tokens,
+			output: usage.output_tokens,
+			cache_read: cacheRead,
+			cache_write: cacheWrite,
+		}),
+		...(tokenCount(usage.input_tokens) && { promptTokens: usage.input_tokens }),
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
 	if (premiumRequests !== undefined) {

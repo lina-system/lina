@@ -10,3 +10,4 @@ pub mod lines;
 pub mod pump;
 pub mod servers;
 pub mod session;
+pub mod worker;

@@ -826,6 +826,7 @@ mod tests {
             "dummy-engine".into(), pid_file.clone().into_os_string(),
         ];
         let open = Open {
+            worker_activity: false,
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), ended_lines: 0,

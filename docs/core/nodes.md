@@ -138,3 +138,13 @@ A tool that fails its proof (after a vendor update or any other change) moves fr
 - **Leases and holds.** `--lease` defaults to 90 seconds and `--hold` to 1,800 seconds. After lease expiry, another eligible node can take the run once `min(max(--hold, lease_until - state_at), 12h)` has elapsed. The 12-hour cap applies even when `--hold` is longer. A late upload from a superseded claim gets `409 stale_claim`.
 - **Run end and quota backoff.** `POST /api/lina/node/runs/{run}/end` submits `RESULT.md` (`<= 64 KiB`), `line`, or a subscription usage-limit `limit_until` timestamp (which re-queues the same run with `not_before` instead of failing).
 - **Large files and disk cap.** Files above 8 MiB (up to 5 GiB) upload via `POST /api/lina/node/runs/{run}/large-artifacts/{name}` (`202` signed `PUT` -> `204`) and download via `GET /api/lina/node/large-files/{sha256}` (`503 large_files_off` when no large-file store is configured). `lina-node fetch` caches files under `files/<sha256>` (`0444`, symlinked into `work/large/`), bounding `tasks/` and `files/` to `--disk` (default `50 GiB`, 30-day TTL).
+
+## Worker engine protocol
+
+The session API below is available for integration tests. A node still needs a worker package and a model connection scoped to the claim before it can offer this tool.
+
+The worker engine opens in the task's `work` folder. A run gets its own home and temporary folder beside the checkout. The process starts with a fixed search path. A new run sends the brief once. A resumed run sends the stored lines before `open`, then sends `retry` without the original brief. A completed session cannot reopen. The node must check the current claim and permissions before it resumes work.
+
+The run journal records session lines and replacements, with the same lifetime as the task folder. A line that contains a known secret fails before the write. The journal also keeps the request ID of each unacknowledged usage report. Delivery retries keep the same ID, even after a restart. Two separate calls with the same time and token counts get different IDs.
+
+When the node receives a stop, it sends a `stop` frame. It waits for the engine to settle or reach its deadline and reaps the process group before it reports the end.

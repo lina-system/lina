@@ -1,0 +1,289 @@
+use std::collections::VecDeque;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedReceiver;
+use uuid::Uuid;
+
+use super::frame::{Open, Outcome, Usage, When};
+use super::pump::{self, Handle, Launch, Report};
+use super::session::{End, Event};
+use crate::permissions::redact;
+
+pub enum Start<'a> {
+    First(&'a str),
+    Resume,
+}
+
+pub struct Worker {
+    pub handle: Handle,
+    reports: UnboundedReceiver<Report>,
+    pub journal: Journal,
+}
+
+impl Worker {
+    pub fn start(
+        program: &Path,
+        root: &Path,
+        mut open: Open,
+        start: Start<'_>,
+    ) -> io::Result<Self> {
+        let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
+        let dir = root.join(run.to_string());
+        if matches!(start, Start::First(_)) {
+            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            fs::create_dir(dir.join("home"))?;
+            fs::create_dir(dir.join("tmp"))?;
+        }
+        let launch = Launch::worker(
+            program.into(),
+            root.join("work"),
+            dir.join("home"),
+            dir.join("tmp"),
+        );
+        let hidden = open
+            .env
+            .0
+            .values()
+            .chain(open.models.iter().filter_map(|m| m.api_key.as_ref()))
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect();
+        let mut journal = Journal::open(root, run, matches!(start, Start::First(_)), hidden)?;
+        let lines = match start {
+            Start::First(_) => Vec::new(),
+            Start::Resume => journal.replay()?,
+        };
+        open.ended_lines = 0;
+        let (handle, reports) = pump::start(open, lines, launch)?;
+        match start {
+            Start::First(brief) => handle.say(brief, When::Now, None),
+            Start::Resume => handle.retry(),
+        }
+        Ok(Self {
+            handle,
+            reports,
+            journal,
+        })
+    }
+
+    pub async fn next(&mut self) -> io::Result<Report> {
+        let report = self
+            .reports
+            .recv()
+            .await
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        if let Report::Event(event) = &report {
+            if let Err(error) = self.journal.keep(event) {
+                self.handle.ender().end(End::Store);
+                while self.reports.recv().await.is_some() {}
+                return Err(error);
+            }
+            if matches!(event, Event::Settled { .. }) {
+                self.handle.ender().end(End::Closed);
+            }
+        }
+        Ok(report)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    pub request_id: Uuid,
+    #[serde(flatten)]
+    pub usage: Usage,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Change {
+    Usage(Request),
+    Recorded(Uuid),
+    Line(String),
+    Rewrite {
+        from: usize,
+        lines: Vec<String>,
+        size: u64,
+    },
+    Completed,
+}
+
+pub struct Journal {
+    file: File,
+    hidden: Vec<String>,
+    offsets: Vec<u64>,
+    pending: VecDeque<Request>,
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "cannot resume this run")
+}
+
+fn truncate_partial_record(file: &File) -> io::Result<()> {
+    let len = file.metadata()?.len();
+    let mut end = len;
+    let mut buf = [0; 4096];
+    while end > 0 {
+        let start = end.saturating_sub(buf.len() as u64);
+        let block = &mut buf[..(end - start) as usize];
+        file.read_exact_at(block, start)?;
+        if let Some(last) = block.iter().rposition(|&byte| byte == b'\n') {
+            end = start + last as u64 + 1;
+            break;
+        }
+        end = start;
+    }
+    if end != len {
+        file.set_len(end)?;
+        file.sync_data()?;
+    }
+    Ok(())
+}
+
+impl Journal {
+    pub fn pending(&self) -> Option<&Request> {
+        self.pending.front()
+    }
+
+    pub fn recorded(&mut self, request_id: Uuid) -> io::Result<()> {
+        self.write(Change::Recorded(request_id))
+    }
+
+    pub fn recover_usage(root: &Path, run: Uuid) -> io::Result<Self> {
+        let mut journal = Self::open(root, run, false, Vec::new())?;
+        for row in BufReader::new(journal.file.try_clone()?).lines() {
+            let change = serde_json::from_str(&row?).map_err(|_| invalid())?;
+            if matches!(change, Change::Usage(_) | Change::Recorded(_)) {
+                journal.apply(&change)?;
+            }
+        }
+        Ok(journal)
+    }
+
+    fn open(root: &Path, run: Uuid, create: bool, hidden: Vec<String>) -> io::Result<Self> {
+        let path = root.join(run.to_string()).join("session.jsonl");
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW);
+        let file = options.create_new(create).open(path)?;
+        file.try_lock()?;
+        if !create {
+            truncate_partial_record(&file)?;
+        }
+        Ok(Self {
+            file,
+            hidden,
+            offsets: vec![0],
+            pending: VecDeque::new(),
+        })
+    }
+
+    fn replay(&mut self) -> io::Result<Vec<String>> {
+        let mut lines = Vec::new();
+        for row in BufReader::new(self.file.try_clone()?).lines() {
+            let change = serde_json::from_str(&row?).map_err(|_| invalid())?;
+            self.apply(&change)?;
+            match change {
+                Change::Line(line) => lines.push(line),
+                Change::Rewrite {
+                    from, lines: rest, ..
+                } => {
+                    lines.truncate(from);
+                    lines.extend(rest);
+                }
+                Change::Completed => return Err(invalid()),
+                Change::Usage(_) | Change::Recorded(_) => {}
+            }
+        }
+        if lines.is_empty() {
+            return Err(invalid());
+        }
+        Ok(lines)
+    }
+
+    fn keep(&mut self, event: &Event) -> io::Result<()> {
+        let change = match event {
+            Event::Usage(usage) => Change::Usage(Request {
+                request_id: Uuid::new_v4(),
+                usage: usage.clone(),
+            }),
+            Event::Line(line) => Change::Line(line.clone()),
+            Event::Rewrite { from, lines, size } => Change::Rewrite {
+                from: usize::try_from(*from).map_err(|_| invalid())?,
+                lines: lines.clone(),
+                size: *size,
+            },
+            Event::Settled {
+                outcome: Outcome::Completed,
+                ..
+            } => Change::Completed,
+            _ => return Ok(()),
+        };
+        self.write(change)
+    }
+
+    fn write(&mut self, change: Change) -> io::Result<()> {
+        self.apply(&change)?;
+        let mut bytes = serde_json::to_vec(&change)?;
+        bytes.push(b'\n');
+        self.file.write_all(&bytes)?;
+        self.file.sync_data()
+    }
+
+    fn apply(&mut self, change: &Change) -> io::Result<()> {
+        let (lines, expected) = match change {
+            Change::Usage(request) => {
+                if !self.safe(&Value::String(request.usage.model.clone())) {
+                    return Err(invalid());
+                }
+                self.pending.push_back(request.clone());
+                return Ok(());
+            }
+            Change::Recorded(id) => {
+                if self.pending.front().map(|request| &request.request_id) != Some(id) {
+                    return Err(invalid());
+                }
+                self.pending.pop_front();
+                return Ok(());
+            }
+            Change::Line(line) => (std::slice::from_ref(line), None),
+            Change::Rewrite { from, lines, size } if *from < self.offsets.len() => {
+                self.offsets.truncate(from + 1);
+                (lines.as_slice(), Some(*size))
+            }
+            Change::Rewrite { .. } => return Err(invalid()),
+            Change::Completed => return Ok(()),
+        };
+        for line in lines {
+            let value = serde_json::from_str::<Value>(line).map_err(|_| invalid())?;
+            if !value.is_object() || !self.safe(&value) {
+                return Err(invalid());
+            }
+            self.offsets
+                .push(self.offsets.last().unwrap() + line.len() as u64 + 1);
+        }
+        if expected.is_some_and(|size| self.offsets.last() != Some(&size)) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn safe(&self, value: &Value) -> bool {
+        let safe = |s: &str| {
+            !self.hidden.iter().any(|secret| s.contains(secret)) && redact::stored(s) == s
+        };
+        match value {
+            Value::String(s) => safe(s),
+            Value::Array(values) => values.iter().all(|v| self.safe(v)),
+            Value::Object(map) => map.iter().all(|(k, v)| safe(k) && self.safe(v)),
+            _ => true,
+        }
+    }
+}

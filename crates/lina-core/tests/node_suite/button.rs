@@ -36,7 +36,99 @@ async fn api(h: &Harness, method: Method, path: &str, body: Option<Value>) -> (S
         request = request.json(&body);
     }
     let response = request.send().await.unwrap();
-    (response.status(), response.json().await.unwrap())
+    let status = response.status();
+    let body = if status == StatusCode::NO_CONTENT {
+        Value::Null
+    } else {
+        response.json().await.unwrap()
+    };
+    (status, body)
+}
+
+#[tokio::test]
+async fn stopping_a_live_run_revokes_its_claim_without_starting_another_attempt() {
+    let (h, _gate) = gated("button_stop", &[]).await;
+    let (_, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    let (goal, _, run) = h.queue_one("Check the report", TaskOpts::default()).await;
+    let path = format!("/runs/{}/cancel", run.0);
+    let stop = async || api(&h, Method::POST, &path, None).await.0;
+    assert_eq!(stop().await, StatusCode::CONFLICT);
+    let taken = node.poll(1, &[]).await;
+    let id = run.0.to_string();
+    assert_eq!(taken["run"]["run"], id);
+    let claim = taken["run"]["claim"].as_str().unwrap();
+    let recover = format!("{path}?retry_silent=true");
+    assert_eq!(
+        api(&h, Method::POST, &recover, None).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(stop().await, StatusCode::NO_CONTENT);
+    let next = node.poll(1, &[(&id, claim)]).await;
+    assert_eq!(next["stop"], json!([id]));
+    assert!(next["run"].is_null());
+    assert_eq!(node.end(&id, claim, "late").await, StatusCode::CONFLICT);
+    assert_eq!(stop().await, StatusCode::CONFLICT);
+    let (state, cause, ..) = super::run_info(&h.store, run).await;
+    assert_eq!(state, "cancelled");
+    assert_eq!(cause, "stopped by the person");
+    let stand = h
+        .shared(async |tx| lina_core::goals::stand(tx, goal).await)
+        .await
+        .unwrap();
+    assert_eq!(stand.reading, lina_core::goals::Reading::Running);
+}
+
+#[tokio::test]
+async fn a_persons_stop_and_silent_recovery_cannot_both_win() {
+    let (h, _gate) = gated("button_stop_race", &["--hold", "0"]).await;
+    let (_, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    for race in [false, true] {
+        let (_, task, run) = h.queue_one("Check the draft", TaskOpts::default()).await;
+        assert_eq!(node.poll(1, &[]).await["run"]["run"], json!(run.0));
+        h.shared(async |tx| {
+            tx.execute(
+                "UPDATE goals.runs SET lease_until = now() - interval '1 second' WHERE run_id = $1",
+                &[&run.0],
+            )
+            .await?;
+            Ok(())
+        })
+        .await;
+        let path = format!("/runs/{}/cancel", run.0);
+        let recover = format!("{path}?retry_silent=true");
+        let stop = api(&h, Method::POST, &path, None);
+        let retry = api(&h, Method::POST, &recover, None);
+        let ((stopped, _), (retried, _)) = if race {
+            tokio::join!(stop, retry)
+        } else {
+            (stop.await, retry.await)
+        };
+        let count: i64 = h
+            .shared(async |tx| {
+                Ok(tx
+                    .query_one(
+                        "SELECT count(*) FROM goals.runs WHERE task_id = $1",
+                        &[&task.0],
+                    )
+                    .await?
+                    .get(0))
+            })
+            .await;
+        let (state, cause, ..) = super::run_info(&h.store, run).await;
+        assert_eq!(state, "cancelled");
+        if race && retried == StatusCode::NO_CONTENT {
+            assert_eq!(stopped, StatusCode::CONFLICT);
+            assert_eq!(cause, "lost");
+            assert_eq!(count, 2);
+        } else {
+            assert_eq!(stopped, StatusCode::NO_CONTENT);
+            assert_eq!(retried, StatusCode::CONFLICT);
+            assert_eq!(cause, "stopped by the person");
+            assert_eq!(count, 1);
+        }
+    }
 }
 
 /// What the button hands the person: the name goes in, the single-use code comes back.
