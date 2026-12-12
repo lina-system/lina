@@ -6,6 +6,7 @@ pub mod keep;
 pub mod pages;
 pub mod people;
 pub(crate) mod refine;
+pub(crate) mod source_times;
 pub(crate) mod sources;
 
 pub use channel_notice::channel_notices;

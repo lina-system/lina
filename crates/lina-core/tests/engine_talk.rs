@@ -26,6 +26,8 @@ mod asked_again;
 mod awaiting;
 #[path = "talk/briefing.rs"]
 mod briefing;
+#[path = "talk/calculate.rs"]
+mod calculate;
 #[path = "talk/call_records.rs"]
 mod call_records;
 #[path = "talk/channels.rs"]

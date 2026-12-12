@@ -23,6 +23,7 @@ pub mod settings;
 pub mod skills;
 pub mod store;
 pub mod talk;
+pub use talk::calculate;
 mod tools;
 pub use tools::RESULT_MAX;
 pub mod voice;
