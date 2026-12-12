@@ -15,6 +15,7 @@ pub(crate) mod repeats;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;
+pub(crate) mod source_quote;
 pub(crate) mod speech;
 pub(crate) mod split;
 pub(crate) mod steer;
