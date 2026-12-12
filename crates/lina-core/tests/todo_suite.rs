@@ -2599,3 +2599,156 @@ async fn a_goal_question_goes_ahead_once_when_its_session_went_ahead_after_the_p
         "the card the goal session leaves open was ended"
     );
 }
+
+#[tokio::test]
+async fn an_answered_decision_is_found_on_its_goal_only_and_never_for_a_judgement() {
+    let (_db, s) = store("todo_answered_before").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let (other, _, _) = open_goal(&s, "Paint the hall", "do it well", &[]).await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let ask = |what: &'static str, judgement: bool| {
+        let mut n = new_todo(Some(goal), None, what, &opts);
+        (n.why, n.recommend, n.judgement) = ("The cut waits on it.", "Oak", judgement);
+        n
+    };
+    let wood = insert_todo(&s, ask("Which wood?", false)).await;
+    let paid = insert_todo(&s, ask("Pay for the wood?", true)).await;
+    shared(&s, async |tx| {
+        goals::todo_answer(tx, wood, goals::Answer::Option("Pine")).await?;
+        goals::todo_answer(tx, paid, goals::Answer::Option("Pine"))
+            .await
+            .map(|_| ())
+    })
+    .await;
+    let agent = AgentId::new(AGENT);
+    let reordered = ["Pine".to_owned(), "Oak".to_owned()];
+    let found = |g: GoalId, what: &'static str, o: &'static [String]| {
+        let (s, agent) = (&s, &agent);
+        async move {
+            shared(s, async |tx| {
+                goals::todo_answered_before(tx, agent, goals::AskedIn::Goal(g), what, o).await
+            })
+            .await
+        }
+    };
+    let o: &'static [String] = Box::leak(Box::new(reordered));
+    assert_eq!(
+        found(goal, "  which WOOD ", o).await,
+        Some((wood, "Pine".to_owned()))
+    );
+    assert_eq!(
+        found(other, "Which wood?", o).await,
+        None,
+        "another goal's answer was taken"
+    );
+    assert_eq!(
+        found(goal, "Pay for the wood?", o).await,
+        None,
+        "a judgement took an earlier answer"
+    );
+    assert_eq!(found(goal, "Which wood for the legs?", o).await, None);
+}
+
+#[tokio::test]
+async fn an_answered_decision_outside_goals_is_found_in_its_own_conversation_only() {
+    let (_db, s) = store("todo_answered_in").await;
+    let agent = AgentId::new(AGENT);
+    let sql = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES (gen_random_uuid(), 'alpha', $1, 'You are alpha.') RETURNING conversation_id";
+    let here: Uuid = scoped(&s, async |tx| {
+        Ok(tx.query_one(sql, &[&"app"]).await?.get(0))
+    })
+    .await;
+    let there: Uuid = scoped(&s, async |tx| {
+        Ok(tx.query_one(sql, &[&"goal"]).await?.get(0))
+    })
+    .await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let ask = |what: &'static str| {
+        let mut n = new_todo(None, None, what, &opts);
+        (n.why, n.recommend) = ("The cut waits on it.", "Oak");
+        n
+    };
+    let wood = insert_todo(&s, ask("Which wood?")).await;
+    let glue = insert_todo(&s, ask("Which glue?")).await;
+    let nail = insert_todo(&s, ask("Which nail?")).await;
+    let saw = insert_todo(&s, ask("Which saw?")).await;
+    shared(&s, async |tx| {
+        goals::todo_asked_in(tx, wood, here, true).await?;
+        // Asked again in the same conversation, it stays there; asked again from another, it has no known one.
+        goals::todo_asked_in(tx, wood, here, false).await?;
+        goals::todo_asked_in(tx, glue, here, true).await?;
+        goals::todo_asked_in(tx, glue, there, false).await?;
+        goals::todo_asked_in(tx, saw, here, true).await?;
+        for t in [wood, glue, nail] {
+            goals::todo_answer(tx, t, goals::Answer::Option("Pine")).await?;
+        }
+        goals::todo_default(tx, saw, goals::Ending::Heard)
+            .await
+            .map(|_| ())
+    })
+    .await;
+    let found = async |c: Uuid, what: &str, o: &[String]| {
+        let asked_in = goals::AskedIn::Conversation(c);
+        shared(&s, async |tx| {
+            goals::todo_answered_before(tx, &agent, asked_in, what, o).await
+        })
+        .await
+    };
+    let reordered = ["Pine".to_owned(), "Oak".to_owned()];
+    let changed = ["Oak".to_owned(), "Ash".to_owned()];
+    assert_eq!(
+        found(here, " which WOOD ", &reordered).await,
+        Some((wood, "Pine".to_owned()))
+    );
+    assert_eq!(
+        found(there, "Which wood?", &opts).await,
+        None,
+        "another conversation's answer was taken"
+    );
+    assert_eq!(
+        found(here, "Which wood?", &changed).await,
+        None,
+        "an answer to other choices was taken"
+    );
+    for c in [here, there] {
+        assert_eq!(
+            found(c, "Which glue?", &opts).await,
+            None,
+            "an answer of no known conversation was taken"
+        );
+    }
+    assert_eq!(
+        found(here, "Which nail?", &opts).await,
+        None,
+        "an answer of no known conversation was taken"
+    );
+    assert_eq!(
+        found(here, "Which saw?", &opts).await,
+        None,
+        "an answer by default was taken"
+    );
+    // The person's later answer corrects the default and counts; the same question answered again later is the latest.
+    shared(&s, async |tx| {
+        goals::todo_answer(tx, saw, goals::Answer::Option("Pine"))
+            .await
+            .map(|_| ())
+    })
+    .await;
+    assert_eq!(
+        found(here, "Which saw?", &opts).await,
+        Some((saw, "Pine".to_owned()))
+    );
+    let again = insert_todo(&s, ask("Which saw?")).await;
+    shared(&s, async |tx| {
+        goals::todo_asked_in(tx, again, here, true).await?;
+        goals::todo_answer(tx, again, goals::Answer::Option("Oak"))
+            .await
+            .map(|_| ())
+    })
+    .await;
+    assert_eq!(
+        found(here, "Which saw?", &opts).await,
+        Some((again, "Oak".to_owned()))
+    );
+}

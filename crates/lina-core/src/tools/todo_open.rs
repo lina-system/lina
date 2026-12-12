@@ -13,7 +13,7 @@ use super::{
 };
 use crate::goals::drive;
 use crate::goals::session;
-use crate::goals::{self, GoalId, NewTodo, OpenedBy, Same, TodoId};
+use crate::goals::{self, AskedIn, GoalId, NewTodo, OpenedBy, Same, TodoId};
 use crate::store::Transaction;
 use crate::talk::point::{self, Pointer, PointerKind};
 use crate::talk::{self, Kind};
@@ -23,6 +23,9 @@ const MAY_HOLD: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > (now(
     AND NOT EXISTS (SELECT FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner')
     AND NOT EXISTS (SELECT FROM talk.messages
         WHERE agent_id = $4 AND native ->> 'told' = $1::text AND role = 'user' AND speaker = 'owner')";
+/// The result of a decision the person already answered (lina#766).
+const ANSWERED_BEFORE: &str =
+    "The person already answered this decision, and no to-do was opened: go on with their answer.";
 const KEPT_ASK: &str =
     "SELECT coalesce(recommend, ''), judgement, what FROM goals.todos WHERE todo_id = $1";
 const KEPT: &str = "SELECT state FROM goals.goals WHERE goal_id = $1 AND agent = $2";
@@ -194,6 +197,16 @@ async fn open(
         }
         _ => false,
     };
+    // A decision the person already answered is not asked again (lina#766); a judgement always is. Outside goals that
+    // is a decision of this conversation only.
+    let asked_in = goal.map_or(AskedIn::Conversation(conversation), AskedIn::Goal);
+    if args.same_as.is_none()
+        && !args.judgement
+        && let Some((todo, answer)) =
+            goals::todo_answered_before(tx, agent, asked_in, &args.what, &args.options).await?
+    {
+        return Ok(json!({"todo": todo.0, "answered": answer, "note": ANSWERED_BEFORE}));
+    }
     let same_as = args
         .same_as
         .as_deref()
@@ -245,6 +258,9 @@ async fn open(
             }
         }
     };
+    if goal.is_none() {
+        goals::todo_asked_in(tx, todo, conversation, !again).await?;
+    }
     // Outside the gate a question goes ahead on its recommendation (lina#112): at once in a goal's session, which
     // stays open for the person, and from a conversation when nobody answers before the wait is over.
     // A card asked again keeps its recommendation, judgement and title (crate::goals::todo_same), and goes on with those.
