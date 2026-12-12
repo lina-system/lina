@@ -20,6 +20,16 @@ A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}
 
 A goal session does a short look-up itself with a `task` call, which starts a subagent held to reads like the session. Longer work is a task planned as a run on a machine. `plan` refuses a task with the tool `subagent`. Migration `0217` ended the runs and dropped the unstarted tasks of that tool that an older core left.
 
+## How the watcher checks area decisions
+
+When the configured watcher reads the goals, it checks open goals with a valid area. It uses the shared `concept` page at `areas/area-<hash>.md`. The hash is the lowercase SHA-256 of the exact area name in UTF-8. The title must match the area. Only current `owner` lines from the file with a message reference in `memory.line_sources` count. The watcher reads no source messages.
+
+The check runs locally. It recognizes a single required value for the same subject, a command and its direct prohibition, or an explicit replacement for the same use. For example, "The only output format is PDF" rules out "The only output format is PNG". A preference or a different subject does not establish a conflict. The check handles a limited set of English and Korean forms. It skips ambiguous evidence and does not infer paraphrases.
+
+A conflict with an agent or default decision adds one `goals.decisions` row. Its `area_correction` object points to the original decision, page path and line. The goal digest and `goal.decided` use the current sentence in the original position. `goal.decisions` keeps the history. If the source disappears, the original decision applies again and the history stops showing the withdrawn line.
+
+The current watcher can call `goals::drift::undo` with the open goal and the correction row ID. It restores the original decision once. The same line cannot reapply that correction. Neither operation changes the page, opens a to-do or sends a message.
+
 ## Questions nobody answers
 
 Every question an agent asks outside the gate carries a recommendation (lina#112). `clarify` refuses a question without one, and `todo_open` refuses a decision with options without one, judgements included. A to-do that asks the person to do something and offers no options needs none. When nobody answers, the work goes on with the recommendation:
@@ -61,5 +71,6 @@ Never answered from the record: a `todo_open` the agent marks as another decisio
 - **`RESULT.md` format.** Required header lines `result` (`done|blocked`), `stands`, and `next`; optional `title`, `artifacts`, and `needs`; followed by a blank line and notes.
 - **`result: blocked`** marks the run `unverified` (`cause: <end>: the run says it is blocked[, needs <needs>]`).
 - **`TaskKind::Code`.** `blocked` transitions here; `done` waits on Forge checks.
-- **`TaskKind::Other`.** Non-`"exit"` ending, non-zero exit code, or missing/unparseable `RESULT.md` -> `unverified`. `done` with a missing artifact upload -> `rejected`. `done` with all artifacts uploaded -> `proven` (marking the task `done` atomically).
+- **`TaskKind::Other`.** The core requires a clean exit with code zero and a readable `RESULT.md` that says `done`. A file named in `artifacts` but missing from the uploads makes the run `rejected`. For automatic verification, store a JSON object such as `{"nonempty_files":["vendors.csv"]}` in the task's `done_when` string. The list must contain at least one file. The report must name each required file, and each must have an upload of more than zero bytes for this run. A pass marks the run `proven` and the task `done` together. Other conditions, including free text and additional JSON fields, require the goal session to review the `unverified` run. A report with no files also requires review.
+- **Goal completion.** `goal_set` can end a goal only when every task is done or dropped and every run has a verdict. At least one completed task must have a `proven` or `accepted` run. A delegated task counts through its completed linked goal. The person can still end a goal without a verified result.
 - **Forge commit.** `crates/lina-core/src/forge.rs` commits `proven`/`accepted` non-code artifacts to `<goal id>/<name>` on the goal's `area` repo (or `inbox`), storing files above 8 MiB as `lina-large-file 1` pointers ([storage.md](storage.md)). `goals::goal_area` moves files byte-for-byte when a goal changes area.
