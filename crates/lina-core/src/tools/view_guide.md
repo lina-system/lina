@@ -26,7 +26,7 @@ address, no command, no component of your own.
 
 ## sources
 
-Each has a name of your choice.
+Each has a name of your choice, of letters, digits, `-` and `_`.
 
 - `{"kind": "records", "fields": {…}}`: a list of records the view reads and changes. The core makes its file. To
   bind a file that exists, add `"file": {"repo": …, "path": …}`: a JSON list of objects, each with an `id`.

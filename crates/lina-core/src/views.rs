@@ -492,6 +492,21 @@ fn invalid(what: impl Into<String>) -> Refused {
     Refused::Invalid(what.into())
 }
 
+/// The entries of a section that holds one entry for each name. A section that is left out is empty, and one that
+/// is there in another shape is refused: read as empty, a revision would take away what it meant to keep.
+fn named<'a>(
+    doc: &'a Map<String, Value>,
+    section: &str,
+) -> Result<Vec<(&'a String, &'a Value)>, Refused> {
+    match doc.get(section) {
+        None => Ok(Vec::new()),
+        Some(Value::Object(entries)) => Ok(entries.iter().collect()),
+        Some(_) => Err(invalid(format!(
+            "{section} is an object with one entry for each name"
+        ))),
+    }
+}
+
 /// Reads a definition part by part, so a refusal names the part. `stored` is false for a definition on its way in,
 /// which carries none of what the core sets (`lina_view`, `id`, `owner`, `goal`).
 fn parse(value: &Value, stored: bool) -> Result<Definition, Refused> {
@@ -518,12 +533,14 @@ fn parse(value: &Value, stored: bool) -> Result<Definition, Refused> {
         return Err(invalid("a view needs a title"));
     }
     let mut sources = BTreeMap::new();
-    for (name, source) in doc
-        .get("sources")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-    {
+    for (name, source) in named(doc, "sources")? {
+        // The name is part of the path of the file the core makes for a new source.
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        if name.is_empty() || name.len() > 64 || !name.chars().all(plain) {
+            return Err(invalid(format!(
+                "sources.{name}: a source's name is letters, digits, - and _"
+            )));
+        }
         let at = format!("sources.{name}");
         sources.insert(
             name.clone(),
@@ -531,23 +548,17 @@ fn parse(value: &Value, stored: bool) -> Result<Definition, Refused> {
         );
     }
     let mut layout = Vec::new();
-    for (n, part) in doc
-        .get("layout")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
+    let parts = match doc.get("layout") {
+        None => &[][..],
+        Some(Value::Array(parts)) => parts,
+        Some(_) => return Err(invalid("layout is a list of components")),
+    };
+    for (n, part) in parts.iter().enumerate() {
         let at = format!("layout[{n}]");
         layout.push(serde_json::from_value(part.clone()).map_err(|e| unsupported(&at, e))?);
     }
     let mut actions = BTreeMap::new();
-    for (name, offered) in doc
-        .get("actions")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-    {
+    for (name, offered) in named(doc, "actions")? {
         let at = format!("actions.{name}");
         actions.insert(
             name.clone(),
@@ -959,6 +970,17 @@ fn records_of(source: &str, bytes: &[u8]) -> Result<Vec<Value>, Refused> {
         .any(|r| r.get("id").and_then(Value::as_str).is_none())
     {
         return Err(invalid(format!("a record of {source} has no id")));
+    }
+    // A change names one record by its id, so an id on two records would let one change reach both.
+    let mut ids = std::collections::BTreeSet::new();
+    if let Some(twice) = records
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .find(|id| !ids.insert(*id))
+    {
+        return Err(invalid(format!(
+            "two records of {source} share the id {twice:?}"
+        )));
     }
     Ok(records)
 }

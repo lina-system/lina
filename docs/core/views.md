@@ -6,7 +6,7 @@ A view is a small tool an agent builds for the person from a fixed toolkit and k
 
 ## What is kept, and where
 
-- **Definition.** One file written by the core alone: `<repo>/<goal id>/<view id>/view.json` for a view of a goal, `<repo>/views/<view id>/view.json` otherwise. It names sources, components and actions of the toolkit and nothing else: an unknown component, option, field or action is refused when it is saved, and so is anything that would run or fetch. The id (`view_` and twelve hex digits) stays when the goal's folder moves to another repository.
+- **Definition.** One file written by the core alone: `<repo>/<goal id>/<view id>/view.json` for a view of a goal, `<repo>/views/<view id>/view.json` otherwise. It names sources, components and actions of the toolkit and nothing else: an unknown component, option, field or action is refused when it is saved, and so is anything that would run or fetch. The id (`view_` and twelve hex digits) stays when the goal's folder moves to another repository. A section that is there in another shape than it has, a source whose name is not letters, digits, `-` and `_`, and a bound file in which two records share an id are refused as well, and nothing is saved.
 - **Sources.** What is entered lives in files of its own. A `records` source is a JSON list of records (`<view id>/data/<source>.json`, made by the core, or a file the definition binds). A `files` source lists files that are in the Desk already, read only. A revised definition never writes a source, so an entry stays under a field the view no longer shows.
 - **No second store.** A view is Desk files with the Desk's own history. The database keeps only what an agent is allowed (below).
 

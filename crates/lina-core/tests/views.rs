@@ -1417,3 +1417,68 @@ async fn an_edit_does_only_what_the_definition_offers_at_the_moment_it_is_writte
         assert!(added);
     }
 }
+
+#[tokio::test]
+async fn a_definition_with_a_section_of_the_wrong_shape_is_refused_and_the_view_stays_as_it_was() {
+    let desk = Desk::new("wrong-shape");
+    // A section that is there and is not what it has to be is no empty section.
+    for (section, wrong) in [
+        (
+            "layout",
+            json!({"id": "queue", "kind": "collection", "source": "items"}),
+        ),
+        ("sources", json!([])),
+        ("actions", json!([])),
+    ] {
+        let mut definition = queue();
+        definition[section] = wrong;
+        let refused = desk.make("alpha", &INBOX, &definition).await;
+        assert!(
+            matches!(refused, Err(Refused::Invalid(_))),
+            "{section} of the wrong shape was taken: {refused:?}"
+        );
+    }
+    // A source's name is part of the path of its file, so it is a plain name.
+    let mut odd = queue();
+    odd["sources"]["../escape"] = json!({"kind": "records", "fields": {"line": {"type": "text"}}});
+    let refused = desk.make("alpha", &INBOX, &odd).await;
+    assert!(
+        matches!(refused, Err(Refused::Invalid(_))),
+        "a source named ../escape was taken: {refused:?}"
+    );
+
+    // A revision that sends `actions` as a list does not take every action away: it is refused.
+    let alpha = Actor::Agent("alpha");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let mut next = made.definition.clone();
+    next["actions"] = json!([]);
+    assert!(matches!(
+        desk.revise(alpha, &made, &next).await,
+        Err(Refused::Invalid(_))
+    ));
+    let now = desk.open(alpha, &id_of(&made)).await.unwrap();
+    assert_eq!(
+        (&now.version, &now.can["items"]),
+        (&made.version, &made.can["items"])
+    );
+}
+
+#[tokio::test]
+async fn a_file_whose_records_share_an_id_is_not_bound_as_a_source() {
+    let desk = Desk::new("twice");
+    let twice = br#"[{"id": "a", "line": "first"}, {"id": "a", "line": "second"}]"#;
+    let log = desk.save("inbox", "elsewhere/log.json", twice).await;
+    desk.allowed.allow("alpha", &log, Can::Edit);
+    let mut definition = queue();
+    definition["sources"]["log"] =
+        json!({"kind": "records", "file": log, "fields": {"line": {"type": "text"}}});
+    definition["layout"].as_array_mut().unwrap().push(
+        json!({"id": "history", "kind": "collection", "source": "log", "fields": [{"key": "line", "label": "Line"}]}),
+    );
+    definition["actions"]["log"] = json!(["remove"]);
+    let refused = desk.make("alpha", &INBOX, &definition).await;
+    assert!(
+        matches!(refused, Err(Refused::Invalid(_))),
+        "a file with one id on two records was bound: {refused:?}"
+    );
+}
