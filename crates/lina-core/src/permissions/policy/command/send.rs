@@ -23,12 +23,41 @@ pub(super) struct Word {
 /// Curl's short options that take a value; the rest of a cluster after one is that value.
 const CURL_SHORT_VALUES: &str = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
 
+/// The long options that take their value as the next word: curl's from `curl --help all` (with the ones newer releases
+/// add), wget's from its manual.
 #[rustfmt::skip]
-const LONG_VALUES: &[&str] = &[
-    "upload-file", "config", "data", "data-binary", "data-ascii", "data-raw", "data-urlencode", "json", "form",
-    "form-string", "header", "variable", "url-query", "output", "request", "user", "user-agent", "referer", "cookie",
-    "cookie-jar", "url", "proxy", "write-out", "max-time", "connect-timeout", "retry", "cert", "key", "cacert", "range",
-    "resolve", "post-file", "body-file", "post-data", "body-data", "method", "output-document", "password", "timeout",
+const CURL_LONG_VALUES: &[&str] = &[
+    "abstract-unix-socket", "alt-svc", "aws-sigv4", "cacert", "capath", "cert", "cert-type", "ciphers", "config",
+    "connect-timeout", "connect-to", "continue-at", "cookie", "cookie-jar", "create-file-mode", "crlfile", "curves",
+    "data", "data-ascii", "data-binary", "data-raw", "data-urlencode", "delegation", "dns-interface", "dns-ipv4-addr",
+    "dns-ipv6-addr", "dns-servers", "doh-url", "dump-header", "ech", "egd-file", "engine", "etag-compare", "etag-save",
+    "expect100-timeout", "form", "form-string", "ftp-account", "ftp-alternative-to-user", "ftp-method", "ftp-port",
+    "ftp-ssl-ccc-mode", "happy-eyeballs-timeout-ms", "haproxy-clientip", "header", "hostpubmd5", "hostpubsha256",
+    "hsts", "interface", "ip-tos", "ipfs-gateway", "json", "keepalive-time", "key", "key-type", "knownhosts", "krb",
+    "libcurl", "limit-rate", "local-port", "login-options", "mail-auth", "mail-from", "mail-rcpt", "max-filesize",
+    "max-redirs", "max-time", "netrc-file", "noproxy", "oauth2-bearer", "output", "output-dir", "parallel-max", "pass",
+    "pinnedpubkey", "preproxy", "proto", "proto-default", "proto-redir", "proxy", "proxy-cacert", "proxy-capath",
+    "proxy-cert", "proxy-cert-type", "proxy-ciphers", "proxy-crlfile", "proxy-header", "proxy-key", "proxy-key-type",
+    "proxy-pass", "proxy-pinnedpubkey", "proxy-service-name", "proxy-tls13-ciphers", "proxy-tlsauthtype",
+    "proxy-tlspassword", "proxy-tlsuser", "proxy-user", "proxy1.0", "pubkey", "quote", "random-file", "range", "rate",
+    "referer", "request", "request-target", "resolve", "retry", "retry-delay", "retry-max-time", "sasl-authzid",
+    "service-name", "sigalgs", "socks4", "socks4a", "socks5", "socks5-gssapi-service", "socks5-hostname",
+    "speed-limit", "speed-time", "ssl-sessions", "stderr", "telnet-option", "tftp-blksize", "time-cond", "tls-max",
+    "tls13-ciphers", "tlsauthtype", "tlspassword", "tlsuser", "trace", "trace-ascii", "trace-config", "unix-socket",
+    "upload-file", "upload-flags", "url", "url-query", "user", "user-agent", "variable", "vlan-priority", "write-out",
+];
+#[rustfmt::skip]
+const WGET_LONG_VALUES: &[&str] = &[
+    "accept", "accept-regex", "append-output", "base", "bind-address", "body-data", "body-file", "ca-certificate",
+    "ca-directory", "certificate", "certificate-type", "ciphers", "compression", "config", "connect-timeout",
+    "crl-file", "cut-dirs", "default-page", "directory-prefix", "dns-timeout", "domains", "egd-file",
+    "exclude-directories", "exclude-domains", "execute", "follow-tags", "ftp-password", "ftp-user", "header",
+    "http-password", "http-user", "ignore-tags", "include-directories", "input-file", "level", "limit-rate",
+    "load-cookies", "local-encoding", "max-redirect", "method", "output-document", "output-file", "password",
+    "pinnedpubkey", "post-data", "post-file", "prefer-family", "private-key", "private-key-type", "proxy-password",
+    "proxy-user", "quota", "random-file", "read-timeout", "referer", "regex-type", "reject", "reject-regex",
+    "remote-encoding", "report-speed", "restrict-file-names", "retry-on-http-error", "save-cookies", "secure-protocol",
+    "timeout", "tries", "user", "user-agent", "wait", "waitretry",
 ];
 
 /// Options that print help or the version and send nothing.
@@ -70,7 +99,14 @@ pub(super) fn sends(program: Program, args: &str) -> bool {
         if let Some(long) = raw.strip_prefix("--") {
             let (name, value) = match long.split_once('=') {
                 Some((name, value)) => (name, part(value)),
-                None if LONG_VALUES.contains(&long) => (long, next()),
+                None if match program {
+                    Program::Curl => CURL_LONG_VALUES,
+                    Program::Wget => WGET_LONG_VALUES,
+                }
+                .contains(&long) =>
+                {
+                    (long, next())
+                }
                 None => {
                     may_be_value = true;
                     (long, Word::default())
