@@ -1,5 +1,23 @@
 use super::*;
 use crate::{AgentId, Store};
+use lina_core::store::StoreError;
+use tokio_postgres::error::SqlState;
+
+async fn evidence(
+    store: &Store,
+    agent: &str,
+    span: i64,
+) -> Result<(Vec<Value>, Option<Value>), StoreError> {
+    store.scoped(&AgentId::new(agent), async |tx| {
+        let dates = tx.query("SELECT jsonb_build_array(origin, published_on, period_start, period_end, read_at IS NOT NULL)
+            FROM memory.sources ORDER BY origin", &[]).await?;
+        let passage = tx.query_opt("SELECT jsonb_build_array(r.text, published_on, period_start, period_end, read_at IS NOT NULL)
+            FROM memory.spans p JOIN memory.sources USING (source_id)
+            CROSS JOIN LATERAL memory.read_span(p.span_id) r
+            WHERE p.span_id = $1 AND r.state = 'ok'", &[&span]).await?;
+        Ok((dates.iter().map(|r| r.get(0)).collect(), passage.map(|r| r.get(0))))
+    }).await
+}
 
 #[tokio::test]
 async fn a_repeated_read_keeps_one_set_of_document_dates_for_its_agent() {
@@ -13,6 +31,7 @@ async fn a_repeated_read_keeps_one_set_of_document_dates_for_its_agent() {
     for (source, text) in [
         ("report.md", filing),
         ("report.md", filing),
+        ("plain.txt", "No dates in this document."),
         (
             "notes.md",
             "Updated: 2024-02-29\nPeriod: 2021-12-31 to 2021-01-01",
@@ -40,38 +59,41 @@ async fn a_repeated_read_keeps_one_set_of_document_dates_for_its_agent() {
         })
         .await
         .unwrap();
-    for agent in ["alpha", "beta"] {
-        let rows = store
-            .scoped(&AgentId::new(agent), async |tx| {
-                let dates = tx.query("SELECT jsonb_build_array(origin, published_on, period_start, period_end, read_at IS NOT NULL)
-                    FROM memory.sources ORDER BY origin", &[]).await?;
-                let passage = tx.query("SELECT jsonb_build_array(r.text, published_on, period_start, period_end, read_at IS NOT NULL)
-                    FROM memory.spans p JOIN memory.sources USING (source_id)
-                    CROSS JOIN LATERAL memory.read_span(p.span_id) r
-                    WHERE p.span_id = $1 AND r.state = 'ok'", &[&span]).await?;
-                Ok((dates, passage))
-            })
-            .await
-            .unwrap();
-        let (sources, passages) = rows;
-        let dates: Vec<Value> = sources.iter().map(|r| r.get(0)).collect();
-        if agent == "beta" {
-            assert!(dates.is_empty() && passages.is_empty());
-        } else {
-            assert_eq!(passages.len(), 1);
-            assert_eq!(
-                passages[0].get::<_, Value>(0),
-                json!(["Filing", "2024-02-29", "2021-01-01", "2021-12-31", true])
-            );
-            assert_eq!(
-                dates,
-                [
-                    json!(["article.html", "2022-04-01", null, null, true]),
-                    json!(["notes.md", null, null, null, true]),
-                    json!(["report.md", "2024-02-29", "2021-01-01", "2021-12-31", true]),
-                    json!(["table.md", null, "2020-01-01", "2020-06-30", true]),
-                ]
-            );
-        }
-    }
+    let (dates, passage) = evidence(&store, "alpha", span).await.unwrap();
+    assert_eq!(
+        passage,
+        Some(json!([
+            "Filing",
+            "2024-02-29",
+            "2021-01-01",
+            "2021-12-31",
+            true
+        ]))
+    );
+    assert_eq!(
+        dates,
+        [
+            json!(["article.html", "2022-04-01", null, null, true]),
+            json!(["notes.md", null, null, null, true]),
+            json!(["plain.txt", null, null, null, true]),
+            json!(["report.md", "2024-02-29", "2021-01-01", "2021-12-31", true]),
+            json!(["table.md", null, "2020-01-01", "2020-06-30", true]),
+        ]
+    );
+    assert_eq!(
+        evidence(&store, "beta", span).await.unwrap(),
+        (vec![], None)
+    );
+    c.owner.batch_execute("CREATE POLICY withdrawn ON memory.sources AS RESTRICTIVE FOR SELECT TO lina_app USING (false)").await.unwrap();
+    assert_eq!(
+        evidence(&store, "alpha", span).await.unwrap(),
+        (vec![], None)
+    );
+    c.owner
+        .batch_execute("REVOKE SELECT ON memory.sources FROM lina_app")
+        .await
+        .unwrap();
+    assert!(
+        matches!(evidence(&store, "alpha", span).await, Err(StoreError::Postgres(e)) if e.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE))
+    );
 }
