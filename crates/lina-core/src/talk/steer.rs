@@ -131,8 +131,13 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
                     pointing(*item),
                 )
                 .await?;
+                let own = model::text(&content, input.images().len());
+                let text = match input.outside() {
+                    Some(block) => format!("{own}\n\n{block}"),
+                    None => own.to_owned(),
+                };
                 stored.push(Words {
-                    text: model::text(&content, input.images().len()).to_owned(),
+                    text,
                     images: input.images().to_vec(),
                 });
             }

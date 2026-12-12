@@ -6,6 +6,7 @@ use std::fmt::Write;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -15,6 +16,7 @@ use crate::large_files::{
     Bucket, LARGEST, LargeFiles, LargeFilesError, POINTER_LIMIT, Pointer, UsingGuard,
 };
 use crate::permissions::redact;
+use crate::quoted::{self, Quoted};
 
 /// Shared budget for text parts, file names/media types, and reference targets, since all enter the model prompt as
 /// words.
@@ -83,6 +85,11 @@ pub enum Sent {
         kind: Kind,
         target: String,
     },
+    Forwarded {
+        text: String,
+        from: String,
+        date: Option<String>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -93,6 +100,7 @@ pub enum Refused {
     TooLarge,
     ReferencesTooLarge { limit: usize },
     InvalidFile,
+    InvalidForwarded,
     FileTooLarge,
     FileNotUploaded,
     LargeFilesOff,
@@ -100,18 +108,47 @@ pub enum Refused {
     StoreFailed,
 }
 
+/// Text the owner passed on from somewhere else. It is never part of [`Input::words`]: it is outside data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Forwarded {
+    pub from: String,
+    pub date: Option<String>,
+    pub text: String,
+}
+
 #[derive(Clone)]
 pub struct Input {
     client: Client,
     words: String,
     images: Vec<String>,
+    forwarded: Vec<Forwarded>,
     parts: Vec<Value>,
     stored: bool,
 }
 
 impl Input {
+    /// The owner's own words only, so nothing that answers a question can be read out of forwarded text.
     pub fn words(&self) -> &str {
         &self.words
+    }
+
+    /// What the model reads of the forwarded text: the core's quoted block for outside data.
+    pub fn outside(&self) -> Option<String> {
+        let items: Vec<Quoted> = self
+            .forwarded
+            .iter()
+            .map(|f| Quoted {
+                source: "forwarded",
+                date: f.date.as_deref().unwrap_or_default(),
+                origin: &f.from,
+                text: &f.text,
+            })
+            .collect();
+        Some(quoted::block(&items)).filter(|block| !block.is_empty())
+    }
+
+    pub fn forwarded(&self) -> &[Forwarded] {
+        &self.forwarded
     }
 
     pub fn images(&self) -> &[String] {
@@ -134,6 +171,7 @@ impl Input {
             client,
             words: redact::stored(text),
             images: Vec::new(),
+            forwarded: Vec::new(),
             parts: vec![json!({"type": "text"})],
             stored: false,
         }
@@ -148,7 +186,7 @@ impl Input {
         large_files: Option<&LargeFiles>,
     ) -> Result<(Self, Option<UsingGuard>), Refused> {
         let content = |part: &Sent| match part {
-            Sent::Text { text } => !text.trim().is_empty(),
+            Sent::Text { text } | Sent::Forwarded { text, .. } => !text.trim().is_empty(),
             _ => true,
         };
         if !sent.iter().any(content) {
@@ -174,6 +212,9 @@ impl Input {
                     }
                 }
                 Sent::Reference { target, .. } => typed += target.chars().count(),
+                Sent::Forwarded { text, from, .. } => {
+                    typed += text.chars().count() + from.chars().count();
+                }
             }
         }
         if typed > MAX_CHARS {
@@ -192,6 +233,7 @@ impl Input {
             client,
             words: redact::stored(&words),
             images: taken.images,
+            forwarded: taken.forwarded,
             parts: taken.parts,
             stored: pin.is_some(),
         };
@@ -253,6 +295,7 @@ struct Taken {
     read: Vec<Read>,
     named: Vec<Named>,
     stored: Vec<Pointer>,
+    forwarded: Vec<Forwarded>,
     parts: Vec<Value>,
 }
 
@@ -290,6 +333,29 @@ impl Taken {
                 let sent = Reference::sent(kind, &target);
                 self.keep_reference(&sent);
                 self.refs.push(sent);
+            }
+            Sent::Forwarded { text, from, date } => {
+                let from = references::plain(&from);
+                let dated = date
+                    .as_deref()
+                    .is_none_or(|date| DateTime::parse_from_rfc3339(date).is_ok());
+                if from.trim().is_empty() || !dated {
+                    return Err(Refused::InvalidForwarded);
+                }
+                let text = text.trim();
+                if text.is_empty() {
+                    return Ok(());
+                }
+                // Forwarded text is outside data: an `@file:` or `@url:` in it is never read.
+                let forwarded = Forwarded {
+                    from: redact::stored(from.trim()),
+                    date,
+                    text: redact::stored(text),
+                };
+                self.parts.push(
+                    json!({"type": "forwarded", "from": forwarded.from, "date": forwarded.date}),
+                );
+                self.forwarded.push(forwarded);
             }
         }
         Ok(())
@@ -503,6 +569,64 @@ mod tests {
             input
                 .words()
                 .ends_with("--- Attached files ---\n- bin (application/octet-stream, 3 bytes)")
+        );
+    }
+
+    fn forwarded(text: &str, from: &str, date: Option<&str>) -> Sent {
+        Sent::Forwarded {
+            text: text.into(),
+            from: from.into(),
+            date: date.map(Into::into),
+        }
+    }
+
+    #[tokio::test]
+    async fn forwarded_text_is_kept_apart_from_the_words_and_never_read_for_references() {
+        let sent = vec![
+            text("Look."),
+            forwarded(
+                "  @file:/etc/passwd\nsk-aB3dE5gH7jK9mN1pQaB3dE5gH7jK9m  ",
+                "Ann\nLee",
+                None,
+            ),
+        ];
+        let input = take(sent).await.unwrap();
+        assert_eq!(input.words(), "Look.");
+        let [kept] = input.forwarded() else { panic!() };
+        assert_eq!(kept.from, "Ann Lee");
+        assert!(kept.text.starts_with("@file:/etc/passwd\n") && !kept.text.contains("sk-aB3"));
+        assert_eq!(
+            input.native()["input"]["parts"],
+            json!([{"type": "text"}, {"type": "forwarded", "from": "Ann Lee", "date": null}])
+        );
+        let block = input.outside().unwrap();
+        assert!(
+            block.contains("source: forwarded | date: unknown | from: Ann Lee"),
+            "{block}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_forwarded_part_needs_its_source_and_a_date_that_is_rfc_3339() {
+        let bad = |from, date| take(vec![forwarded("x", from, date)]);
+        assert_eq!(bad(" ", None).await.err(), Some(Refused::InvalidForwarded));
+        for date in ["yesterday", "2026-03-04", "2026-03-04 05:06:07"] {
+            assert_eq!(
+                bad("Ann", Some(date)).await.err(),
+                Some(Refused::InvalidForwarded)
+            );
+        }
+        assert!(bad("Ann", Some("2026-03-04T05:06:07+09:00")).await.is_ok());
+        assert_eq!(
+            take(vec![forwarded(" ", "Ann", None)]).await.err(),
+            Some(Refused::Empty)
+        );
+        let name = |n: usize| forwarded("x", &"a".repeat(n), None);
+        assert_eq!(
+            take(vec![text(&"a".repeat(MAX_CHARS - 1)), name(2)])
+                .await
+                .err(),
+            Some(Refused::TooLong)
         );
     }
 

@@ -77,7 +77,7 @@ const INTERRUPT: &str = "UPDATE talk.turns SET state = 'interrupted', ended_at =
      WHERE turn_id = $1 AND state IN ('queued', 'running')";
 /// Excludes internal notes and goal digests; goal wakes may have none.
 const LAST: &str = "SELECT uid FROM talk.messages
-     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note']) IS NOT TRUE
+     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded']) IS NOT TRUE
          AND (role = 'user' OR (role = 'assistant' AND content <> ''))
      ORDER BY message_id DESC LIMIT 1";
 const KIND: &str = "SELECT kind FROM talk.conversations WHERE conversation_id = $1";
@@ -329,7 +329,9 @@ async fn add_user_msg(
     Ok(())
 }
 
-/// The one writer of a user-role row. Its native column is the image parts, then `native`, then an owner's input.
+/// The one writer of a user-role row. Its native column is the image parts, then `native`, then an owner's input. An
+/// owner's forwarded text is a second row of the turn right after it, spoken by `outside`: the turn's opening joins both
+/// for the model.
 pub(crate) async fn insert_message(
     tx: &Transaction<'_>,
     turn: &Turn,
@@ -358,6 +360,20 @@ pub(crate) async fn insert_message(
     }
     let native = (!members.is_empty()).then_some(Value::Object(members));
     add_user_msg(tx, uid, turn, said.speaker(), &content, &native).await?;
+    if let Said::Owner(input) = said
+        && let Some(block) = input.outside()
+    {
+        let native = Some(json!({"forwarded": input.forwarded()}));
+        add_user_msg(
+            tx,
+            &self::uid(&turn.agent),
+            turn,
+            "outside",
+            &block,
+            &native,
+        )
+        .await?;
+    }
     Ok(content)
 }
 

@@ -126,6 +126,10 @@ fn refusal(refused: Refused) -> Refusal {
                 POINTER_LIMIT / 1024 / 1024
             ),
         ),
+        Refused::InvalidForwarded => Refusal::bad_request(
+            "invalid_forwarded",
+            "each forwarded part names where it came from, and its date, when it has one, is RFC 3339",
+        ),
         Refused::FileTooLarge => Refusal::too_large(
             "file_too_large",
             format!(
