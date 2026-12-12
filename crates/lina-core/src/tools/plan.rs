@@ -8,6 +8,7 @@ use super::{
     Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
     refuse,
 };
+use crate::events;
 use crate::goals::run_skills;
 use crate::goals::session;
 use crate::goals::{self, Content, NewTask, Origin, TaskKind};
@@ -17,6 +18,14 @@ use crate::store::{self, AgentId, Transaction};
 use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
+const DUPLICATE_TITLE: &str = "WITH incoming AS (
+        SELECT lower(btrim(title)) AS title FROM unnest($1::text[]) AS title
+    )
+    SELECT title FROM incoming GROUP BY title
+    HAVING count(*) > 1 OR title IN (
+        SELECT lower(btrim(title)) FROM goals.tasks
+        WHERE goal_id = $2 AND state = 'planned' AND task_id <> ALL($3::uuid[])
+    ) LIMIT 1";
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
@@ -234,6 +243,20 @@ async fn change(
         }
     }
     let takers = takers(tx, &goal.agent, add).await?;
+    if !add.is_empty() {
+        tx.execute(events::LOCK, &[]).await?;
+        let titles: Vec<_> = add.iter().map(|t| t.title.as_str()).collect();
+        let removed: Vec<_> = dropped.iter().map(|(id, _)| id.0).collect();
+        if let Some(row) = tx
+            .query_opt(DUPLICATE_TITLE, &[&titles, &goal.id.0, &removed])
+            .await?
+        {
+            let title: &str = row.get(0);
+            return refuse(format!(
+                "duplicate open task title '{title}': keep only one task with this title in the goal"
+            ));
+        }
+    }
     let (conv_s, goal_s) = (ctx.conv.to_string(), goal.id.0.to_string());
     let mut cited = Vec::new();
     for d in &args.decided {

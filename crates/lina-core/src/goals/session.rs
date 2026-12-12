@@ -41,11 +41,12 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.n, t.title, i.state, t.done_when, t.after, r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END, coalesce(({}), false), r.run_id,
-        CASE WHEN r.state IN ('proven', 'accepted') THEN ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name) END, m.name
+        CASE WHEN r.state IN ('proven', 'accepted') THEN {} END, m.name, coalesce(r.tool, t.tool)
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN public.nodes m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1 ORDER BY t.n, r.attempt",
-        crate::goals::no_node()
+        crate::goals::no_node(),
+        super::artifact::output_names!()
     )
 });
 
@@ -601,6 +602,47 @@ fn push_opt(out: &mut String, prefix: &str, val: Option<&str>) {
     }
 }
 
+struct Run {
+    id: Uuid,
+    line: String,
+    files: Vec<String>,
+}
+
+fn run(row: &Row) -> Option<Run> {
+    let attempt = row.get::<_, Option<i32>>(5)?;
+    let state: &str = row.get(6);
+    let (node, tool): (Option<&str>, Option<&str>) = (row.get(16), row.get(17));
+    let line = format!("run {attempt}: {state}");
+    let line = match (node, tool, state) {
+        (Some(name), _, _) => format!("{line} on {name}"),
+        (None, _, "queued") => line,
+        (None, Some("subagent"), _) => format!("{line} (subagent, no node)"),
+        (None, _, _) => format!("{line} (no node recorded)"),
+    };
+    Some(Run {
+        id: row.get(14),
+        line,
+        files: row.get::<_, Option<Vec<String>>>(15).unwrap_or_default(),
+    })
+}
+
+pub(super) async fn run_facts(
+    tx: &Transaction<'_>,
+    goal: Uuid,
+) -> Result<(Vec<String>, Vec<String>), StoreError> {
+    let mut runs = Vec::new();
+    let mut files = Vec::new();
+    for row in tx.query(TASKS.as_str(), &[&goal]).await? {
+        let Some(run) = run(&row) else { continue };
+        let (n, title): (i32, &str) = (row.get(0), row.get(1));
+        runs.push(format!("{n}. {title}, {}", run.line));
+        for name in run.files {
+            files.push(format!("{name}: open file:{}/{name}", run.id));
+        }
+    }
+    Ok((runs, files))
+}
+
 fn plan(rows: &[Row]) -> Vec<String> {
     let (mut lines, mut last) = (Vec::new(), None);
     for row in rows {
@@ -625,13 +667,10 @@ fn plan(rows: &[Row]) -> Vec<String> {
             }
             lines.push(line);
         }
-        let Some(attempt) = row.get::<_, Option<i32>>(5) else {
-            continue;
-        };
-        let (state, verified_by, cause, result): (&str, Option<&str>, &str, Option<&str>) =
-            (row.get(6), row.get(7), row.get(8), row.get(9));
-        let mut line = format!("   run {attempt}: {state}");
-        push_opt(&mut line, " on ", row.get(16));
+        let Some(run) = run(row) else { continue };
+        let (verified_by, cause, result): (Option<&str>, &str, Option<&str>) =
+            (row.get(7), row.get(8), row.get(9));
+        let mut line = format!("   {}", run.line);
         push_opt(&mut line, " by ", verified_by);
         if !cause.is_empty() {
             let _ = write!(line, ": {cause}");
@@ -649,13 +688,8 @@ fn plan(rows: &[Row]) -> Vec<String> {
             lines.push(line);
             lines.extend(result.lines().map(|t| format!("     {t}")));
         }
-        if let (Some(run), Some(files)) = (
-            row.get::<_, Option<Uuid>>(14),
-            row.get::<_, Option<Vec<String>>>(15),
-        ) {
-            for name in files {
-                lines.push(format!("     open file:{run}/{name}"));
-            }
+        for name in run.files {
+            lines.push(format!("     open file:{}/{name}", run.id));
         }
     }
     lines

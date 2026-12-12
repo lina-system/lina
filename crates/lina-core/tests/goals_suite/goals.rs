@@ -249,6 +249,27 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
     eq! { (worked, failed, redos), (Some(vec!["small tasks".into()]), Some(vec!["flaky tests".into()]), json!([{"task": "two", "what": "task dropped", "cause": "not needed"}])) };
 }
 
+#[tokio::test]
+async fn a_stopped_task_keeps_its_run_history_without_running_until_a_retry() {
+    let r = Rec::new("task_run_history", 2).await;
+    let goal = r.goal("Paint the shed").await;
+    let (task, run) = r.q1(goal, "Pick a colour").await;
+    let machine = r.m("box").await;
+    assert_eq!(r.c(machine, "codex").await.run, run);
+    assert_eq!(r.item(task.0, HOLD).await["state"], "running");
+
+    assert!(sh! { &r.s, |tx| goals::goal_stop(tx, goal, "pause").await });
+    let stopped = r.item(task.0, HOLD).await;
+    assert_eq!(stopped["task"]["runs"][0]["state"], "cancelled");
+    assert_eq!(stopped["state"], "stopped");
+
+    assert!(sh! { &r.s, |tx| goals::goal_resume(tx, goal).await });
+    assert_ne!(r.item(task.0, HOLD).await["state"], "running");
+    let retry = r.q0(task).await;
+    assert_eq!(r.c(machine, "codex").await.run, retry);
+    assert_eq!(r.item(task.0, HOLD).await["state"], "running");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_writers_on_one_goal_leave_one_gapless_ordered_event_log() {
     const N: usize = 40;
