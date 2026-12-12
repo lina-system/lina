@@ -100,6 +100,31 @@ async fn a_page_and_its_line_carry_the_roster_id_and_a_gone_page_leaves_the_rost
 }
 
 #[tokio::test]
+async fn leaving_a_room_out_withdraws_the_decisions_that_rest_on_its_messages_and_their_lines() {
+    let db = support::database("channel_left_out_decisions");
+    db.lina_core(&["keep", "channels", EXPORT]);
+    let c = owner(&db).await;
+    let stored = messages(&c).await;
+    let notice = stored
+        .iter()
+        .find(|m| m.1 == "talk" && m.2 == "r-notice")
+        .unwrap()
+        .0;
+    let elsewhere = stored.iter().find(|m| m.2 != "r-notice").unwrap().0;
+    let line: i64 = q1! { c, "SELECT memory.add_channel_line(NULL, 'Front Desk', '2026-11-18', 'The water is off on Tuesday morning.', $1)", notice };
+    let decide = "INSERT INTO permissions.decisions (agent_id, kind, what, choice, evidence) VALUES ('rin', 'kept', 'fill the kettle on Monday', 'went ahead', jsonb_build_object('sources', jsonb_build_array(jsonb_build_object('kind', $1::text, 'id', $2::bigint)))) RETURNING decision_id";
+    let on_message: i64 = q1! { c, decide, "channel_message", notice };
+    let on_line: i64 = q1! { c, decide, "line", line };
+    let on_elsewhere: i64 = q1! { c, decide, "channel_message", elsewhere };
+    db.lina_core(&["keep", "channels", "leave-out", "talk", "t-rin", "r-notice"]);
+    let withdrawn: Vec<(i64, String, i64)> = rows! { c, "SELECT (evidence->>'decision')::bigint, evidence->'gone'->>'kind', (evidence->'gone'->>'id')::bigint FROM permissions.decisions WHERE kind = 'withdrawn' ORDER BY 1" => |r| (r.get(0), r.get(1), r.get(2)) };
+    let standing: Vec<i64> =
+        rows! { c, "SELECT decision_id FROM permissions.standing_decisions" => |r| r.get(0) };
+    eq! { withdrawn, [(on_message, "channel_message".to_owned(), notice), (on_line, "line".to_owned(), line)] };
+    eq! { standing, [on_elsewhere] };
+}
+
+#[tokio::test]
 async fn a_left_out_room_forgets_its_messages_and_their_lines_and_stores_nothing_at_the_next_intake()
  {
     let db = support::database("channel_left_out");

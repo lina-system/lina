@@ -427,6 +427,37 @@ async fn the_migration_ends_the_plain_subagent_runs_and_tasks_and_leaves_the_goa
 }
 
 #[tokio::test]
+async fn the_withdrawn_migration_leaves_the_decision_rows_a_store_holds_as_they_are_and_holds_them_from_then_on()
+ {
+    let (store, c) = store_below("0281").await;
+    batch! { c, "INSERT INTO permissions.decisions (agent_id, kind, what, choice, evidence, undo) VALUES
+        ('alpha', 'kept', 'rm notes.txt', 'ran it after keeping a snapshot of what it may change', '{\"rules\": [\"rm\"], \"kept\": [\"/work\"]}', '{\"roots\": []}'),
+        ('alpha', 'kept', 'rm old.txt', 'ran it after keeping a snapshot of what it may change', '{\"rules\": [\"rm\"], \"kept\": [\"/work\"]}', '{\"roots\": [], \"after\": [null]}'),
+        ('alpha', 'undone', 'undo of decision 2: rm old.txt', 'put the kept copy back', '{\"decision\": 2}', NULL),
+        ('alpha', 'removed', 'the kept snapshot of decision 9', 'removed it after 30 days', '{\"decision\": 9, \"bytes\": 4096}', NULL),
+        ('alpha', 'refused', 'write engine/config.yml', 'it would change the engine''s state', DEFAULT, NULL);
+        UPDATE permissions.decisions SET spent_by = 3 WHERE decision_id = 2" };
+    let held = "SELECT string_agg(to_jsonb(d)::text, E'\n' ORDER BY decision_id) FROM permissions.decisions AS d";
+    let before: String = q1! { c, held };
+    store.migrate("lina");
+    let (after, standing): (String, i64) = (
+        q1! { c, held },
+        cnt! { c, "permissions.standing_decisions" },
+    );
+    eq! { (after, standing), (before.clone(), 5) };
+    for refused in [
+        "DELETE FROM permissions.decisions WHERE decision_id = 5",
+        "UPDATE permissions.decisions SET what = 'rm other.txt' WHERE decision_id = 1",
+    ] {
+        let error = c.batch_execute(refused).await.unwrap_err();
+        eq! { error.code(), Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION), "{refused}" };
+    }
+    let settled = ex! { c, "UPDATE permissions.decisions SET undo = jsonb_set(undo, '{after}', '[null]') WHERE decision_id = 1 AND NOT undo ? 'after'" };
+    let unchanged: String = q1! { c, "SELECT string_agg(to_jsonb(d)::text, E'\n' ORDER BY decision_id) FROM permissions.decisions AS d WHERE decision_id > 1" };
+    eq! { (settled, unchanged.as_str()), (1, before.split_once('\n').unwrap().1) };
+}
+
+#[tokio::test]
 async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_dropped_objects() {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;
