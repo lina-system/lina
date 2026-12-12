@@ -289,7 +289,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The person hands a branch they hold back at head, the commit they pushed it at (lina#600): one new run is queued, started by the person. The branch stays theirs until that run finds it on origin at exactly head; at any other commit the run ends and they hand it back again. 400 invalid_head unless head is 40 or 64 hex digits; 409 branch_not_held when the person does not hold it, a run of the task is still live, or the task is no longer planned or its goal not open. */
+        /** @description The person hands a branch they hold back at head, the commit they pushed it at (lina#600): one new run is queued, started by the person. The branch stays theirs until that run finds it on origin at exactly head; at any other commit the run ends and they hand it back again. 400 invalid_head unless head is 40 or 64 lowercase hex digits; 409 branch_not_held when the person does not hold it, a run of the task is still live, or the task is no longer planned or its goal not open. */
         post: operations["handBackBranch"];
         delete?: never;
         options?: never;
