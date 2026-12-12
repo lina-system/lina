@@ -305,6 +305,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
+    let mut preview_life = Duration::from_secs(30 * 60);
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
@@ -330,6 +331,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--listen" => listen = Some(value),
             "--owner-devices" => owner_devices = names(value),
             "--owner-login" => value.clone_into(&mut owner_login),
+            "--preview-life" => preview_life = secs(value)?,
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
             "--tailscale" => value.clone_into(&mut tailscale),
@@ -403,6 +405,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         model,
         owner,
         owner_store,
+        preview_life,
         secrets,
         spool: spool.map(PathBuf::from),
         store,

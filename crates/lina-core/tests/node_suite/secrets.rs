@@ -60,6 +60,7 @@ async fn vault_core(name: &str, db: &Database, magpie: &Magpie) -> String {
         secrets: Some(Arc::new(vault)),
         spool: None,
         store,
+        preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: "synthetic-app-token".into(),

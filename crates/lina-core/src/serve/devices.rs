@@ -239,6 +239,7 @@ async fn pair_remove(State(app): AppState, _d: Device, Path(id): Path<String>) -
                 .await?;
             if removed {
                 app.tickets.revoke(id).await;
+                app.previews.revoke(id);
             }
             removed
         }

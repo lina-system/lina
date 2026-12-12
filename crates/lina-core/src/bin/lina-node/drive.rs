@@ -27,6 +27,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::PAUSE;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
+use crate::preview;
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Report,
 };
@@ -524,6 +525,7 @@ async fn start(
     disk: u64,
     led: &OnceLock<Pid>,
     noted: mpsc::UnboundedReceiver<String>,
+    preview: Option<u16>,
 ) -> Result<(Process, Option<Checkout>), SetUp> {
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
@@ -547,6 +549,11 @@ async fn start(
         command
             .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
             .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
+    }
+    if let Some(port) = preview {
+        command
+            .env(preview::PORT_ENV, port.to_string())
+            .env(preview::BASE_ENV, format!("/preview/{}/", given.run));
     }
     let writer_log = folder.log.try_clone()?;
     let (result, resulted) = oneshot::channel();
@@ -712,6 +719,10 @@ pub async fn drive(
             ..failed(Cause::Exit)
         });
     }
+    // Given back when this drive returns, after the tool's group is gone and the report is made.
+    let port = preview::Port::reserve()
+        .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
+        .ok();
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.
@@ -721,7 +732,7 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        res = start(&folder, &given, tool, limits.disk, ties.led, ties.notes) => match res {
+        res = start(&folder, &given, tool, limits.disk, ties.led, ties.notes, port.as_ref().map(preview::Port::number)) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
@@ -729,7 +740,11 @@ pub async fn drive(
             }
         },
     };
-    let mut report = watch(
+    let held = Held {
+        run: given.run,
+        claim: given.claim,
+    };
+    let watching = watch(
         &folder,
         started.0,
         started.1,
@@ -737,15 +752,18 @@ pub async fn drive(
         limits,
         wall,
         stop,
-    )
-    .await?;
+    );
+    // The preview is carried only while the tool is watched: it ends with the tool's group.
+    let mut report = match &port {
+        Some(port) => tokio::select! {
+            report = watching => report,
+            never = preview::carry(core, held, port.number(), ties.led, &given.secrets) => match never {},
+        },
+        None => watching.await,
+    }?;
     if report.limit_until.is_none()
         && let Some(text) = &report.result
     {
-        let held = Held {
-            run: given.run,
-            claim: given.claim,
-        };
         let leak = tokio::select! {
             leak = upload_artifacts(core, held, &folder, text, &given.secrets) => leak,
             _ = &mut *stop => return None,

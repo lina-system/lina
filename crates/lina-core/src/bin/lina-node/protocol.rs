@@ -117,6 +117,36 @@ pub struct Report {
     pub line: Option<String>,
 }
 
+/// One request of the owner's client for the run's preview (docs/core/preview.md).
+#[derive(Deserialize)]
+pub struct PreviewAsk {
+    pub ask: Uuid,
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    #[serde(deserialize_with = "decode_b64")]
+    pub body: Vec<u8>,
+}
+
+#[derive(Serialize)]
+pub struct PreviewAnswer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    #[serde(serialize_with = "encode_b64")]
+    pub body: Vec<u8>,
+}
+
+fn encode_b64<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&STANDARD.encode(bytes))
+}
+
+pub enum Next {
+    Ask(PreviewAsk),
+    Idle,
+    /// The claim no longer holds the run.
+    Stale,
+}
+
 #[derive(Deserialize)]
 pub struct Joined {
     pub node: Uuid,
@@ -281,6 +311,40 @@ impl Core {
             .timeout(timeout)
             .body(bytes);
         check_status(req, false).await?;
+        Ok(())
+    }
+
+    /// Offers the run's preview and waits for the next request of the owner's client.
+    pub async fn preview_next(&self, held: Held) -> Result<Next, CallError> {
+        let url = self.run_url(held, "preview", "next")?;
+        let resp = self
+            .req(Method::POST, url)
+            .header("x-lina-claim", held.claim.to_string())
+            .send()
+            .await?;
+        match resp.status() {
+            StatusCode::OK => Ok(Next::Ask(resp.json().await?)),
+            StatusCode::NO_CONTENT => Ok(Next::Idle),
+            StatusCode::CONFLICT => Ok(Next::Stale),
+            status => Err(CallError::Status(status)),
+        }
+    }
+
+    /// Sends what the run's server answered; a `404` means the owner's client no longer waits, which ends it too.
+    pub async fn preview_answer(
+        &self,
+        held: Held,
+        ask: Uuid,
+        answer: &PreviewAnswer,
+    ) -> Result<(), CallError> {
+        let url = self.run_url(held, "preview", &format!("answers/{ask}"))?;
+        let timeout = CALL_TIMEOUT + Duration::from_secs(answer.body.len() as u64 / SLOWEST_UPLOAD);
+        let req = self
+            .req(Method::POST, url)
+            .header("x-lina-claim", held.claim.to_string())
+            .timeout(timeout)
+            .json(answer);
+        check_status(req, true).await?;
         Ok(())
     }
 

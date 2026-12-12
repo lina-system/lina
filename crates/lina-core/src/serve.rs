@@ -10,6 +10,7 @@ mod items;
 mod large_files;
 mod magpie;
 mod node;
+mod preview;
 mod push;
 mod settings;
 mod talk;
@@ -83,6 +84,8 @@ pub struct Core {
     pub model: Magpie,
     pub owner: Owner,
     pub owner_store: OwnerStore,
+    /// How long an address of a run's preview answers (docs/core/preview.md).
+    pub preview_life: Duration,
     pub secrets: Option<Arc<Vault>>,
     pub spool: Option<PathBuf>,
     pub store: Store,
@@ -99,6 +102,7 @@ struct App {
     night: Notify,
     owner: Owner,
     owner_store: OwnerStore,
+    previews: preview::Previews,
     push_key: Option<String>,
     services: Services,
     spool: Option<PathBuf>,
@@ -235,6 +239,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         night: Notify::new(),
         owner: core.owner,
         owner_store: core.owner_store,
+        previews: preview::Previews::new(core.preview_life),
         push_key: vapid.as_ref().map(|v| v.public.clone()),
         services: Services {
             app_tools: AppTools::All,
@@ -266,6 +271,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .route("/events", get(changes))
         .merge(items::routes())
         .merge(magpie::routes())
+        .merge(preview::routes())
         .merge(push::routes())
         .merge(settings::routes())
         .merge(talk::routes())
@@ -283,9 +289,12 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         // Beside `/api/lina`: nodes use a node token, and `/pair` trades a pairing code before having one.
         .nest(
             "/api/lina/node",
-            node::routes(large_files::file_limit(&app)).merge(large_files::routes()),
+            node::routes(large_files::file_limit(&app))
+                .merge(large_files::routes())
+                .merge(preview::node_routes()),
         )
         .route("/api/lina/pair", post(devices::pair))
+        .merge(preview::page_routes())
         .with_state(Arc::clone(&app));
     if let Some(folder) = app_folder {
         router = router.merge(app::routes(folder));
@@ -302,6 +311,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         tokio::spawn(desk::committing(Arc::clone(&app)));
         tokio::spawn(desk::indexing(Arc::clone(&app)));
     }
+    tokio::spawn(preview::sweeping(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
     let removing = Arc::clone(&app);

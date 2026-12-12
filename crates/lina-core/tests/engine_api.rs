@@ -1084,6 +1084,7 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
         secrets: None,
         spool: None,
         store,
+        preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),

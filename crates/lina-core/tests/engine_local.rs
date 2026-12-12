@@ -264,6 +264,7 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
         secrets: None,
         spool: None,
         store: store.clone(),
+        preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),
