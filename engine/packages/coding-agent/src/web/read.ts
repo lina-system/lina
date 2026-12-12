@@ -84,6 +84,7 @@ export async function readUrl(url: string, options: ReadOptions): Promise<ReadOu
 			const cap = maxBytes === undefined ? step.maxBytes : Math.min(step.maxBytes ?? maxBytes, maxBytes);
 			response = await http.request({
 				url: target,
+				asked: url,
 				method: initial ? (method ?? step.method) : step.method,
 				headers: requestHeaders,
 				body: initial ? (body ?? step.body) : step.body,

@@ -515,7 +515,7 @@ async fn telegram_sends_text_pictures_and_files_to_the_model() {
     );
     heard_answers(&bot, 3).await;
     let (words, pictures) = last_read(&m);
-    has! { &words; "--- Attached Context ---", "notes.txt", "Read me." };
+    has! { &words; "<external-data>", "notes.txt", "Read me." };
     assert!(pictures.is_empty());
 
     deliver_fields(
