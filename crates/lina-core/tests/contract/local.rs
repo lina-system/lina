@@ -163,6 +163,89 @@ async fn an_agent_s_stored_picture_is_served_as_stored_and_anything_else_is_unkn
 }
 
 #[tokio::test]
+async fn private_faces_are_bounded_and_never_follow_another_profile() {
+    let (db, _store) = setup_store("contract_face").await;
+    let home = home("face");
+    let profile = home.join("agents/alpha");
+    let assets = profile.join("assets");
+    fs::create_dir_all(&assets).unwrap();
+    let (_m, core) = start_local(&db, &home, &[]);
+    put_png(home.join("agents/translator/assets"), "avatar.png");
+    let agents = get(&core, "GET /agents", "/agents").await.json();
+    assert!(
+        agents["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["id"] != "translator")
+    );
+    let beta = "/agents/beta/avatar";
+    let op = "GET /agents/{agent}/avatar";
+    assert_err(&get(&core, op, beta).await, 404, "unknown_avatar");
+    symlink(&profile, home.join("agents/beta")).unwrap();
+    let mut state = 7_u32;
+    let original = image::RgbImage::from_fn(800, 500, |_, _| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        image::Rgb([(state >> 24) as u8, (state >> 16) as u8, (state >> 8) as u8])
+    });
+    let file = assets.join("avatar.png");
+    original.save(&file).unwrap();
+    let before = fs::read(&file).unwrap();
+    assert!(before.len() > 1 << 20);
+    let read = req_get(&core, "/agents/alpha/avatar").send().await.unwrap();
+    assert_eq!(read.status(), 200);
+    let bytes = read.bytes().await.unwrap();
+    assert!(bytes.len() <= 1_000_000);
+    let face = image::load_from_memory(&bytes).unwrap();
+    assert!(face.width() < original.width());
+    assert_eq!(face.width() * 5, face.height() * 8);
+    assert_eq!(fs::read(file).unwrap(), before);
+    assert_err(&get(&core, op, beta).await, 404, "unknown_avatar");
+    assert_err(
+        &get(&core, op, "/agents/translator/avatar").await,
+        404,
+        "unknown_avatar",
+    );
+}
+
+#[tokio::test]
+async fn agent_pictures_use_the_decimal_megabyte_boundary() {
+    let (db, _store) = setup_store("contract_face_size").await;
+    let home = home("face_size");
+    let assets = home.join("agents/alpha/assets");
+    fs::create_dir_all(&assets).unwrap();
+    let file = assets.join("avatar.jpg");
+    image::RgbImage::new(800, 500).save(&file).unwrap();
+    let jpeg = fs::read(&file).unwrap();
+    let (_m, core) = start_local(&db, &home, &[]);
+    for size in [1_000_000, 1_000_001, 1_048_576] {
+        let mut original = jpeg[..2].to_vec();
+        let mut remaining = size - jpeg.len();
+        while remaining > 0 {
+            let segment = remaining.min(60_000);
+            original.extend([0xff, 0xfe]);
+            original.extend(((segment - 2) as u16).to_be_bytes());
+            original.resize(original.len() + segment - 4, b' ');
+            remaining -= segment;
+        }
+        original.extend(&jpeg[2..]);
+        assert_eq!(original.len(), size);
+        fs::write(&file, &original).unwrap();
+        let read = req_get(&core, "/agents/alpha/avatar").send().await.unwrap();
+        assert_eq!(read.status(), 200);
+        let bytes = read.bytes().await.unwrap();
+        assert!(bytes.len() <= 1_000_000);
+        let face = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(face.width() * 5, face.height() * 8);
+        if size == 1_000_000 {
+            assert_eq!(bytes, original);
+        } else {
+            assert!(face.width() < 800);
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_push_key_view_holds_the_public_key_of_the_key_in_the_environment_and_is_off_without_one()
  {
     let mut pk = [0u8; 32];

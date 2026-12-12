@@ -16,7 +16,7 @@ export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "re
       if (event.kind === "notice") routes.push(["notices"], ...store.readIds("notices").map((id) => ["notices", id] as const));
       else routes.push(["items"], ...store.readIds("items").map((id) => ["items", id] as const), ["item", event.id], ...(event.kind === "machine" ? ([["devices"]] as const) : []));
     } else if (event.source === "settings") routes.push(...SETTINGS_REVISED);
-    else if (event.source === "talk") routes.push(["agents"]);
+    else if (event.source === "talk" || event.source === "agents") routes.push(["agents"]);
     else if (event.source === "reports") {
       routes.push(["report", event.id], ...store.readIds("report").filter((k) => k.startsWith(`${event.id}@`)).map((k) => ["report", k] as const), ...store.readIds("reports").map((item) => ["reports", item] as const));
     }

@@ -1,5 +1,7 @@
 //! Nodes, pairings, vault connections, server status checks, and avatars.
 
+mod avatar;
+
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::Path as FsPath;
@@ -37,7 +39,8 @@ const CONNECTIONS_LIST: &str =
     "SELECT jsonb_build_object('name', title, 'vault', vault, 'ok', error IS NULL,
         'at', extract(epoch FROM read_at)::bigint, 'error', error)
     FROM permissions.connections WHERE vault = $1 ORDER BY title";
-const MAX_AVATAR_BYTES: u64 = 1 << 20;
+const MAX_AGENT_AVATAR_BYTES: u64 = 1_000_000;
+const MAX_PERSON_AVATAR_BYTES: u64 = 1 << 20;
 const MAX_STATUS_BYTES: u64 = 64 * 1024;
 const AVATAR_CACHE: &str = "private, max-age=3600";
 
@@ -441,17 +444,27 @@ fn serve_avatar(
 }
 
 fn stored_avatar(home: &FsPath, agent: &str) -> Option<(&'static str, Vec<u8>)> {
+    let home = home.canonicalize().ok()?;
     let profile = match agent {
-        "default" => home.to_path_buf(),
+        "default" => home,
         agent => home.join("agents").join(agent),
+    };
+    let assets = profile.join("assets");
+    if assets.canonicalize().ok()? != assets {
+        return None;
     }
-    .canonicalize()
-    .ok()?;
-    let assets = profile.join("assets").canonicalize().ok()?;
-    assets.starts_with(&profile).then(|| stored_in(&assets))?
+    let file = avatar_file(&assets)?;
+    if file.metadata().ok()?.len() > MAX_AGENT_AVATAR_BYTES {
+        return avatar::fit(file);
+    }
+    read_avatar(file, MAX_AGENT_AVATAR_BYTES)
 }
 
 fn stored_in(folder: &FsPath) -> Option<(&'static str, Vec<u8>)> {
+    read_avatar(avatar_file(folder)?, MAX_PERSON_AVATAR_BYTES)
+}
+
+fn avatar_file(folder: &FsPath) -> Option<File> {
     let folder = folder.canonicalize().ok()?;
     // is_file follows a link, so a FIFO or a directory is passed over and never opened.
     let file = ["avatar.png", "avatar.jpg"]
@@ -463,13 +476,13 @@ fn stored_in(folder: &FsPath) -> Option<(&'static str, Vec<u8>)> {
     if !file.starts_with(&folder) {
         return None;
     }
+    File::open(file).ok()
+}
+
+fn read_avatar(file: File, limit: u64) -> Option<(&'static str, Vec<u8>)> {
     let mut bytes = Vec::new();
-    File::open(file)
-        .ok()?
-        .take(MAX_AVATAR_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_AVATAR_BYTES {
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > limit {
         return None;
     }
     let media = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {

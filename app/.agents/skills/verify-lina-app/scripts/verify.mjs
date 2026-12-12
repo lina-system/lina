@@ -668,6 +668,50 @@ const drivers = {
         return { index, offset: Math.round(items[index].getBoundingClientRect().top - top), scroll: Math.round(scroller.scrollTop) };
       }, !wide);
     const waitFor = (fn, arg) => page.waitForFunction(fn, arg, { timeout: 5_000 });
+    await step("agent settings keep refused edits, save the six fields and return focus to the same draft", async () => {
+      await openChat();
+      const field = page.getByRole("textbox", { name: "메시지", exact: true });
+      await field.fill("Draft");
+      const settings = async () => {
+        await panel().click();
+        await side().getByRole("button", { name: "에이전트 설정" }).click();
+        await side().getByText("짧은 목록을 좋아해요.").waitFor();
+        await side().getByText("요즘 함께 계획을 짜고 있어요.").waitFor();
+      };
+      await settings();
+      const edits = { 이름: "Elm", "얼굴 색": "#325680", 역할: "Notes", "기본 모델": "example", "생각 깊이": "low", 시간대: "Asia/Seoul" };
+      for (const [label, value] of Object.entries(edits)) await side().getByLabel(label, { exact: true }).fill(value);
+      const color = side().getByLabel("얼굴 색"), save = side().getByRole("button", { name: "저장" });
+      await color.fill("#12");
+      await save.click();
+      const refusal = side().getByText("color: the color must be # and six hexadecimal digits, as #1a2b3c");
+      await refusal.waitFor();
+      if (!wide) {
+        await side().getByTestId("side-body").evaluate((body) => body.scrollTop = body.scrollHeight);
+        for (const control of [save, refusal]) check(await control.evaluate((node) => {
+          const rect = node.getBoundingClientRect(), body = node.closest(".side-body").getBoundingClientRect();
+          return rect.top >= body.top && rect.bottom <= Math.min(body.bottom, innerHeight);
+        }), "the refused edit cannot be reviewed and saved at the bottom");
+        await save.click();
+        await refusal.waitFor();
+        check(await color.inputValue() === "#12", "lost the refused colour");
+        check(await save.evaluate((node) => getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)"), "save lost its background after a tap");
+      }
+      await color.fill(edits["얼굴 색"]);
+      await save.click();
+      await page.getByTestId("agent-talk-name").filter({ hasText: "Elm" }).waitFor();
+      await side().getByTestId("side-close").click();
+      await side().waitFor({ state: "detached" });
+      await settings();
+      for (const [label, value] of Object.entries(edits)) check(await side().getByLabel(label, { exact: true }).inputValue() === value, label);
+      await side().getByRole("button", { name: "대화로 바꾸기" }).click();
+      await side().waitFor({ state: "detached" });
+      check(await field.evaluate((input) => input === document.activeElement && input.value === "Draft"), "lost the draft or focus");
+      await field.fill("");
+      await openApp(page, "#/talk/ag-2/settings", QUERY);
+      await side().getByText("아직 관계 기록이 없어요.").waitFor();
+      check(await side().getByText("취향").count() === 0, "empty tastes section");
+    });
     await step("the panel button opens the agent's page with one close and no back; a card's item has back and close; back returns; closing clears the stack", async () => {
       await openChat();
       await panel().click();
@@ -1331,14 +1375,13 @@ const drivers = {
         }
       });
     }
-    await step("pictures: an agent with avatar: true draws its picture in the bar; a picture that fails leaves the letter circle at the same size", async () => {
-      // The synthetic scene's first agent has avatar: true; the core's route (lina#738) is served here, then made to fail.
+    await step("a private picture fills the mark and a missing one leaves the initial on the saved colour at the same size", async () => {
       // Its own context with the service worker blocked: the app's worker passes reads past page.route.
       const context = await touchContext(page, { serviceWorkers: "block", storageState: keptTokenAt(page) });
       try {
         const own = await context.newPage();
         await serveScene(own, {}, (source) => {
-          source.scene.agents.agents[0].avatar = true;
+          source.scene.agents.agents[0].color = "#f0f0f0";
         });
         let answer = "picture";
         const picture = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#7c4dff"/></svg>';
@@ -1357,11 +1400,12 @@ const drivers = {
         const fallback = await mark.boundingBox();
         const letter = await text(mark);
         check(letter.length === 1, "the fallback circle reads " + JSON.stringify(letter));
+        check(await mark.evaluate((node) => getComputedStyle(node).backgroundColor === "rgb(240, 240, 240)" && getComputedStyle(node).color === "rgb(0, 0, 0)"), "the initial lacks contrast on the saved colour");
         check(Math.round(shown.width) === Math.round(fallback.width) && Math.round(shown.height) === Math.round(fallback.height), "the mark changed size: " + JSON.stringify([shown, fallback]));
         await own.goto("about:blank");
         await own.goto("/app/#/talk/ag-2");
         await mark.waitFor();
-        check((await mark.locator("img").count()) === 0, "an agent with no picture asked for one");
+        check((await mark.locator("img").count()) === 0, "an agent with no picture shows an image");
         return "picture " + Math.round(shown.width) + " px, fallback " + JSON.stringify(letter) + " " + Math.round(fallback.width) + " px";
       } finally {
         await context.close();

@@ -1,4 +1,4 @@
-import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
@@ -657,6 +657,33 @@ export class SyntheticSource implements Source {
     if (!node || node.joined) return;
     Object.assign(node, machineRow(name, node.keeper, this.scene.devices.at, 1, 0, ["글결"]));
     this.changed(work("machine", name));
+  }
+
+  private readonly agentEdits = new Map<string, Pick<AgentSettings, "timezone" | "reasoning_effort">>();
+  async agentSettings(agent: string): Promise<ReadResult<AgentSettings>> {
+    const at = nowSeconds(), cards = this.scene.agents.agents;
+    if (!this.scene.settings.writable) return { kind: "failed", denied: true, offline: false, at };
+    const card = cards.find((entry) => entry.id === agent);
+    if (!card) return { kind: "missing", at };
+    const summary = agent === cards[0].id ? { taste_summary: "짧은 목록을 좋아해요.", relationship: "요즘 함께 계획을 짜고 있어요." } : { relationship: "아직 관계 기록이 없어요." };
+    const saved = this.agentEdits.get(agent) ?? { timezone: "UTC", reasoning_effort: card.reasoning_effort ?? "medium" };
+    return { kind: "data", at, data: { ...saved, ...summary } };
+  }
+  async patchAgent(agent: string, patch: AgentChange): Promise<WriteResult<AgentCard>> {
+    if (!this.scene.settings.writable) return fail(403, "this is written only from the owner's devices");
+    const card = this.scene.agents.agents.find((each) => each.id === agent);
+    if (!card) return fail(404, "unknown agent");
+    if (patch.display_name?.trim() === "") return fail(400, "display_name: the name must not be empty");
+    if (patch.color !== undefined && !/^#[0-9a-f]{6}$/i.test(patch.color)) return fail(400, "color: the color must be # and six hexadecimal digits, as #1a2b3c");
+    if (patch.reasoning_effort === "") return fail(400, "reasoning_effort: reasoning_effort must be one of none, minimal, low, medium, high, xhigh, max");
+    const { display_name, timezone, reasoning_effort, ...fields } = patch;
+    const saved = this.agentEdits.get(agent);
+    const depth = reasoning_effort ?? saved?.reasoning_effort ?? card.reasoning_effort ?? "medium";
+    this.agentEdits.set(agent, { timezone: timezone ?? saved?.timezone ?? "UTC", reasoning_effort: depth });
+    Object.assign(card, fields, { name: display_name ?? card.name });
+    card.reasoning_effort = card.model === null ? null : depth;
+    this.changed({ source: "agents", kind: "agents", id: agent });
+    return { ok: true, data: card };
   }
 
   async patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
