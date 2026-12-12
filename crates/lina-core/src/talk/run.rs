@@ -62,7 +62,7 @@ const SETUP: &str =
 const OPENING: &str = "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
 const SEQ: &str = "SELECT seq FROM talk.turns WHERE turn_id = $1";
 const NOTES: &str = "SELECT content FROM talk.messages
-    WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note'] ORDER BY message_id";
+    WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note', 'kinds'] ORDER BY message_id";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
 const NO_OWN_TOOLS: &str = "This tool is not available here.";
@@ -872,7 +872,10 @@ async fn setup(
         NaiveDate::parse_from_str(row.get(7), "%Y-%m-%d").expect("to_char writes YYYY-MM-DD");
     let person: Option<String> = row.get(8);
     match kind {
-        Kind::App => skills::note(tx, &services.home, turn, &role).await?,
+        Kind::App => {
+            skills::note(tx, &services.home, turn, &role).await?;
+            kinds::note(tx, turn).await?;
+        }
         Kind::Goal => skills::library_note(tx, &services.home, turn, &role).await?,
     }
     session::note(tx, turn, kind, &timezone).await?;

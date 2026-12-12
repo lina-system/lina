@@ -61,7 +61,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         description(table),
         obj!({
             "kind": {"type": "string", "enum": keys, "description": "The kind of the request, by its key"},
-            "reading": {"type": "string", "description": "Only when the request had two readings: how you read it, in one line"}
+            "reading": {"type": "string", "description": "Only when the request had two readings: how you read it, in one line"},
+            "corrects": {"type": "boolean", "description": "True when this message corrects how you sorted or handled the person's previous request. Set it even when the kind they meant is plain talk."}
         }, "kind"),
         Step::Other,
         Some(BUDGET),
@@ -79,8 +80,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 (true, Route::Goal) => OPEN_GOAL,
                 (true, _) => BASE_RULES,
             });
+            let corrects = args["corrects"].as_bool() == Some(true);
             Ok(own.ctx.tx(async |tx| {
                 kinds::name(tx, own.ctx.turn, &kind.key, reading).await?;
+                if corrects {
+                    kinds::correct(tx, own.ctx.turn, own.ctx.conv, &kind.key).await?;
+                }
                 Ok(json!({"kind": kind.key, "phrase": kind.phrase, "skills": skills, "next": next}))
             }).await)
         },

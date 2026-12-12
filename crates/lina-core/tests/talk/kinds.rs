@@ -359,6 +359,198 @@ async fn a_reply_carries_the_label_only_where_the_agent_commits() {
     assert_eq!(stored().await.len(), 2);
 }
 
+struct Row {
+    agent: String,
+    said: String,
+    message_uid: String,
+    about: String,
+    detail: Value,
+    reason: String,
+    check: String,
+}
+
+async fn corrections(db: &Database) -> Vec<Row> {
+    db_rows(
+        db,
+        "SELECT agent_id, said, message_uid, about, detail::text, reason, \"check\" FROM memory.corrections ORDER BY at, correction_id",
+    )
+    .await
+    .iter()
+    .map(|r| Row {
+        agent: r.get(0),
+        said: r.get(1),
+        message_uid: r.get(2),
+        about: r.get(3),
+        detail: serde_json::from_str(r.get(4)).unwrap(),
+        reason: r.get(5),
+        check: r.get(6),
+    })
+    .collect()
+}
+
+/// The uid of the person's message that holds `words`.
+async fn uid_of(db: &Database, words: &str) -> String {
+    let sql = "SELECT uid FROM talk.messages WHERE role = 'user' AND speaker = 'owner' AND strpos(content, $1) > 0";
+    q1(db, sql, &[&words]).await
+}
+
+/// Every `[LINA kinds]` note a request holds, each cut at the end of its own lines.
+fn kinds_notes(msgs: &[Value]) -> Vec<String> {
+    const HEAD: &str = "[LINA kinds]\n\n";
+    msgs.iter()
+        .filter(|m| m["role"] == "user")
+        .flat_map(|m| {
+            let t = text_of(m);
+            t.match_indices("[LINA kinds]")
+                .map(|(at, _)| {
+                    let note = &t[at..];
+                    let end = note[HEAD.len()..]
+                        .find("\n\n")
+                        .map_or(note.len(), |n| n + HEAD.len());
+                    note[..end].to_owned()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+const NOTE_HEAD: &str = "[LINA kinds]\n\nThe person corrected how a request of theirs was sorted. Sort a request like one of these their way.";
+
+#[tokio::test]
+async fn a_correction_is_written_once_a_turn_and_told_to_the_next_turns_once() {
+    let first = "Put my notes into folders by month.";
+    let second = "No, not that. I wanted to know why my sync broke.";
+    let r = rs! {
+        rcall!("call_one", kind {"kind": "tidy-up"}),
+        says("Tidied."),
+        rcall!("call_two", kind {"kind": "find-out-how", "corrects": true}),
+        rcall!("call_three", kind {"kind": "find-why-it-broke", "corrects": true}),
+        says("I will look into the sync."),
+        says("Looking."),
+        says("Still looking."),
+    };
+    let (db, m, core) = start_alpha("talk_kind_corrects", r);
+    say_ok(&core, first).await;
+    assert!(corrections(&db).await.is_empty());
+    say_ok(&core, second).await;
+
+    let rows = corrections(&db).await;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.agent, "alpha");
+    assert_eq!(row.about, "sorting");
+    assert_eq!(row.said, second);
+    assert_eq!(row.message_uid, uid_of(&db, second).await);
+    assert_eq!(
+        row.detail,
+        json!({"from": "tidy-up", "to": "find-why-it-broke", "request": uid_of(&db, first).await})
+    );
+    assert_eq!(row.reason, "");
+    assert_eq!(row.check, "prompt");
+
+    say_ok(&core, "Any news?").await;
+    let sent = m.requests();
+    assert_eq!(sent.len(), 6);
+    let before = requests(&m);
+    let note = format!(
+        "{NOTE_HEAD}\n- \"{first}\" was sorted as tidy-up. The person said: \"{second}\". They meant find-why-it-broke."
+    );
+    assert!(kinds_notes(&before[4]).is_empty());
+    assert_eq!(kinds_notes(&before[5]), std::slice::from_ref(&note));
+    assert_eq!(sys(&sent[5]), sys(&sent[0]));
+    assert_eq!(before[5][..before[4].len()], before[4][..]);
+    let rows: i64 = db_cnt(&db, "talk.messages WHERE native ? 'kinds'").await;
+    assert_eq!(rows, 1);
+
+    say_ok(&core, "And now?").await;
+    let sent = m.requests();
+    assert_eq!(sent.len(), 7);
+    assert_eq!(kinds_notes(&requests(&m)[6]), [note]);
+    assert_eq!(sys(&sent[6]), sys(&sent[0]));
+    assert_eq!(db_cnt(&db, "talk.messages WHERE native ? 'kinds'").await, 1);
+    assert_eq!(corrections(&db).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_correction_of_a_first_request_has_nothing_before_it() {
+    let said = "No, I only wanted it said simply.";
+    let r = rs! {
+        rcall!("call_kind", kind {"kind": "explain-simply", "corrects": true}),
+        says("Of course."),
+        says("Yes."),
+    };
+    let (db, m, core) = start_alpha("talk_kind_corrects_first", r);
+    say_ok(&core, said).await;
+    let rows = corrections(&db).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].detail,
+        json!({"from": null, "to": "explain-simply", "request": null})
+    );
+    say_ok(&core, "Thanks.").await;
+    assert_eq!(
+        kinds_notes(&requests(&m)[2]),
+        [format!(
+            "{NOTE_HEAD}\n- The person said: \"{said}\". They meant explain-simply."
+        )]
+    );
+}
+
+#[tokio::test]
+async fn another_agent_is_told_none_of_the_corrections_of_the_first() {
+    let r = rs! {
+        rcall!("call_kind", kind {"kind": "explain-simply", "corrects": true}),
+        says("Of course."),
+        says("Hello."),
+        says("Hello."),
+    };
+    let (db, m, core) = start_agents("talk_kind_corrects_agents", &["alpha", "beta"], r);
+    post(&core, "alpha", "No, I only wanted it said simply.").await;
+    post(&core, "beta", "Good morning.").await;
+    post(&core, "alpha", "Thanks.").await;
+    assert_eq!(corrections(&db).await.len(), 1);
+    let sent = requests(&m);
+    assert_eq!(sent.len(), 4);
+    assert!(kinds_notes(&sent[2]).is_empty());
+    assert_eq!(kinds_notes(&sent[3]).len(), 1);
+}
+
+#[tokio::test]
+async fn the_note_lists_the_newest_five_cut_to_a_line_and_newest_last() {
+    let long = format!("Request three, {}", "a".repeat(200));
+    let said = |n: usize| format!("Not that, I meant kind number {n}.");
+    let mut r = Vec::new();
+    for _ in 0..6 {
+        r.push(rcall!("call_kind", kind {"kind": "explain-simply", "corrects": true}));
+        r.push(says("Understood."));
+    }
+    r.push(says("Done."));
+    let (db, m, core) = start_alpha("talk_kind_corrects_five", r);
+    say_ok(&core, "Request one.").await;
+    for n in 2..=6 {
+        let words = if n == 4 { long.clone() } else { said(n) };
+        say_ok(&core, &words).await;
+    }
+    say_ok(&core, "Anything else?").await;
+    assert_eq!(corrections(&db).await.len(), 6);
+
+    let sent = requests(&m);
+    let last = kinds_notes(&sent[12]);
+    let note = last.last().unwrap();
+    let lines: Vec<&str> = note.lines().skip(3).collect();
+    assert_eq!(lines.len(), 5);
+    let said_of = |n: usize| format!("The person said: \"{}\"", said(n));
+    assert!(lines[0].contains(&said_of(2)), "{lines:?}");
+    assert!(lines[4].contains(&said_of(6)), "{lines:?}");
+    let cut = lines
+        .iter()
+        .find(|l| l.starts_with("- \"Request three"))
+        .unwrap();
+    let request = &cut[3..cut.find("\" was sorted").unwrap()];
+    assert_eq!(request.chars().count(), 160);
+    assert!(request.ends_with("..."));
+}
+
 #[tokio::test]
 async fn naming_a_decision_hands_back_its_sentence_from_the_table() {
     let r = rs! {
