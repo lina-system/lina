@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::large_files::POINTER_LIMIT;
-use crate::store::{StoreError, Transaction};
+use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::Turn;
 
 /// DB computes sha256/bytes so stored body never disagrees with its metadata; sources_once deduplicates repeats.
@@ -65,6 +65,36 @@ pub struct Original {
     pub kind: Kind,
     pub origin: String,
     pub held: Held,
+}
+
+pub(crate) struct WebPage {
+    pub id: i64,
+    pub origin: String,
+    pub sha256: String,
+    pub body: String,
+}
+
+pub(crate) async fn web_pages(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    id: Option<i64>,
+) -> Result<Vec<WebPage>, StoreError> {
+    let pages = "SELECT source_id, origin, sha256, left(body, 4096) AS body
+        FROM memory.sources
+        WHERE agent_id = $1 AND kind = 'web_page' AND body IS NOT NULL
+          AND ($2::bigint IS NULL OR source_id = $2)
+        ORDER BY source_id DESC LIMIT 12";
+    Ok(tx
+        .query(pages, &[&agent.as_str(), &id])
+        .await?
+        .into_iter()
+        .map(|row| WebPage {
+            id: row.get("source_id"),
+            origin: row.get("origin"),
+            sha256: row.get("sha256"),
+            body: row.get("body"),
+        })
+        .collect())
 }
 
 pub async fn keep(
