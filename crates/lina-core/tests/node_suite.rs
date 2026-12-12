@@ -607,8 +607,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     let host = String::from_utf8(host).unwrap().trim().to_owned();
     assert_eq!(facts["hostname"], json!(host), "{facts}");
     let own = h.shared(async |tx| goals::own_hosts(tx).await).await;
-    assert_eq!(own, ["box".to_owned(), host.clone()]);
-    assert!(goals::own_host(&format!("me@{host}"), &own));
+    assert_eq!(own, ["box".to_owned(), host]);
 
     let run_owner = async |run: RunId| -> (String, Option<Uuid>) {
         h.shared(async |tx| {

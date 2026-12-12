@@ -271,19 +271,6 @@ pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> 
         .collect())
 }
 
-/// Whether the host of an `ssh` target (`user@host`, or a host alone) is one of `own`. Case and a trailing dot do not
-/// count, and a host matches a name by its first label too (`mac` and `mac.local`).
-pub fn own_host(target: &str, own: &[String]) -> bool {
-    let fold = |h: &str| h.trim_end_matches('.').to_ascii_lowercase();
-    let host = fold(target.rsplit_once('@').map_or(target, |(_, h)| h));
-    let label = |h: &str| h.split('.').next().unwrap_or_default().to_owned();
-    !host.is_empty()
-        && own
-            .iter()
-            .map(|n| fold(n))
-            .any(|n| n == host || label(&n) == host || n == label(&host))
-}
-
 pub async fn machine_seen(
     tx: &Transaction<'_>,
     machine: MachineId,
@@ -385,29 +372,6 @@ mod tests {
             ("bad\ncode", false),
         ] {
             assert_eq!(valid_code(code), ok, "{code:?}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod own_tests {
-    use super::own_host;
-
-    #[test]
-    fn an_ssh_target_is_an_own_machine_by_its_nodes_name_or_hostname() {
-        let own = ["build-box".to_owned(), "Studio.local".to_owned()];
-        for target in [
-            "build-box",
-            "me@build-box",
-            "BUILD-BOX.",
-            "studio",
-            "me@studio.local",
-            "build-box.lan",
-        ] {
-            assert!(own_host(target, &own), "{target}");
-        }
-        for target in ["other", "me@other.example.com", "", "me@", "box"] {
-            assert!(!own_host(target, &own), "{target}");
         }
     }
 }
