@@ -25,6 +25,8 @@ mod goal_ground;
 mod goal_meta;
 #[path = "goal_suite/goal_nodes.rs"]
 mod goal_nodes;
+#[path = "goal_suite/goal_origin.rs"]
+mod goal_origin;
 #[path = "goal_suite/goal_owner.rs"]
 mod goal_owner;
 #[path = "goal_suite/goal_read.rs"]
