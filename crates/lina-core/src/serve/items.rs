@@ -455,12 +455,10 @@ async fn cancel(
     uri: Uri,
 ) -> Res<StatusCode> {
     let recover = query(&uri, "retry_silent").as_deref() == Some("true");
-    let refused = || {
-        if recover {
-            Refusal::conflict("not_silent", "the run is not silent")
-        } else {
-            Refusal::conflict("not_running", "the run is not running")
-        }
+    let refused: fn() -> Refusal = if recover {
+        || Refusal::conflict("not_silent", "the run is not silent")
+    } else {
+        || Refusal::conflict("not_running", "the run is not running")
     };
     let run = RunId(parse_uuid(&run, refused)?);
     let cancelled = app
