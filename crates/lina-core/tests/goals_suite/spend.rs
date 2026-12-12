@@ -16,7 +16,14 @@ use uuid::Uuid;
 
 const UNIT: i64 = 1_000_000;
 
+enum Cancellation {
+    Final,
+    MissingCost,
+    NoResponse,
+}
+
 struct Fake {
+    cancel: Cancellation,
     manifest: Manifest,
     starts: AtomicUsize,
     stops: AtomicUsize,
@@ -27,6 +34,7 @@ struct Fake {
 impl Default for Fake {
     fn default() -> Self {
         Self {
+            cancel: Cancellation::Final,
             manifest: kit(false),
             starts: AtomicUsize::new(0),
             stops: AtomicUsize::new(0),
@@ -69,7 +77,11 @@ impl spend::PaidTool for Fake {
     }
     async fn stop(&self, _: Uuid) -> Option<Charge> {
         self.stops.fetch_add(1, Ordering::SeqCst);
-        Some(Charge::Cost(0))
+        match self.cancel {
+            Cancellation::Final => Some(Charge::Cost(0)),
+            Cancellation::MissingCost => None,
+            Cancellation::NoResponse => std::future::pending().await,
+        }
     }
 }
 
@@ -481,4 +493,60 @@ async fn a_lost_caller_cannot_free_the_reservation_or_restart_the_tool() {
     );
     assert_eq!(fake.starts.load(Ordering::SeqCst), 1);
     assert_eq!(fake.stops.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_stalled_cancel_still_pauses_and_a_review_keeps_only_the_reservation() {
+    let db = db_init("spend_stalled_cancel", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_stalled_cancel");
+    let s = store(&db, 4).await;
+    for cancel in [Cancellation::MissingCost, Cancellation::NoResponse] {
+        let g = open_goal(&s, "alpha", "Album", None).await;
+        let t = propose(
+            &s,
+            g,
+            Proposal::Goal {
+                budget: 2 * UNIT,
+                estimate: UNIT,
+            },
+        )
+        .await;
+        answer(&core, t, "approve").await;
+        let tool = Fake {
+            stall: true,
+            cancel,
+            ..Fake::default()
+        };
+        let c = call(g, "image", 1);
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(3),
+            spend::execute(&s, &c, Duration::from_millis(50), &tool),
+        )
+        .await
+        .expect("the stop request must have a deadline")
+        .unwrap();
+        let Outcome::Paused(review) = outcome else {
+            panic!("missing review {outcome:?}")
+        };
+        let again =
+            tokio::time::timeout(Duration::from_secs(3), spend::recover(&s, "photos", &tool))
+                .await
+                .expect("recovery must also have a deadline")
+                .unwrap();
+        assert!(again.iter().all(|r| matches!(r, Outcome::AlreadyStarted)));
+        answer(&core, review, "approve").await;
+        let next = Fake::default();
+        assert_eq!(
+            execute(&s, &call(g, "image", 1), &next).await,
+            Outcome::Settled(UNIT)
+        );
+        let after = item(&core, g.0).await;
+        assert_eq!(after["goal"]["spend"]["reserved"], "1");
+        assert_eq!(after["goal"]["spend"]["left"], "0");
+        assert!(matches!(
+            execute(&s, &call(g, "image", 1), &next).await,
+            Outcome::Waiting(_)
+        ));
+    }
 }

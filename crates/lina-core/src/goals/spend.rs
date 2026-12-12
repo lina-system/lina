@@ -87,7 +87,7 @@ pub async fn execute(
         return Ok(outcome);
     }
     let receipt = tokio::time::timeout(timeout, tool.start(call)).await.ok();
-    settlement::finish(store, call.id, receipt, tool).await
+    settlement::finish(store, call.id, receipt, tool, timeout).await
 }
 
 async fn caps(tx: &Transaction<'_>) -> Result<Caps, StoreError> {

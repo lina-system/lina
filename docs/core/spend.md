@@ -38,6 +38,6 @@ paid_tools:
 
 When a paid goal opens, the core can call `goals::spend::propose` in the opening transaction. `goals::spend::execute` reads the manifest from the core's `PaidTool` adapter. The caller supplies a positive timeout. The core reserves the estimate before the adapter starts. A retry keeps the same call ID and the digest of the pinned kit and inputs, even on another run. Changing the request under that ID is refused.
 
-The adapter uses the same ID at the service and returns the cost or both balances. A timeout calls `stop` with that ID, pauses the goal, and asks whether to resume. A missing final cost keeps the reservation. A cost over the margin also pauses the goal. The service adapter calls `recover` for expired reservations after a restart. Its stop operation must be safe to repeat.
+The adapter uses the same ID at the service and returns the cost or both balances. A timeout calls `stop` with that ID. The stop request has the same time limit. If the service stays silent, the core pauses the goal and warns that billing may continue. Approving the review lets the goal use its remaining budget. The original estimate stays reserved until the service confirms the cost. A cost over the margin also pauses the goal. The service adapter calls `recover` for expired reservations after a restart. Its stop operation must be safe to repeat.
 
 `cargo test --locked -p lina-core --test goals_suite spend::` exercises this contract with an invented tool, a local server, and a temporary store. It does not contact a billing service.

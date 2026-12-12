@@ -3,6 +3,7 @@ use crate::events;
 use crate::goals::GoalId;
 use crate::store::{Store, StoreError, Transaction};
 use serde::Serialize;
+use std::time::Duration;
 use uuid::Uuid;
 
 pub enum Charge {
@@ -52,10 +53,15 @@ pub async fn recover(
     service: &str,
     tool: &impl PaidTool,
 ) -> Result<Vec<Outcome>, StoreError> {
-    let due = store.shared(async |tx| Ok(tx.query("SELECT call_id FROM goals.paid_calls WHERE service = $1 AND actual IS NULL AND deadline <= clock_timestamp()", &[&service]).await?)).await?;
+    let due = store.shared(async |tx| {
+        let sql = "SELECT call_id, greatest(1, ceil(extract(epoch FROM (deadline - started_at)) * 1000))::bigint
+            FROM goals.paid_calls WHERE service = $1 AND actual IS NULL AND deadline <= clock_timestamp()";
+        Ok(tx.query(sql, &[&service]).await?)
+    }).await?;
     let mut outcomes = Vec::new();
     for row in due {
-        outcomes.push(finish(store, row.get(0), None, tool).await?);
+        let limit = Duration::from_millis(row.get::<_, i64>(1).unsigned_abs());
+        outcomes.push(finish(store, row.get(0), None, tool, limit).await?);
     }
     Ok(outcomes)
 }
@@ -65,6 +71,7 @@ pub(super) async fn finish(
     id: Uuid,
     receipt: Option<Receipt>,
     tool: &impl PaidTool,
+    timeout: Duration,
 ) -> Result<Outcome, StoreError> {
     let (charge, results, stopped) = match receipt {
         Some(receipt) => (
@@ -77,7 +84,11 @@ pub(super) async fn finish(
             false,
         ),
         None => (
-            tool.stop(id).await.and_then(Charge::values),
+            tokio::time::timeout(timeout, tool.stop(id))
+                .await
+                .ok()
+                .flatten()
+                .and_then(Charge::values),
             Vec::new(),
             true,
         ),
@@ -93,12 +104,15 @@ pub(super) async fn finish(
             &[&id,&cost,&charge.and_then(|c|c.1),&charge.and_then(|c|c.2),&serde_json::json!(results),&(stopped || cost.is_none())]).await?;
         super::super::event(tx, super::super::Kind::Goal, goal.0).await?;
         if previous { return Ok(cost.map_or(Outcome::AlreadyStarted,Outcome::Settled)); }
-        let message = if stopped || cost.is_none() {
-            let cost = cost.map_or_else(|| "unknown".into(), amount);
-            Some(format!("Paid run stopped without a confirmed result. Cost {cost}. Resume the goal?"))
-        } else { overrun(tx,goal).await? };
-        if let Some(text) = message {return Ok(Outcome::Paused(cards::review(tx,goal,id,&text).await?));}
-        Ok(Outcome::Settled(cost.expect("a missing cost pauses the goal")))
+        let message = match cost {
+            None => "Final cost unknown. The service may still be billing. Keep the reservation and resume the goal?".to_owned(),
+            Some(n) if stopped => format!("Paid run stopped without a result. Cost {}. Resume the goal?", amount(n)),
+            Some(n) => match overrun(tx, goal).await? {
+                Some(message) => message,
+                None => return Ok(Outcome::Settled(n)),
+            },
+        };
+        Ok(Outcome::Paused(cards::review(tx, goal, id, &message).await?))
     }).await
 }
 

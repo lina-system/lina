@@ -64,7 +64,7 @@ pub(super) async fn idle(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, Sto
     Ok(tx
         .query_opt(
             "SELECT FROM goals.goals WHERE goal_id = $1 AND state = 'open'
-        AND NOT EXISTS (SELECT FROM goals.paid_calls WHERE goal_id = $1 AND actual IS NULL)",
+        AND NOT EXISTS (SELECT FROM goals.paid_calls WHERE goal_id = $1 AND actual IS NULL AND stopped_at IS NULL)",
             &[&goal.0],
         )
         .await?
