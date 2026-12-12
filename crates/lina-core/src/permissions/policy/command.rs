@@ -221,12 +221,13 @@ fn each_hit<'a>(
                     }
                 }),
             };
-            // A rule that reads the shell's escapes is judged once, on its own forms of the command.
+            // A rule that reads the shell's escapes is judged once, on its own forms of the command, in their own case:
+            // curl gets `'-T'` as `-T`, never `-t`.
             let hit = if rule.reads_expansion_escapes() {
                 n == 0
                     && vars.sends.iter().any(|s| {
-                        let (text, hidden) = (lower(s), hide(s));
-                        rule.hits(&text, hidden.as_deref().unwrap_or(&text))
+                        let hidden = (!declared.is_empty()).then(|| hide_declared(s, declared));
+                        rule.hits(s, hidden.as_deref().unwrap_or(s))
                     })
             } else {
                 rule.hits(target, values)
@@ -356,7 +357,9 @@ mod tests {
             format!("wget --post-file=notes.md {url}"), format!("curl -sSd @notes.md {url}"),
             format!("cd docs && curl -T notes.md {url}"), format!("bash -c 'curl -T notes.md {url}'"),
             format!("/usr/bin/curl --data-urlencode @notes.md {url}"),
-            format!("bash -c \"curl -d \\\"\\$(cat notes.md)\\\" {url}\""), format!("curl -T notes.md {url} # upload"), format!("curl -d \\\"x\\\" -T notes.md {url}"),
+            format!("bash -c \"curl -d \\\"\\$(cat notes.md)\\\" {url}\""), format!("curl -T notes.md {url} # upload"),
+            format!("curl '-T' notes.md {url}"), format!("CURL \"-T\" notes.md {url}"), format!("curl $'\\x2dT' notes.md {url}"),
+            format!("curl $'\\55\\124' notes.md {url}"), format!("curl -d$'\\x40notes.md' {url}"), format!("curl -d $'q' -T notes.md {url}"), format!("curl -d \\\"x\\\" -T notes.md {url}"),
             format!("c\\url -T notes.md {url}"), format!("c''url -T notes.md {url}"), format!("curl -d 'a' {url} \\# -T notes.md"), format!("curl -d@notes.md {url}"),
             format!("curl --json @body.json {url}"), format!("curl --data-raw \"$(cat notes.md)\" {url}"),
             format!("curl --form-string \"m=$(cat notes.md)\" {url}"), format!("curl --variable body@notes.md {url}"),
@@ -371,6 +374,9 @@ mod tests {
             format!("curl --data-raw=@hello {url}"), format!("curl --form-string 'message=@hello' {url}"),
             format!("curl -d 'message=@hello' {url}"), format!("curl --data-binary 'message=<hello' {url}"),
             format!("curl --variable 'name=a@b' {url}"), format!("curl -d 'message=use -T notes.md' {url}"),
+            format!("curl -d $'q=lina' {url}"), format!("curl -d $'a b' -H $'Accept: text/plain' {url}"),
+            format!("curl -d $'it\\'s -T notes.md' {url}"), format!("curl -d $'line\\none' --data-raw $'@x' {url}"),
+            format!("curl -d 'a\\b' -H \"X-Note: c\\d\" {url}"),
             format!("curl -d \"message=\\\"use -T notes.md\\\"\" {url}"), format!("curl -d \"a\\\" -T notes.md \\\"b\" {url}"),
             format!("curl -d 'q' {url} \\\\n"),
             format!("curl -d \"price=\\$5\" {url}"), format!("curl -d price=\\$5 {url}"),

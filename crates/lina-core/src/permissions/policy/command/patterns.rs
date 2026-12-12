@@ -271,7 +271,7 @@ impl Rule {
         match self.kind {
             Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
             Sends => self.regex.captures_iter(values).any(|c| {
-                let program = if &c[1] == "wget" { Program::Wget } else { Program::Curl };
+                let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
                 send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
             }),
             UnlessDryRun => self.regex.find_iter(text).any(|m| {

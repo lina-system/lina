@@ -14,8 +14,6 @@ static ANSI: LazyLock<Regex> = LazyLock::new(|| {
 static CONTINUATION: LazyLock<Regex> = LazyLock::new(|| compile(r"\\\r?\n"));
 static ESCAPE: LazyLock<Regex> = LazyLock::new(|| compile(r"\\([^\n])"));
 static EMPTY_QUOTES: LazyLock<Regex> = LazyLock::new(|| compile(r#"''|"""#));
-/// An escaped character or empty quotes, read left to right so an escape is never taken for a quote.
-static ESCAPE_OR_EMPTY_QUOTES: LazyLock<Regex> = LazyLock::new(|| compile(r#"\\([^\n])|''|"""#));
 /// The characters whose escape changes how the shell splits or expands a word.
 const SHELL_SYNTAX: &str = "$`\"'\\#;|&<>() \t";
 static IFS: LazyLock<Regex> = LazyLock::new(|| compile(r"\$\{IFS\b[^}]*\}|\$IFS\b"));
@@ -75,18 +73,43 @@ pub(super) fn normalize(command: &str) -> String {
     IFS.replace_all(&text, " ").into_owned()
 }
 
-/// As [`normalize`], keeping each escape of a quote, a `$`, a backtick, a blank, a `#` or a separator, for a rule that
-/// splits a command into the shell's words and asks whether the shell puts something in one (lina#574). An escape of
-/// any other character, and empty quotes, still go, so `c\url` and `c''url` read as `curl`. The other rules read
-/// [`normalize`], which an inner shell's escapes must not hide from.
+/// As [`normalize`], for a rule that splits a command into the shell's words and asks whether the shell puts something
+/// in one (lina#574). Quoted text (`'...'`, `$'...'`, `"..."`) is left as written, since a backslash in it is literal
+/// or an escape the word reader decodes. Outside quotes, an escape of a quote, a `$`, a backtick, a blank, a `#` or a
+/// separator is kept, and any other escape and empty quotes go, so `c\url` and `c''url` read as `curl`. The other
+/// rules read [`normalize`], which an inner shell's escapes must not hide from.
 pub(super) fn normalize_keeping_shell_escapes(command: &str) -> String {
     let text = folded(command);
-    let text = ESCAPE_OR_EMPTY_QUOTES.replace_all(&text, |c: &Captures| match c.get(1) {
-        Some(e) if !e.as_str().starts_with(|ch| SHELL_SYNTAX.contains(ch)) => e.as_str().to_owned(),
-        Some(_) => c[0].to_owned(),
-        None => String::new(),
-    });
-    IFS.replace_all(&text, " ").into_owned()
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(e) if SHELL_SYNTAX.contains(e) => out.extend(['\\', e]),
+                Some(e) => out.push(e),
+                None => out.push(c),
+            },
+            '\'' | '"' if chars.peek() == Some(&c) => {
+                chars.next();
+            }
+            '\'' | '"' => {
+                out.push(c);
+                // In `"..."` and `$'...'` a backslash escapes the next character; in `'...'` it is literal.
+                let escapes = c == '"' || out.ends_with("$'");
+                while let Some(q) = chars.next() {
+                    out.push(q);
+                    if q == c {
+                        break;
+                    }
+                    if q == '\\' && escapes {
+                        out.extend(chars.next());
+                    }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    IFS.replace_all(&out, " ").into_owned()
 }
 
 /// `command` with terminal escapes, NULs and line continuations taken out, and home paths folded to `~`.

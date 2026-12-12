@@ -1,6 +1,9 @@
 //! Whether one `curl` or `wget` call sends content of this machine (lina#574): its arguments read as the shell splits
 //! them, so text inside a quoted value is never read as an option.
 
+use std::iter::Peekable;
+use std::str::Chars;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Program {
     Curl,
@@ -13,7 +16,7 @@ struct Word {
     raw: String,
     /// With its quotes and escapes taken out.
     plain: String,
-    /// A `$` or a backtick outside single quotes: the shell puts something in it.
+    /// A `$` or a backtick outside single quotes (and not starting `$'...'`): the shell puts something in it.
     expands: bool,
 }
 
@@ -36,10 +39,16 @@ pub(super) fn sends(program: Program, args: &str) -> bool {
     let mut at = 0;
     while let Some(word) = words.get(at) {
         at += 1;
-        let raw = word.raw.as_str();
+        // Quotes do not stop an option: curl gets `'-T'` as `-T`.
+        let raw = word.plain.as_str();
         if !raw.starts_with('-') || raw.len() < 2 || raw == "--" {
             continue;
         }
+        let part = |text: &str| Word {
+            raw: text.to_owned(),
+            plain: text.to_owned(),
+            expands: word.expands,
+        };
         let mut next = || {
             let value = words.get(at).cloned().unwrap_or_default();
             at += 1;
@@ -47,7 +56,7 @@ pub(super) fn sends(program: Program, args: &str) -> bool {
         };
         if let Some(long) = raw.strip_prefix("--") {
             let (name, value) = match long.split_once('=') {
-                Some((name, value)) => (name, first(value)),
+                Some((name, value)) => (name, part(value)),
                 None if LONG_VALUES.contains(&long) => (long, next()),
                 None => (long, Word::default()),
             };
@@ -61,7 +70,7 @@ pub(super) fn sends(program: Program, args: &str) -> bool {
                 .find(|(_, c)| CURL_SHORT_VALUES.contains(*c))
             {
                 let rest = &letters[i + c.len_utf8()..];
-                let value = if rest.is_empty() { next() } else { first(rest) };
+                let value = if rest.is_empty() { next() } else { part(rest) };
                 let name = match c {
                     'T' => "upload-file",
                     'K' => "config",
@@ -107,17 +116,13 @@ fn asks(program: Program, name: &str, value: &Word) -> bool {
     }
 }
 
-fn first(text: &str) -> Word {
-    words(text).into_iter().next().unwrap_or_default()
-}
-
 /// The shell words of `text` up to the end of its command (`;`, `|`, `&`, a newline or `)` outside quotes, or a
 /// comment). A redirect splits words as a blank does.
 fn words(text: &str) -> Vec<Word> {
     let mut out = Vec::new();
     let mut word: Option<Word> = None;
     let mut quote: Option<char> = None;
-    let mut chars = text.chars();
+    let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if quote.is_none() {
             if matches!(c, ';' | '|' | '&' | '\n' | ')') {
@@ -135,12 +140,22 @@ fn words(text: &str) -> Vec<Word> {
         let w = word.get_or_insert_with(Word::default);
         w.raw.push(c);
         match (quote, c) {
-            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\'' | '$'), '\'') | (Some('"'), '"') => quote = None,
             (Some('\''), _) => w.plain.push(c),
+            (None, '$') if chars.peek() == Some(&'\'') => {
+                w.raw.extend(chars.next());
+                quote = Some('$');
+            }
+            (Some('$'), '\\') => ansi_c_escape(&mut chars, w),
+            (Some('$'), _) => w.plain.push(c),
             (None, '\'' | '"') => quote = Some(c),
             (_, '\\') => {
                 if let Some(n) = chars.next() {
                     w.raw.push(n);
+                    // In `"..."` a backslash escapes only these; before anything else it stays.
+                    if quote == Some('"') && !matches!(n, '$' | '`' | '"' | '\\') {
+                        w.plain.push(c);
+                    }
                     w.plain.push(n);
                 }
             }
@@ -153,4 +168,48 @@ fn words(text: &str) -> Vec<Word> {
     }
     out.extend(word);
     out
+}
+
+/// One escape of bash's `$'...'` quoting after its backslash, decoded as bash(1) QUOTING does.
+fn ansi_c_escape(chars: &mut Peekable<Chars>, w: &mut Word) {
+    let Some(c) = chars.next() else { return };
+    w.raw.push(c);
+    // `start` then up to `most` more digits of `radix`.
+    let mut number = |start: u32, radix: u32, mut most: usize| {
+        let mut n = start;
+        while let Some(d) = chars
+            .peek()
+            .and_then(|d| d.to_digit(radix))
+            .filter(|_| most > 0)
+        {
+            w.raw.extend(chars.next());
+            n = n * radix + d;
+            most -= 1;
+        }
+        char::from_u32(n)
+    };
+    let decoded = match c {
+        'a' => Some('\x07'),
+        'b' => Some('\x08'),
+        'e' | 'E' => Some('\x1b'),
+        'f' => Some('\x0c'),
+        'n' => Some('\n'),
+        'r' => Some('\r'),
+        't' => Some('\t'),
+        'v' => Some('\x0b'),
+        '\\' | '\'' | '"' | '?' => Some(c),
+        'x' => number(0, 16, 2),
+        'u' => number(0, 16, 4),
+        'U' => number(0, 16, 8),
+        '0'..='7' => number(c.to_digit(8).unwrap_or_default(), 8, 2),
+        'c' => chars.next().map(|k| {
+            w.raw.push(k);
+            char::from_u32(k as u32 & 0x1f).unwrap_or(k)
+        }),
+        _ => {
+            w.plain.push('\\');
+            Some(c)
+        }
+    };
+    w.plain.extend(decoded);
 }
