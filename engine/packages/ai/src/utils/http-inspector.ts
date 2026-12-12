@@ -60,6 +60,18 @@ export function shouldDumpRejectedRequest(error: unknown): boolean {
 	return status === 400 || status === 413;
 }
 
+let metadataOnly = false;
+
+export function logRejectedRequestMetadataOnly(): void {
+	metadataOnly = true;
+}
+
+// A gateway can quote the rejected request in its error. Keep that text out of session logs too.
+export function providerErrorForLog(message: { errorStatus?: number; errorMessage?: string }): string | undefined {
+	if (metadataOnly && shouldDumpRejectedRequest(message)) return undefined;
+	return message.errorMessage;
+}
+
 const RAW_HTTP_REQUEST_LINE = "raw-http-request=";
 const RAW_HTTP_REQUEST_SAVE_FAILED_LINE = "raw-http-request-save-failed=";
 
@@ -86,6 +98,21 @@ export async function appendRawHttpRequestDumpFor400(
 ): Promise<string> {
 	// Never persist dumps under the test runner: providers exercise the 400 path
 	if (!dump || isBunTestRuntime() || !shouldDumpRejectedRequest(error)) {
+		return message;
+	}
+
+	if (metadataOnly) {
+		const { provider, api, model, body } = dump;
+		const fields = isRecord(body) ? body : undefined;
+		logger.warn("rejected model request", {
+			status: AIError.status(error),
+			provider,
+			api,
+			model,
+			bodyBytes: Buffer.byteLength(typeof body === "string" ? body : (JSON.stringify(body) ?? "")),
+			messageCount: Array.isArray(fields?.messages) ? fields.messages.length : undefined,
+			toolCount: Array.isArray(fields?.tools) ? fields.tools.length : undefined,
+		});
 		return message;
 	}
 

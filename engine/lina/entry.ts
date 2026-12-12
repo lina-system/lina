@@ -1,6 +1,7 @@
 /** `lina-engine lina` frame loop entry point (docs/core/engine.md). */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { logRejectedRequestMetadataOnly } from "@oh-my-pi/pi-ai/utils/http-inspector";
 import { setAgentDir, setLogsDir } from "@oh-my-pi/pi-utils/dirs";
 import { readLines } from "@oh-my-pi/pi-utils/stream";
 import { disableDocumentCache } from "../packages/coding-agent/src/utils/markit";
@@ -28,6 +29,7 @@ export async function runLinaEngine(): Promise<void> {
 		process.env.XDG_STATE_HOME = state;
 		setAgentDir(home);
 		disableDocumentCache();
+		logRejectedRequestMetadataOnly();
 		useOwnBlobsDir(home);
 		const stored: string[] = [];
 		for await (const bytes of readLines(Bun.stdin.stream())) {

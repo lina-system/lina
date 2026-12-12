@@ -64,6 +64,7 @@ import {
 import { convertMessageToLlm } from "@oh-my-pi/pi-agent-core/compaction/messages";
 import type { AssistantMessage, ImageContent, Message, Model, TextContent, UserMessage } from "@oh-my-pi/pi-ai";
 import { copyPerCallContextMessage } from "@oh-my-pi/pi-ai/utils/block-symbols";
+import { providerErrorForLog } from "@oh-my-pi/pi-ai/utils/http-inspector";
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import { isRecord, logger, prompt } from "@oh-my-pi/pi-utils";
 import { COLLAB_PROMPT_MESSAGE_TYPE, type RichText } from "@oh-my-pi/pi-wire";
@@ -97,7 +98,7 @@ export function logProviderTurnError(msg: AssistantMessage): void {
 	logger.warn("agent turn ended with provider error", {
 		provider: msg.provider,
 		model: msg.model,
-		errorMessage: msg.errorMessage,
+		errorMessage: providerErrorForLog(msg),
 		errorStatus: msg.errorStatus,
 		errorId: msg.errorId,
 		requestId: msg.requestId,
