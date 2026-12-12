@@ -117,20 +117,58 @@ test('a prepared tree that holds a .git is refused with exit 2', () => {
   assert.match(run.stderr, /FAIL: prepared directory contains no \.git/);
 });
 
-test('a prepared tree that would overwrite an ignored file of the checkout is refused with exit 2', () => {
+// An ignored file of the checkout under `local/`, which has no copy anywhere else, and the same path in a prepared tree
+// and on an orphan prepared branch fetched from another repository, so the checkout's files are untouched.
+function ignoredCollision() {
   const f = fixture();
   writeFileSync(join(f.repo, '.gitignore'), 'local/\n');
   git(f.repo, 'add', '.gitignore');
   git(f.repo, 'commit', '-m', 'ignore local');
   git(f.repo, 'push', 'origin', 'main');
+  const notes = join(f.repo, 'local', 'notes.txt');
   mkdirSync(join(f.repo, 'local'));
-  writeFileSync(join(f.repo, 'local', 'notes.txt'), 'only copy\n');
+  writeFileSync(notes, 'only copy\n');
   mkdirSync(join(f.prepared, 'local'));
   writeFileSync(join(f.prepared, 'local', 'notes.txt'), 'prepared\n');
-  const run = cli('--repo', f.repo, '--prepared', f.prepared, '--snapshot-only');
-  assert.equal(run.status, 2);
-  assert.match(run.stderr, /FAIL: prepared tree overwrites no ignored file of the checkout: local\/notes\.txt/);
-  assert.equal(run.stdout, '');
+  const other = join(f.root, 'other');
+  mkdirSync(other);
+  git(other, 'init', '-b', 'main');
+  git(other, 'config', 'user.name', 'Tester');
+  git(other, 'config', 'user.email', 'tester@example.com');
+  mkdirSync(join(other, 'local'));
+  writeFileSync(join(other, 'local', 'notes.txt'), 'prepared\n');
+  git(other, 'add', '.');
+  git(other, 'commit', '-m', 'restart from proven contracts');
+  git(f.repo, 'fetch', other, 'main:restart-v0');
+  return { ...f, notes };
+}
+
+for (const form of ['--prepared', '--prepared-branch']) {
+  test(`${form}: a prepared tree that would overwrite an ignored file of the checkout is refused, the file unchanged`, () => {
+    const f = ignoredCollision();
+    const run = cli('--repo', f.repo, form, form === '--prepared' ? f.prepared : 'restart-v0', '--snapshot-only');
+    assert.equal(run.status, 2);
+    assert.match(run.stderr, /FAIL: prepared tree overwrites no ignored file of the checkout: local\/notes\.txt/);
+    assert.equal(run.stdout, '');
+    assert.equal(readFileSync(f.notes, 'utf8'), 'only copy\n');
+  });
+}
+
+test('--prepared-branch: an ignored file that appears after the handoff is printed stops its switch, the file unchanged', { skip: !hasSh && 'sh is not available' }, () => {
+  const f = ignoredCollision();
+  rmSync(join(f.repo, 'local'), { recursive: true });
+  const run = cli('--repo', f.repo, '--prepared-branch', 'restart-v0', '--snapshot-only', '--snapshot', join(f.root, 'snap'));
+  assert.equal(run.status, 0, run.stderr);
+  mkdirSync(join(f.repo, 'local'));
+  writeFileSync(f.notes, 'only copy\n');
+  const pushedTip = git(f.remote, 'rev-parse', 'main');
+  const script = join(f.root, 'handoff.sh');
+  writeFileSync(script, run.stdout);
+  const ran = spawnSync('sh', [script], { encoding: 'utf8' });
+  assert.notEqual(ran.status, 0);
+  assert.match(ran.stderr, /local\/notes\.txt/);
+  assert.equal(readFileSync(f.notes, 'utf8'), 'only copy\n');
+  assert.equal(git(f.remote, 'rev-parse', 'main'), pushedTip, 'the forced push never ran');
 });
 
 test('missing --repo or both prepared forms is a usage error and exits 1', () => {

@@ -54,12 +54,16 @@ try {
     git('check-ref-format', `refs/heads/${restart}`); check(git('for-each-ref', '--format=%(refname)', `refs/heads/${restart}`) === '' && !remoteRefs.has(`refs/heads/${restart}`), `restart branch name unused locally and remotely: ${restart}`);
     checkMessage('restart message', restartMessage); prepared = resolve(options.prepared); const isDir = existsSync(prepared) && statSync(prepared).isDirectory();
     check(isDir, `prepared directory exists: ${portable(prepared)}`);
-    if (isDir) { check(globSync('**/.git', { cwd: prepared }).length === 0, 'prepared directory contains no .git'); check(!inside(repo, realpathSync(prepared)) && !inside(realpathSync(prepared), repo), 'prepared tree is separate from the checkout');
-      // `cp -R` writes the prepared tree over the checkout, and an ignored file there has no copy anywhere else.
-      const ignored = new Set(git('ls-files', '-z', '--others', '--ignored', '--exclude-standard').split('\0').filter(Boolean));
-      const overwritten = readdirSync(prepared, { recursive: true, withFileTypes: true }).filter(e => !e.isDirectory()).map(e => relative(prepared, join(e.parentPath, e.name)).split(sep).join('/')).filter(p => ignored.has(p));
-      check(overwritten.length === 0, `prepared tree overwrites no ignored file of the checkout${overwritten.length ? `: ${overwritten.join(', ')}` : ''}`); }
+    if (isDir) { check(globSync('**/.git', { cwd: prepared }).length === 0, 'prepared directory contains no .git'); check(!inside(repo, realpathSync(prepared)) && !inside(realpathSync(prepared), repo), 'prepared tree is separate from the checkout'); }
   }
+  // `cp -R` and `git switch` write the prepared tree over the checkout, and an ignored file there has no copy anywhere
+  // else: a prepared path equal to an ignored file, or one that is its folder or lies under it, refuses the handoff.
+  const preparedFiles = branchMode ? git('ls-tree', '-r', '-z', '--name-only', preparedTip).split('\0').filter(Boolean)
+    : prepared && existsSync(prepared) && statSync(prepared).isDirectory() ? readdirSync(prepared, { recursive: true, withFileTypes: true }).filter(e => !e.isDirectory()).map(e => relative(prepared, join(e.parentPath, e.name)).split(sep).join('/')) : [];
+  const ancestors = p => p.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'));
+  const claimed = new Set(preparedFiles.flatMap(p => [p, ...ancestors(p)]));
+  const overwritten = git('ls-files', '-z', '--others', '--ignored', '--exclude-standard').split('\0').filter(Boolean).filter(p => claimed.has(p) || ancestors(p).some(a => preparedFiles.includes(a)));
+  check(overwritten.length === 0, `prepared tree overwrites no ignored file of the checkout${overwritten.length ? `: ${overwritten.join(', ')}` : ''}`);
   if (failed) process.exit(2);
 
   const ledgers = new Set();
@@ -88,7 +92,7 @@ try {
   if (snapshotOnly) lines.push(`git branch ${quote(archive)} ${quote(oldTip)}`);
   else { lines.push(`git switch -c ${quote(archive)} ${quote(oldTip)}`, ...restore()); if (files.length) lines.push(`git add -f -- ${files.map(inRepo).join(' ')}`); lines.push('git diff --cached --stat', `git commit -m ${quote(archiveMessage)}${files.length ? '' : ' --allow-empty'}`); }
   human('push'); lines.push(`git push ${quote(remote)} ${quote(`refs/heads/${archive}:refs/heads/${archive}`)}`);
-  if (branchMode) lines.push('git switch --detach --quiet', `git update-ref -m ${quote(`restart: main to ${options['prepared-branch']}`)} refs/heads/main ${preparedTip} ${oldTip}`, 'git switch main');
+  if (branchMode) lines.push('git switch --detach --quiet', `git update-ref -m ${quote(`restart: main to ${options['prepared-branch']}`)} refs/heads/main ${preparedTip} ${oldTip}`, 'git switch --no-overwrite-ignore main');
   else { lines.push(`git switch --orphan ${quote(restart)}`, `cp -R ${pathQuote(`${prepared}/.`)} .`, 'git add --all'); if (files.length) lines.push(`test -z "$(git ls-files -- ${files.map(inRepo).join(' ')})"`); lines.push(`git commit -m ${quote(restartMessage)}`, 'git branch -M main'); }
   if (!snapshotOnly) lines.push(...restore());
   human('forced push', ' In a conversation or goal session the core asks at this command, and that ask is the go.'); lines.push(`git push --force-with-lease=refs/heads/main:${oldTip} ${quote(remote)} main`, `git clone --branch main -- ${quote(cloneSource)} ${pathQuote(readback)}`, `cd ${pathQuote(readback)}`, `git checkout ${quote(archive)}`);
