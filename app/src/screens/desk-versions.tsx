@@ -8,7 +8,7 @@ import { FILE_VERSION_WORD as V, REPORT_WORD, SEP, W } from "../words";
 import { fetchContent, useAddress } from "./desk-media";
 import "./desk-versions.css";
 
-type FileProps = Address & { file: DeskFile | null; lookup?: Lookup; onChanged: () => void };
+type FileProps = Address & { file: DeskFile | null; lookup?: Lookup; onChanged: (notice?: string) => void };
 type Loaded = Extract<DeskFile, { ok: true }>;
 type Draft = { kind: "text"; value: string; original: string } | { kind: "upload"; value: File };
 type Conflict = { kind: "unread" } | { kind: "latest"; etag: string; content: string | Blob };
@@ -68,9 +68,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
       onChanged();
     } else if (result.status === 412 || result.status === 409) {
       if (panel.kind === "editing") return compare(panel);
-      setPanel({ kind: "closed" });
-      setError(V.reopen);
-      onChanged();
+      onChanged(panel.kind === "history" ? V.restoreFailed : V.reopen);
     } else setError(result.status === 401 || result.status === 403 ? V.denied : W.saveFailed);
     setBusy(false);
   }

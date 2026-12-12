@@ -94,3 +94,35 @@ test("saving and restoring on a Desk link each refresh the file and its mark onc
   expect(files).toHaveBeenCalledTimes(3);
   expect(versions).toEqual([first, second]);
 });
+
+test("a stale restore shows the latest file with a warning until the reader restores again", async () => {
+  const first = `"${"a".repeat(40)}"`, latest = `"${"b".repeat(40)}"`;
+  const attempts: (string | null)[] = [];
+  const http = new HttpSource("web", { fetch: async (url, init) => {
+    const { pathname } = new URL(String(url), location.href);
+    if (pathname.endsWith("/history")) return Response.json({ versions: ["new", "old"].map((commit) => ({ commit, at: 123, author: { kind: "person", name: "Editor" } })) });
+    if (pathname.endsWith("/diff")) return Response.json({ diff: "Compared lines" });
+    if (pathname.endsWith("/restore")) {
+      attempts.push(new Headers(init?.headers).get("If-Match"));
+      return attempts.length === 1 ? new Response(null, { status: 412 }) : Response.json({ commit: "restored" });
+    }
+    return new Response(["Initial verse", "Another edit", "Restored verse"][attempts.length], { headers: { ETag: attempts.length ? latest : first } });
+  } });
+  const source = Object.assign(new SyntheticSource(), { deskVersions: http.deskVersions, deskFile: http.deskFile });
+  const files = vi.spyOn(source, "deskFile"), lookups = vi.spyOn(source, "deskLookup");
+  const app = await openApp("#/desk/inbox/G1/changes.md", { source });
+  const restore = async () => {
+    for (const name of ["버전 기록", "최신과 비교", "새 버전으로 복원"]) fireEvent.click(await app.findByRole("button", { name }));
+  };
+  await app.findByText("Initial verse");
+  await restore();
+  await app.findByText("Another edit");
+  expect(files).toHaveBeenCalledTimes(2);
+  expect(lookups).toHaveBeenCalledTimes(2);
+  expect(attempts).toEqual([first]);
+  expect(within(app.getByTestId("screen-file")).getByRole("alert").textContent).toContain("복원하지 못했어요");
+  await restore();
+  await app.findByText("Restored verse");
+  expect(attempts).toEqual([first, latest]);
+  expect(within(app.getByTestId("screen-file")).queryByRole("alert")).toBeNull();
+});
