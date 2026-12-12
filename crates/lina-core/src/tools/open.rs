@@ -13,7 +13,8 @@ use crate::goals::{self, RunId};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
 
-const PAGE_CHARS: i32 = 25_000;
+/// A page stays under `RESULT_MAX` bytes at up to 4 bytes a character; a longer one would reach the model as a block, not as the page.
+const PAGE_CHARS: i32 = 8_000;
 
 const MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         coalesce(grade, 'external'), substr(coalesce(content, ''), $2 + 1, $3) AS text,

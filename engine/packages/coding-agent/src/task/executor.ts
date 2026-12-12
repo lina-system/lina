@@ -5798,6 +5798,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					customTools: hosted ? [...hosted.customTools, ...(options.customTools ?? [])] : options.customTools,
 					// Its own `task` and `wait` then describe themselves as its parent's do.
 					hostedSubagents: hosted,
+					boundToolResult: hosted?.boundToolResult,
 					localProtocolOptions: options.localProtocolOptions,
 					telemetry: subagentTelemetry,
 				},

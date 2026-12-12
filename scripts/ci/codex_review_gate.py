@@ -114,14 +114,19 @@ def linked_issue_status(repo: str, branch: str, closing: list[dict[str, Any]], l
         return Status("failure", _limit(f"Branch {branch} names #{match.group(1)} but the PR closes {listed}"))
     return Status("success", _limit("Closes " + ", ".join(f"#{n}" for n in open_numbers)))
 
-def freeze_status(files: list[dict[str, Any]], labels: frozenset[str]) -> Status:
-    touched = sorted({name for f in files for name in (f.get("filename"), f.get("previous_filename")) if name in FROZEN_PATHS})
-    if not touched:
+def frozen_touched(files: list[dict[str, Any]]) -> list[str]:
+    return sorted({name for f in files for name in (f.get("filename"), f.get("previous_filename")) if name in FROZEN_PATHS})
+
+def freeze_status(files: list[dict[str, Any]], labels: frozenset[str], owner_labels: frozenset[str]) -> Status:
+    """``owner_labels``: the labels whose latest ``labeled`` event came from an admin, as for ``dev-red-approved``."""
+    if not (touched := frozen_touched(files)):
         return Status("success", "Manifesto and architecture files unchanged")
     needed = sorted({FROZEN_PATHS[name] for name in touched})
     if missing := [label for label in needed if label not in labels]:
         return Status("failure", _limit(f"Files are frozen: a change needs the owner's yes in the ledger and the {' and '.join(missing)} label{'s' * (len(missing) > 1)} ({', '.join(touched)})"))
-    return Status("success", _limit(f"{', '.join(touched)} changed with the {' and '.join(needed)} label{'s' * (len(needed) > 1)}"))
+    if foreign := [label for label in needed if label not in owner_labels]:
+        return Status("failure", _limit(f"Files are frozen: only the owner can set the {' and '.join(foreign)} label{'s' * (len(foreign) > 1)} ({', '.join(touched)})"))
+    return Status("success", _limit(f"{', '.join(touched)} changed with the owner's {' and '.join(needed)} label{'s' * (len(needed) > 1)}"))
 
 def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str], labels: frozenset[str],
                      head_checks: list[dict[str, Any]], owner_approved: bool = False) -> Status:
@@ -213,10 +218,18 @@ def latest_dev_run(repo: str) -> tuple[dict[str, Any] | None, frozenset[str]]:
               "--jq", ".jobs[] | select(.conclusion != null) | [.name, .conclusion] | @tsv")
     return run, frozenset(name for name, _, conclusion in (line.partition("\t") for line in out.splitlines()) if conclusion in RED)
 
-def _owner_approved(repo: str, pr: int) -> bool:
-    actors = _gh("api", "--paginate", f"repos/{repo}/issues/{pr}/events?per_page=100", "--jq",
-                 f'.[] | select(.event == "labeled" and .label.name == "{DEV_APPROVED_LABEL}") | .actor.login').split()
-    return bool(actors) and gh_json(f"repos/{repo}/collaborators/{actors[-1]}/permission")["permission"] == "admin"
+def last_labelers(events: list[dict[str, Any]]) -> dict[str, str | None]:
+    """Each label's latest ``labeled`` actor: a re-add after a removal is judged by who re-added it."""
+    return {e["label"]["name"]: (e.get("actor") or {}).get("login") for e in events if e.get("event") == "labeled"}
+
+def _owner_labels(repo: str, pr: int, wanted: frozenset[str]) -> frozenset[str]:
+    """The labels of ``wanted`` that an admin set last. Reads nothing when ``wanted`` is empty."""
+    if not wanted:
+        return frozenset()
+    by = last_labelers(_gh_list(f"repos/{repo}/issues/{pr}/events?per_page=100"))
+    actors = {by[label] for label in wanted if by.get(label)}
+    admins = {a for a in actors if gh_json(f"repos/{repo}/collaborators/{a}/permission")["permission"] == "admin"}
+    return frozenset(label for label in wanted if by.get(label) in admins)
 
 def _head_check_runs(repo: str, sha: str) -> list[dict[str, Any]]:
     return _gh_ndjson("--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--jq", ".check_runs[] | {name, status, conclusion}")
@@ -242,7 +255,9 @@ def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]])
     head_sha = pull["head"]["sha"]
     labels = frozenset(label["name"] for label in pull["labels"])
     checks = _head_check_runs(repo, head_sha)
-    approved = DEV_APPROVED_LABEL in labels and _owner_approved(repo, pr)
+    files = _gh_list(f"repos/{repo}/pulls/{pr}/files?per_page=100")
+    owner_labels = _owner_labels(repo, pr, labels & {DEV_APPROVED_LABEL, *(FROZEN_PATHS[name] for name in frozen_touched(files))})
+    approved = DEV_APPROVED_LABEL in owner_labels
     closing = _gh_graphql(repo, _CLOSING_QUERY, number=pr)["pullRequest"]["closingIssuesReferences"]["nodes"]
     statuses = {
         REVIEW_CONTEXT: review_status(
@@ -251,7 +266,7 @@ def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]])
         ),
         LINKED_CONTEXT: linked_issue_status(repo, pull["head"]["ref"], closing, labels),
         DEV_CONTEXT: dev_green_status(*dev, labels, checks, approved),
-        FREEZE_CONTEXT: freeze_status(_gh_list(f"repos/{repo}/pulls/{pr}/files?per_page=100"), labels),
+        FREEZE_CONTEXT: freeze_status(files, labels, owner_labels),
     }
     return pull, statuses, (labels, checks, approved)
 
@@ -265,7 +280,7 @@ def _sweep_all(repo: str, dry_run: bool, target_url: str) -> list[int]:
             dev = latest_dev_run(repo)
             red = dev[0] is not None and dev[0].get("conclusion") != "success"
             checks = _head_check_runs(repo, sha) if red and DEV_FIX_LABEL in labels else []
-            approved = red and DEV_APPROVED_LABEL in labels and _owner_approved(repo, number)
+            approved = red and DEV_APPROVED_LABEL in _owner_labels(repo, number, labels & {DEV_APPROVED_LABEL})
             status = dev_green_status(*dev, labels, checks, approved)
         except _GH_ERRORS as exc:
             _log_gh_failure(exc)

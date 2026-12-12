@@ -71,6 +71,7 @@ fn open(magpie: &Magpie) -> Open {
         session: "conversation-1".into(),
         mcp_servers: Vec::new(),
         tool_limit: 0,
+        result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
         ended_lines: 0,
         subagents: lina_core::talk::subagent::LIMITS,
@@ -273,7 +274,7 @@ async fn a_turn_with_a_host_tool_crosses_the_real_engine() {
     let mut events = Vec::new();
     let call = next_call(&mut reports, &mut events).await;
     assert!(call.tool == "search" && call.arguments["query"] == "build status");
-    handle.tool_result(call.id.clone(), "The last build passed.", false);
+    handle.tool_result(call.id.clone(), "The last build passed.", false, None);
     events.extend(until_settled(&mut reports).await);
     assert!(events.iter().any(|e| matches!(e, Event::Line(_))));
     assert!(events.iter().any(|e| matches!(e, Event::Usage(_))));

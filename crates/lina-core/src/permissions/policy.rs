@@ -470,7 +470,7 @@ mod tests {
     fn asked(tool: &str, args: Value, tier: Tier, targets: Option<&[String]>) -> Ask {
         Ask {
             id: "a1".into(), call: "call_1".into(), tool: tool.into(),
-            arguments: args.as_object().unwrap().clone(), tier, targets: targets.map(<[String]>::to_vec), server: None, subagent: false,
+            arguments: args.as_object().unwrap().clone(), tier, targets: targets.map(<[String]>::to_vec), server: None, subagent: false, search: false,
         }
     }
     fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }
@@ -492,6 +492,17 @@ mod tests {
         assert!((1_180..1_199).contains(&arguments.to_string().find("plum").unwrap()));
         let masked = card(served(&asked("mcp__shut_send", arguments, Tier::Write, None), "shut", &servers));
         assert!(!masked.contains("plum") && !masked.contains("hunter2"), "{masked}");
+    }
+
+    /// A goal's turn has no scratch folder, so the engine saves a result's block under the core's own `TMPDIR`.
+    #[test]
+    fn a_turn_without_a_scratch_folder_reads_the_block_its_engine_saved() {
+        let p = Place::new("block");
+        let saved = p.root.join("tmp/tool-results/0123.txt");
+        fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        fs::write(&saved, "the full output").unwrap();
+        assert!(matches!(p.rd(&[saved.display().to_string()]), Rule::Allow));
+        assert!(blocked(p.rd(&["local://3.log".into()])).contains("not a file path or web address"));
     }
 
     #[test]

@@ -34,6 +34,7 @@ import {
 	Replies,
 } from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
+import { resultBound } from "./result-bound";
 import { FrameSessionStorage } from "./session-lines";
 import subagentBlock from "./subagent-block.md" with { type: "text" };
 import { SubagentGate } from "./subagents";
@@ -88,7 +89,11 @@ export class Engine {
 			"launch.enabled": false, "task.workerThreads": 0, "task.isolation.enabled": false, "read.recoverMissingPath": false,
 			"async.enabled": false, "bash.autoBackground.enabled": false, "bash.remindBackground": false, "compaction.enabled": false,
 			"compaction.supersedeReads": false, "compaction.dropUseless": false, "model.loopGuard.enabled": false,
+			// The core counts every call of a turn by itself (docs/core/engine.md); two guards would end a turn at two counts.
+			"model.toolCallLoopGuard.enabled": false,
 			"images.describeForTextModels": false, "magicKeywords.enabled": false, "todo.reminders": false,
+			// A spilled view (10 KB of head and of tail) and a read page, which stops at the threshold, stay under the result bound.
+			"tools.artifactSpillThreshold": 24, "tools.artifactHeadBytes": 10, "tools.artifactTailBytes": 10,
 			// Keep subagents on the main thread for the ask hook and on the turn's model, with no auto-tier extra model requests.
 			"task.agentModelOverrides": Object.fromEntries(
 				[...loadBundledAgents(), ...open.agents].map(agent => [agent.name, `lina-${index}/${open.model}:${THINKING[open.effort]}`]),
@@ -139,18 +144,19 @@ export class Engine {
 		setHostCommandEnv(open.env, SECRET_MASK);
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		let session: AgentSession;
-		const subagentEvents = new EventBus(), gate = new SubagentGate(open.subagents);
+		const subagentEvents = new EventBus(), gate = new SubagentGate(open.subagents), boundToolResult = resultBound(open.result_max);
 		const hostedSubagents: HostedSubagents = {
 			agents: open.agents.map(agent => ({ name: agent.name, description: agent.description, systemPrompt: agent.prompt, source: "bundled" })),
 			systemPrompt: (role, context) => [open.system_prompt, prompt.render(subagentBlock, { role: role.trim(), context }).trim()],
 			customTools: createHostTools(open.tools, results, true),
 			beforeRequest: (id, agent) => gate.before(id, agent),
+			boundToolResult,
 		};
 		try {
 			({ session } = await createAgentSession({
 				cwd, agentDir, settings, authStorage, modelRegistry, model, subagentEventBus: subagentEvents,
 				systemPrompt: open.system_prompt, thinkingLevel: THINKING[open.effort], customTools: createHostTools(open.tools, results),
-				hostedSubagents,
+				hostedSubagents, boundToolResult,
 				extensions: [
 					createTurnBudgetExtension(() => gate.spent, open.subagents.turn_requests),
 					createAskExtension(hostToolNames, verdicts), createDepthExtension(open.subagents.depth), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),

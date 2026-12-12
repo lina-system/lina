@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio_postgres::types::{Json, ToSql};
 use uuid::Uuid;
 
-use crate::permissions::ask::todo::{Todo, content_version};
+use crate::permissions::ask::todo::{self, Todo, content_version};
 use crate::permissions::ask::{Question, act_key, grant};
 use crate::permissions::decision;
 use crate::permissions::floor;
@@ -39,6 +39,10 @@ use crate::wire::servers::Access;
 pub const CARD: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer \
                         comes as a new message. Do not ask again, and do not try another way to the same end. End \
                         the turn now.";
+
+/// The result of a question the person already answered in this conversation (lina#766).
+pub const ANSWERED_BEFORE: &str = "The person already answered this question in this conversation, and no card was opened: go on with \
+their answer.";
 
 pub const ASKED: &str = "The question is now a card for the person, and their answer comes as a new message. Do not \
                          ask again. End the turn now.";
@@ -413,11 +417,18 @@ impl Host<'_> {
         match self.tools.question(&call.tool, &arguments) {
             None => self.tools.run(&call.tool, &arguments, &call.call).await,
             Some(q @ Question::Clarify { .. }) => {
-                match self
-                    .scoped(async |tx| self.card(tx, &call.call, &call.tool, &arguments, &q).await)
-                    .await
-                {
-                    Ok(()) => json!({"asked": ASKED}),
+                let asked = self.scoped(async |tx| {
+                    let same = Todo::new(self.conversation, &call.tool, &arguments, &q);
+                    if let Some(answer) = todo::answered_before(tx, &same).await? {
+                        return Ok(Some(answer));
+                    }
+                    self.card(tx, &call.call, &call.tool, &arguments, &q)
+                        .await?;
+                    Ok(None)
+                });
+                match asked.await {
+                    Ok(Some(answer)) => json!({"answered": answer, "note": ANSWERED_BEFORE}),
+                    Ok(None) => json!({"asked": ASKED}),
                     Err(error) => unkept(&error),
                 }
             }

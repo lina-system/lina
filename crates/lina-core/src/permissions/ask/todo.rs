@@ -45,6 +45,8 @@ pub struct Todo {
     recommend: String,
     judgement: bool,
     approval: Option<Value>,
+    /// The question asks whether to do one act (lina#610).
+    act: bool,
     key: Key,
 }
 
@@ -196,6 +198,7 @@ impl Todo {
             recommend: asked.recommend.unwrap_or_default(),
             judgement: asked.judgement,
             approval,
+            act: asked.act.is_some(),
             key: Key::Question {
                 kind: asked.kind,
                 conversation,
@@ -300,6 +303,62 @@ pub async fn answered(
             .await?;
     }
     Ok(())
+}
+
+/// A question's text as compared for asking again: no case, single spaces, and no end punctuation (lina#766).
+const SAME_TEXT: &str =
+    "lower(regexp_replace(regexp_replace(btrim(%), '\\s+', ' ', 'g'), '[\\s?.!？。！]+$', ''))";
+/// Choices compared as a set.
+const SAME_CHOICES: &str = "coalesce((SELECT array_agg(o ORDER BY o) FROM unnest(%) AS o), '{}')";
+
+/// The answer the person gave to the same clarification question in this conversation (`$1` its question prefix): the
+/// same key (`$2`), or the same text (`$3`) with the same choices (`$4`). A secret, a judgement and an approval never
+/// count.
+fn answered_before_sql() -> String {
+    format!(
+        "SELECT answer FROM goals.todos WHERE state = 'done' AND ended_by = 'person' AND answer IS NOT NULL AND answer <> ''
+            AND starts_with(once_key, $1 || 'clarify:') AND split_part(substr(once_key, length($1) + 9), ':', 2) = ''
+            AND NOT judgement AND approval IS NULL
+            AND (once_key = $2 OR {} = {} AND {} = {})
+        ORDER BY state_at DESC, todo_id LIMIT 1",
+        SAME_TEXT.replace('%', "what"),
+        SAME_TEXT.replace('%', "$3"),
+        SAME_CHOICES.replace('%', "options"),
+        SAME_CHOICES.replace('%', "$4::text[]"),
+    )
+}
+
+/// The person's earlier answer to this question in this conversation, when it is asked again (lina#766). A question
+/// at the gate is always asked: a judgement, a question about an act (its yes grants the act only from the card), and
+/// a secret.
+pub async fn answered_before(
+    tx: &Transaction<'_>,
+    todo: &Todo,
+) -> Result<Option<String>, StoreError> {
+    let Key::Question {
+        kind: Kind::Clarify,
+        conversation,
+        secret: None,
+        ..
+    } = &todo.key
+    else {
+        return Ok(None);
+    };
+    if todo.judgement || todo.approval.is_some() || todo.act {
+        return Ok(None);
+    }
+    let row = tx
+        .query_opt(
+            &answered_before_sql(),
+            &[
+                &prefix(*conversation),
+                &todo.key.once_key(),
+                &todo.what,
+                &todo.options,
+            ],
+        )
+        .await?;
+    Ok(row.map(|r| r.get(0)))
 }
 
 /// An open clarification card of the conversation is shown (`$1` its question prefix); a secret's card is not one.
