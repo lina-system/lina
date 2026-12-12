@@ -79,6 +79,31 @@ async fn a_repeat_after_the_first_finished_posts_nothing() {
 }
 
 #[tokio::test]
+async fn a_repeat_is_answered_before_its_references_are_read_again() {
+    let db = alpha_db("retry_grown_file");
+    let notes = workdir(&db, "retry_grown_file").join("notes.txt");
+    fs::write(&notes, "Buy milk.").unwrap();
+    let (m, core) = run(&db, rs! { says("Noted.") });
+    let body = with_id(typed("Read @file:notes.txt"), ID);
+    let first = sent(&core, &body).await;
+    done(&first);
+
+    // The file the accepted message named has grown past what a message may bring in: a new message with it is
+    // refused, and the repeat of the accepted one is still that message.
+    db_batch(
+        &db,
+        "UPDATE world.agents SET context_window = 10 WHERE agent_id = 'alpha'",
+    )
+    .await;
+    fs::write(&notes, "x".repeat(4000)).unwrap();
+    let (status, _) = post_json(&core, "/agents/alpha/talk", &typed("Read @file:notes.txt")).await;
+    assert_eq!(status, 413);
+    assert_duplicate(&sent(&core, &body).await, &first[0].data["message_id"]);
+    assert_eq!(owner_rows(&db).await, 1);
+    assert_eq!(m.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn a_repeat_while_the_first_turn_runs_is_neither_queued_nor_steered() {
     for after_this in [false, true] {
         let name = format!("retry_while_running_{after_this}");

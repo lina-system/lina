@@ -253,14 +253,28 @@ async fn said(
         workdir,
         window,
     };
-    let (input, pin) = Input::take(client, request.parts, &scope, app.large_files.as_ref())
-        .await
-        .map_err(refusal)?;
-    let posting = Posting {
-        after_this: request.after_this,
-        id: request.id,
+    // A message the core already took is answered before its parts are read: a file it names may have grown and a
+    // page may be slow since, and neither changes what was taken. A new message is checked again under the lock.
+    let taken = match request.id {
+        Some(id) if matches!(repeat(app, &agent, id).await?, Seen::Owner) => Some(id),
+        _ => None,
     };
-    let (receiver, envelope) = enqueue(app, agent, target, input, pin, posting, stops).await?;
+    let (receiver, envelope) = match taken {
+        Some(id) => {
+            let conversation = conversation(app, &agent, &target).await?;
+            duplicate(&agent, conversation, id)
+        }
+        None => {
+            let (input, pin) = Input::take(client, request.parts, &scope, app.large_files.as_ref())
+                .await
+                .map_err(refusal)?;
+            let posting = Posting {
+                after_this: request.after_this,
+                id: request.id,
+            };
+            enqueue(app, agent, target, input, pin, posting, stops).await?
+        }
+    };
     let events = stream::unfold((receiver, envelope), |(mut rx, mut env)| async move {
         let frame = rx.recv().await?;
         Some((Ok::<_, Infallible>(env.seal(frame)), (rx, env)))
@@ -295,13 +309,7 @@ async fn enqueue(
     tokio::spawn(async move {
         let _pin = pin;
         let mut waiting = app.waiting.lock().await;
-        let conversation = match target.conversation {
-            Some(c) => c,
-            None => talk::conversation(&app.services.store, &agent)
-                .await
-                .map_err(Refusal::store)?
-                .ok_or_else(|| Refusal::unknown_agent(&agent))?,
-        };
+        let conversation = conversation(&app, &agent, &target).await?;
         let session_id = conversation.to_string();
         let started = |message_id, delivery| Frame::TalkStarted {
             agent: agent.as_str().to_owned(),
@@ -315,13 +323,7 @@ async fn enqueue(
             // Under the lock that orders every take, so two retries that arrive together post once.
             match repeat(&app, &agent, id).await? {
                 Seen::Fresh => {}
-                Seen::Owner => {
-                    talk::end_frames(
-                        &frames,
-                        started(Some(talk::opening(&agent, id)), Some(Delivery::Duplicate)),
-                    );
-                    return Ok((receiver, Envelope::new(session_id, id.to_string())));
-                }
+                Seen::Owner => return Ok(duplicate(&agent, conversation, id)),
                 Seen::Other => return Err(id_in_use()),
             }
         }
@@ -372,6 +374,35 @@ async fn enqueue(
             "talk admission failed",
         )
     })?
+}
+
+/// The conversation a message goes to: the one its target names, or the agent's own.
+async fn conversation(app: &App, agent: &AgentId, target: &Target) -> Result<Uuid, Refusal> {
+    match target.conversation {
+        Some(conversation) => Ok(conversation),
+        None => talk::conversation(&app.services.store, agent)
+            .await
+            .map_err(Refusal::store)?
+            .ok_or_else(|| Refusal::unknown_agent(agent)),
+    }
+}
+
+/// The answer to a repeat of a message the core already took: its message id, marked duplicate, and the end.
+fn duplicate(
+    agent: &AgentId,
+    conversation: Uuid,
+    id: Uuid,
+) -> (UnboundedReceiver<Frame>, Envelope) {
+    let (frames, receiver) = mpsc::unbounded_channel();
+    let session_id = conversation.to_string();
+    let started = Frame::TalkStarted {
+        agent: agent.as_str().to_owned(),
+        session_id: session_id.clone(),
+        message_id: Some(talk::opening(agent, id)),
+        delivery: Some(Delivery::Duplicate),
+    };
+    talk::end_frames(&frames, started);
+    (receiver, Envelope::new(session_id, id.to_string()))
 }
 
 /// Where a client-made id stands for this agent: in memory as a steer that waits, then in the store.
