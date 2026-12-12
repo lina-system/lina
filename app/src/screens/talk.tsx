@@ -123,7 +123,10 @@ export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string)
     const open = lines.flatMap((each, at) => (at >= index || taken.has(at) || closed.has(at) || !each.asked ? [] : itemTitle ? (storedTitle(each.asked.content) === itemTitle ? [at] : []) : (each.asked.state === "answered" && line.mine ? [at] : [])));
     const asked = open.find((at) => lines[at].asked?.state !== "answered") ?? (!item || !item.on_person ? open[0] : undefined) ?? -1;
     if (asked < 0) return;
-    if (lines[asked].asked?.state === "answered") closed.add(asked); else taken.set(asked, line.ref.id);
+    // A question that went ahead on its recommendation is drawn as its card, still answerable, and so is one whose card
+    // holds another answer than the history kept, the person's correction of that default (lina#709).
+    const live = item?.kind === "todo" && !item.todo.approval && (item.todo.went_ahead || (item.todo.answer !== null && item.todo.answer !== lines[asked].asked?.answer));
+    if (lines[asked].asked?.state === "answered" && !live) closed.add(asked); else taken.set(asked, line.ref.id);
     moved.add(index);
   });
   return lines.flatMap((line, index): ThreadLine[] => {
