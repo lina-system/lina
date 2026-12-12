@@ -70,7 +70,7 @@ mod tests {
     fn a_command_is_on_the_floor_when_any_rule_it_meets_is() {
         let card = |text: &str| {
             let command::Verdict::Asks(hit) = command::verdict(text, &[]) else { panic!("{text} asks nothing") };
-            crate::permissions::policy::command_card(text, hit, crate::permissions::policy::LASTING)
+            crate::permissions::policy::command_card(text, hit)
         };
         for text in [
             "mail ops@example.com < note.txt", "git push --force origin main", "git push origin --delete topic",
