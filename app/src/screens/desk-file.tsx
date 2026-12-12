@@ -8,7 +8,9 @@ import { SEP, W } from "../words";
 import { AudioPreview, fetchContent, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
+import { DeskVersions } from "./desk-versions";
 import { Header } from "./details";
+import { useFileLookup } from "./use-file-lookup";
 
 type FileProps = { path: string; read: (source: Source) => Promise<DeskFile> } & (
   | { repo: string; run?: never }
@@ -16,13 +18,14 @@ type FileProps = { path: string; read: (source: Source) => Promise<DeskFile> } &
 );
 
 export function DeskFileScreen(props: FileProps) {
-  const [revision, setRevision] = useState(0);
-  const reload = () => setRevision((n) => n + 1);
-  return <FileView key={JSON.stringify([props.repo, props.run, props.path, revision])} {...props} reload={reload} />;
+  const [{ revision, notice }, setView] = useState({ revision: 0, notice: "" });
+  const reload = (notice = "") => setView(({ revision }) => ({ revision: revision + 1, notice }));
+  return <FileView key={JSON.stringify([props.repo, props.run, props.path, revision])} {...props} reload={reload} notice={notice} />;
 }
 
-function FileView({ path, read, reload }: FileProps & { reload: () => void }) {
+function FileView({ repo, path, read, reload, notice }: FileProps & { reload: (notice?: string) => void; notice: string }) {
   const { store } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
+  const lookup = useFileLookup(repo, path, file);
   useEffect(() => {
     let live = true;
     void read(store.source).then((result) => {
@@ -36,7 +39,9 @@ function FileView({ path, read, reload }: FileProps & { reload: () => void }) {
   return (
     <article class="detail desk-file" data-testid="screen-file">
       <Header title={name} line={file?.ok ? [sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP) : null} />
-      <RetryPreview.Provider value={reload}><FilePreview file={file} name={name} /></RetryPreview.Provider>
+      {notice && <p role="alert">{notice}</p>}
+      {repo && file?.ok && <DeskVersions repo={repo} path={path} file={file} lookup={lookup?.kind === "data" ? lookup.data : undefined} onChanged={reload} />}
+      <RetryPreview.Provider value={() => reload()}><FilePreview file={file} name={name} /></RetryPreview.Provider>
     </article>
   );
 }
