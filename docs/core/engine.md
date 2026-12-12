@@ -30,7 +30,7 @@ Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Each 
 | `ask` | `id`, `call`, `tool`, `arguments`, `tier` (`read\|write\|exec`), `targets?`, `server?` | Gate an engine or MCP tool call; core responds with `verdict`. |
 | `mask` | `id`, `texts`, optional `quote` (`source`, `count`) | Redact engine tool output texts before model sees them (`masked`). With `quote`, the first `count` texts are outside text (a web page, a search result, an MCP tool's answer) and come back inside the core's quoted `<external-data>` block, every line marked (lina#575). |
 | `piece` | `answer` (assistant timestamp ms), `text` | Streaming text delta (`"\n"` between text blocks). |
-| `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed` | Model call usage/timing for every completed, stopped, or failed assistant call. |
+| `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed`, `subagent?` (`true`) | Model call usage/timing for every completed, stopped, or failed assistant call, including each request of a subagent the `task` tool starts (`subagent: true`, no `first_token_ms`). |
 | `read` | `tool`, `call`, `kind` (`file\|web_page\|tool_result`), `source`, (`text` or `sha256`+`bytes`) | File/page/MCP/web_search ground record (`<= 8 MiB` inline text, larger digested). The first one that is not a `file` marks the turn: `talk.turns.outside_tool` and `outside_call` (lina#575). |
 | `settled` | `says`, `outcome` (`completed\|stopped\|failed`), `error?` (`message`, `status?`, `retry_after_ms?`, `model_call?`, `images?`) | Turn finished; reconciles counted `say`/`retry` frames. |
 | `held` | none | Paused cleanly before next top-level model request after `hold`. |
@@ -52,6 +52,8 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"held"}
 {"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
 ```
+
+A subagent's requests are recorded like the session's own: one `public.model_calls` row per `usage` frame, with the turn's model, tied to the turn that started the subagent. A subagent runs at the turn's model and effort, so the row needs no effort of its own. A `usage` frame with `subagent: true` writes that row and nothing else: it does not change the usage stored with the turn, which the next turn's compaction trigger reads, it does not feed the retry state, and it does not count toward the conversation's length.
 
 ### Frames the core sends
 

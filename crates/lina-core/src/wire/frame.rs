@@ -230,6 +230,8 @@ pub struct Usage {
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
     pub failed: bool,
+    #[serde(default)]
+    pub subagent: bool,
 }
 
 /// The first `count` texts of a mask are outside text from `source`: the core quotes them (lina#575).

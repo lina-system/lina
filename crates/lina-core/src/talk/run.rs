@@ -960,9 +960,14 @@ impl<'a> Conversing<'a, '_> {
                         self.keep_reads(host, &line).await;
                         host.ended(&line).await;
                     }
+                    // A subagent's request is spent on this turn, but it says nothing about the turn's own conversation:
+                    // not its retry state, its stored usage, or how long it has grown.
+                    Some(Report::Event(Event::Usage(usage))) if usage.subagent => {
+                        self.record(&usage).await;
+                    }
                     Some(Report::Event(Event::Usage(usage))) => {
                         retries.usage(&usage);
-                        self.usage(&usage).await;
+                        *self.usage = self.record(&usage).await;
                         let window = u64::try_from(self.setup.window).unwrap_or(0);
                         if course == Course::Running
                             && matches!(length, Length::Idle)
@@ -1174,7 +1179,7 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    async fn usage(&mut self, usage: &Usage) {
+    async fn record(&self, usage: &Usage) -> Option<Value> {
         // Zero-token failed calls store no usage so they do not trip the next turn's compaction trigger.
         let object = (prompt_tokens(usage) + usage.output > 0).then(|| gateway(usage));
         let course = model::Course {
@@ -1198,7 +1203,7 @@ impl<'a> Conversing<'a, '_> {
         if let Err(error) = res {
             eprintln!("lina-core: a model call's row is not written: {error}");
         }
-        *self.usage = object;
+        object
     }
 }
 
