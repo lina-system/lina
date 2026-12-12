@@ -59,6 +59,6 @@ Never answered from the record: a `todo_open` the agent marks as another decisio
 
 - **`RESULT.md` format.** Required header lines `result` (`done|blocked`), `stands`, and `next`; optional `title`, `artifacts`, and `needs`; followed by a blank line and notes.
 - **`result: blocked`** marks the run `unverified` (`cause: <end>: the run says it is blocked[, needs <needs>]`).
-- **`TaskKind::Code`.** `blocked` transitions here; `done` waits on Forge checks.
+- **`TaskKind::Code`.** `blocked` transitions here. When the task's repository is an area repository of the core's Forge, the run is verified through its pull request on every commit pass ([storage.md](storage.md#current-storage-layout)): no readable `RESULT.md`, a non-`"exit"` ending or a non-zero exit code -> `unverified`; a failed check hook -> `rejected` (`required check red: <name>`); all check hooks passing -> `proven` (marking the task `done` atomically). A code run in any other repository stays `checking`.
 - **`TaskKind::Other`.** Non-`"exit"` ending, non-zero exit code, or missing/unparseable `RESULT.md` -> `unverified`. `done` with a missing artifact upload -> `rejected`. `done` with all artifacts uploaded -> `proven` (marking the task `done` atomically).
 - **Forge commit.** `crates/lina-core/src/forge.rs` commits `proven`/`accepted` non-code artifacts to `<goal id>/<name>` on the goal's `area` repo (or `inbox`), storing files above 8 MiB as `lina-large-file 1` pointers ([storage.md](storage.md)). `goals::goal_area` moves files byte-for-byte when a goal changes area.
