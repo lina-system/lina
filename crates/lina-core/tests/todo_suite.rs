@@ -2603,7 +2603,7 @@ async fn an_approval_card_or_a_matching_ended_on_its_recommendation_never_reads_
     let pay = ["Pay".to_owned(), "Wait".to_owned()];
     let decide = ["approve".to_owned(), "reject".to_owned()];
     let same = ["Same".to_owned(), "Not the same".to_owned()];
-    let ended = async |new: NewTodo<'_>, approval: bool| {
+    let ended = async |new: NewTodo<'_>, approval: bool, by: Option<EndedBy>| {
         let s = s.clone();
         let read = s
             .shared(async |tx| {
@@ -2613,8 +2613,9 @@ async fn an_approval_card_or_a_matching_ended_on_its_recommendation_never_reads_
                 if approval {
                     goals::todo_approval(tx, todo, &json!({"target": "git push --force"})).await?;
                 }
-                let answer = new.recommend;
-                goals::todo_close(tx, todo, Some(answer), EndedBy::Core, None).await?;
+                if let Some(by) = by {
+                    goals::todo_close(tx, todo, Some(new.recommend), by, None).await?;
+                }
                 Ok(goals::item(tx, todo.0, Duration::ZERO).await?.unwrap())
             })
             .await
@@ -2635,7 +2636,10 @@ async fn an_approval_card_or_a_matching_ended_on_its_recommendation_never_reads_
         ..new_todo(None, None, "Same person?", &same)
     };
     // The gate is answered by the person alone (lina#112), so its card never says it went ahead (lina#709).
-    assert_eq!(ended(question, false).await, true);
-    assert_eq!(ended(approval, true).await, false);
-    assert_eq!(ended(linking, false).await, false);
+    assert_eq!(ended(question, false, Some(EndedBy::Core)).await, true);
+    assert_eq!(ended(approval, true, Some(EndedBy::Core)).await, false);
+    assert_eq!(ended(linking, false, Some(EndedBy::Core)).await, false);
+    // Still open, or answered by the person, it reads false, never null: the contract says a boolean.
+    assert_eq!(ended(question, false, None).await, false);
+    assert_eq!(ended(question, false, Some(EndedBy::Person)).await, false);
 }
