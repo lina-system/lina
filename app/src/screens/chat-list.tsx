@@ -30,7 +30,9 @@ export function NavRow({ to, icon, label, name, count, current, testid, children
 function SearchPalette({ onClose }: { onClose: () => void }) {
   const { model } = useApp(), [text, setText] = useState(""), work = useWorkSearch(text);
   const match = containsText(text.trim().toLowerCase()), rows = sidebarAgents(model).filter((a) => match(a.name.toLowerCase()));
-  const matches = work?.kind === "found" ? work.matches : [];
+  const matches = !text.trim()
+    ? model.agentGoals.flatMap(({ agent, goals }) => goals.map(({ id, title }) => ({ kind: "goal" as const, id, title, agent: agent.id })))
+    : work?.kind === "found" ? work.matches : [];
   useDismiss(true, onClose);
   return createPortal(
     <div class="search-back" data-testid="search-palette" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>

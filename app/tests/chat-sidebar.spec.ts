@@ -75,8 +75,12 @@ test.describe("the chat list", () => {
     await field.pressSequentially("릴리");
     for (const [term, kind, match] of [[null, "goal", "릴리스 노트 정리"], ["Pes", "agent", "Pesk"], ["릴리", "goal", "릴리스 노트 정리"]] as const) {
       if (term) await field.fill(term);
-      await expectCounts([[palette.getByTestId("search-row"), 1]]);
+      const rows = palette.getByTestId("search-row");
+      await expectCounts([[rows, kind === "agent" ? 1 : 5]]);
       await expect(palette.locator(`[data-testid=search-row][data-kind=${kind}]`)).toContainText(match);
+      if (kind === "goal") {
+        await expect(rows).toHaveText([/릴리스 노트 정리/, /릴리스 변경 목록 정리/, /초안을 남김/, /변경마다 한 줄 요약이 빠짐/, /배포를 금요일 오후에 할지 결정 필요/]);
+      }
     }
     await palette.locator("[data-testid=search-row][data-kind=goal]").click();
     await expectCounts([[palette, 0]]);
