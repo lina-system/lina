@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 
 use super::run_skills::{Folder, GatherError, Skills};
+use crate::kits;
 use crate::skills::frontmatter_yaml;
 use crate::wire::frame::Agent;
 
@@ -20,50 +21,6 @@ pub struct Kit {
     pub agents: Vec<Agent>,
     /// The entry skills, then the adapter page that overrides them: the worker prompt carries both.
     pub prompt: String,
-}
-
-#[derive(Deserialize)]
-struct Manifest {
-    skills: Lists,
-}
-
-#[derive(Deserialize)]
-struct Lists {
-    entry: Vec<String>,
-    listed: Listed,
-    on_request: Vec<String>,
-    never: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum All {
-    All,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Listed {
-    /// Every skill folder in the library, so a new skill joins without a manifest edit.
-    All(All),
-    Names(Vec<String>),
-}
-
-impl Lists {
-    /// The one rule for what a run holds, applied to the listed skills and to every skill they call.
-    fn gives(&self, name: &str, requested: &[String]) -> bool {
-        let on = |list: &[String]| list.iter().any(|n| n == name);
-        if on(&self.never) {
-            return false;
-        }
-        if on(&self.on_request) {
-            return on(requested);
-        }
-        match &self.listed {
-            Listed::All(All::All) => true,
-            Listed::Names(names) => on(&self.entry) || on(names),
-        }
-    }
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -104,8 +61,8 @@ static AGENTS: LazyLock<Vec<Agent>> = LazyLock::new(|| {
         .expect("library/kits/code/agent.md is compiled in and checked by the kit tests")
 });
 
-static LISTS: LazyLock<Lists> = LazyLock::new(|| {
-    serde_norway::from_str::<Manifest>(MANIFEST)
+static LISTS: LazyLock<kits::Skills> = LazyLock::new(|| {
+    kits::parse("code", MANIFEST)
         .expect("library/kits/code/manifest.yaml is compiled in and parsed by the kit tests")
         .skills
 });
@@ -113,26 +70,29 @@ static LISTS: LazyLock<Lists> = LazyLock::new(|| {
 /// `named` is the task's `skills`: the gated multi-model skills its brief asks for.
 pub fn code(folder: &Folder, named: &[String]) -> Result<Kit, GatherError> {
     let lists = &*LISTS;
-    if let Some(name) = named.iter().find(|n| lists.never.contains(n)) {
+    if let Some(name) = named
+        .iter()
+        .find(|n| lists.never.iter().any(|v| v.as_str() == n.as_str()))
+    {
         return Err(GatherError::Withheld(name.clone()));
     }
     let wanted: Vec<String> = lists
         .entry
         .iter()
-        .map(String::as_str)
+        .map(kits::Name::as_str)
         .chain(folder.names().filter(|n| lists.gives(n, named)))
         .chain(named.iter().map(String::as_str))
         .map(str::to_owned)
         .collect();
     let skills = folder.gather(&wanted, |name, _| lists.gives(name, named))?;
     let mut prompt = String::new();
-    for name in &lists.entry {
+    for name in lists.entry.iter().map(kits::Name::as_str) {
         let entry = skills
             .skills
             .iter()
-            .find(|s| &s.name == name)
+            .find(|s| s.name == name)
             .and_then(|s| s.files.iter().find(|f| f.path == "SKILL.md"))
-            .ok_or_else(|| GatherError::Missing(name.clone()))?;
+            .ok_or_else(|| GatherError::Missing(name.to_owned()))?;
         prompt.push_str(body(&String::from_utf8_lossy(&entry.content)).trim_end());
         prompt.push_str("\n\n");
     }
@@ -203,7 +163,7 @@ mod tests {
             .skills
             .skills
             .iter()
-            .find(|s| LISTS.entry.contains(&s.name))
+            .find(|s| LISTS.entry.iter().any(|e| e.as_str() == s.name))
             .unwrap();
         let text = String::from_utf8_lossy(
             &entry
@@ -236,12 +196,13 @@ mod tests {
     #[test]
     fn every_name_on_the_kit_lists_is_a_library_skill() {
         let folder = library();
-        let unknown: Vec<&String> = LISTS
+        let unknown: Vec<&str> = LISTS
             .on_request
             .iter()
             .chain(&LISTS.never)
             .chain(&LISTS.entry)
-            .filter(|n| !folder.names().any(|f| f == n.as_str()))
+            .map(kits::Name::as_str)
+            .filter(|n| !folder.names().any(|f| f == *n))
             .collect();
         assert!(
             unknown.is_empty(),
