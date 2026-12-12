@@ -53,6 +53,12 @@ macro_rules! item_select {
                                     'sentence', d.sentence, 'data', d.data, 'origin', d.origin, 'tier', d.tier)
                                 ORDER BY d.decision_id)
                             FROM goals.decisions d WHERE d.goal_id = g.goal_id), '[]'),
+                        'spend', (SELECT json_build_object(
+                            'budget', trim_scale(budget / 1000000)::text,
+                            'used', trim_scale(used / 1000000)::text,
+                            'reserved', trim_scale(reserved / 1000000)::text,
+                            'left', trim_scale((budget - used - reserved) / 1000000)::text,
+                            'results', results) FROM goals.goal_spend WHERE goal_id = g.goal_id),
                         'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
                         'tasks_planned', CASE WHEN n.planned = 0 THEN NULL ELSE n.planned END,
                         'waits', i.waits)

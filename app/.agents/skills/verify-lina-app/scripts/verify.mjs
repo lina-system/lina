@@ -1566,7 +1566,7 @@ const drivers = {
           G6: ring("G6"), G7: ring("G7"), G8: ring("G8"),
           G8status: of("G8").querySelector(".item-card-status > .one-line").innerText.trim(),
           G9: { check: of("G9").querySelector(".item-card-mark").classList.contains("is-done"), size: Math.round(box(of("G9").querySelector(".item-card-mark")).width), struck: style(of("G9").querySelector(".item-card-title")).textDecorationLine, file: of("G9").querySelector(".item-card-file")?.innerText.trim(), divider: `${style(of("G9").querySelector(".item-card-file")).borderTopWidth} ${style(of("G9").querySelector(".item-card-file")).borderTopStyle}` },
-          goalFaces: ["G6", "G7", "G8", "G9"].map((id) => of(id).innerText.replace(/\s+/g, " ").trim()),
+          goalFaces: ["G6", "G7", "G8", "G9"].map((id) => of(id).innerText.replace(of(id).querySelector(".item-card-spend")?.innerText ?? "", "").replace(/\s+/g, " ").trim()),
           chevrons: document.querySelectorAll("[data-testid=agent-talk] .talk-card .disclosure, [data-testid=agent-talk] .talk-card svg.chevron").length,
           timed: faces.filter((face) => /\d+\s*(초|분|시간|일)\s*전|방금|업데이트|소요/.test(face)),
         };
@@ -1577,6 +1577,11 @@ const drivers = {
       check(Math.abs(marks.G7.part - 1 / 3) < 0.01 && marks.G7.stroke === "4px" && marks.G7.colour === marks.agentColour, `the planned goal's ring is ${JSON.stringify(marks.G7)}, the agent's colour ${marks.agentColour}`);
       check(Math.abs(marks.G8.part - 1 / 3) < 0.01 && marks.G8status.startsWith("문제 생김 · "), `the stuck goal keeps its ring ${JSON.stringify(marks.G8)} and reads "${marks.G8status}"`);
       check(marks.G9.check && marks.G9.size === 26 && marks.G9.struck === "line-through" && marks.G9.file === "이사 체크리스트.pdf" && marks.G9.divider === "1px solid", "the done goal is " + JSON.stringify(marks.G9));
+      const spend = card("G7").getByTestId("item-card-spend");
+      check((await spend.textContent()) === "예산 50 · 사용 12 · 남음 38 · 앨범", "missing goal budget or result");
+      const result = spend.getByRole("link", { name: "앨범" });
+      check(await result.getAttribute("href") === "https://example.org/album", "wrong result address");
+      await result.click({ trial: true });
       check(marks.goalFaces.every((face) => !/\d/.test(face.replace(/\.pdf$/, ""))), "a goal's card shows a number: " + JSON.stringify(marks.goalFaces));
       check(marks.chevrons === 0 && marks.timed.length === 0, `chevrons ${marks.chevrons}; faces with a time: ${JSON.stringify(marks.timed)}`);
       return JSON.stringify(marks);

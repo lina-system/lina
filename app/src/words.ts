@@ -37,6 +37,7 @@ export const W = {
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
   byDefault: "기본값", ownerWords: "내 말", todos: "할 일", cards: "작업", runs: "실행", todo: "할 일",
   stoppedCount: (n: number) => `중단됨 ${n}`,
+  spend: (spend: { budget: string; used: string; left: string }) => [`예산 ${spend.budget}`, `사용 ${spend.used}`, `남음 ${spend.left}`].join(SEP),
   fresh: (seconds: number) => `갱신 ${seconds < 5 ? JUST_NOW : `${seconds}초 전`}`,
   connecting: "연결 중", stale: "갱신 지연", offline: "연결 끊김",
   readFailed: (source?: string) => (source ? `읽기 실패: ${source}` : "읽기 실패"),

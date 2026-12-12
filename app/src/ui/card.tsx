@@ -71,6 +71,12 @@ export function ItemCard({ id, docked = false }: { id: string; docked?: boolean 
         </div>
       ) : null}
       {card.rest ? <button type="button" class="item-card-rest" disabled={busy} onClick={() => void actions.choose(id, { rest: "as_recommended" })}>{W.restAsRecommended}</button> : null}
+      {card.spend ? (
+        <div class="item-card-spend" data-testid="item-card-spend">
+          {W.spend(card.spend)}
+          {card.spend.results.map((result, at) => <span key={at}>{SEP}<a href={result.href} target="_blank" rel="noopener noreferrer">{result.label}</a></span>)}
+        </div>
+      ) : null}
       {file ? <button type="button" class="item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}>{file.name}</button> : null}
       <ErrorLine line={actions.cardError(id)} />
     </div>

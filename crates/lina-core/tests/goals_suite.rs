@@ -66,6 +66,8 @@ mod routine;
 mod run_note;
 #[path = "goals_suite/settings.rs"]
 mod settings;
+#[path = "goals_suite/spend.rs"]
+mod spend;
 #[path = "goals_suite/todo.rs"]
 mod todo;
 #[path = "goals_suite/usage_agents.rs"]

@@ -1,0 +1,484 @@
+use crate::helpers::{
+    api_get, api_json, close_todo, db_init, open_goal, shared, start_gated, store,
+};
+use crate::magpie::Magpie;
+use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
+use lina_core::goals::spend::{
+    self, Call, Caps, Charge, Manifest, Outcome, Proposal, Receipt, ResultLink,
+};
+use lina_core::goals::{EndedBy, GoalId, Source, TodoId};
+use lina_core::store::Store;
+use reqwest::Method;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use uuid::Uuid;
+
+const UNIT: i64 = 1_000_000;
+
+struct Fake {
+    manifest: Manifest,
+    starts: AtomicUsize,
+    stops: AtomicUsize,
+    stall: bool,
+    extra: i64,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            manifest: kit(false),
+            starts: AtomicUsize::new(0),
+            stops: AtomicUsize::new(0),
+            stall: false,
+            extra: 0,
+        }
+    }
+}
+
+impl spend::PaidTool for Fake {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+    async fn start(&self, call: &Call<'_>) -> Receipt {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        if self.stall {
+            std::future::pending::<()>().await;
+        }
+        let cost = if call.tool == "free" {
+            0
+        } else {
+            call.units * UNIT + self.extra
+        };
+        Receipt {
+            charge: Charge::Balance {
+                before: 100 * UNIT,
+                after: 100 * UNIT - cost,
+            },
+            results: vec![
+                ResultLink {
+                    label: "album".into(),
+                    url: "https://example.org/album".into(),
+                },
+                ResultLink {
+                    label: "private".into(),
+                    url: "https://example.org/?token=sample".into(),
+                },
+            ],
+        }
+    }
+    async fn stop(&self, _: Uuid) -> Option<Charge> {
+        self.stops.fetch_add(1, Ordering::SeqCst);
+        Some(Charge::Cost(0))
+    }
+}
+
+fn kit(priced: bool) -> Manifest {
+    serde_json::from_value(json!({"paid_tools":[
+        {"tool":"image","service":"photos","kind":"metered","price":{"per_image":UNIT}},
+        {"tool":"unknown","service":"photos","kind":"metered","price":if priced {json!({"per_call":UNIT})} else {json!("unpriced")}},
+        {"tool":"buy","service":"photos","kind":"purchase","price":{"per_call":UNIT}},
+        {"tool":"join","service":"photos","kind":"subscription","price":{"per_call":UNIT}},
+        {"tool":"free","service":"photos","kind":"metered","price":{"per_call":0}}
+    ]})).unwrap()
+}
+
+fn call(goal: GoalId, tool: &str, units: i64) -> Call<'_> {
+    Call {
+        id: Uuid::new_v4(),
+        goal,
+        run: Uuid::new_v4(),
+        tool,
+        units,
+        inputs: [7; 32],
+    }
+}
+
+async fn execute(s: &Store, c: &Call<'_>, f: &Fake) -> Outcome {
+    spend::execute(s, c, Duration::from_secs(2), f)
+        .await
+        .unwrap()
+}
+
+fn waiting(outcome: Outcome) -> TodoId {
+    let Outcome::Waiting(todo) = outcome else {
+        panic!("expected one card, got {outcome:?}")
+    };
+    todo
+}
+
+async fn item(core: &Core, id: Uuid) -> Value {
+    api_get(core, &format!("/goals/items/{id}"))
+        .await
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn answer(core: &Core, todo: TodoId, option: &str) {
+    let (status, body) = api_json(
+        core,
+        Method::POST,
+        &format!("/goals/items/{}/answer", todo.0),
+        Some(OWNER_ADDRESS),
+        Some(&json!({"option":option})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+}
+
+async fn propose(s: &Store, g: GoalId, p: Proposal) -> TodoId {
+    shared(s, async |tx| spend::propose(tx, g, p).await)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn only_the_person_can_raise_a_budget_and_an_approved_call_runs_once_across_restarts() {
+    let db = db_init("spend_budget", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_budget");
+    let s = store(&db, 4).await;
+    let g = open_goal(&s, "alpha", "Album", None).await;
+    let fake = Fake::default();
+    assert!(
+        matches!(execute(&s,&call(g,"undeclared",1),&fake).await,Outcome::Refused(ref msg) if msg.contains("undeclared") && msg.lines().count()==1)
+    );
+    assert_eq!(
+        execute(&s, &call(g, "free", 1), &fake).await,
+        Outcome::Settled(0)
+    );
+    let budget_path = format!("/goals/items/{}/budget", g.0);
+    let proposal = json!({"kind":"goal","estimate":4*UNIT,"budget":5*UNIT});
+    for address in [None, Some(OTHER_ADDRESS)] {
+        assert_eq!(
+            api_json(&core, Method::POST, &budget_path, address, Some(&proposal))
+                .await
+                .0,
+            403
+        );
+    }
+    let (status, first) = api_json(
+        &core,
+        Method::POST,
+        &budget_path,
+        Some(OWNER_ADDRESS),
+        Some(&proposal),
+    )
+    .await;
+    assert_eq!(status, 200, "{first}");
+    let t = TodoId(serde_json::from_value(first["id"].clone()).unwrap());
+    let duplicate = json!({"kind":"goal","estimate":4*UNIT,"budget":99*UNIT});
+    let (_, same) = api_json(
+        &core,
+        Method::POST,
+        &budget_path,
+        Some(OWNER_ADDRESS),
+        Some(&duplicate),
+    )
+    .await;
+    assert_eq!(same["id"], first["id"]);
+    assert_eq!(same["todo"]["approval"], first["todo"]["approval"]);
+    let card = item(&core, t.0).await;
+    assert!(
+        card["todo"]["approval"]["words"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("budget 5. Estimated cost 4")
+    );
+    let path = format!("/goals/items/{}/answer", t.0);
+    for (addr, body) in [
+        (OTHER_ADDRESS, json!({"option":"approve"})),
+        (OWNER_ADDRESS, json!({"text":"approve"})),
+        (OWNER_ADDRESS, json!({"rest":"as_recommended"})),
+    ] {
+        assert_ne!(
+            api_json(&core, Method::POST, &path, Some(addr), Some(&body))
+                .await
+                .0,
+            200
+        );
+    }
+    assert!(!close_todo(&s, t, Some("approve"), EndedBy::Agent(Source::Evidence)).await);
+    assert_eq!(
+        execute(&s, &call(g, "image", 1), &fake).await,
+        Outcome::Waiting(t)
+    );
+    answer(&core, t, "approve").await;
+    let a = call(g, "image", 5);
+    let (x, y) = tokio::join!(execute(&s, &a, &fake), execute(&s, &a, &fake));
+    assert!(matches!(
+        (x, y),
+        (Outcome::Settled(_), Outcome::AlreadyStarted)
+            | (Outcome::AlreadyStarted, Outcome::Settled(_))
+    ));
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 2);
+    let mut b = call(g, "image", 2);
+    let pending = waiting(execute(&s, &b, &fake).await);
+    assert_eq!(
+        waiting(execute(&s, &call(g, "image", 3), &fake).await),
+        pending
+    );
+    let shown = item(&core, pending.0).await;
+    assert!(
+        shown["todo"]["approval"]["target"]
+            .as_str()
+            .unwrap()
+            .contains("Add 2 to this goal only")
+    );
+    answer(&core, pending, "approve").await;
+    assert_eq!(
+        execute(&s, &call(g, "image", 1), &fake).await,
+        Outcome::Busy
+    );
+    drop(core);
+    drop(s);
+    let (core, _) = start_gated(&db, &m, "spend_restart");
+    let s = store(&db, 4).await;
+    b.run = Uuid::new_v4();
+    assert_eq!(execute(&s, &b, &fake).await, Outcome::Settled(2 * UNIT));
+    assert_eq!(execute(&s, &b, &fake).await, Outcome::AlreadyStarted);
+    b.inputs = [8; 32];
+    assert!(matches!(execute(&s, &b, &fake).await, Outcome::Refused(_)));
+    let goal = item(&core, g.0).await;
+    let line = &goal["goal"]["spend"];
+    assert_eq!(line["budget"], "7");
+    assert_eq!(line["used"], "7");
+    assert_eq!(line["left"], "0");
+    assert_eq!(line["results"].as_array().unwrap().len(), 3);
+    assert!(!line.to_string().contains("token"));
+    let count:i64=shared(&s,async |tx|Ok(tx.query_one("SELECT count(*) FROM goals.paid_calls WHERE balance_before - balance_after = actual AND estimate = actual",&[]).await?.get(0))).await;
+    assert_eq!(count, 3);
+    assert_ne!(
+        waiting(execute(&s, &call(g, "image", 1), &fake).await),
+        pending
+    );
+}
+
+#[tokio::test]
+async fn a_missing_price_is_not_a_grant_and_purchases_and_subscriptions_ask_each_time() {
+    let db = db_init("spend_floor", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_floor");
+    let s = store(&db, 3).await;
+    let g = open_goal(&s, "alpha", "Album", None).await;
+    let mut fake = Fake::default();
+    let budget = propose(
+        &s,
+        g,
+        Proposal::Goal {
+            budget: spend::DEFAULT_BUDGET,
+            estimate: 3 * UNIT,
+        },
+    )
+    .await;
+    answer(&core, budget, "approve").await;
+    let c = call(g, "unknown", 1);
+    let t = waiting(execute(&s, &c, &fake).await);
+    assert_eq!(item(&core, t.0).await["todo"]["options"], json!(["reject"]));
+    fake.manifest = kit(true);
+    assert_eq!(
+        waiting(
+            spend::execute(&s, &c, Duration::from_secs(1), &fake)
+                .await
+                .unwrap()
+        ),
+        t
+    );
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
+    answer(&core, t, "approve").await;
+    assert_eq!(
+        spend::execute(&s, &c, Duration::from_secs(1), &fake)
+            .await
+            .unwrap(),
+        Outcome::Settled(UNIT)
+    );
+    for name in ["buy", "join"] {
+        let c = call(g, name, 1);
+        let t = waiting(execute(&s, &c, &fake).await);
+        answer(&core, t, "approve").await;
+        assert_eq!(execute(&s, &c, &fake).await, Outcome::Settled(UNIT));
+        assert_eq!(execute(&s, &c, &fake).await, Outcome::AlreadyStarted);
+        let again = call(g, name, 1);
+        let t = waiting(execute(&s, &again, &fake).await);
+        answer(&core, t, "reject").await;
+        assert!(matches!(
+            execute(&s, &again, &fake).await,
+            Outcome::Refused(_)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn day_and_month_are_shared_and_a_one_call_exception_does_not_raise_them() {
+    let db = db_init("spend_caps", &["alpha", "beta"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_caps");
+    let s = store(&db, 4).await;
+    let a = open_goal(&s, "alpha", "First", None).await;
+    let b = open_goal(&s, "beta", "Second", None).await;
+    let fake = Fake::default();
+    let standing = propose(
+        &s,
+        a,
+        Proposal::Standing {
+            service: "photos".into(),
+            monthly: 10 * UNIT,
+        },
+    )
+    .await;
+    answer(&core, standing, "approve").await;
+    for (day, month) in [(1, 20), (20, 2)] {
+        let caps = propose(
+            &s,
+            a,
+            Proposal::Caps(Caps {
+                day: day * UNIT,
+                month: month * UNIT,
+                ..Caps::default()
+            }),
+        )
+        .await;
+        answer(&core, caps, "approve").await;
+        if day == 1 {
+            assert_eq!(
+                execute(&s, &call(a, "image", 1), &fake).await,
+                Outcome::Settled(UNIT)
+            );
+        }
+        let c = call(b, "image", 1);
+        let t = waiting(execute(&s, &c, &fake).await);
+        answer(&core, t, "approve").await;
+        assert_eq!(execute(&s, &c, &fake).await, Outcome::Settled(UNIT));
+        let again = waiting(execute(&s, &call(a, "image", 1), &fake).await);
+        answer(&core, again, "reject").await;
+    }
+}
+
+#[tokio::test]
+async fn a_stall_stops_the_adapter_and_an_overrun_stops_the_goal_once() {
+    let db = db_init("spend_pause", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_pause");
+    let s = store(&db, 3).await;
+    for stall in [true, false] {
+        let g = open_goal(&s, "alpha", if stall { "Stall" } else { "Overrun" }, None).await;
+        let t = propose(
+            &s,
+            g,
+            Proposal::Goal {
+                budget: 10 * UNIT,
+                estimate: UNIT,
+            },
+        )
+        .await;
+        answer(&core, t, "approve").await;
+        let fake = Fake {
+            stall,
+            extra: UNIT,
+            ..Fake::default()
+        };
+        let c = call(g, "image", 1);
+        let outcome = spend::execute(&s, &c, Duration::from_millis(60), &fake)
+            .await
+            .unwrap();
+        let Outcome::Paused(review) = outcome else {
+            panic!("expected review, got {outcome:?}")
+        };
+        assert_eq!(execute(&s, &c, &fake).await, Outcome::AlreadyStarted);
+        assert_eq!(
+            execute(&s, &call(g, "image", 1), &fake).await,
+            Outcome::Waiting(review)
+        );
+        assert!(
+            spend::recover(&s, "photos", &fake)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(fake.stops.load(Ordering::SeqCst), usize::from(stall));
+        let state: String = shared(&s, async |tx| {
+            Ok(tx
+                .query_one("SELECT state FROM goals.goals WHERE goal_id=$1", &[&g.0])
+                .await?
+                .get(0))
+        })
+        .await;
+        assert_eq!(state, "stopped");
+    }
+}
+
+#[tokio::test]
+async fn a_lost_caller_cannot_free_the_reservation_or_restart_the_tool() {
+    let db = db_init("spend_interrupted", &["alpha", "beta"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_interrupted");
+    let s = store(&db, 4).await;
+    let g = open_goal(&s, "alpha", "First", None).await;
+    let other = open_goal(&s, "beta", "Second", None).await;
+    let caps = propose(
+        &s,
+        g,
+        Proposal::Caps(Caps {
+            day: UNIT,
+            ..Caps::default()
+        }),
+    )
+    .await;
+    answer(&core, caps, "approve").await;
+    let budget = propose(
+        &s,
+        g,
+        Proposal::Standing {
+            service: "photos".into(),
+            monthly: 10 * UNIT,
+        },
+    )
+    .await;
+    answer(&core, budget, "approve").await;
+    let fake = Fake {
+        stall: true,
+        ..Fake::default()
+    };
+    let c = call(g, "image", 1);
+    {
+        let running = execute(&s, &c, &fake);
+        tokio::pin!(running);
+        tokio::select! {
+            result = &mut running => panic!("unexpected result {result:?}"),
+            () = async {while fake.starts.load(Ordering::SeqCst)==0 {tokio::task::yield_now().await;}} => {}
+        }
+    }
+    assert_eq!(item(&core, g.0).await["goal"]["spend"]["reserved"], "1");
+    assert_eq!(execute(&s, &c, &fake).await, Outcome::AlreadyStarted);
+    let t = waiting(execute(&s, &call(other, "image", 1), &fake).await);
+    assert!(
+        item(&core, t.0).await["todo"]["approval"]["target"]
+            .as_str()
+            .unwrap()
+            .contains("today 0")
+    );
+    shared(&s, async |tx| {
+        tx.execute(
+            "UPDATE goals.paid_calls SET deadline = clock_timestamp() WHERE call_id=$1",
+            &[&c.id],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    drop(s);
+    let s = store(&db, 2).await;
+    assert!(matches!(
+        &spend::recover(&s, "photos", &fake).await.unwrap()[..],
+        [Outcome::Paused(_)]
+    ));
+    assert!(
+        spend::recover(&s, "photos", &fake)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.stops.load(Ordering::SeqCst), 1);
+}

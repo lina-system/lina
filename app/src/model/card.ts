@@ -5,6 +5,20 @@ import { READING_WORD, SEP, W } from "../words";
 import { endable, ownTodo } from "./items";
 import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
 
+export interface Spend { readonly budget: string; readonly used: string; readonly left: string; readonly results: readonly { readonly label: string; readonly href: string }[] }
+
+const httpsHref = (url: string): string | null => {
+  try {
+    const { protocol, username, password, href } = new URL(url);
+    return protocol === "https:" && !username && !password ? href : null;
+  } catch {
+    return null;
+  }
+};
+
+const spendOf = ({ goal }: GoalItem): Spend | null =>
+  goal.spend ? { budget: goal.spend.budget, used: goal.spend.used, left: goal.spend.left, results: goal.spend.results.flatMap(({ label, url }) => { const href = httpsHref(url); return href ? [{ label, href }] : []; }) } : null;
+
 export type GoalCounts = Pick<GoalItem["goal"], "tasks_verified" | "tasks_planned">;
 export const goalCounts = (goal: GoalItem): GoalCounts => ({ tasks_verified: goal.goal.tasks_verified, tasks_planned: goal.goal.tasks_planned });
 const OWN_PICTURE = /^(data:image\/|\/(?![/\\]))/;
@@ -43,6 +57,7 @@ export interface Card {
   readonly id: string; readonly mark: Mark; readonly title: string; readonly struck: boolean; readonly agent: string;
   readonly status: string; readonly folded: boolean; readonly options: readonly CardOption[]; readonly pictures: boolean;
   readonly rest: boolean; readonly approval: { readonly line: string | null; readonly code: boolean; readonly wraps: boolean } | null; readonly file: ResultFile | null;
+  readonly spend: Spend | null;
 }
 
 export interface CardContext { readonly rows: readonly Item[]; readonly names: ReadonlyMap<string, string>; readonly today: string; readonly ticked: boolean }
@@ -51,14 +66,15 @@ const closed = (item: Item) => item.state === "done" || item.state === "dropped"
 
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
-  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: null };
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: null, spend: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
-    if (item.state === "done") return { ...card, struck: true, file: resultFile(item, context.rows) };
+    const spend = spendOf(item);
+    if (item.state === "done") return { ...card, struck: true, file: resultFile(item, context.rows), spend };
     const { tasks_verified: verified, tasks_planned: planned } = goalCounts(item);
     const part = verified !== null && planned ? Math.min(1, verified / planned) : 0;
     const status = item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.state === "not_started" ? READING_WORD.ceiling : item.line;
-    return { ...card, mark: { kind: "ring", part }, status };
+    return { ...card, mark: { kind: "ring", part }, status, spend };
   }
   if (ownTodo(item)) {
     const done = closed(item);

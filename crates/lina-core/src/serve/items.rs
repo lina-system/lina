@@ -88,6 +88,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/agents", get(agents))
         .route("/goals/items", get(list).post(add))
         .route("/goals/items/{id}", get(one))
+        .route("/goals/items/{id}/budget", post(budget))
         .route("/goals/items/{id}/answer", post(answer))
         .route("/goals/items/{id}/done", post(done))
         .route("/goals/items/{id}/title", post(title))
@@ -297,9 +298,37 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
     Ok((StatusCode::CREATED, Json(item)).into_response())
 }
 
+async fn budget(
+    State(app): AppState,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> JsonRes<Item> {
+    let goal = GoalId(parse_uuid(&id, unknown_item)?);
+    let proposal = serde_json::from_slice(&body).map_err(|_| {
+        Refusal::bad_request(
+            "invalid_budget",
+            "Supply a goal budget, a standing budget or spending limits.",
+        )
+    })?;
+    let card = app
+        .shared(async |tx| {
+            let Some(todo) = goals::spend::propose(tx, goal, proposal).await? else {
+                return Ok(Err(Refusal::conflict(
+                    "budget_unavailable",
+                    "The goal cannot accept this budget.",
+                )));
+            };
+            Ok(Ok(load_item(tx, todo.0, app.hold).await?))
+        })
+        .await??;
+    Ok(Json(card))
+}
+
 async fn answer(
     State(app): AppState,
     client: Client,
+    device: Option<Device>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> JsonRes {
@@ -335,10 +364,21 @@ async fn answer(
         },
     };
     let todo = TodoId(id);
-    if let Some(keeper) = app
-        .shared(async |tx| goals::todo_keeper(tx, todo).await)
-        .await?
-    {
+    let (keeper, spend) = app
+        .shared(async |tx| {
+            let keeper = goals::todo_keeper(tx, todo).await?;
+            let spend = goals::spend::is_card(tx, todo).await?;
+            Ok((keeper, spend))
+        })
+        .await?;
+    if spend && device.is_none() {
+        return Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "not_owner_device",
+            "Only an owner device can answer a spending request.",
+        ));
+    }
+    if let Some(keeper) = keeper.filter(|_| !spend) {
         return answer_todo(&app, todo, given, &keeper, client).await;
     }
     let items = app
@@ -347,6 +387,9 @@ async fn answer(
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
+            if spend && todos.contains(&todo) {
+                goals::spend::answered(tx, todo).await?;
+            }
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })
         .await??;
