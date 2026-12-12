@@ -1,5 +1,5 @@
 use super::*;
-use lina_core::calculate::rerun;
+use lina_core::calculate::{Comparison, parse_quantity, rerun};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -155,6 +155,34 @@ async fn a_chained_calculation_keeps_each_source_and_loses_an_invalid_span() {
     );
     assert!(!note.read_at.is_empty() && !report.read_at.is_empty());
     assert_eq!(calc.inputs[1].sources, [note.clone()]);
+    assert_eq!(
+        calc.compare_printed(&parse_quantity("4", "").unwrap()),
+        Some(Comparison::Matched)
+    );
+    for edited in ["value = '31'", "value = '32', unit = 'EUR'"] {
+        db_batch(
+            &db,
+            &format!("UPDATE talk.calculations SET {edited} WHERE row_id = 1"),
+        )
+        .await;
+        assert!(
+            rerun(&store, &agent, turn, "calc:2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    db_batch(
+        &db,
+        "UPDATE talk.calculations SET value = '32', unit = 'USD' WHERE row_id = 1",
+    )
+    .await;
+    assert!(
+        rerun(&store, &agent, turn, "calc:2")
+            .await
+            .unwrap()
+            .is_some()
+    );
     db_batch(&db, "UPDATE memory.spans SET sha256 = repeat('0', 64)").await;
     assert!(
         rerun(&store, &agent, turn, "calc:2")

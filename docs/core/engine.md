@@ -133,7 +133,7 @@ Use the `calculate` host tool for every figure you compute in a conversation or 
 
 Use `message:current` for the person's latest message, `tool:<call_id>` for a tool result, `span:<id>` for a checked passage, or `calc:<row_id>` for an earlier calculation. The core resolves the message to its stored ID. It checks the agent and turn and rejects missing links. Each input keeps the publication date, inclusive period and read time of each original source. Unknown dates stay empty. An earlier calculation contributes its underlying sources.
 
-The core converts Korean scales to the base unit and rounds the final decimal to eight places, with ties away from zero. For example, `1.20` in `억원` means `120000000` in `원`. Its last printed digit stands for `1000000` in `원`.
+The core converts Korean scales to the base unit. It stores and displays a decimal rounded to eight places, with ties away from zero. `Calculation::compare_printed` checks the exact result against half a unit of the last printed digit. Both endpoints count. A later call can use a previous result only if the stored value and unit agree with a fresh calculation. For example, `1.20` in `억원` means `120000000` in `원`. Its last printed digit stands for `1000000` in `원`.
 
 A successful call writes one `talk.calculations` row and returns `value`, `unit`, `display` and `link`. Put the link after the figure, as in `10% [calc:1]`. `calculate::rerun` checks the links again and computes the figure from the saved operation and inputs. It returns no figure if a link is no longer valid. A calculation can use up to 64 inputs across the whole chain.
 

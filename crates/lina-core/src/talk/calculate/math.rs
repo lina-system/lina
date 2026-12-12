@@ -188,10 +188,97 @@ pub fn parse_quantity(value: &str, unit: &str) -> Result<Quantity, &'static str>
     })
 }
 
-fn rounded(numerator: BigInt, denominator: BigInt) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    Matched,
+    Rounded,
+    DifferentUnit,
+    OutsideTolerance,
+}
+
+#[derive(Debug)]
+pub(super) enum Exact {
+    Fraction(BigInt, BigInt),
+    Growth {
+        old: BigInt,
+        new: BigInt,
+        years: u32,
+    },
+}
+
+impl Exact {
+    pub(super) fn display_value(&self) -> String {
+        match self {
+            Self::Fraction(numerator, denominator) => rounded(numerator, denominator),
+            Self::Growth { old, new, years } => rounded_growth(old, new, *years),
+        }
+    }
+
+    fn compare_to(&self, point: &BigInt, scale: &BigInt) -> Ordering {
+        match self {
+            Self::Fraction(n, d) => {
+                let order = (n * scale).cmp(&(point * d));
+                if d.sign() == Sign::Minus {
+                    order.reverse()
+                } else {
+                    order
+                }
+            }
+            Self::Growth { old, new, years } => {
+                let base = scale * 100u32;
+                let factor = &base + point;
+                if factor.sign() != Sign::Plus {
+                    return Ordering::Greater;
+                }
+                (new * base.pow(*years)).cmp(&(old * factor.pow(*years)))
+            }
+        }
+    }
+
+    pub(super) fn compare_printed(&self, unit: &str, answer: &Quantity) -> Option<Comparison> {
+        use Comparison::*;
+        if unit != answer.unit && !(unit == "ratio" && answer.unit.is_empty()) {
+            return Some(DifferentUnit);
+        }
+        let amount = normalized(&answer.value)?;
+        let step = normalized(&answer.step)?;
+        if step.sign() != Sign::Plus {
+            return None;
+        }
+        let scale = power(MAX_FRACTION_DIGITS);
+        let order = self.compare_to(&amount, &scale);
+        if order == Ordering::Equal {
+            return Some(Matched);
+        }
+        let edge = if order == Ordering::Greater {
+            amount * 2 + step
+        } else {
+            amount * 2 - step
+        };
+        Some(if self.compare_to(&edge, &(scale * 2)) == order {
+            OutsideTolerance
+        } else {
+            Rounded
+        })
+    }
+}
+
+fn normalized(text: &str) -> Option<BigInt> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    if text.len() > MAX_VALUE_BYTES
+        || fraction.len() > MAX_FRACTION_DIGITS
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let value: BigInt = format!("{whole}{fraction}").parse().ok()?;
+    Some(value * power(MAX_FRACTION_DIGITS - fraction.len()))
+}
+
+fn rounded(numerator: &BigInt, denominator: &BigInt) -> String {
     let scaled = numerator * power(OUTPUT_SCALE);
-    let mut result = &scaled / &denominator;
-    if (&scaled % &denominator).magnitude() * 2u32 >= *denominator.magnitude() {
+    let mut result = &scaled / denominator;
+    if (&scaled % denominator).magnitude() * 2u32 >= *denominator.magnitude() {
         result += if scaled.sign() == denominator.sign() {
             1
         } else {
@@ -201,7 +288,7 @@ fn rounded(numerator: BigInt, denominator: BigInt) -> String {
     decimal(&result, OUTPUT_SCALE)
 }
 
-fn cagr(old: &BigInt, new: &BigInt, inputs: &[Input]) -> Result<String, &'static str> {
+fn cagr(old: &BigInt, new: &BigInt, inputs: &[Input]) -> Result<Exact, &'static str> {
     let year = |input: &Input| {
         let year = input.period.trim();
         if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) {
@@ -216,6 +303,14 @@ fn cagr(old: &BigInt, new: &BigInt, inputs: &[Input]) -> Result<String, &'static
     if old.sign() != Sign::Plus || new.sign() != Sign::Plus {
         return Err("CAGR needs positive values.");
     }
+    Ok(Exact::Growth {
+        old: old.clone(),
+        new: new.clone(),
+        years,
+    })
+}
+
+fn rounded_growth(old: &BigInt, new: &BigInt, years: u32) -> String {
     let one = power(OUTPUT_SCALE + 2);
     let floor = (new * one.pow(years) / old).nth_root(years);
     let midpoint = (&floor * 2u32 + 1u32).pow(years) * old;
@@ -226,13 +321,14 @@ fn cagr(old: &BigInt, new: &BigInt, inputs: &[Input]) -> Result<String, &'static
         Ordering::Equal if lower_percent.sign() != Sign::Minus => lower_percent + 1,
         _ => lower_percent,
     };
-    Ok(decimal(&rounded_percent, OUTPUT_SCALE))
+    decimal(&rounded_percent, OUTPUT_SCALE)
 }
 
 pub(super) fn evaluate(
     operation: Operation,
     inputs: &[Input],
-) -> Result<(String, String), &'static str> {
+) -> Result<(Exact, String), &'static str> {
+    use Exact::Fraction;
     use Operation::*;
     if !(2..=MAX_INPUTS).contains(&inputs.len()) {
         return Err("Give 2 to 64 inputs.");
@@ -249,15 +345,17 @@ pub(super) fn evaluate(
     let scale = power(MAX_FRACTION_DIGITS);
     let values = amounts.iter().map(|a| &a.scaled).collect::<Vec<_>>();
     let (value, unit) = match (operation, values.as_slice()) {
-        (Sum, all) => (rounded(all.iter().copied().sum(), scale), unit.as_str()),
+        (Sum, all) => (Fraction(all.iter().copied().sum(), scale), unit.as_str()),
         (Average | MovingAverage, all) => (
-            rounded(all.iter().copied().sum(), scale * all.len()),
+            Fraction(all.iter().copied().sum(), scale * all.len()),
             unit.as_str(),
         ),
-        (Difference, &[a, b]) => (rounded(a - b, scale), unit.as_str()),
-        (Ratio, &[a, b]) if b.sign() != Sign::NoSign => (rounded(a.clone(), b.clone()), "ratio"),
-        (Share | Margin, &[a, b]) if b.sign() == Sign::Plus => (rounded(a * 100, b.clone()), "%"),
-        (GrowthRate, &[a, b]) if a.sign() == Sign::Plus => (rounded((b - a) * 100, a.clone()), "%"),
+        (Difference, &[a, b]) => (Fraction(a - b, scale), unit.as_str()),
+        (Ratio, &[a, b]) if b.sign() != Sign::NoSign => (Fraction(a.clone(), b.clone()), "ratio"),
+        (Share | Margin, &[a, b]) if b.sign() == Sign::Plus => (Fraction(a * 100, b.clone()), "%"),
+        (GrowthRate, &[a, b]) if a.sign() == Sign::Plus => {
+            (Fraction((b - a) * 100, a.clone()), "%")
+        }
         (Cagr, &[a, b]) => (cagr(a, b, inputs)?, "%"),
         (DiscountedCashFlow, [rate, flows @ ..]) if amounts[0].unit == "%" => {
             let base = &scale * 100u32;
@@ -272,7 +370,7 @@ pub(super) fn evaluate(
                 total = total * &factor + *flow * &weight;
             }
             (
-                rounded(total, scale * factor.pow(flows.len() as u32)),
+                Fraction(total, scale * factor.pow(flows.len() as u32)),
                 unit.as_str(),
             )
         }

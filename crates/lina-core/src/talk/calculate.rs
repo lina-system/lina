@@ -4,7 +4,7 @@ pub use crate::memory::source_times::Source;
 use crate::memory::source_times::{self, Origin};
 use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction};
-pub use math::{Operation, Quantity, format_quantity, parse_quantity};
+pub use math::{Comparison, Operation, Quantity, format_quantity, parse_quantity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -34,9 +34,16 @@ pub struct Calculation {
     pub inputs: Vec<Input>,
     pub value: String,
     pub unit: String,
+    exact: math::Exact,
 }
 
-const LOAD: &str = "SELECT jsonb_build_object('operation', operation, 'inputs', inputs)
+impl Calculation {
+    pub fn compare_printed(&self, printed: &Quantity) -> Option<Comparison> {
+        self.exact.compare_printed(&self.unit, printed)
+    }
+}
+
+const LOAD: &str = "SELECT jsonb_build_object('operation', operation, 'inputs', inputs), value, unit
     FROM talk.calculations WHERE turn_id = $1 AND row_id = $2 AND agent_id = public.lina_current_agent()";
 const SAVE: &str = "INSERT INTO talk.calculations (agent_id, turn_id, operation, inputs, value, unit)
     VALUES (public.lina_current_agent(), $1, $2::jsonb->>'operation', $2::jsonb->'inputs', $3, $4) RETURNING row_id";
@@ -60,7 +67,7 @@ pub(crate) async fn record(
     turn: Uuid,
     mut call: Call,
 ) -> Result<Result<Calculation, &'static str>, StoreError> {
-    let (value, unit) = match math::evaluate(call.operation, &call.inputs) {
+    let (exact, unit) = match math::evaluate(call.operation, &call.inputs) {
         Ok(result) => result,
         Err(reason) => return Ok(Err(reason)),
     };
@@ -90,6 +97,7 @@ pub(crate) async fn record(
             "Use a link from this turn for each input and the exact result for a previous calculation.",
         ));
     }
+    let value = exact.display_value();
     let id: i64 = tx
         .query_one(SAVE, &[&turn, &json!(&call), &value, &unit])
         .await?
@@ -100,6 +108,7 @@ pub(crate) async fn record(
         inputs: call.inputs,
         value,
         unit,
+        exact,
     }))
 }
 
@@ -116,7 +125,7 @@ pub async fn rerun(
                 turn,
                 remaining: math::MAX_INPUTS,
             }
-            .load(link)
+            .load(link, None)
             .await
         })
         .await
@@ -129,7 +138,11 @@ struct Run<'a, 'b> {
 }
 
 impl Run<'_, '_> {
-    async fn load(&mut self, link: &str) -> Result<Option<Calculation>, StoreError> {
+    async fn load(
+        &mut self,
+        link: &str,
+        operand: Option<&Input>,
+    ) -> Result<Option<Calculation>, StoreError> {
         let Some(id) = link.strip_prefix("calc:").and_then(positive) else {
             return Ok(None);
         };
@@ -142,15 +155,29 @@ impl Run<'_, '_> {
         if !self.resolve(&mut call.inputs, true).await? {
             return Ok(None);
         }
-        let Ok((value, unit)) = math::evaluate(call.operation, &call.inputs) else {
+        let Ok((exact, unit)) = math::evaluate(call.operation, &call.inputs) else {
             return Ok(None);
         };
+        let value = exact.display_value();
+        if let Some(input) = operand {
+            let Ok(q) = parse_quantity(&input.value, &input.unit) else {
+                return Ok(None);
+            };
+            if row.get::<_, &str>(1) != value
+                || row.get::<_, &str>(2) != unit
+                || q.value != value
+                || q.unit != unit
+            {
+                return Ok(None);
+            }
+        }
         Ok(Some(Calculation {
             link: link.to_owned(),
             operation: call.operation,
             inputs: call.inputs,
             value,
             unit,
+            exact,
         }))
     }
 
@@ -199,15 +226,10 @@ impl Run<'_, '_> {
                     sources
                 }
                 "calc" => {
-                    let Some(previous) = Box::pin(self.load(&input.link)).await? else {
+                    let Some(previous) = Box::pin(self.load(&input.link, Some(input))).await?
+                    else {
                         return Ok(false);
                     };
-                    let Ok(q) = parse_quantity(&input.value, &input.unit) else {
-                        return Ok(false);
-                    };
-                    if (q.value, q.unit) != (previous.value, previous.unit) {
-                        return Ok(false);
-                    }
                     previous
                         .inputs
                         .into_iter()

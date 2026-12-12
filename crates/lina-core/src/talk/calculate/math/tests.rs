@@ -133,8 +133,9 @@ fn the_same_fixed_inputs_produce_the_same_value_and_unit_on_every_run() {
         ),
     ] {
         for _ in 0..2 {
+            let (exact, base) = evaluate(op, &inputs).unwrap();
             assert_eq!(
-                evaluate(op, &inputs).unwrap(),
+                (exact.display_value(), base),
                 (value.to_owned(), unit.to_owned()),
                 "{op:?}"
             );
@@ -165,4 +166,70 @@ fn invalid_operations_and_units_give_no_result() {
         assert!(evaluate(op, &inputs).is_err(), "{op:?}");
     }
     assert!(serde_json::from_str::<Operation>("\"multiply\"").is_err());
+}
+
+#[test]
+fn the_half_step_applies_to_the_exact_result_before_display_rounding() {
+    use Comparison::*;
+    for (raw, unit, display, written, expected) in [
+        ("1.25", "%", "1.25", "1.2%", Rounded),
+        ("1.250000004", "%", "1.25", "1.2%", OutsideTolerance),
+        ("-1.25", "%", "-1.25", "-1.2%", Rounded),
+        ("-1.250000004", "%", "-1.25", "-1.2%", OutsideTolerance),
+        ("0.000000005", "%", "0.00000001", "0.00000000%", Rounded),
+        ("-0.000000005", "%", "-0.00000001", "0.00000000%", Rounded),
+        (
+            "0.000000005001",
+            "%",
+            "0.00000001",
+            "0.00000000%",
+            OutsideTolerance,
+        ),
+        (
+            "-0.000000005001",
+            "%",
+            "-0.00000001",
+            "0.00000000%",
+            OutsideTolerance,
+        ),
+        (
+            "0.000000000004",
+            "%",
+            "0",
+            "0.000000000000%",
+            OutsideTolerance,
+        ),
+        ("125000000", "원", "125000000", "1.2억원", Rounded),
+        (
+            "125000000.000000004",
+            "원",
+            "125000000",
+            "1.2억원",
+            OutsideTolerance,
+        ),
+        ("120000000", "원", "120000000", "1.20억원", Matched),
+        ("1", "원", "1", "1%", DifferentUnit),
+    ] {
+        let (exact, base) =
+            evaluate(Sum, &[input(raw, unit, "2024"), input("0", unit, "2024")]).unwrap();
+        assert_eq!(exact.display_value(), display);
+        assert_eq!(
+            exact.compare_printed(&base, &parse_quantity(written, "").unwrap()),
+            Some(expected),
+            "{raw} vs {written}"
+        );
+    }
+    for (new, written, expected) in [
+        ("1.02515625", "1.2", Rounded),
+        ("1.025156250001", "1.2", OutsideTolerance),
+        ("0.97515625", "-1.2", Rounded),
+        ("0.975156249999", "-1.2", OutsideTolerance),
+    ] {
+        let (exact, unit) =
+            evaluate(Cagr, &[input("1", "원", "2022"), input(new, "원", "2024")]).unwrap();
+        assert_eq!(
+            exact.compare_printed(&unit, &parse_quantity(written, "%").unwrap()),
+            Some(expected)
+        );
+    }
 }
