@@ -37,6 +37,7 @@ use lina_core::goals::{
     self, Check, End, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, StartedBy, TaskId,
     TaskKind, TodoId,
 };
+use lina_core::nodes;
 use lina_core::store::{AgentId, Store};
 use magpie::{Magpie, Reply};
 use reqwest::{Method, RequestBuilder, header::HeaderMap};
@@ -50,16 +51,15 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
-const FILES: [(&str, &str); 6] = [
-    ("board", include_str!("../../../docs/api/board-client.yaml")),
-    ("desk", include_str!("../../../docs/api/desk-client.yaml")),
-    ("push", include_str!("../../../docs/api/push-client.yaml")),
+const FILES: [(&str, &str); 5] = [
+    ("talk", include_str!("../../../docs/api/talk.yaml")),
+    ("goals", include_str!("../../../docs/api/goals.yaml")),
+    ("world", include_str!("../../../docs/api/world.yaml")),
     (
-        "settings",
-        include_str!("../../../docs/api/settings-client.yaml"),
+        "permissions",
+        include_str!("../../../docs/api/permissions.yaml"),
     ),
-    ("talk", include_str!("../../../docs/api/talk-client.yaml")),
-    ("work", include_str!("../../../docs/api/goals-client.yaml")),
+    ("platform", include_str!("../../../docs/api/platform.yaml")),
 ];
 const NO_ITEM: &str = "00000000-0000-4000-8000-000000000000";
 const WAIT: Duration = Duration::from_secs(10);
@@ -365,15 +365,15 @@ async fn ask(
 }
 #[allow(dead_code)]
 fn facts_with(
-    os: goals::Os,
+    os: nodes::Os,
     gpus: &[(u32, u64)],
     slots: u32,
     gpu_slots: u32,
     steady: bool,
     fast_link: bool,
-) -> goals::Facts {
-    let gpus = mapv(gpus, |&(index, memory)| goals::Gpu { index, memory });
-    seq! { goals::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new() } }
+) -> nodes::Facts {
+    let gpus = mapv(gpus, |&(index, memory)| nodes::Gpu { index, memory });
+    seq! { nodes::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new() } }
 }
 #[allow(dead_code)]
 async fn join_machine(
@@ -382,10 +382,10 @@ async fn join_machine(
     code: &str,
     token: &str,
     tools: &[&str],
-    facts: goals::Facts,
-) -> goals::MachineId {
+    facts: nodes::Facts,
+) -> nodes::MachineId {
     let tools = mapv(tools, |t| (*t).to_owned());
-    sh! { s, |tx| let m = goals::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?.unwrap(); goals::machine_join(tx, code, token).await?.unwrap(); goals::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
+    sh! { s, |tx| let m = nodes::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?.unwrap(); nodes::machine_join(tx, code, token).await?.unwrap(); nodes::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
 }
 #[allow(dead_code)]
 async fn queue_run(s: &Store, task_id: TaskId, tool: Option<&str>) -> goals::RunId {
@@ -394,7 +394,7 @@ async fn queue_run(s: &Store, task_id: TaskId, tool: Option<&str>) -> goals::Run
 #[allow(dead_code)]
 async fn claim_run(
     s: &Store,
-    m: goals::MachineId,
+    m: nodes::MachineId,
     tools: &[&str],
     gpus: &[u32],
     lease: Duration,
@@ -524,12 +524,12 @@ async fn a_goal_and_its_tasks_read_as_items_and_an_unchanged_read_is_304() {
 fn goal_missing_the_counts_fails(item: &Value) {
     let mut broken = item.clone();
     let g = broken.get_mut("goal").unwrap().as_object_mut().unwrap();
-    let resp = declared("work", "GET /goals/items/{id}", 200).unwrap();
+    let resp = declared("goals", "GET /goals/items/{id}", 200).unwrap();
     let mut s = resp["content"]["application/json"]["schema"]
         .as_object()
         .unwrap()
         .clone();
-    seq! { assert!(g.remove("tasks_verified").is_some() && g.remove("tasks_planned").is_some()); s.insert("components".into(), contract("work")["components"].clone()); assert!(jsonschema::draft7::new(&Value::Object(s)).unwrap().validate(&broken).is_err()); }
+    seq! { assert!(g.remove("tasks_verified").is_some() && g.remove("tasks_planned").is_some()); s.insert("components".into(), contract("goals")["components"].clone()); assert!(jsonschema::draft7::new(&Value::Object(s)).unwrap().validate(&broken).is_err()); }
 }
 
 fn counts(item: &Value) -> (Option<i64>, Option<i64>) {
@@ -552,7 +552,7 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
     goal_missing_the_counts_fails(&read(None, None).await);
     let ts = ["Book the train", "Book the hotel", "Pack the bag"];
     let tasks = plan_t(&store, goal, &ts).await;
-    let m = sh! { &store, |tx| Ok(goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await?.unwrap()) };
+    let m = sh! { &store, |tx| Ok(nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await?.unwrap()) };
     let q = queue_run(&store, tasks[0], None).await;
     let c = claim_run(&store, m, &["codex"], &[], lease).await.unwrap();
     seq! {

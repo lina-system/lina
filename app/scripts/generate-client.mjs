@@ -7,12 +7,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // src/api/, which is committed: CI regenerates them and fails when they differ.
 const API_DIR = path.resolve(root, "..", "docs", "api");
 export const SCHEMAS = [
-  { source: path.join(API_DIR, "board-client.yaml"), output: path.join(root, "src", "api", "board.generated.ts") },
-  { source: path.join(API_DIR, "goals-client.yaml"), output: path.join(root, "src", "api", "goals.generated.ts") },
-  { source: path.join(API_DIR, "talk-client.yaml"), output: path.join(root, "src", "api", "talk.generated.ts") },
-  { source: path.join(API_DIR, "push-client.yaml"), output: path.join(root, "src", "api", "push.generated.ts") },
-  { source: path.join(API_DIR, "settings-client.yaml"), output: path.join(root, "src", "api", "settings.generated.ts") },
-  { source: path.join(API_DIR, "desk-client.yaml"), output: path.join(root, "src", "api", "desk.generated.ts") },
+  { source: path.join(API_DIR, "talk.yaml"), output: path.join(root, "src", "api", "talk.generated.ts") },
+  { source: path.join(API_DIR, "goals.yaml"), output: path.join(root, "src", "api", "goals.generated.ts") },
+  { source: path.join(API_DIR, "world.yaml"), output: path.join(root, "src", "api", "world.generated.ts") },
+  { source: path.join(API_DIR, "permissions.yaml"), output: path.join(root, "src", "api", "permissions.generated.ts") },
+  { source: path.join(API_DIR, "platform.yaml"), output: path.join(root, "src", "api", "platform.generated.ts") },
 ];
 
 const cli = path.join(root, "node_modules", "openapi-typescript", "bin", "cli.js");

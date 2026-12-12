@@ -116,8 +116,10 @@ const ASKED: &str = "SELECT todo_id FROM goals.todos
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id LIMIT 1";
 const DUE: &str = "UPDATE goals.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
+/// The last column is an approval card, as `todos_gated_wait` (0213) tells one.
 const STATE: &str = "SELECT state, options, recommend, goal_id, judgement,
-        coalesce(state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> '', false)
+        coalesce(state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> '', false),
+        approval IS NOT NULL OR coalesce(once_key LIKE 'question:%:approval:%', false)
     FROM goals.todos WHERE todo_id = $1";
 /// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
 const UNDEFAULT: &str =
@@ -639,6 +641,111 @@ pub async fn todo_revise(
     Ok(true)
 }
 
+/// The same question as a row's (lina#766): its text, `$text`, up to case, spacing and end punctuation, and its
+/// options, `$options`, as a set.
+macro_rules! same_question {
+    ($text:literal, $options:literal) => {
+        concat!(
+            "lower(regexp_replace(regexp_replace(btrim(what), '\\s+', ' ', 'g'), '[\\s?.!？。！]+$', ''))
+            = lower(regexp_replace(regexp_replace(btrim(", $text, "), '\\s+', ' ', 'g'), '[\\s?.!？。！]+$', ''))
+            AND coalesce((SELECT array_agg(o ORDER BY o) FROM unnest(options) AS o), '{}')
+            = coalesce((SELECT array_agg(o ORDER BY o) FROM unnest(", $options, "::text[]) AS o), '{}')"
+        )
+    };
+}
+
+/// Where a decision was asked, the only place its earlier answer stands for it (lina#766).
+#[derive(Clone, Copy, Debug)]
+pub enum AskedIn {
+    Goal(GoalId),
+    /// A conversation, for a decision outside goals.
+    Conversation(Uuid),
+}
+
+/// The person's answer to the same decision this agent asked before in the same place (lina#766): the same text up to
+/// case, spacing and end punctuation, and the same options as a set. A judgement never counts: it is asked each time.
+/// Outside goals only a to-do asked in this very conversation counts (`$5`); one with no known conversation never does.
+const ANSWERED_BEFORE: &str = concat!(
+    "SELECT todo_id, answer FROM goals.todos
+    WHERE keeper = $1 AND (goal_id = $2 OR $2::uuid IS NULL AND goal_id IS NULL AND asked_in = $5)
+        AND opened_by = 'agent' AND once_key IS NULL
+        AND state = 'done' AND ended_by = 'person' AND answer IS NOT NULL AND answer <> '' AND NOT judgement
+        AND cardinality(options) > 0 AND ",
+    same_question!("$3", "$4"),
+    " ORDER BY state_at DESC, todo_id LIMIT 1"
+);
+
+/// The answer the person gave to the same clarification question in one conversation (`$1` its question prefix): the
+/// same key (`$2`), or the same text (`$3`) with the same choices (`$4`). A secret, a judgement and an approval never
+/// count.
+const QUESTION_ANSWERED_BEFORE: &str = concat!(
+    "SELECT answer FROM goals.todos WHERE state = 'done' AND ended_by = 'person' AND answer IS NOT NULL AND answer <> ''
+        AND starts_with(once_key, $1 || 'clarify:') AND split_part(substr(once_key, length($1) + 9), ':', 2) = ''
+        AND NOT judgement AND approval IS NULL
+        AND (once_key = $2 OR ",
+    same_question!("$3", "$4"),
+    ") ORDER BY state_at DESC, todo_id LIMIT 1"
+);
+
+/// The person's answer to a clarification question asked again in the conversation of `prefix` (lina#766), for
+/// [`crate::permissions::ask::todo::answered_before`], which decides which questions may take one.
+pub async fn question_answered_before(
+    tx: &Transaction<'_>,
+    prefix: &str,
+    once_key: &str,
+    what: &str,
+    options: &[String],
+) -> Result<Option<String>, StoreError> {
+    let row = tx
+        .query_opt(
+            QUESTION_ANSWERED_BEFORE,
+            &[&prefix, &once_key, &what, &options],
+        )
+        .await?;
+    Ok(row.map(|r| r.get(0)))
+}
+
+pub async fn todo_answered_before(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    asked_in: AskedIn,
+    what: &str,
+    options: &[String],
+) -> Result<Option<(TodoId, String)>, StoreError> {
+    if options.is_empty() {
+        return Ok(None);
+    }
+    let (goal, conversation) = match asked_in {
+        AskedIn::Goal(g) => (Some(g.0), None),
+        AskedIn::Conversation(c) => (None, Some(c)),
+    };
+    let row = tx
+        .query_opt(
+            ANSWERED_BEFORE,
+            &[&keeper.as_str(), &goal, &what, &options, &conversation],
+        )
+        .await?;
+    Ok(row.map(|r| (TodoId(r.get(0)), r.get(1))))
+}
+
+/// A to-do outside goals opened in `$2` (`$3`) is asked there; one asked again from another conversation no longer has
+/// a known one.
+const ASKED_IN: &str = "UPDATE goals.todos SET asked_in = CASE WHEN $3 THEN $2::uuid WHEN asked_in = $2::uuid THEN asked_in END
+    WHERE todo_id = $1";
+
+/// Records the conversation a to-do outside goals was asked in (lina#766): `opened` for a new to-do, otherwise one
+/// asked again.
+pub async fn todo_asked_in(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    conversation: Uuid,
+    opened: bool,
+) -> Result<(), StoreError> {
+    tx.execute(ASKED_IN, &[&todo.0, &conversation, &opened])
+        .await?;
+    Ok(())
+}
+
 pub async fn todo_ask_again(
     tx: &Transaction<'_>,
     keeper: &AgentId,
@@ -681,6 +788,10 @@ pub async fn todo_answer(
     let defaulted: bool = row.get(5);
     if row.get::<_, &str>(0) != "open" && !(defaulted && !matches!(answer, Answer::Rest)) {
         return Ok(Answered::NotOpen);
+    }
+    // An approval card ends only on its own approve or reject (lina#772): typed words are neither.
+    if row.get::<_, bool>(6) && matches!(answer, Answer::Text(_)) {
+        return Ok(Answered::NotAnOption);
     }
     let answer = match answer {
         Answer::Text(words) if words.trim().is_empty() => {

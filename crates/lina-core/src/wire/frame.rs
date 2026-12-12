@@ -35,11 +35,45 @@ impl<T: Into<String>> From<T> for Words {
     }
 }
 
+/// Whether a tool's schema is in every model request (`Essential`) or the model finds it by search first (`Discoverable`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[rustfmt::skip]
+pub enum ToolLoadMode { Essential, Discoverable }
+
+/// The tool set a session offers; it fixes which of the core's tools are essential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[rustfmt::skip]
+pub enum ToolPackage { Conversation, Goal, Worker }
+
+impl ToolPackage {
+    pub fn load_mode(self, name: &str) -> ToolLoadMode {
+        let essential: &[&str] = match self {
+            Self::Conversation => &[
+                "clarify",
+                "goal_open",
+                "open",
+                "remember",
+                "search",
+                "todo_open",
+            ],
+            Self::Goal => &["goal_set", "open", "plan", "search", "todo_open", "verify"],
+            Self::Worker => &["lina_recall", "lina_open"],
+        };
+        if essential.contains(&name) {
+            ToolLoadMode::Essential
+        } else {
+            ToolLoadMode::Discoverable
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Tool {
     pub name: String,
     pub description: String,
     pub parameters: Value,
+    pub load_mode: ToolLoadMode,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -96,6 +130,11 @@ pub struct McpServer {
     pub transport: Transport,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// How the server's tools load unless `tool_modes` names one.
+    pub load_mode: ToolLoadMode,
+    /// Overrides of `load_mode`, keyed by the tool's name on the MCP server.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_modes: BTreeMap<String, ToolLoadMode>,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -138,6 +177,8 @@ pub struct Open {
     pub mcp_servers: Vec<McpServer>,
     /// Command timeout in seconds (`--tool-limit`); 0 sets none.
     pub tool_limit: u64,
+    /// The most UTF-8 bytes one tool result may take; the engine turns a larger one into the core's block of a preview and a path.
+    pub result_max: usize,
     /// Skill variables passed on top of the cleared command environment.
     #[serde(skip_serializing_if = "CommandEnv::is_empty")]
     pub env: CommandEnv,
@@ -209,15 +250,25 @@ pub enum ToEngine {
         when: When,
         /// Prepended before `text` in the user message on the turn-opening say.
         #[serde(skip_serializing_if = "Option::is_none")] notes: Option<String>,
+        /// The turn this say opens may end with no words: the engine does not ask the model again for a reply.
+        #[serde(skip_serializing_if = "std::ops::Not::not")] may_end_empty: bool,
     },
     Stop,
     /// `false` drops image parts from this and all later requests of the session.
-    Retry { #[serde(skip_serializing_if = "Option::is_none")] images: Option<bool> },
+    Retry {
+        #[serde(skip_serializing_if = "Option::is_none")] images: Option<bool>,
+        /// As on `say`: a turn run again on a fresh engine may still end with no words.
+        #[serde(skip_serializing_if = "std::ops::Not::not")] may_end_empty: bool,
+    },
     /// Pause before the next model request and emit `held`; dropped if the turn settles first.
     Hold,
-    ToolResult { id: String, text: String, is_error: bool },
-    Verdict { id: String, #[serde(flatten)] verdict: Verdict },
+    /// `note` is the core's own text after the result, as a part of its own.
+    ToolResult { id: String, text: String, is_error: bool, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
+    /// `note` follows the result of an allowed call.
+    Verdict { id: String, #[serde(flatten)] verdict: Verdict, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
     Masked { id: String, texts: Vec<String> },
+    /// The core counted the call of the subagent's `unasked` frame `id`; the subagent's next model request waits for it.
+    Counted { id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -249,6 +300,23 @@ pub struct Ask {
     /// Asked for a subagent the `task` tool started (crate::talk::subagent).
     #[serde(default)]
     pub subagent: bool,
+    /// Asks about the files a running search found, not about a call: the count of repeats leaves it out.
+    #[serde(default)]
+    pub search: bool,
+}
+
+/// A call that failed before any gate asked about it (an unknown tool, arguments its schema refused).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Unasked {
+    pub call: String,
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: Value,
+    #[serde(default)]
+    pub subagent: bool,
+    /// A subagent's frame carries one: the core answers it with `counted` (lina#844).
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -382,6 +450,7 @@ pub enum FromEngine {
     Rewrite { from: u64, lines: Vec<String>, size: u64 },
     ToolCall(Call),
     Ask(Ask),
+    Unasked(Unasked),
     /// `quote` marks outside texts (lina#575). `files` are where the texts came from (a read's file, the files a
     /// search shows), which the core reads itself into `held` before the session masks the texts (lina#297).
     Mask {
@@ -415,8 +484,8 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 12] = [
-        "hello", "line", "rewrite", "tool_call", "ask", "mask",
+    const KNOWN: [&str; 13] = [
+        "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
         "piece", "usage", "read", "settled", "held", "error",
     ];
     if line.len() > FRAME_LIMIT {
@@ -438,6 +507,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_unasked_call_and_a_search_ask_decode() {
+        let Ok(FromEngine::Unasked(u)) = decode(br#"{"type":"unasked","call":"c1","tool":"nope","arguments":{"x":1},"subagent":true}"#) else { panic!("unasked"); };
+        assert!(u.tool == "nope" && u.arguments == serde_json::json!({"x": 1}) && u.subagent);
+        let Ok(FromEngine::Ask(ask)) = decode(br#"{"type":"ask","id":"a1","call":"c1","tool":"grep","arguments":{},"tier":"read","targets":["/x"],"search":true}"#) else { panic!("search ask"); };
+        assert!(ask.search && !ask.subagent);
+    }
+
+    #[test]
+    fn a_subagents_unasked_call_carries_the_id_the_cores_count_answers() {
+        let Ok(FromEngine::Unasked(u)) = decode(br#"{"type":"unasked","call":"c1","tool":"nope","arguments":{},"subagent":true,"id":"u1"}"#) else { panic!("unasked"); };
+        assert_eq!(u.id.as_deref(), Some("u1"));
+        assert_eq!(serde_json::to_value(ToEngine::Counted { id: "u1".into() }).unwrap(), serde_json::json!({"type": "counted", "id": "u1"}));
+    }
+
+    #[test]
     fn secrets_hidden_from_debug_and_ask_decodes() {
         let model = Model {
             id: "example-large".into(), api: "openai-completions".into(), base_url: "http://127.0.0.1:4000/v1".into(),
@@ -454,14 +538,32 @@ mod tests {
         let server = McpServer {
             name: "tracker".into(),
             transport: Transport::Http { url: "http://127.0.0.1:4100/mcp".into(), headers: BTreeMap::from([("Authorization".into(), "invented-key".into())]) },
-            timeout_ms: None,
+            timeout_ms: None, load_mode: ToolLoadMode::Discoverable, tool_modes: BTreeMap::new(),
         };
-        assert_eq!(serde_json::to_value(&server).unwrap(), serde_json::json!({"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"invented-key"}}));
+        assert_eq!(serde_json::to_value(&server).unwrap(), serde_json::json!({"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"invented-key"},"load_mode":"discoverable"}));
         assert!(!format!("{server:?}").contains("invented-key"));
 
         let env = CommandEnv(BTreeMap::from([("DEPLOY_TOKEN".into(), "invented-token".into())]));
         assert_eq!(serde_json::to_value(&env).unwrap(), serde_json::json!({"DEPLOY_TOKEN": "invented-token"}));
         let printed = format!("{env:?}");
         assert!(printed.contains("DEPLOY_TOKEN") && !printed.contains("invented-token"));
+    }
+
+    #[test]
+    fn load_modes_serialize_and_packages_name_their_essentials() {
+        let tool = Tool { name: "open".into(), description: "d".into(), parameters: serde_json::json!({}), load_mode: ToolPackage::Goal.load_mode("open") };
+        assert_eq!(serde_json::to_value(&tool).unwrap()["load_mode"], "essential");
+        let server = McpServer {
+            name: "notes".into(),
+            transport: Transport::Stdio { command: "prog".into(), args: vec![], env: BTreeMap::new() },
+            timeout_ms: None, load_mode: ToolLoadMode::Discoverable,
+            tool_modes: BTreeMap::from([("find".into(), ToolLoadMode::Essential)]),
+        };
+        assert_eq!(serde_json::to_value(&server).unwrap(), serde_json::json!({"name":"notes","command":"prog","load_mode":"discoverable","tool_modes":{"find":"essential"}}));
+
+        let essential = |package: ToolPackage, names: &[&str]| names.iter().filter(|n| package.load_mode(n) == ToolLoadMode::Essential).count();
+        assert_eq!(essential(ToolPackage::Conversation, &["clarify", "goal_open", "open", "remember", "search", "todo_open", "plan", "lina_open", "bash"]), 6);
+        assert_eq!(essential(ToolPackage::Goal, &["goal_set", "open", "plan", "search", "todo_open", "verify", "clarify", "remember", "lina_recall"]), 6);
+        assert_eq!(essential(ToolPackage::Worker, &["lina_recall", "lina_open", "open", "search", "bash"]), 2);
     }
 }

@@ -254,12 +254,7 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
         large_files: None,
         lease: Duration::from_secs(90),
         model,
-        owner: lina_core::serve::Owner {
-            agents: Vec::new(),
-            devices: Vec::new(),
-            login: String::new(),
-            tailscale: "tailscale".into(),
-        },
+        owner: lina_core::serve::Owner::local(),
         owner_store: lina_core::store::OwnerStore::connect(
             database.owner_dsn().parse().unwrap(),
             2,

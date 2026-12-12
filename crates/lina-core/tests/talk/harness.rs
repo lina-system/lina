@@ -57,7 +57,7 @@ fn validator() -> &'static jsonschema::Validator {
     static V: OnceLock<jsonschema::Validator> = OnceLock::new();
     V.get_or_init(|| {
         let c: Value =
-            serde_norway::from_str(include_str!("../../../../docs/api/talk-client.yaml")).unwrap();
+            serde_norway::from_str(include_str!("../../../../docs/api/talk.yaml")).unwrap();
         let s =
             json!({"$ref": "#/components/schemas/AgentTalkEvent", "components": c["components"]});
         jsonschema::draft7::new(&s).unwrap()

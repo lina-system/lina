@@ -101,7 +101,7 @@ fn validator() -> &'static jsonschema::Validator {
     V.get_or_init(|| {
         let c: Value = serde_norway::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/api/push-client.yaml"
+            "/../../docs/api/platform.yaml"
         )))
         .unwrap();
         jsonschema::draft7::new(

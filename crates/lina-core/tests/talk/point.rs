@@ -30,7 +30,7 @@ fn nullable(node: Value) -> Value {
 fn report_validator() -> &'static jsonschema::Validator {
     static VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
     VALIDATOR.get_or_init(|| {
-        let contract: Value = serde_norway::from_str(include_str!("../../../../docs/api/goals-client.yaml")).unwrap();
+        let contract: Value = serde_norway::from_str(include_str!("../../../../docs/api/goals.yaml")).unwrap();
         let schema = json!({"$ref": "#/components/schemas/CoreReport", "components": nullable(contract["components"].clone())});
         jsonschema::draft7::new(&schema).unwrap()
     })

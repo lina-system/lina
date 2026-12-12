@@ -33,8 +33,9 @@ use std::{env as std_env, fs};
 
 use lina_core::artifacts;
 use lina_core::goals::{
-    self, GoalId, MachineId, Needs, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind, TaskNeeds,
+    self, GoalId, Needs, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind, TaskNeeds,
 };
+use lina_core::nodes::{self, MachineId};
 use lina_core::permissions::secrets::Entry as SecretEntry;
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_node::Scratch;
@@ -169,8 +170,8 @@ async fn join_machine(store: &Store, name: &str) -> (MachineId, String) {
     let token = format!("synthetic-token-{name}");
     let id = shared(store, async |tx| {
         let keeper = AgentId::new("alpha");
-        goals::machine_invite(tx, name, &keeper, name, Duration::from_secs(600)).await?;
-        goals::machine_join(tx, name, &token).await
+        nodes::machine_invite(tx, name, &keeper, name, Duration::from_secs(600)).await?;
+        nodes::machine_join(tx, name, &token).await
     })
     .await
     .unwrap();
@@ -606,7 +607,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     let host = Command::new("hostname").output().unwrap().stdout;
     let host = String::from_utf8(host).unwrap().trim().to_owned();
     assert_eq!(facts["hostname"], json!(host), "{facts}");
-    let own = h.shared(async |tx| goals::own_hosts(tx).await).await;
+    let own = h.shared(async |tx| nodes::own_hosts(tx).await).await;
     assert_eq!(own, ["box".to_owned(), host]);
 
     let run_owner = async |run: RunId| -> (String, Option<Uuid>) {

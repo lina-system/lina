@@ -10,9 +10,10 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Days, NaiveDate, Timelike as _, Utc};
 use chrono_tz::Tz;
 use lina_core::goals::{
-    self, Check, EndedBy, Filter, GoalId, MachineId, NewRun, NewTask, NewTodo, OpenedBy, Reading,
-    RunId, Same, StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
+    self, Check, EndedBy, Filter, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, RunId, Same,
+    StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
 };
+use lina_core::nodes::{self, MachineId};
 use lina_core::permissions::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::push;
 use lina_core::settings::{self, SettingsEdit, SettingsWrite};
@@ -297,12 +298,7 @@ async fn serve_core(
     let addr = format!("http://{}", listener.local_addr().unwrap());
     let dsn = db.owner_dsn().parse().unwrap();
     let owner_store = lina_core::store::OwnerStore::connect(dsn, 2).await.unwrap();
-    let owner = lina_core::serve::Owner {
-        agents: vec![],
-        devices: vec![],
-        login: String::new(),
-        tailscale: "tailscale".into(),
-    };
+    let owner = lina_core::serve::Owner::local();
     let c = lina_core::serve::Core {
         app: None,
         cors: None,
@@ -781,15 +777,15 @@ async fn plan_refuses_the_tool_subagent_whole_and_names_the_two_ways_left() {
 }
 
 async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
-    let g = |index, memory| goals::Gpu { index, memory };
+    let g = |index, memory| nodes::Gpu { index, memory };
     let gpus = vec![g(0, 4000), g(1, 16_000)];
-    let facts = goals::Facts {
-        os: goals::Os::Linux,
+    let facts = nodes::Facts {
+        os: nodes::Os::Linux,
         arch: "x86_64".into(),
         cpus: 32,
         memory: 128_000,
         gpus,
-        permissions: goals::Permissions::default(),
+        permissions: nodes::Permissions::default(),
         unconfined: vec![],
         user_setup: vec![],
         slots: 1,
@@ -799,10 +795,10 @@ async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
         hostname: String::new(),
     };
     shared(s, async |tx| {
-        goals::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;
+        nodes::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;
         let tok = format!("synthetic-token-{name}");
-        let m = goals::machine_join(tx, name, &tok).await?.unwrap();
-        goals::machine_seen(tx, m, tools, &facts).await?;
+        let m = nodes::machine_join(tx, name, &tok).await?.unwrap();
+        nodes::machine_seen(tx, m, tools, &facts).await?;
         Ok(m)
     })
     .await
@@ -1133,8 +1129,8 @@ async fn secret_queued(s: &Store, secrets: Vec<secrets::Entry>) -> RunId {
 async fn box_machine(s: &Store) -> String {
     let token = "synthetic-token-box".to_owned();
     shared(s, async |tx| {
-        goals::machine_invite(tx, "box", &AgentId::new(AGENT), "box", LEASE).await?;
-        goals::machine_join(tx, "box", &token).await
+        nodes::machine_invite(tx, "box", &AgentId::new(AGENT), "box", LEASE).await?;
+        nodes::machine_join(tx, "box", &token).await
     })
     .await;
     token
@@ -1203,24 +1199,31 @@ async fn planning_secrets_requires_vault_and_valid_items() {
 }
 
 #[tokio::test]
-async fn claims_deliver_secrets_or_fail_unverified_when_unreadable() {
+async fn claims_deliver_secrets_in_variables_or_fail_unverified_when_unreadable_or_asked_as_a_file()
+{
     let fields: &[(&str, &str)] = &[("password", MAIL_PW), ("key", "-----a-key-----")];
     let env = ClaimEnv::start("task_secrets_claim", &[("mail", fields)]).await;
-    let q = vec![mail_pw(), entry("mail", "key", "MAIL_KEY_FILE", true)];
-    let run_id = env.queued(q).await;
+    let run_id = env.queued(vec![mail_pw()]).await;
 
     let given = env.poll().await;
     assert!(given["run"] == json!(run_id.0));
-    let (pw64, key64) = (STANDARD.encode(MAIL_PW), STANDARD.encode("-----a-key-----"));
-    let want = json!([
-        {"item": "mail", "env": "MAIL_PASSWORD", "file": false, "value": pw64},
-        {"item": "mail", "env": "MAIL_KEY_FILE", "file": true, "value": key64},
-    ]);
+    let pw64 = STANDARD.encode(MAIL_PW);
+    // `file` stays in the answer, false, for nodes that require it (#843).
+    let want = json!([{"item": "mail", "env": "MAIL_PASSWORD", "file": false, "value": pw64}]);
     assert!(given["secrets"] == want);
     let u = env.uses().await;
     let item = &u[0].2;
     let r = run_id.0;
-    assert!(!item.is_empty() && u == [use_row(item, "password", r), use_row(item, "key", r)]);
+    assert!(!item.is_empty() && u == [use_row(item, "password", r)]);
+
+    let asks_a_file = env
+        .queued(vec![mail_pw(), entry("mail", "key", "MAIL_KEY_FILE", true)])
+        .await;
+    assert!(env.poll().await == Value::Null);
+    let (state, cause, ..) = env.run(asks_a_file).await;
+    let refused = "secrets: \"mail\" is asked for as a file in MAIL_KEY_FILE, and a run is given values only in variables; it did not start";
+    assert!((state.as_str(), cause.as_deref()) == ("unverified", Some(refused)));
+    assert!(env.uses().await == u);
 
     let it: &[(&str, &[(&str, &str)])] = &[
         ("mail", &[("password", MAIL_PW)]),
@@ -1239,6 +1242,66 @@ async fn claims_deliver_secrets_or_fail_unverified_when_unreadable() {
         assert!((state.as_str(), cause.as_deref()) == ("unverified", Some(exp)));
     }
     assert!(e2.uses().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_part_that_asks_for_a_file_ends_unstarted_once_and_its_session_reads_why() {
+    let (db, s) = store("task_secrets_file_session").await;
+    let (goal, _, _) = open_goal(&s, "Sign in", "do it", &[]).await;
+    let v = vault(&[("mail", &[("password", MAIL_PW), ("key", "-----a-key-----")])]).await;
+    let mail = json!([
+        {"item": "mail", "field": "password", "env": "MAIL_PASSWORD"},
+        {"item": "mail", "field": "key", "env": "MAIL_KEY_FILE", "file": true},
+    ]);
+    let replies = vec![
+        secret_plan(secret_task(None, mail)),
+        ("goal", text("Task 1 is planned.")),
+        (
+            "goal",
+            next_call(
+                "verify",
+                json!({"task": 1, "verdict": "reject", "note": "It asks for the key as a file."}),
+            ),
+        ),
+        ("goal", text("Task 1 needs the key in a variable.")),
+    ];
+    let m = Magpie::keyed(session, replies);
+    let token = box_machine(&s).await;
+    let core = serve_core("task_secrets_file_session", &db, &m, Some(v), true).await;
+    wait_goal(&m, 2).await;
+    let runs = async || -> Vec<(Uuid, String, Option<String>)> {
+        let sql = "SELECT r.run_id, r.state, r.cause FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1";
+        q_all(&s, sql, &[&goal.0], |r: &Row| {
+            (r.get(0), r.get(1), r.get(2))
+        })
+        .await
+    };
+    until("a queued run", async || runs().await.len() == 1).await;
+    assert!(poll(&core, &token).await == Value::Null);
+
+    let refused = "secrets: \"mail\" is asked for as a file in MAIL_KEY_FILE, and a run is given values only in variables; it did not start";
+    wait_goal(&m, 3).await;
+    let told = asked(&m, "goal")[2].body.to_string();
+    assert!(told.contains(&refused.replace('"', "\\\"")), "{told}");
+    // The session rejects the run; nothing queues the task again, and no later poll hands it out.
+    wait_goal(&m, 4).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(poll(&core, &token).await == Value::Null);
+    let ran = runs().await;
+    let rejected = Some("It asks for the key as a file.");
+    assert!(
+        ran.len() == 1 && ran[0].1 == "rejected" && ran[0].2.as_deref() == rejected,
+        "{ran:?}"
+    );
+    // Each later wake of the session still counts the one run: none was queued again.
+    let later = asked(&m, "goal").split_off(4);
+    assert!(
+        !later.is_empty()
+            && later
+                .iter()
+                .all(|r| r.body.to_string().contains("Limits used: 1 of 40 runs"))
+    );
+    assert!(uses(&s).await.is_empty());
 }
 
 #[tokio::test]
@@ -1672,7 +1735,7 @@ async fn a_held_judgement_is_shown_by_the_pass_once_its_goals_other_task_has_end
     let agent = AgentId::new(AGENT);
     let lease = Duration::from_secs(60);
     let cl = shared(&s, async |tx| {
-        let mc = goals::machine_invite(tx, "bench", &agent, "bench", lease)
+        let mc = nodes::machine_invite(tx, "bench", &agent, "bench", lease)
             .await?
             .unwrap();
         goals::run_claim(tx, mc, &["claude".to_owned()], &[], lease).await
@@ -2194,7 +2257,12 @@ async fn a_question_nobody_answers_goes_ahead_once_on_its_recommendation_and_the
 #[tokio::test]
 async fn a_goal_goes_on_with_its_recommendation_at_once_and_a_later_different_answer_corrects_it() {
     let (db, s) = store("todo_default_goal").await;
+    let sub = shared(&s, async |tx| {
+        push::push_subscribe(tx, "https://push.example/phone", &[4; 65], &[7; 16], None).await
+    });
+    sub.await;
     let (_goal, _, _) = desk(&s, &[]).await;
+    insert_todo(&s, new_todo(None, None, "Which finish?", &[])).await;
     let ask = json!({"what": "Which wood?", "why": "The order waits on it.", "options": ["Oak", "Pine"], "recommend": "Oak"});
     let replies = vec![
         plans(),
@@ -2204,7 +2272,7 @@ async fn a_goal_goes_on_with_its_recommendation_at_once_and_a_later_different_an
     ];
     let m = Magpie::keyed(session, replies);
     let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
-    asked_count(&s, 1).await;
+    asked_count(&s, 2).await;
     let todo = TodoId(todo_by_what(&s, "Which wood?").await);
     let told = asked(&m, "goal").last().unwrap().body.to_string();
     assert!(told.contains(r#"\"go_on_with\":\"Oak\""#), "{told}");
@@ -2214,8 +2282,12 @@ async fn a_goal_goes_on_with_its_recommendation_at_once_and_a_later_different_an
         todo.0,
     )
     .await;
-    assert_eq!(open, "open", "the question left the person's list");
+    assert_eq!(open, "open", "the question is no longer open");
     assert_eq!(decided(&s, todo).await[0].0, "default");
+    // It went ahead as it was asked, so it never waits on the person and no push is owed for it (lina#787): only the
+    // other question does. Its card is still read and answered below.
+    assert_eq!(listed(&s).await, ["Which finish?"]);
+    assert_eq!(pushed(&s).await, ["Which finish?"]);
     // The app reads that it went ahead, so its card can say so and stay answerable (lina#709).
     assert_eq!(read_item(&c, todo.0).await["todo"]["went_ahead"], true);
 
@@ -2625,6 +2697,159 @@ async fn a_goal_question_goes_ahead_once_when_its_session_went_ahead_after_the_p
 }
 
 #[tokio::test]
+async fn an_answered_decision_is_found_on_its_goal_only_and_never_for_a_judgement() {
+    let (_db, s) = store("todo_answered_before").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let (other, _, _) = open_goal(&s, "Paint the hall", "do it well", &[]).await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let ask = |what: &'static str, judgement: bool| {
+        let mut n = new_todo(Some(goal), None, what, &opts);
+        (n.why, n.recommend, n.judgement) = ("The cut waits on it.", "Oak", judgement);
+        n
+    };
+    let wood = insert_todo(&s, ask("Which wood?", false)).await;
+    let paid = insert_todo(&s, ask("Pay for the wood?", true)).await;
+    shared(&s, async |tx| {
+        goals::todo_answer(tx, wood, goals::Answer::Option("Pine")).await?;
+        goals::todo_answer(tx, paid, goals::Answer::Option("Pine"))
+            .await
+            .map(|_| ())
+    })
+    .await;
+    let agent = AgentId::new(AGENT);
+    let reordered = ["Pine".to_owned(), "Oak".to_owned()];
+    let found = |g: GoalId, what: &'static str, o: &'static [String]| {
+        let (s, agent) = (&s, &agent);
+        async move {
+            shared(s, async |tx| {
+                goals::todo_answered_before(tx, agent, goals::AskedIn::Goal(g), what, o).await
+            })
+            .await
+        }
+    };
+    let o: &'static [String] = Box::leak(Box::new(reordered));
+    assert_eq!(
+        found(goal, "  which WOOD ", o).await,
+        Some((wood, "Pine".to_owned()))
+    );
+    assert_eq!(
+        found(other, "Which wood?", o).await,
+        None,
+        "another goal's answer was taken"
+    );
+    assert_eq!(
+        found(goal, "Pay for the wood?", o).await,
+        None,
+        "a judgement took an earlier answer"
+    );
+    assert_eq!(found(goal, "Which wood for the legs?", o).await, None);
+}
+
+#[tokio::test]
+async fn an_answered_decision_outside_goals_is_found_in_its_own_conversation_only() {
+    let (_db, s) = store("todo_answered_in").await;
+    let agent = AgentId::new(AGENT);
+    let sql = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES (gen_random_uuid(), 'alpha', $1, 'You are alpha.') RETURNING conversation_id";
+    let here: Uuid = scoped(&s, async |tx| {
+        Ok(tx.query_one(sql, &[&"app"]).await?.get(0))
+    })
+    .await;
+    let there: Uuid = scoped(&s, async |tx| {
+        Ok(tx.query_one(sql, &[&"goal"]).await?.get(0))
+    })
+    .await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let ask = |what: &'static str| {
+        let mut n = new_todo(None, None, what, &opts);
+        (n.why, n.recommend) = ("The cut waits on it.", "Oak");
+        n
+    };
+    let wood = insert_todo(&s, ask("Which wood?")).await;
+    let glue = insert_todo(&s, ask("Which glue?")).await;
+    let nail = insert_todo(&s, ask("Which nail?")).await;
+    let saw = insert_todo(&s, ask("Which saw?")).await;
+    shared(&s, async |tx| {
+        goals::todo_asked_in(tx, wood, here, true).await?;
+        // Asked again in the same conversation, it stays there; asked again from another, it has no known one.
+        goals::todo_asked_in(tx, wood, here, false).await?;
+        goals::todo_asked_in(tx, glue, here, true).await?;
+        goals::todo_asked_in(tx, glue, there, false).await?;
+        goals::todo_asked_in(tx, saw, here, true).await?;
+        for t in [wood, glue, nail] {
+            goals::todo_answer(tx, t, goals::Answer::Option("Pine")).await?;
+        }
+        goals::todo_default(tx, saw, goals::Ending::Heard)
+            .await
+            .map(|_| ())
+    })
+    .await;
+    let found = async |c: Uuid, what: &str, o: &[String]| {
+        let asked_in = goals::AskedIn::Conversation(c);
+        shared(&s, async |tx| {
+            goals::todo_answered_before(tx, &agent, asked_in, what, o).await
+        })
+        .await
+    };
+    let reordered = ["Pine".to_owned(), "Oak".to_owned()];
+    let changed = ["Oak".to_owned(), "Ash".to_owned()];
+    assert_eq!(
+        found(here, " which WOOD ", &reordered).await,
+        Some((wood, "Pine".to_owned()))
+    );
+    assert_eq!(
+        found(there, "Which wood?", &opts).await,
+        None,
+        "another conversation's answer was taken"
+    );
+    assert_eq!(
+        found(here, "Which wood?", &changed).await,
+        None,
+        "an answer to other choices was taken"
+    );
+    for c in [here, there] {
+        assert_eq!(
+            found(c, "Which glue?", &opts).await,
+            None,
+            "an answer of no known conversation was taken"
+        );
+    }
+    assert_eq!(
+        found(here, "Which nail?", &opts).await,
+        None,
+        "an answer of no known conversation was taken"
+    );
+    assert_eq!(
+        found(here, "Which saw?", &opts).await,
+        None,
+        "an answer by default was taken"
+    );
+    // The person's later answer corrects the default and counts; the same question answered again later is the latest.
+    shared(&s, async |tx| {
+        goals::todo_answer(tx, saw, goals::Answer::Option("Pine"))
+            .await
+            .map(|_| ())
+    })
+    .await;
+    assert_eq!(
+        found(here, "Which saw?", &opts).await,
+        Some((saw, "Pine".to_owned()))
+    );
+    let again = insert_todo(&s, ask("Which saw?")).await;
+    shared(&s, async |tx| {
+        goals::todo_asked_in(tx, again, here, true).await?;
+        goals::todo_answer(tx, again, goals::Answer::Option("Oak"))
+            .await
+            .map(|_| ())
+    })
+    .await;
+    assert_eq!(
+        found(here, "Which saw?", &opts).await,
+        Some((again, "Oak".to_owned()))
+    );
+}
+
+#[tokio::test]
 async fn an_approval_card_or_a_matching_ended_on_its_recommendation_never_reads_as_gone_ahead() {
     let (_db, s) = store("todo_default_gate_read").await;
     let pay = ["Pay".to_owned(), "Wait".to_owned()];
@@ -2669,4 +2894,185 @@ async fn an_approval_card_or_a_matching_ended_on_its_recommendation_never_reads_
     // Still open, or answered by the person, it reads false, never null: the contract says a boolean.
     assert_eq!(ended(question, false, None).await, false);
     assert_eq!(ended(question, false, Some(EndedBy::Person)).await, false);
+}
+
+/// A goal's question that went ahead on its recommendation holds nothing, so it is not among what waits on the person
+/// (lina#787): it leaves that list and its count, and a push already shown for it is taken back, once. A judgement is no
+/// different. Its card stays open and answerable, and another option is still the person's answer. Every other open
+/// question waits and is pushed as before, and an approval and a matching of accounts are never answered by default.
+#[tokio::test]
+async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is_taken_back() {
+    let (_db, s) = store("todo_default_not_waiting").await;
+    let sub = shared(&s, async |tx| {
+        push::push_subscribe(tx, "https://push.example/phone", &[4; 65], &[7; 16], None).await
+    });
+    sub.await;
+    // What the sender does with each owed message: the device has it, or has closed it.
+    let delivered = async || {
+        shared(&s, async |tx| {
+            let owed = push::push_owed(tx).await?;
+            let mut out = Vec::new();
+            for o in &owed {
+                let shown = (!o.close).then_some(o.message.as_str());
+                push::push_shown(tx, &o.subscription.id, &o.tag, shown).await?;
+                out.push((o.tag.clone(), o.close));
+            }
+            out.sort();
+            Ok(out)
+        })
+        .await
+    };
+    let titles = async |filter: Filter<'_>| {
+        let items = shared(&s, async |tx| goals::items(tx, &filter).await).await;
+        let title = |i| {
+            serde_json::to_value(i).unwrap()["title"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        items.into_iter().map(title).collect::<Vec<String>>()
+    };
+    let all = [
+        "Which wood?",
+        "Which legs?",
+        "Which finish?",
+        "Force push?",
+        "Same person?",
+    ];
+    let waiting = async || {
+        let mut waiting = listed(&s).await;
+        waiting.sort_by_key(|title| all.iter().position(|a| a == title));
+        waiting
+    };
+    let (goal, _, _) = desk(&s, &[]).await;
+    let (woods, legs, same, none) = (
+        ["Oak".to_owned(), "Pine".to_owned()],
+        ["Steel".to_owned(), "Ash".to_owned()],
+        ["Same".to_owned(), "Other".to_owned()],
+        [],
+    );
+    let mut wood = new_todo(Some(goal), None, all[0], &woods);
+    (wood.why, wood.recommend) = ("The cut waits on it.", "Oak");
+    let wood = insert_todo(&s, wood).await;
+    let mut leg = new_todo(Some(goal), None, all[1], &legs);
+    (leg.why, leg.recommend, leg.judgement) = ("They cost the most.", "Steel", true);
+    let leg = insert_todo(&s, leg).await;
+    insert_todo(&s, new_todo(Some(goal), None, all[2], &woods)).await;
+    let approval = insert_todo(&s, new_todo(None, None, all[3], &none)).await;
+    shared(&s, async |tx| {
+        goals::todo_approval(tx, approval, &json!({"target": "git push --force"})).await
+    })
+    .await;
+    let linking = NewTodo {
+        recommend: "Same",
+        once_key: Some("linking"),
+        ..new_todo(None, None, all[4], &same)
+    };
+    let linking = insert_todo(&s, linking).await;
+    assert_eq!(waiting().await, all);
+    assert_eq!(delivered().await.len(), 5);
+    let gone = |title: &String| title == all[0] || title == all[1];
+    let others = |list: Vec<String>| list.into_iter().filter(|t| !gone(t)).collect::<Vec<_>>();
+    let before = others(titles(Filter::default()).await);
+
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, wood, all[0], "Oak", false).await?;
+        goals::went_ahead(tx, goal, leg, all[1], "Steel", true).await
+    })
+    .await;
+    let mut closed = vec![
+        (format!("todo:{}", wood.0), true),
+        (format!("todo:{}", leg.0), true),
+    ];
+    closed.sort();
+    assert_eq!(
+        (waiting().await, delivered().await),
+        (
+            all[2..].iter().map(|title| (*title).to_owned()).collect(),
+            closed
+        ),
+        "what waits on the person, and what its device is sent"
+    );
+    assert_eq!(delivered().await, [], "nothing is sent twice");
+    // In the whole list every other row stays where it was. The two that went ahead are read as their agent's open
+    // items: they leave the rows that wait on the person, and a read of that agent's items now holds them.
+    let whole = titles(Filter::default()).await;
+    assert_eq!(others(whole.clone()), before);
+    let last_waiting = whole
+        .iter()
+        .rposition(|t| all[2..].contains(&t.as_str()))
+        .unwrap();
+    assert!(
+        whole.iter().position(gone).unwrap() > last_waiting,
+        "{whole:?}"
+    );
+    let agent = AgentId::new(AGENT);
+    let of_agent = titles(Filter {
+        agent: Some(&agent),
+        ..Filter::default()
+    })
+    .await;
+    assert!(
+        of_agent.iter().filter(|t| gone(t)).count() == 2 && !of_agent.iter().any(|t| t == all[2]),
+        "{of_agent:?}"
+    );
+
+    // A pass long after answers neither the approval nor the matching of accounts by default.
+    goals::go_ahead(
+        &s,
+        DateTime::from(SystemTime::now() + Duration::from_secs(86_400)),
+    )
+    .await;
+    for gate in [approval, linking] {
+        let q = "SELECT state || coalesce(answer, '') FROM goals.todos WHERE todo_id = $1";
+        assert_eq!(one_id::<String>(&s, q, gate.0).await, "open");
+        assert_eq!(decided(&s, gate).await, []);
+    }
+    assert_eq!(waiting().await, &all[2..]);
+    assert_eq!(delivered().await, []);
+
+    // The card is the same open card, and it says it went ahead.
+    let read = async || {
+        let item = shared(&s, async |tx| goals::item(tx, wood.0, Duration::ZERO).await).await;
+        serde_json::to_value(item.unwrap()).unwrap()
+    };
+    let card = read().await;
+    assert_eq!(
+        (
+            &card["state"],
+            &card["on_person"],
+            &card["todo"]["went_ahead"],
+            &card["todo"]["answer"]
+        ),
+        (&json!("waiting"), &json!(false), &json!(true), &Value::Null),
+        "{card}"
+    );
+
+    // The person's other choice still corrects the default, the card then shows it, and both decisions are kept.
+    let answered = shared(&s, async |tx| {
+        goals::todo_answer(tx, wood, goals::Answer::Option("Pine")).await
+    })
+    .await;
+    assert!(
+        matches!(answered, goals::Answered::Ended(_)),
+        "{answered:?}"
+    );
+    let card = read().await;
+    assert_eq!(
+        (
+            &card["state"],
+            &card["todo"]["went_ahead"],
+            &card["todo"]["answer"]
+        ),
+        (&json!("done"), &json!(false), &json!("Pine")),
+        "{card}"
+    );
+    let rows = decided(&s, wood).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        (rows[0].0.as_str(), rows[1].0.as_str(), rows[1].2.as_deref()),
+        ("default", "person", Some("corrects the default: Oak"))
+    );
+    assert_eq!(waiting().await, &all[2..]);
+    assert_eq!(delivered().await, [], "the answer sends nothing more");
 }

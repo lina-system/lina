@@ -14,9 +14,10 @@ pub use crate::server::{Core, GOAL_DRIVER_ON, OWNER_ADDRESS, TOKEN, owner_args};
 use crate::support;
 pub use crate::support::Database;
 pub use lina_core::goals::{
-    self, Claim, Claimed, End, Facts, GoalId, MachineId, NewRun, NewTask, NewTodo, OpenedBy,
-    Reading, RunId, Stand, StartedBy, TaskId, TaskKind, TodoId,
+    self, Claim, Claimed, End, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, RunId, Stand,
+    StartedBy, TaskId, TaskKind, TodoId,
 };
+pub use lina_core::nodes::{self, Facts, MachineId};
 use lina_core::settings;
 pub use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use reqwest::StatusCode;
@@ -281,8 +282,8 @@ pub async fn invite_join(s: &Store, name: &str) -> (MachineId, String) {
     let tok = format!("synthetic-token-{name}");
     let id = shared(s, async |tx| {
         let ttl = Duration::from_secs(600);
-        goals::machine_invite(tx, name, &alpha(), name, ttl).await?;
-        goals::machine_join(tx, name, &tok).await
+        nodes::machine_invite(tx, name, &alpha(), name, ttl).await?;
+        nodes::machine_join(tx, name, &tok).await
     })
     .await
     .unwrap();
@@ -299,7 +300,7 @@ pub async fn join_machine(
     let f = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128_000, "slots": 1, "steady": true, "fast_link": true, "unconfined": unconfined});
     let facts: Facts = serde_json::from_value(f).unwrap();
     shared(s, async |tx| {
-        goals::machine_seen(tx, id, &owned, &facts).await
+        nodes::machine_seen(tx, id, &owned, &facts).await
     })
     .await;
     (id, tok)

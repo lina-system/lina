@@ -1,6 +1,8 @@
 //! Conversation rows, turn queue, lifecycle state transitions, and history.
 
+pub(crate) mod awaiting;
 mod compact;
+pub(crate) mod desk_notice;
 pub mod failure;
 pub(crate) mod frames;
 pub(crate) mod history;
@@ -10,6 +12,7 @@ mod notice;
 pub(crate) mod picture;
 pub mod point;
 pub(crate) mod references;
+pub(crate) mod repeats;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;
@@ -21,8 +24,8 @@ pub(crate) mod tool_notice;
 
 pub(crate) use notice::notice_reference;
 pub use notice::{
-    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say,
-    notices_owed, notices_read_through,
+    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_desk_saved,
+    notice_read, notice_say, notices_owed, notices_read_through,
 };
 
 use std::path::PathBuf;

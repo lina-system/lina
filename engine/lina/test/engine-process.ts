@@ -11,7 +11,7 @@ export type Frame = { type: string } & Record<string, unknown>;
 export interface Layout { root: string; home: string; engineHome: string; project: string; tmp: string }
 
 export const HOST_SEARCH = {
-	name: "search", description: "Searches the notes.",
+	name: "search", load_mode: "essential", description: "Searches the notes.",
 	parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
 };
 export const say = (text: string, when: "now" | "after" = "now", extra: Record<string, unknown> = {}): Frame => ({ type: "say", text, when, ...extra });
@@ -65,7 +65,7 @@ export const SUBAGENT_LIMITS = { depth: 1, at_once: 4, answers: 30, turn_request
 
 export const openFrame = (recorder: Recorder, overrides: Record<string, unknown> = {}): Frame => ({
 	type: "open", version: 1, system_prompt: "You are the build helper.", tools: [],
-	models: [modelSpec(recorder)], model: "recorded-model", effort: "none", session: "conversation-1", mcp_servers: [],
+	models: [modelSpec(recorder)], model: "recorded-model", effort: "none", session: "conversation-1", mcp_servers: [], result_max: 32_000,
 	subagents: SUBAGENT_LIMITS, agents: [], ...overrides,
 });
 

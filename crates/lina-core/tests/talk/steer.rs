@@ -167,12 +167,12 @@ async fn typed_words_during_cards_queuing_and_kill_recovery() {
             &answer[1].data["user_message"]["content"],
         );
         let old = item_json(&core, vs(card, "id")).await;
-        assert!(
-            old["state"] == "done"
-                && old["todo"]["answer"] == text
-                && old["todo"]["answered_by"] == "person"
-        );
         if is_clarify {
+            assert!(
+                old["state"] == "done"
+                    && old["todo"]["answer"] == text
+                    && old["todo"]["answered_by"] == "person"
+            );
             assert!(
                 card["title"] == "Anything to bring?"
                     && sent[2][2]["tool_calls"][0]["id"] == "call_ask"
@@ -180,11 +180,14 @@ async fn typed_words_during_cards_queuing_and_kill_recovery() {
                     && on_person(&core).await.is_empty()
             );
         } else {
+            // A message does not answer an approval card (lina#772): it stays open, and the call asked again shows the
+            // same card.
+            assert!(old["state"] != "done" && old["todo"]["answer"].is_null());
             let (_, last) = results(&json!({"messages": sent[3]})).pop().unwrap();
             assert!(
                 last.contains(CARD)
                     && !in_scratch(&core.home, "ran").is_some_and(|p| p.exists())
-                    && on_person(&core).await[0]["id"] != card["id"]
+                    && on_person(&core).await[0]["id"] == card["id"]
             );
         }
     }

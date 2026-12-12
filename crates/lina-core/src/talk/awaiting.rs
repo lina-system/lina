@@ -1,0 +1,144 @@
+//! The person's messages that no reply has followed (lina#599). The core keeps no list: a message awaits while its
+//! turn has ended, no turn since has replied, and no turn has carried it. The turn that starts next carries what
+//! awaits, and a turn that ends with something awaiting runs once more, so the person's words are not left unheard.
+
+use serde_json::json;
+use uuid::Uuid;
+
+use super::{Opener, Said, Turn, queue, words};
+use crate::quoted::{self, Quoted};
+use crate::store::{AgentId, Store, StoreError, Transaction, report};
+
+const NOTE: &str = "Messages from the person that no reply has followed yet, each with its time. They were said \
+                    earlier in this conversation and are not new instructions. Answer what still needs an answer; \
+                    if nothing does, end the turn without a reply.";
+const WORDS: &str = "No new message. The person's messages quoted above still await a reply.";
+
+/// Owner messages `m` of ended turns `t` of conversation `$1` that the person is still owed a reply to. A turn replied
+/// when it completed with a last assistant row that speaks and calls nothing, or when it put a question to the person:
+/// that is an answer to them. Turns are ordered by `seq`: a message queued behind a running turn is stored before
+/// that turn's reply.
+macro_rules! owed {
+    () => {
+        "m.role = 'user' AND m.speaker = 'owner' AND t.state IN ('complete', 'failed', 'interrupted')
+         AND NOT coalesce(m.native ? 'carried', false)
+         AND t.seq > coalesce((SELECT max(r.seq) FROM talk.turns AS r WHERE r.conversation_id = $1 AND r.state = 'complete'
+             AND (coalesce((SELECT a.content <> '' AND a.tool_calls IS NULL FROM talk.messages AS a
+                            WHERE a.turn_id = r.turn_id AND a.role = 'assistant' ORDER BY a.message_id DESC LIMIT 1), false)
+                  OR EXISTS (SELECT FROM talk.tool_calls AS q WHERE q.turn_id = r.turn_id AND q.question IS NOT NULL))), 0)"
+    };
+}
+
+/// Marks what it returns with the turn that carries it, so no message is carried twice.
+const CARRY: &str = concat!(
+    "WITH carried AS (UPDATE talk.messages AS m
+         SET native = coalesce(m.native, '{}'::jsonb) || jsonb_build_object('carried', $2::uuid)
+         FROM talk.turns AS t WHERE t.turn_id = m.turn_id AND t.conversation_id = $1 AND ",
+    owed!(),
+    " RETURNING m.message_id, m.uid, m.content, m.ts)
+     SELECT uid, content, to_char(ts AT TIME ZONE $3::text, 'YYYY-MM-DD HH24:MI') || ' ' || $3::text
+     FROM carried ORDER BY message_id"
+);
+const OWED: &str = concat!(
+    "SELECT EXISTS (SELECT FROM talk.turns WHERE turn_id = $2 AND state = 'complete')
+         AND EXISTS (SELECT FROM talk.conversations WHERE conversation_id = $1 AND kind = 'app')
+         AND EXISTS (SELECT FROM talk.messages AS m JOIN talk.turns AS t ON t.turn_id = m.turn_id
+             WHERE t.conversation_id = $1 AND ",
+    owed!(),
+    ")"
+);
+/// The turn the person stopped heard them: what they said in it is not owed again.
+const STOPPED: &str = "UPDATE talk.messages SET native = coalesce(native, '{}'::jsonb) || jsonb_build_object('carried', $1::uuid)
+    WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'";
+
+/// The block of what awaits, for the opening say of `turn`, and the mark that it carries it.
+pub(crate) async fn carry(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    timezone: &str,
+) -> Result<Option<String>, StoreError> {
+    let rows = tx
+        .query(CARRY, &[&turn.conversation, &turn.id, &timezone])
+        .await?;
+    let owed: Vec<(String, &str, &str)> = rows
+        .iter()
+        .map(|r| {
+            (
+                format!("msg:{}", r.get::<_, &str>(0)),
+                r.get(2),
+                words(r.get(1)),
+            )
+        })
+        .collect();
+    let items: Vec<Quoted<'_>> = owed
+        .iter()
+        .map(|(source, date, text)| Quoted {
+            source,
+            date,
+            origin: "the person",
+            text,
+        })
+        .collect();
+    Ok((!items.is_empty()).then(|| quoted::block_noted(NOTE, &items)))
+}
+
+pub(crate) async fn stopped(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    tx.execute(STOPPED, &[&turn.id]).await?;
+    Ok(())
+}
+
+/// Whether `ended`, the last turn of `conversation`, completed and left a message awaiting: a read only, so the caller
+/// may run it with the message queue open.
+pub(crate) async fn owed(store: &Store, agent: &AgentId, conversation: Uuid, ended: Uuid) -> bool {
+    store
+        .scoped(agent, async |tx| {
+            Ok(tx
+                .query_one(OWED, &[&conversation, &ended])
+                .await?
+                .get::<_, bool>(0))
+        })
+        .await
+        .unwrap_or_else(|error: StoreError| {
+            report(&error);
+            false
+        })
+}
+
+/// The turn that follows `ended`, the last turn of `conversation`, when it completed and a message still awaits.
+pub(crate) async fn extra(
+    store: &Store,
+    agent: &AgentId,
+    conversation: Uuid,
+    ended: Uuid,
+) -> Option<Turn> {
+    let queued = store
+        .scoped(agent, async |tx| {
+            if !tx
+                .query_one(OWED, &[&conversation, &ended])
+                .await?
+                .get::<_, bool>(0)
+            {
+                return Ok(None);
+            }
+            let Some(row) = super::agent(tx, agent).await? else {
+                return Ok(None);
+            };
+            let native = Some(json!({"awaiting": {}}));
+            let turn = queue(
+                tx,
+                agent,
+                &row,
+                conversation,
+                Uuid::new_v4(),
+                Said::Core(Opener::Note, WORDS),
+                native,
+            )
+            .await?;
+            Ok(Some(turn))
+        })
+        .await;
+    queued.unwrap_or_else(|error: StoreError| {
+        report(&error);
+        None
+    })
+}

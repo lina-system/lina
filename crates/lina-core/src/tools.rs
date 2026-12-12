@@ -56,6 +56,7 @@ use crate::services::{AppTools, Services};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::frames::{Frame, Step};
 use crate::talk::{Kind, Turn};
+pub use budget::RESULT_MAX;
 
 pub type Body = Box<dyn Fn(Value, String) -> BoxFuture<'static, Value> + Send + Sync>;
 pub type Ask = Box<dyn Fn(&Value) -> Option<Question> + Send + Sync>;
@@ -324,13 +325,19 @@ impl Tools {
         );
     }
 
-    pub fn engine_tools(&self) -> Vec<crate::wire::frame::Tool> {
+    pub(crate) fn engine_tools(&self, kind: Kind) -> Vec<crate::wire::frame::Tool> {
+        use crate::wire::frame::ToolPackage;
+        let package = match kind {
+            Kind::App => ToolPackage::Conversation,
+            Kind::Goal => ToolPackage::Goal,
+        };
         self.entries
             .iter()
             .map(|(n, e)| crate::wire::frame::Tool {
                 name: n.clone(),
                 description: e.description.clone(),
                 parameters: e.parameters.clone(),
+                load_mode: package.load_mode(n),
             })
             .collect()
     }
@@ -405,24 +412,25 @@ mod tests {
 
     fn tmp() -> PathBuf { std::env::temp_dir().join(format!("lina-core-tools-{}", Uuid::new_v4().simple())) }
     fn saved(note: &str) -> String {
-        std::fs::read_to_string(note.lines().find_map(|s| s.strip_prefix("Full output saved to: ")).unwrap()).unwrap()
+        std::fs::read_to_string(note.lines().find_map(|s| s.strip_prefix("LINA saved all of it to: ")).unwrap()).unwrap()
     }
 
     #[test]
-    fn results_over_budget_or_round_cap_are_saved_and_shortened() {
+    fn results_over_budget_or_the_bound_are_saved_and_shortened() {
         let mut tools = Tools::new(tmp(), LIMIT);
         let b: Body = Box::new(|a, _| Box::pin(future::ready(a)));
         tools.register("big", Entry::plain("", json!({"type": "object"}), Step::Other, Some(1_000), |_| String::new(), b));
         let text = "é line\n".repeat(300);
         let fitted = tools.fit("big", text.clone());
-        assert!(fitted.starts_with("<persisted-output>\nThis tool result was too large (2100 characters)."));
-        assert!(fitted.contains("Read that file to see specific sections") && fitted.chars().count() < 2_000);
+        assert!(fitted.starts_with("<lina-saved-result>\nThis tool result was too large to show whole (2100 characters)."));
+        assert!(fitted.contains("That file is yours to read: page through it with `read`") && fitted.chars().count() < 2_000);
         assert_eq!(saved(&fitted), text);
-        let small = "x".repeat(60_000);
+        let small = "x".repeat(32_000);
         assert_eq!(tools.fit("search", small.clone()), small);
-        let huge = "x".repeat(205_000);
-        let capped = tools.fit("search", huge.clone());
-        assert!(capped.starts_with("<persisted-output>") && saved(&capped) == huge);
+        // 33,000 bytes in 11,000 characters: the bound counts bytes, as the route's own swap cannot count fewer.
+        let wide = "가".repeat(11_000);
+        let capped = tools.fit("search", wide.clone());
+        assert!(capped.starts_with("<lina-saved-result>") && saved(&capped) == wide);
     }
 
     fn openapi_nullable(node: &mut Value) {
@@ -458,12 +466,12 @@ mod tests {
             if kind == Kind::App { assert_eq!(tools.step("not_a_tool"), Step::Other); }
             assert_eq!(tools.hosts("kind"), kind == Kind::App);
             if kind == Kind::App { assert!(tools.run("kind", &json!({"how": "mend-socks"}), "c").await["error"].as_str().unwrap().contains("mend-socks")); }
-            for tool in tools.engine_tools() {
+            for tool in tools.engine_tools(kind) {
                 let step = tools.step(&tool.name).as_str().to_owned();
                 if let Some(prev) = found.insert(tool.name, step.clone()) { assert_eq!(prev, step); }
             }
         }
-        let yaml: Value = serde_norway::from_str(include_str!("../../../docs/api/talk-client.yaml")).unwrap();
+        let yaml: Value = serde_norway::from_str(include_str!("../../../docs/api/talk.yaml")).unwrap();
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);

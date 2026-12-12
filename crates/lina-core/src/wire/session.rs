@@ -8,8 +8,8 @@ use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
 
 use super::frame::{
-    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION,
-    Verdict, When, Words,
+    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Unasked, Usage,
+    VERSION, Verdict, When, Words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub enum Timer { Start, Stop }
 #[derive(Clone, Debug, PartialEq)]
 #[rustfmt::skip]
 pub enum Event {
-    Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask),
+    Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
     /// Placed by `wire::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
@@ -144,6 +144,8 @@ pub struct Session {
     asks: BTreeSet<String>,
     /// Values from `open.env`, longest first so longer secrets are masked before substrings.
     given: Vec<String>,
+    /// The next say or retry may end its turn with no words ([`Self::may_end_empty`]).
+    empty_ok: bool,
 }
 
 impl Session {
@@ -152,7 +154,7 @@ impl Session {
         let mut given: Vec<String> = open.env.0.values().cloned().collect();
         given.sort_by_key(|v| Reverse(v.len()));
         let phase = Phase::Starting { open: Box::new(open), lines, said: Vec::new() };
-        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), given };
+        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), given, empty_ok: false };
         (s, vec![Act::Arm(Timer::Start)])
     }
 
@@ -183,6 +185,7 @@ impl Session {
             }
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }
+            FromEngine::Unasked(unasked) => emit(Event::Unasked(unasked)),
             // Masked inside Session so no engine session runs without redaction.
             FromEngine::Mask { id, texts, quote, held, .. } => {
                 let quoted = quote.as_ref().map_or(0, |q| q.count);
@@ -233,11 +236,22 @@ impl Session {
     #[rustfmt::skip]
     pub fn say(&mut self, words: impl Into<Words>, when: When, notes: Option<String>) -> Vec<Act> {
         let Words { text, images } = words.into();
-        self.turn(ToEngine::Say { text, images, when, notes })
+        let may_end_empty = mem::take(&mut self.empty_ok);
+        self.turn(ToEngine::Say { text, images, when, notes, may_end_empty })
+    }
+
+    /// The turn the next say or retry opens may end with no words; any later one does not.
+    pub fn may_end_empty(&mut self) -> Vec<Act> {
+        self.empty_ok = true;
+        Vec::new()
     }
 
     pub fn retry(&mut self, images: Option<bool>) -> Vec<Act> {
-        self.turn(ToEngine::Retry { images })
+        let may_end_empty = mem::take(&mut self.empty_ok);
+        self.turn(ToEngine::Retry {
+            images,
+            may_end_empty,
+        })
     }
 
     #[rustfmt::skip]
@@ -252,6 +266,11 @@ impl Session {
     #[rustfmt::skip]
     pub fn hold(&mut self) -> Vec<Act> {
         if matches!(self.phase, Phase::Open) { vec![Act::Send(ToEngine::Hold)] } else { Vec::new() }
+    }
+
+    #[rustfmt::skip]
+    pub fn counted(&mut self, id: String) -> Vec<Act> {
+        if matches!(self.phase, Phase::Open) { vec![Act::Send(ToEngine::Counted { id })] } else { Vec::new() }
     }
 
     #[rustfmt::skip]
@@ -271,13 +290,13 @@ impl Session {
     }
 
     #[rustfmt::skip]
-    pub fn tool_result(&mut self, id: String, text: String, is_error: bool) -> Vec<Act> {
-        self.calls.remove(&id).then(|| Act::Send(ToEngine::ToolResult { id, text, is_error })).into_iter().collect()
+    pub fn tool_result(&mut self, id: String, text: String, is_error: bool, note: Option<String>) -> Vec<Act> {
+        self.calls.remove(&id).then(|| Act::Send(ToEngine::ToolResult { id, text, is_error, note })).into_iter().collect()
     }
 
     #[rustfmt::skip]
-    pub fn verdict(&mut self, id: String, verdict: Verdict) -> Vec<Act> {
-        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict })).into_iter().collect()
+    pub fn verdict(&mut self, id: String, verdict: Verdict, note: Option<String>) -> Vec<Act> {
+        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
     }
 
     pub fn output_closed(&mut self) -> Vec<Act> {
@@ -315,7 +334,7 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, env: CommandEnv::default(), ended_lines: 0, subagents: crate::talk::subagent::LIMITS, agents: vec![] } }
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), ended_lines: 0, subagents: crate::talk::subagent::LIMITS, agents: vec![] } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION });
@@ -335,8 +354,15 @@ mod tests {
         let (mut s, _) = Session::start(open(), vec!["stored".into()]);
         assert!(s.retry(None).is_empty());
         let acts = s.frame(FromEngine::Hello { version: VERSION });
-        assert!(matches!(acts[..], [Act::Disarm, Act::Send(ToEngine::Line { .. }), Act::Send(ToEngine::Open { .. }), Act::Send(ToEngine::Retry { images: None })]));
+        assert!(matches!(acts[..], [Act::Disarm, Act::Send(ToEngine::Line { .. }), Act::Send(ToEngine::Open { .. }), Act::Send(ToEngine::Retry { images: None, may_end_empty: false })]));
         assert_eq!(s.stop().len(), 2);
+
+        // A turn that may end empty keeps that when it runs again on a fresh engine (lina#599).
+        let (mut s, _) = Session::start(open(), vec!["stored".into()]);
+        s.may_end_empty();
+        assert!(s.retry(None).is_empty());
+        let acts = s.frame(FromEngine::Hello { version: VERSION });
+        assert!(matches!(acts.last(), Some(Act::Send(ToEngine::Retry { images: None, may_end_empty: true }))));
 
         let (mut s, _) = Session::start(open(), vec![]);
         s.retry(None); s.say("more", When::Now, None);
@@ -418,16 +444,16 @@ mod tests {
         assert_eq!(s.frame(FromEngine::Hello { version: VERSION }), vec![Act::End(End::OutOfOrder)]);
 
         let mut s = started(CommandEnv::default());
-        assert!(s.tool_result("c1".into(), "x".into(), false).is_empty());
+        assert!(s.tool_result("c1".into(), "x".into(), false, None).is_empty());
         s.frame(FromEngine::ToolCall(call("c1")));
         s.frame(FromEngine::Ask(Ask {
             id: "a1".into(), call: "call_2".into(), tool: "t".into(), arguments: Default::default(),
-            tier: crate::wire::frame::Tier::Read, targets: None, server: None, subagent: false,
+            tier: crate::wire::frame::Tier::Read, targets: None, server: None, subagent: false, search: false,
         }));
-        assert_eq!(s.tool_result("c1".into(), "x".into(), false).len(), 1);
-        assert!(s.tool_result("c1".into(), "x".into(), false).is_empty());
-        assert!(s.verdict("c1".into(), Verdict::Allow).is_empty());
-        assert_eq!(s.verdict("a1".into(), Verdict::Allow).len(), 1);
+        assert_eq!(s.tool_result("c1".into(), "x".into(), false, None).len(), 1);
+        assert!(s.tool_result("c1".into(), "x".into(), false, None).is_empty());
+        assert!(s.verdict("c1".into(), Verdict::Allow, None).is_empty());
+        assert_eq!(s.verdict("a1".into(), Verdict::Allow, None).len(), 1);
 
         let mut s = started(CommandEnv::default());
         assert!(s.stop().is_empty());

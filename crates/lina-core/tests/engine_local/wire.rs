@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use lina_core::wire::frame::{
     Agent, CommandEnv, Effort, FromEngine, McpServer, Model, Open, Outcome, Subagents, Tier,
-    ToEngine, Tool, Transport, Verdict, When, decode,
+    ToEngine, Tool, ToolLoadMode, Transport, Verdict, When, decode,
 };
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
@@ -41,6 +41,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     name: "search".into(),
                     description: "Searches the notes.".into(),
                     parameters: json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}),
+                    load_mode: ToolLoadMode::Essential,
                 }],
                 models: vec![Model {
                     id: "example-large".into(),
@@ -64,6 +65,8 @@ fn core_frame(kind: &str) -> ToEngine {
                             env: BTreeMap::from([("NOTES_DIR".into(), "/srv/notes".into())]),
                         },
                         timeout_ms: Some(10_000),
+                        load_mode: ToolLoadMode::Discoverable,
+                        tool_modes: BTreeMap::from([("find".into(), ToolLoadMode::Essential)]),
                     },
                     McpServer {
                         name: "tracker".into(),
@@ -75,9 +78,12 @@ fn core_frame(kind: &str) -> ToEngine {
                             )]),
                         },
                         timeout_ms: None,
+                        load_mode: ToolLoadMode::Discoverable,
+                        tool_modes: BTreeMap::new(),
                     },
                 ],
                 tool_limit: 60,
+                result_max: 32_000,
                 env: CommandEnv(BTreeMap::from([(
                     "DEPLOY_TOKEN".into(),
                     "invented-token".into(),
@@ -101,6 +107,7 @@ fn core_frame(kind: &str) -> ToEngine {
             images: vec!["data:image/png;base64,aGVsbG8=".into()],
             when: When::Now,
             notes: Some("Today: Thu 2026-01-01.".into()),
+            may_end_empty: false,
         },
         "line" => ToEngine::Line {
             line: "{\"type\":\"message\"}".into(),
@@ -108,18 +115,19 @@ fn core_frame(kind: &str) -> ToEngine {
         "stop" => ToEngine::Stop,
         "retry" => ToEngine::Retry {
             images: Some(false),
+            may_end_empty: false,
         },
         "hold" => ToEngine::Hold,
         "tool_result" => ToEngine::ToolResult {
             id: "c1".into(),
             text: "The last build passed.".into(),
             is_error: false,
+            note: Some("Note: this is the third identical `search` call in this turn. A fourth will not run, and a fifth ends the turn.".into()),
         },
         "verdict" => ToEngine::Verdict {
             id: "a1".into(),
-            verdict: Verdict::Block {
-                reason: "The folder holds the release.".into(),
-            },
+            verdict: Verdict::Allow,
+            note: Some("Note: this is the third identical `read` call in this turn. A fourth will not run, and a fifth ends the turn.".into()),
         },
         "masked" => ToEngine::Masked {
             id: "m1".into(),
@@ -146,6 +154,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Rewrite { .. } => "rewrite",
         FromEngine::ToolCall(_) => "tool_call",
         FromEngine::Ask(_) => "ask",
+        FromEngine::Unasked(_) => "unasked",
         FromEngine::Mask { .. } => "mask",
         FromEngine::Piece { .. } => "piece",
         FromEngine::Usage(_) => "usage",
@@ -263,7 +272,7 @@ async fn normal_turn(
     };
     assert_eq!((call.id.as_str(), call.tool.as_str()), ("c1", "search"));
     assert_eq!(call.arguments["query"], "build status");
-    handle.tool_result("c1", answer, false);
+    handle.tool_result("c1", answer, false, None);
     let mut events = Vec::new();
     loop {
         let next = event(reports).await;
@@ -286,6 +295,10 @@ async fn a_turn_crosses_and_the_session_serves_the_next() {
         assert_eq!(opened["type"], "open");
         assert_eq!(opened["system_prompt"], "You are the build helper.");
         assert_eq!(opened["tools"][0]["name"], "search");
+        assert_eq!(opened["tools"][0]["load_mode"], "essential");
+        assert_eq!(opened["mcp_servers"][0]["tool_modes"]["find"], "essential");
+        assert_eq!(opened["mcp_servers"][1]["load_mode"], "discoverable");
+        assert!(opened["mcp_servers"][1].get("tool_modes").is_none());
         assert_eq!(opened["models"][0]["base_url"], "http://127.0.0.1:4000/v1");
         assert_eq!(opened["model"], "example-large");
         for answer in ["passed", "still passes"] {

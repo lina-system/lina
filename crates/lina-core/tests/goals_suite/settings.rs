@@ -38,7 +38,7 @@ fn conforms(op: &str, status: u16, body: &Value) {
         schema(
             &serde_norway::from_str(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../docs/api/settings-client.yaml"
+                "/../../docs/api/platform.yaml"
             )))
             .unwrap(),
         )

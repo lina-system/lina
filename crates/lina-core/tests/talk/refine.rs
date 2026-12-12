@@ -4,7 +4,7 @@ const PRESERVE: &str = "Preserve decisions, rationale, constraints, active tasks
 const PHRASE: &str = "청포도사탕";
 const SUMMARY: &str =
     "앞의 두 턴: 사람이 긴 이야기를 청했고, 에이전트는 청포도사탕을 기억해 두기로 했어요.";
-const PAGE: usize = 25_000;
+const PAGE: usize = 8_000;
 
 fn long(turn: usize) -> Reply {
     let open = if turn == 1 {
@@ -100,7 +100,13 @@ async fn summary_creation_search_open_paging_and_model_call_row() {
             .collect();
         let (said, _, _) = under.iter().find(|(_, _, c)| c.contains(PHRASE)).unwrap();
         let reference = format!("sum:{id}");
-        let starts = [0, PAGE, 2 * PAGE];
+        let whole: Vec<_> = under
+            .iter()
+            .map(|(uid, role, content)| format!("[msg:{uid}] {role}\n{content}"))
+            .collect();
+        let starts: Vec<usize> = (0..whole.join("\n\n").chars().count())
+            .step_by(PAGE)
+            .collect();
         let mut rs = rs! { rcall!("call_search", search {"query": PHRASE}) };
         rs.extend(starts.iter().enumerate().map(|(n, at)| {
             call1(

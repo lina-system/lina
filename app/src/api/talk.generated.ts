@@ -100,6 +100,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listNotices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/notices/{id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["markNoticeRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/notices/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["markNoticesRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/talk/files": {
         parameters: {
             query?: never;
@@ -127,7 +175,7 @@ export interface components {
             messages: {
                 answers?: string;
                 /** @enum {string} */
-                cause?: "refused" | "unreachable" | "limit" | "ended_early" | "store";
+                cause?: "refused" | "unreachable" | "limit" | "ended_early" | "repeated" | "store";
                 /** @enum {string} */
                 code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share";
                 content: string;
@@ -221,7 +269,7 @@ export interface components {
         ErrorEvent: {
             data: components["schemas"]["GatewayFrame"] & {
                 /** @enum {string} */
-                cause: "refused" | "unreachable" | "limit" | "ended_early" | "store";
+                cause: "refused" | "unreachable" | "limit" | "ended_early" | "repeated" | "store";
                 resets_at?: number;
             };
             /** @enum {string} */
@@ -298,6 +346,26 @@ export interface components {
             };
             /** @enum {string} */
             event: "message.started";
+        };
+        Notice: {
+            agent: string;
+            at: number;
+            data: Record<string, unknown> | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            item_id: string | null;
+            /** @enum {string} */
+            kind: "word" | "secret_write" | "tool_failing" | "channel_failing" | "channel_silent" | "desk_failing";
+            read: boolean;
+            sentence: string;
+        };
+        NoticeList: {
+            notices: components["schemas"]["Notice"][];
+            unread: number;
+        };
+        NoticeUnread: {
+            unread: number;
         };
         ProgressEvent: {
             data: components["schemas"]["GatewayFrame"];
@@ -483,6 +551,7 @@ export interface components {
     parameters: {
         /** @description The client that sends the message. A client names itself once per build. */
         Client: "web" | "desktop" | "mobile" | "glasses" | "telegram" | "terminal";
+        Id: string;
         IfNoneMatch: string;
     };
     requestBodies: never;
@@ -698,6 +767,83 @@ export interface operations {
             422: components["responses"]["ErrorResponse"];
             502: components["responses"]["ErrorResponse"];
             503: components["responses"]["ErrorResponse"];
+        };
+    };
+    listNotices: {
+        parameters: {
+            query?: {
+                before?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoticeList"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    markNoticeRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Notice"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    markNoticesRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    through: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoticeUnread"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
         };
     };
     askTalkFileUpload: {

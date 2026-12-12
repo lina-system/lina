@@ -23,21 +23,45 @@ const WHOIS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Who may write, from the flags of `lina-core serve`. Device names are lower-cased, as whois's are made.
 pub struct Owner {
-    pub agents: Vec<String>,
-    pub devices: Vec<String>,
-    pub login: String,
-    pub tailscale: String,
+    devices: Vec<String>,
+    login: String,
+    tailscale: String,
 }
 
+/// `--owner-login` without `--owner-devices`, or the other way round: a gate that would admit nobody or anybody. It
+/// names the options and never their values.
+#[derive(Debug, thiserror::Error)]
+#[error("--owner-login and --owner-devices go together: set both, or neither")]
+pub struct HalfOwner;
+
 impl Owner {
+    /// No owner flags (a fresh install, a test): no device is the owner's, so every owner-only write is refused.
+    pub fn local() -> Self {
+        Self {
+            devices: Vec::new(),
+            login: String::new(),
+            tailscale: "tailscale".into(),
+        }
+    }
+
+    /// The owner's Tailscale login and the devices it writes from, both or neither.
+    pub fn new(login: String, devices: Vec<String>, tailscale: String) -> Result<Self, HalfOwner> {
+        if login.is_empty() != devices.is_empty() {
+            return Err(HalfOwner);
+        }
+        Ok(Self {
+            devices,
+            login,
+            tailscale,
+        })
+    }
+
     fn anybody(&self) -> bool {
-        !self.agents.is_empty() || (!self.login.is_empty() && !self.devices.is_empty())
+        !self.login.is_empty()
     }
 
     fn admits(&self, login: &str, device: &str) -> bool {
-        let named = |names: &[String]| names.iter().any(|name| name == device);
-        named(&self.agents)
-            || (!self.login.is_empty() && login == self.login && named(&self.devices))
+        self.anybody() && login == self.login && self.devices.iter().any(|name| name == device)
     }
 }
 
@@ -133,7 +157,7 @@ impl FromRequestParts<Arc<App>> for Device {
             Ok(None) | Err(_) => Err(Refusal::new(
                 StatusCode::FORBIDDEN,
                 "not_owner_device",
-                "this is written only from the owner's devices and agent machines",
+                "this is written only from the owner's devices",
             )),
         }
     }
@@ -256,5 +280,40 @@ mod tests {
                 .0;
             assert_eq!(address(&parts), Some(expected));
         }
+    }
+
+    #[test]
+    fn only_the_owner_s_login_on_a_listed_device_writes() {
+        let devices = vec!["phone".into(), "laptop".into()];
+        let owner = Owner::new("owner@example.com".into(), devices, "tailscale".into()).unwrap();
+        assert!(owner.anybody());
+        for (login, device, admitted) in [
+            ("owner@example.com", "phone", true),
+            ("owner@example.com", "laptop", true),
+            ("owner@example.com", "stranger", false),
+            ("other@example.com", "phone", false),
+            ("", "phone", false),
+        ] {
+            assert_eq!(owner.admits(login, device), admitted, "{login} on {device}");
+        }
+    }
+
+    #[test]
+    fn the_owner_s_login_and_devices_come_together_or_not_at_all() {
+        let half = [
+            ("owner@example.com", vec![]),
+            ("", vec!["phone".to_owned()]),
+        ];
+        for (login, devices) in half {
+            let Err(refused) = Owner::new(login.into(), devices, "tailscale".into()) else {
+                panic!("{login:?} alone made a gate");
+            };
+            assert_eq!(
+                refused.to_string(),
+                "--owner-login and --owner-devices go together: set both, or neither"
+            );
+        }
+        let none = Owner::new(String::new(), vec![], "tailscale".into()).unwrap();
+        assert!(!none.anybody() && !Owner::local().anybody());
     }
 }

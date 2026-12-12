@@ -1,9 +1,10 @@
 /** Wire protocol framing between core and engine (docs/core/engine.md). */
 import * as fs from "node:fs";
-import type { ToolTier } from "@oh-my-pi/pi-agent-core";
+import type { ToolLoadMode, ToolTier } from "@oh-my-pi/pi-agent-core";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 
 export const PROTOCOL_VERSION = 1;
+export const TOOL_SEARCH = "tool_search";
 export type ErrorName = "version" | "malformed" | "unknown_frame" | "failed";
 
 export class FrameError extends Error {
@@ -12,13 +13,13 @@ export class FrameError extends Error {
 	}
 }
 
-export interface HostToolSpec { name: string; description: string; parameters: Record<string, unknown> }
+export interface HostToolSpec { name: string; description: string; parameters: Record<string, unknown>; load_mode: ToolLoadMode }
 export interface ModelSpec { id: string; api: string; base_url: string; api_key?: string; context_window: number; max_output: number; reasoning: boolean; images: boolean }
 
 export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
-export type McpServerSpec = { name: string; timeout_ms?: number } & (
+export type McpServerSpec = { name: string; timeout_ms?: number; load_mode: ToolLoadMode; tool_modes?: Record<string, ToolLoadMode> } & (
 	| { command: string; args?: string[]; env?: Record<string, string> }
 	| { url: string; headers?: Record<string, string> }
 );
@@ -30,21 +31,24 @@ export interface AgentSpec { name: string; description: string; prompt: string }
 
 export interface OpenFrame {
 	type: "open"; version: number; system_prompt: string; tools: HostToolSpec[]; models: ModelSpec[];
-	model: string; effort: Effort; session: string; mcp_servers: McpServerSpec[]; tool_limit: number;
+	model: string; effort: Effort; session: string; mcp_servers: McpServerSpec[]; tool_limit: number; result_max: number;
 	env: Record<string, string>; ended_lines: number; subagents: SubagentLimits; agents: AgentSpec[];
 }
 
-export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[] }
-export interface RetryFrame { type: "retry"; images?: false }
-export interface ToolResultFrame { type: "tool_result"; id: string; text: string; is_error: boolean }
-export interface VerdictFrame { type: "verdict"; id: string; verdict: "allow" | "block"; reason?: string }
+export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[]; may_end_empty?: boolean }
+export interface RetryFrame { type: "retry"; images?: false; may_end_empty?: boolean }
+export interface ToolResultFrame { type: "tool_result"; id: string; text: string; is_error: boolean; note?: string }
+export interface VerdictFrame { type: "verdict"; id: string; verdict: "allow" | "block"; reason?: string; note?: string }
 export interface MaskedFrame { type: "masked"; id: string; texts: string[] }
+/** The core counted the call of the `unasked` frame `id` (lina#844). */
+export interface CountedFrame { type: "counted"; id: string }
 
 export type CoreFrame =
 	| { type: "line"; line: string } | OpenFrame | SayFrame | { type: "stop" } | RetryFrame | { type: "hold" }
-	| ToolResultFrame | VerdictFrame | MaskedFrame;
+	| ToolResultFrame | VerdictFrame | MaskedFrame | CountedFrame;
 
-export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string; subagent?: true }
+/** `search` asks about the files a running search found, not about a call: the core does not count it as a call. */
+export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string; subagent?: true; search?: true }
 export interface SettledError { message: string; status?: number; retry_after_ms?: number; model_call?: false; images?: true }
 
 /** The first `count` texts of a mask are outside text from `source`, which the core returns quoted (lina#575). */
@@ -59,6 +63,8 @@ export type EngineFrame =
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown>; subagent?: true }
 	| AskFrame
+	/** A subagent's carries `id`, which the core's `counted` returns. */
+	| { type: "unasked"; call: string; tool: string; arguments: unknown; subagent?: true; id?: string }
 	| { type: "mask"; id: string; texts: string[]; quote?: MaskQuote; files?: string[] }
 	| { type: "piece"; answer: string; text: string }
 	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true }
@@ -100,6 +106,12 @@ function wholeOrZero(open: JsonObject, key: string, unit: string): number {
 	return value;
 }
 
+function resultMax(open: JsonObject): number {
+	const value = num(open, "result_max");
+	if (!Number.isInteger(value) || value < 1) throw malformed("open", `"result_max" must be a whole number of bytes above 0`);
+	return value;
+}
+
 function parseSubagents(open: JsonObject): SubagentLimits {
 	const limits = req(open, "subagents", isObject, "an object");
 	const count = (key: keyof SubagentLimits): number => {
@@ -131,6 +143,10 @@ function imagesField(frame: JsonObject): ImageContent[] | undefined {
 	});
 }
 
+const isLoadMode = (v: unknown): v is ToolLoadMode => v === "essential" || v === "discoverable";
+const isToolModes = (v: unknown): v is Record<string, ToolLoadMode> => isObject(v) && Object.values(v).every(isLoadMode);
+const loadMode = (entry: JsonObject) => req(entry, "load_mode", isLoadMode, '"essential" or "discoverable"');
+
 function parseMcpServers(open: JsonObject): McpServerSpec[] {
 	const names = new Set<string>();
 	const p = 'in "mcp_servers", ';
@@ -142,8 +158,10 @@ function parseMcpServers(open: JsonObject): McpServerSpec[] {
 		if ((entry.command === undefined) === (entry.url === undefined)) throw malformed("open", `an MCP server has exactly one of "command" and "url"`);
 		// 0 would allow a hanging server to stall session open indefinitely.
 		const timeout_ms = opt(f, "timeout_ms", isDuration, "a positive number", p);
-		if (entry.url !== undefined) return { name, url: req(f, "url", isString, "a string", p), headers: opt(f, "headers", isStringMap, "an object of strings", p), timeout_ms };
-		return { name, command: req(f, "command", isString, "a string", p), args: opt(f, "args", isStringList, "a list of strings", p), env: opt(f, "env", isStringMap, "an object of strings", p), timeout_ms };
+		const transport = entry.url !== undefined
+			? { url: req(f, "url", isString, "a string", p), headers: opt(f, "headers", isStringMap, "an object of strings", p) }
+			: { command: req(f, "command", isString, "a string", p), args: opt(f, "args", isStringList, "a list of strings", p), env: opt(f, "env", isStringMap, "an object of strings", p) };
+		return { name, ...transport, timeout_ms, load_mode: loadMode(f), tool_modes: opt(f, "tool_modes", isToolModes, "an object of load modes", p) };
 	});
 }
 
@@ -153,7 +171,9 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	const tools = req(frame, "tools", isObjList, "a list of objects").map(t => {
 		if (!isObject(t.parameters)) throw malformed("open", `tool "parameters" must be an object`);
 		const f = { ...t, type: "open" };
-		return { name: str(f, "name"), description: str(f, "description"), parameters: t.parameters };
+		const name = str(f, "name");
+		if (name === TOOL_SEARCH) throw malformed("open", `${TOOL_SEARCH} is reserved for the session catalog`);
+		return { name, description: str(f, "description"), parameters: t.parameters, load_mode: loadMode(f) };
 	});
 	const models = req(frame, "models", isObjList, "a list of objects").map(m => {
 		const f = { ...m, type: "open" };
@@ -167,7 +187,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	return {
 		type: "open", version, system_prompt: str(frame, "system_prompt"), tools, models,
 		model: str(frame, "model"), effort: effort as Effort, session: req(frame, "session", isFolderName, "a name of letters, digits and hyphens that starts with a letter or digit"),
-		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"),
+		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"), result_max: resultMax(frame),
 		env: { ...opt(frame, "env", isStringMap, "an object of strings") }, ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
 		subagents: parseSubagents(frame), agents: parseAgents(frame),
 	};
@@ -184,20 +204,22 @@ export function parseCoreFrame(line: string): CoreFrame {
 		case "say": {
 			const when = str(frame, "when");
 			if (when !== "now" && when !== "after") throw malformed("say", `"when" is "now" or "after"`);
-			return { type: "say", text: str(frame, "text"), when, notes: opt(frame, "notes", isString, "a string"), images: imagesField(frame) };
+			return { type: "say", text: str(frame, "text"), when, notes: opt(frame, "notes", isString, "a string"), images: imagesField(frame), may_end_empty: opt(frame, "may_end_empty", isBool, "a boolean") };
 		}
 		case "stop": case "hold": return { type: frame.type };
-		case "retry":
-			if (frame.images === undefined) return { type: "retry" };
-			if (frame.images !== false) throw malformed("retry", `"images" is false when present`);
-			return { type: "retry", images: false };
-		case "tool_result": return { type: "tool_result", id: str(frame, "id"), text: str(frame, "text"), is_error: bool(frame, "is_error") };
+		case "retry": {
+			if (frame.images !== undefined && frame.images !== false) throw malformed("retry", `"images" is false when present`);
+			const may_end_empty = opt(frame, "may_end_empty", isBool, "a boolean");
+			return { type: "retry", ...(frame.images === false && { images: false as const }), ...(may_end_empty !== undefined && { may_end_empty }) };
+		}
+		case "tool_result": return { type: "tool_result", id: str(frame, "id"), text: str(frame, "text"), is_error: bool(frame, "is_error"), note: opt(frame, "note", isString, "a string") };
 		case "verdict": {
 			const verdict = str(frame, "verdict");
 			if (verdict !== "allow" && verdict !== "block") throw malformed("verdict", `"verdict" is "allow" or "block"`);
-			return { type: "verdict", id: str(frame, "id"), verdict, reason: opt(frame, "reason", isString, "a string") };
+			return { type: "verdict", id: str(frame, "id"), verdict, reason: opt(frame, "reason", isString, "a string"), note: opt(frame, "note", isString, "a string") };
 		}
 		case "masked": return { type: "masked", id: str(frame, "id"), texts: req(frame, "texts", isStringList, "a list of strings") };
+		case "counted": return { type: "counted", id: str(frame, "id") };
 		default: throw new FrameError("unknown_frame", `no frame is named "${frame.type}"`);
 	}
 }

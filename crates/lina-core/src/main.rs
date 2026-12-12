@@ -12,13 +12,14 @@ use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
-use lina_core::goals::cron::{self as routine, RoutineError};
-use lina_core::goals::{self, RoutineChange};
 use lina_core::large_files::{Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
+use lina_core::nodes;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
+use lina_core::scheduler::RoutineChange;
+use lina_core::scheduler::cron::{self as routine, RoutineError};
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
@@ -59,11 +60,10 @@ const USAGE: &str = "usage: lina-core --version
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
                        [--app <web app folder>] [--forge <git url with {repo}>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
-                       [--owner-agents <a,b>]
                        [--owner-devices <a,b>] [--owner-login <login>]
                        [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>]
-       lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
+       lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
        lina-core voice check --engine <lina-engine> [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
@@ -118,6 +118,8 @@ enum Error {
     Voice(#[from] VoiceError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    HalfOwner(#[from] lina_core::serve::HalfOwner),
 }
 
 fn owner_config() -> Result<Config, Error> {
@@ -303,12 +305,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
-    let mut owner = Owner {
-        agents: vec![],
-        devices: vec![],
-        login: String::new(),
-        tailscale: "tailscale".into(),
-    };
+    let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
+    let mut tailscale = "tailscale".to_owned();
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
     parse_pairs(flags, |flag, value| {
         match flag {
@@ -330,12 +328,11 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .ok_or(Error::Usage)?;
             }
             "--listen" => listen = Some(value),
-            "--owner-agents" => owner.agents = names(value),
-            "--owner-devices" => owner.devices = names(value),
-            "--owner-login" => value.clone_into(&mut owner.login),
+            "--owner-devices" => owner_devices = names(value),
+            "--owner-login" => value.clone_into(&mut owner_login),
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
-            "--tailscale" => value.clone_into(&mut owner.tailscale),
+            "--tailscale" => value.clone_into(&mut tailscale),
             "--ticket-life" => ticket_life = secs(value)?,
             "--tool-limit" => tool_limit = secs(value)?,
             _ => return Err(Error::Usage),
@@ -343,6 +340,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
+    let local = owner_login.is_empty() && owner_devices.is_empty();
+    let owner = Owner::new(owner_login, owner_devices, tailscale)?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
         && !Path::new(folder).join("index.html").is_file()
@@ -361,6 +360,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "no --forge: the files of runs stay staged and the Desk answers 502 forge_error",
         ),
         (spool.is_none(), "no --spool: the keep job stores nothing"),
+        (
+            local,
+            "no --owner-login and --owner-devices: the app talks and reads, and every owner-only change is refused",
+        ),
     ] {
         if absent {
             eprintln!("lina-core: {msg}");
@@ -371,14 +374,15 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         required("LINA_APP_TOKEN")?,
         magpie()?,
     );
-    // Probe before printing listening so tests and the embed refiner do not race the first request.
-    model.probe_embedding().await;
     let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
     let (store, owner_store) = (
         Store::connect(&dsn, 8).await?,
         OwnerStore::connect(owner_config()?, 2).await?,
     );
+    // Probe before printing listening so tests and the embed refiner do not race the first request, and once the
+    // store is open, which keeps the probe's row.
+    model.probe_embedding(&store).await;
     let listener = TcpListener::bind(listen).await?;
     // Register signal streams before printing listening so a stop right after startup still ends engines.
     let (mut terminate, mut interrupt) = (
@@ -603,14 +607,14 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (keeper, core) = keeper.zip(core).ok_or(Error::Usage)?;
-    let code = goals::invite_code();
+    let code = nodes::invite_code();
     let (store, keeper) = (
         Store::connect(&required("LINA_STORE_DSN")?, 1).await?,
         AgentId::new(keeper),
     );
     let invited = store
         .shared(async |tx| {
-            goals::machine_invite(tx, name, &keeper, &code, goals::INVITE_LIFE).await
+            nodes::machine_invite(tx, name, &keeper, &code, nodes::INVITE_LIFE).await
         })
         .await?;
     if invited.is_none() {
@@ -824,7 +828,7 @@ mod tests {
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
-            tool_limit: 60, env: CommandEnv::default(), ended_lines: 0,
+            tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), ended_lines: 0,
             subagents: lina_core::talk::subagent::LIMITS, agents: vec![],
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();

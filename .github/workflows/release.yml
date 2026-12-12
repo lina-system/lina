@@ -66,15 +66,18 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
-      # 0.0.1-alpha.N means milestone MN is closed (docs/versioning.md): its tag waits for MN to have no open issue.
-      - name: The milestone this release closes has no open issue
+      # alpha.N waits for MN to have no open issue; alpha.4 for M2, M3 and M4 closed with their exit checks in the
+      # notes; no alpha.2 or alpha.3; alpha.4.K follows alpha.4 (docs/versioning.md).
+      - name: The release may be made
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/milestones?state=all&per_page=100" \
-            | python3 scripts/release/milestone_closed.py "$VERSION"
+          gh api "repos/$GITHUB_REPOSITORY/milestones?state=all&per_page=100" > "$RUNNER_TEMP/milestones.json"
+          git tag --list 'v*' > "$RUNNER_TEMP/tags.txt"
+          python3 scripts/release/milestone_closed.py "$VERSION" --tags "$RUNNER_TEMP/tags.txt" \
+            --notes "docs/releases/$VERSION.md" < "$RUNNER_TEMP/milestones.json"
       - name: Released store migrations are immutable
         run: python3 scripts/ci/check_release_migrations.py
 

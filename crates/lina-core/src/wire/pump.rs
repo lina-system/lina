@@ -108,8 +108,8 @@ pub enum Stop {
 
 #[rustfmt::skip]
 enum Order {
-    Say(Words, When, Option<String>), Stop, Retry(Option<bool>), Hold,
-    ToolResult(String, String, bool), Verdict(String, Verdict), End(End),
+    Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold, Counted(String),
+    ToolResult(String, String, bool, Option<String>), Verdict(String, Verdict, Option<String>), End(End),
 }
 
 pub struct Handle {
@@ -124,9 +124,13 @@ impl Handle {
     pub fn say(&self, words: impl Into<Words>, when: When, notes: Option<String>) {
         let _ = self.commands.send(Order::Say(words.into(), when, notes));
     }
+    /// The turn the next `say` opens may end with no words.
+    pub fn may_end_empty(&self) { let _ = self.commands.send(Order::MayEndEmpty); }
     pub fn retry(&self) { let _ = self.commands.send(Order::Retry(None)); }
     pub fn retry_without_images(&self) { let _ = self.commands.send(Order::Retry(Some(false))); }
     pub fn hold(&self) { let _ = self.commands.send(Order::Hold); }
+    /// Sent on the same queue as `hold`, so a hold for the count that ends the turn reaches the engine first.
+    pub fn counted(&self, id: String) { let _ = self.commands.send(Order::Counted(id)); }
     pub fn stop(&self) { self.stop_with(Stop::Whole); }
     pub fn stop_to_sent(&self) { self.stop_with(Stop::ToSent); }
     fn stop_with(&self, stop: Stop) {
@@ -134,11 +138,11 @@ impl Handle {
         let _ = self.commands.send(Order::Stop);
     }
     pub fn stopped(&self) -> watch::Receiver<Stop> { self.stopped.subscribe() }
-    pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool) {
-        let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error));
+    pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool, note: Option<String>) {
+        let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error, note));
     }
-    pub fn verdict(&self, id: impl Into<String>, verdict: Verdict) {
-        let _ = self.commands.send(Order::Verdict(id.into(), verdict));
+    pub fn verdict(&self, id: impl Into<String>, verdict: Verdict, note: Option<String>) {
+        let _ = self.commands.send(Order::Verdict(id.into(), verdict, note));
     }
     pub fn stderr(&self) -> String {
         redacted_tail(&self.tail.lock().unwrap_or_else(PoisonError::into_inner))
@@ -344,11 +348,13 @@ async fn run_pump(
             () = reports.closed() => session.hang_up(),
             cmd = commands.recv() => match cmd {
                 Some(Order::Say(w, when, notes)) => session.say(w, when, notes),
+                Some(Order::MayEndEmpty) => session.may_end_empty(),
                 Some(Order::Stop) => session.stop(),
                 Some(Order::Retry(images)) => session.retry(images),
                 Some(Order::Hold) => session.hold(),
-                Some(Order::ToolResult(id, text, err)) => session.tool_result(id, text, err),
-                Some(Order::Verdict(id, verdict)) => session.verdict(id, verdict),
+                Some(Order::Counted(id)) => session.counted(id),
+                Some(Order::ToolResult(id, text, err, note)) => session.tool_result(id, text, err, note),
+                Some(Order::Verdict(id, verdict, note)) => session.verdict(id, verdict, note),
                 Some(Order::End(end)) => session.fail(end),
                 None => session.hang_up(),
             },
@@ -535,7 +541,7 @@ mod tests {
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
-            tool_limit: 60, env: frame::CommandEnv::default(), ended_lines: 0,
+            tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), ended_lines: 0,
             subagents: crate::talk::subagent::LIMITS, agents: vec![],
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();

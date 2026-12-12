@@ -34,6 +34,8 @@ import {
 	Replies,
 } from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
+import { toolCatalog } from "./tool-search";
+import { resultBound } from "./result-bound";
 import { FrameSessionStorage } from "./session-lines";
 import subagentBlock from "./subagent-block.md" with { type: "text" };
 import { SubagentGate } from "./subagents";
@@ -88,7 +90,11 @@ export class Engine {
 			"launch.enabled": false, "task.workerThreads": 0, "task.isolation.enabled": false, "read.recoverMissingPath": false,
 			"async.enabled": false, "bash.autoBackground.enabled": false, "bash.remindBackground": false, "compaction.enabled": false,
 			"compaction.supersedeReads": false, "compaction.dropUseless": false, "model.loopGuard.enabled": false,
+			// The core counts every call of a turn by itself (docs/core/engine.md); two guards would end a turn at two counts.
+			"model.toolCallLoopGuard.enabled": false,
 			"images.describeForTextModels": false, "magicKeywords.enabled": false, "todo.reminders": false,
+			// A spilled view (10 KB of head and of tail) and a read page, which stops at the threshold, stay under the result bound.
+			"tools.artifactSpillThreshold": 24, "tools.artifactHeadBytes": 10, "tools.artifactTailBytes": 10,
 			// Keep subagents on the main thread for the ask hook and on the turn's model, with no auto-tier extra model requests.
 			"task.agentModelOverrides": Object.fromEntries(
 				[...loadBundledAgents(), ...open.agents].map(agent => [agent.name, `lina-${index}/${open.model}:${THINKING[open.effort]}`]),
@@ -96,7 +102,7 @@ export class Engine {
 			"task.maxConcurrency": open.subagents.at_once,
 			// One past the core's depth: a subagent at that depth keeps `task`, so its tools are its parent's; createDepthExtension refuses the call.
 			"task.maxRecursionDepth": open.subagents.depth + 1,
-			"worktree.clone": false, "mcp.shared": false,
+			"worktree.clone": false, "mcp.shared": false, "tools.commands": false,
 		});
 		const authStorage = await AuthStorage.create(path.join(agentDir, "agent.db"));
 		const modelRegistry = new ModelRegistry(authStorage, path.join(agentDir, "models.yml"), {
@@ -139,21 +145,22 @@ export class Engine {
 		setHostCommandEnv(open.env, SECRET_MASK);
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		let session: AgentSession;
-		const subagentEvents = new EventBus(), gate = new SubagentGate(open.subagents);
+		const subagentEvents = new EventBus(), gate = new SubagentGate(open.subagents), boundToolResult = resultBound(open.result_max);
 		const hostedSubagents: HostedSubagents = {
 			agents: open.agents.map(agent => ({ name: agent.name, description: agent.description, systemPrompt: agent.prompt, source: "bundled" })),
 			systemPrompt: (role, context) => [open.system_prompt, prompt.render(subagentBlock, { role: role.trim(), context }).trim()],
-			customTools: createHostTools(open.tools, results, true),
-			beforeRequest: (id, agent) => gate.before(id, agent),
+			customTools: createHostTools(open.tools, results, true), toolCatalog,
+			beforeRequest: (id, agent, signal) => gate.before(id, agent, signal),
+			boundToolResult,
 		};
 		try {
 			({ session } = await createAgentSession({
 				cwd, agentDir, settings, authStorage, modelRegistry, model, subagentEventBus: subagentEvents,
 				systemPrompt: open.system_prompt, thinkingLevel: THINKING[open.effort], customTools: createHostTools(open.tools, results),
-				hostedSubagents,
+				hostedSubagents, boundToolResult,
 				extensions: [
 					createTurnBudgetExtension(() => gate.spent, open.subagents.turn_requests),
-					createAskExtension(hostToolNames, verdicts), createDepthExtension(open.subagents.depth), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
+					createAskExtension(hostToolNames, verdicts, gate), createDepthExtension(open.subagents.depth), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
@@ -165,7 +172,7 @@ export class Engine {
 		const engine = new Engine(session, results, verdicts, masks, gate);
 		subagentEvents.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, payload => engine.#subagentStarted(payload as SubagentLifecyclePayload));
 		subagentEvents.on(TASK_SUBAGENT_EVENT_CHANNEL, payload => engine.#subagentEvent(payload as SubagentEventPayload));
-		if (mcp) { mcp.setOnToolsChanged(tools => session.refreshMCPTools(tools)); engine.#mcp = mcp; }
+		engine.#mcp = mcp;
 		return engine;
 	}
 
@@ -175,9 +182,10 @@ export class Engine {
 			else if (frame.type === "say") this.#say(frame);
 			else this.#retry(frame);
 		} else if (frame.type === "stop") this.#stop();
-		else if (frame.type === "hold") { if (this.#turn.phase === "running") { this.#turn.hold ??= "armed"; this.#subagents.paused = true; } }
+		else if (frame.type === "hold") { if (this.#turn.phase === "running") { this.#turn.hold ??= "armed"; this.#subagents.pause(); } }
 		else if (frame.type === "tool_result") this.#results.deliver(frame.id, frame);
 		else if (frame.type === "verdict") this.#verdicts.deliver(frame.id, frame);
+		else if (frame.type === "counted") this.#subagents.counted(frame.id);
 		else this.#masks.deliver(frame.id, frame);
 	}
 
@@ -196,7 +204,7 @@ export class Engine {
 			return;
 		}
 		const id = this.#start();
-		this.#session.prompt(text, { images: frame.images }).catch(error => this.#failed(id, error));
+		this.#session.prompt(text, { images: frame.images, acceptTerminalEmptyStop: frame.may_end_empty }).catch(error => this.#failed(id, error));
 	}
 
 	#retry(frame: RetryFrame): void {
@@ -206,7 +214,7 @@ export class Engine {
 		const failure = this.#failure, reopened = this.#turnCount === 0, id = this.#start();
 		const nothing = () => this.#failed(id, "there is no failed turn to run again", failure);
 		if (!failure && !reopened) return nothing();
-		this.#session.retry({ replayTools: false })
+		this.#session.retry({ replayTools: false, acceptTerminalEmptyStop: frame.may_end_empty })
 			.then(async started => { if (started) await this.#session.waitForIdle(); if (!this.#agentStarted) nothing(); })
 			.catch(error => { logger.error("lina: the retry did not run", { error: String(error) }); nothing(); });
 	}
@@ -249,7 +257,7 @@ export class Engine {
 
 	async #abort(id: number): Promise<void> {
 		const err = new Error("stopped");
-		this.#results.cancelAll(err); this.#verdicts.cancelAll(err); this.#masks.cancelAll(err);
+		this.#results.cancelAll(err); this.#verdicts.cancelAll(err); this.#masks.cancelAll(err); this.#subagents.pause();
 		if (this.#queuing.size > 0) await Promise.all(this.#queuing);
 		this.#session.clearQueue();
 		await this.#session.abort();

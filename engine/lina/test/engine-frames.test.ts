@@ -118,7 +118,7 @@ describe("the engine builds the model request from frames alone", () => {
 });
 
 describe("a turn crosses the wire", () => {
-	test("the model request offers every host tool of the open", async () => {
+	test("the model request offers every essential host tool of the open", async () => {
 		const names = ["artifact", "clarify", "open", "plan", "remember", "search", "todo_open"];
 		const engine = await h.open(await makeLayout(), { tools: names.map(name => ({ ...HOST_SEARCH, name })) });
 		engine.send(say("what is up"));
@@ -153,7 +153,7 @@ describe("a turn crosses the wire", () => {
 
 	test("an argument a host tool's schema does not allow is refused by name, and the call never runs without it", async () => {
 		const parameters = { type: "object", additionalProperties: false, required: ["query"], properties: { query: { type: "string" }, needs: { type: "object", additionalProperties: false, properties: { os: { type: "string" } } } } };
-		const engine = await h.open(await makeLayout(), { tools: [{ name: "search", description: "Searches the notes.", parameters }] });
+		const engine = await h.open(await makeLayout(), { tools: [{ ...HOST_SEARCH, parameters }] });
 		h.recorder.script(call("search", { query: "build status", needs: { cpus: 8 } }), call("search", { query: "build status", depth: 2 }), { text: "Both were refused." });
 		engine.send(say("Is the build green?"));
 		const { calls } = await engine.driveTurn({ onCall: f => toolResult(f.id, "The last build passed.") });
@@ -207,6 +207,33 @@ describe("a turn crosses the wire", () => {
 		expect(nthToolJson(3)).toContain("CANARY-CONTENT");
 		expect(engine.framesOf("read")).toEqual([{ type: "read", tool: "read", call: expect.any(String), kind: "file", source: path.join(layout.project, "notes.txt"), text: "CANARY-CONTENT\n" }]);
 	}, 90_000);
+
+	test("a note on an allowing verdict follows the result of the engine's own tool", async () => {
+		const layout = await makeLayout();
+		await Bun.write(path.join(layout.project, "notes.txt"), "CANARY-CONTENT\n");
+		const engine = await h.open(layout);
+		h.recorder.script(readCall("notes.txt"), { text: "Read it." });
+		engine.send(say("read the notes"));
+		await engine.driveTurn({ onAsk: f => ({ type: "verdict", id: f.id, verdict: "allow", note: "This call repeats an earlier one." }) });
+		expect(nthToolJson(1)).toMatch(/CANARY-CONTENT[\s\S]*This call repeats an earlier one\./);
+	}, 90_000);
+
+	test("a note on a host tool's result follows its text as a second part", async () => {
+		const engine = await h.open(await makeLayout(), { tools: [HOST_SEARCH] });
+		h.recorder.script(call("search", { query: "build status" }), { text: "Done." });
+		engine.send(say("is the build green?"));
+		await engine.driveTurn({ onCall: f => ({ ...toolResult(f.id, "The last build passed."), note: "This call repeats an earlier one." }) });
+		expect(nthToolJson(1)).toMatch(/The last build passed\.[\s\S]*This call repeats an earlier one\./);
+	}, 90_000);
+
+	test.each([
+		["tool_result", { ...toolResult("c1"), note: 5 }],
+		["verdict", { type: "verdict", id: "a1", verdict: "allow", note: 5 }],
+	])("a %s frame whose note is not a string is malformed", async (_type, frame) => {
+		const engine = await h.open(await makeLayout());
+		engine.send(frame as Frame);
+		expect(await engine.nextOfType("error")).toMatchObject({ name: "malformed" });
+	}, 60_000);
 
 	test("a read frame carries only what the tool held, and the digest of what is too large to keep", async () => {
 		const layout = await makeLayout();
@@ -583,7 +610,7 @@ describe("retry", () => {
 	}, 90_000);
 
 	test("does not run again a tool call that already ran, even one that failed", async () => {
-		const engine = await h.open(await makeLayout(), { tools: [{ name: "search", description: "Searches.", parameters: { type: "object", properties: {} } }] });
+		const engine = await h.open(await makeLayout(), { tools: [{ ...HOST_SEARCH, description: "Searches.", parameters: { type: "object", properties: {} } }] });
 		h.recorder.script(call("search"), { status: 503, body: '{"error":{"message":"busy"}}' }, { text: "Done." });
 		engine.send(say("look it up"));
 		const tc = await engine.nextOfType("tool_call");

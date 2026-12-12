@@ -3872,7 +3872,9 @@ async function executeToolCalls(
 								toolCallId: toolCall.id,
 								toolName: toolCall.name,
 								args: observableArgs,
-								partialResult: transformResult(coerceToolResult(partialResult).result),
+								partialResult: transformToolResult
+									? transformToolResult(coerceToolResult(partialResult).result, toolCall.name, true)
+									: coerceToolResult(partialResult).result,
 							};
 							if (stream.done) config.onDetachedToolUpdate?.(event);
 							else stream.push(event);

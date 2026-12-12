@@ -12,8 +12,8 @@ use super::magpie::{Magpie, Reply};
 use super::server::{Core, TOKEN};
 use super::support::{self, Database};
 use super::{
-    StandIn, WAIT, alpha, api, assistant_line, busy_frame, client, col, line_frame, owner_client,
-    scalar, skill_md, wait_until,
+    StandIn, WAIT, alpha, answer_frame, api, assistant_line, busy_frame, client, col, line_frame,
+    owner_client, scalar, skill_md, wait_until,
 };
 
 const CARD: &str = "This call did not run: it needs the person's yes.";
@@ -169,6 +169,9 @@ async fn post_body(agents: String, body: Value) -> Vec<(String, Value)> {
 
 fn awaiting(frames: &Value) -> String {
     format!("await:{frames}")
+}
+fn replying(id: &str) -> String {
+    awaiting(&json!([answer_frame(id, None, "Done.")]))
 }
 fn sending(frames: &[Value]) -> String {
     let mut f = frames.to_vec();
@@ -367,7 +370,7 @@ fn arguments(tool: &str) -> Value {
 #[tokio::test]
 async fn each_host_tool_answers_through_the_boundary() {
     let c = TurnCtx::new("host-tools").await;
-    c.post(&awaiting(&json!([]))).await;
+    c.post(&replying("h0")).await;
     let tools = c.stand_in.tools();
     assert!(
         tools.contains(&"search".to_owned()) && !tools.contains(&"terminal".to_owned()),
@@ -480,6 +483,7 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
     assert_eq!(cards.len(), 1, "{hist}");
     assert_eq!(cards[0]["ref"]["id"], todos[0]["id"]);
 
+    c.stand_in.next(&[answer_frame("k2", None, "Done.")]);
     let url = format!(
         "{}/goals/items/{}/answer",
         api(&c.core),
@@ -498,10 +502,92 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
 
     c.core.terminate();
     let core = c.stand_in.core_default(&c.database, &c.magpie);
-    post(&core, &awaiting(&json!([command("c-3", push)]))).await;
+    post(
+        &core,
+        &awaiting(&json!([
+            command("c-3", push),
+            answer_frame("k3", None, "Done.")
+        ])),
+    )
+    .await;
     post(&core, &awaiting(&json!([command("c-4", push)]))).await;
     assert_eq!(c.answer("c-3")["verdict"], "allow");
     assert_card(&c.stand_in, "c-4");
+}
+
+#[tokio::test]
+async fn an_approval_survives_failed_writes_and_lets_only_one_racing_call_through() {
+    let c = TurnCtx::new("approval_race").await;
+    let ask = |id| command(id, "chmod 777 example");
+    c.post(&awaiting(&json!([
+        tool_call("occupied", "work_list", json!({})),
+        ask("original")
+    ])))
+    .await;
+    let card = &c.on_person().await[0];
+    let url = format!(
+        "{}/goals/items/{}/answer",
+        api(&c.core),
+        card["id"].as_str().unwrap()
+    );
+    let approve = || exchange(client().post(&url).json(&json!({"option": "approve"})));
+    c.owner
+        .batch_execute(
+            "ALTER TABLE permissions.call_grants ADD CONSTRAINT fail_answer CHECK (false)",
+        )
+        .await
+        .unwrap();
+    assert_eq!(approve().await.0, 500);
+    assert_eq!(c.on_person().await[0]["id"], card["id"]);
+    c.owner
+        .batch_execute(
+            "ALTER TABLE permissions.call_grants DROP CONSTRAINT fail_answer;
+             ALTER TABLE talk.tool_calls ADD CONSTRAINT fail_stage CHECK (call_id <> 'failed')",
+        )
+        .await
+        .unwrap();
+    c.stand_in.next(&[answer_frame("noted", None, "Noted.")]);
+    assert_eq!(approve().await.0, 200);
+    c.settled(2).await;
+    let mut reused = ask("reused");
+    reused["call"] = json!("occupied");
+    c.post(&awaiting(&json!([
+        reused,
+        ask("failed"),
+        answer_frame("retry", None, "Try again.")
+    ])))
+    .await;
+    assert_eq!(c.answer("reused")["verdict"], "block");
+    assert_eq!(c.answer("failed")["verdict"], "block");
+    assert!(c.on_person().await.is_empty());
+
+    c.owner
+        .batch_execute("BEGIN; LOCK TABLE permissions.call_grants IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let both = awaiting(&json!([ask("first"), ask("second")]));
+    tokio::join!(c.post(&both), async {
+        wait_until("both calls must be waiting for the grant", async || {
+            let waiting: i64 = c
+                .scalar(
+                    "SELECT count(DISTINCT pid) FROM pg_locks
+                     WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                       AND relation = 'permissions.call_grants'::regclass AND NOT granted",
+                    &[],
+                )
+                .await;
+            (waiting == 2).then_some(())
+        })
+        .await;
+        c.owner.batch_execute("COMMIT").await.unwrap();
+    });
+    let (winner, other) = if c.answer("first")["verdict"] == "allow" {
+        ("first", "second")
+    } else {
+        ("second", "first")
+    };
+    assert_eq!(c.answer(winner)["verdict"], "allow");
+    c.assert_one_card(other).await;
 }
 
 #[tokio::test]
@@ -550,6 +636,7 @@ async fn a_stop_ends_the_turn_on_the_engine_as_interrupted() {
     let c = TurnCtx::new("stop").await;
     c.assert_stopped_after("stoppable", Duration::ZERO).await;
     assert!(!c.of("stop").is_empty(), "the engine was told to stop");
+    assert!(c.of("hold").is_empty(), "a person's stop holds nothing");
 }
 
 #[tokio::test]
@@ -815,7 +902,9 @@ async fn a_read_whose_result_line_comes_in_a_rewrite_is_a_source() {
         json!({"type": "rewrite", "from": 0, "lines": [call, result], "size": call.len() + result.len() + 2}),
     ];
     c.post(&sending(&frames)).await;
-    assert_eq!(c.settled(1).await[0].1, "complete");
+    // The turn ends on a call, not a reply, so its message gets the one extra turn (lina#599).
+    let ended = c.settled(2).await;
+    assert!(ended.iter().all(|(_, s)| s == "complete"), "{ended:?}");
     let kept: Vec<(String, String, String)> = c.owner
         .query("SELECT s.origin, s.body, m.tool_call_id FROM memory.sources s JOIN talk.messages m USING (message_id) WHERE s.agent_id = 'alpha' AND s.kind = 'file'", &[])
         .await.unwrap().iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
@@ -861,8 +950,8 @@ async fn a_call_the_engine_never_answered_ends_failed_with_the_turn() {
 async fn the_opening_say_carries_the_turns_notes_and_the_prompt_stays_the_stored_one() {
     let c = TurnCtx::new("notes").await;
     skill_md(&c.core.home, "tidy", "tidy", "Tidies the notes.");
-    c.post(&awaiting(&json!([]))).await;
-    c.post(&awaiting(&json!([]))).await;
+    c.post(&replying("n1")).await;
+    c.post(&replying("n2")).await;
 
     let says = c.of("say");
     assert_eq!(says.len(), 2, "{says:?}");
@@ -907,17 +996,23 @@ async fn the_skills_note_names_skill_view_and_tells_each_skill_once() {
     let magpie = Magpie::answering(|_| Reply::Stream(vec!["Hi.".into()], None));
     let stand_in = StandIn::new("engine-turn", "skills-note");
     skill_md(&stand_in.home, "tidy", "tidy", "Tidies the notes.");
+    // Each turn answers, so no message is left owed a turn of its own (lina#599) that a stopping core would race.
     let mut core = stand_in.core(&database, &magpie, &[]);
-    post(&core, &awaiting(&json!([]))).await;
+    post(&core, &replying("s1")).await;
     core.terminate();
     skill_md(&stand_in.home, "sort", "sort", "Sorts the notes.");
 
     let mut core = stand_in.core(&database, &magpie, &[]);
-    post(&core, &awaiting(&json!([]))).await;
-    post(&core, &awaiting(&json!([]))).await;
+    post(&core, &replying("s2")).await;
+    post(&core, &replying("s3")).await;
     core.terminate();
 
     let says = stand_in.of("say");
+    assert_eq!(
+        says.len(),
+        3,
+        "a say for each message and no other: {says:?}"
+    );
     let first = says[0]["notes"]
         .as_str()
         .expect("the opening say has notes");
@@ -1185,7 +1280,8 @@ async fn a_call_made_by_the_turns_last_words_stays_with_them() {
         json!({"type": "line", "line": result_line("r1", "f-1", "read", false)}),
     ]))
     .await;
-    c.settled(1).await;
+    // The turn ends on a call, not a reply, so its message gets the one extra turn (lina#599).
+    c.settled(2).await;
     let hist = c.history().await;
     let steps = |text: &str| {
         hist["messages"]

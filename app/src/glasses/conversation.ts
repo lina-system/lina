@@ -21,8 +21,9 @@ export interface Conversation {
   readonly question: Question | null;
 }
 
+// A goal's question that went ahead no longer waits on the person and is still open: another option corrects it (lina#787).
 const isOpenQuestion = (item: Item | undefined): item is Extract<Item, { kind: "todo" }> =>
-  item?.kind === "todo" && item.on_person && item.todo.options.length > 0 && item.state !== "done" && item.state !== "dropped";
+  item?.kind === "todo" && (item.on_person || (item.todo.went_ahead && !item.todo.approval)) && item.todo.options.length > 0 && item.state !== "done" && item.state !== "dropped";
 
 export function conversationOf(history: AgentTalkHistory, items: readonly Item[]): Conversation {
   const byId = new Map(items.map((item) => [item.id, item]));

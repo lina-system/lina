@@ -5,12 +5,12 @@ import { type OpenFrame, parseCoreFrame } from "../frames";
 
 const open = (extra: Record<string, unknown> = {}) =>
 	JSON.stringify({
-		type: "open", version: 1, system_prompt: "", tools: [], models: [], model: "m", effort: "none", session: "conversation-1", mcp_servers: [],
+		type: "open", version: 1, system_prompt: "", tools: [], models: [], model: "m", effort: "none", session: "conversation-1", mcp_servers: [], result_max: 32_000,
 		subagents: limits, agents: [], ...extra,
 	});
 const limits = { depth: 1, at_once: 4, answers: 30, turn_requests: 120 };
-const stdio = { name: "notes", command: "notes-mcp" };
-const http = { name: "tracker", url: "http://127.0.0.1:4100/mcp" };
+const stdio = { name: "notes", command: "notes-mcp", load_mode: "discoverable" };
+const http = { name: "tracker", url: "http://127.0.0.1:4100/mcp", load_mode: "essential" };
 
 test("both kinds of server are read with what they carry", () => {
 	const servers = [{ ...stdio, args: ["--read-only"], env: { DIR: "/srv" }, timeout_ms: 10 }, { ...http, headers: { Authorization: "invented-key" } }];
@@ -18,6 +18,8 @@ test("both kinds of server are read with what they carry", () => {
 });
 
 test.each([
+	["an unknown load mode", [{ ...stdio, load_mode: "maybe" }], '"load_mode"'],
+	["an invalid tool override", [{ ...http, tool_modes: { find: true } }], '"tool_modes"'],
 	["two servers of one name", [stdio, { ...http, name: "notes" }], "two MCP servers"],
 	["a command and a url", [{ ...stdio, url: http.url }], "exactly one"],
 	["neither a command nor a url", [{ name: "notes" }], "exactly one"],
@@ -53,6 +55,9 @@ test("the subagent limits and the agents are read with what they carry", () => {
 });
 
 test.each([
+	["no tool mode", { tools: [{ name: "notes", description: "", parameters: {} }] }, '"load_mode"'],
+	["an unknown tool mode", { tools: [{ name: "notes", description: "", parameters: {}, load_mode: "hidden" }] }, '"load_mode"'],
+	["a reserved tool name", { tools: [{ name: "tool_search", description: "", parameters: {}, load_mode: "essential" }] }, "reserved"],
 	["no limits", { subagents: undefined }, '"subagents"'],
 	["a limit of 0", { subagents: { ...limits, at_once: 0 } }, '"at_once"'],
 	["a part of a request", { subagents: { ...limits, answers: 1.5 } }, '"answers"'],
@@ -90,6 +95,15 @@ test.each([["a negative limit", -1], ["a part of a second", 1.5], ["a limit that
 		expect(() => parseCoreFrame(open({ tool_limit }))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"tool_limit"') }));
 	},
 );
+
+test("the result bound is read in whole bytes, and an open without one is malformed", () => {
+	expect((parseCoreFrame(open({ result_max: 32_000 })) as OpenFrame).result_max).toBe(32_000);
+	expect(() => parseCoreFrame(open({ result_max: undefined }))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"result_max"') }));
+});
+
+test.each([["0", 0], ["negative", -1], ["fractional", 1.5], ["not a number", "32000"]])("a result bound that is %s is malformed", (_name, result_max) => {
+	expect(() => parseCoreFrame(open({ result_max }))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"result_max"') }));
+});
 
 test.each(["conversation-1", "0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d"])("the session %s is a folder name", session => {
 	expect((parseCoreFrame(open({ session })) as OpenFrame).session).toBe(session);

@@ -58,7 +58,7 @@ export const W = {
   talkSentPicture: (n: number) => `보낸 사진 ${n}`, talkPictureFailed: "사진을 불러오지 못함",
   talkFailedCause: {
     refused: "모델이 요청을 거절함", unreachable: "모델에 연결 안 됨", limit: "사용 한도 도달",
-    ended_early: "답이 중간에 끊김", store: "대화를 저장하지 못함",
+    ended_early: "답이 중간에 끊김", repeated: "같은 호출이 되풀이됨", store: "대화를 저장하지 못함",
   } as Readonly<Record<string, string>>,
   talkLimitUntil: (at: string) => `사용 한도 도달${SEP}${at}에 풀림`,
   talkUnknownAgent: "없는 에이전트", historyFailed: "지난 대화를 읽지 못함",

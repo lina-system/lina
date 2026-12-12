@@ -10,13 +10,14 @@ use chrono::NaiveDate;
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::repeats::{self, Repeats};
 use super::{Kind, Turn, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
@@ -29,7 +30,7 @@ use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
-use crate::talk::failure::{Cause, Failure};
+use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
 use crate::talk::kinds::{self, Pair};
 use crate::talk::running::Running;
@@ -56,7 +57,8 @@ const SETUP: &str =
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
         conversations.system_prompt, agents.timezone,
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
-        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting')
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -219,12 +221,33 @@ enum Answer {
         id: String,
         text: String,
         is_error: bool,
+        note: Option<String>,
     },
     Verdict {
         id: String,
         call: String,
         verdict: frame::Verdict,
+        note: Option<String>,
     },
+}
+
+/// What the count of repeats lets a call do.
+enum Gate {
+    Open(Option<String>),
+    Shut { reason: String, ends: bool },
+}
+
+/// A block says why in its reason, so the note joins it there.
+fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Option<String>) {
+    match (verdict, note) {
+        (frame::Verdict::Block { reason }, Some(note)) => (
+            frame::Verdict::Block {
+                reason: format!("{reason}\n{note}"),
+            },
+            None,
+        ),
+        pair => pair,
+    }
 }
 
 struct Setup {
@@ -239,6 +262,8 @@ struct Setup {
     prompt: String,
     timezone: String,
     talk: bool,
+    /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
+    awaiting: bool,
     notes: String,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
@@ -600,6 +625,9 @@ pub async fn run(
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
         Some(Ok((setup, tools, servers, handle, mut reports, base))) => {
+            if setup.awaiting {
+                handle.may_end_empty();
+            }
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
             stream.talk = setup.talk;
             stream.scope = (setup.kind == Kind::Goal).then_some(turn.id);
@@ -632,8 +660,13 @@ pub async fn run(
                 steered: Vec::new(),
                 usage: &mut usage,
                 reads: HashMap::new(),
+                repeats: Repeats::default(),
+                repeated: None,
             };
-            let ended = c.converse(&host, stop).await;
+            let ended = match (c.converse(&host, stop).await, c.repeated.take()) {
+                (Ended::Stopped, Some(failure)) => Ended::Failed(failure),
+                (ended, _) => ended,
+            };
             if c.setup.kind == Kind::App {
                 let opening = Words {
                     text: format!("{}\n\n{}", c.setup.notes, c.setup.said.text),
@@ -811,13 +844,14 @@ async fn launch(
     let window = u64::try_from(setup.window).unwrap_or(0);
     let open = Open {
         system_prompt: setup.prompt.clone(),
-        tools: tools.engine_tools(),
+        tools: tools.engine_tools(setup.kind),
         models: vec![services.model.engine_model(&setup.model, window, true)],
         model: setup.model.clone(),
         effort,
         session: turn.conversation.to_string(),
         mcp_servers: setup.servers.clone(),
         tool_limit: services.tool_limit.as_secs(),
+        result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
         ended_lines: base,
         subagents: subagent::LIMITS,
@@ -925,6 +959,7 @@ async fn setup(
     );
     if kind == Kind::App {
         notes.extend(crate::permissions::ask::todo::withdrawn(tx, turn.id).await?);
+        notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     Ok(Setup {
         kind,
@@ -940,6 +975,7 @@ async fn setup(
         prompt: row.get(5),
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
+        awaiting: row.get(11),
         notes: notes.join("\n\n"),
         mcp: row.get(10),
         servers: Vec::new(),
@@ -980,6 +1016,9 @@ struct Conversing<'a, 's> {
     usage: &'a mut Option<Value>,
     reads: HashMap<String, Vec<frame::Read>>,
     steered: Vec<Words>,
+    repeats: Repeats,
+    /// Set when the count of repeats stopped the engine, so the stop ends the turn as failed.
+    repeated: Option<Failure>,
 }
 
 impl<'a> Conversing<'a, '_> {
@@ -1001,10 +1040,7 @@ impl<'a> Conversing<'a, '_> {
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
                     if again.is_some() || matches!(length, Length::Refused { .. }) { return Ended::Stopped; }
-                    if let Length::Covering { kept, .. } = mem::replace(&mut length, Length::Idle) { self.flush_kept(kept); }
-                    // The stream stops where the kept lines do: at the stop's place among the reports.
-                    self.handle.stop_to_sent();
-                    course = Course::Stopping(Instant::now() + SETTLE);
+                    self.stop_turn(&mut length, &mut course);
                 }
                 () = tokio::time::sleep_until(match course { Course::Stopping(by) => by, Course::Running => Instant::now() }), if course != Course::Running => {
                     self.handle.ender().end(End::Unsettled);
@@ -1022,7 +1058,7 @@ impl<'a> Conversing<'a, '_> {
                 },
                 () = tokio::time::sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
                     again = None;
-                    self.handle.retry();
+                    self.retry(false);
                     pending += 1;
                 }
                 covered = length.covered() => {
@@ -1053,14 +1089,22 @@ impl<'a> Conversing<'a, '_> {
                         Ok(_) => {}
                         Err(e) => return Ended::Failed(Failure::store(e)),
                     }
-                    match &mut length { Length::Covering { kept, .. } => kept.push(answer), _ => self.answer(answer) }
+                    self.deliver(answer, &mut length);
                 }
                 report = self.reports.recv() => match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
-                        self.push_answer(&mut answers, &mut length, async move {
-                            let (text, is_error) = host.tool_call(&call).await;
-                            Answer::Result { id: call.id, text, is_error }
-                        });
+                        // A subagent's host tool call was counted at its `ask`, which it passed to get here.
+                        let gate = if call.subagent { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
+                        match gate {
+                            Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
+                                let (text, is_error) = host.tool_call(&call).await;
+                                Answer::Result { id: call.id, text, is_error, note }
+                            }),
+                            Gate::Shut { reason, ends } => {
+                                let answer = Answer::Result { id: call.id, text: reason, is_error: true, note: None };
+                                self.shut(answer, ends, &mut length, &mut course);
+                            }
+                        }
                     }
                     Some(Report::Event(Event::Ask(ask))) => {
                         let refused = match (self.setup.kind, self.services.app_tools) {
@@ -1072,14 +1116,22 @@ impl<'a> Conversing<'a, '_> {
                         };
                         // Only a subagent asks about a host tool, which its `tool_call` holds to its own rules.
                         let hosted = host.tools.hosts(&ask.tool);
-                        self.push_answer(&mut answers, &mut length, async move {
-                            let verdict = match refused {
-                                Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
-                                None if hosted => frame::Verdict::Allow,
-                                None => host.ask(&ask).await,
-                            };
-                            Answer::Verdict { id: ask.id, call: ask.call, verdict }
-                        });
+                        let gate = if ask.search { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
+                        match gate {
+                            Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
+                                let verdict = match refused {
+                                    Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
+                                    None if hosted => frame::Verdict::Allow,
+                                    None => host.ask(&ask).await,
+                                };
+                                let (verdict, note) = noted(verdict, note);
+                                Answer::Verdict { id: ask.id, call: ask.call, verdict, note }
+                            }),
+                            Gate::Shut { reason, ends } => {
+                                let answer = Answer::Verdict { id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
+                                self.shut(answer, ends, &mut length, &mut course);
+                            }
+                        }
                     }
                     Some(Report::Event(Event::Stopped)) => self.stream.stop(),
                     Some(Report::Event(Event::Piece { answer, text })) => {
@@ -1116,7 +1168,7 @@ impl<'a> Conversing<'a, '_> {
                             self.services.model.refuse(&self.setup.model);
                         }
                         if course == Course::Running && pending == 0 && retries.without_images(&outcome) {
-                            self.handle.retry_without_images();
+                            self.retry(true);
                             pending += 1;
                         } else if course == Course::Running && pending == 0 && let Some(wait) = retries.wait(&outcome) {
                             again = Some(Instant::now() + wait);
@@ -1132,6 +1184,17 @@ impl<'a> Conversing<'a, '_> {
                     }
                     Some(Report::Event(Event::Rewrite { lines, .. })) => {
                         for line in &lines { self.keep_reads(host, line).await; }
+                    }
+                    // The call already failed, so only the end of the turn can follow from its count.
+                    Some(Report::Event(Event::Unasked(call))) => {
+                        if self.repeats.call(&call.tool, &call.arguments) == repeats::Step::End && course == Course::Running {
+                            self.repeated = Some(repeats::failure(&call.tool));
+                            // The session goes on to its next model request until it reads the stop (see `shut`).
+                            self.handle.hold();
+                            self.stop_turn(&mut length, &mut course);
+                        }
+                        // A subagent's next request waits for this, so the hold above reaches it first (lina#844).
+                        if let Some(id) = call.id { self.handle.counted(id); }
                     }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
                     Some(Report::Event(Event::Held)) => {
@@ -1154,6 +1217,54 @@ impl<'a> Conversing<'a, '_> {
 
     fn flush_kept(&mut self, kept: Vec<Answer>) {
         kept.into_iter().for_each(|a| self.answer(a));
+    }
+
+    fn deliver(&mut self, answer: Answer, length: &mut Length<'_>) {
+        match length {
+            Length::Covering { kept, .. } => kept.push(answer),
+            _ => self.answer(answer),
+        }
+    }
+
+    fn stop_turn(&mut self, length: &mut Length<'_>, course: &mut Course) {
+        if let Length::Covering { kept, .. } = mem::replace(length, Length::Idle) {
+            self.flush_kept(kept);
+        }
+        // The stream stops where the kept lines do: at the stop's place among the reports.
+        self.handle.stop_to_sent();
+        *course = Course::Stopping(Instant::now() + SETTLE);
+    }
+
+    /// Counts a call the engine made and says what it may do. The turn ends at the second refusal of a call, but only
+    /// when it still runs: a person's stop already ends it.
+    fn gate(&mut self, tool: &str, args: &Map<String, Value>, course: Course) -> Gate {
+        match self.repeats.call(tool, &Value::Object(args.clone())) {
+            repeats::Step::Run => Gate::Open(None),
+            repeats::Step::Warn => Gate::Open(Some(repeats::note(tool))),
+            step @ (repeats::Step::Refuse | repeats::Step::End) => {
+                let ends = step == repeats::Step::End && course == Course::Running;
+                if ends {
+                    self.repeated = Some(repeats::failure(tool));
+                }
+                Gate::Shut {
+                    reason: repeats::refusal(tool),
+                    ends,
+                }
+            }
+        }
+    }
+
+    /// A turn the repeats end gets `hold` first, then the refusal, then `stop`. The refusal goes before the stop,
+    /// which would cancel the engine's wait for it, and the engine may start its next model request once it has
+    /// the refusal, before it reads the stop: the hold is what that request waits at.
+    fn shut(&mut self, answer: Answer, ends: bool, length: &mut Length<'_>, course: &mut Course) {
+        if ends {
+            self.handle.hold();
+            self.answer(answer);
+            self.stop_turn(length, course);
+        } else {
+            self.deliver(answer, length);
+        }
     }
 
     fn push_answer(
@@ -1196,11 +1307,21 @@ impl<'a> Conversing<'a, '_> {
 
     fn answer(&mut self, answer: Answer) {
         match answer {
-            Answer::Result { id, text, is_error } => self.handle.tool_result(id, text, is_error),
-            Answer::Verdict { id, call, verdict } => {
+            Answer::Result {
+                id,
+                text,
+                is_error,
+                note,
+            } => self.handle.tool_result(id, text, is_error, note),
+            Answer::Verdict {
+                id,
+                call,
+                verdict,
+                note,
+            } => {
                 self.stream
                     .verdict(&call, matches!(verdict, frame::Verdict::Allow));
-                self.handle.verdict(id, verdict);
+                self.handle.verdict(id, verdict, note);
             }
         }
     }
@@ -1232,6 +1353,18 @@ impl<'a> Conversing<'a, '_> {
         Ok(true)
     }
 
+    /// Runs the turn again, on this engine or a fresh one; a turn that may end without a reply still may (lina#599).
+    fn retry(&self, without_images: bool) {
+        if self.setup.awaiting {
+            self.handle.may_end_empty();
+        }
+        if without_images {
+            self.handle.retry_without_images();
+        } else {
+            self.handle.retry();
+        }
+    }
+
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
         let mut heard = compact::heard(self.services, self.turn, self.base)
             .await
@@ -1245,11 +1378,7 @@ impl<'a> Conversing<'a, '_> {
             self.base,
         )
         .await?;
-        if stripped {
-            self.handle.retry_without_images();
-        } else {
-            self.handle.retry();
-        }
+        self.retry(stripped);
         let mut said = 1;
         for steer in &self.steered {
             if !take_heard(&mut heard, &steer.text) {
@@ -1319,6 +1448,7 @@ impl<'a> Conversing<'a, '_> {
             first_token: usage.first_token_ms.map(Duration::from_millis),
             usage: object.clone(),
             failed: usage.failed,
+            texts: None,
         };
         let (agent, turn) = (&self.turn.agent, self.turn.id);
         let purpose = match self.setup.kind {
@@ -1406,7 +1536,12 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
                 _ if heard && f.model_call => Cause::EndedEarly,
                 _ => Cause::Unreachable,
             };
-            Ended::Failed(fail(cause, f.message))
+            // With a status the message is the provider's own; without one it is the engine's word on the connection.
+            let text = match f.status {
+                Some(status) => failure::answered(status, cause, too_long(&f), &f.message),
+                None => f.message,
+            };
+            Ended::Failed(fail(cause, text))
         }
         (
             Course::Running,
@@ -1415,12 +1550,12 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
                 retry_after,
                 ..
             },
-        ) => Ended::Failed(fail(
-            Cause::Limit {
+        ) => {
+            let cause = Cause::Limit {
                 resets: retry_after.map(|w| SystemTime::now() + w),
-            },
-            message,
-        )),
+            };
+            Ended::Failed(fail(cause, failure::answered(429, cause, false, &message)))
+        }
     }
 }
 
@@ -1636,6 +1771,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
+            super::awaiting::stopped(tx, turn).await?;
             if super::interrupted(tx, turn).await? {
                 events::append(tx, &turn.agent).await?;
             }

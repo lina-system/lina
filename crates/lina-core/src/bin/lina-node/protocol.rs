@@ -1,4 +1,4 @@
-//! Node protocol client (docs/api/nodes.yaml) and direct large-file store transfers.
+//! Node protocol client (docs/api/platform-node.yaml) and direct large-file store transfers.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -9,8 +9,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
-use lina_core::goals::{Facts, Failure};
 use lina_core::large_files::{POINTER_LIMIT, Sha256};
+use lina_core::nodes::{Facts, Failure};
 use reqwest::header::CONTENT_LENGTH;
 use reqwest::{Body, Method, RequestBuilder, Response, StatusCode, Url};
 use serde::{Deserialize, Deserializer, Serialize};

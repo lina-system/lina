@@ -27,10 +27,10 @@ use uuid::Uuid;
 use super::gate::Device;
 use super::large_files::{self, Ask, check_or_upload, store_for};
 use super::{App, AppState, JsonRes, Refusal, Res, etag_hash, items, query, tagged_bytes};
+use crate::goals;
 use crate::goals::drive;
-use crate::goals::tick;
-use crate::goals::{self, Automation, Job, Move, RoutineId};
 use crate::large_files::{Bucket, For, POINTER_LIMIT, UsingGuard};
+use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Delivery, Envelope, Frame};
@@ -507,7 +507,7 @@ pub(super) async fn goals(app: Arc<App>) {
         }
         passed = last;
         let mut waiting = app.waiting.lock().await;
-        let (turns, says) = drive::pass(store).await;
+        let (turns, says) = drive::pass(store, app.services.forge.is_some()).await;
         for turn in turns {
             push_quiet(&app, &mut waiting, turn);
         }
@@ -524,7 +524,17 @@ pub(super) async fn goals(app: Arc<App>) {
     }
 }
 
+/// The turn that ended last. Its stream stays open until the check of what it left unanswered is done, so a client
+/// that reads it to the end finds the conversation free or the extra turn already queued (lina#599).
+struct Ended {
+    agent: AgentId,
+    turn: Uuid,
+    stream: UnboundedSender<Frame>,
+    owed: Option<bool>,
+}
+
 async fn work(app: Arc<App>, conversation: Uuid) {
+    let mut ended: Option<Ended> = None;
     loop {
         let mut waiting = app.waiting.lock().await;
         let next = match waiting.get_mut(&conversation).and_then(VecDeque::pop_front) {
@@ -534,19 +544,76 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                     Some(next) => next,
                     None => continue,
                 },
-                None => {
-                    waiting.remove(&conversation);
-                    return;
-                }
+                None => match ended.take() {
+                    // The check reads the store with every conversation's queue open; this one's entry stays, so a
+                    // message that comes in meanwhile is the next turn and carries what awaits.
+                    Some(Ended {
+                        agent,
+                        turn,
+                        stream,
+                        owed: None,
+                    }) => {
+                        drop(waiting);
+                        let owed =
+                            talk::awaiting::owed(&app.services.store, &agent, conversation, turn)
+                                .await;
+                        ended = Some(Ended {
+                            agent,
+                            turn,
+                            stream,
+                            owed: Some(owed),
+                        });
+                        continue;
+                    }
+                    // Nothing came in since the check: the extra turn is queued under the lock, so no message the
+                    // person sends meanwhile is stored before it and left unseen by it (lina#599).
+                    Some(Ended {
+                        agent,
+                        turn,
+                        stream: _open,
+                        owed: Some(true),
+                    }) => match more(&app, conversation, (agent, turn)).await {
+                        Some(next) => next,
+                        None => {
+                            waiting.remove(&conversation);
+                            return;
+                        }
+                    },
+                    rest => {
+                        waiting.remove(&conversation);
+                        drop(rest);
+                        return;
+                    }
+                },
             },
         };
         drop(waiting);
-        let (turn, frames, stops) = next;
-        let stop = stopped(stops, turn.agent.clone());
-        talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
-        // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
-        app.services.refine.notify_one();
+        drop(ended.take());
+        ended = Some(turn(&app, next).await);
     }
+}
+
+/// Runs one turn of the conversation.
+async fn turn(app: &App, (turn, frames, stops): Waiting) -> Ended {
+    let ended = Ended {
+        agent: turn.agent.clone(),
+        turn: turn.id,
+        stream: frames.clone(),
+        owed: None,
+    };
+    let stop = stopped(stops, turn.agent.clone());
+    talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
+    // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
+    app.services.refine.notify_one();
+    ended
+}
+
+/// The turn for the person's messages the turn that just ended left without a reply (lina#599), run with no client
+/// reading its frames.
+async fn more(app: &App, conversation: Uuid, (agent, ended): (AgentId, Uuid)) -> Option<Waiting> {
+    let turn = talk::awaiting::extra(&app.services.store, &agent, conversation, ended).await?;
+    let (frames, _) = mpsc::unbounded_channel();
+    Some((turn, frames, app.stops.subscribe()))
 }
 
 async fn open(app: &App, steer: Steer) -> Option<Waiting> {
@@ -653,7 +720,7 @@ async fn automations(State(app): AppState, Path(agent): Path<String>) -> JsonRes
             if !goals::agent_served(tx, &agent).await? {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             }
-            Ok(Ok(goals::automations(tx, &agent).await?))
+            Ok(Ok(scheduler::automations(tx, &agent).await?))
         })
         .await??;
     Ok(Json(json!({"automations": automations})))
@@ -666,11 +733,11 @@ async fn move_automation(app: &App, agent: String, id: &str, change: Move) -> Js
             if !goals::agent_served(tx, &agent).await? {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             }
-            if goals::automation(tx, &agent, id).await?.is_none() {
+            if scheduler::automation(tx, &agent, id).await?.is_none() {
                 return Ok(Err(unknown_automation()));
             }
-            goals::routine_move(tx, &agent, id, change, SystemTime::now().into()).await?;
-            Ok(goals::automation(tx, &agent, id)
+            scheduler::routine_move(tx, &agent, id, change, SystemTime::now().into()).await?;
+            Ok(scheduler::automation(tx, &agent, id)
                 .await?
                 .ok_or_else(unknown_automation))
         })
@@ -705,7 +772,7 @@ async fn automation_remove(
             return Ok(Err(Refusal::unknown_agent(&agent)));
         }
         let moved =
-            goals::routine_move(tx, &agent, id, Move::Remove, SystemTime::now().into()).await?;
+            scheduler::routine_move(tx, &agent, id, Move::Remove, SystemTime::now().into()).await?;
         Ok(moved.then_some(()).ok_or_else(unknown_automation))
     })
     .await??;
@@ -725,11 +792,11 @@ async fn automation_run(
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             };
             let Some((conversation, prompt)) =
-                goals::routine_run(tx, &agent, id, turn_id, SystemTime::now().into()).await?
+                scheduler::routine_run(tx, &agent, id, turn_id, SystemTime::now().into()).await?
             else {
                 return Ok(Err(unknown_automation()));
             };
-            let line = goals::automation(tx, &agent, id)
+            let line = scheduler::automation(tx, &agent, id)
                 .await?
                 .expect("a routine that fired is listed");
             let turn = crate::talk::queue(

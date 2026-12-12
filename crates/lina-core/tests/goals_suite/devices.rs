@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lina_core::goals::{self, Ask, Claimed, End, MachineId};
+use lina_core::goals::{self, Claimed, End};
+use lina_core::nodes::{self, Ask, MachineId};
 use lina_core::store::{AgentId, Store};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -29,7 +30,7 @@ impl Served {
         let db = db_init(name, &["alpha"]);
         let s = store(&db, 1).await;
         let m = sh! { &s, |tx| {
-            let m = goals::machine_invite(tx, "box", &AgentId::new("alpha"), "code-1", Duration::from_secs(60)).await?.unwrap();
+            let m = nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "code-1", Duration::from_secs(60)).await?.unwrap();
             tx.execute("UPDATE public.nodes SET tools = '{\"codex\": {}, \"claude\": {}}' WHERE node_id = $1", &[&m.0]).await?;
             Ok(m)
         } };
@@ -175,7 +176,7 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_tool_with_no_address
         .await,
     );
     eq! { s.events().await, evs(2) };
-    let end = async |st: &str| sh! { &s.s, |tx| goals::machine_ask_end(tx, "box", Ask::SignIn { tool: "codex" }, st).await };
+    let end = async |st: &str| sh! { &s.s, |tx| nodes::machine_ask_end(tx, "box", Ask::SignIn { tool: "codex" }, st).await };
     ok! { !end(ADDRESS).await, "an address is not one word" };
     eq! { s.events().await, evs(2) };
     ok! { end("signed_in").await };
@@ -238,4 +239,47 @@ async fn a_sign_in_that_still_sends_the_field_runner_is_told_to_send_tool_and_st
     )
     .await;
     eq! { (s.asks().await, s.events().await), (vec![], events) };
+}
+
+#[test]
+fn serve_refuses_an_owner_login_without_devices_or_devices_without_a_login() {
+    let login = "owner@example.com";
+    for owner in [["--owner-login", login], ["--owner-devices", "phone"]] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lina-core"))
+            .args([
+                "serve",
+                "--listen",
+                "127.0.0.1:0",
+                "--engine",
+                "lina-engine",
+            ])
+            .args(owner)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{owner:?} alone started: {said}");
+        assert!(
+            said.contains("--owner-login and --owner-devices go together"),
+            "{said}"
+        );
+        assert!(!said.contains(login) && !said.contains("phone"), "{said}");
+    }
+}
+
+#[test]
+fn serve_no_longer_takes_owner_agents() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--engine",
+            "lina-engine",
+        ])
+        .args(["--owner-agents", "builder"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(!said.contains("owner-agents"), "{said}");
 }
