@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         shard: [1, 2, 3, 4]
     defaults:
@@ -43,24 +44,39 @@ jobs:
       - name: Install Chromium and WebKit
         run: npx playwright install --with-deps chromium webkit
 
-      - name: The app's first chat layout case alone, twice, each in a new WebKit browser, with one shared timeline
+      - name: The app's first chat layout case three times, each in a new WebKit browser, one user cache removed before the third
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          order="default default"
+          case "$SHARD" in
+            1) drop="mesa_shader_cache mesa_shader_cache_db" ;;
+            2) drop="fontconfig" ;;
+            3) drop="gstreamer-1.0" ;;
+            4) drop="ALL" ;;
+          esac
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+          list() { echo "CACHE $1: $(cd "$cache" 2>/dev/null && for d in *; do case "$d" in *[!a-zA-Z0-9._-]*) continue ;; esac; [ "$d" = ms-playwright ] && continue; echo -n "$d=$(du -sk "$d" 2>/dev/null | cut -f1)k "; done)"; }
+          list "before run 1"
           worst=0
-          n=0
-          for blur in $order; do
-            n=$((n + 1))
+          for n in 1 2 3; do
+            if [ "$n" = 3 ]; then
+              if [ "$drop" = ALL ]; then
+                (cd "$cache" && for d in *; do [ "$d" = ms-playwright ] || rm -rf -- "$d"; done)
+              else
+                for d in $drop; do rm -rf -- "$cache/$d"; done
+              fi
+              echo "REMOVED before run 3: $drop"
+            fi
             start=$(date +%s.%N)
             set +e
-            DIAG_BLUR=$blur WEBKIT_DEBUG=Process DEBUG=pw:browser DEBUG_COLORS=0 npx playwright test tests/chat-layout.spec.ts --project=layout-webkit -g "1440 dark panel closed" > "$RUNNER_TEMP/raw-$n.log" 2>&1
+            WEBKIT_DEBUG=Process DEBUG=pw:browser DEBUG_COLORS=0 npx playwright test tests/chat-layout.spec.ts --project=layout-webkit -g "1440 dark panel closed" > "$RUNNER_TEMP/raw-$n.log" 2>&1
             status=$?
             set -e
             [ "$status" -ne 0 ] && worst=$status
-            echo "CONDITION $n of 2: blur=$blur exit=$status seconds=$(python3 -c "import time; print(round(time.time() - $start, 1))")"
+            echo "CONDITION $n of 3: exit=$status seconds=$(python3 -c "import time; print(round(time.time() - $start, 1))")"
             : > "$RUNNER_TEMP/none.txt"
             python3 ../.github/diag-828-filter.py "$start" "$RUNNER_TEMP/raw-$n.log" "$RUNNER_TEMP/none.txt" | grep -v "^ORDER"
+            list "after run $n"
           done
           exit $worst
 
