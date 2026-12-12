@@ -48,10 +48,26 @@ paths:
   /agents/{agent}/talk/stop:
     parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
     post: {operationId: stopAgentTalk, responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
+  /notices:
+    get:
+      operationId: listNotices
+      parameters: [{name: before, in: query, required: false, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NoticeList'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /notices/read:
+    post:
+      operationId: markNoticesRead
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [through], properties: {through: {type: string, format: uuid}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NoticeUnread'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /notices/{id}/read:
+    post:
+      operationId: markNoticeRead
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Notice'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
 components:
   parameters:
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
     Client: {name: X-Lina-Client, in: header, required: true, description: 'The client that sends the message. A client names itself once per build.', schema: {type: string, enum: [web, desktop, mobile, glasses, telegram, terminal]}}
+    Id: {name: id, in: path, required: true, schema: {type: string}}
   responses:
     ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
@@ -133,3 +149,10 @@ components:
     ProgressEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [tool.progress, assistant.commentary]}, data: {$ref: '#/components/schemas/GatewayFrame'}}}
     ErrorEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [error]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [cause], properties: {cause: {type: string, enum: [refused, unreachable, limit, ended_early, store]}, resets_at: {type: number}}}]}}}
     DoneEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [done]}, data: {$ref: '#/components/schemas/GatewayFrame'}}}
+    Notice:
+      type: object
+      additionalProperties: false
+      required: [id, agent, kind, sentence, data, item_id, at, read]
+      properties: {id: {type: string, format: uuid}, agent: {type: string}, kind: {type: string, enum: [word, secret_write, tool_failing, channel_failing, channel_silent]}, sentence: {type: string}, data: {type: object, nullable: true}, item_id: {type: string, format: uuid, nullable: true}, at: {type: integer}, read: {type: boolean}}
+    NoticeList: {type: object, additionalProperties: false, required: [notices, unread], properties: {notices: {type: array, items: {$ref: '#/components/schemas/Notice'}}, unread: {type: integer}}}
+    NoticeUnread: {type: object, additionalProperties: false, required: [unread], properties: {unread: {type: integer}}}

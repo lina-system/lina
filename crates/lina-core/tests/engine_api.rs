@@ -90,12 +90,12 @@ fn validator(yaml: &str, r: &str) -> jsonschema::Validator {
 }
 fn board_val() -> &'static jsonschema::Validator {
     static V: OnceLock<jsonschema::Validator> = OnceLock::new();
-    let y = include_str!("../../../docs/api/board-client.yaml");
+    let y = include_str!("../../../docs/api/platform.yaml");
     V.get_or_init(|| validator(y, "#/components/schemas/ChangeMessage"))
 }
 fn talk_val() -> &'static jsonschema::Validator {
     static V: OnceLock<jsonschema::Validator> = OnceLock::new();
-    let y = include_str!("../../../docs/api/talk-client.yaml");
+    let y = include_str!("../../../docs/api/talk.yaml");
     V.get_or_init(|| validator(y, "#/components/schemas/AgentTalkEvent"))
 }
 async fn req_raw(

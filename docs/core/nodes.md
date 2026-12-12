@@ -2,7 +2,7 @@
 
 > Architecture: [Nodes and workers](../../ARCHITECTURE.md#nodes-and-workers)
 
-A **node** is a work machine running the `lina-node` daemon (`crates/lina-core/src/bin/lina-node/`). A **worker** is an ephemeral task run executed on a node, not a machine or separate binary ([ARCHITECTURE.md](../../ARCHITECTURE.md#nodes-and-workers)). Nodes always initiate connections outbound to `lina-core` under `/api/lina/node` ([docs/api/nodes.yaml](../api/nodes.yaml)), authenticating with `Authorization: Bearer <token>` (SHA-256 hashed node token).
+A **node** is a work machine running the `lina-node` daemon (`crates/lina-core/src/bin/lina-node/`). A **worker** is an ephemeral task run executed on a node, not a machine or separate binary ([ARCHITECTURE.md](../../ARCHITECTURE.md#nodes-and-workers)). Nodes always initiate connections outbound to `lina-core` under `/api/lina/node` ([docs/api/platform-node.yaml](../api/platform-node.yaml)), authenticating with `Authorization: Bearer <token>` (SHA-256 hashed node token).
 
 > **Current implementation vs ARCHITECTURE.** Today, worker runs on `lina-node` execute external coding tools (`claude`, `codex`, `cursor`, `antigravity`) and GPU tools (`transcribe`) directly on the host rather than `lina-engine` worker bundles inside isolated container slots with an outbound network gate. Migrating worker runs to `lina-engine` bundles and container slots is tracked in #163 and #111.
 
