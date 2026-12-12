@@ -2,9 +2,10 @@
 //! from the text the build holds. Nothing here reads a file, so a manifest written at runtime is never one.
 
 use std::collections::HashSet;
+use std::fmt;
 
-use serde::Deserialize;
-use serde_norway::Value;
+use serde::de::{self, IgnoredAny, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::goals::Needs;
 use crate::permissions::policy::private_host;
@@ -176,7 +177,7 @@ impl TryFrom<OriginText> for Origin {
 /// A name of a kind, skill, tool, secret, step, check or artifact: 1 to 64 ASCII letters, digits, `.`, `_` and `-`,
 /// starting with a letter or digit.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
+#[serde(try_from = "Text")]
 pub struct Name(String);
 
 impl Name {
@@ -185,29 +186,32 @@ impl Name {
     }
 }
 
-impl TryFrom<String> for Name {
+impl TryFrom<Text> for Name {
     type Error = String;
 
-    fn try_from(text: String) -> Result<Self, String> {
-        let rest = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
-        match text.as_bytes() {
-            [first, others @ ..]
-                if first.is_ascii_alphanumeric()
-                    && others.len() < 64
-                    && others.iter().copied().all(rest) =>
-            {
-                Ok(Name(text))
-            }
-            _ => Err(format!("`{text}` is not a name")),
+    fn try_from(Text(text): Text) -> Result<Self, String> {
+        if named(&text) {
+            Ok(Name(text))
+        } else {
+            Err(format!("`{text}` is not a name"))
         }
     }
 }
 
-/// A host name a run may send to, held in lowercase: labels joined by dots, with no scheme, port, path or wildcard,
-/// and neither an address nor a name of this machine or its private network. It only names a candidate; the node's
-/// gate decides each send.
+fn named(text: &str) -> bool {
+    let rest = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+    matches!(
+        text.as_bytes(),
+        [first, others @ ..]
+            if first.is_ascii_alphanumeric() && others.len() < 64 && others.iter().copied().all(rest)
+    )
+}
+
+/// A host name a run may send to, held in lowercase: labels joined by dots as a URL can carry them, with no scheme,
+/// port, path or wildcard, and neither an address nor a name of this machine or its private network. It only names a
+/// candidate; the node's gate decides each send.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
+#[serde(try_from = "Text")]
 pub struct Host(String);
 
 impl Host {
@@ -216,11 +220,11 @@ impl Host {
     }
 }
 
-impl TryFrom<String> for Host {
+impl TryFrom<Text> for Host {
     type Error = String;
 
-    fn try_from(text: String) -> Result<Self, String> {
-        let text = text.to_ascii_lowercase();
+    fn try_from(Text(mut text): Text) -> Result<Self, String> {
+        text.make_ascii_lowercase();
         let label = |label: &str| {
             (1..=63).contains(&label.len())
                 && !label.starts_with('-')
@@ -241,10 +245,10 @@ impl TryFrom<String> for Host {
     }
 }
 
-/// A file a skill ships, as `<skill>/<path in its folder>`: the path under the skills folder. A skill's files reach
-/// the core and the run at one version, so the run can try the check the core runs again.
+/// A file a skill ships, as `<skill>/<path in its folder>`: the path under the skills folder, each part a name. A
+/// skill's files reach the core and the run at one version, so the run can try the check the core runs again.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
+#[serde(try_from = "Text")]
 pub struct Script(String);
 
 impl Script {
@@ -257,21 +261,39 @@ impl Script {
     }
 }
 
-impl TryFrom<String> for Script {
+impl TryFrom<Text> for Script {
     type Error = String;
 
-    fn try_from(text: String) -> Result<Self, String> {
-        let mut parts = text.split('/');
-        let skill = parts.next().unwrap_or_default();
-        let mut inside = parts.peekable();
-        if Name::try_from(skill.to_owned()).is_ok()
-            && inside.peek().is_some()
-            && inside.all(|part| !matches!(part, "" | "." | ".."))
-        {
+    fn try_from(Text(text): Text) -> Result<Self, String> {
+        if text.contains('/') && text.split('/').all(named) {
             Ok(Script(text))
         } else {
             Err(format!("`{text}` is not a file in a skill's folder"))
         }
+    }
+}
+
+/// A YAML string. Asked for a string, the YAML reader hands over any plain scalar as written, so a bare `null`, `true`
+/// or `123` would pass for a name; asked for any value, it types them first.
+struct Text(String);
+
+impl<'de> Deserialize<'de> for Text {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Typed;
+
+        impl Visitor<'_> for Typed {
+            type Value = Text;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a string")
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Text, E> {
+                Ok(Text(text.to_owned()))
+            }
+        }
+
+        deserializer.deserialize_any(Typed)
     }
 }
 
@@ -300,7 +322,6 @@ pub enum Error {
     Origin,
 }
 
-/// Every key is given, an empty one too: a kit says what it does not use.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Declared {
@@ -311,8 +332,7 @@ struct Declared {
     outbound: Vec<Host>,
     secrets: Vec<Name>,
     spend_limit: SpendLimit,
-    /// Read here only for whether the kit declares any; the spend gate owns the entries.
-    paid_tools: Vec<Value>,
+    paid_tools: Vec<IgnoredAny>,
     ask_first: Vec<Name>,
     checks: Checks,
     result: ResultShape,

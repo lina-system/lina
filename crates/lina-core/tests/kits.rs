@@ -1,17 +1,13 @@
-//! Work kit manifests (library/kits/README.md): what the parser takes and refuses, which skills a run is given, and
-//! the four parts of every kit folder in `library/kits`.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lina_core::kits::{self, Error, Listed, Manifest, Name, Origin, Proof, SpendLimit};
+use lina_core::kits::{self, Error, Listed, Manifest, Name, Origin, Proof, Script, SpendLimit};
 use serde_norway::{Mapping, Value};
 use uuid::Uuid;
 
 const README: &str = include_str!("../../../library/kits/README.md");
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
-/// The manifest the readme shows, so the documented example is the one under test.
 fn sample() -> &'static str {
     let (_, after) = README
         .split_once("```yaml\n")
@@ -261,6 +257,7 @@ fn an_outbound_target_is_a_bare_host_name_held_in_lowercase() {
         "rental.example",
         "api.rental.example",
         "a-1.example",
+        "xn--bcher-kva.example",
         &long,
         &longest,
     ] {
@@ -275,7 +272,8 @@ fn an_outbound_target_is_a_bare_host_name_held_in_lowercase() {
     assert_eq!(cased.outbound[0], cased.outbound[1]);
 
     let wide_label = format!("{}.example", "a".repeat(64));
-    let too_long = format!("a{longest}");
+    let too_long = format!("{label}.{label}.{label}.{}.example", "a".repeat(54));
+    assert_eq!(too_long.len(), 254);
     for host in [
         "",
         "rental.example.",
@@ -298,6 +296,8 @@ fn an_outbound_target_is_a_bare_host_name_held_in_lowercase() {
         "app.localhost",
         "127.0.0.1",
         "8.8.8.8",
+        "rental.123",
+        "xn--a.example",
         "[::1]",
         &wide_label,
         &too_long,
@@ -312,7 +312,15 @@ fn an_outbound_target_is_a_bare_host_name_held_in_lowercase() {
 #[test]
 fn a_name_is_short_plain_ascii() {
     let longest = "a".repeat(64);
-    for name in ["read", "image.generate", "RENTAL_KEY", "9-lives", &longest] {
+    for name in [
+        "read",
+        "image.generate",
+        "RENTAL_KEY",
+        "9-lives",
+        "123",
+        "null",
+        &longest,
+    ] {
         let named = edited(|manifest| {
             manifest.insert("tools".into(), Value::Sequence(vec![name.into()]));
         });
@@ -333,6 +341,20 @@ fn a_name_is_short_plain_ascii() {
             manifest.insert("tools".into(), Value::Sequence(vec![name.into()]));
         });
         assert!(matches!(parse(&named), Err(Error::Unread(_))), "{name}");
+    }
+
+    let lists: [&[&str]; 4] = [&[], &["skills"], &["skills"], &["checks"]];
+    for (place, list) in lists
+        .into_iter()
+        .zip(["tools", "entry", "listed", "judged"])
+    {
+        for bare in ["[null]", "[true]", "[123]", "[1.5]"] {
+            let untyped = with(place, list, bare);
+            assert!(
+                matches!(parse(&untyped), Err(Error::Unread(_))),
+                "{list}: {bare}"
+            );
+        }
     }
 }
 
@@ -361,6 +383,11 @@ fn a_rerun_check_is_a_file_of_a_skill_the_kit_gives() {
         "measure/./sizes.sh",
         "measure/../start/check.sh",
         "../measure/sizes.sh",
+        "measure/.sizes.sh",
+        "measure/two words.sh",
+        "measure\\sizes.sh",
+        "measure/sizes\\check.sh",
+        "measure/sizes\0.sh",
     ] {
         assert!(
             matches!(parse(&rerun(script)), Err(Error::Unread(_))),
@@ -383,8 +410,6 @@ fn a_rerun_check_is_a_file_of_a_skill_the_kit_gives() {
     assert!(parse(&all).is_ok());
 }
 
-/// The four parts of one kit folder: a manifest that parses under the folder's name, a sample config, a skill folder
-/// for every skill the manifest names, and the file of every script it has the core run again.
 fn four_parts(kit: &Path, skills: &Path) -> Result<Manifest, String> {
     let kind = kit.file_name().unwrap().to_string_lossy();
     let read = |file: &str| {
@@ -392,31 +417,39 @@ fn four_parts(kit: &Path, skills: &Path) -> Result<Manifest, String> {
     };
     let manifest =
         kits::parse(&kind, &read("manifest.yaml")?).map_err(|error| format!("{kind}: {error}"))?;
-    serde_norway::from_str::<Mapping>(&read("config.sample.yaml")?)
-        .map_err(|error| format!("{kind}: config.sample.yaml is not a mapping: {error}"))?;
+    let config = serde_norway::from_str::<Value>(&read("config.sample.yaml")?);
+    if !matches!(config, Ok(Value::Mapping(_))) {
+        return Err(format!("{kind}: config.sample.yaml is not a mapping"));
+    }
     let lists = &manifest.skills;
     let listed = match &lists.listed {
         Listed::All => &[][..],
         Listed::Names(names) => names,
     };
-    for skill in lists
+    let reruns = manifest
+        .checks
+        .proof
+        .iter()
+        .filter_map(|proof| match proof {
+            Proof::Rerun(script) => Some(script),
+            Proof::Forge | Proof::Artifacts => None,
+        });
+    let named = lists
         .entry
         .iter()
         .chain(listed)
         .chain(&lists.on_request)
         .chain(&lists.never)
-    {
-        if !skills.join(skill.as_str()).join("SKILL.md").is_file() {
+        .map(Name::as_str);
+    for skill in named.chain(reruns.clone().map(Script::skill)) {
+        if !skills.join(skill).join("SKILL.md").is_file() {
             return Err(format!(
-                "{kind}: the skill {} is not a folder in library/skills",
-                skill.as_str()
+                "{kind}: the skill {skill} is not a folder in library/skills"
             ));
         }
     }
-    for proof in &manifest.checks.proof {
-        if let Proof::Rerun(script) = proof
-            && !skills.join(script.as_str()).is_file()
-        {
+    for script in reruns {
+        if !skills.join(script.as_str()).is_file() {
             return Err(format!(
                 "{kind}: the check {} is not a file in library/skills",
                 script.as_str()
@@ -429,7 +462,6 @@ fn four_parts(kit: &Path, skills: &Path) -> Result<Manifest, String> {
 struct Library(PathBuf);
 
 impl Library {
-    /// A library holding the documented kit whole: its manifest, sample config, skills and check script.
     fn new() -> Self {
         let library = Library(std::env::temp_dir().join(format!("lina-kits-{}", Uuid::new_v4())));
         let kit = library.kit();
@@ -479,7 +511,7 @@ fn a_kit_folder_with_its_four_parts_passes() {
 #[test]
 fn a_kit_folder_missing_a_part_fails_and_the_failure_names_the_part() {
     type Break = fn(&Library);
-    let breaks: [(&str, Break); 6] = [
+    let breaks: [(&str, Break); 8] = [
         ("manifest.yaml", |l| {
             fs::remove_file(l.kit().join("manifest.yaml")).unwrap()
         }),
@@ -489,11 +521,19 @@ fn a_kit_folder_missing_a_part_fails_and_the_failure_names_the_part() {
         ("config.sample.yaml is not a mapping", |l| {
             fs::write(l.kit().join("config.sample.yaml"), "- rental\n").unwrap()
         }),
+        ("config.sample.yaml is not a mapping", |l| {
+            fs::write(l.kit().join("config.sample.yaml"), "").unwrap()
+        }),
         ("the skill desk-only", |l| {
             fs::remove_dir_all(l.skills().join("desk-only")).unwrap()
         }),
         ("the skill start", |l| {
             fs::remove_file(l.skills().join("start/SKILL.md")).unwrap()
+        }),
+        ("the skill measure", |l| {
+            let all = with(&["skills"], "listed", "all");
+            fs::write(l.kit().join("manifest.yaml"), all).unwrap();
+            fs::remove_file(l.skills().join("measure/SKILL.md")).unwrap()
         }),
         ("the check measure/scripts/sizes.sh", |l| {
             fs::remove_file(l.skills().join("measure/scripts/sizes.sh")).unwrap()

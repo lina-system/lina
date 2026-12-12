@@ -60,22 +60,22 @@ origin: {source: lina, commit: lina, approval: merge, sandbox: true}
 
 Rules the parser holds:
 
-- A name (a kind, skill, tool, secret, step, check or artifact) is 1 to 64 ASCII letters, digits, `.`, `_` and `-`, and starts with a letter or digit.
+- A name (a kind, skill, tool, secret, step, check or artifact) is 1 to 64 ASCII letters, digits, `.`, `_` and `-`, and starts with a letter or digit. It is a YAML string, so a name such as `123` or `null` is written in quotes.
 - A skill stands in one of the four skill lists, once.
-- A host is a name and nothing else: no scheme, port, path or wildcard. It is no address, and no name of this machine or its private network (a single label, `localhost`, `.local`, `.internal`, `.home.arpa`). It is held in lowercase, so two spellings that differ only in case are one host.
+- A host is a name and nothing else: no scheme, port, path or wildcard. It is at most 253 characters, in labels of 1 to 63 letters, digits and `-` that neither start nor end with `-`, and it is a name a URL can carry. It is no address, so its last label is not a number, and no name of this machine or its private network (a single label, `localhost`, `.local`, `.internal`, `.home.arpa`). It is held in lowercase, so two spellings that differ only in case are one host.
 - `spend_limit: none` goes with `paid_tools: []`, and `budget` with at least one paid tool.
 - `checks` names at least one check. A check a model judges can only be written under `judged`, so it is recorded as judged and never counts as proof.
-- A `rerun` script belongs to a skill the kit gives a run, and its path stays inside that skill's folder. The manifest names the script only, with no arguments.
+- A `rerun` script belongs to a skill the kit gives a run. Its path is names joined by `/`, so it stays inside that skill's folder. The manifest names the script only, with no arguments.
 
 ## What the manifest does not do
 
 A manifest declares. It approves nothing and runs nothing.
 
-- **Spending.** `spend_limit` is a reference to the person's budgets and sets no amount. A valid manifest makes no paid tool callable: the spend gate reads `paid_tools` itself and decides each call.
-- **Sending.** `outbound` names candidates. The node's gate checks every send.
-- **Outward steps.** `ask_first` names the steps. A run takes one only when its task allows it.
+- **Spending.** `spend_limit` is a reference to the person's budgets and sets no amount. A valid manifest makes no paid tool callable: the parser hands on no entry of `paid_tools`, and whether a call runs is the spend gate's decision.
+- **Sending.** `outbound` names candidates. Whether a send goes out is the node gate's decision.
+- **Outward steps.** `ask_first` names the steps. Whether a run may take one is for its task to say.
 
-The manifest is the ceiling, and the owner's config chooses inside it. A config says which stored secret a declared name is, which declared paid tools and sources are on, and the owner's order and thresholds. It adds no host, paid tool, secret name or machine permission: the gates read their candidates from the manifest alone, so what only a config names counts as undeclared. A kit gains one through a pull request.
+The manifest is the ceiling, and the owner's config chooses inside it. A config says which stored secret a declared name is, which declared paid tools and sources are on, and the owner's order and thresholds. It adds no host, paid tool, secret name or machine permission: those come from the manifest alone, and a kit gains one through a pull request.
 
 ## Which skills a run is given
 
