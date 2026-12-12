@@ -163,6 +163,19 @@ describe("a file a tool writes in the session's folder", () => {
 		expect(toolTexts().at(-1)).toContain(`first ${MASKED}`);
 	}, 60_000);
 
+	test("a masked archive member survives when the engine home is reached through a link", async () => {
+		const layout = await makeLayout();
+		const linked = { ...layout, engineHome: path.join(layout.root, "engine-link") };
+		await fs.symlink(layout.engineHome, linked.engineHome);
+		const engine = await h.open(linked);
+		maskRaw(engine);
+		h.recorder.script(call("write", { path: "local://bundle.tar.gz:note.txt", content: `first ${RAW}` }), { text: "Done." });
+		engine.send(say("Write a note."));
+		await engine.driveTurn();
+		const entries = await readArchiveEntries(path.join(folderOf(layout), "local", "bundle.tar.gz"));
+		expect(new TextDecoder().decode(entries.get("note.txt"))).toBe(`first ${MASKED}`);
+	}, 60_000);
+
 	test("a masked SQLite row remains readable in the original database", async () => {
 		const layout = await makeLayout();
 		const file = path.join(folderOf(layout), "local", "notes.sqlite");
