@@ -2,6 +2,12 @@ openapi: 3.0.3
 info: {title: LINA goals API, version: 0.1.0, description: LINA goals API}
 servers: [{url: /api/lina}]
 paths:
+  /goals/search:
+    post:
+      operationId: searchWork
+      description: Search visible work by literal substring. Exact titles come first, then prefixes, other titles and related text. Ties show the newest first.
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [query], properties: {query: {type: string, minLength: 1, maxLength: 256}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/WorkSearch'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items:
     get:
       operationId: listItems
@@ -314,6 +320,46 @@ components:
         source: {type: string}
         current: {type: object, additionalProperties: false, required: [version, records], properties: {version: {type: string}, records: {type: array, items: {$ref: '#/components/schemas/ViewRecord'}}}}
         attempted: {$ref: '#/components/schemas/ViewChange'}
+    WorkSearch:
+      type: object
+      additionalProperties: false
+      required: [matches]
+      properties:
+        matches: {type: array, items: {$ref: '#/components/schemas/WorkMatch'}}
+    WorkMatch:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, title, id, agent]
+          properties:
+            kind: {type: string, enum: [goal, todo, card, task, report]}
+            agent: {type: string}
+            title: {type: string}
+            id: {type: string}
+        - type: object
+          additionalProperties: false
+          required: [kind, title, task, run]
+          properties:
+            kind: {type: string, enum: [run]}
+            title: {type: string}
+            task: {type: string}
+            run: {type: string}
+        - type: object
+          additionalProperties: false
+          required: [kind, title, run, path, source]
+          properties:
+            kind: {type: string, enum: [file]}
+            source: {type: string, description: Goal and task that produced this file and the attempt number.}
+            title: {type: string}
+            run: {type: string}
+            path: {type: string}
+        - type: object
+          additionalProperties: false
+          required: [kind, title, path]
+          properties:
+            kind: {type: string, enum: [idea]}
+            title: {type: string}
+            path: {type: string}
     LargeFile: {type: object, additionalProperties: false, required: [sha256, size, url, expires_at], properties: {sha256: {type: string}, size: {type: integer}, url: {type: string}, expires_at: {type: integer}}}
     CoreReportSummary:
       type: object

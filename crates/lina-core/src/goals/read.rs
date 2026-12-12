@@ -169,18 +169,12 @@ impl Item {
             .into_iter()
             .flatten()
         {
-            let kept = run
-                .get("line")
-                .and_then(Value::as_str)
-                .filter(|l| !l.is_empty())
-                .map(str::to_owned);
             let result = run.as_object_mut().and_then(|run| run.remove("result"));
-            let stands = result
-                .as_ref()
-                .and_then(Value::as_str)
-                .and_then(RunResult::parse)
-                .map(|r| r.stands);
-            run["line"] = kept.or(stands).into();
+            run["line"] = RunResult::line(
+                run["line"].as_str(),
+                result.as_ref().and_then(Value::as_str),
+            )
+            .into();
         }
         // An approval to-do carries its words, so every client shows the same line (lina#323).
         if let Some(approval) = row.pointer_mut("/todo/approval")
