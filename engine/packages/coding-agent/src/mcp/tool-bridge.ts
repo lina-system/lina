@@ -315,13 +315,20 @@ async function inlineMedia(
 	if (/^(audio|video)\//.test(mime) || /^image\/(heic|heif|avif)$/.test(mime)) return unavailable;
 	const document = documentTypes.get(mime) ?? ext;
 	if (CONVERTIBLE_EXTENSIONS.has(document)) {
-		const result = await convertBufferWithMarkit(Buffer.from(data, "base64"), document, undefined, { useCache: false });
+		const result = await convertBufferWithMarkit(Buffer.from(data, "base64"), document, undefined, {
+			useCache: false,
+		});
 		return result.ok ? { type: "text", text: `[${label}]\n${result.content}` } : unavailable;
 	}
-	if (mime.startsWith("image/") && mime !== "image/svg+xml" || /\.(bmp|tiff?|ico)$/.test(ext)) {
+	if ((mime.startsWith("image/") && mime !== "image/svg+xml") || /\.(bmp|tiff?|ico)$/.test(ext)) {
 		return (await ensureSupportedImageInput({ type: "image", data, mimeType: mime })) ?? unavailable;
 	}
-	if (!mime.startsWith("text/") && !/[/+](json|xml|javascript|yaml|csv)$/.test(mime) && !/\.(txt|json|xml|svg|csv|md|tsv|ya?ml)$/.test(ext)) return unavailable;
+	if (
+		!mime.startsWith("text/") &&
+		!/[/+](json|xml|javascript|yaml|csv)$/.test(mime) &&
+		!/\.(txt|json|xml|svg|csv|md|tsv|ya?ml)$/.test(ext)
+	)
+		return unavailable;
 	const saved = await saveMediaBlob(data, mime, uri, session);
 	return saved ? { type: "text", text: mediaNote(label, mime, data, saved) } : unavailable;
 }
@@ -342,9 +349,13 @@ async function formatMCPContent(
 	};
 
 	for (const item of content) {
-		if (item.type === "audio" || item.type === "image" || (item.type === "resource" && item.resource.blob !== undefined && !item.resource.text)) {
+		if (
+			item.type === "audio" ||
+			item.type === "image" ||
+			(item.type === "resource" && item.resource.blob !== undefined && !item.resource.text)
+		) {
 			const media = item.type === "resource" ? item.resource : item;
-			if (!sessionManager.getArtifactManager().streams && !Object.hasOwn(INLINE_IMAGE_TYPES, media.mimeType ?? "")) {
+			if (!Object.hasOwn(INLINE_IMAGE_TYPES, media.mimeType ?? "") && !sessionManager.getArtifactManager().streams) {
 				const block = await inlineMedia(
 					item.type === "resource" ? item.resource.blob! : item.data,
 					media.mimeType,
