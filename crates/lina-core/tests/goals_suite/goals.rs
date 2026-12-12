@@ -714,3 +714,45 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
         .expect("one reclaims explicit");
     eq! { (res.run, res.tool.as_deref()), (er, Some("claude")) };
 }
+
+#[tokio::test]
+async fn a_late_stop_reaches_only_the_replacement_named_in_the_recovery_decision() {
+    let r = Rec::new("work_late_stop", 2).await;
+    let node = r.see("box", Os::Linux, "lina-engine", vec![]).await;
+    for running in [false, true] {
+        let goal = r.goal(if running { "claimed" } else { "waiting" }).await;
+        let (task, run) = r.q1(goal, "Check the result").await;
+        let first = r.claim(node, "lina-engine", Duration::ZERO).await;
+        assert_eq!(first.run, run);
+        assert!(sh! { &r.s, |tx| goals::run_cancel_silent(tx, run, Duration::ZERO).await });
+        let next = RunId(
+            sh! { &r.s, |tx| Ok(tx.query_one("SELECT run_id FROM goals.runs WHERE task_id = $1 AND attempt = 2", &[&task.0]).await?.get(0)) },
+        );
+        let stop = async || sh! { &r.s, |tx| goals::run_cancel(tx, run).await };
+        assert!(!stop().await);
+        let data = json!({"kind":"node_quiet", "choice":"requeue", "node_id":node.0, "task_id":task.0, "run_id":run.0, "next_run_id":next.0, "quiet_seconds":90});
+        sh! { &r.s, |tx| goals::decision_add(tx, goal, goals::Decision {
+            origin: goals::Origin::Default, content: goals::Content::Data(&data),
+            tier: None, todo: None, message: None, why: None,
+        }).await };
+        if running {
+            assert_eq!(r.c(node, "lina-engine").await.run, next);
+        }
+        assert!(stop().await);
+        assert_eq!(
+            r.one(
+                "SELECT state || ' ' || cause FROM goals.runs WHERE run_id = $1",
+                next.0
+            )
+            .await,
+            "cancelled stopped by the person"
+        );
+        let unrelated = r.q0(task).await;
+        assert!(!stop().await);
+        assert_eq!(r.rst(unrelated).await, "queued");
+        assert_eq!(r.c(node, "lina-engine").await.run, unrelated);
+        assert!(!stop().await);
+        assert_eq!(r.rst(unrelated).await, "running");
+        assert!(sh! { &r.s, |tx| goals::run_cancel(tx, unrelated).await });
+    }
+}

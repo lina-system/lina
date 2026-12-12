@@ -47,8 +47,14 @@ paths:
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /runs/{run}/cancel:
     post:
-      operationId: cancelSilentRun
-      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      operationId: cancelRun
+      description: Stop a running task on the next node poll. The stop does not start another attempt, even when the node is silent.
+      parameters:
+        - {name: run, in: path, required: true, schema: {type: string, format: uuid}}
+        - name: retry_silent
+          in: query
+          description: Recover a node silent past the hold period by queuing a replacement attempt. Refuse recovery while the node is active.
+          schema: {type: boolean, default: false}
       responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /reports:
     servers: [{url: /api/lina}]

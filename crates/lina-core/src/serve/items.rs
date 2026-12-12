@@ -448,14 +448,32 @@ async fn area(
     Ok(Json(item))
 }
 
-async fn cancel(State(app): AppState, _device: Device, Path(run): Path<String>) -> Res<StatusCode> {
-    let not_silent = || Refusal::conflict("not_silent", "the run is not silent");
-    let run = RunId(parse_uuid(&run, not_silent)?);
-    if !app
-        .shared(async |tx| goals::run_cancel_silent(tx, run, app.hold).await)
-        .await?
-    {
-        return Err(not_silent());
+async fn cancel(
+    State(app): AppState,
+    _device: Device,
+    Path(run): Path<String>,
+    uri: Uri,
+) -> Res<StatusCode> {
+    let recover = query(&uri, "retry_silent").as_deref() == Some("true");
+    let refused = || {
+        if recover {
+            Refusal::conflict("not_silent", "the run is not silent")
+        } else {
+            Refusal::conflict("not_running", "the run is not running")
+        }
+    };
+    let run = RunId(parse_uuid(&run, refused)?);
+    let cancelled = app
+        .shared(async |tx| {
+            if recover {
+                goals::run_cancel_silent(tx, run, app.hold).await
+            } else {
+                goals::run_cancel(tx, run).await
+            }
+        })
+        .await?;
+    if !cancelled {
+        return Err(refused());
     }
     Ok(StatusCode::NO_CONTENT)
 }

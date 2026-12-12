@@ -317,7 +317,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["cancelSilentRun"];
+        /** @description Stop a running task on the next node poll. The stop does not start another attempt, even when the node is silent. */
+        post: operations["cancelRun"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1395,9 +1396,12 @@ export interface operations {
             503: components["responses"]["ErrorResponse"];
         };
     };
-    cancelSilentRun: {
+    cancelRun: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Recover a node silent past the hold period by queuing a replacement attempt. Refuse recovery while the node is active. */
+                retry_silent?: boolean;
+            };
             header?: never;
             path: {
                 run: string;
