@@ -12,13 +12,14 @@ use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
-use lina_core::goals::cron::{self as routine, RoutineError};
-use lina_core::goals::{self, RoutineChange};
+use lina_core::goals;
 use lina_core::large_files::{Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
+use lina_core::scheduler::RoutineChange;
+use lina_core::scheduler::cron::{self as routine, RoutineError};
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::voice::{self, VoiceError};

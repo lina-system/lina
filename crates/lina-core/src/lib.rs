@@ -15,6 +15,7 @@ mod prompt;
 pub mod push;
 mod quoted;
 pub mod removal;
+pub mod scheduler;
 pub mod serve;
 mod services;
 pub mod settings;
