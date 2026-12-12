@@ -22,7 +22,7 @@ use crate::quoted::{self, Quoted};
 static REFERENCE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"@(file|url):(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)"#).unwrap());
 const TRAILING: &[char] = &[',', '.', ';', '!', '?'];
-const MOST: usize = 16;
+pub(crate) const MAX_REFERENCES: usize = 16;
 const TOKEN_BYTES: usize = 4;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// The most redirects an `@url:` fetch follows.
@@ -163,8 +163,10 @@ pub async fn expand(
         attached.push((*name, Kind::File, (*text).to_owned()));
     }
     for (i, r) in refs.iter().enumerate() {
-        let read = if i >= MOST {
-            refused(format!("a message expands at most {MOST} references"))
+        let read = if i >= MAX_REFERENCES {
+            refused(format!(
+                "a message expands at most {MAX_REFERENCES} references"
+            ))
         } else {
             match r.kind {
                 Kind::File => file(&r.target, scope, most),

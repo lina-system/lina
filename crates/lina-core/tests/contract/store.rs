@@ -132,8 +132,11 @@ async fn report_images_follow_the_visible_version_and_require_the_report_token()
         get(&core, OP, &format!("{path}?version=1")).await.body,
         "first"
     );
-    assert_eq!(refused(&core, path, "another-token").await, 401);
-    assert_eq!(send(client().get(url(&core, path))).await.status, 401);
+    for version in ["", "?version=1", "?version=2"] {
+        let image = format!("{path}{version}");
+        assert_eq!(refused(&core, &image, "another-token").await, 401);
+        assert_eq!(send(client().get(url(&core, &image))).await.status, 401);
+    }
     for missing in [
         "/reports/rep_0000000000ff/images/0",
         "/reports/rep_000000000001/images/1",
@@ -151,8 +154,41 @@ async fn report_images_follow_the_visible_version_and_require_the_report_token()
         .await
         .unwrap();
     tokio::spawn(conn);
-    owner.execute("UPDATE goals.reports SET desk_file_id = 'map', desk_path = 'map.md', desk_state = 'denied' WHERE report_id = $1", &[&id]).await.unwrap();
+    owner.execute("INSERT INTO goals.report_versions (report_id, version, agent_id, title, summary, body) VALUES ($1, 3, 'alpha', 'Note', 'No map', 'Text only.')", &[&id]).await.unwrap();
+    owner
+        .execute(
+            "UPDATE goals.reports SET version = 3 WHERE report_id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap();
     assert_err(&get(&core, OP, path).await, 404, "unknown_image");
+    for (version, expected) in [(1, "first"), (2, "second")] {
+        assert_eq!(
+            get(&core, OP, &format!("{path}?version={version}"))
+                .await
+                .body,
+            expected
+        );
+    }
+    owner.execute("UPDATE goals.reports SET desk_file_id = 'map', desk_path = 'map.md', desk_state = 'denied' WHERE report_id = $1", &[&id]).await.unwrap();
+    for version in ["", "?version=1", "?version=2"] {
+        assert_err(
+            &get(&core, OP, &format!("{path}{version}")).await,
+            404,
+            "unknown_image",
+        );
+        assert_err(
+            &get(
+                &core,
+                "GET /reports/{id}",
+                &format!("/reports/{id}{version}"),
+            )
+            .await,
+            404,
+            "unknown_report",
+        );
+    }
 }
 
 #[tokio::test]

@@ -334,8 +334,11 @@ async fn report_pictures_are_saved_together_from_the_working_folder() {
         })
         .collect::<Vec<_>>();
     calls.push(report("maps", "![A](map.png \"Start\") ![B](map.jpg) ![C](map.gif) ![D](map.webp)\n\n`![example](missing.png)`"));
-    let (_model, core) = run(&db, vec![Reply::Calls(calls), says("Done.")]);
+    let (model, core) = run(&db, vec![Reply::Calls(calls), says("Done.")]);
     say_ok(&core, "Prepare the map.").await;
+    for i in 0..invalid.len() {
+        assert!(res_in(&model.requests(), &format!("bad_{i}"))["error"].is_string());
+    }
     let listed = get_json(&core, "/reports").await;
     let reports = listed["reports"].as_array().unwrap();
     assert_eq!(reports.len(), 1);
@@ -355,4 +358,67 @@ async fn report_pictures_are_saved_together_from_the_working_folder() {
         assert_eq!(response.headers()["content-type"], format!("image/{mime}"));
         assert_eq!(response.bytes().await.unwrap().as_ref(), originals[i]);
     }
+}
+
+#[tokio::test]
+async fn report_picture_limits_are_inclusive_and_rejections_leave_no_report_or_pointer() {
+    let db = alpha_db("report_limits");
+    let folder = workdir(&db, "report_limits");
+    let path = folder.join("small.jpg");
+    image::RgbImage::new(1, 1).save(&path).unwrap();
+    let jpeg = fs::read(path).unwrap();
+    let limit = 20 * 1024 * 1024;
+    for (name, size) in [("part.jpg", limit / 16), ("extra.jpg", limit / 16 + 1)] {
+        let mut file = jpeg[..2].to_vec();
+        while file.len() + jpeg.len() - 2 < size {
+            let segment = (size - file.len() - jpeg.len() + 2).min(32768);
+            file.extend([0xff, 0xfe]);
+            file.extend(u16::try_from(segment - 2).unwrap().to_be_bytes());
+            file.resize(file.len() + segment - 4, b'x');
+        }
+        file.extend(&jpeg[2..]);
+        fs::write(folder.join(name), file).unwrap();
+    }
+    let make = |id: &str, body: String| {
+        call1(
+            id,
+            "report",
+            json!({"title":"Map", "summary":"Routes", "line":"Read it.", "body":body}),
+        )
+    };
+    let part = "![map](part.jpg) ";
+    let (model, core) = run(
+        &db,
+        vec![
+            make("count", "![map](small.jpg) ".repeat(17)),
+            says("Too many."),
+            make("bytes", part.repeat(15) + "![map](extra.jpg)"),
+            says("Too large."),
+            make("exact", part.repeat(16)),
+            says("Saved."),
+        ],
+    );
+    for id in ["count", "bytes"] {
+        say_ok(&core, id).await;
+        assert!(res_in(&model.requests(), id)["error"].is_string());
+        for table in [
+            "goals.reports",
+            "goals.report_versions",
+            "goals.report_images",
+            "talk.messages WHERE native->'ref'->>'kind' = 'report'",
+            "public.events WHERE source = 'reports'",
+        ] {
+            assert_eq!(db_cnt(&db, table).await, 0, "{id}: {table}");
+        }
+    }
+    say_ok(&core, "exact").await;
+    assert_eq!(db_cnt(&db, "goals.report_images").await, 16);
+    assert_eq!(
+        db_one::<i64>(
+            &db,
+            "SELECT sum(octet_length(bytes)) FROM goals.report_images"
+        )
+        .await,
+        limit as i64
+    );
 }

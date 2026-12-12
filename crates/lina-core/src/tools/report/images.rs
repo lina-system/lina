@@ -35,7 +35,7 @@ pub(super) fn collect(
         if span.start < at || dest_url.starts_with("//") || url::Url::parse(&dest_url).is_ok() {
             continue;
         }
-        if images.len() == 16 {
+        if images.len() == references::MAX_REFERENCES {
             return Err("a report can hold up to 16 pictures");
         }
         let (label, source) = body[span.clone()].split_once("](").ok_or(INVALID)?;
