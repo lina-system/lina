@@ -436,7 +436,7 @@ async fn platform_tables(c: &Client, schema: &str) -> Vec<String> {
     let mut tables = Vec::new();
     for table in ["fires", "node_asks", "nodes", "routines"] {
         let shape: String = q1! { c, "SELECT concat_ws(' | ', c.relname,
-                (SELECT string_agg(conname || ' ' || contype, ', ' ORDER BY conname) FROM pg_constraint WHERE conrelid = c.oid),
+                (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname) FROM pg_constraint WHERE conrelid = c.oid),
                 (SELECT string_agg(i.relname, ', ' ORDER BY i.relname) FROM pg_index AS x JOIN pg_class AS i ON i.oid = x.indexrelid
                     WHERE x.indrelid = c.oid),
                 c.relacl::text, 'row security ' || c.relrowsecurity)
@@ -461,6 +461,9 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
     let reports = Path::new(env!("CARGO_TARGET_TMPDIR")).join("platform_migration");
     fs::create_dir_all(&reports).unwrap();
     let (taken, compared) = (reports.join("before.json"), reports.join("after.json"));
+    for report in [&taken, &compared] {
+        let _ = fs::remove_file(report);
+    }
     let dsn = store.owner_dsn("lina");
     cli_ok(&lina_cli(
         &[("LINA_STORE_OWNER_DSN", &dsn)],
