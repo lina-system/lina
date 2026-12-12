@@ -136,6 +136,15 @@ async fn migrate_as_alpha_1(c: &Client) {
     migrate_below(c, "0204").await;
 }
 
+/// A store as the `lina-core migrate` of a release left it: the migrations below `next`, and no rows.
+pub(crate) async fn store_below(next: &str) -> (support::Unmigrated, Client) {
+    let store = support::unmigrated();
+    let c = connect_pg(&store.owner_dsn("lina")).await;
+    batch! { c, ALPHA_1_FIRST_START };
+    migrate_below(&c, next).await;
+    (store, c)
+}
+
 pub(crate) async fn alpha_1_store() -> (support::Unmigrated, Client) {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;
