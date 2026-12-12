@@ -66,7 +66,7 @@ import type {
 	ClientBridgeTerminalHandle,
 	ClientBridgeTerminalOutput,
 } from "../session/client-bridge";
-import { DEFAULT_MAX_BYTES, enforceInlineByteCap, saveOutputArtifact } from "./streaming-output";
+import { DEFAULT_MAX_BYTES, enforceInlineByteCap, outputSpill, saveOutputArtifact } from "./streaming-output";
 import { TerminalGraphicsDecoder } from "../utils/terminal-graphics";
 import { appendImageLinks } from "../utils/image-temp";
 import { quotePosixArgument } from "../utils/shell-quote";
@@ -1817,7 +1817,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 								});
 							},
 						}),
-						allocateArtifact: this.session.allocateOutputArtifact,
+						...outputSpill(this.session),
 						sanitizeOutput,
 						onChunk: chunk => {
 							outputModified = Date.now();
@@ -2681,7 +2681,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 						recorder: toolCommandRecorder,
 						onChange: emitFrame,
 					}),
-					allocateArtifact: this.session.allocateOutputArtifact,
+					...outputSpill(this.session),
 					sanitizeOutput,
 					// Stream the sink's own inline view rather than re-buffering chunks.
 					onPreview: emitFrame

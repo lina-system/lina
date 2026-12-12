@@ -92,9 +92,10 @@ export function useHarness() {
 
 export class EngineProcess {
 	readonly seen: Frame[] = [];
-	masks: ((texts: string[]) => string[]) | undefined = texts => texts;
-	/** How long the answer to each `mask` frame is held back, as a slow core would. */
-	maskDelayMs = 0;
+	/** The core's answer to a `mask` frame; undefined leaves it unanswered, as a core that never answers. */
+	masks: ((texts: string[]) => string[] | undefined) | undefined = texts => texts;
+	/** How long the answer to each `mask` frame is held back, as a slow core would; a function decides per frame. */
+	maskDelayMs: number | ((texts: string[]) => number) = 0;
 	readonly #child: Bun.Subprocess<"pipe", "pipe", "pipe">;
 	readonly #waiting: Array<() => void> = [];
 	#cursor = 0;
@@ -120,9 +121,11 @@ export class EngineProcess {
 		for await (const bytes of readLines(stdout)) {
 			const frame = JSON.parse(new TextDecoder().decode(bytes)) as Frame;
 			this.seen.push(frame);
-			if (frame.type === "mask" && this.masks) {
-				const answer = { type: "masked", id: frame.id, texts: this.masks(frame.texts as string[]) };
-				if (this.maskDelayMs > 0) setTimeout(() => this.send(answer), this.maskDelayMs); else this.send(answer);
+			const texts = this.masks && frame.type === "mask" ? this.masks(frame.texts as string[]) : undefined;
+			if (texts) {
+				const answer = { type: "masked", id: frame.id, texts };
+				const delay = typeof this.maskDelayMs === "number" ? this.maskDelayMs : this.maskDelayMs(frame.texts as string[]);
+				if (delay > 0) setTimeout(() => this.send(answer), delay); else this.send(answer);
 			}
 			for (const wake of this.#waiting.splice(0)) wake();
 		}

@@ -171,7 +171,7 @@ describe("the files of a conversation are kept for its next turns", () => {
 });
 
 describe("what an MCP tool saves in the session's folder", () => {
-	test("is masked when it is text, and kept as it came when it is media", async () => {
+	test("is masked when it is text, and not written when it is media", async () => {
 		const layout = await makeLayout();
 		const fixture = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
 		const engine = await h.open(layout, { mcp_servers: [fixture] });
@@ -180,11 +180,9 @@ describe("what an MCP tool saves in the session's folder", () => {
 		engine.send(say("Fetch the document."));
 		await engine.driveTurn();
 		const kept = await filesOf(layout);
-		expect(Object.keys(kept).filter(file => file.startsWith("mcp/")).length).toBe(2);
-		const [media] = Object.keys(kept).filter(file => file.endsWith(".bin"));
+		expect(Object.keys(kept).filter(file => file.startsWith("mcp/")).length).toBe(1);
 		const [text] = Object.keys(kept).filter(file => file.endsWith(".txt"));
 		expect(kept[text!]).toBe("a document that holds MASKED-VALUE");
-		expect([...new Uint8Array(await Bun.file(path.join(layout.engineHome, "sessions", "conversation-1", media!)).arrayBuffer())]).toEqual([0xff, 0xfe, 0x00, 0x01, 0x80]);
 	}, 90_000);
 });
 

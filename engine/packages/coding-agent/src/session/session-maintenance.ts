@@ -72,6 +72,7 @@ import { completeSimple } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import { replaysNativeResponsesHistory } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import { openAIResponsesReplaysNativeHistory } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
+import { providerErrorForLog } from "@oh-my-pi/pi-ai/utils/http-inspector";
 import { resolvePromptCacheLookback } from "@oh-my-pi/pi-catalog/compat/prompt-cache-lookback";
 import { modelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
@@ -3289,7 +3290,7 @@ export class SessionMaintenance {
 			logger.debug("Payload-shaped 413 withheld from token compaction", {
 				provider: assistantMessage.provider,
 				model: assistantMessage.model,
-				message: assistantMessage.errorMessage,
+				message: providerErrorForLog(assistantMessage),
 				storedTokens,
 				contextWindow,
 			});
@@ -3371,7 +3372,7 @@ export class SessionMaintenance {
 					logger.debug("Payload-shaped 413 compaction attempt made no progress; blocking automatic continuation", {
 						provider: assistantMessage.provider,
 						model: assistantMessage.model,
-						message: assistantMessage.errorMessage,
+						message: providerErrorForLog(assistantMessage),
 						storedTokens,
 						contextWindow,
 					});
@@ -3397,7 +3398,7 @@ export class SessionMaintenance {
 				logger.debug("Payload-shaped 413 has no runnable recovery; blocking automatic continuation", {
 					provider: assistantMessage.provider,
 					model: assistantMessage.model,
-					message: assistantMessage.errorMessage,
+					message: providerErrorForLog(assistantMessage),
 					storedTokens,
 					contextWindow,
 				});

@@ -35,7 +35,7 @@ interface Events {
 
 function extension(core: SlowCore): Events {
 	const handlers = new Map<string, Handler>();
-	const factory: ExtensionFactory = createMaskExtension(new Set(["search"]), core, false, new Map());
+	const factory: ExtensionFactory = createMaskExtension(new Set(["search"]), core, false, new Map(), new Set());
 	factory({ on: (name: string, handler: Handler) => void handlers.set(name, handler) } as never);
 	const ctx = (agent: string) => ({ agent: { id: agent }, sessionManager: { getArtifactsDir: () => folder } });
 	const fire = (name: string, agent: string, event: Record<string, unknown>) => Promise.resolve(handlers.get(name)!(event, ctx(agent)));

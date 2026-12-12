@@ -12,7 +12,6 @@ import { listLeftoverProcesses } from "../packages/coding-agent/src/exec/session
 import type { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
-import { setLongReplyMask } from "../packages/coding-agent/src/session/async-job-delivery";
 import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from "../packages/coding-agent/src/session/exit-diagnostics";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/session/session-settle";
@@ -30,7 +29,7 @@ import {
 	type ReadFrame, retryAfterMs, type RetryFrame, type SayFrame, sendFrame, type SettledError, type ToolResultFrame, type VerdictFrame,
 } from "./frames";
 import {
-	createAskExtension, createDepthExtension, createHostTools, createMaskExtension, createScratchNoteExtension, createSearchGate, createToolLimitExtension, createTurnBudgetExtension, maskText,
+	createAskExtension, createDepthExtension, createHostTools, createMaskExtension, createScratchNoteExtension, createSearchGate, createToolLimitExtension, createTurnBudgetExtension, keepMasked,
 	Replies,
 } from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
@@ -125,14 +124,15 @@ export class Engine {
 		// The files each search shows, by call, so its result is masked by what they hold.
 		const searched = new Map<string, Set<string>>();
 		setSearchGate(createSearchGate(verdicts, searched));
-		setLongReplyMask(text => maskText(masks, text));
 		const hostToolNames = new Set(open.tools.map(t => t.name)), cwd = process.cwd();
 		const storage = new FrameSessionStorage(), sessionDir = path.join(agentDir, "sessions");
 		// The conversation's own folder, whether this is its first turn or a later one: the saved outputs a turn names stay readable
 		// in the turns after it. With no stored lines the file is missing, so `open` starts a new session at that path.
 		const file = path.join(sessionDir, `${open.session}.jsonl`);
 		if (stored.length > 0) storage.seed(file, stored);
-		const sessionManager = await SessionManager.open(file, sessionDir, storage, { initialCwd: cwd, suppressBreadcrumb: true });
+		// Every text the session or its subagents keep in the folder is masked by the core before its first write, or not kept.
+		const kept = new Set<string>();
+		const sessionManager = await SessionManager.open(file, sessionDir, storage, { initialCwd: cwd, suppressBreadcrumb: true, keepText: keepMasked(masks, kept) });
 		if (stored.length > 0) {
 			const branch = sessionManager.getBranch();
 			const abort = createInterruptedTurnAbortMessage(branch, { api: model.api, provider: model.provider, model: model.id }, { assumeExit: true });
@@ -160,7 +160,7 @@ export class Engine {
 				extensions: [
 					createTurnBudgetExtension(() => gate.spent, open.subagents.turn_requests),
 					createAskExtension(hostToolNames, verdicts), createDepthExtension(open.subagents.depth), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
-					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched),
+					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched, kept),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
 				sessionManager, ...DISKLESS_SESSION_OPTIONS, ...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),

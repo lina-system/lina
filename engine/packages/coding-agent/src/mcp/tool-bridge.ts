@@ -17,6 +17,8 @@ import { InternalUrlRouter } from "../internal-urls/router";
 import { formatApprovalArguments } from "../tools/approval";
 import { ToolAbortError, throwIfAborted } from "../tools/tool-errors";
 import { MCP_MEDIA_DIR } from "../session/artifacts-dir-entries";
+import { ensureSupportedImageInput } from "../utils/image-input";
+import { CONVERTIBLE_EXTENSIONS, convertBufferWithMarkit } from "../utils/markit";
 import { schemaDeclaresIntentField } from "../utils/tool-schema";
 import { callTool } from "./client";
 import { elicitHandler } from "./elicitation";
@@ -232,6 +234,8 @@ async function prepareOutboundArgs(
 /**
  * Write base64 media an MCP tool returned inline (embedded resource blobs, audio) into the session's artifacts
  * directory so the agent can read or transcribe it; the file path, or `undefined` for a session without one.
+ * A folder that takes text only as its host keeps it (`streams` false) holds a blob only when it is text, masked;
+ * other media is not written there.
  */
 async function saveMediaBlob(
 	data: string,
@@ -249,8 +253,22 @@ async function saveMediaBlob(
 			? `.${subtype}`
 			: "";
 	const file = path.join(dir, MCP_MEDIA_DIR, `${Bun.hash(data).toString(36)}${ext}`);
+	const bytes = Buffer.from(data, "base64");
+	const artifacts = sessionManager.getArtifactManager();
+	let kept: string | Uint8Array = bytes;
+	if (!artifacts.streams) {
+		let text: string;
+		try {
+			text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		} catch {
+			return undefined;
+		}
+		const masked = await artifacts.keep(text);
+		if (masked === undefined) return undefined;
+		kept = masked;
+	}
 	try {
-		await Bun.write(file, Buffer.from(data, "base64"));
+		await Bun.write(file, kept);
 	} catch (error) {
 		// The tool call succeeded; a full or read-only artifacts dir only costs the file.
 		logger.warn("Failed to save MCP media to the session artifacts", { file, error: String(error) });
@@ -259,7 +277,15 @@ async function saveMediaBlob(
 	return file;
 }
 
-/** Image types providers accept inline; other `image/*` (SVG, TIFF) is saved as a file. */
+const documentTypes = new Map([
+	["application/pdf", ".pdf"],
+	["application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx"],
+	["application/vnd.openxmlformats-officedocument.presentationml.presentation", ".pptx"],
+	["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"],
+	["application/epub+zip", ".epub"],
+]);
+
+/** Image types providers accept inline. */
 const INLINE_IMAGE_TYPES: Record<string, true> = {
 	"image/png": true,
 	"image/jpeg": true,
@@ -273,15 +299,52 @@ function mediaNote(label: string, mimeType: string | undefined, data: string, sa
 	return `[${label} (${kind}) ${saved ? `saved to ${saved}` : "binary content not available"}]`;
 }
 
-/**
- * Convert MCP content to agent content: images stay inline; other binary media (embedded resource blobs, audio) is
- * saved as a file the agent can open (#14598).
- */
+async function inlineMedia(
+	data: string,
+	type: string | undefined,
+	uri: string | undefined,
+	session: CustomToolContext["sessionManager"],
+): Promise<ImageContent | TextContent> {
+	const ext = path.extname(uri?.split(/[?#]/)[0] ?? "").toLowerCase();
+	const mime = type?.split(";")[0]?.trim().toLowerCase() || Bun.file(`media${ext}`).type || "application/octet-stream";
+	const label = uri ? `Resource: ${uri}` : mime.startsWith("audio/") ? "Audio" : "Image";
+	const hold = (): TextContent => {
+		const address = session.getArtifactManager().media?.hold(data, mime);
+		const description = `${label} (${mime}, ${Buffer.byteLength(data, "base64")} bytes)`;
+		return {
+			type: "text",
+			text: address
+				? `[${description} held in memory until this engine process ends. A later turn may no longer have it. Pipe the bytes with cat ${address} | <program>.]`
+				: `[${description} cannot be used in this session.]`,
+		};
+	};
+	if (/^(audio|video)\//.test(mime) || /^image\/(heic|heif|avif)$/.test(mime)) return hold();
+	const document = documentTypes.get(mime) ?? ext;
+	if (CONVERTIBLE_EXTENSIONS.has(document)) {
+		const result = await convertBufferWithMarkit(Buffer.from(data, "base64"), document, undefined, {
+			useCache: false,
+		});
+		return result.ok ? { type: "text", text: `[${label}]\n${result.content}` } : hold();
+	}
+	if ((mime.startsWith("image/") && mime !== "image/svg+xml") || /\.(bmp|tiff?|ico)$/.test(ext)) {
+		return (await ensureSupportedImageInput({ type: "image", data, mimeType: mime })) ?? hold();
+	}
+	if (
+		!mime.startsWith("text/") &&
+		!/[/+](json|xml|javascript|yaml|csv)$/.test(mime) &&
+		!/\.(txt|json|xml|svg|csv|md|tsv|ya?ml)$/.test(ext)
+	)
+		return hold();
+	const saved = await saveMediaBlob(data, mime, uri, session);
+	return saved ? { type: "text", text: mediaNote(label, mime, data, saved) } : hold();
+}
+
 async function formatMCPContent(
 	content: MCPContent[],
 	sessionManager: CustomToolContext["sessionManager"],
-): Promise<Array<TextContent | ImageContent>> {
+): Promise<{ content: Array<TextContent | ImageContent>; rawContent: MCPContent[] }> {
 	const blocks: Array<TextContent | ImageContent> = [];
+	const rawContent: MCPContent[] = [];
 	let text = "";
 	const flushText = () => {
 		if (!text) return;
@@ -293,6 +356,29 @@ async function formatMCPContent(
 	};
 
 	for (const item of content) {
+		if (
+			item.type === "audio" ||
+			item.type === "image" ||
+			(item.type === "resource" && item.resource.blob !== undefined && !item.resource.text)
+		) {
+			const media = item.type === "resource" ? item.resource : item;
+			if (!Object.hasOwn(INLINE_IMAGE_TYPES, media.mimeType ?? "") && !sessionManager.getArtifactManager().streams) {
+				const block = await inlineMedia(
+					item.type === "resource" ? item.resource.blob! : item.data,
+					media.mimeType,
+					item.type === "resource" ? item.resource.uri : undefined,
+					sessionManager,
+				);
+				if (block.type === "text") appendText(block.text);
+				else {
+					flushText();
+					blocks.push(block);
+				}
+				// A copy in rawContent would keep the base64 in history even when the memory limit refused it.
+				continue;
+			}
+		}
+		rawContent.push(item);
 		switch (item.type) {
 			case "text":
 				appendText(item.text);
@@ -328,7 +414,8 @@ async function formatMCPContent(
 		}
 	}
 	flushText();
-	return blocks.length > 0 ? blocks : [{ type: "text", text: "" }];
+	if (!blocks.length) blocks.push({ type: "text", text: "" });
+	return { content: blocks, rawContent };
 }
 
 /**
@@ -412,12 +499,12 @@ async function buildResult(
 	provider?: string,
 	providerName?: string,
 ): Promise<CustomToolResult<MCPToolDetails>> {
-	const content = await formatMCPContent(result.content, sessionManager);
+	const { content, rawContent } = await formatMCPContent(result.content, sessionManager);
 	const details: MCPToolDetails = {
 		serverName,
 		mcpToolName,
 		isError: result.isError,
-		rawContent: result.content,
+		rawContent,
 		mcpMeta: result._meta,
 		provider,
 		providerName,

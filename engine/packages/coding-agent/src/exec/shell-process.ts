@@ -35,7 +35,7 @@ function mount(flags: string, url: string, host: string): string {
  * The script that mounts, in a shell process started for `context`'s session,
  * the host entries behind the URL paths it may open, from the sources the
  * scheme handlers read: the `local://` root, each skill's directory and
- * instruction file, and the attachments that exist now. `tier`
+ * instruction file, and the attachments with source files. `tier`
  * is what its command was approved at: `local://` is read-only when writing
  * it needs more.
  */
@@ -58,7 +58,7 @@ export async function shellMounts(context: ResolveContext, tier: ToolTier): Prom
 		script += mount("-r -e ", url, skill.filePath);
 	}
 	for (const attachment of context.session?.getImageAttachments?.() ?? []) {
-		script += mount("-r -e ", attachment.uri, attachment.sourcePath);
+		if (attachment.sourcePath) script += mount("-r -e ", attachment.uri, attachment.sourcePath);
 	}
 	return script;
 }

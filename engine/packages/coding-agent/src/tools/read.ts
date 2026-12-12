@@ -56,7 +56,9 @@ import {
 import { isCpuProfilePath, renderCpuProfile } from "../utils/cpuprofile";
 import { resolveFileDisplayMode } from "../utils/file-display-mode";
 import {
+	type LoadedImageInput,
 	loadHeifImageInput,
+	loadImageAttachmentInput,
 	loadImageInput,
 	loadSvgImageInput,
 	loadTranscodedImageInput,
@@ -66,6 +68,7 @@ import {
 	ImageInputTooLargeError,
 	InvalidImageDataError,
 	MAX_IMAGE_INPUT_BYTES,
+	SUPPORTED_INPUT_IMAGE_MIME_TYPES,
 	webpExclusionForModel,
 } from "../utils/image-input";
 import { askImageQuestion, resolveImageQuestionModel } from "../utils/image-question";
@@ -194,6 +197,7 @@ import {
 	cfgReadSummarizeEnabled,
 	cfgReadSummarizeProse,
 } from "./settings";
+import { MEDIA_ATTACHMENT_PREFIX } from "../session/artifacts";
 import { cfgImagesNoAutoResize } from "../session/settings";
 
 /** Largest profile (`*.sample.txt`, `*.cpuprofile`) converted to a bottleneck summary; bigger files read as plain text. */
@@ -1582,6 +1586,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		imageMetadata: ImageMetadata | null;
 		fileSize: number;
 		imageKind?: "svg" | "heif" | "transcoded";
+		bytes?: Buffer;
 		question?: string;
 		questionPath?: string;
 		signal?: AbortSignal;
@@ -1629,14 +1634,23 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 				resolvedPath: absolutePath,
 				excludeWebP: webpExclusionForModel(resolved?.model ?? this.session.getActiveModel?.()),
 			};
-			const imageInput =
-				imageKind === "svg"
-					? await loadSvgImageInput(imageLoadOptions)
-					: imageKind === "heif"
-						? await loadHeifImageInput({ ...imageLoadOptions, detectedMimeType: mimeType }, signal)
-						: imageKind === "transcoded"
-							? await loadTranscodedImageInput({ ...imageLoadOptions, detectedMimeType: mimeType })
-							: await loadImageInput({ ...imageLoadOptions, detectedMimeType: mimeType });
+			let imageInput: LoadedImageInput | null;
+			if (options.bytes) {
+				imageInput = await loadImageAttachmentInput({
+					...imageLoadOptions,
+					image: { type: "image", data: options.bytes.toString("base64"), mimeType },
+					label: readPath,
+					uri: readPath,
+				});
+			} else if (imageKind === "svg") {
+				imageInput = await loadSvgImageInput(imageLoadOptions);
+			} else if (imageKind === "heif") {
+				imageInput = await loadHeifImageInput({ ...imageLoadOptions, detectedMimeType: mimeType }, signal);
+			} else if (imageKind === "transcoded") {
+				imageInput = await loadTranscodedImageInput({ ...imageLoadOptions, detectedMimeType: mimeType });
+			} else {
+				imageInput = await loadImageInput({ ...imageLoadOptions, detectedMimeType: mimeType });
+			}
 			if (!imageInput) {
 				throw new ToolError(
 					imageKind === "svg"
@@ -3287,6 +3301,34 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			sessionResolveContext(this.session, { signal, elicit: elicitHandler(toolContext) }),
 		);
 		if (typeof resource.content !== "string") {
+			const mimeType = resource.contentType.toLowerCase();
+			const image = SUPPORTED_INPUT_IMAGE_MIME_TYPES.has(mimeType);
+			// An attachment without a file must stay in memory even when its format is unsupported.
+			if (
+				this.session.getArtifactManager?.()?.streams === false &&
+				(image || extractUriScheme(url) === "attachment")
+			) {
+				if (!image && resource.url.startsWith(MEDIA_ATTACHMENT_PREFIX)) {
+					return toolResult<ReadToolDetails>({ contentType: mimeType })
+						.text(
+							`Only a command can open this ${mimeType} item. Pipe the bytes with cat ${resource.url} | <program>.`,
+						)
+						.sourceInternal(url)
+						.done();
+				}
+				const { content, details } = await this.#loadImageContent({
+					readPath: url,
+					absolutePath: url,
+					mimeType,
+					imageMetadata: null,
+					fileSize: resource.content.length,
+					bytes: resource.content,
+					question,
+					questionPath: url,
+					signal,
+				});
+				return toolResult(details).content(content).sourceInternal(url).done();
+			}
 			// Bytes take the file pipeline under the URL's identity: images and documents by their
 			// content and type, anything else as a binary file (`:raw` reads it verbatim).
 			const backing = await writeResourceBackingFile(url, resource.content, resource.contentType);

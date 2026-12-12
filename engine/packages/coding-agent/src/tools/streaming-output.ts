@@ -43,8 +43,11 @@ const ELLIPSIS = "…";
 // Interfaces
 // =============================================================================
 
-/** First failed artifact I/O operation; safe to persist without exposing filesystem errors. */
-export type OutputArtifactError = "open" | "write" | "flush" | "end";
+/**
+ * First failed artifact I/O operation; safe to persist without exposing filesystem errors. `not-kept`: the session's
+ * folder declined the capture (it could not be masked), so no file holds it.
+ */
+export type OutputArtifactError = "open" | "write" | "flush" | "end" | "not-kept";
 
 /** Captured output with inline truncation and artifact storage metadata. */
 export interface OutputSummary {
@@ -96,6 +99,12 @@ export interface OutputSinkOptions {
 	 * claims a spill file.
 	 */
 	allocateArtifact?: ArtifactAllocator;
+	/**
+	 * Keeps the capture in memory, under the same head and tail budget, and saves it once, whole, when the run
+	 * ends: the id it answers, or undefined when it is not kept. No file exists while the run lasts. Used in place
+	 * of `allocateArtifact` when both are given.
+	 */
+	saveArtifact?: (text: string) => Promise<string | undefined>;
 	/** Sanitize the assembled preview and the complete retained artifact before exposing either. */
 	sanitizeOutput?: (text: string) => string;
 	/**
@@ -764,6 +773,8 @@ export async function enforceInlineByteCap(text: string, options: InlineByteCapO
 
 /** Write `text` to a new session output artifact and return its id; undefined when none can be allocated or written. */
 export async function saveOutputArtifact(session: ToolSession, text: string): Promise<string | undefined> {
+	const artifacts = session.getArtifactManager?.();
+	if (artifacts && !artifacts.streams) return artifacts.save(text).catch(() => undefined);
 	try {
 		const alloc = await session.allocateOutputArtifact?.();
 		if (!alloc?.path || !alloc.id) return undefined;
@@ -772,6 +783,16 @@ export async function saveOutputArtifact(session: ToolSession, text: string): Pr
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * How an output sink of `session` keeps its capture: streamed into a claimed file, or held and saved once, whole,
+ * when the session's folder takes text only whole.
+ */
+export function outputSpill(session: ToolSession): Pick<OutputSinkOptions, "allocateArtifact" | "saveArtifact"> {
+	const artifacts = session.getArtifactManager?.();
+	if (artifacts && !artifacts.streams) return { saveArtifact: text => artifacts.save(text) };
+	return { allocateArtifact: session.allocateOutputArtifact };
 }
 
 // =============================================================================
@@ -978,6 +999,8 @@ export class OutputSink {
 
 	/** Cleared when a claim comes back empty, so later chunks stop mirroring. */
 	#allocateArtifact?: ArtifactAllocator;
+	readonly #saveArtifact?: (text: string) => Promise<string | undefined>;
+	#savedArtifactId?: string;
 	readonly #sanitizeOutput?: (text: string) => string;
 	#privateArtifactChunks?: string[];
 	readonly #spillThreshold: number;
@@ -1007,6 +1030,7 @@ export class OutputSink {
 	constructor(options?: OutputSinkOptions) {
 		const {
 			allocateArtifact,
+			saveArtifact,
 			sanitizeOutput,
 			spillThreshold = DEFAULT_MAX_BYTES,
 			headBytes = 0,
@@ -1016,7 +1040,8 @@ export class OutputSink {
 			artifactMaxBytes = ARTIFACT_DEFAULT_MAX_BYTES,
 			artifactHeadBytes,
 		} = options ?? {};
-		this.#allocateArtifact = allocateArtifact;
+		this.#saveArtifact = saveArtifact;
+		this.#allocateArtifact = saveArtifact ? undefined : allocateArtifact;
 		this.#sanitizeOutput = sanitizeOutput;
 		this.#spillThreshold = spillThreshold;
 		this.#headLimit = Math.max(0, Math.min(headBytes, Math.floor(spillThreshold / 2)));
@@ -1126,7 +1151,7 @@ export class OutputSink {
 		// representation differs, overflows memory, hits the column cap, or a
 		// prior chunk already started the spill.
 		if (
-			this.#allocateArtifact &&
+			(this.#allocateArtifact || this.#saveArtifact) &&
 			(this.#spilling || substituted || cappedThisChunk || this.#willOverflow(cappedBytes))
 		) {
 			this.#writeToFile(chunk);
@@ -1313,14 +1338,15 @@ export class OutputSink {
 	 */
 	#writeToFile(chunk: string): void {
 		if (this.#artifactError) return;
-		if (!this.#spilling && this.#allocateArtifact) {
+		if (!this.#spilling && (this.#allocateArtifact || this.#saveArtifact)) {
 			this.#spilling = true;
-			this.#pendingFileWrites = [];
+			if (this.#saveArtifact) this.#privateArtifactChunks = [];
+			else this.#pendingFileWrites = [];
 			// Nothing was cut before the first spill, so the inline windows still
 			// hold every earlier byte verbatim; they lead the artifact.
 			this.#emitToSink(this.#head);
 			this.#emitToSink(this.#buffer);
-			this.#fileCreation = this.#createFileSink(this.#allocateArtifact);
+			if (this.#allocateArtifact) this.#fileCreation = this.#createFileSink(this.#allocateArtifact);
 		}
 		this.#emitToSink(chunk);
 	}
@@ -1406,11 +1432,12 @@ export class OutputSink {
 
 	#writeArtifact(chunk: string, operation: OutputArtifactError = "write"): void {
 		if (this.#artifactError) return;
-		if (this.#sanitizeOutput) {
+		if (this.#sanitizeOutput || this.#saveArtifact) {
 			// Chunk boundaries are not credential boundaries. Hold the retained
 			// artifact in memory, under the same head/tail capture budget, until
 			// it can be masked as one string. Never send these bytes to the writer.
-			if (this.#file || this.#pendingFileWrites) (this.#privateArtifactChunks ??= []).push(chunk);
+			if (this.#file || this.#pendingFileWrites || this.#saveArtifact)
+				(this.#privateArtifactChunks ??= []).push(chunk);
 			return;
 		}
 		this.#writeArtifactChunk(chunk, operation);
@@ -1563,7 +1590,7 @@ export class OutputSink {
 	 * tail ring empty).
 	 */
 	#flushArtifactTailIfCapped(): void {
-		if (!this.#file || this.#artifactError) return;
+		if ((!this.#file && !this.#saveArtifact) || this.#artifactError) return;
 		if (this.#artifactMaxBytes === 0) return;
 		this.#trimArtifactTail();
 		const tailBytes = this.#artifactTailRingBytes;
@@ -1694,9 +1721,9 @@ export class OutputSink {
 				this.#columnFirstCutLine > 0 && !this.#columnCutLinesUnmapped
 					? { first: this.#columnFirstCutLine, last: this.#columnLastCutLine }
 					: undefined,
-			artifactId: this.#artifactError ? undefined : this.#file?.artifactId,
+			artifactId: this.#artifactError ? undefined : this.#artifactId,
 			artifactElidedBytes:
-				this.#artifactError || !this.#file?.artifactId || this.#artifactElidedBytes === 0
+				this.#artifactError || !this.#artifactId || this.#artifactElidedBytes === 0
 					? undefined
 					: this.#artifactElidedBytes,
 			artifactError: this.#artifactError,
@@ -1717,7 +1744,12 @@ export class OutputSink {
 		return (this.#fileFinalization = this.#closeFile());
 	}
 
+	get #artifactId(): string | undefined {
+		return this.#file?.artifactId ?? this.#savedArtifactId;
+	}
+
 	async #closeFile(): Promise<void> {
+		if (this.#saveArtifact) return this.#saveWhole(this.#saveArtifact);
 		if (this.#fileCreation) {
 			await this.#fileCreation;
 		}
@@ -1744,6 +1776,16 @@ export class OutputSink {
 				this.#recordArtifactError("end");
 			}
 		}
+	}
+
+	/** The one write of a held capture: masked as one string, then saved whole, or recorded as not kept. */
+	async #saveWhole(save: (text: string) => Promise<string | undefined>): Promise<void> {
+		if (!this.#spilling || this.#artifactError) return;
+		this.#flushArtifactTailIfCapped();
+		const text = (this.#privateArtifactChunks ?? []).join("");
+		this.#privateArtifactChunks = undefined;
+		this.#savedArtifactId = await save(this.#sanitizeOutput?.(text) ?? text).catch(() => undefined);
+		if (this.#savedArtifactId === undefined) this.#recordArtifactError("not-kept");
 	}
 
 	/**
