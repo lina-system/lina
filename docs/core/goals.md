@@ -20,6 +20,16 @@ A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}
 
 A goal session does a short look-up itself with a `task` call, which starts a subagent held to reads like the session. Longer work is a task planned as a run on a machine. `plan` refuses a task with the tool `subagent`. Migration `0217` ended the runs and dropped the unstarted tasks of that tool that an older core left.
 
+## How the watcher checks area decisions
+
+When the configured watcher reads the goals, it checks open goals with a valid area. It uses the shared `concept` page at `areas/area-<hash>.md`. The hash is the lowercase SHA-256 of the exact area name in UTF-8. The title must match the area. Only current `owner` lines from the file with a message reference in `memory.line_sources` count. The watcher reads no source messages.
+
+The check runs locally. It recognizes a single required value for the same subject, a command and its direct prohibition, or an explicit replacement for the same use. For example, "The only output format is PDF" rules out "The only output format is PNG". A preference or a different subject does not establish a conflict. The check handles a limited set of English and Korean forms. It skips ambiguous evidence and does not infer paraphrases.
+
+A conflict with an agent or default decision adds one `goals.decisions` row. Its `area_correction` object points to the original decision, page path and line. The goal digest and `goal.decided` use the current sentence in the original position. `goal.decisions` keeps the history. If the source disappears, the original decision applies again and the history stops showing the withdrawn line.
+
+The current watcher can call `goals::drift::undo` with the open goal and the correction row ID. It restores the original decision once. The same line cannot reapply that correction. Neither operation changes the page, opens a to-do or sends a message.
+
 ## Questions nobody answers
 
 Every question an agent asks outside the gate carries a recommendation (lina#112). `clarify` refuses a question without one, and `todo_open` refuses a decision with options without one, judgements included. A to-do that asks the person to do something and offers no options needs none. When nobody answers, the work goes on with the recommendation:
