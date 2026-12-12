@@ -302,8 +302,20 @@ pub fn alpha(db: &Database) {
     ]);
 }
 
-pub fn alpha_db(name: &str) -> Database {
+/// A test database with its nightly batch off. That batch is the one refiner run no turn causes: its job row falls due
+/// at the first 03:00 UTC after the store was migrated, so a run that crosses that hour starts it between two steps of
+/// a test, and it asks the scripted model for lines of its own. A test that is about the batch turns it on with
+/// `nightly.rs`'s `night`.
+pub fn database(name: &str) -> Database {
     let d = crate::support::database(name);
+    d.sh(&format!(
+        "psql --quiet --dbname {name} --command \"UPDATE goals.routines SET state = 'off', state_at = now() WHERE job = 'nightly'\""
+    ));
+    d
+}
+
+pub fn alpha_db(name: &str) -> Database {
+    let d = database(name);
     alpha(&d);
     d
 }
@@ -674,7 +686,7 @@ pub async fn ask_wd(
 }
 
 pub fn start_agents(db: &str, names: &[&str], replies: Vec<Reply>) -> (Database, Magpie, Core) {
-    let database = crate::support::database(db);
+    let database = database(db);
     for a in names {
         database.lina_core(&["agent", "set", a, "--model", "test-model"]);
     }
