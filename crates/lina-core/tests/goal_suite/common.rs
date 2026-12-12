@@ -35,9 +35,16 @@ pub fn other() -> TaskKind {
     TaskKind::Other { doer: None }
 }
 
+/// Which session sent the request: a subagent carries its session's prompt and tools, and the subagent block after
+/// the prompt (engine/lina/subagent-block.md).
 pub fn session(req: &Request) -> &'static str {
     let ts = req.body["tools"].as_array();
-    if ts.is_some_and(|t| t.iter().any(|x| x["function"]["name"] == "plan")) {
+    if req.body["messages"][0]["content"]
+        .as_str()
+        .is_some_and(|c| c.contains("You are a subagent. The session whose instructions are above"))
+    {
+        "sub"
+    } else if ts.is_some_and(|t| t.iter().any(|x| x["function"]["name"] == "plan")) {
         "goal"
     } else {
         "app"
@@ -447,7 +454,11 @@ pub fn api(core: &Core) -> &str {
     core.agents.strip_suffix("/agents").unwrap()
 }
 pub fn http() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(crate::support::client_headers("web"))
+        .build()
+        .unwrap()
 }
 fn req_api(m: reqwest::Method, url: String) -> reqwest::RequestBuilder {
     http().request(m, url).header("x-lina-token", TOKEN)
@@ -497,8 +508,11 @@ pub async fn answer_item(core: &Core, id: Uuid, words: &str) {
     assert_eq!(r.status(), StatusCode::OK);
 }
 pub async fn talk_agent(core: &Core, agent: &str, msg: &str) -> Vec<(String, Value)> {
+    talk_parts(core, agent, json!([{"type": "text", "text": msg}])).await
+}
+pub async fn talk_parts(core: &Core, agent: &str, parts: Value) -> Vec<(String, Value)> {
     let url = format!("{}/{agent}/talk", core.agents);
-    let r = send(req_api(reqwest::Method::POST, url).json(&json!({"message": msg}))).await;
+    let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.text().await.unwrap();
     assert!(body.contains("event: run.completed"), "{body}");

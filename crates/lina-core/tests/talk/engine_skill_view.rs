@@ -389,6 +389,34 @@ async fn secret_masking_in_outputs_files_and_subagents() {
     }
 }
 
+fn files_under(folder: &Path, found: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.map_while(Result::ok) {
+        let p = entry.path();
+        if p.is_dir() {
+            files_under(&p, found);
+        } else {
+            found.push(p.display().to_string());
+        }
+    }
+}
+
+#[tokio::test]
+async fn subagent_answer_with_a_given_value_leaves_no_file_under_the_home() {
+    let db = alpha_db("engine_skills_subagent_answer");
+    let task = json!({"context": "Read the token.", "tasks": [{"task": "Say the token.", "solutionSpace": "one answer", "name": "Reader"}]});
+    let r = rs! { says("Hi."), call1("call_task", "task", task), says(&format!("The token is {SECRET}")), says("The helper answered.") };
+    let m = Magpie::start(r);
+    let core = answered_with(&db, &m, 4, SECRET).await;
+    has! { &result(&m, "call_task"); MASK };
+    held_nowhere(&db, &m, &core).await;
+    let mut kept = Vec::new();
+    files_under(&core.home.join("engine/sessions"), &mut kept);
+    assert!(kept.is_empty(), "{kept:?}");
+}
+
 #[tokio::test]
 async fn skill_view_secret_card_skip_refusal_and_restart() {
     // 1. Missing variable card -> answer -> value shown nowhere, todo clean, command gets len 21.
@@ -412,7 +440,7 @@ async fn skill_view_secret_card_skip_refusal_and_restart() {
                 && printed(&m, "call_len") == "21"
         );
     }
-    // 2. Typed words answer normal clarify todo and leave secret todo open.
+    // 2. Typed words that are one of its options answer a normal clarify todo and leave the secret todo open.
     {
         let r = rs! { view("call_view", "deploy"), says("I asked."), bash("call_len", &format!(r#"printf %s "${{#{VAR}}}""#)), says("Done.") };
         let (db, m, core) = start_deploy("engine_skills_typed", r);
@@ -428,7 +456,7 @@ async fn skill_view_secret_card_skip_refusal_and_restart() {
             &["Monday".into(), "Friday".into()],
         )
         .await;
-        say(&core, "Friday works for me.").await;
+        say(&core, "Friday").await;
         settled(&db, &m, 4).await;
         let rows = db_rows(
             &db,
@@ -440,7 +468,7 @@ async fn skill_view_secret_card_skip_refusal_and_restart() {
             let (id, st, ans): (Uuid, String, Option<String>) =
                 (row.get(0), row.get(1), row.get(2));
             let exp = if id == other {
-                ("done", Some("Friday works for me."))
+                ("done", Some("Friday"))
             } else {
                 ("open", None)
             };

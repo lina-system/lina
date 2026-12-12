@@ -65,7 +65,32 @@ fn validator() -> &'static jsonschema::Validator {
 }
 
 pub fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(crate::support::client_headers("web"))
+        .build()
+        .unwrap()
+}
+
+pub fn typed_with(msg: &str, images: &[String]) -> Value {
+    let images = images
+        .iter()
+        .map(|url| json!({"type": "image", "url": url}));
+    let parts: Vec<Value> = [json!({"type": "text", "text": msg})]
+        .into_iter()
+        .chain(images)
+        .collect();
+    json!({"parts": parts})
+}
+
+pub fn typed(msg: &str) -> Value {
+    typed_with(msg, &[])
+}
+
+pub fn typed_after(msg: &str) -> Value {
+    let mut body = typed(msg);
+    body["after_this"] = json!(true);
+    body
 }
 
 async fn go(b: reqwest::RequestBuilder) -> reqwest::Response {
@@ -74,6 +99,14 @@ async fn go(b: reqwest::RequestBuilder) -> reqwest::Response {
 
 pub async fn post(core: &Core, agent: &str, msg: &str) -> Vec<Frame> {
     frames(&whole(send(core, agent, msg).await).await)
+}
+
+/// A message sent as a reply to the card `item`.
+pub async fn reply_to(core: &Core, item: &str, msg: &str) -> Vec<Frame> {
+    let url = format!("{}/goals/items/{item}/talk", api(core));
+    let r = go(client().post(url).json(&typed(msg))).await;
+    assert!(r.status() == 200, "{}", r.status());
+    frames(&whole(r).await)
 }
 
 pub async fn say(core: &Core, msg: &str) -> Vec<Frame> {
@@ -93,7 +126,7 @@ pub async fn whole(mut resp: reqwest::Response) -> String {
 }
 
 pub async fn send(core: &Core, agent: &str, msg: &str) -> reqwest::Response {
-    talk(core, agent, json!({"message": msg})).await
+    talk(core, agent, typed(msg)).await
 }
 
 pub async fn talk(core: &Core, agent: &str, req: Value) -> reqwest::Response {
@@ -269,8 +302,20 @@ pub fn alpha(db: &Database) {
     ]);
 }
 
-pub fn alpha_db(name: &str) -> Database {
+/// A test database with its nightly batch off. That batch is the one refiner run no turn causes: its job row falls due
+/// at the first 03:00 UTC after the store was migrated, so a run that crosses that hour starts it between two steps of
+/// a test, and it asks the scripted model for lines of its own. A test that is about the batch turns it on with
+/// `nightly.rs`'s `night`.
+pub fn database(name: &str) -> Database {
     let d = crate::support::database(name);
+    d.sh(&format!(
+        "psql --quiet --dbname {name} --command \"UPDATE goals.routines SET state = 'off', state_at = now() WHERE job = 'nightly'\""
+    ));
+    d
+}
+
+pub fn alpha_db(name: &str) -> Database {
+    let d = database(name);
     alpha(&d);
     d
 }
@@ -641,7 +686,7 @@ pub async fn ask_wd(
 }
 
 pub fn start_agents(db: &str, names: &[&str], replies: Vec<Reply>) -> (Database, Magpie, Core) {
-    let database = crate::support::database(db);
+    let database = database(db);
     for a in names {
         database.lina_core(&["agent", "set", a, "--model", "test-model"]);
     }
@@ -706,6 +751,16 @@ pub fn printed(m: &Magpie, id: &str) -> String {
 }
 pub fn sys(r: &Request) -> &str {
     vs(&r.body["messages"][0], "content")
+}
+/// The first words of the block the engine puts after the turn's prompt for a subagent (engine/lina/subagent-block.md).
+pub const SUBAGENT: &str = "You are a subagent. The session whose instructions are above";
+/// Whether the request is a subagent's: the turn's own prompt is in both, the subagent block only in a subagent's.
+pub fn subagent(r: &Request) -> bool {
+    r.body["messages"].as_array().is_some_and(|ms| {
+        ms.iter().any(|m| {
+            m["role"] == "system" && m["content"].as_str().is_some_and(|c| c.contains(SUBAGENT))
+        })
+    })
 }
 pub fn tool<'a>(body: &'a Value, name: &str) -> &'a Value {
     &arr(&body["tools"])
@@ -791,6 +846,11 @@ pub async fn db_cnt(db: &Database, from: &str) -> i64 {
 }
 pub async fn db_col<T: for<'a> FromSql<'a>>(db: &Database, sql: &str) -> Vec<T> {
     db_rows(db, sql).await.iter().map(|r| r.get(0)).collect()
+}
+
+/// The `input` of every message row that kept one, oldest first: the client that sent it and its parts (lina#646).
+pub async fn kept_input(db: &Database) -> Vec<Value> {
+    db_col(db, "SELECT native->'input' FROM talk.messages WHERE native->'input' IS NOT NULL ORDER BY message_id").await
 }
 
 pub async fn until<T, F, Fut>(what: &str, mut check: F) -> T

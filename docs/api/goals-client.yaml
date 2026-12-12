@@ -9,6 +9,7 @@ paths:
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '304': {}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
     post:
       operationId: addItem
+      parameters: [{$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewItem'}}}}
       responses: {'201': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}:
@@ -19,7 +20,7 @@ paths:
   /goals/items/{id}/answer:
     post:
       operationId: answerItem
-      parameters: [{$ref: '#/components/parameters/Id'}]
+      parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/done:
@@ -30,7 +31,7 @@ paths:
   /goals/items/{id}/title:
     post:
       operationId: renameGoal
-      parameters: [{$ref: '#/components/parameters/Id'}]
+      parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewTitle'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/area:
@@ -121,6 +122,7 @@ paths:
 components:
   parameters:
     Id: {name: id, in: path, required: true, schema: {type: string}}
+    Client: {name: X-Lina-Client, in: header, required: true, description: 'The client that sends the words the owner typed. A client names itself once per build.', schema: {type: string, enum: [web, desktop, mobile, glasses, telegram, terminal]}}
     Board: {name: board, in: query, required: false, schema: {type: string}}
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
   headers:
@@ -277,7 +279,10 @@ components:
         task_id: {type: string, format: uuid, nullable: true}
         conversation_id: {type: string, format: uuid, nullable: true}
         due: {type: string, format: date, nullable: true}
-        todo: {type: object, additionalProperties: false, required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, endable], properties: {options: {type: array, items: {type: string}}, recommend: {type: string}, reason: {type: string}, material: {type: string}, answer: {type: string, nullable: true}, note: {type: string, nullable: true}, answered_by: {type: string, nullable: true, enum: [person, agent, core, null]}, answer_source: {type: string, nullable: true, enum: [this_turn, earlier, evidence, null]}, opened_by: {type: string, enum: [person, agent]}, judgement: {type: boolean}, endable: {type: boolean}, decision: {type: integer, format: int64}, approval: {type: object, additionalProperties: false, required: [target], properties: {target: {type: string}, code: {type: string}, data: {type: object, additionalProperties: true}}}}}
+        todo: {type: object, additionalProperties: false, required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, went_ahead, endable], properties: {options: {type: array, items: {type: string}}, recommend: {type: string}, reason: {type: string}, material: {type: string}, answer: {type: string, nullable: true}, note: {type: string, nullable: true}, answered_by: {type: string, nullable: true, enum: [person, agent, core, null]}, answer_source: {type: string, nullable: true, enum: [this_turn, earlier, evidence, null]}, opened_by: {type: string, enum: [person, agent]}, judgement: {type: boolean}, went_ahead: {type: boolean, description: 'It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal''s session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts.'}, endable: {type: boolean}, decision: {type: integer, format: int64}, approval: {type: object, additionalProperties: false, required: [target, words], properties: {target: {type: string}, code: {type: string}, data: {type: object, additionalProperties: true}, words: {$ref: '#/components/schemas/ApprovalWords'}}}}}
+    # An approval in the owner's words (lina#323), made in one place in the core: the push, the item detail, the glasses,
+    # the list of what waits on the owner and the chat show it alike. `text` is all of it on one line.
+    ApprovalWords: {type: object, additionalProperties: false, required: [action, command, beside, text], properties: {action: {type: string}, about: {type: string}, command: {type: boolean}, beside: {type: array, items: {type: string}}, text: {type: string}}}
     Run:
       type: object
       additionalProperties: false

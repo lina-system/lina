@@ -198,7 +198,11 @@ impl Answer {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(support::client_headers("web"))
+        .build()
+        .unwrap()
 }
 fn url(c: &Core, p: &str) -> String {
     format!("{}{p}", c.agents.strip_suffix("/agents").unwrap())
@@ -369,7 +373,7 @@ fn facts_with(
     fast_link: bool,
 ) -> goals::Facts {
     let gpus = mapv(gpus, |&(index, memory)| goals::Gpu { index, memory });
-    seq! { goals::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link } }
+    seq! { goals::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new() } }
 }
 #[allow(dead_code)]
 async fn join_machine(
@@ -410,7 +414,13 @@ async fn talk_msgs(c: &Core, agent: &str) -> Vec<Value> {
 }
 async fn talk(c: &Core, agent: &str, msg: &str) {
     let p = format!("/agents/{agent}/talk");
-    let a = post(c, "POST /agents/{agent}/talk", &p, json!({"message": msg})).await;
+    let a = post(
+        c,
+        "POST /agents/{agent}/talk",
+        &p,
+        json!({"parts": [{"type": "text", "text": msg}]}),
+    )
+    .await;
     let fs = frames(&a.body);
     let evs = mapv(&fs, |f| f["event"].as_str().unwrap());
     seq! { assert_eq!(a.status, 200); assert!(evs.ends_with(&["run.completed", "done"]), "turn of {agent} incomplete: {fs:?}"); }

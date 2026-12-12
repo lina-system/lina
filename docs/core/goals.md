@@ -7,7 +7,7 @@ Goals and tasks live in the `goals` schema (`crates/lina-core/src/goals.rs`, sha
 A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}.rs`) that plans tasks, reviews outcomes, and writes reports without executing work directly. Each goal wake opens an empty `lina-engine` session with a fresh `[LINA goal]` status digest (`goal_stand`, decisions, tasks/runs, proven node tools, open/answered to-dos, recent owner chat context, and `Why you are woken`).
 
 `drive::pass` runs at startup, on commit events, and on a 10s tick (`--goal-driver off` disables it in tests):
-1. Verify `checking` runs and release due held judgements.
+1. Verify `checking` runs, end each question whose wait is over with its recommendation (see [Questions nobody answers](#questions-nobody-answers)), and release due held judgements.
 2. For each `open` or `stopped` goal:
    - **Owner input:** wake (uncounted) on untold owner messages (unless the last `tries = 3` wakes failed) or newly answered goal to-dos.
    - **Limits:** hitting `runs = 40` or `wakes = 60` stops the goal and opens a `limit:<goal>` to-do (`continue`/`stop`, `continue` recommended).
@@ -15,6 +15,24 @@ A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}
    - **Start tasks:** queue ready `planned` tasks (dependencies done, no open to-do) while active runs `< live = 3`.
    - **Wake:** wake the goal session when `reading == running`.
    - **Stuck:** `3` consecutive wakes with no record change mark the goal `stuck` and open a `stuck:<goal>` to-do (`change`/`stop`, `change` recommended).
+
+A goal session does a short look-up itself with a `task` call, which starts a subagent held to reads like the session. Longer work is a task planned as a run on a machine. `plan` refuses a task with the tool `subagent`. Migration `0217` ended the runs and dropped the unstarted tasks of that tool that an older core left.
+
+## Questions nobody answers
+
+Every question an agent asks outside the gate carries a recommendation (lina#112). `clarify` refuses a question without one, and `todo_open` refuses a decision with options without one, judgements included. A to-do that asks the person to do something and offers no options needs none. When nobody answers, the work goes on with the recommendation:
+
+| Where it was asked | Wait (`goals.todos.auto_at`) | When nobody answers | Record |
+| --- | --- | --- | --- |
+| A goal's session (`todo_open`) | none | The call's result carries `go_on_with`, the recommendation; the to-do stays open on the person's list. | A `goals.decisions` row with origin `default`. |
+| A conversation (`clarify`, `todo_open`) | `LINA_QUESTION_WAIT_SECS` (300 by default), counted from when the card is shown, or the person's next message, whichever comes first | `drive::pass` (or the next message) ends the to-do with `ended_by = 'core'` and the recommendation as its answer, and the agent gets a turn that says so. The card stays answerable. | On a goal, a `goals.decisions` row with origin `default`; otherwise the to-do alone. |
+| An approval card, or a matching of people's accounts (`linking`) | never | The question waits for the person; the store refuses an `auto_at` on it (`todos_gated_wait`). | None. |
+
+- **The next message.** A clarification card is answered by a message sent as a reply to it, or one whose whole text is one of its options by label or number when no other open card has that option. Any other next message ends the wait: the question goes ahead on its recommendation, and the turn of that message is told so, to follow the message if it means another answer.
+- **One card at a time.** A conversation shows one open clarification card at a time; a second is held (`shown_at IS NULL`) and shown when the first ends, its wait starting then.
+- **A later answer** that differs from the default ends or reopens the question with the person's answer and reaches the session that went ahead as a new turn. On a goal the decision row of that answer says `corrects the default: <recommendation>` in `why`; without a goal the to-do's `note` says it.
+- **Restarts.** A due question is ended once: the core ends only open to-dos, so a pass after a restart finds it done.
+- Judgements go ahead like other questions; their other rules stay (held until shown, left out of "all the rest as recommended"). Core-opened to-dos (`limit:`, `stuck:`, `decision:`) carry no wait.
 
 ## Held judgements and linked goals
 
@@ -31,7 +49,3 @@ A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}
 - **`TaskKind::Code`.** `blocked` transitions here; `done` waits on Forge checks.
 - **`TaskKind::Other`.** Non-`"exit"` ending, non-zero exit code, or missing/unparseable `RESULT.md` -> `unverified`. `done` with a missing artifact upload -> `rejected`. `done` with all artifacts uploaded -> `proven` (marking the task `done` atomically).
 - **Forge commit.** `crates/lina-core/src/forge.rs` commits `proven`/`accepted` non-code artifacts to `<goal id>/<name>` on the goal's `area` repo (or `inbox`), storing files above 8 MiB as `lina-large-file 1` pointers ([storage.md](storage.md)). `goals::goal_area` moves files byte-for-byte when a goal changes area.
-
-## Plain subagents
-
-Tasks with `tool: subagent` run on `lina-engine` (`crates/lina-core/src/goals/subagent.rs`), claimed via `goals::run_start` with the goal agent's model, a max of `8` reply turns (`REPLIES = 8`), the `artifact` host tool, and read-only engine tools. Their final reply uses the same `RESULT.md` contract and passes through `verify::one`.

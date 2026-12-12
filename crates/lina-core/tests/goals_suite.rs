@@ -181,6 +181,7 @@ mod helpers {
             gpu_slots,
             steady: true,
             fast_link: true,
+            hostname: String::new(),
         }
     }
     pub async fn open_goal(s: &Store, agent: &str, title: &str, area: Option<&str>) -> GoalId {
@@ -223,6 +224,7 @@ mod helpers {
     ) -> RequestBuilder {
         let mut r = reqwest::Client::builder()
             .no_proxy()
+            .default_headers(crate::support::client_headers("web"))
             .build()
             .unwrap()
             .request(m, api_url(core, path));

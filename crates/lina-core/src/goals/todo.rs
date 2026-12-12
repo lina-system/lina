@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{
     Content, Decision, GoalId, Kind, Origin, TaskId, TodoId, decision_add, emit, event, exec,
-    exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
+    exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
 };
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -40,7 +40,7 @@ macro_rules! due {
             GROUP BY rule.ceiling),
         due AS (
             SELECT w.todo_id, w.keeper, w.created_at FROM goals.todos w JOIN slot ON w.created_at <= slot.at
-            WHERE w.state = 'open' AND w.shown_at IS NULL
+            WHERE w.state = 'open' AND w.shown_at IS NULL AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
             ORDER BY w.created_at, w.todo_id
             LIMIT (SELECT n FROM room)) "
     };
@@ -88,13 +88,26 @@ const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = 
     WHERE todo_id = $1 AND state = 'open'
     RETURNING goal_id, what, judgement, once_key, created_at";
 const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
-const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
+const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND state = 'open'";
+const DUE_DEFAULT: &str = "SELECT todo_id FROM goals.todos WHERE state = 'open' AND auto_at <= $1
+    ORDER BY auto_at, todo_id";
+/// The answer by default: the recommendation, the person's own word nowhere in it. With a time ($2), only a question
+/// still due then, and never one that already went ahead in its goal's session.
+const DEFAULTED: &str =
+    "UPDATE goals.todos SET state = 'done', answer = recommend, ended_by = 'core', state_at = now()
+    WHERE todo_id = $1 AND state = 'open' AND recommend <> ''
+        AND ($2::timestamptz IS NULL OR auto_at <= $2) AND NOT goals.went_ahead(todo_id)
+    RETURNING goal_id, what, recommend, once_key, created_at, judgement";
+const WENT_AHEAD: &str =
+    "SELECT recommend FROM goals.decisions d JOIN goals.todos w USING (todo_id)
+    WHERE d.todo_id = $1 AND d.origin = 'default' ORDER BY d.decision_id DESC LIMIT 1";
+const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
     RETURNING goal_id";
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
 const REVISE: &str = "UPDATE goals.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
-        state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
+        auto_at = CASE WHEN $4 = '' THEN NULL ELSE auto_at END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 RETURNING goal_id";
 const ASKED: &str = "SELECT todo_id FROM goals.todos
     WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent'
@@ -103,8 +116,16 @@ const ASKED: &str = "SELECT todo_id FROM goals.todos
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id LIMIT 1";
 const DUE: &str = "UPDATE goals.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
-const STATE: &str =
-    "SELECT state, options, recommend, goal_id, judgement FROM goals.todos WHERE todo_id = $1";
+const STATE: &str = "SELECT state, options, recommend, goal_id, judgement,
+        coalesce(state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> '', false)
+    FROM goals.todos WHERE todo_id = $1";
+/// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
+const UNDEFAULT: &str =
+    "UPDATE goals.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
+    WHERE todo_id = $1 AND state = 'done' AND ended_by = 'core' AND answer = recommend
+        AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))";
+const NO_WAIT: &str = "UPDATE goals.todos SET auto_at = NULL WHERE todo_id = $1";
+const CORRECTED: &str = "UPDATE goals.todos SET note = $2 WHERE todo_id = $1 AND goal_id IS NULL";
 const IS_ITEM: &str = "SELECT EXISTS (SELECT FROM goals.items WHERE item_id = $1)";
 const RECOMMENDED: &str = "SELECT todo_id, recommend FROM goals.todos
     WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement
@@ -160,6 +181,15 @@ pub enum Answer<'a> {
     Option(&'a str),
     Text(&'a str),
     Rest,
+}
+
+/// Why a question goes ahead on its recommendation (crate::goals::todo_default).
+#[derive(Debug, Clone, Copy)]
+pub enum Ending {
+    /// The person's next message did not answer it.
+    Heard,
+    /// Its wait was over at this time.
+    Due(DateTime<Utc>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -463,6 +493,9 @@ pub async fn todo_close(
     {
         crate::permissions::ask::todo::answered(tx, once_key, row.get(4), words).await?;
     }
+    if let Some(once_key) = row.get::<_, Option<&str>>(3) {
+        crate::permissions::ask::todo::show_next(tx, once_key).await?;
+    }
     if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
         let goal = GoalId(goal);
         touch(tx, goal).await?;
@@ -472,18 +505,112 @@ pub async fn todo_close(
                 (n, a) => n.or(a).unwrap_or_default().to_owned(),
             };
             let sentence = format!("{} -> {said}", row.get::<_, &str>(1));
+            // The work went ahead on the recommendation: a different answer corrects it.
+            let corrected = match (origin, stored) {
+                (Origin::Person, Some(words)) => {
+                    query_opt_col::<String>(tx, WENT_AHEAD, &[&todo.0])
+                        .await?
+                        .filter(|went| went != words)
+                        .map(|went| format!("corrects the default: {went}"))
+                }
+                _ => None,
+            };
             let decision = Decision {
                 content: Content::Sentence(&sentence),
                 origin,
                 tier: row.get::<_, bool>(2).then_some(3),
                 todo: Some(todo),
                 message,
-                why: None,
+                why: corrected.as_deref(),
             };
             decision_add(tx, goal, decision).await?;
         }
     }
     Ok(true)
+}
+
+/// How long a question asked in a conversation waits for the person before it goes ahead on its recommendation, unless
+/// their next message comes first (lina#112): `LINA_QUESTION_WAIT_SECS`, five minutes when unset.
+pub fn question_wait() -> std::time::Duration {
+    let secs = std::env::var("LINA_QUESTION_WAIT_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse().ok());
+    std::time::Duration::from_secs(secs.unwrap_or(300))
+}
+
+/// Has the open question `todo` go ahead on its recommendation at `until` when nobody answers it before. The store
+/// refuses it on a question at the gate: an approval card or a matching of people's accounts.
+pub async fn todo_wait(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    until: SystemTime,
+) -> Result<(), StoreError> {
+    exec(tx, WAIT, &[&todo.0, &until]).await
+}
+
+/// The open to-dos whose wait for the person ended by `now`.
+pub async fn todos_default_due(
+    tx: &Transaction<'_>,
+    now: DateTime<Utc>,
+) -> Result<Vec<TodoId>, StoreError> {
+    query_map(tx, DUE_DEFAULT, &[&SystemTime::from(now)], |r| {
+        TodoId(r.get(0))
+    })
+    .await
+}
+
+/// Ends a question nobody answered with its recommendation, and records it on its goal as decided by default
+/// (lina#112). `None` when it is no longer open or carries no recommendation; else the goal it is on, if any.
+/// Ends `todo` with its recommendation: when the person's next message did not answer it (`Ending::Heard`), or when its
+/// wait is over at the time given (`Ending::Due`), which is checked again under the lock (lina#730).
+pub async fn todo_default(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    ending: Ending,
+) -> Result<Option<Option<GoalId>>, StoreError> {
+    let due = match ending {
+        Ending::Heard => None,
+        Ending::Due(at) => Some(SystemTime::from(at)),
+    };
+    lock(tx).await?;
+    let Some(row) = tx.query_opt(DEFAULTED, &[&todo.0, &due]).await? else {
+        return Ok(None);
+    };
+    event(tx, Kind::Todo, todo.0).await?;
+    let (what, recommend): (&str, &str) = (row.get(1), row.get(2));
+    if let Some(once_key) = row.get::<_, Option<&str>>(3) {
+        crate::permissions::ask::todo::answered(tx, once_key, row.get(4), recommend).await?;
+        crate::permissions::ask::todo::show_next(tx, once_key).await?;
+    }
+    let goal = row.get::<_, Option<Uuid>>(0).map(GoalId);
+    if let Some(goal) = goal {
+        went_ahead(tx, goal, todo, what, recommend, row.get(5)).await?;
+    }
+    Ok(Some(goal))
+}
+
+/// Records on `goal` that the work goes ahead on `recommend` for the question `what`, nobody having answered it.
+pub async fn went_ahead(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    todo: TodoId,
+    what: &str,
+    recommend: &str,
+    judgement: bool,
+) -> Result<(), StoreError> {
+    touch(tx, goal).await?;
+    exec(tx, NO_WAIT, &[&todo.0]).await?;
+    let sentence = format!("{what} -> {recommend}");
+    let decision = Decision {
+        content: Content::Sentence(&sentence),
+        origin: Origin::Default,
+        // The tier the person's answer to the same question gets (crate::goals::todo_close).
+        tier: judgement.then_some(3),
+        todo: Some(todo),
+        message: None,
+        why: Some("nobody answered"),
+    };
+    decision_add(tx, goal, decision).await
 }
 
 pub async fn todo_revise(
@@ -551,7 +678,8 @@ pub async fn todo_answer(
             Answered::Unknown
         });
     };
-    if row.get::<_, &str>(0) != "open" {
+    let defaulted: bool = row.get(5);
+    if row.get::<_, &str>(0) != "open" && !(defaulted && !matches!(answer, Answer::Rest)) {
         return Ok(Answered::NotOpen);
     }
     let answer = match answer {
@@ -575,7 +703,16 @@ pub async fn todo_answer(
     };
     let rest = matches!(answer, Answer::Rest);
     let mut ended = Vec::new();
+    // The same question asked again since has its own open card, which is the one to answer.
+    if defaulted && !exec_hit(tx, UNDEFAULT, &[&todo.0]).await? {
+        return Ok(Answered::NotOpen);
+    }
     person_close(tx, todo, closing, rest, &mut ended).await?;
+    // On a goal the decision rows record the correction (crate::goals::todo_close); elsewhere the to-do does.
+    if defaulted && closing != recommend {
+        let note = format!("corrects the default: {recommend}");
+        exec(tx, CORRECTED, &[&todo.0, &note]).await?;
+    }
     if let (true, Some(goal)) = (rest, row.get::<_, Option<Uuid>>(3)) {
         for other in tx.query(RECOMMENDED, &[&goal, &todo.0]).await? {
             person_close(tx, TodoId(other.get(0)), other.get(1), rest, &mut ended).await?;

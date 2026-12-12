@@ -3,7 +3,7 @@ import { imagesOnly } from "../markdown";
 import { dayLabel } from "../time";
 import { READING_WORD, SEP, W } from "../words";
 import { endable, ownTodo } from "./items";
-import { answerLabel, approvalData, approvalLabel, choices, goalAsk, todoTitle } from "./todos";
+import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
 
 export type GoalCounts = Pick<GoalItem["goal"], "tasks_verified" | "tasks_planned">;
 export const goalCounts = (goal: GoalItem): GoalCounts => ({ tasks_verified: goal.goal.tasks_verified, tasks_planned: goal.goal.tasks_planned });
@@ -66,8 +66,11 @@ export function cardOf(item: Item, context: CardContext): Card {
     return { ...card, mark: done ? { kind: "done" } : { kind: "checkbox", ticked: context.ticked }, struck: done || context.ticked, status: [due, name].filter(Boolean).join(SEP) };
   }
   const goal = item.goal_id === null ? undefined : context.rows.find((row) => row.id === item.goal_id);
+  // A question that went ahead on its recommendation stays a question the person can still answer (lina#709). The gate
+  // never goes ahead (lina#112).
+  const wentAhead = item.todo.went_ahead && !item.todo.approval;
 
-  if (closed(item)) {
+  if (closed(item) && !wentAhead) {
     if (item.todo.answered_by === "agent" && item.todo.answer_source !== "this_turn") {
       return { ...card, mark: { kind: "agent" }, folded: true, title: todoTitle(item, goal?.title), status: (item.todo.note ?? item.line).replace(/\s+/g, " ").trim() };
     }
@@ -78,20 +81,25 @@ export function cardOf(item: Item, context: CardContext): Card {
   const struck = endable(item) && context.ticked;
   const { approval } = item.todo;
   if (approval) {
-    const data = approvalData(approval);
+    // The core's words for the approval (lina#323), laid out: what is done, what to (the item's own title, else the command
+    // as code), and the rest beside the agent.
+    const { words } = approval;
     return {
-      ...card, mark, struck, title: todoTitle(item, undefined), status: [name || item.agent, ...data.beside].join(SEP),
+      ...card, mark, struck, title: words.action, status: [name || item.agent, ...words.beside].join(SEP),
       options: choices(item).map((value): CardOption => ({ value, label: answerLabel(item, value), picture: null, recommended: false })),
-      // The line is the item's own title when it has one (a mail's subject, a secret's name), else the command as code.
-      approval: { line: approvalLabel(approval) ? (data.title ?? approval.target) : null, code: data.title === null, wraps: data.beside.length > 0 },
+      approval: { line: words.about ?? null, code: words.command, wraps: words.beside.length > 0 },
     };
   }
   const asked = goalAsk(item), recommend = item.todo.recommend;
   const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend }));
+  // Gone ahead, the card says what was taken and that it was taken by default; another option is the person's correction.
+  const taken = wentAhead ? optionOf(answerLabel(item, item.todo.answer ?? recommend ?? "")).label.replace(/\s+/g, " ").trim() : "";
   const waiting = context.rows.filter((row) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id && row.todo.options.length > 0 && !closed(row)).length;
   return {
-    ...card, mark, struck, title: todoTitle(item, goal?.title), status: (asked && !item.line) || !goal?.title ? name : goal.title,
+    ...card, mark, struck, title: todoTitle(item, goal?.title),
+    status: wentAhead ? `${W.byDefault}${SEP}${taken}` : (asked && !item.line) || !goal?.title ? name : goal.title,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
-    pictures: options.every((option) => option.picture !== null), rest: !!recommend && waiting >= 2,
+    // An open goal question that went ahead still takes the rest as recommended; one a conversation ended does not.
+    pictures: options.every((option) => option.picture !== null), rest: !closed(item) && !!recommend && waiting >= 2,
   };
 }

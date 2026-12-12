@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::{GoalId, TodoId, query_col, query_map, query_opt_col};
 use crate::goals::run_result::RunResult;
+use crate::permissions::words;
 use crate::store::{AgentId, StoreError, Transaction};
 
 const STAND: &str = "SELECT reading, detail, since FROM goals.goal_stand WHERE goal_id = $1";
@@ -20,7 +21,6 @@ pub(crate) fn no_node() -> &'static str {
             super::run::machine_can_take("able.tools", "able.facts", "r.tool", "t.needs->'joined'");
         format!(
             "r.state = 'queued'
-            AND coalesce(r.tool, t.tool) IS DISTINCT FROM 'subagent'
             AND NOT EXISTS (
                 SELECT 1 FROM goals.nodes able
                 WHERE able.removed_at IS NULL
@@ -81,7 +81,15 @@ macro_rules! item_select {
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
                           'material', w.material, 'answer', w.answer, 'note', w.note,
                           'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by,
-                          'judgement', w.judgement, 'endable',
+                          'judgement', w.judgement,
+                          -- It went ahead on its recommendation and no answer of the person's replaced that yet: in its
+                          -- goal's session (open), or ended by the core in a conversation (lina#709). The gate (an
+                          -- approval, a matching of accounts) never goes ahead: todos_gated_wait's own terms.
+                          'went_ahead', coalesce(w.approval IS NULL AND w.once_key IS DISTINCT FROM 'linking'
+                              AND coalesce(w.once_key, '') NOT LIKE 'question:%:approval:%'
+                              AND (goals.went_ahead(w.todo_id)
+                                   OR (w.ended_by = 'core' AND w.recommend <> '' AND w.answer = w.recommend)), false),
+                          'endable',
                           (w.opened_by = 'person'
                            OR (cardinality(w.options) = 0 AND NOT w.judgement
                                AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
@@ -172,6 +180,7 @@ const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reason
 const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM world.person";
 const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos
     WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND opened_by = 'agent'))";
+const WENT: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos WHERE todo_id = $1";
 const KEEPER: &str = "SELECT keeper FROM goals.todos WHERE todo_id = $1";
 const OPEN_RAISED: &str = "SELECT todo_id FROM goals.todos WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
@@ -206,6 +215,12 @@ impl Item {
                 .and_then(RunResult::parse)
                 .map(|r| r.stands);
             run["line"] = kept.or(stands).into();
+        }
+        // An approval to-do carries its words, so every client shows the same line (lina#323).
+        if let Some(approval) = row.pointer_mut("/todo/approval")
+            && let Some(words) = words::of_approval(approval)
+        {
+            approval["words"] = serde_json::json!(words);
         }
         Self(row)
     }
@@ -404,7 +419,16 @@ pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> 
 }
 
 pub async fn todo_told(tx: &Transaction<'_>, todo: TodoId) -> Result<Option<Told>, StoreError> {
-    Ok(tx.query_opt(TOLD, &[&todo.0]).await?.map(|r| Told {
+    told(tx, TOLD, todo).await
+}
+
+/// Any to-do a question went ahead on, a goal's included (crate::goals::go_ahead).
+pub async fn todo_went(tx: &Transaction<'_>, todo: TodoId) -> Result<Option<Told>, StoreError> {
+    told(tx, WENT, todo).await
+}
+
+async fn told(tx: &Transaction<'_>, sql: &str, todo: TodoId) -> Result<Option<Told>, StoreError> {
+    Ok(tx.query_opt(sql, &[&todo.0]).await?.map(|r| Told {
         keeper: AgentId::new(r.get::<_, String>(0)),
         what: r.get(1),
         once_key: r.get(2),

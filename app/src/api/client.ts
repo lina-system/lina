@@ -55,13 +55,30 @@ export const noticeReadPath = (id: string) => `${BOARD_BASE}/notices/${encodeURI
 export const answerPath = (id: string) => itemAction(id, "answer"), reopenPath = (id: string) => itemAction(id, "reopen"), titlePath = (id: string) => itemAction(id, "title");
 export type EventsTicket = { ticket: string; expires_in: number };
 export type TalkRequest = JsonBody<TalkPaths["/goals/items/{item_id}/talk"]["post"]>;
+export type ClientName = Talk["parameters"]["Client"];
+export const CLIENT_HEADER = "X-Lina-Client";
+/** The id the history gives a message sent with a client-made id (docs/api/talk-client.yaml, SentMessageId). */
+export const sentMessageId = (agent: string, id: string): string => `agent:${agent}:${id.replaceAll("-", "").toLowerCase()}`;
+/** A version 4 UUID for a message. `crypto.randomUUID` exists only in a secure context, and the app is also opened over plain http on a private network, where `getRandomValues` still works. */
+export function newMessageId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+export const talkText = (body: TalkRequest): string => body.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
 export type AgentTalkEvent = Talk["schemas"]["AgentTalkEvent"]; export type ToolStep = Talk["schemas"]["ToolStep"]; export type UsedTool = Talk["schemas"]["UsedTool"];
-export type AgentTalkHistory = Talk["schemas"]["AgentTalkHistory"]; export type PushKey = Push["schemas"]["PushKey"];
+export type AgentTalkHistory = Talk["schemas"]["AgentTalkHistory"]; export type TalkPart = Talk["schemas"]["TalkPart"];
+export type MessagePart = Talk["schemas"]["MessagePart"]; export type TalkReferences = Talk["schemas"]["TalkReferences"]; export type PushKey = Push["schemas"]["PushKey"];
 export type PushSubscriptionRequest = Push["schemas"]["SubscriptionRequest"]; export type PushSubscriptionResult = Push["schemas"]["SubscriptionResult"];
 export type PushRemoveRequest = Push["schemas"]["RemoveRequest"]; export type PushRemoveResult = Push["schemas"]["RemoveResult"];
 export type PushMessage = Push["schemas"]["PushMessage"]; export type PushShowMessage = Push["schemas"]["ShowMessage"];
 export const talkPath = (itemId: string) => `${BOARD_BASE}/goals/items/${encodeURIComponent(itemId)}/talk`;
 export const agentTalkPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/talk`;
+export const talkImagePath = (agent: string, message: string, position: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}`;
+export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;
 export const agentTalkStopPath = (agent: string) => `${agentTalkPath(agent)}/stop`;
 export const reportKey = (id: string, version?: number) => (version === undefined ? id : `${id}@${version}`);
 export const reportImagePath = (id: string, position: number) => `/reports/${encodeURIComponent(id)}/images/${position}`;

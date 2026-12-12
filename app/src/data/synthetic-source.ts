@@ -1,4 +1,4 @@
-import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
@@ -17,6 +17,8 @@ export const SYNTHETIC_PUSH_KEY = "BPkTOtYKP-jDfBYNqtOrQaKFX_KfJI3EtwD82LPKIPadv
 
 export type SettingsScript = SettingsVariant | "stale" | "race";
 export type TalkRefusal = "busy" | "down" | "none";
+/** Neither is a refusal: the page gets no answer to its first send, as when a link drops. With `lost` the scene never saw the message; with `arrived` it took the message and answered it in full. */
+export type TalkScript = TalkRefusal | "lost" | "arrived";
 export type StreamScript = "ok" | "down" | "drop" | "resync" | "token" | "talk";
 
 const NOT_THE_READ: WriteResult<never> = { ok: false, status: 412, detail: null };
@@ -90,6 +92,8 @@ const cardsScene = (scene: Scene): Scene => ({ ...scene, reports: { ...scene.rep
 
 type Msg = AgentTalkHistory["messages"][number];
 const userMsg = (id: string, text: string, timestamp: number, ref?: Msg["ref"]): Msg => ({ id, role: "user", content: `${APP_FIRST_LINE}\n${text}`, timestamp, ...(ref ? { ref } : {}) });
+// A message the owner sent from this app: the core keeps what was typed (`text`) and the pictures and references in order (`parts`).
+const sentMsg = (id: string, text: string, timestamp: number, parts: readonly MessagePart[]): Msg => ({ ...userMsg(id, text, timestamp), text, ...(parts.length ? { parts: [...parts] } : {}) });
 const botMsg = (id: string, content: string, timestamp: number, ref?: Msg["ref"]): Msg => ({ id, role: "assistant", content, timestamp, ...(ref ? { ref } : {}) });
 
 function cardMessages(agent: string, at: number): Msg[] {
@@ -115,12 +119,24 @@ function wait(ms: number, signal?: AbortSignal, stop?: AbortSignal): Promise<voi
   });
 }
 
+// The files of an agent's work folder that @ can name, and the one picture the fixture message carries.
+export const SYNTHETIC_WORK_FILES = ["README.md", "docs/deploy-order.md", "docs/release-notes.md", "scripts/backup.sh", "src/billing/checkout.ts", "src/search/index.ts"] as const;
+export const FIXTURE_PICTURE_TEXT = "이 화면 좀 봐 주세요", FIXTURE_REFERENCE = "docs/release-notes.md";
+const MAX_PICTURE_CHARS = 20 * 1024 * 1024, MAX_REFERENCES = 50;
+const picturesOf = new WeakMap<Scene, Map<string, string[]>>();
+const pictureKey = (agent: string, message: string) => `${agent}/${message}`;
+const keptParts = (parts: readonly TalkPart[]): MessagePart[] => parts.flatMap((part): MessagePart[] => (part.type === "image" ? [{ type: "image" }] : part.type === "reference" ? [{ type: "reference", kind: part.kind, target: part.target }] : []));
+interface Said { readonly message: string; readonly parts: readonly TalkPart[]; }
+
 interface TalkLane { readonly controller: AbortController; readonly done: Promise<void>; settle: () => void; stopped: boolean; closed: boolean; }
 function sceneMap<V>(store: WeakMap<Scene, Map<string, V>>, scene: Scene): Map<string, V> {
   let map = store.get(scene);
   if (!map) store.set(scene, (map = new Map()));
   return map;
 }
+interface TakenId { readonly agent: string; readonly messageId: string; }
+const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const takenIdsOf = new WeakMap<Scene, Map<string, TakenId>>();
 const talkLanes = new WeakMap<Scene, Map<string, TalkLane>>(), agentTalksOf = new WeakMap<Scene, Map<string, Msg[]>>(), versions = new WeakMap<Scene, number>(), logs = new WeakMap<Scene, ChangeLog>();
 let epochs = 0;
 
@@ -129,12 +145,12 @@ const cancelledFrames = (session: string, run: string, ts: number): AgentTalkEve
   { event: "done", data: { session_id: session, run_id: run, seq: 2, ts } },
 ];
 
-export function syntheticAgentTalkFrames(agent: string, message: string, ts: number, suffix = ""): AgentTalkEvent[] {
+export function syntheticAgentTalkFrames(agent: string, message: string, ts: number, suffix = "", userId = `user-${agent}-${ts}${suffix}`): AgentTalkEvent[] {
   const session = `app-${agent}`, run = `run-${agent}-${ts}${suffix}`, messageId = `msg-${agent}-${ts}${suffix}`;
   let seq = 0;
   const frame = () => ({ session_id: session, run_id: run, seq: (seq += 1), ts });
   return [
-    { event: "talk.started", data: { agent, session_id: session, message_id: `user-${agent}-${ts}${suffix}` } },
+    { event: "talk.started", data: { agent, session_id: session, message_id: userId } },
     { event: "run.started", data: { ...frame(), user_message: { role: "user", content: message } } },
     { event: "message.started", data: { ...frame(), message: { id: messageId, role: "assistant" } } },
     ...AGENT_REPLY_DELTAS.map((delta): AgentTalkEvent => ({ event: "assistant.delta", data: { ...frame(), message_id: messageId, delta } })),
@@ -143,6 +159,11 @@ export function syntheticAgentTalkFrames(agent: string, message: string, ts: num
     { event: "done", data: frame() },
   ];
 }
+
+const duplicateFrames = (agent: string, messageId: string, ts: number): AgentTalkEvent[] => [
+  { event: "talk.started", data: { agent, session_id: `app-${agent}`, message_id: messageId, delivery: "duplicate" } },
+  { event: "done", data: { session_id: `app-${agent}`, run_id: `duplicate-${messageId}`, seq: 1, ts } },
+];
 
 interface ChangeLog { readonly epoch: number; total: number; readonly events: ChangeEvent[]; }
 function logOf(scene: Scene): ChangeLog {
@@ -185,10 +206,19 @@ const work = (kind: string, id: string): Omit<ChangeEvent, "at"> => ({ source: "
 const okData = <T,>(data: T): WriteResult<T> => ({ ok: true, data: structuredClone(data) });
 const fail = (status: number, detail: string, code?: string): WriteResult<never> => ({ ok: false, status, detail, code });
 
-function checkTalkBody(body: TalkRequest): { ok: true; message: string } | { ok: false; status: number; code: string; message: string } {
-  const message = body.message.trim();
-  if (!message) return { ok: false, status: 400, code: "empty_message", message: "message must not be empty" };
-  return message.length > 4000 ? { ok: false, status: 413, code: "message_too_long", message: "message is longer than 4000 characters" } : { ok: true, message };
+function checkTalkBody(body: TalkRequest): ({ ok: true } & Said) | { ok: false; status: number; code: string; message: string } {
+  const message = talkText(body).trim(), named = body.parts.some((part) => part.type === "image" || part.type === "reference");
+  if (!message && !named) return { ok: false, status: 400, code: "empty_message", message: "message must not be empty" };
+  const sent = body.parts.reduce((total, part) => total + (part.type === "image" ? part.url.length : 0), 0);
+  if (sent > MAX_PICTURE_CHARS) return { ok: false, status: 413, code: "image_too_large", message: "pictures are larger than 20 MiB" };
+  return message.length > 4000 ? { ok: false, status: 413, code: "message_too_long", message: "message is longer than 4000 characters" } : { ok: true, message, parts: body.parts };
+}
+
+// One earlier message of the owner with a picture and a reference (`&attached=demo`), so the history's rendering can be driven from the start.
+function fixtureMessage(agent: string, at: number, pictures: Map<string, string[]>): Msg {
+  const id = `seed-${agent}-attached`, picture = reportImageData(1);
+  if (picture) pictures.set(pictureKey(agent, id), [picture]);
+  return sentMsg(id, FIXTURE_PICTURE_TEXT, at, [{ type: "image" }, { type: "reference", kind: "file", target: FIXTURE_REFERENCE }]);
 }
 
 function noonYesterdaySeconds(): number {
@@ -202,10 +232,12 @@ export class SyntheticSource implements Source {
   private readonly served = new Map<string, number>();
   private readonly connections = new Set<Connection>();
   private readonly talkRefusal: TalkRefusal | null;
+  private talkLoses: "lost" | "arrived" | null;
   private readonly reportsDemo: boolean;
   private readonly todoCards: boolean;
   private readonly cardsDemo: boolean;
   private readonly chatsDemo: boolean;
+  private readonly attachedDemo: boolean;
   private readonly layoutDemo: boolean;
   private readonly longDemo: boolean;
   private readonly script: StreamScript;
@@ -222,11 +254,11 @@ export class SyntheticSource implements Source {
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; layout?: boolean; long?: boolean } = {}) {
-    this.reportsDemo = options.reports ?? false; this.todoCards = options.todoList ?? false; this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false;
+  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean } = {}) {
+    this.reportsDemo = options.reports ?? false; this.todoCards = options.todoList ?? false; this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.attachedDemo = options.attached ?? false;
     this.layoutDemo = options.layout ?? false;
     this.longDemo = options.long ?? false;
-    this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; this.talkRefusal = options.talk ?? null;
+    this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; const script = options.talk ?? null; this.talkLoses = script === "lost" || script === "arrived" ? script : null; this.talkRefusal = this.talkLoses ? null : script as TalkRefusal | null;
     this.push = { enabled: !options.pushOff, subscriptions: new Map(), saves: 0, removes: 0 };
     this.script = options.live ?? "ok"; this.streamDown = this.script === "down";
     const scene = options.scene ?? generateScene(options.seed ?? SYNTHETIC_SEED, {
@@ -297,7 +329,8 @@ export class SyntheticSource implements Source {
   async answer(id: string, body: Answer): Promise<WriteResult<Items>> {
     const row = this.scene.rows.find((each) => each.id === id);
     if (!row || row.kind !== "todo") return fail(404, `no wait ${id}`);
-    if (!row.on_person) return fail(409, `${id} is not waiting on the person`);
+    // A question that went ahead on its recommendation can still be answered: another option corrects it (lina#709).
+    if (!row.on_person && !row.todo.went_ahead) return fail(409, `${id} is not waiting on the person`);
     if (["option", "text", "rest"].filter((k) => k in body).length !== 1) return fail(400, "answer takes exactly one of option, text and rest");
     const at = Math.floor(nowSeconds()), closing: [TodoItem, string][] = [];
     if ("option" in body) {
@@ -312,7 +345,7 @@ export class SyntheticSource implements Source {
       if (!open.includes(row)) return fail(400, `${id} recommends nothing`);
       closing.push(...open.map((e): [TodoItem, string] => [e, e.todo.recommend ?? ""]));
     }
-    for (const [wait, answer] of closing) Object.assign(wait, { state: "done", on_person: false, since: at }) && Object.assign(wait.todo, { answer, answered_by: "person" });
+    for (const [wait, answer] of closing) Object.assign(wait, { state: "done", on_person: false, since: at }) && Object.assign(wait.todo, { answer, answered_by: "person", went_ahead: false });
     this.changed(...closing.map(([wait]) => work("answered", wait.id)));
     return okData(itemsBody(this.scene.rows));
   }
@@ -328,7 +361,7 @@ export class SyntheticSource implements Source {
     const id = `T${Math.max(0, ...this.scene.rows.flatMap((r) => (/^T\d+$/.test(r.id) ? [Number(r.id.slice(1))] : []))) + 1}`;
     const row: TodoItem = {
       id, kind: "todo", title: text, state: "waiting", detail: [], since: Math.floor(nowSeconds()), line: "", agent: keeper, doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: body.due ?? null,
-      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, endable: true },
+      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, went_ahead: false, endable: true },
     };
     this.scene.rows.push(row); this.changed(work("created", id));
     return okData(row);
@@ -343,7 +376,7 @@ export class SyntheticSource implements Source {
     if (!this.scene.agents.agents.some((e) => e.id === agent)) return { ok: false, status: 404, code: "unknown_agent", message: `no agent ${agent}` };
     const refusal = this.talkRefusal === "busy" || this.talkRefusal === "down" ? this.talkRefusal : null;
     return this.startTalk(agent, body, signal, refusal, "", async (message) => {
-      if (!this.cardsDemo || body.images?.length) return;
+      if (!this.cardsDemo || body.parts.some((part) => part.type !== "text")) return;
       const carded = new Set(this.agentHistory(agent).flatMap((m) => (m.ref?.kind === "item" ? [m.ref.id] : [])));
       const q = this.scene.rows.filter((r): r is TodoItem => r.kind === "todo" && r.state === "waiting" && r.todo.options.length > 0 && carded.has(r.id)).sort((a, b) => b.since - a.since)[0];
       if (q) await this.answer(q.id, { text: message });
@@ -353,13 +386,32 @@ export class SyntheticSource implements Source {
   private async startTalk(agent: string, body: TalkRequest, signal: AbortSignal | undefined, refusal: TalkRefusal | null, suffix: string, before?: (msg: string) => Promise<void>, persist = false): Promise<AgentTalkResult> {
     const checked = checkTalkBody(body);
     if (!checked.ok) return checked;
+    const taken = this.takenIds, repeat = body.id === undefined ? undefined : taken.get(body.id);
+    if (body.id !== undefined && !MESSAGE_ID.test(body.id)) return { ok: false, status: 400, code: "invalid_talk_body", message: "id must be a UUID" };
+    if (repeat) return repeat.agent === agent ? { ok: true, events: this.repeated(agent, repeat.messageId) } : { ok: false, status: 409, code: "id_in_use", message: "id names a message of another agent" };
     if (refusal) return { ok: false, ...TALK_REFUSED[refusal] };
     await before?.(checked.message);
     const ahead = sceneMap(talkLanes, this.scene).get(agent);
-    if (ahead) return { ok: true, events: this.followAgent(agent, checked.message, ahead, body.after_this, signal) };
-    const at = nowSeconds(), userId = `user-${agent}-${at}`;
-    const onFrame = persist ? (frame: AgentTalkEvent) => this.keepReply(agent, userId, checked.message, at, frame) : undefined;
-    return { ok: true, events: this.runTurn(agent, syntheticAgentTalkFrames(agent, checked.message, at, suffix), signal, onFrame) };
+    if (ahead) return { ok: true, events: this.followAgent(agent, checked, ahead, body.after_this, signal, body.id) };
+    const at = nowSeconds(), userId = body.id === undefined ? `user-${agent}-${at}${suffix}` : sentMessageId(agent, body.id), frames = syntheticAgentTalkFrames(agent, checked.message, at, suffix, userId);
+    const losing = persist ? this.talkLoses : null;
+    if (losing) this.talkLoses = null;
+    if (losing === "lost") return { ok: false, status: 0, code: null };
+    if (body.id !== undefined) taken.set(body.id, { agent, messageId: userId });
+    const onFrame = persist ? (frame: AgentTalkEvent) => this.keepReply(agent, userId, checked, at, frame) : undefined;
+    if (losing === "arrived") {
+      // The core took the message and answered it in full; only the answer never reached the page, so no change is told either.
+      for (const frame of frames) onFrame?.(frame);
+      return { ok: false, status: 0, code: null };
+    }
+    return { ok: true, events: this.runTurn(agent, frames, signal, onFrame) };
+  }
+
+  private get takenIds() { return sceneMap(takenIdsOf, this.scene); }
+
+  private async *repeated(agent: string, messageId: string): AsyncGenerator<AgentTalkEvent> {
+    this.talked(agent);
+    yield* duplicateFrames(agent, messageId, nowSeconds());
   }
 
   async itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>> {
@@ -419,8 +471,23 @@ export class SyntheticSource implements Source {
     return Promise.resolve({ ok: true, data: null });
   }
 
-  private keepReply(agent: string, userId: string, message: string, at: number, frame: AgentTalkEvent): void {
-    if (frame.event === "assistant.completed") this.agentHistory(agent).push(userMsg(userId, message, at), botMsg(frame.data.message_id, frame.data.content, nowSeconds()));
+  private keepReply(agent: string, userId: string, said: Said, at: number, frame: AgentTalkEvent): void {
+    if (frame.event !== "assistant.completed") return;
+    const pictures = said.parts.flatMap((part) => (part.type === "image" ? [part.url] : []));
+    if (pictures.length) sceneMap(picturesOf, this.scene).set(pictureKey(agent, userId), pictures);
+    this.agentHistory(agent).push(sentMsg(userId, said.message, at, keptParts(said.parts)), botMsg(frame.data.message_id, frame.data.content, nowSeconds()));
+  }
+
+  async talkImage(agent: string, message: string, position: number): Promise<ReportImage> {
+    const url = sceneMap(picturesOf, this.scene).get(pictureKey(agent, message))?.[position];
+    return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
+  }
+
+  async talkReferences(agent: string, q: string): Promise<ReadResult<TalkReferences>> {
+    const at = nowSeconds();
+    if (!this.scene.agents.agents.some((e) => e.id === agent)) return { kind: "missing", at };
+    const needle = q.toLowerCase();
+    return { kind: "data", data: { files: SYNTHETIC_WORK_FILES.filter((path) => path.toLowerCase().includes(needle)).slice(0, MAX_REFERENCES).map((path) => ({ path })) }, at };
   }
 
   private async *runTurn(agent: string, frames: readonly AgentTalkEvent[], signal: AbortSignal | undefined, onFrame?: (frame: AgentTalkEvent) => void, waitFor?: { ahead: TalkLane; started: AgentTalkEvent }): AsyncGenerator<AgentTalkEvent> {
@@ -455,15 +522,16 @@ export class SyntheticSource implements Source {
     }
   }
 
-  private followAgent(agent: string, message: string, ahead: TalkLane, afterThis: boolean, signal?: AbortSignal): AsyncGenerator<AgentTalkEvent> {
-    const at = nowSeconds(), suffix = `-${(this.talkSerial += 1)}`, frames = syntheticAgentTalkFrames(agent, message, at, suffix), started = frames[0];
-    const userId = started.event === "talk.started" ? started.data.message_id ?? `user-${agent}-${at}${suffix}` : `user-${agent}-${at}${suffix}`;
+  private followAgent(agent: string, said: Said, ahead: TalkLane, afterThis: boolean, signal?: AbortSignal, id?: string): AsyncGenerator<AgentTalkEvent> {
+    const at = nowSeconds(), suffix = `-${(this.talkSerial += 1)}`, userId = id === undefined ? `user-${agent}-${at}${suffix}` : sentMessageId(agent, id);
+    const frames = syntheticAgentTalkFrames(agent, said.message, at, suffix, userId), started = frames[0];
+    if (id !== undefined) this.takenIds.set(id, { agent, messageId: userId });
     if (!afterThis) return (async function* () {
       if (started.event === "talk.started") yield { ...started, data: { ...started.data, message_id: userId, delivery: "steered" } };
       yield { event: "done", data: { session_id: `app-${agent}`, run_id: `steer-${userId}`, seq: 1, ts: at } };
     })();
     const queued = started.event === "talk.started" ? { ...started, data: { ...started.data, message_id: userId, delivery: "queued" as const } } : started;
-    return this.runTurn(agent, frames.slice(1), signal, (frame) => this.keepReply(agent, userId, message, at, frame), { ahead, started: queued });
+    return this.runTurn(agent, frames.slice(1), signal, (frame) => this.keepReply(agent, userId, said, at, frame), { ahead, started: queued });
   }
 
   protected talked(agent: string): void {
@@ -486,7 +554,7 @@ export class SyntheticSource implements Source {
       if (this.layoutDemo && agent === first?.id) {
         kept = (this.longDemo ? longMessages : layoutMessages)(agent, this.scene.now, userMsg, botMsg);
       } else if (agent === first?.id) {
-        kept = [userMsg(`seed-${agent}-user`, "어디까지 왔어요?", noon), botMsg(`seed-${agent}-assistant`, "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", noon + 60), ...(this.reportsDemo ? reportMessages(noon + 120) : []), ...(this.cardsDemo ? cardMessages(agent, noon + 180) : [])];
+        kept = [...(this.attachedDemo ? [fixtureMessage(agent, noon - 120, sceneMap(picturesOf, this.scene))] : []), userMsg(`seed-${agent}-user`, "어디까지 왔어요?", noon), botMsg(`seed-${agent}-assistant`, "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", noon + 60), ...(this.reportsDemo ? reportMessages(noon + 120) : []), ...(this.cardsDemo ? cardMessages(agent, noon + 180) : [])];
       } else if (this.chatsDemo && agent === third?.id) {
         kept = [userMsg(`seed-${agent}-user`, "분기 숫자는 언제 나와요?", noon - 86_400), botMsg(`seed-${agent}-assistant`, "금요일까지 정리해서 올릴게요.", noon - 86_400 + 60)];
       } else kept = [];

@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
+import { approvalOf } from "../src/fixtures/approvals";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
-import { agentTalkPath, routePath, type AgentTalkHistory, type Item, type Items, type TodoItem } from "../src/api/client";
+import { agentTalkPath, routePath, talkText, type AgentTalkHistory, type Item, type Items, type TalkRequest, type TodoItem } from "../src/api/client";
 import { AGENT_REPLY_DELTAS, TALK_FRAME_MS } from "../src/data/synthetic-source";
 import { APP, LIST_ROUTES, expectCounts, expectTexts, expectVisible, gotoSynthetic, phoneViewport, sendChat, serveCore } from "./helpers";
 
@@ -34,7 +35,7 @@ async function openTalkCore(page: Page, ids = false, at = Date.now()): Promise<C
       if (url.pathname === agentTalkPath("ag-1") && route.request().method() === "POST") {
         if (core.refuse) { await route.fulfill({ status: 429, json: { detail: "busy" } }); return true; }
         const ts = Math.floor(Date.now() / 1000);
-        const frames = core.send ? core.send((route.request().postDataJSON() as { message: string }).message, ts) : (await held, [["talk.started", { agent: "ag-1", session_id: "app-ag-1" }], ["assistant.delta", { session_id: "app-ag-1", run_id: "run-1", seq: 1, ts, message_id: "m1", delta: "네, **확인**했어요." }], ["assistant.completed", { session_id: "app-ag-1", run_id: "run-1", seq: 2, ts, message_id: "m1", content: "네, **확인**했어요." }], ["done", { session_id: "app-ag-1", run_id: "run-1", seq: 3, ts }]]);
+        const frames = core.send ? core.send(talkText(route.request().postDataJSON() as TalkRequest), ts) : (await held, [["talk.started", { agent: "ag-1", session_id: "app-ag-1" }], ["assistant.delta", { session_id: "app-ag-1", run_id: "run-1", seq: 1, ts, message_id: "m1", delta: "네, **확인**했어요." }], ["assistant.completed", { session_id: "app-ag-1", run_id: "run-1", seq: 2, ts, message_id: "m1", content: "네, **확인**했어요." }], ["done", { session_id: "app-ag-1", run_id: "run-1", seq: 3, ts }]]);
         await route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream" }, body: frames.map(([e, d]) => `event: ${e}\ndata: ${JSON.stringify(d)}\n\n`).join("") });
         return true;
       }
@@ -177,8 +178,8 @@ test.describe("core-backed chat window", () => {
 });
 
 test.describe("turn controls, approvals and secret writes", () => {
-  test("a message sent just before opening another agent stays in its window, and the reply joins it there", async ({ page }, info) => {
-    const phone = info.project.name === "phone";
+  test("a message sent just before opening another agent stays in its window, and the reply joins it there", async ({ page }) => {
+    const phone = phoneViewport(page);
     const openAgent = async (index: number) => {
       if (phone && (await page.getByTestId("chat-back").count())) await page.getByTestId("chat-back").click();
       await page.getByTestId(`nav-talk-${index}`).getByRole("link").click();
@@ -207,8 +208,8 @@ test.describe("turn controls, approvals and secret writes", () => {
   });
 
   for (const keyboard of [0, 300]) {
-    test(`a refused send's line is drawn on top, not under the field (keyboard ${keyboard}px)`, async ({ page }, info) => {
-      test.skip(keyboard > 0 && info.project.name !== "phone", "the keyboard inset is a phone's");
+    test(`a refused send's line is drawn on top, not under the field (keyboard ${keyboard}px)`, async ({ page }) => {
+      test.skip(keyboard > 0 && !phoneViewport(page), "the keyboard inset is a phone's");
       await gotoSynthetic(page, "#/talk/ag-1", "&talk=busy", null);
       const talk = page.getByTestId("agent-talk");
       await expectVisible(talk);
@@ -242,12 +243,12 @@ test.describe("turn controls, approvals and secret writes", () => {
     test("the approvals' to-do cards read what is being approved, in words", async ({ page }, info) => {
       const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
       const base = { kind: "todo" as const, state: "not_started" as const, detail: [] as string[], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null };
-      const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
+      const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, went_ahead: false, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
       const make = (id: string, title: string, approval: NonNullable<TodoItem["todo"]["approval"]>): TodoItem => ({ ...base, id, title, todo: { ...asked, approval } });
       const TODOS = [
-        make("ap-del", "secret_delete", { code: "secret_delete", target: "mail", data: { title: "mail", vault: "test-vault" } }),
-        make("ap-share", "secret_share", { code: "secret_share", target: "mail", data: { title: "mail", vault: "test-vault", addresses: ["mira.ops"], expires_in: 604_800, once: true } }),
-        make("ap-find", "find -delete", { code: "find_delete", target: COMMAND }),
+        make("ap-del", "secret_delete", approvalOf("secret-delete")),
+        make("ap-share", "secret_share", approvalOf("secret-share")),
+        make("ap-find", "find -delete", approvalOf("find-delete")),
       ];
       await serveCore(page, { mutate: (_s, bodies) => { (bodies.get(routePath("items")) as Items).items.push(...TODOS); }, talk: { agent: "ag-1", session_id: "s", messages: TODOS.map((todo, at) => ({ id: `m${at}`, role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: todo.id } })) } as AgentTalkHistory });
       await page.goto("/app/#/talk/ag-1");

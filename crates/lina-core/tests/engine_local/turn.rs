@@ -133,7 +133,11 @@ impl StandIn {
 }
 
 async fn post(core: &Core, message: &str) -> Vec<(String, Value)> {
-    post_body(core.agents.clone(), json!({"message": message})).await
+    post_body(
+        core.agents.clone(),
+        json!({"parts": [{"type": "text", "text": message}]}),
+    )
+    .await
 }
 
 async fn post_body(agents: String, body: Value) -> Vec<(String, Value)> {
@@ -336,7 +340,9 @@ async fn the_engine_opens_at_the_turns_effort() {
 
 fn arguments(tool: &str) -> Value {
     match tool {
-        "clarify" => json!({"question": "Which day?", "choices": ["Monday", "Friday"]}),
+        "clarify" => {
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"})
+        }
         "goal_open" => {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries"})
         }
@@ -499,17 +505,17 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
 }
 
 #[tokio::test]
-async fn a_write_to_an_instruction_file_is_a_card_named_by_the_file_the_engine_resolved() {
+async fn a_write_to_a_git_config_is_a_card_named_by_the_file_the_engine_resolved() {
     let c = TurnCtx::new("write_card").await;
     let dir = c.stand_in.record.parent().unwrap();
-    let (agents, notes) = (dir.join("AGENTS.md"), dir.join("notes.md"));
+    let (config, notes) = (dir.join(".git/config"), dir.join("notes.md"));
     let asks = json!([
         ask(
-            "w-agents",
+            "w-config",
             "write",
-            json!({"path": "[AGENTS.md]", "content": "be kind"}),
+            json!({"path": "[.git/config]", "content": "[core]"}),
             "write",
-            Some(&[&agents])
+            Some(&[&config])
         ),
         ask(
             "w-notes",
@@ -521,7 +527,7 @@ async fn a_write_to_an_instruction_file_is_a_card_named_by_the_file_the_engine_r
     ]);
     c.post(&awaiting(&asks)).await;
     assert_eq!(c.answer("w-notes")["verdict"], "allow");
-    c.assert_one_card("w-agents").await;
+    c.assert_one_card("w-config").await;
 }
 
 #[tokio::test]
@@ -647,7 +653,8 @@ async fn an_engine_that_dies_leaves_its_last_standard_error_in_the_cores_log_onl
 #[tokio::test]
 async fn a_clarify_call_answers_at_once_and_is_the_persons_todo() {
     let c = TurnCtx::new("clarify").await;
-    let q = json!({"question": "Which day?", "choices": ["Monday", "Friday"]});
+    let q =
+        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
     let stream = c
         .post(&awaiting(&json!([tool_call("q-1", "clarify", q)])))
         .await;
@@ -946,7 +953,7 @@ async fn a_message_during_a_turn_steers_it_and_one_after_this_opens_the_next() {
 
     let after = tokio::spawn(post_body(
         c.core.agents.clone(),
-        json!({"message": sending(&[json!({"type": "line", "line": assistant_line("a1", Some(2), "Afterwards.")})]), "after_this": true}),
+        json!({"parts": [{"type": "text", "text": sending(&[json!({"type": "line", "line": assistant_line("a1", Some(2), "Afterwards.")})])}], "after_this": true}),
     ));
     wait_until("the message after this was not queued", async || {
         (c.turns().await.len() >= 2).then_some(())
@@ -986,7 +993,7 @@ async fn a_message_during_a_turn_steers_it_and_one_after_this_opens_the_next() {
     let t = c.settled(2).await;
     assert!(t.iter().all(|(_, s)| s == "complete"), "{t:?}");
     let users: Vec<String> = c
-        .col("SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND native IS NULL ORDER BY message_id", &[&t[0].0])
+        .col("SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND (native IS NULL OR native->'input' IS NOT NULL) ORDER BY message_id", &[&t[0].0])
         .await;
     assert_eq!(
         users.len(),
@@ -1218,7 +1225,8 @@ async fn a_search_and_a_page_read_keep_what_they_found_with_the_step() {
         .map(|i| json!({"title": format!("Keyboard {i}"), "url": format!("https://shop{i}.example/k"), "snippet": "what the page says"}))
         .collect();
     let mut sources = sources;
-    sources[0]["url"] = json!("https://owner:secret@shop1.example/k?access_token=secret");
+    // A parameter after the secret one: the typed words are masked on the way in, and a masked value runs up to the next delimiter.
+    sources[0]["url"] = json!("https://owner:secret@shop1.example/k?access_token=secret&n=1");
     let stream = c
         .post(&sending(&[
             line_frame(calls),
@@ -1247,7 +1255,7 @@ async fn a_search_and_a_page_read_keep_what_they_found_with_the_step() {
     let searched = vec![
         (
             Some("Keyboard 1".to_owned()),
-            "https://***:***@shop1.example/k?access_token=***".to_owned(),
+            "https://***:***@shop1.example/k?access_token=***&n=1".to_owned(),
         ),
         (
             Some("Keyboard 2".to_owned()),

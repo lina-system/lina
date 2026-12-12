@@ -1,5 +1,6 @@
 /** Session line emission, reopen replay, and subagent isolation over real frames. */
 import { describe, expect, test } from "bun:test";
+import * as path from "node:path";
 import { coreLines, type EngineProcess, HOST_SEARCH, makeLayout, say, textOf, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
 
@@ -89,8 +90,58 @@ describe("a subagent's session is the core's too", () => {
 		);
 		engine.send(say("Have a helper look at the build."));
 		await engine.driveTurn();
-		expect(h.recorder.chatBodies.some(b => !textOf(b.messages[0]?.content).includes("You are the build helper."))).toBe(true);
+		expect(h.recorder.chatBodies.some(b => textOf(b.messages[0]?.content) !== "You are the build helper.")).toBe(true);
 		expect(await Array.fromAsync(new Bun.Glob("**/*.jsonl").scan({ cwd: layout.root, dot: true }))).toEqual([]);
 		expect(coreLines(engine.seen).some(l => l.includes('"role":"toolResult"') && l.includes('"toolName":"task"'))).toBe(true);
 	});
+
+	async function subagentTurn(answer: string) {
+		const layout = await makeLayout();
+		const engine = await h.open(layout);
+		h.recorder.scriptOnlyFor("You are the build helper.");
+		h.recorder.script(
+			{ toolCall: { name: "task", arguments: { context: "Check the build.", tasks: [{ task: "Look.", solutionSpace: "one look", name: "LookOnce" }] } } },
+			{ text: "Done." },
+		);
+		h.recorder.otherwise(() => ({ text: answer }));
+		engine.send(say("Have a helper look at the build."));
+		await engine.driveTurn();
+		const seen = h.recorder.chatBodies.at(-1)!.messages.filter(m => m.role === "tool").map(m => textOf(m.content)).join("\n");
+		return { layout, seen };
+	}
+
+	test("its answer is kept in no file of the engine home or the temp folder", async () => {
+		const answer = "The build is green, said the helper.";
+		const { layout, seen } = await subagentTurn(answer);
+		expect(seen).toContain(answer);
+		const held: string[] = [];
+		for (const root of [layout.engineHome, layout.tmp]) {
+			for (const file of await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: root, dot: true }))) {
+				if (file.includes("bun-")) continue;
+				if ((await Bun.file(path.join(root, file)).text()).includes(answer)) held.push(file);
+			}
+		}
+		expect(held).toEqual([]);
+		expect(await Array.fromAsync(new Bun.Glob("sessions/**/*").scan({ cwd: layout.engineHome, dot: true }))).toEqual([]);
+	});
+
+	test("a long answer reaches the lead whole, with no pointer to a file", async () => {
+		const answer = `${"One more line of the build log.\n".repeat(1500)}The last line.`;
+		const { seen } = await subagentTurn(answer);
+		expect(seen).toContain("The last line.");
+		expect(seen).not.toContain("agent://");
+	});
+
+	for (const [limit, body] of [
+		["5000 lines", "a short line\n".repeat(6000)],
+		["500000 bytes", `${"x".repeat(599)}\n`.repeat(1000)],
+	] as const) {
+		test(`an answer over ${limit} reaches the lead as its end, with a notice and no pointer to a file`, async () => {
+			const { seen } = await subagentTurn(`FIRST-LINE\n${body}The last line.`);
+			expect(seen).toContain("The last line.");
+			expect(seen).not.toContain("FIRST-LINE");
+			expect(seen).toContain("only its end is shown");
+			expect(seen).not.toContain("agent://");
+		});
+	}
 });

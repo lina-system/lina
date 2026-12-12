@@ -17,12 +17,20 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 
 ## Questions and approvals
 
-- **Single active question.** A chat shows at most one open question card at a time; the next question appears only after the current one is answered. An open question stays the newest item in the chat.
+- **Single active question.** A chat shows at most one open question card at a time; the next question appears only after the current one ends, and its wait starts then. An open question stays the newest item in the chat.
 - **Status line.** Shows the goal title with the agent's avatar, or the agent's name when the question has no goal. `"k of n"` appears beside it when two or more questions wait for the same goal.
 - **Options.** Rendered as tap tiles (with images when options carry images). The recommended option appears first in the filled style.
+- **An approval in words.** The core turns an approval into words in one place (`crates/lina-core/src/permissions/words.rs`,
+  lina#323): what is done (`비밀 정보 공유`), what it is done to (the item's own title, else the command), and what the owner
+  judges by (the vault, the addresses, how long a link lasts, the host). It sends them with the to-do (`approval.words`) and
+  with an approval in the chat's history. The list of what waits on the owner, the item detail, the glasses and the push
+  all show the same line (`words.text`); the chat's card lays the same parts out as title, line and status. No client
+  keeps a table of rule codes.
+- **Push.** A push for an approval has that line as its title, shown as written. A push for a question has the question
+  as its title and its recommended option under it (`추천 · 90일`), so it can be judged from the lock screen.
 - **Deterministic completion rules:**
   - Owner to-dos complete by tapping the checkbox, or by a numbered chat reply from an authenticated owner client whose number points into a list sent to the owner.
-  - Clarification questions (`clarify`) complete by tapping an option tile or sending an ordinary chat message (the card has no inline text field; `lina-core` takes the next chat message as the free-text answer).
+  - Clarification questions (`clarify`) complete by tapping an option tile, by a chat message sent as a reply to the card, or by a message whose whole text is one of its options by label or number (the card has no inline text field). Any other chat message ends the question's wait: it goes ahead on its recommendation, and the agent reads the message knowing that.
   - Approval-floor cards complete **only** via an explicit approve or reject tap on the card itself; ordinary chat messages never count as approval.
 - **A yes to a question about an act.** A clarification question may name the act it asks about (`act`: a terminal command, or a tool and its target) and the choice that says yes (`yes`). That choice, tapped or typed as a chat reply, grants the act once in that conversation, as an approval card's approve does, so the act runs without a second card. A different command or target follows the rules as before. An act on the approval floor (`crates/lina-core/src/permissions/floor.rs`) never takes this grant: it asks on its own card right before it runs.
 
@@ -32,7 +40,7 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
   | Delivery to other people or public channels | `mail_send`, `secret_upload`, `secret_share` |
   | Acts a backup cannot undo | `git_force_push`, `git_remote_delete`, `repo_delete`, `secret_delete`, `sql_drop`, `sql_truncate`, `sql_delete`, `format_filesystem`, `block_device` |
 - **Bulk recommendation.** While two or more non-approval questions with recommendations remain, an `"all the rest as recommended"` control appears under the options and settles each remaining recommended question into its own answered line. Cards without a recommendation and approval-floor cards stay open.
-- **Current behavior note.** Auto-proceeding unanswered non-floor questions on recommendation ([ARCHITECTURE.md](../../ARCHITECTURE.md#client-core-ux-contract)) is not wired in `lina-core` yet; open questions currently remain waiting until answered.
+- **Nobody answers.** Every question outside the approval floor and the matching of people's accounts carries a recommendation, and goes ahead on it when nobody answers: in a chat after five minutes from when its card is shown (`LINA_QUESTION_WAIT_SECS`) or at the next message that does not answer it; in a goal's session at once. The card then stays a question: under its title a short label says what was taken and that it was by default (`기본값 · 아침`), and its options stay tappable, the recommended one filled (lina#709). The to-do read says so in `todo.went_ahead`. A different option tapped later is taken as a correction, and the card then folds to the person's choice. Approval-floor cards and account matching wait for the person. The rule table is in [docs/core/goals.md](../core/goals.md#questions-nobody-answers).
 
 ## Kind label
 

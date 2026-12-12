@@ -63,6 +63,8 @@ const FAILING: &str = "WITH next AS (
 const REMOVE: &str = "UPDATE goals.nodes
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
     WHERE node_id = $1 AND removed_at IS NULL";
+const OWN: &str = "SELECT name, coalesce(facts->>'hostname', '') FROM goals.nodes
+    WHERE token_sha256 IS NOT NULL AND removed_at IS NULL";
 const BY_TOKEN: &str = "SELECT node_id FROM goals.nodes
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
@@ -85,6 +87,10 @@ pub struct Facts {
     pub gpu_slots: u32,
     pub steady: bool,
     pub fast_link: bool,
+    /// The name the machine gives itself, which an `ssh` target may name it by (lina#614); empty from a node too old to
+    /// say it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hostname: String,
 }
 
 fn one_slot() -> u32 {
@@ -252,6 +258,17 @@ pub async fn machine_join(
     let id = row.get(0);
     event(tx, Kind::Machine, id).await?;
     Ok(Some(MachineId(id)))
+}
+
+/// The names an `ssh` target may give one of the person's own machines (lina#614): each joined node's name and the
+/// hostname it reported.
+pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    let rows = tx.query(OWN, &[]).await?;
+    Ok(rows
+        .iter()
+        .flat_map(|r| [r.get::<_, String>(0), r.get::<_, String>(1)])
+        .filter(|n| !n.is_empty())
+        .collect())
 }
 
 pub async fn machine_seen(

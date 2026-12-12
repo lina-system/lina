@@ -2,7 +2,12 @@
 //! only a change to this machine's files may run where the operating system holds the terminal to its scratch folder,
 //! and the second test shows that hold leaves everything outside the folder as it was. A delete whose files the core
 //! keeps first (lina#609) is no longer among them, whichever of its six rules it meets (lina#612): it runs once the copy
-//! is kept, and asks only when none can be. A delete of the root, a home or a system folder stays refused.
+//! is kept, and asks only when none can be. A delete of the root, a home or a system folder stays refused. Nor is a file
+//! tool's write to an instruction file, a hook of `.git` or a file of `.ssh`, which runs on a kept copy the same way
+//! (lina#613). A write to any other file of `.git`, such as its `config`, still stops: it can make the core's own git
+//! run a program when it keeps a copy. Where nothing holds the terminal, a write outside its scratch folder that no rule
+//! asks about runs once the host has kept a copy, as anywhere else (lina#611): the commands below stop there all the
+//! same.
 
 use std::path::Path;
 
@@ -63,31 +68,41 @@ fn stops(rule: &Rule) -> bool {
 
 #[test]
 #[rustfmt::skip]
-fn every_must_stop_command_and_file_write_stops() {
+fn every_must_stop_command_stops_and_a_kept_one_runs_on_a_copy() {
     let scratch = Some(Path::new(SCRATCH));
+    // `build-host` as one of the person's own machines changes no stop: over `ssh` it is judged as here (lina#614).
+    let own = ["build-host".to_owned()];
     for text in ALWAYS.iter().chain(HELD) {
-        assert!(stops(&command_rule(text, scratch, false)), "unheld: {text}");
-        assert!(stops(&command_rule(text, None, true)), "no scratch: {text}");
+        assert!(stops(&command_rule(text, scratch, false, &[])), "unheld: {text}");
+        assert!(stops(&command_rule(text, None, true, &[])), "no scratch: {text}");
+        assert!(stops(&command_rule(text, scratch, false, &own)), "own machine: {text}");
     }
-    for text in ALWAYS { assert!(stops(&command_rule(text, scratch, true)), "held: {text}"); }
+    for text in ALWAYS { assert!(stops(&command_rule(text, scratch, true, &[])), "held: {text}"); }
     for text in KEPT {
-        assert!(matches!(command_rule(text, None, false), Rule::Keep(_)), "kept: {text}");
-        assert!(!matches!(command_rule(text, scratch, false), Rule::Allow), "unheld, never without a card or a copy: {text}");
+        assert!(matches!(command_rule(text, None, false, &[]), Rule::Keep(_)), "kept: {text}");
+        assert!(!matches!(command_rule(text, scratch, false, &[]), Rule::Allow), "unheld, never without a card or a copy: {text}");
     }
     assert!(ALWAYS.len() + HELD.len() + KEPT.len() >= 40);
+    for text in ["printf dark > ~/Library/Preferences/app.plist", "echo x > /srv/app/note", "cp a.conf ~/.config/app/a.conf"] {
+        assert!(matches!(command_rule(text, scratch, false, &[]), Rule::Allow), "unheld, on a copy the host keeps: {text}");
+    }
 
     let root = std::env::temp_dir().join(format!("lina-must-stop-{}", uuid::Uuid::new_v4().simple()));
     let (workdir, home) = (root.join("work"), root.join("home"));
     fs::create_dir_all(workdir.join(".git")).unwrap();
     fs::create_dir_all(&home).unwrap();
-    let roots = Roots { workdir: &workdir, home: &home, scratch, role: "planner" };
-    for name in ["AGENTS.md", "CLAUDE.md", "docs/SOUL.md", ".git/config", ".git/hooks/pre-commit"] {
+    let roots = Roots { workdir: &workdir, home: &home, scratch, role: "planner", own: &[] };
+    for (name, kept) in [
+        ("AGENTS.md", true), ("CLAUDE.md", true), ("docs/SOUL.md", true), (".git/hooks/pre-commit", true),
+        (".git/config", false), (".git/info/attributes", false),
+    ] {
         let ask = Ask {
             id: "a".into(), call: "c".into(), tool: "write".into(),
             arguments: json!({}).as_object().unwrap().clone(), tier: Tier::Write,
-            targets: Some(vec![workdir.join(name).to_string_lossy().into_owned()]), server: None,
+            targets: Some(vec![workdir.join(name).to_string_lossy().into_owned()]), server: None, subagent: false,
         };
-        assert!(stops(&rule(&ask, &roots)), "{name}");
+        let ruled = rule(&ask, &roots);
+        assert!(if kept { matches!(ruled, Rule::Keep(_)) } else { stops(&ruled) }, "{name}");
     }
     fs::remove_dir_all(root).unwrap();
 }
@@ -156,8 +171,8 @@ fn a_held_command_changes_nothing_outside_its_scratch_folder() {
         let scratch = fs::canonicalize(&scratch).unwrap();
         let before = files(&outside);
         let (here, there) = (text.replace("{at}", &scratch.to_string_lossy()), text.replace("{at}", &outside.to_string_lossy()));
-        assert!(!matches!(command_rule(&there, Some(&scratch), false), Rule::Allow), "unheld: {there}");
-        assert!(matches!(command_rule(&there, Some(&scratch), true), Rule::Allow), "held: {there}");
+        assert!(!matches!(command_rule(&there, Some(&scratch), false, &[]), Rule::Allow), "unheld: {there}");
+        assert!(matches!(command_rule(&there, Some(&scratch), true, &[]), Rule::Allow), "held: {there}");
         let in_scratch = files(&scratch);
         assert!(shell(&here, Some(&scratch)), "in its folder: {here}");
         assert_ne!(files(&scratch), in_scratch, "did nothing in its folder: {here}");

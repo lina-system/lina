@@ -250,7 +250,7 @@ async fn work_list_spans_truncation_held_and_watcher() {
     }
     // 3. Watcher may list every agent's goals; others refused.
     {
-        let db = support::database("talk_work_list_watch");
+        let db = database("talk_work_list_watch");
         for (a, n) in [
             ("alpha", "Alpha"),
             ("beta", "Beta Keeper"),

@@ -851,7 +851,18 @@ fn a_scope_over_the_caps_keeps_nothing() {
         command_within("rm -r data", &room.place(), small),
         Err(Unkept::TooLarge)
     );
+    // Past the limit only at the last file: nothing was stored on the way, so a large scope asks at once (lina#611).
+    let all: u64 = TREE.iter().map(|(_, c)| c.len() as u64).sum();
+    let late = Caps {
+        files: 100,
+        bytes: all - 1,
+    };
+    assert_eq!(
+        command_within("rm -r data", &room.place(), late),
+        Err(Unkept::TooLarge)
+    );
     assert!(fs::read_dir(room.kept.join(SNAPSHOTS)).map_or(true, |mut d| d.next().is_none()));
+    assert_eq!(store_size(&room.kept), 0);
 }
 
 #[test]
@@ -1082,6 +1093,55 @@ fn room_of(r: &Room, h: &Handle) -> u64 {
     super::room(&r.kept, h)
 }
 
+/// A file a file tool creates in folders not there yet is kept as the nearest folder that is, so the write has a row and
+/// an undo removes what it made (lina#613).
+#[test]
+fn a_file_made_in_new_folders_is_kept_as_the_nearest_folder_there() {
+    let room = Room::new();
+    room.repo();
+    room.put(&[("notes.txt", "old notes")]);
+    // `build` is a name of build output, which a snapshot leaves out unless a path names it.
+    for made in ["docs/new/AGENTS.md", "build/AGENTS.md"] {
+        let made = room.work.join(made);
+        let handle = super::files(std::slice::from_ref(&made), &room.place()).unwrap();
+        let mut handle = handle.expect("a new file in new folders was not kept");
+        assert_eq!(handle.roots[0].path, room.work);
+        fs::create_dir_all(made.parent().unwrap()).unwrap();
+        fs::write(&made, "rules").unwrap();
+        handle.after = Some(prints(&room.kept, &handle));
+        restore(&room.kept, &handle).unwrap();
+        assert!(!made.exists(), "{}", made.display());
+    }
+}
+
+/// One edit of an instruction file and of a hook keeps both: the hook lies in `.git`, which the work tree's snapshot
+/// leaves out, so it keeps a scope of its own and an undo puts it back too (lina#613).
+#[test]
+fn an_edit_of_an_instruction_file_and_a_hook_undoes_both() {
+    let room = Room::new();
+    room.repo();
+    room.sh("echo rules > AGENTS.md && git add AGENTS.md && git commit -qm rules");
+    let hooks = room.work.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(hooks.join("pre-commit"), "#!/bin/sh\nold\n").unwrap();
+    let (agents, hook, made) = (
+        room.work.join("AGENTS.md"),
+        hooks.join("pre-commit"),
+        hooks.join("pre-push"),
+    );
+    let mut handle = super::files(&[agents.clone(), hook.clone(), made.clone()], &room.place())
+        .unwrap()
+        .expect("nothing was kept");
+    for p in [&agents, &hook, &made] {
+        fs::write(p, "changed\n").unwrap();
+    }
+    handle.after = Some(prints(&room.kept, &handle));
+    restore(&room.kept, &handle).unwrap();
+    assert_eq!(fs::read_to_string(&agents).unwrap(), "rules\n");
+    assert_eq!(fs::read_to_string(&hook).unwrap(), "#!/bin/sh\nold\n");
+    assert!(!made.exists());
+}
+
 /// The keeper's git runs no program a repository's own config names: a filter or a merge driver named by
 /// `.gitattributes` or `.git/info/attributes` runs neither when a copy is kept nor when it is put back.
 #[test]
@@ -1164,5 +1224,54 @@ fn a_tracked_file_a_filter_changes_comes_back_with_its_own_bytes() {
     assert_eq!(
         fs::read_to_string(room.work.join("a.txt")).unwrap(),
         "expanded\n"
+    );
+}
+
+/// A file tool's write is kept whole or not at all: a file of the core's own folder or of the scratch folder, which no
+/// snapshot holds, fails the keep even next to a file it can keep, so the call asks (lina#613).
+#[test]
+fn a_file_write_with_one_file_no_snapshot_holds_keeps_nothing() {
+    let room = Room::new();
+    room.repo();
+    let own = room.kept.parent().unwrap().join("AGENTS.md");
+    let scratch = room.scratch.join("AGENTS.md");
+    for left in [own, scratch] {
+        fs::write(&left, "old\n").unwrap();
+        let both = [room.work.join("f"), left.clone()];
+        assert_eq!(
+            super::files(&both, &room.place()).map(|h| h.is_some()),
+            Err(Unkept::Inside(left.clone())),
+            "{}",
+            left.display()
+        );
+    }
+}
+
+/// A plain `ssh` call names paths of the other machine: the snapshot holds the folder it runs in, never a path here of
+/// the same name (lina#614).
+#[test]
+fn an_ssh_call_keeps_only_the_folder_it_runs_in() {
+    let room = Room::new();
+    fs::create_dir_all(room.home.join("src")).unwrap();
+    fs::write(room.home.join("src/a.rs"), "here").unwrap();
+    fs::write(room.home.join("list"), "old list").unwrap();
+    let home = room.home.display().to_string();
+    for text in [
+        "ssh box 'ls ~/list && rm -rf ~/src'".to_owned(),
+        format!("ssh me@box 'cat {home}/list'"),
+    ] {
+        let handle = room.kept(&text);
+        let roots: Vec<&Path> = handle.roots.iter().map(|r| r.path.as_path()).collect();
+        assert_eq!(roots, [room.work.as_path()], "{text}");
+    }
+    // A local path next to the call is still kept.
+    let handle = room.kept(&format!("ssh box 'ls' > {home}/list"));
+    assert!(
+        handle
+            .roots
+            .iter()
+            .any(|r| r.path == room.home.join("list")),
+        "{:?}",
+        handle.roots
     );
 }

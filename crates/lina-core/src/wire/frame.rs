@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::memory::sources;
+use crate::permissions::redact;
 
 /// Protocol version (both sides build from one tree, so nothing is negotiated).
 pub const VERSION: u32 = 1;
@@ -144,6 +146,31 @@ pub struct Open {
     /// Prefix count of stored lines belonging to ended turns (deterministically truncated).
     #[serde(skip_serializing_if = "is_zero")]
     pub ended_lines: usize,
+    /// What the subagents of a turn may spend (crate::talk::subagent).
+    pub subagents: Subagents,
+    /// The agents `task` offers beside the engine's own.
+    pub agents: Vec<Agent>,
+}
+
+/// The engine holds each as a hard stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Subagents {
+    /// How deep subagents nest: a subagent at this depth starts no subagent.
+    pub depth: u32,
+    /// How many subagents of a turn run at the same time; more wait their turn.
+    pub at_once: u32,
+    /// How many model requests one subagent may make.
+    pub answers: u32,
+    /// How many model requests all subagents of one turn may make together.
+    pub turn_requests: u32,
+}
+
+/// An agent `task` offers by name; its prompt is the role text of the subagent's block.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Agent {
+    pub name: String,
+    pub description: String,
+    pub prompt: String,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -201,6 +228,9 @@ pub struct Call {
     pub call: String,
     pub tool: String,
     pub arguments: Map<String, Value>,
+    /// A call of a subagent the `task` tool started, which the core holds to what a subagent may use.
+    #[serde(default)]
+    pub subagent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -218,6 +248,9 @@ pub struct Ask {
     pub tier: Tier,
     pub targets: Option<Vec<String>>,
     pub server: Option<String>,
+    /// Asked for a subagent the `task` tool started (crate::talk::subagent).
+    #[serde(default)]
+    pub subagent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -232,6 +265,15 @@ pub struct Usage {
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
     pub failed: bool,
+    #[serde(default)]
+    pub subagent: bool,
+}
+
+/// The first `count` texts of a mask are outside text from `source`: the core quotes them (lina#575).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Quote {
+    pub source: String,
+    pub count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -342,7 +384,18 @@ pub enum FromEngine {
     Rewrite { from: u64, lines: Vec<String>, size: u64 },
     ToolCall(Call),
     Ask(Ask),
-    Mask { id: String, texts: Vec<String> },
+    /// `quote` marks outside texts (lina#575). `files` are where the texts came from (a read's file, the files a
+    /// search shows), which the core reads itself into `held` before the session masks the texts (lina#297).
+    Mask {
+        id: String,
+        texts: Vec<String>,
+        #[serde(default)]
+        quote: Option<Quote>,
+        #[serde(default)]
+        files: Vec<PathBuf>,
+        #[serde(skip)]
+        held: redact::Held,
+    },
     Piece { answer: String, text: String },
     Usage(Usage),
     Read(Read),

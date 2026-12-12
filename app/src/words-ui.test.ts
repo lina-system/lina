@@ -294,8 +294,8 @@ describe("writeError and talkError mapping", () => {
       [400, JSON.stringify({ error: { message: "bad request", type: "invalid_request_error", param: "message", code: "invalid_value" } }), "bad request"],
     ];
     for (const [status, body, line] of TURNS) {
-      const source = new HttpSource({ fetch: (async () => new Response(body || null, { status })) as typeof fetch, token: () => "token-a" });
-      const result = await source.agentTalk("ag-x", { message: "가짜 메시지", after_this: false, images: [] });
+      const source = new HttpSource("web", { fetch: (async () => new Response(body || null, { status })) as typeof fetch, token: () => "token-a" });
+      const result = await source.agentTalk("ag-x", { parts: [{ type: "text", text: "가짜 메시지" }], after_this: false });
       if (result.ok) throw new Error("not refused");
       expect(talkError(result)).toBe(line);
     }

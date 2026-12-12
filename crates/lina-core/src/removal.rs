@@ -1,5 +1,6 @@
 //! Daily removal pass (docs/core/storage.md): prunes unreferenced S3 objects and staging folders after
-//! [`UNNAMED_FOR`], and scratch and work folders after [`SCRATCH_FOR`]. Never deletes from buckets or staging on partial read errors.
+//! [`UNNAMED_FOR`], scratch and work folders after [`SCRATCH_FOR`], and the files an engine's sessions keep under its home
+//! after [`ENGINE_SESSIONS_FOR`]. Never deletes from buckets or staging on partial read errors.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -12,13 +13,19 @@ use uuid::Uuid;
 use crate::forge::{self, Git};
 use crate::goals;
 use crate::large_files::{Bucket, LargeFiles, Sha256};
-use crate::permissions::keep;
+use crate::permissions::{keep, policy};
 use crate::store::{Store, StoreError};
 
 pub const UNNAMED_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const SCRATCH_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
+/// A conversation's files in the engine's home (a saved command output, a file written to `local://`) are there for
+/// following up within the day, and nothing in them is worth more than that. A file an engine left unmasked when it was
+/// killed mid-command is not kept longer either.
+pub const ENGINE_SESSIONS_FOR: Duration = Duration::from_secs(24 * 3600);
 pub const EVERY: Duration = Duration::from_secs(24 * 3600);
 const SCRATCH: [&str; 3] = ["tool-results", "scratch", keep::WORK];
+/// The folder of the engine's sessions under its home (`engine/lina/host.ts`).
+const ENGINE_SESSIONS: &str = "sessions";
 
 const ROWS: &str = "SELECT a.sha256, bool_or(r.state NOT IN ('rejected', 'cancelled')),
         extract(epoch FROM max(r.state_at))::bigint
@@ -28,6 +35,9 @@ const ROWS: &str = "SELECT a.sha256, bool_or(r.state NOT IN ('rejected', 'cancel
 const STAGED_RUNS: &str = "SELECT u.run_id, r.state, extract(epoch FROM r.state_at)::bigint,
         EXISTS (SELECT 1 FROM goals.artifacts a WHERE a.run_id = u.run_id AND a.commit IS NULL)
     FROM unnest($1::uuid[]) AS u(run_id) LEFT JOIN goals.runs r USING (run_id)";
+
+/// Row-level security hides every agent's messages from this role, so `talk.stored_files()` reads only the pointers.
+const STORED: &str = "SELECT sha256 FROM talk.stored_files()";
 
 type StagedRun = (String, i64, bool);
 
@@ -63,6 +73,7 @@ pub async fn pass(
     now: i64,
 ) {
     sweep_scratch(home, now).await;
+    sweep_engine_sessions(home, now).await;
     crate::permissions::decision::sweep(store, &home.join(crate::permissions::keep::FOLDER), now)
         .await;
     let Some(forge) = forge else { return };
@@ -70,15 +81,19 @@ pub async fn pass(
     let rows_res = match large_files {
         Some(lf) => {
             lf.begin_gc().await;
-            Some(rows(store).await)
+            Some((rows(store).await, stored_files(store).await))
         }
         None => None,
     };
     let named = read_forge(store, forge).await;
-    if let (Some(lf), Some(rows_res)) = (large_files, rows_res) {
+    if let (Some(lf), Some((rows_res, stored))) = (large_files, rows_res) {
         match rows_res {
             Ok(rows) => {
-                remove_objects(lf, Bucket::Files, named.files.clone(), &rows, now).await;
+                let files = named.files.clone().and_then(|mut files| {
+                    files.extend(stored?);
+                    Ok(files)
+                });
+                remove_objects(lf, Bucket::Files, files, &rows, now).await;
                 let brain = named.brain.as_ref().map_err(Clone::clone).and_then(|p| {
                     p.clone()
                         .ok_or_else(|| "the forge has no brain repository".to_owned())
@@ -166,6 +181,21 @@ async fn rows(store: &Store) -> Result<Rows, String> {
         }
     }
     Ok(rows)
+}
+
+async fn stored_files(store: &Store) -> Result<HashSet<Sha256>, String> {
+    let found = store
+        .shared(async |tx| Ok(tx.query(STORED, &[]).await?))
+        .await
+        .map_err(store_err)?;
+    found
+        .iter()
+        .map(|row| {
+            row.get::<_, String>(0)
+                .parse()
+                .map_err(|_| "a message names a file by something that is not a sha256".to_owned())
+        })
+        .collect()
 }
 
 async fn remove_objects(
@@ -294,6 +324,50 @@ async fn sweep_scratch(home: &Path, now: i64) {
     .await;
     if let Err(error) = swept {
         eprintln!("lina-core: sweeping the scratch folders: {error}");
+    }
+}
+
+async fn sweep_engine_sessions(home: &Path, now: i64) {
+    let folder = home.join(policy::ENGINE).join(ENGINE_SESSIONS);
+    let swept = tokio::task::spawn_blocking(move || {
+        let limit = now - ENGINE_SESSIONS_FOR.as_secs().cast_signed();
+        for session in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            sweep_files(&session.path(), limit);
+        }
+    })
+    .await;
+    if let Err(error) = swept {
+        eprintln!("lina-core: sweeping the engine's session folders: {error}");
+    }
+}
+
+/// Removes each file under `folder` last written at or before `limit`, one log line each, and then each folder that is
+/// left empty and had nothing written in it since `limit`, so a folder an engine has just made is never taken from it.
+fn sweep_files(folder: &Path, limit: i64) {
+    let Ok(newest) = last_write(folder) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            sweep_files(&path, limit);
+        } else if last_write(&path).is_ok_and(|at| at <= limit) {
+            match fs::remove_file(&path) {
+                Ok(()) => eprintln!(
+                    "lina-core: removed {}, a file of an engine session last written more than {} hours ago",
+                    path.display(),
+                    ENGINE_SESSIONS_FOR.as_secs() / 3600
+                ),
+                Err(error) => eprintln!("lina-core: removing {}: {error}", path.display()),
+            }
+        }
+    }
+    // An error here means the folder still holds a file, or an engine wrote in it since the pass began.
+    if newest <= limit {
+        let _ = fs::remove_dir(folder);
     }
 }
 

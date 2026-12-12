@@ -29,7 +29,6 @@ pub mod run_after;
 pub mod run_result;
 pub mod run_skills;
 pub(crate) mod session;
-pub(crate) mod subagent;
 pub mod tick;
 mod todo;
 pub mod verify;
@@ -49,7 +48,7 @@ pub use artifact::{
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after,
 };
-pub use drive::show_held;
+pub use drive::{go_ahead, show_held};
 pub use goal::{
     AreaSet, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add, goal_area,
     goal_area_by_person, goal_done, goal_done_by_person, goal_folders, goal_open, goal_rename,
@@ -58,27 +57,28 @@ pub use goal::{
 pub use node::{
     Ask, Asked, Facts, FailingTool, Failure, FailureKind, Gpu, Grant, INVITE_LIFE, Os, Permissions,
     invite_code, machine_ask, machine_ask_end, machine_by_token, machine_invite, machine_join,
-    machine_remove, machine_seen, machine_tools,
+    machine_remove, machine_seen, machine_tools, own_hosts,
 };
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
 pub use read::{
     Agent, Filter, Item, Machine, Person, Reading, Stand, Told, agent_served, agents, item, items,
-    machines, person, stand, todo_keeper, todo_told, todos_raised,
+    machines, person, stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
 pub use routine::{
     Automation, Due, Fire, Fired, Job, JobDue, Move, RoutineChange, automation, automations,
     job_fire, jobs_due, routine_fire, routine_move, routine_run, routine_set, routines_due,
 };
 pub use run::{
-    Check, Claimed, End, Lapsed, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel_silent,
+    Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel_silent,
     run_check, run_claim, run_claim_without_skills, run_end, run_lost, run_note, run_notes_hand,
-    run_queue, run_renew, run_start, run_take, run_unjoined, run_unstarted, run_verdict, run_waits,
-    runs_lapsed, runs_with_skills, task_needs_set,
+    run_queue, run_renew, run_take, run_unjoined, run_unstarted, run_verdict, run_waits,
+    runs_with_skills, task_needs_set,
 };
 pub use todo::{
-    Answer, Answered, EndedBy, Held, NewTodo, OpenedBy, Reopened, Revision, Same, Source,
-    goal_busy, todo_answer, todo_approval, todo_ask_again, todo_close, todo_held, todo_line,
-    todo_open, todo_release, todo_reopen, todo_revise, todo_same, todo_show, todos_due, todos_idle,
+    Answer, Answered, EndedBy, Ending, Held, NewTodo, OpenedBy, Reopened, Revision, Same, Source,
+    goal_busy, question_wait, todo_answer, todo_approval, todo_ask_again, todo_close, todo_default,
+    todo_held, todo_line, todo_open, todo_release, todo_reopen, todo_revise, todo_same, todo_show,
+    todo_wait, todos_default_due, todos_due, todos_idle, went_ahead,
 };
 
 macro_rules! id_types {

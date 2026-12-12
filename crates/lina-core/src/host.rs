@@ -4,8 +4,8 @@
 //! (crate::serve::items). An approval given there is a stored grant (crate::permissions::ask::grant) that lets the call through
 //! once when it comes again.
 //!
-//! Before a command it lets run deletes or writes over files, the core keeps a copy and writes a decision row whose
-//! undo handle names it (crate::permissions::keep, crate::permissions::decision). When the call's result line comes,
+//! Before a command it lets run deletes or writes over files, or a file tool writes an instruction file or a file in
+//! `.git` or `.ssh`, the core keeps a copy and writes a decision row whose undo handle names it (crate::permissions::keep, crate::permissions::decision). When the call's result line comes,
 //! the row records how the kept paths looked then, which an undo compares with.
 //!
 //! Each host tool call, and each call of the engine's own tools that became a card, has a row of `talk.tool_calls`
@@ -26,8 +26,10 @@ use crate::permissions::ask::{Question, act_key, grant};
 use crate::permissions::decision;
 use crate::permissions::floor;
 use crate::permissions::keep::{self, Place, Unkept};
-use crate::permissions::policy::{self, Roots, Rule, command};
+use crate::permissions::policy::{self, Roots, Rule, command, write};
+use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
+use crate::talk::subagent;
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
 use crate::wire::landlock;
@@ -95,6 +97,11 @@ impl Host<'_> {
     /// The `tool_result` of a host tool call: its result object as JSON, and whether it has a top-level `error`.
     /// The call's row is stored before the tool runs, which a secret use needs, and is done after its result.
     pub async fn tool_call(&self, call: &Call) -> (String, bool) {
+        if call.subagent {
+            let result = self.subagent_answer(call).await;
+            let is_error = result.get("error").is_some();
+            return (self.tools.fit(&call.tool, result.to_string()), is_error);
+        }
         let staged = self
             .scoped(async |tx| {
                 tx.execute(
@@ -181,32 +188,76 @@ impl Host<'_> {
         if (landlock::available() && self.scratch.is_some()) || command::scope::read_only(text) {
             return Ok(());
         }
-        let kept_in = self.home.join(keep::FOLDER);
-        let (owned, workdir, scratch, store) = (
-            text.to_owned(),
+        let owned = text.to_owned();
+        let made = self.kept(move |place| keep::command(&owned, place)).await;
+        self.record(call, text, &command::asked_codes(text), made)
+            .await
+    }
+
+    /// Keeps the files a call of a file tool writes over and writes its decision row (lina#613). The hold of a terminal
+    /// does not reach a file tool, so it keeps them on every machine.
+    async fn keep_files(&self, call: &str, tool: &str, targets: &[String]) -> Result<(), Unkept> {
+        let paths: Vec<PathBuf> = targets.iter().map(PathBuf::from).collect();
+        // Unlike a command's, a kept file write runs with no card only on a copy, so one with nothing to keep asks.
+        let made = self
+            .kept(move |place| keep::files(&paths, place))
+            .await
+            .and_then(|h| {
+                h.map(Some)
+                    .ok_or_else(|| Unkept::Failed("nothing it writes could be kept".into()))
+            });
+        let mut rules: Vec<&str> = targets
+            .iter()
+            .filter_map(|t| match write::gate(t, Some(&self.workdir)) {
+                Some(write::Gate::Kept(why)) => Some(why),
+                _ => None,
+            })
+            .collect();
+        rules.dedup();
+        let shown: Vec<String> = targets
+            .iter()
+            .map(|t| redact::file_content(t, false))
+            .collect();
+        self.record(call, &format!("{tool} {}", shown.join(" ")), &rules, made)
+            .await
+    }
+
+    async fn kept(
+        &self,
+        take: impl FnOnce(&Place) -> Result<Option<keep::Handle>, Unkept> + Send + 'static,
+    ) -> Result<Option<keep::Handle>, Unkept> {
+        let (workdir, scratch, store) = (
             self.workdir.clone(),
             self.scratch.clone(),
-            kept_in.clone(),
+            self.home.join(keep::FOLDER),
         );
-        let made = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let home = std::env::home_dir();
-            let place = Place {
+            take(&Place {
                 workdir: &workdir,
                 home: home.as_deref(),
                 scratch: scratch.as_deref(),
                 kept: &store,
-            };
-            keep::command(&owned, &place)
+            })
         })
         .await
-        .unwrap_or_else(|e| Err(Unkept::Failed(e.to_string())));
+        .unwrap_or_else(|e| Err(Unkept::Failed(e.to_string())))
+    }
+
+    /// Writes the decision row of a kept snapshot, to be settled when the call's result comes.
+    async fn record(
+        &self,
+        call: &str,
+        what: &str,
+        rules: &[&str],
+        made: Result<Option<keep::Handle>, Unkept>,
+    ) -> Result<(), Unkept> {
         let Some(handle) = made? else {
             return Ok(());
         };
-        let rules = command::asked_codes(text);
         match self
             .scoped(async |tx| {
-                decision::kept(tx, self.agent, self.conversation, text, &rules, &handle).await
+                decision::kept(tx, self.agent, self.conversation, what, rules, &handle).await
             })
             .await
         {
@@ -223,7 +274,7 @@ impl Host<'_> {
             }
             Err(error) => {
                 report(&error);
-                keep::discard(&kept_in, &handle);
+                keep::discard(&self.home.join(keep::FOLDER), &handle);
                 Err(Unkept::Failed(
                     "its decision row could not be written".into(),
                 ))
@@ -234,11 +285,28 @@ impl Host<'_> {
     /// The verdict on a call of the engine's own tools, by the rule table (crate::permissions::policy::rule), or on a call of an MCP
     /// server's tool, by the server's trust (crate::permissions::policy::served).
     pub async fn ask(&self, ask: &Ask) -> Verdict {
+        // Only a command over `ssh` needs to know the person's own machines (lina#614).
+        let over_ssh = (ask.server.is_none() && ask.tool == "bash")
+            .then(|| ask.arguments.get("command").and_then(Value::as_str))
+            .flatten()
+            .and_then(command::ssh_host);
+        let own = match over_ssh {
+            Some(_) => self
+                .store
+                .shared(async |tx| crate::goals::own_hosts(tx).await)
+                .await
+                .unwrap_or_else(|error| {
+                    report(&error);
+                    Vec::new()
+                }),
+            None => Vec::new(),
+        };
         let roots = Roots {
             workdir: &self.workdir,
             home: &self.home,
             scratch: self.scratch.as_deref(),
             role: &self.role,
+            own: &own,
         };
         let rule = match &ask.server {
             Some(server) => policy::served(ask, server, &self.servers),
@@ -269,10 +337,19 @@ impl Host<'_> {
                 return Verdict::Block { reason };
             }
             Rule::Card(question) => Some(question),
-            Rule::Keep(question) => match text {
-                Some(text) if self.keep(&ask.call, text).await.is_ok() => return Verdict::Allow,
-                _ => Some(question),
-            },
+            Rule::Keep(question) => {
+                let kept = match text {
+                    Some(text) => self.keep(&ask.call, text).await,
+                    None => {
+                        let targets = ask.targets.as_deref().unwrap_or_default();
+                        self.keep_files(&ask.call, &ask.tool, targets).await
+                    }
+                };
+                if kept.is_ok() {
+                    return Verdict::Allow;
+                }
+                Some(question)
+            }
         };
         let Some(text) = text else {
             return match question {
@@ -315,6 +392,19 @@ impl Host<'_> {
                     reason: UNKEPT.to_owned(),
                 }
             }
+        }
+    }
+
+    /// A subagent's call has no row: its lines are not the conversation's, and its call ids are not unique in it. Its
+    /// tool is one a subagent may use, checked here whether or not the engine asked first, and it asks the person nothing.
+    async fn subagent_answer(&self, call: &Call) -> Value {
+        if !subagent::TOOLS.contains(&call.tool.as_str()) {
+            return json!({"error": subagent::NOT_AVAILABLE});
+        }
+        let arguments = Value::Object(call.arguments.clone());
+        match self.tools.question(&call.tool, &arguments) {
+            None => self.tools.run(&call.tool, &arguments, &call.call).await,
+            Some(_) => json!({"error": subagent::NO_QUESTION}),
         }
     }
 
@@ -378,7 +468,6 @@ impl Host<'_> {
     ) -> Result<bool, StoreError> {
         let version = content_version(name, arguments);
         let summary = question.asked().what;
-        let lasting = policy::lasting_keys(question);
         let command = (name == "bash")
             .then(|| arguments["command"].as_str())
             .flatten();
@@ -390,9 +479,6 @@ impl Host<'_> {
                 .collect(),
         };
         self.scoped(async |tx| {
-            if !lasting.is_empty() && grant::lasts(tx, self.conversation, &lasting).await? {
-                return Ok(true);
-            }
             if grant::take(tx, self.conversation, &version, &summary).await? {
                 return Ok(true);
             }

@@ -7,7 +7,7 @@ import type { Source } from "./data/source";
 import { readSse, SseParser, type SseFrame } from "./data/sse";
 import { LIST_ROUTES, SLOW_ROUTES, Store } from "./data/store";
 import { STORED_FORMAT, storedCopy, storedKey, type StoredCopy } from "./data/stored";
-import { AGENT_REPLY_DELTAS, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
+import { AGENT_REPLY_DELTAS, FIXTURE_REFERENCE, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { headerToken } from "./data/token";
 import { openGate, settle } from "./test/helpers";
 import { APP_BUILD, APP_VERSION } from "./version";
@@ -47,7 +47,7 @@ describe("HttpSource, SyntheticSource and Store", () => {
       if ((init?.headers as Record<string, string>)["If-None-Match"] === '"v1"') return new Response(null, { status: 304 });
       return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { ETag: '"v1"' } });
     }) as typeof fetch;
-    const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
+    const source = new HttpSource("web", { fetch: fetchImpl, token: () => "token-a" });
     expect((await source.read("items")).kind).toBe("data");
     expect((await source.read("items")).kind).toBe("unchanged");
     await Promise.all([source.read("items", "final:50"), source.read("item", "a b"), source.read("agents"), source.read("reports", "k-101")]);
@@ -57,9 +57,9 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(calls[1].headers["If-None-Match"]).toBe('"v1"');
     expect(calls[2].headers["If-None-Match"]).toBeUndefined();
 
-    const offline = new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch });
+    const offline = new HttpSource("web", { fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch });
     expect(await offline.read("items")).toMatchObject({ kind: "failed", offline: true });
-    const failing = new HttpSource({ fetch: (async (url: string) => new Response("{}", { status: url.endsWith("/agents") ? 500 : url.endsWith("/notices") ? 401 : 404 })) as typeof fetch });
+    const failing = new HttpSource("web", { fetch: (async (url: string) => new Response("{}", { status: url.endsWith("/agents") ? 500 : url.endsWith("/notices") ? 401 : 404 })) as typeof fetch });
     expect(await failing.read("agents")).toMatchObject({ kind: "failed", offline: false });
     expect(await failing.read("notices")).toMatchObject({ kind: "failed", denied: true });
     expect(await failing.read("item", "gone")).toMatchObject({ kind: "missing" });
@@ -104,7 +104,7 @@ describe("HttpSource, SyntheticSource and Store", () => {
 
   test("answer and addItem HTTP writes, status errors, and synthetic validation", async () => {
     const ansRec = recordingFetch(() => new Response(JSON.stringify({ items: [] }), { status: 200 }));
-    const src = new HttpSource({ fetch: ansRec.fetchImpl, token: () => "token-a" });
+    const src = new HttpSource("web", { fetch: ansRec.fetchImpl, token: () => "token-a" });
     expect(await src.answer("T 2", { option: "금요일 오후" })).toEqual({ ok: true, data: { items: [] } });
     await src.answer("T2", { text: "네" });
     await src.answer("T2", { rest: "as_recommended" });
@@ -115,20 +115,20 @@ describe("HttpSource, SyntheticSource and Store", () => {
     ]);
     expect(ansRec.calls.every((c) => c.headers["X-Lina-Token"] === "token-a" && c.headers["Content-Type"] === "application/json")).toBe(true);
 
-    expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "not_waiting", message: "no open decision" } }), { status: 409 })).fetchImpl }).answer("T4", { text: "네" })).toEqual({ ok: false, status: 409, detail: "no open decision", code: "not_waiting" });
-    expect(await new HttpSource({ fetch: recordingFetch(() => new Response("oops", { status: 500 })).fetchImpl }).answer("T4", { text: "네" })).toEqual({ ok: false, status: 500, detail: null, code: null });
-    expect(await new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch }).answer("T4", { text: "네" })).toEqual({ ok: false, status: 0, detail: null });
+    expect(await new HttpSource("web", { fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "not_waiting", message: "no open decision" } }), { status: 409 })).fetchImpl }).answer("T4", { text: "네" })).toEqual({ ok: false, status: 409, detail: "no open decision", code: "not_waiting" });
+    expect(await new HttpSource("web", { fetch: recordingFetch(() => new Response("oops", { status: 500 })).fetchImpl }).answer("T4", { text: "네" })).toEqual({ ok: false, status: 500, detail: null, code: null });
+    expect(await new HttpSource("web", { fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch }).answer("T4", { text: "네" })).toEqual({ ok: false, status: 0, detail: null });
 
     const row = { id: "T40", kind: "todo", title: "영수증 정리", state: "waiting", detail: [], since: 1, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: "2026-12-01" };
     const addRec = recordingFetch(() => new Response(JSON.stringify(row), { status: 201 }));
-    const addSrc = new HttpSource({ fetch: addRec.fetchImpl, token: () => "token-a" });
+    const addSrc = new HttpSource("web", { fetch: addRec.fetchImpl, token: () => "token-a" });
     expect(await addSrc.addItem({ agent: "ag-1", text: "영수증 정리", due: "2026-12-01" })).toEqual({ ok: true, data: row });
     await addSrc.addItem({ agent: "ag-1", text: "전화하기", due: null });
     expect(addRec.calls.map((c) => [c.method, c.url, c.body, c.headers["X-Lina-Token"]])).toEqual([
       ["POST", "/api/lina/goals/items", { agent: "ag-1", text: "영수증 정리", due: "2026-12-01" }, "token-a"],
       ["POST", "/api/lina/goals/items", { agent: "ag-1", text: "전화하기", due: null }, "token-a"],
     ]);
-    expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "bad_request", message: "text is required" } }), { status: 400 })).fetchImpl }).addItem({ agent: "ag-1", text: "", due: null })).toEqual({ ok: false, status: 400, detail: "text is required", code: "bad_request" });
+    expect(await new HttpSource("web", { fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "bad_request", message: "text is required" } }), { status: 400 })).fetchImpl }).addItem({ agent: "ag-1", text: "", due: null })).toEqual({ ok: false, status: 400, detail: "text is required", code: "bad_request" });
 
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
     try {
@@ -167,7 +167,7 @@ describe("HttpSource, SyntheticSource and Store", () => {
 
   test("a device sign-in names the tool in its body, and the synthetic node refuses a tool it does not report", async () => {
     const rec = recordingFetch(() => new Response(JSON.stringify({ ok: true, device: "box", action: "sign-in", state: "started" }), { status: 202 }));
-    await new HttpSource({ fetch: rec.fetchImpl }).signInDevice("box 1", "codex");
+    await new HttpSource("web", { fetch: rec.fetchImpl }).signInDevice("box 1", "codex");
     expect(rec.calls.map((c) => [c.method, c.url, c.body])).toEqual([["POST", `${BOARD_BASE}/nodes/box%201/sign-in`, { tool: "codex" }]]);
 
     const syn = new SyntheticSource();
@@ -184,7 +184,7 @@ describe("HttpSource, SyntheticSource and Store", () => {
         vi.setSystemTime(new Date("2026-03-02T09:00:00Z"));
         const source = new SyntheticSource();
         const row = source.scene.rows.find((each) => each.id === "k-101")!;
-        const result = await source.talk("k-101", { message: "  입력 폼 봐 주세요  ", after_this: false, images: [] });
+        const result = await source.talk("k-101", { parts: [{ type: "text", text: "  입력 폼 봐 주세요  " }], after_this: false });
         if (!result.ok) throw new Error("refused");
         const seen: AgentTalkEvent[] = [];
         const reading = (async () => { for await (const event of result.events) seen.push(event); })();
@@ -212,15 +212,15 @@ describe("HttpSource, SyntheticSource and Store", () => {
       [new SyntheticSource(), "T404", "안녕", 404, "unknown_item"],
       [new SyntheticSource(), "k-101", "   ", 400, "empty_message"],
       [new SyntheticSource(), "k-101", "가".repeat(4001), 413, "message_too_long"],
-    ] as const) expect(await source.talk(id, { message, after_this: false, images: [] })).toMatchObject({ ok: false, status, code });
+    ] as const) expect(await source.talk(id, { parts: [{ type: "text", text: message }], after_this: false })).toMatchObject({ ok: false, status, code });
     const busy = chooseSource({ search: "?source=synthetic&talk=busy" });
     expect(busy instanceof SyntheticSource).toBe(true);
-    expect(await busy.talk("k-101", { message: "안녕", after_this: false, images: [] })).toMatchObject({ ok: false, status: 429, code: null });
+    expect(await busy.talk("k-101", { parts: [{ type: "text", text: "안녕" }], after_this: false })).toMatchObject({ ok: false, status: 429, code: null });
 
     const stream = 'event: talk.started\r\ndata: {"agent":"a","session_id":"s"}\r\n\r\n: keepalive\r\n\r\nevent: assistant.delta\r\ndata: {"session_id":"s","run_id":"r","seq":1,"ts":1,"message_id":"m","delta":"안녕"}\r\n\r\n';
     const bytes = new TextEncoder().encode(stream);
     const calls: { url: string; init: RequestInit }[] = [];
-    const http = new HttpSource({
+    const http = new HttpSource("web", {
       fetch: (async (url: string, init: RequestInit) => {
         calls.push({ url, init });
         if (url.includes("busy")) return new Response("gateway busy", { status: 429 });
@@ -231,7 +231,7 @@ describe("HttpSource, SyntheticSource and Store", () => {
       }) as typeof fetch,
       token: () => "token-a",
     });
-    const res = await http.talk("T1", { message: "안녕", after_this: false, images: [] });
+    const res = await http.talk("T1", { parts: [{ type: "text", text: "안녕" }], after_this: false });
     if (!res.ok) throw new Error("refused");
     const events: AgentTalkEvent[] = [];
     for await (const e of res.events) events.push(e);
@@ -239,22 +239,104 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(events[1].event === "assistant.delta" && events[1].data.delta).toBe("안녕");
     expect(calls[0].url).toBe("/api/lina/goals/items/T1/talk");
     expect(calls[0].init.method).toBe("POST");
-    expect(calls[0].init.body).toBe('{"message":"안녕","after_this":false,"images":[]}');
+    expect(calls[0].init.body).toBe('{"parts":[{"type":"text","text":"안녕"}],"after_this":false}');
     expect((calls[0].init.headers as Record<string, string>)["X-Lina-Token"]).toBe("token-a");
     expect((calls[0].init.headers as Record<string, string>).Accept).toBe("text/event-stream");
-    expect(await http.talk("busy", { message: "안녕", after_this: false, images: [] })).toEqual({ ok: false, status: 429, code: null, message: null });
-    expect(await http.talk("none", { message: "안녕", after_this: false, images: [] })).toEqual({ ok: false, status: 409, code: "no_owning_agent", message: "x" });
+    expect(await http.talk("busy", { parts: [{ type: "text", text: "안녕" }], after_this: false })).toEqual({ ok: false, status: 429, code: null, message: null });
+    expect(await http.talk("none", { parts: [{ type: "text", text: "안녕" }], after_this: false })).toEqual({ ok: false, status: 409, code: "no_owning_agent", message: "x" });
     expect(await http.stopAgentTalk("ag-1")).toEqual({ ok: true, data: null });
     expect(calls.at(-1)?.url).toBe("/api/lina/agents/ag-1/talk/stop");
     expect(calls.at(-1)?.init.method).toBe("POST");
     expect(calls.at(-1)?.init.body).toBeUndefined();
   });
 
+  test("a source names its client once: the header goes out on talk, agentTalk, answer, addItem and rename, and the parts body on talk and agentTalk", async () => {
+    const events = () => new Response(new ReadableStream<Uint8Array>({ start(c) { c.close(); } }), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    const body = { parts: [{ type: "text" as const, text: "하나" }, { type: "text" as const, text: "둘" }], after_this: true };
+    const web = recordingFetch(() => events());
+    const asWeb = new HttpSource("web", { fetch: web.fetchImpl, token: () => "token-a" });
+    await asWeb.agentTalk("ag-1", body);
+    await asWeb.talk("T1", body);
+    expect(web.calls.map((c) => [c.url, c.headers["X-Lina-Client"], c.body])).toEqual([
+      ["/api/lina/agents/ag-1/talk", "web", body],
+      ["/api/lina/goals/items/T1/talk", "web", body],
+    ]);
+
+    const answered = recordingFetch(() => new Response(JSON.stringify({ items: [] }), { status: 200 }));
+    await new HttpSource("web", { fetch: answered.fetchImpl }).answer("T2", { text: "네" });
+    await new HttpSource("glasses", { fetch: answered.fetchImpl }).answer("T2", { option: "화요일" });
+    expect(answered.calls.map((c) => c.headers["X-Lina-Client"])).toEqual(["web", "glasses"]);
+
+    const typed = recordingFetch(() => new Response(JSON.stringify({}), { status: 200 }));
+    await new HttpSource("glasses", { fetch: typed.fetchImpl }).addItem({ agent: "ag-1", text: "전화하기", due: null });
+    await new HttpSource("mobile", { fetch: typed.fetchImpl }).rename("G1", { title: "새 제목" });
+    expect(typed.calls.map((c) => [c.url, c.headers["X-Lina-Client"]])).toEqual([
+      ["/api/lina/goals/items", "glasses"],
+      ["/api/lina/goals/items/G1/title", "mobile"],
+    ]);
+  });
+
+  test("a talk body keeps its message id on both routes, and a request that gets no answer reads as status 0", async () => {
+    const id = "0b9d1f8e-6a52-4c1e-9d3b-7f2a4c5e8b10", body = { parts: [{ type: "text" as const, text: "하나" }], after_this: false, id };
+    const sent = recordingFetch(() => new Response(new ReadableStream<Uint8Array>({ start(c) { c.close(); } }), { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+    const http = new HttpSource("web", { fetch: sent.fetchImpl, token: () => "token-a" });
+    await http.agentTalk("ag-1", body);
+    await http.talk("T1", body);
+    expect(sent.calls.map((c) => [c.url, (c.body as { id?: string }).id])).toEqual([["/api/lina/agents/ag-1/talk", id], ["/api/lina/goals/items/T1/talk", id]]);
+
+    const dropped = new HttpSource("web", { fetch: (async () => { throw new TypeError("network"); }) as typeof fetch, token: () => "token-a" });
+    expect(await dropped.agentTalk("ag-1", body)).toEqual({ ok: false, status: 0, code: null });
+    const taken = new HttpSource("web", { fetch: (async () => new Response(JSON.stringify({ error: { code: "id_in_use", message: "x" } }), { status: 409 })) as typeof fetch, token: () => "token-a" });
+    expect(await taken.agentTalk("ag-1", body)).toMatchObject({ ok: false, status: 409, code: "id_in_use" });
+  });
+
+  test("the synthetic core posts nothing for an id it already took: it answers duplicate with the first message id, and refuses an id of another agent or a bad one", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const source = new SyntheticSource(), id = "0b9d1f8e-6a52-4c1e-9d3b-7f2a4c5e8b10", body = { parts: [{ type: "text" as const, text: "한 번만" }], after_this: false, id };
+      const frames = async (result: Awaited<ReturnType<SyntheticSource["agentTalk"]>>) => {
+        if (!result.ok) throw new Error("refused");
+        const seen: AgentTalkEvent[] = [];
+        const reading = (async () => { for await (const event of result.events) seen.push(event); })();
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 20);
+        await reading;
+        return seen;
+      };
+      const first = await frames(await source.agentTalk("ag-1", body));
+      const firstId = first[0].event === "talk.started" ? first[0].data.message_id : undefined;
+      const again = await frames(await source.agentTalk("ag-1", body));
+      expect(again.map((event) => event.event)).toEqual(["talk.started", "done"]);
+      expect(again[0]).toMatchObject({ data: { agent: "ag-1", message_id: firstId, delivery: "duplicate" } });
+      const kept = (await source.agentTalkHistory("ag-1"));
+      expect(kept.kind === "data" && kept.data.messages.filter((m) => m.role === "user" && m.text === "한 번만").map((m) => m.id)).toEqual([firstId]);
+
+      expect(await source.agentTalk("ag-2", body)).toMatchObject({ ok: false, status: 409, code: "id_in_use" });
+      expect(await source.agentTalk("ag-1", { ...body, id: "not-a-uuid" })).toMatchObject({ ok: false, status: 400, code: "invalid_talk_body" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("the synthetic core reads a message's text parts joined by a blank line", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const result = await new SyntheticSource().agentTalk("ag-1", { parts: [{ type: "text", text: "  하나" }, { type: "text", text: "둘  " }], after_this: false });
+      if (!result.ok) throw new Error("refused");
+      const seen: AgentTalkEvent[] = [];
+      const reading = (async () => { for await (const event of result.events) seen.push(event); })();
+      await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 20);
+      await reading;
+      expect(seen.find((e) => e.event === "run.started")?.data).toMatchObject({ user_message: { role: "user", content: "하나\n\n둘" } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("settings HTTP + synthetic patches, rollbacks, models view and ensure healing", async () => {
     const written = { ok: true, changes: [{ path: "devices.nodes.machine-a.cap", from: 1, to: 2 }], revision: { id: "r4", at: 1, base: "r3", by: { kind: "app", principal: "owner", device: "laptop-a" } } };
     let tag = '"r3-aaa"';
     const rec = recordingFetch(() => (rec.calls.at(-1)?.method === "GET" ? new Response(JSON.stringify({ settings: {} }), { status: 200, headers: { ETag: tag } }) : new Response(JSON.stringify(written), { status: 200 })));
-    const http = new HttpSource({ fetch: rec.fetchImpl, token: () => "token-a" });
+    const http = new HttpSource("web", { fetch: rec.fetchImpl, token: () => "token-a" });
     await http.read("settings");
     const patch = { devices: { nodes: { "machine-a": { cap: 2, fast: null } } } };
     expect(await http.patchSettings(patch, "r3")).toEqual({ ok: true, data: written });
@@ -269,12 +351,12 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(rec.calls[2]).toMatchObject({ method: "GET", url: "/api/lina/settings", headers: { "If-None-Match": '"r3-aaa"' } });
 
     const sUrls = recordingFetch(() => new Response("{}", { status: 200 }));
-    const sSrc = new HttpSource({ fetch: sUrls.fetchImpl });
+    const sSrc = new HttpSource("web", { fetch: sUrls.fetchImpl });
     await Promise.all([sSrc.read("settingsHistory", "5"), sSrc.read("settingsHistory"), sSrc.read("settingsModels")]);
     expect(sUrls.calls.map((c) => c.url)).toEqual(["/api/lina/settings/history?limit=5", "/api/lina/settings/history?limit=5", "/api/lina/settings/models"]);
 
-    expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "stale", message: "the settings changed since you read them (now r5): read again" } }), { status: 412 })).fetchImpl }).patchSettings({ worker: { default_runner: "codex" } }, "r4")).toEqual({ ok: false, status: 412, detail: "the settings changed since you read them (now r5): read again", code: "stale" });
-    expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "invalid", message: "worker.default_runner: runner 'claude' is off" } }), { status: 422 })).fetchImpl }).rollbackSettings("r4")).toEqual({ ok: false, status: 422, detail: "worker.default_runner: runner 'claude' is off", code: "invalid" });
+    expect(await new HttpSource("web", { fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "stale", message: "the settings changed since you read them (now r5): read again" } }), { status: 412 })).fetchImpl }).patchSettings({ worker: { default_runner: "codex" } }, "r4")).toEqual({ ok: false, status: 412, detail: "the settings changed since you read them (now r5): read again", code: "stale" });
+    expect(await new HttpSource("web", { fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "invalid", message: "worker.default_runner: runner 'claude' is off" } }), { status: 422 })).fetchImpl }).rollbackSettings("r4")).toEqual({ ok: false, status: 422, detail: "worker.default_runner: runner 'claude' is off", code: "invalid" });
 
     const syn = new SyntheticSource();
     expect(await syn.patchSettings({ worker: { default_runner: "codex" } }, "r3")).toMatchObject({ ok: false, status: 428 });
@@ -376,24 +458,24 @@ describe("HttpSource, SyntheticSource and Store", () => {
     const revoked = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     try {
       const r1 = recordingFetch(png);
-      const img = await new HttpSource({ fetch: r1.fetchImpl, token: () => "token-a" }).reportImage("rep_5e1f0a7c2b90", 2);
+      const img = await new HttpSource("web", { fetch: r1.fetchImpl, token: () => "token-a" }).reportImage("rep_5e1f0a7c2b90", 2);
       expect(r1.calls.map(({ url, headers, credentials }) => ({ url, headers, credentials }))).toEqual([{ url: "/reports/rep_5e1f0a7c2b90/images/2", headers: { Accept: "image/*", "X-Lina-Token": "token-a" }, credentials: "same-origin" }]);
       expect(img).toMatchObject({ ok: true, url: "blob:report-image-1" });
       if (img.ok) img.release();
       expect(revoked).toHaveBeenCalledWith("blob:report-image-1");
 
       const r2 = recordingFetch(png);
-      expect(await new HttpSource({ fetch: r2.fetchImpl, token: () => "token-a" }).picture(`${BOARD_BASE}/person/avatar`)).toMatchObject({ ok: true, url: "blob:person-picture" });
+      expect(await new HttpSource("web", { fetch: r2.fetchImpl, token: () => "token-a" }).picture(`${BOARD_BASE}/person/avatar`)).toMatchObject({ ok: true, url: "blob:person-picture" });
       expect(r2.calls[0].headers).toEqual({ Accept: "image/*", "X-Lina-Token": "token-a" });
       expect(r2.calls[0].credentials).toBe("same-origin");
 
       const gated = recordingFetch(png);
-      expect(await new HttpSource({ fetch: gated.fetchImpl }).reportImage("rep_5e1f0a7c2b90", 0)).toMatchObject({ ok: true, url: "blob:report-image-2" });
+      expect(await new HttpSource("web", { fetch: gated.fetchImpl }).reportImage("rep_5e1f0a7c2b90", 0)).toMatchObject({ ok: true, url: "blob:report-image-2" });
       expect(gated.calls[0].headers).toEqual({ Accept: "image/*" });
       expect(gated.calls[0].credentials).toBe("same-origin");
-      expect(await new HttpSource({ fetch: recordingFetch(() => new Response("<html>sign in</html>", { status: 200, headers: { "Content-Type": "text/html" } })).fetchImpl }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 401 });
-      expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401 })).fetchImpl, token: () => "stale" }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 401 });
-      expect(await new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 0 });
+      expect(await new HttpSource("web", { fetch: recordingFetch(() => new Response("<html>sign in</html>", { status: 200, headers: { "Content-Type": "text/html" } })).fetchImpl }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 401 });
+      expect(await new HttpSource("web", { fetch: recordingFetch(() => new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401 })).fetchImpl, token: () => "stale" }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 401 });
+      expect(await new HttpSource("web", { fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 0 });
       expect(created).toHaveBeenCalledTimes(3);
     } finally {
       created.mockRestore();
@@ -491,7 +573,7 @@ describe("stored copy", () => {
   }
 
   function copyIn(storage: ReturnType<typeof memory>, app = "test-1", workOnly?: boolean): StoredCopy {
-    const copy = storedCopy(new HttpSource({ fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), { storage: () => storage, origin: ORIGIN, app, workOnly });
+    const copy = storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), { storage: () => storage, origin: ORIGIN, app, workOnly });
     if (!copy) throw new Error("expected copy");
     return copy;
   }
@@ -594,7 +676,7 @@ describe("stored copy", () => {
     storage.items.set(KEY, JSON.stringify({ ...kept(storage), app: `${APP_VERSION}+0000000000000000000000000000000000000000` }));
     const sBuild = new SyntheticSource({ scene: first.scene });
     const nBuild = askedRoutes(sBuild);
-    const pBuild = await openStored(sBuild, storedCopy(new HttpSource({ fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), { storage: () => storage, origin: ORIGIN }));
+    const pBuild = await openStored(sBuild, storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), { storage: () => storage, origin: ORIGIN }));
     expect(pBuild.drawn).toEqual({ version: 0, items: false });
     expect(nBuild.slice(0, 3)).toEqual(LISTS);
     expect(kept(storage).app).toBe(APP_BUILD);
@@ -736,5 +818,57 @@ describe("SseParser, readSse and nextSeen", () => {
     expect(nextSeen(k, null, 20, true)).toBe(k);
     expect(nextSeen(k, "b", null, true)).toBe(k);
     expect(nextSeen(k, "a", 10, true)).toBe(k);
+  });
+});
+
+describe("pictures and references of the write field", () => {
+  test("HttpSource asks a message's picture and what @ names with the token header, and a picture it cannot show is a failure", async () => {
+    const created = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:talk-picture");
+    try {
+      const png = recordingFetch(() => new Response(new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }), { status: 200, headers: { "Content-Type": "image/png" } }));
+      const picture = await new HttpSource("web", { fetch: png.fetchImpl, token: () => "token-a" }).talkImage("ag-1", "msg/1", 1);
+      expect(picture).toMatchObject({ ok: true, url: "blob:talk-picture" });
+      expect(png.calls.map(({ url, headers, credentials }) => ({ url, headers, credentials }))).toEqual([{ url: `${BOARD_BASE}/agents/ag-1/talk/messages/msg%2F1/images/1`, headers: { Accept: "image/*", "X-Lina-Token": "token-a" }, credentials: "same-origin" }]);
+
+      const octet = recordingFetch(() => new Response(new Blob([new Uint8Array([1])]), { status: 200, headers: { "Content-Type": "application/octet-stream" } }));
+      expect((await new HttpSource("web", { fetch: octet.fetchImpl, token: () => "token-a" }).talkImage("ag-1", "m", 0)).ok).toBe(false);
+
+      const listed = recordingFetch(() => new Response(JSON.stringify({ files: [{ path: "docs/a b.md" }] }), { status: 200, headers: { "Content-Type": "application/json", ETag: '"t1"' } }));
+      const http = new HttpSource("web", { fetch: listed.fetchImpl, token: () => "token-a" });
+      expect(await http.talkReferences("ag-1", "a b&c")).toMatchObject({ kind: "data", data: { files: [{ path: "docs/a b.md" }] } });
+      await http.talkReferences("ag-1", "a b&c");
+      expect(listed.calls.map(({ url, headers }) => ({ url, headers }))).toEqual(Array(2).fill({ url: `${BOARD_BASE}/agents/ag-1/talk/references?q=a%20b%26c`, headers: { Accept: "application/json", "X-Lina-Token": "token-a" } }));
+    } finally { created.mockRestore(); }
+  });
+
+  test("the synthetic core keeps what was sent with text and parts, serves its pictures, lists work files and refuses over 20 MiB", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const source = new SyntheticSource({ attached: true });
+      const first = await source.agentTalkHistory("ag-1");
+      if (first.kind !== "data") throw new Error("no history");
+      const fixture = first.data.messages.find((m) => m.parts?.length);
+      expect(fixture).toMatchObject({ role: "user", text: expect.any(String), parts: [{ type: "image" }, { type: "reference", kind: "file", target: FIXTURE_REFERENCE }] });
+      expect(await source.talkImage("ag-1", fixture!.id, 0)).toMatchObject({ ok: true });
+      expect(await source.talkImage("ag-1", fixture!.id, 1)).toMatchObject({ ok: false, status: 404 });
+
+      expect(await source.talkReferences("ag-1", "RELEASE")).toMatchObject({ kind: "data", data: { files: [{ path: FIXTURE_REFERENCE }] } });
+      const all = await source.talkReferences("ag-1", "");
+      expect(all.kind === "data" ? all.data.files.length : 0).toBeGreaterThan(3);
+
+      const url = "data:image/png;base64,AAAA";
+      const sent = await source.agentTalk("ag-1", { parts: [{ type: "image", url }, { type: "reference", kind: "url", target: "https://example.com/a" }], after_this: false });
+      if (!sent.ok) throw new Error("refused");
+      const reading = (async () => { for await (const _event of sent.events) { /* drain */ } })();
+      await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 20);
+      await reading;
+      const after = await source.agentTalkHistory("ag-1");
+      const mine = after.kind === "data" ? after.data.messages.filter((m) => m.role === "user").at(-1) : undefined;
+      expect(mine).toMatchObject({ text: "", parts: [{ type: "image" }, { type: "reference", kind: "url", target: "https://example.com/a" }] });
+      expect(await source.talkImage("ag-1", mine!.id, 0)).toMatchObject({ ok: true, url });
+
+      const big = await source.agentTalk("ag-1", { parts: [{ type: "image", url: `data:image/png;base64,${"A".repeat(20 * 1024 * 1024)}` }], after_this: false });
+      expect(big).toMatchObject({ ok: false, status: 413, code: "image_too_large" });
+    } finally { vi.useRealTimers(); }
   });
 });

@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { type Approval, approvalOf } from "./fixtures/approvals";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { GoalItem, TodoItem } from "./api/client";
 import { App } from "./app";
@@ -275,7 +276,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     const mkEnded = (by: TodoItem["todo"]["answered_by"]): TodoItem => ({
       id: "t", kind: "todo", title: "우표 사기", state: "done", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: false,
       goal_id: null, task_id: null, conversation_id: null, due: null,
-      todo: { answer: "", answered_by: by, answer_source: by === "agent" ? "this_turn" : null, note: null, opened_by: "person", judgement: false, endable: true, material: "", options: [], reason: "", recommend: "" },
+      todo: { answer: "", answered_by: by, answer_source: by === "agent" ? "this_turn" : null, note: null, opened_by: "person", judgement: false, went_ahead: false, endable: true, material: "", options: [], reason: "", recommend: "" },
     });
     expect([reopenable(mkEnded("person")), reopenable(mkEnded("agent")), reopenable(mkEnded("core"))]).toEqual([true, false, false]);
     expect(story(mkEnded("person"), []).history.map((l) => l.text)).toEqual(["우표 사기", W.done]);
@@ -322,18 +323,17 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
   });
 
   test("approval cards translate codes without exposing secret fields and submit approve option", async () => {
-    type Approval = NonNullable<TodoItem["todo"]["approval"]>;
     const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
-    const DEL: Approval = { code: "secret_delete", target: "mail", data: { title: "mail", vault: "test-vault" } };
+    const DEL = approvalOf("secret-delete");
     const cases: [string, Approval, string, string, RegExp][] = [
       ["secret_delete", DEL, "비밀 정보 삭제", "mail", / · test-vault$/],
-      ["secret_share", { code: "secret_share", target: "mail", data: { title: "mail", vault: "test-vault", addresses: ["mira.ops"], expires_in: 604_800, once: true } }, "비밀 정보 공유", "mail", / · test-vault · mira\.ops · 7일 유효 · 한 번만 열림$/],
-      ["find -delete", { code: "find_delete", target: COMMAND }, "찾은 파일 삭제", COMMAND, /^[^·]+$/],
-      ["recursive delete", { code: "recursive_delete", target: "ssh build-host 'rm -rf ~/work/tmp/x'", data: { host: "build-host", lasts: "conversation", codes: ["recursive_delete"] } }, "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x'", / · build-host · 이 대화 동안$/],
-      ["recursive+service", { code: "recursive_delete", target: "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'", data: { host: "build-host", lasts: "conversation", codes: ["recursive_delete", "system_service"] } }, "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'", / · 서비스 중지 · build-host · 이 대화 동안$/],
+      ["secret_share", approvalOf("secret-share"), "비밀 정보 공유", "mail", / · test-vault · mira\.ops · 7일 유효 · 한 번만 열림$/],
+      ["find -delete", approvalOf("find-delete"), "찾은 파일 삭제", COMMAND, /^[^·]+$/],
+      ["recursive delete", approvalOf("ssh-delete"), "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x'", /^[^·]+$/],
+      ["recursive+service", approvalOf("ssh-delete-restart"), "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'", /^[^·]+$/],
     ];
     for (const [title, approval, label, line, status] of cases) {
-      const row: TodoItem = { id: `ap-${title}`, kind: "todo", title, state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval } };
+      const row: TodoItem = { id: `ap-${title}`, kind: "todo", title, state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, went_ahead: false, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval } };
       const src = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
       src.scene.rows.push(row);
       vi.spyOn(src, "agentTalkHistory").mockResolvedValue({ kind: "data", data: { agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: row.id } }] }, at: 1 });
@@ -351,12 +351,12 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       (card.querySelectorAll(".item-card-tile")[1] as HTMLButtonElement).click();
       // Answered, it leaves the dock above the composer and is drawn folded where it was asked.
       const folded = await waitFor(() => { const each = within(v.getByTestId("agent-talk")).getByTestId("item-card"); expect(each.classList.contains("is-folded")).toBe(true); return each; });
-      expect(folded.getAttribute("aria-label")).toBe(`${label} · 승인`);
+      expect(folded.getAttribute("aria-label")).toBe(`${approval.words.text} · 승인`);
       await waitFor(() => expect(answer).toHaveBeenCalledWith(row.id, { option: "approve" }), { timeout: 10_000 });
       v.unmount();
     }
 
-    const secRow: TodoItem = { id: "ap-val", kind: "todo", title: "secret_delete", state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval: { ...DEL, data: { ...DEL.data, value: "pw-7Hq2-never-drawn", password: "pw-7Hq2-never-drawn" } } } };
+    const secRow: TodoItem = { id: "ap-val", kind: "todo", title: "secret_delete", state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, went_ahead: false, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval: { ...DEL, data: { ...DEL.data, value: "pw-7Hq2-never-drawn", password: "pw-7Hq2-never-drawn" } } } };
     const srcV = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     srcV.scene.rows.push(secRow);
     vi.spyOn(srcV, "agentTalkHistory").mockResolvedValue({ kind: "data", data: { agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: secRow.id } }] }, at: 1 });

@@ -13,6 +13,7 @@ const SOURCE: &str = "SELECT m.message_id,
         to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE a.timezone, 'YYYY-MM-DD')
     FROM talk.messages AS m, world.agents AS a
     WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
+        AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\")'))
         AND a.agent_id = $2
     ORDER BY m.message_id DESC LIMIT 1";
 const PAGE: &str = "SELECT memory.person_page('owner', $1)";

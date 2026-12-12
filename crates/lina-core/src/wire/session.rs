@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 
 use crate::permissions::redact;
+use crate::quoted::{self, Quoted};
 
 use super::frame::{
     Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION,
@@ -20,6 +21,9 @@ pub enum Timer { Start, Stop }
 pub enum Event {
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
+    /// Placed by `wire::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
+    /// and the ones after it after.
+    Stopped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,9 +96,29 @@ impl Unsettled {
     }
 }
 
-fn masked(given: &[String], text: &str) -> String {
+/// Outside text reaches the model only inside the quoted block, every line marked (lina#575).
+fn outside(source: &str, text: &str) -> String {
+    let date = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .format("%Y-%m-%d")
+        .to_string();
+    let origin = match source {
+        "web_search" => "a web search",
+        s if s.starts_with("http://") || s.starts_with("https://") => "the web",
+        _ => "a tool's answer",
+    };
+    quoted::block(&[Quoted {
+        source,
+        date: &date,
+        origin,
+        text,
+    }])
+}
+
+fn masked(given: &[String], held: &redact::Held, text: &str) -> String {
     let whole = redact::exact(given, text);
-    redact::file_content(&redact::cut_key_blocks(&cut_given(given, whole)), false)
+    // The block's own markers first: what the file holds masks its marker lines too, and a cut body line matches none.
+    let blocks = redact::cut_key_blocks(&cut_given(given, whole));
+    redact::file_content(&held.mask(&blocks), false)
 }
 
 const COLUMN_CUT: &str = "\u{2026}";
@@ -160,8 +184,16 @@ impl Session {
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }
             // Masked inside Session so no engine session runs without redaction.
-            FromEngine::Mask { id, texts } => {
-                vec![Act::Send(ToEngine::Masked { id, texts: texts.iter().map(|t| masked(&self.given, t)).collect() })]
+            FromEngine::Mask { id, texts, quote, held, .. } => {
+                let quoted = quote.as_ref().map_or(0, |q| q.count);
+                let texts = texts.iter().enumerate().map(|(n, t)| {
+                    let text = masked(&self.given, &held, t);
+                    match &quote {
+                        Some(q) if n < quoted => outside(&q.source, &text),
+                        _ => text,
+                    }
+                });
+                vec![Act::Send(ToEngine::Masked { id, texts: texts.collect() })]
             }
             FromEngine::Settled(Settled { says, outcome }) => {
                 self.calls.clear();
@@ -283,7 +315,7 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), ended_lines: 0 } }
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), ended_lines: 0, subagents: crate::talk::subagent::LIMITS, agents: vec![] } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION });
@@ -346,7 +378,7 @@ mod tests {
     #[test]
     fn masking_and_column_cut_redaction() {
         let mut s = started(CommandEnv::default());
-        let mask_frame = |s: &mut Session, texts: Vec<String>| s.frame(FromEngine::Mask { id: "m1".into(), texts });
+        let mask_frame = |s: &mut Session, texts: Vec<String>| s.frame(FromEngine::Mask { id: "m1".into(), texts, quote: None, files: Vec::new(), held: redact::Held::default() });
         let url = "db postgres://reader:synthetic-pass@db.example/app";
         assert_eq!(mask_frame(&mut s, vec!["plain".into(), url.into()]), vec![Act::Send(ToEngine::Masked { id: "m1".into(), texts: vec!["plain".into(), "db postgres://reader:***@db.example/app".into()] })]);
         let mut s = started(CommandEnv([("DEPLOY_TOKEN".into(), "invented-token-77".into())].into()));
@@ -358,20 +390,28 @@ mod tests {
             ("ai\u{2026} an\u{2026}", format!("a{mask} an\u{2026}")),
             ("invented-token-7\u{2026}", mask.clone()),
         ] {
-            assert_eq!(masked(&given, input), exp);
+            assert_eq!(masked(&given, &redact::Held::default(), input), exp);
         }
         for before in ["", "x ", "abc", "123", "x=", "\u{e9}"] {
-            assert_eq!(masked(&given, &format!("{before}invented-to\u{2026}")), format!("{before}{mask}"));
+            assert_eq!(masked(&given, &redact::Held::default(), &format!("{before}invented-to\u{2026}")), format!("{before}{mask}"));
         }
+        // A block's body line the engine cut at its column cap is masked by the block's markers, also when the file the
+        // text came from is known (lina#297).
+        let (begin, end) = (["-----BEGIN ", "PRIVATE KEY-----"].concat(), ["-----END ", "PRIVATE KEY-----"].concat());
+        let body = "c3ludGhldGljIGtleSBib2R5IGxpbmUgdGhhdCBpcyBsb25n";
+        let held = redact::Held::of(&format!("{begin}\n{body}\n{end}\n"));
+        let shown = format!("1:{begin}\n2:{}\u{2026}\n3:{end}", &body[..20]);
+        let out = masked(&[], &held, &shown);
+        assert!(!out.contains(&body[..20]), "{out}");
         let utf8 = ["\u{c9}t\u{e9}-secret-\u{4e16}\u{754c}".to_owned()];
         for (input, exp) in [("ab\u{c9}t\u{e9}-secret-\u{4e16}\u{2026}", format!("ab{mask}")), ("xx\u{c9}\u{2026}", format!("xx{mask}"))] {
-            assert_eq!(masked(&utf8, input), exp);
+            assert_eq!(masked(&utf8, &redact::Held::default(), input), exp);
         }
     }
 
     #[test]
     fn protocol_errors_open_ids_and_ended_state() {
-        let call = |id: &str| Call { id: id.into(), call: "call_1".into(), tool: "t".into(), arguments: Default::default() };
+        let call = |id: &str| Call { id: id.into(), call: "call_1".into(), tool: "t".into(), arguments: Default::default(), subagent: false };
         let (mut s, _) = Session::start(open(), vec![]);
         assert_eq!(s.frame(FromEngine::ToolCall(call("c1"))), vec![Act::End(End::OutOfOrder)]);
         let mut s = started(CommandEnv::default());
@@ -382,7 +422,7 @@ mod tests {
         s.frame(FromEngine::ToolCall(call("c1")));
         s.frame(FromEngine::Ask(Ask {
             id: "a1".into(), call: "call_2".into(), tool: "t".into(), arguments: Default::default(),
-            tier: crate::wire::frame::Tier::Read, targets: None, server: None,
+            tier: crate::wire::frame::Tier::Read, targets: None, server: None, subagent: false,
         }));
         assert_eq!(s.tool_result("c1".into(), "x".into(), false).len(), 1);
         assert!(s.tool_result("c1".into(), "x".into(), false).is_empty());

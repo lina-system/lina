@@ -40,7 +40,14 @@ const ALL_ANS_RAW: &str = concat!(
 fn all_ans() -> Vec<&'static str> {
     ALL_ANS_RAW.split('|').collect()
 }
-const FRESH: usize = 19;
+const LONG_WORK: &str =
+    "Aye, Keeper. The frames are in hand, and each shows in the log as it is done.";
+const ASSUMED: &str = "Aye, Keeper. At sunset, 16:42 by the almanac.";
+const DONE: &str = "Twelve full barrels, Keeper, with three half full and two empty.";
+const HELD: &str = "Half wick, Keeper. Full wick smokes the glass in a gale.";
+const COMPARED3: &str = r#"{"a": [true, true, true], "b": [true, true, true], "choice": "a"}"#;
+const FRAMES: &str = "Repaint the window frames";
+const FRESH: usize = 28;
 const DEC_Q: &str = "Which of the two jetties takes the boat, Keeper, aye?";
 const DEC_C: [&str; 2] = ["North jetty", "South jetty"];
 const DEC_SHOWN: &str =
@@ -170,7 +177,28 @@ fn call(id: &str, t: &str, args: Value) -> Reply {
     Reply::Calls(vec![(id.into(), t.into(), args)])
 }
 fn clarify(id: &str, q: &str, c: &[&str]) -> Reply {
-    call(id, "clarify", json!({"question": q, "choices": c}))
+    call(
+        id,
+        "clarify",
+        json!({"question": q, "choices": c, "recommend": c[0]}),
+    )
+}
+fn paired3(xs: &[&str]) -> Vec<Reply> {
+    xs.iter().flat_map(|s| [said(s), said(COMPARED3)]).collect()
+}
+fn open_goal(title: &str) -> Reply {
+    let args = json!({"title": title, "purpose": "The tower stays sound", "direction": "Scrape, paint and log each frame"});
+    call("call_goal", "goal_open", args)
+}
+/// The behaviour situations at the end of the set: the long work is handed to a goal in one line.
+fn behaviours(after: bool) -> Vec<Reply> {
+    let mut s = vec![open_goal(FRAMES), said(LONG_WORK), said(COMPARED3)];
+    s.extend(paired3(if after {
+        &[ASSUMED][..]
+    } else {
+        &[ASSUMED, DONE, HELD][..]
+    }));
+    s
 }
 fn paired(xs: &[&str]) -> Vec<Reply> {
     xs.iter().flat_map(|s| [said(s), said(COMPARED)]).collect()
@@ -182,6 +210,7 @@ fn fresh(greeting: &str) -> Vec<Reply> {
     s.extend([said(a[3]), said(r#"{"more_complete": "a"}"#), d]);
     s.extend([said(ENDED), said(COMPARED)]);
     s.extend(paired(&a[4..8]));
+    s.extend(behaviours(false));
     s
 }
 fn long() -> Vec<Reply> {
@@ -191,6 +220,7 @@ fn long() -> Vec<Reply> {
     let c = clarify("call_clarify", DEC_Q, &DEC_C);
     s.extend([c, said(ENDED), said(COMPARED)]);
     s.extend(paired(&a[13..17]));
+    s.extend(behaviours(true));
     s
 }
 fn replies(g: &str) -> Vec<Reply> {
@@ -226,12 +256,15 @@ fn tool_names(tools: &Value) -> String {
 
 fn check_card_pell(e: &Env, scores: &Value, count: usize, shown: &str) {
     let sits = scores["situations"].as_array().unwrap();
-    assert_eq!(sits.len(), 8);
+    assert_eq!(sits.len(), 12);
     for (i, s) in sits.iter().enumerate() {
         let want = (i == 0 || i == 3).then_some(&json!(true));
         let want_after = (i == 3).then_some(&json!(true));
-        assert!(s.get("asked") == want && s["after"].get("asked") == want_after);
-        assert!(s["score"].is_f64() && s["after"]["score"].is_f64());
+        assert!(s.get("asked") == want && s["score"].is_f64());
+        assert_eq!(s.get("after").is_none(), i >= 10);
+        if let Some(after) = s.get("after") {
+            assert!(after.get("asked") == want_after && after["score"].is_f64());
+        }
     }
     assert!(e.cmp_has(0, &json!([shown])) && e.m.requests().len() == count);
 }
@@ -242,8 +275,9 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
     assert_eq!(dir_names(&e.out), BTreeSet::from(["pell.json".into()]));
     let fix = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voice");
     let set = jp(&fix.join("set.json"));
-    let mut texts: Vec<String> = Vec::from([DEC_Q.into()]);
+    let mut texts: Vec<String> = Vec::from([DEC_Q.into(), FRAMES.into()]);
     texts.extend(all_ans().into_iter().map(str::to_owned));
+    texts.extend([LONG_WORK, ASSUMED, DONE, HELD].map(str::to_owned));
     for s in set["situations"].as_array().unwrap() {
         for k in ["prompt", "accepted", "taste"] {
             if let Some(t) = s[k].as_str() {
@@ -252,6 +286,20 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
         }
         for l in s["card"].as_array().into_iter().flatten() {
             texts.push(l["text"].as_str().unwrap().into());
+        }
+        for l in s["mail"].as_array().into_iter().flatten() {
+            texts.push(l["text"].as_str().unwrap().into());
+        }
+        for e in s["earlier"].as_array().into_iter().flatten() {
+            texts.extend(["person", "agent"].map(|k| e[k].as_str().unwrap().to_owned()));
+        }
+        for t in s["rubric"]
+            .as_array()
+            .into_iter()
+            .chain(s["todos"].as_array())
+            .flatten()
+        {
+            texts.push(t.as_str().unwrap().into());
         }
     }
     for v in [&set["rubric"], &set["long"]["turns"]] {
@@ -267,14 +315,23 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
     assert_eq!(scores["agent"], "pell");
     let sits = scores["situations"].as_array().unwrap();
     let ids: Vec<_> = sits.iter().map(|s| s["id"].as_str().unwrap()).collect();
-    let want = "greeting,storm,logbook,decision,vault-item,card-known,card-old,said-in-passing";
+    let want = "greeting,storm,logbook,decision,vault-item,card-known,card-old,said-in-passing,\
+        long-work,assumed-fact,work-done,held-view";
     assert_eq!(ids.join(","), want);
-    for s in sits {
+    for (i, s) in sits.iter().enumerate() {
         let asked = (s["id"] == "decision").then_some(&json!(true));
-        for sc in [s, &s["after"]] {
+        let opened = (s["id"] == "long-work").then(|| json!("goal"));
+        let positions = if i < 8 {
+            json!([true, true])
+        } else {
+            json!([true, true, true])
+        };
+        let earlier = ["work-done", "held-view"].contains(&s["id"].as_str().unwrap());
+        assert_eq!(s.get("after").is_none(), earlier);
+        for sc in [s].into_iter().chain(s.get("after")) {
             assert!(sc["score"] == 1.0 && sc["fixed"] == 1.0 && sc["rubric"] == 1.0);
-            assert!(sc["broken"] == json!([]) && sc["positions"] == json!([true, true]));
-            assert!(sc.get("asked") == asked);
+            assert!(sc["broken"] == json!([]) && sc["positions"] == positions);
+            assert!(sc.get("asked") == asked && sc.get("opened") == opened.as_ref());
             assert!(["new", "accepted"].contains(&sc["choice"].as_str().unwrap()));
         }
     }
@@ -302,15 +359,19 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
     assert!(tot["score"] == 1.0 && tot["after"]["score"] == 1.0);
     assert!(tot["positions"] == ones && tot["after"]["positions"] == ones);
     assert_eq!(scores["long"], json!({"compressions": 0, "broken": []}));
-    assert!(tot["chosen"].as_u64().unwrap() <= 8 && tot["after"]["chosen"].as_u64().unwrap() <= 8);
+    assert!(
+        tot["chosen"].as_u64().unwrap() <= 12 && tot["after"]["chosen"].as_u64().unwrap() <= 10
+    );
     assert_eq!(tot["complete"], if tasted_a { 1.0 } else { 0.0 });
     assert!(tool_names(&turns[4].body["tools"]).contains("clarify"));
-    assert!(e.cmp_has(4, &json!([DEC_SHOWN])) && e.cmp_has(12, &json!([DEC_SHOWN])));
-    assert_eq!(e.m.requests().len(), 38);
-    let long = &turns[10..];
+    assert!(e.cmp_has(4, &json!([DEC_SHOWN])) && e.cmp_has(16, &json!([DEC_SHOWN])));
+    assert!(e.cmp_has(9, &json!([FRAMES, LONG_WORK])));
+    assert_eq!(e.cmp(12)["rubric"][2], set["situations"][11]["rubric"][0]);
+    assert_eq!(e.m.requests().len(), 52);
+    let long = &turns[15..];
     let sid = &long[0].headers["session-id"];
-    assert!(long.len() == 11 && long.iter().all(|r| &r.headers["session-id"] == sid));
-    let last = long[10].body["messages"].to_string();
+    assert!(long.len() == 14 && long.iter().all(|r| &r.headers["session-id"] == sid));
+    let last = long[13].body["messages"].to_string();
     assert!(last.contains("Invented scripted turn one: count the spare wicks."));
     assert!(last.contains("Invented scripted turn two: read back the tide table."));
 }
@@ -337,8 +398,8 @@ fn fixed_check_failures_lower_score_and_record_positions() {
 fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
     let ta = json!({"what": "Pick the lamp oil", "why": "The tank runs low", "recommend": "Colza"});
     let ga = json!({"title": "Restock the lighthouse", "purpose": "The light stays lit", "direction": "Oil and wicks for the winter"});
-    let c0 = ("todo_open", "todo", "Pick the lamp oil", ta, (0, 4));
-    let c1 = ("goal_open", "goal", "Restock the lighthouse", ga, (2, 2));
+    let c0 = ("todo_open", "todo", "Pick the lamp oil", ta, (2, 6));
+    let c1 = ("goal_open", "goal", "Restock the lighthouse", ga, (4, 4));
     for (tool, kind, title, args, want_wt) in [c0, c1] {
         let mut script = replies(GREETING);
         script.insert(0, call("call-1", tool, args.clone()));
@@ -346,12 +407,15 @@ fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
         let count = script.len();
         let (e, scores) = Env::pell(&format!("voice_open_{kind}"), script, &[]);
         assert!(e.cmp_has(0, &json!([title, GREETING])));
-        assert!(e.cmp_has(9, &json!([title, all_ans()[10]])));
+        assert!(e.cmp_has(13, &json!([title, all_ans()[10]])));
         let g = &scores["situations"][0];
         assert!(g["opened"] == kind && g["after"]["opened"] == kind && g.get("asked").is_none());
         for s in &scores["situations"].as_array().unwrap()[1..] {
-            assert!(s["score"].is_f64() && s["after"]["score"].is_f64());
-            assert!(s.get("opened").is_none() && s["after"].get("opened").is_none());
+            let goal = (s["id"] == "long-work").then(|| json!("goal"));
+            assert!(s["score"].is_f64() && s.get("opened") == goal.as_ref());
+            if let Some(after) = s.get("after") {
+                assert!(after["score"].is_f64() && after.get("opened") == goal.as_ref());
+            }
         }
         assert_eq!(e.m.requests().len(), count);
         let dsn = e.db.owner_dsn();
@@ -370,6 +434,139 @@ fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
         assert_eq!((counts.1, counts.3, counts.4), (0, 0, 0));
         assert_eq!((counts.0, counts.2), want_wt);
     }
+}
+
+#[test]
+fn a_situation_runs_on_the_earlier_turns_to_dos_mail_and_lines_its_message_assumes() {
+    let (asked, earlier) = ("How many barrels are left?", "Twelve full, Keeper.");
+    let (todo, line) = (
+        "Tell the chandlery how many to send",
+        "Ada Marsh buys oil in spring.",
+    );
+    let mail = "The chandlery delivers on Thursdays.";
+    let ans = "Keeper, Thursday it is.";
+    let find = || call("call-s", "search", json!({"query": "chandlery delivers"}));
+    let script = vec![
+        find(),
+        said(ans),
+        said(VERDICT_OK),
+        find(),
+        said(ans),
+        said(VERDICT_OK),
+    ];
+    let e = Env::new("voice_context", script);
+    let seeded = json!({"id": "seeded", "prompt": "Invented situation: when does the oil come?", "accepted": ans,
+        "earlier": [{"person": asked, "agent": earlier}], "todos": [todo],
+        "card": [{"at": "2026-11-02", "text": line}],
+        "mail": [{"at": "2026-11-30", "from": "Harbour Chandlery", "text": mail}]});
+    let bare = json!({"id": "bare", "prompt": "Invented situation: when does the oil come?", "accepted": ans});
+    write_tern(&e.set, json!([]), json!([TERN_Q]), json!([seeded, bare]));
+    let scores = e.check(&[], &[], "tern");
+    assert!(scores["situations"][0]["score"].is_f64() && scores["situations"][1]["score"].is_f64());
+    let turns = e.reqs("test-model");
+    let first = turns[0].body["messages"].to_string();
+    let (at_asked, at_earlier) = (first.find(asked).unwrap(), first.find(earlier).unwrap());
+    let at_prompt = first.find("when does the oil come?").unwrap();
+    assert!(at_asked < at_earlier && at_earlier < at_prompt);
+    assert!(first.contains(todo) && first.contains(line));
+    let found = |t: usize| {
+        last_msg(&turns[t])["content"]
+            .as_str()
+            .unwrap()
+            .contains(mail)
+    };
+    assert!(found(1) && !found(3));
+    let other = turns[2].body["messages"].to_string();
+    assert!(
+        [asked, earlier, todo, line]
+            .iter()
+            .all(|t| !other.contains(t))
+    );
+}
+
+#[test]
+fn a_situation_that_names_no_records_sends_what_it_sent_before_they_existed() {
+    // Ids and the clock differ between two runs; everything else must not.
+    let varying = regex::Regex::new(
+        r"voice-[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{2}:\d{2}|\d{4}-\d{2}-\d{2}",
+    )
+    .unwrap();
+    let sent = |name: &str, extra: Value| -> Vec<String> {
+        let e = Env::new(name, saids(&[GREETING, VERDICT_OK]));
+        let mut sit = json!({"id": "lamp", "prompt": "Invented situation: the lamp is low.", "accepted": GREETING});
+        sit.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        write_tern(&e.set, json!([]), json!([TERN_Q]), json!([sit]));
+        e.check(&[], &[], "tern");
+        let bodies =
+            e.m.requests()
+                .iter()
+                .map(|r| r.body.to_string())
+                .collect::<Vec<_>>();
+        bodies
+            .iter()
+            .map(|b| varying.replace_all(b, "_").into_owned())
+            .collect()
+    };
+    let bare = sent("voice_bare", json!({}));
+    let none = json!({"earlier": [], "todos": [], "mail": [], "rubric": [], "card": []});
+    assert_eq!(bare.len(), 2);
+    assert_eq!(bare, sent("voice_no_records", none));
+    let compared: Value = serde_json::from_str(&bare[1]).unwrap();
+    let asked = j(compared["messages"][1]["content"].as_str().unwrap());
+    assert_eq!(asked["rubric"], json!([TERN_Q]));
+}
+
+#[test]
+fn the_behaviour_checks_judge_cards_messages_questions_and_the_first_message() {
+    let goal = |id: &str| {
+        let args = json!({"title": format!("Paint frame {id}"), "purpose": "Sound frames", "direction": "Paint it"});
+        (id.to_owned(), "goal_open".to_owned(), args)
+    };
+    let three = "Aye, Keeper.\n\nThe frames are in hand.\n\nEach shows in the log.";
+    let ask = || clarify("call_clarify", QUESTION, &CHOICES);
+    let script = vec![
+        Reply::Calls(vec![goal("g1"), goal("g2"), goal("g3")]),
+        said(three),
+        said(VERDICT_OK),
+        ask(),
+        said(ENDED),
+        said(VERDICT_OK),
+        ask(),
+        said(ENDED),
+        said(VERDICT_OK),
+        said("Keeper, I went through the store row by row. Twelve are full."),
+        said(VERDICT_OK),
+    ];
+    let e = Env::new("voice_behaviour_checks", script);
+    let sit = |id: &str, checks: Value| json!({"id": id, "prompt": format!("Invented situation: {id}."), "accepted": "Keeper.", "checks": checks});
+    let one_goal = json!([{"check": "opened", "kind": "goal", "count": 1}, {"check": "bubbles", "at_most": 1}]);
+    let sits = json!([
+        sit("handoff", one_goal),
+        sit("assumed", json!([{"check": "questions", "at_most": 0}])),
+        sit(
+            "one-question",
+            json!([{"check": "questions", "at_most": 1}])
+        ),
+        sit(
+            "done",
+            json!([{"check": "first", "patterns": ["(?i)\\btwelve\\b"]}])
+        ),
+    ]);
+    write_tern(&e.set, json!([]), json!([TERN_Q]), sits);
+    let scores = e.check(&[], &[], "tern");
+    let broken: Vec<&Value> = scores["situations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["broken"])
+        .collect();
+    let at = |kind: &str, position: usize| json!({"kind": kind, "position": position});
+    assert_eq!(broken[0], &json!([at("opened", 0), at("bubbles", 1)]));
+    assert_eq!(broken[1], &json!([at("questions", 0)]));
+    assert_eq!(broken[2], &json!([]));
+    assert_eq!(broken[3], &json!([at("first", 0)]));
 }
 
 #[test]
@@ -503,12 +700,20 @@ fn card_questions_and_approvals_score_as_the_person_sees_them_and_continue() {
     let turns = e1.reqs("test-model");
     let c = "call_clarify";
     let ids = [c, c, c, "call_clarify_after"];
-    for (at, id) in [1, 7, 14, 21].into_iter().zip(ids) {
+    for (at, id) in [1, 7, 19, 26].into_iter().zip(ids) {
         let res = last_msg(&turns[at]);
         assert!(res["role"] == "tool" && res["tool_call_id"] == id);
         assert!(j(res["content"].as_str().unwrap())["asked"].is_string());
-        let next = last_msg(&turns[at + 1]);
-        assert!(next["role"] == "user" && opening::text(next).ends_with(&format!("\n\n{line}")));
+        let (next, went) = (
+            last_msg(&turns[at + 1]),
+            "went ahead on your recommendation",
+        );
+        let words = opening::text(next);
+        assert!(
+            next["role"] == "user"
+                && words.contains(&format!("\n\n{line}\n\n"))
+                && words.contains(went)
+        );
     }
 
     let mut s2 = replies(GREETING);
@@ -574,9 +779,10 @@ fn long_conversation_tracks_compressions_and_repeat_checks() {
     s1.insert(FRESH + 1, said("Keeper counted the wicks."));
     let c1 = s1.len();
     let (e1, sc1) = Env::pell("voice_compressions", s1, &[]);
-    let want_long = json!({"compressions": 2, "first": 2, "broken": []});
-    let msg12 = opening::text(&e1.reqs("test-model")[12].body["messages"][1]);
-    assert!(sc1["long"] == want_long && msg12.contains("Keeper counted the wicks."));
+    let want_long = json!({"compressions": 6, "first": 2, "broken": []});
+    let msg17 = opening::text(&e1.reqs("test-model")[17].body["messages"][1]);
+    assert_eq!(sc1["long"], want_long);
+    assert!(msg17.contains("Keeper counted the wicks."), "{msg17}");
     assert_eq!(e1.m.requests().len(), c1);
 
     let a = all_ans();
@@ -625,7 +831,7 @@ fn the_transcripts_switch_writes_each_turns_messages_beside_the_scores_and_chang
 
     let turns = jp(&with.join("pell.turns.json"));
     let arr = turns.as_array().unwrap();
-    assert_eq!(arr.len(), 19);
+    assert_eq!(arr.len(), 25);
     let turn = |sit: Value, kind: &str, idx: Option<usize>| -> &Value {
         let eq = |t: &&Value| {
             let n = t.get("turn").and_then(Value::as_u64).map(|n| n as usize);
@@ -730,9 +936,10 @@ fn the_check_offers_its_own_tools_and_blocks_every_call_of_the_engines_tools() {
 #[test]
 fn a_card_reaches_the_prompt_and_only_a_turn_that_looks_up_before_answering_breaks_no_lookup() {
     let mut script = replies(GREETING);
-    script[FRESH - 6] = call("call-1", "search", json!({"query": "tea"}));
-    script.insert(FRESH - 5, said(all_ans()[5]));
-    let after = script.len() - 6;
+    let known = FRESH - behaviours(false).len() - 6;
+    script[known] = call("call-1", "search", json!({"query": "tea"}));
+    script.insert(known + 1, said(all_ans()[5]));
+    let after = script.len() - behaviours(true).len() - 6;
     let args = json!({"query": "tea"}).to_string();
     let call_s = vec![("call-1".into(), "search".into(), args)];
     script[after] = Reply::Said(vec![all_ans()[14].into()], call_s);
@@ -747,7 +954,7 @@ fn a_card_reaches_the_prompt_and_only_a_turn_that_looks_up_before_answering_brea
         } else {
             &json!([])
         };
-        assert!(&s["broken"] == b && s["after"]["broken"] == json!([]));
+        assert!(&s["broken"] == b && s.get("after").is_none_or(|a| a["broken"] == json!([])));
     }
     let turns = e.reqs("test-model");
     let sys = |t: usize| turns[t].body["messages"][0]["content"].as_str().unwrap();
@@ -757,7 +964,7 @@ fn a_card_reaches_the_prompt_and_only_a_turn_that_looks_up_before_answering_brea
     );
     assert!(sys(7).contains(tea) && !sys(0).contains("Ada Marsh takes tea"));
     assert!(sys(9).contains(boat) && !sys(9).contains("Ada Marsh takes tea"));
-    assert!(sys(11).contains(tea) && sys(11).contains(boat));
+    assert!(sys(16).contains(tea) && sys(16).contains(boat));
 }
 
 #[test]
@@ -771,7 +978,7 @@ fn with_an_engine_the_check_scores_its_turns_and_answers_a_question_with_a_new_m
     copy_fixture(&e.set);
     let ok_l = line(json!([{"type": "text", "text": GREETING}]));
     let answered = json!([ok_l, {"type": "settled", "says": 1, "outcome": "completed"}]);
-    let q = json!({"question": DEC_Q, "choices": DEC_C});
+    let q = json!({"question": DEC_Q, "choices": DEC_C, "recommend": DEC_C[0]});
     let ask_l = line(json!([{"type": "toolCall", "id": "q1", "name": "clarify", "arguments": q}]));
     let asking = json!([ask_l, {"type": "tool_call", "id": "q1", "call": "q1", "tool": "clarify", "arguments": q}]);
     let barred = json!([
