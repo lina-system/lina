@@ -104,6 +104,15 @@ def test_a_removed_crossing_cannot_come_back(tmp_path: Path) -> None:
     assert code == 1 and f"new crossing: {GOALS} use crate::talk::Turn" in out
 
 
+
+def test_a_commented_write_replacing_a_listed_read_fails(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {GOALS: 'const Q: &str = "UPDATE /* done */ talk.messages -- note\\n SET id = 1";\n'},
+                allowlist=f"{GOALS} read talk.messages\n")
+    code, out = run(repo)
+    assert code == 1
+    assert f"new crossing: {GOALS} write talk.messages" in out
+    assert f"remove from .github/domain-boundary-allowlist.txt: {GOALS} read talk.messages" in out
+
 def crossings(out: str) -> list[str]:
     return [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")]
 

@@ -232,6 +232,8 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
             if domain in DOMAINS and domain != owner and domain not in ARROWS[owner] and not in_test(offset):
                 found[(rel, "use", "crate::" + target)] = 1
         for offset, text in literals:
+            # A comment between a command and its target must not turn a write into a read.
+            text = re.sub(r"--[^\n]*", " ", re.sub(r"/\*.*?\*/", " ", text, flags=re.S))
             if in_test(offset) or not SQL_WORD.search(text):
                 continue
             named = set()
