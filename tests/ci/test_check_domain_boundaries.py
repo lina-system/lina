@@ -158,3 +158,30 @@ def test_sql_names_any_object_a_migration_gave_a_domain_schema(tmp_path: Path, m
     repo = tree(tmp_path, {memory: f'const Q: &str = "{query}";\n'},
                 migrations={"0001_a.sql": MIGRATION, "0002_b.sql": migration})
     assert crossings(run(repo)[1]) == [f"{memory} {line}" for line in expected]
+
+
+SCHEDULER = "crates/lina-core/src/scheduler/tick.rs"
+
+
+def test_the_scheduler_calls_any_domain_and_owns_its_tables(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {
+        SCHEDULER: (
+            "use crate::talk::{self, Turn};\nuse crate::goals;\n"
+            'const A: &str = "INSERT INTO public.fires (id) VALUES (1)";\n'
+            'const B: &str = "UPDATE public.routines SET id = 2 FROM public.events";\n'
+        ),
+        "crates/lina-core/src/scheduler.rs": 'const C: &str = "SELECT id FROM public.routines";\n',
+    })
+    assert run(repo) == (0, "check_domain_boundaries: 0 known crossing(s), 0 new, 0 gone\n")
+
+
+@pytest.mark.parametrize(("path", "code", "found"), [
+    (SCHEDULER, 'const Q: &str = "SELECT id FROM talk.messages";', "read talk.messages"),
+    ("crates/lina-core/src/scheduler.rs", 'const Q: &str = "DELETE FROM goals.todos";', "write goals.todos"),
+    (GOALS, 'const Q: &str = "UPDATE public.routines SET id = 1";', "write public.routines"),
+    (TALK, 'const Q: &str = "SELECT id FROM public.fires";', "read public.fires"),
+    (GOALS, "use crate::talk::Turn;", "use crate::talk::Turn"),
+])
+def test_direct_access_across_the_scheduler_fails(tmp_path: Path, path: str, code: str, found: str) -> None:
+    code_, out = run(tree(tmp_path, {path: code + "\n"}))
+    assert code_ == 1 and f"new crossing: {path} {found}" in out, out

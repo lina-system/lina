@@ -2,7 +2,6 @@
 # One crossing per line: <path> <use|read|write|call> <target> [<count>], as the script's docstring defines.
 # The list only shrinks: when code stops crossing, run the script with --shrink, so the crossing cannot come back.
 # An added line accepts a new crossing; the pull request says why the owning domain's code cannot serve it.
-crates/lina-core/src/goals/cron.rs use crate::talk
 crates/lina-core/src/goals/drive.rs read talk.notices
 crates/lina-core/src/goals/drive.rs read talk.turns 3
 crates/lina-core/src/goals/drive.rs read world.agents
@@ -35,10 +34,6 @@ crates/lina-core/src/goals/session.rs use crate::talk::Turn
 crates/lina-core/src/goals/session.rs use crate::talk::input::Input
 crates/lina-core/src/goals/session.rs write talk.conversations 2
 crates/lina-core/src/goals/session.rs write talk.messages
-crates/lina-core/src/goals/tick.rs use crate::talk
-crates/lina-core/src/goals/tick.rs use crate::talk::Opener
-crates/lina-core/src/goals/tick.rs use crate::talk::Said
-crates/lina-core/src/goals/tick.rs use crate::talk::Turn
 crates/lina-core/src/memory/briefing.rs read world.agents 2
 crates/lina-core/src/memory/briefing.rs use crate::goals::session::one_line
 crates/lina-core/src/memory/channel_notice.rs use crate::goals
