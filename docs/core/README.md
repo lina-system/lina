@@ -35,7 +35,7 @@ Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/
 - [storage.md](storage.md): Forge, large-file store, `storage backup`, and `storage check`
 - [goals.md](goals.md): goal driver loop, limits, `RESULT.md` verification, and plain subagents
 - [pages.md](pages.md): Brain and raw-memory layers, RLS, frozen briefing layout, and background refiners
-- [kinds.md](kinds.md): request kinds, the `kind` tool, where a kind label appears, sorting corrections, and how the sorter was chosen
+- [kinds.md](kinds.md): request sorting by method and target, the `kind` tool and turn playbooks, where a kind label appears, sorting corrections, and measured results
 - [permissions.md](permissions.md): terminal command rules, copies kept before a delete or an overwrite, decision rows and undo
 - [secrets.md](secrets.md): `op` vault backend, redaction rules, `secrets check`, and current containment limits
 - [channels.md](channels.md): `keep` spool and external channel import, `leave-out`, and `roster` linking

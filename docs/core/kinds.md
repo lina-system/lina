@@ -1,83 +1,99 @@
 # Request kinds
 
-`talk` sorts each request of the person by kind ([ARCHITECTURE.md](../../ARCHITECTURE.md#core-domains)). A request is one message the person sends to an agent. Its kind is what the person wants done, not the topic. The person never names a skill and never sees the route. They see the kind only as a short label, and only where the agent commits to something ([cards.md](../design/cards.md#kind-label)).
+`talk` sorts a person's request by two independent parts ([ARCHITECTURE.md](../../ARCHITECTURE.md#core-domains)):
 
-## The table
+- `how`: the method, meaning what the person wants done.
+- `what`: the target the method applies to. Optional: left out when neither the message nor the conversation names a target. There is no "other" target.
 
-[`library/kinds.yaml`](../../library/kinds.yaml) is the only place a kind is defined. Each row holds the kind's `key`, the `phrase` a client shows as its label, its `route`, a `when` line, and the `skills` its steps come from. The file also holds the `rules` for telling two kinds apart.
+Any method combines with any target without a pairing table or pair-specific file. Plain talk (a status, a catch-up, a simple explanation or fact, a chat, or a decision that starts nothing) names neither part and runs on the base rules alone. The person never names a key or a part file and never sees an internal route. They see only a short composed label, and only where the agent commits ([cards.md](../design/cards.md#kind-label)).
 
-| Route | Meaning |
-| --- | --- |
-| `answer` | The base rules are enough. The agent answers in the turn. |
-| `chat` | The kind has steps, and the agent follows them inside the conversation. |
-| `goal` | The work runs in a goal. |
+## The table and part files
 
-`lina-core` reads the table when it is built. Nothing under `LINA_HOME` is read for kinds, so a file written at runtime cannot add or change one. A change to the table is a pull request.
+[`library/workflows/index.yaml`](../../library/workflows/index.yaml) is the single table of methods, targets, label pieces, and disambiguation rules:
 
-## How a request is sorted
+- `how` (10 keys): `write`, `work-on`, `proceed`, `investigate`, `find-cause`, `organize`, `review`, `verify`, `sharpen`, `watch`. Each entry holds `key`, `when`, and `label` by language with two strings: `with` (containing `{what}`) and `alone`.
+- `what` (8 keys): `code`, `draft`, `document`, `operations`, `record`, `media`, `plan`, `topic`. Each entry holds `key`, `when`, and `label` by language (the piece substituted into `{what}`).
+- `rules` (7 entries): rules for telling methods, targets, and plain talk apart.
 
-The agent's own model names the kind inside its turn, with the `kind` tool. There is no separate sorter and no model call before the turn's first one.
+Each key has one Markdown part file beside the table: [`library/workflows/how/`](../../library/workflows/how/) (`how/<key>.md`) and [`library/workflows/what/`](../../library/workflows/what/) (`what/<key>.md`). Every part file starts with YAML front matter between `---` lines holding `sources:`, which lists the `library/skills/` folders it was translated from (or `[]` when written fresh). Source attribution and licences live in [`library/NOTICES.md`](../../library/NOTICES.md) and [`docs/licenses.md`](../licenses.md).
 
-- **Offered to.** Every conversation turn. A goal session does not have the tool.
-- **Call.** `kind` takes the kind's `key`, an optional `reading` (one line, when the request had two readings and the agent took the likelier one without asking), and an optional `corrects` (true when the message corrects how the agent sorted or handled the person's previous request).
-- **Stored.** On the person's message of that turn, as `native.kind`. A second call in the turn replaces the first.
-- **Result.** The kind's phrase, the skills of that kind the agent may load now, and one sentence on what comes next. For `apply-a-decision` the sentence is to say in one line what the decision approves and then act on it. A skill the agent's role may not start, and any skill that is not in the table, is never listed.
-- **No kind named.** The turn runs on the base rules, as before this change. Plain talk is meant to go this way: a status, a catch-up, a simple explanation, a chat, a decision that starts nothing.
+`crates/lina-core/src/talk/kinds.rs` embeds `library/workflows/index.yaml` at compile time, and `crates/lina-core/build.rs` compiles every `how/*.md` and `what/*.md` file into the binary. Nothing under `LINA_HOME` is read for methods, targets, or playbooks, so a file written at runtime cannot add or alter one. Unit tests enforce that `how` and `what` keys are unique and disjoint, every key has a matching file and every file has a key, every entry carries `en` and `ko` labels, and every part body after front matter is non-empty and at most 1,500 characters.
 
-## Where a label appears
+## Naming a pair and the turn playbook
 
-A label is the kind's `phrase`. The core stores it as `native.kind_label` on the one message it sits above, and sends it as `kind_label` on that message in the `message.started` frame and in the history.
+The agent's own model sorts the request inside its turn with the `kind` tool (`crates/lina-core/src/tools/kind.rs`). There is no separate sorter and no model call before the turn's first one.
+
+- **Offered to.** Every conversation turn. Goal sessions do not have `kind`.
+- **Arguments.** `how` (required, enum of the ten method keys), `what` (optional, enum of the eight target keys), `reading` (optional one-line statement when the request has two readings that lead to different work and the agent takes the likelier one without asking), and `corrects` (optional boolean, true when the message corrects how the previous request was sorted or handled). Any key outside the table is refused by name.
+- **Stored pair.** Stored on the person's newest message of the turn as `talk.messages.native.kind`: `{"how": "<key>", "what": "<key or null>"}`, plus `"reading": "<line>"` when `reading` is non-empty. A second `kind` call in the same turn replaces the first.
+- **Playbook.** `kind` returns `{"playbook": "[LINA playbook]\n\n<target part>\n\n<method part>"}` when `what` is given, or `{"playbook": "[LINA playbook]\n\n<method part>"}` when `what` is omitted. Front matter is stripped and each part begins with its own heading (`# Target: <key>`, `# Method: <key>`). The tool result budget is 4,000 characters.
+- **Turn storage and replay.** The playbook is stored as the `kind` tool call's result row on that turn. Later requests in the conversation replay that stored row as written, and the leading system prompt and earlier message rows keep the same bytes. A plain-talk turn calls no `kind`, adds no playbook row, and runs on the base rules. Base rules in `library/base/` stay in the leading system prompt and override any conflicting part text.
+
+## Labels
+
+`Pair::label` composes the short display phrase (`kind_label`) from `library/workflows/index.yaml`. There is no per-pair phrase table. When `what` is present, `{what}` in the method's `with` template is replaced by the target's piece. When `what` is omitted, the method's `alone` phrase is used.
+
+The core picks the language with `crate::world::voice::checks::language` from the person's message (a goal card or approval-floor card reads the person's newest message of the turn; a reply reads the turn's message). The table holds `en` and `ko` pieces, and any language missing from the table reads as English (`en`).
+
+The core stores the composed string as `native.kind_label` on the reply or card row and sends it as `kind_label` on the live `message.started` frame and in conversation history. Because the composed string is stored, a reload shows the same words. Clients render the label as received, with no picker and no way to edit the pair from it.
 
 | Commitment | What carries the label | Rule in the core |
 | --- | --- | --- |
-| The agent opens a goal | The goal's card | `goal_open` needs a `kind`. A call without one opens no goal and no card. |
-| The agent shows an approval-floor card | That card | A turn that holds a message of the person must have named a kind. With none, the call is refused, no card opens, and the agent is told to name the kind and make the same call again. A turn the person did not open (a routine, a note from the core) holds no request to sort, so its card opens with no label. |
-| The agent starts work | One reply of the turn | The named kind has steps (route `chat` or `goal`) and a call that does more than look something up started: a command, a file write, a todo, a routine, a record. Reading a file, a page or a skill, searching, and asking the person start no work. |
-| The agent read an ambiguous request one way | One reply of the turn | `kind` was called with a `reading`. |
+| The agent starts work | One reply of the turn | The turn named a pair with `kind` and started a call that does more than look something up (such as a command, file edit, to-do, routine, or record). Reading a file, page, or skill, searching (`search`, `open`, web search), listing (`skills_list`, `work_list`), asking the person (`clarify`), `kind`, and `goal_open` start no work. |
+| The agent reads an ambiguous request one way | One reply of the turn | `kind` was called with a non-empty `reading`. |
+| The agent opens a goal | The goal's card | `goal_open` requires `how` (and takes optional `what`) and labels the opened card. Once a goal opens, no later reply of the turn carries a label. If `goal_open` is refused, the reply keeps its label if owed. |
+| The agent shows an approval-floor card | That approval-floor card | The card carries the label only when the turn already named a pair with `kind`. |
 
-- A plain answer never carries a label: a turn that names no kind, or names a kind with route `answer` without a `reading`, has none.
-- At most one reply of a turn carries a label, and no reply after the turn opened a goal does. A goal card and an approval-floor card carry their own, so a turn that starts work and then shows a card has the label on both.
-- Whether a call asks first is decided by Permissions alone ([permissions.md](permissions.md)). The kind never lets an act run that would have asked, never skips a card and never counts as approval; it only makes the card wait for one more call when the turn has not named it. A call that an earlier approval already lets through needs no kind.
-- A label is display only. No client can change the kind from it.
+- Plain answers carry no label: a turn that names no pair, or names a pair with no `reading` and only lookups or no tool calls, has none.
+- At most one reply of a turn carries a label. Goal cards and approval-floor cards carry their own labels.
+- History rows for replies, goal cards, and approval-floor cards return the stored `kind_label`.
+
+## Approval floor
+
+Sorting and permissions are separate ([permissions.md](permissions.md)).
+
+- An act on the approval floor opens its card at once on the permission decision alone (`crates/lina-core/src/host.rs`). Naming a pair never grants an act, never skips a card, and never delays a card.
+- If the turn already named a pair with `kind`, the approval-floor card carries that pair's label. If the turn named nothing, or the person did not open the turn (such as a routine), the approval-floor card opens with no label.
+- Naming a pair after a card is open grants nothing.
+- Cards off the approval floor (non-floor permission cards and `clarify` questions) carry no kind label.
+
+## Goals
+
+`goal_open` (`crates/lina-core/src/tools/goal_open.rs`) requires `how` and accepts optional `what`, validated against `library/workflows/index.yaml`. A call without a valid `how` opens no goal and no card.
+
+Each method file under `library/workflows/how/` defines when to hand work to a goal (such as work that needs a node or kit, or spans more than the conversation turn) and instructs the agent to pass what to reach, what done looks like, the proof to bring, and the allowed outward steps in the existing `direction` field of `goal_open`. Goals keep their existing schema; `goal_open` uses `how` and `what` to compose and store the card's label.
 
 ## Corrections
 
-When the person corrects how a request was sorted ("not that, I meant ..."), the agent names the kind they meant and sets `corrects`. The core writes one row of `memory.corrections` with `about = 'sorting'`: the person's words, their message, the kind that was given (or none) and the kind that was meant. A turn holds at most one such row. The next turn of that agent starts with a short note (`[LINA kinds]`) that lists its newest five sorting corrections whenever one of them has not been told in that conversation, so a request like them is sorted the person's way. The note is a stored row of that turn, sent with the turn's opening message, so the system prompt and the earlier rows stay the same bytes. The person never sees it.
+When the person corrects how a request was sorted ("no, I meant ..."), the agent calls `kind` with the pair the person meant and `corrects: true`.
 
-## How the sorter was chosen
+- The core writes one row per turn to `memory.corrections` (added by `services/store/migrations/0218_corrections.sql`) with `about = 'sorting'`, `said` (the person's words), `message_uid`, `reason = ''`, `"check" = 'prompt'`, and `detail` holding `{"from": <previous pair or null>, "to": <pair meant>, "request": <previous owner message uid or null>}`.
+- A second `corrects: true` call in the same turn updates `detail.to` on that row instead of inserting another. Rows are never deleted, and agent row-level security keeps one agent's corrections hidden from other agents.
+- When a conversation turn starts and any of the agent's newest five sorting corrections has not been told in that conversation, the core inserts one hidden note row (`[LINA kinds]`, with `native.kinds` recording the told correction IDs) on that turn, oldest of the five first and newest last. Each quoted request and correction is cut to one line of at most 160 characters.
+- When the earlier request named no pair, the note says it was sorted as `plain talk`. When only `how` changed, the note appends `(only the method changed)`. When only `what` changed (including adding or removing a target on the same method), the note appends `(only the target changed)`.
+- Because the note is stored on the turn that receives it, the leading system prompt and earlier message rows keep the same bytes. The person never sees the note in chat history.
 
-A test set of labelled real requests, kept outside the repository, compared the sorters below. Two labellers from different model vendors labelled every request on their own (kind agreement 87.1%, Cohen's kappa 0.858; route agreement 82.2%, kappa 0.689), and a person-led pass decided the rows where they differed. The set was split into development and held-out rows before any sorter was built. Every sorter was built from the development rows only and frozen before the 235 held-out rows were scored.
+## Adding a method, a target, or a language
 
-Budgets, as the delay a sorter adds before the turn's first model call (95th percentile):
+Every change to the table or part files is a normal pull request; nothing changes at runtime.
 
-| Channel | Budget |
-| --- | --- |
-| Voice | 300 ms |
-| Glasses | 300 ms |
-| App | 1,000 ms |
-| Telegram | 1,500 ms |
+- **Method (`how`).** Add one entry (`key`, `when`, and `label` with `with` and `alone` for every supported language) to `how` in `library/workflows/index.yaml`, and add `library/workflows/how/<key>.md` with `sources:` front matter and a body of at most 1,500 characters. No pairing table or per-pair file is needed.
+- **Target (`what`).** Add one entry (`key`, `when`, and `label` for every supported language) to `what` in `library/workflows/index.yaml`, and add `library/workflows/what/<key>.md` with `sources:` front matter and a body of at most 1,500 characters. Every existing method pairs with it automatically.
+- **Language.** Add the language code to every `how` (`with`, `alone`) and `what` entry in `library/workflows/index.yaml`, and ensure `crate::world::voice::checks::language` and `Pair::label` map that language.
+- If a new part translates material from `library/skills/` or another source, list its folders in `sources:` and keep `library/NOTICES.md` and `docs/licenses.md` in sync.
 
-Held-out results:
+## Sizes
 
-| Sorter | Kind right (18 kinds) | Right, with the five base kinds as one | Wrong kind with steps named | Added delay, p50 / p95 | Voice | Glasses | App | Telegram | Cost for 1,000 sorts |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Rules (word and pattern table) | 47.2% | 61.7% | 23.0% | 0 / 0 ms | pass | pass | pass | pass | 0 |
-| Embeddings with nearest examples, invented English examples | 34.8% | 49.9% | 31.5% | 1,013 / 8,271 ms | fail | fail | fail | fail | not listed |
-| Embeddings with nearest examples, invented English and Korean | 43.1% | 53.6% | 31.3% | 1,036 / 5,060 ms | fail | fail | fail | fail | not listed |
-| Embeddings with nearest examples, plus the development rows | 44.8% | 59.4% | 17.7% | 1,008 / 2,464 ms | fail | fail | fail | fail | not listed |
-| Small model, `claude-haiku-5-5` | 61.8% | 70.8% | 11.6% | 1,756 / 3,122 ms | fail | fail | fail | fail | $0.87 |
-| Small model, `gpt-6-luna` | 67.0% | 74.6% | 14.3% | 1,196 / 1,686 ms | fail | fail | fail | fail | $0.70 |
-| Large model, `claude-opus-5-5` | 86.7% | 88.4% | 4.0% | 1,807 / 3,601 ms | fail | fail | fail | fail | $32.00 |
-| Nearest examples, else the small model | 52.9% | 66.0% | 15.0% | 1,629 / 4,394 ms | fail | fail | fail | fail | sum of its parts |
-| In the turn (the agent's own model, `claude-opus-5-5`) | 47.9% | 84.0% | 3.6% | 0 / 0 ms | pass | pass | pass | pass | no extra call |
+Character counts of part text after YAML front matter (trimmed, matching `crates/lina-core/src/talk/kinds.rs`; test ceiling is 1,500 characters per part and `kind` tool result budget is 4,000 characters):
 
-In the turn, the tool adds about 1,665 prompt tokens to each request of a turn, in the cached tool list. The kind was named on 75% of the requests that need steps in the conversation and on 86 to 90% of the requests that become a goal, and 85 to 88% of the named kinds were right. Almost every kind was named in the turn's first step beside the lookups the turn starts anyway; 2 to 6 turns of 235 took one more model round for it.
+| Group | Count | Smallest | Largest |
+| --- | --- | --- | --- |
+| Methods (`how`) | 10 | `proceed` (725 chars) | `review` (1,087 chars) |
+| Targets (`what`) | 8 | `media` (539 chars) | `document` (658 chars) |
+| Pairs (part text sum) | 80 | `proceed` + `media` (1,264 chars) | `review` + `document` (1,745 chars) |
+| Pairs (full playbook string) | 80 | `proceed` + `media` (1,283 chars) | `review` + `document` (1,764 chars) |
+| Method-only playbook string | 10 | `proceed` (742 chars) | `review` (1,104 chars) |
 
-**Chosen: in the turn.** The rule fixed before the run was: drop every sorter that breaks a budget, take the lowest mean mistake cost, and when two are inside each other's interval take the simpler one. Applied as written, that rule picks the rule table: it and the in-turn way are the only two inside every budget, and their mistake costs (0.766 and 0.694) are inside each other's interval. The in-turn way was chosen instead, by a second measure that was written down after the development pilots and before any held-out row was scored: with the five kinds the base rules cover counted as one class, the mistake cost is 0.291 against 0.596 and the intervals do not overlap, and the rule table names a wrong kind with steps on 23.0% of requests against 3.6%. This is a departure from the registered rule.
+## Measured
 
-Limits of the result:
-
-- The labels come from models, and one labeller is the model of the large-model and in-turn rows, which may flatter them.
-- The in-turn row is one simulated first step with the real base text and tool list, not the engine, and only `claude-opus-5-5` was run.
-- The requests are one person's, mostly Korean.
-- About one request in four that needs steps gets no kind in the turn and runs on the base rules, as before this change.
+MEASURED_BLOCK
