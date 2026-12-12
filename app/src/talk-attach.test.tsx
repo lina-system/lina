@@ -1,0 +1,289 @@
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import type { AgentTalkHistory, TalkReferences, TalkRequest } from "./api/client";
+import type { AgentTalkResult, ReadResult } from "./data/source";
+import { FIXTURE_PICTURE_TEXT, FIXTURE_REFERENCE, SYNTHETIC_WORK_FILES, SyntheticSource } from "./data/synthetic-source";
+import { conversationOf } from "./glasses/conversation";
+import { keptLines } from "./screens/talk";
+import { openApp, openGate, settle, typeText } from "./test/helpers";
+import { W } from "./words";
+
+afterEach(async () => {
+  await act(async () => cleanup());
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  document.body.innerHTML = "";
+  localStorage.clear();
+});
+
+const png = (name = "a.png", size = 8) => new File([new Uint8Array(size)], name, { type: "image/png" });
+const refused: AgentTalkResult = { ok: false, status: 429, code: null };
+
+async function openTalk(source: SyntheticSource = new SyntheticSource({ now: Math.floor(Date.now() / 1000) })) {
+  const view = await openApp("#/talk/ag-1", { source });
+  const box = within(view.getByTestId("agent-talk"));
+  const field = box.getByRole("textbox", { name: W.talkField }) as HTMLTextAreaElement;
+  const previews = () => box.queryAllByTestId("attach-picture"), chips = () => box.queryAllByTestId("attach-chip"), options = () => box.queryAllByTestId("mention-option");
+  const typeAt = (value: string, caret = value.length) => { typeText(field, value); field.setSelectionRange(caret, caret); fireEvent.keyUp(field); };
+  const attach = async (...files: File[]) => { fireEvent.change(box.getByTestId("talk-picker"), { target: { files } }); await waitFor(() => expect(previews().length).toBeGreaterThan(0)); };
+  const named = (labels: readonly string[]) => options().map((each) => each.textContent).every((label, at) => label === labels[at]) && options().length === labels.length;
+  return { view, box, field, previews, chips, options, typeAt, attach, named, source };
+}
+
+const sentBodies = (source: SyntheticSource) => {
+  const bodies: TalkRequest[] = [];
+  const talk = source.agentTalk.bind(source);
+  vi.spyOn(source, "agentTalk").mockImplementation((agent, body, signal) => { bodies.push(body); return talk(agent, body, signal); });
+  return bodies;
+};
+
+describe("pictures in the write field", () => {
+  test("the picker, a paste and a drop each add a preview with a named remove button, and remove takes it away", async () => {
+    const { box, field, previews, attach } = await openTalk();
+    expect(box.getByRole("button", { name: W.talkAttachPicture })).toBeTruthy();
+    expect(box.queryByTestId("attach-row")).toBeNull();
+
+    await attach(png("picked.png"));
+    expect(previews()).toHaveLength(1);
+
+    const pasted = png("pasted.png");
+    const kept = fireEvent.paste(field, { clipboardData: { items: [{ kind: "file", type: "image/png", getAsFile: () => pasted }], getData: () => "" } });
+    expect(kept).toBe(false);
+    await waitFor(() => expect(previews()).toHaveLength(2));
+
+    fireEvent.drop(field.closest(".talk-form")!, { dataTransfer: { types: ["Files"], files: [png("dropped.png"), new File(["x"], "notes.txt", { type: "text/plain" })] } });
+    await waitFor(() => expect(previews()).toHaveLength(3));
+
+    expect(previews().map((each) => within(each).getByRole("img").getAttribute("alt"))).toEqual([W.talkPictureNo(1), W.talkPictureNo(2), W.talkPictureNo(3)]);
+    fireEvent.click(box.getByRole("button", { name: W.talkRemovePicture(2) }));
+    expect(previews()).toHaveLength(2);
+    fireEvent.click(box.getByRole("button", { name: W.talkRemovePicture(1) }));
+    fireEvent.click(box.getByRole("button", { name: W.talkRemovePicture(1) }));
+    expect(box.queryByTestId("attach-row")).toBeNull();
+  });
+
+  test("a paste of text is left to the field, and a picture over the core's 20 MiB is refused with a line", async () => {
+    const { box, field, previews, attach } = await openTalk();
+    expect(fireEvent.paste(field, { clipboardData: { items: [{ kind: "string", type: "text/plain", getAsFile: () => null }], getData: () => "글" } })).toBe(true);
+    expect(previews()).toHaveLength(0);
+
+    await attach(png("one.png", 9 * 1024 * 1024));
+    fireEvent.change(box.getByTestId("talk-picker"), { target: { files: [png("two.png", 9 * 1024 * 1024)] } });
+    await waitFor(() => expect(box.getByTestId("write-error").textContent).toBe(W.talkPicturesTooLarge));
+    expect(previews()).toHaveLength(1);
+  });
+
+  test("send is enabled by a picture alone, and posts the text, then the pictures, then the references", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), bodies = sentBodies(source);
+    const { box, field, attach, typeAt, options } = await openTalk(source);
+    const send = box.getByRole("button", { name: W.send }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    await attach(png("first.png"));
+    expect(send.disabled).toBe(false);
+    await attach(png("second.png"));
+
+    typeAt("@doc");
+    await waitFor(() => expect(options().length).toBeGreaterThan(0));
+    fireEvent.click(options()[0]);
+    typeText(field, "이것 좀 봐 주세요");
+    fireEvent.click(send);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+
+    const [{ parts }] = bodies;
+    expect(parts.map((part) => part.type)).toEqual(["text", "image", "image", "reference"]);
+    expect(parts[0]).toEqual({ type: "text", text: "이것 좀 봐 주세요" });
+    expect(parts[1]).toMatchObject({ type: "image", url: expect.stringMatching(/^data:image\/png;base64,/) });
+    expect(parts[3]).toEqual({ type: "reference", kind: "file", target: SYNTHETIC_WORK_FILES.filter((path) => path.includes("doc"))[0] });
+    expect(JSON.stringify(bodies[0])).not.toContain("@");
+    expect(field.value).toBe("");
+    expect(box.queryByTestId("attach-row")).toBeNull();
+  });
+
+  test("a message of pictures alone is sent without a text part, and shows its pictures in the thread before the core answers", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), bodies: TalkRequest[] = [], gate = openGate(), talk = source.agentTalk.bind(source);
+    vi.spyOn(source, "agentTalk").mockImplementation(async (agent, body, signal) => { bodies.push(body); await gate.promise; return talk(agent, body, signal); });
+    const { box, attach, typeAt, options } = await openTalk(source);
+    await attach(png());
+    typeAt("@README");
+    await waitFor(() => expect(options()).toHaveLength(1));
+    fireEvent.click(options()[0]);
+    fireEvent.click(box.getByRole("button", { name: W.send }));
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].parts.map((part) => part.type)).toEqual(["image", "reference"]);
+    const mine = box.getAllByTestId("talk-mine").at(-1)!;
+    expect(mine.getAttribute("data-state")).toBe("sending");
+    expect(within(mine).getByTestId("talk-picture").getAttribute("src")).toMatch(/^data:image\/png;base64,/);
+    expect(within(mine).getByTestId("talk-chip").textContent).toBe("README.md");
+    gate.open();
+  });
+});
+
+describe("@ in the write field", () => {
+  test("lists what the source gives for what follows the @, offers an address, and choosing adds a chip and takes the @word out", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const asked = vi.spyOn(source, "talkReferences");
+    const { box, field, chips, options, typeAt, named } = await openTalk(source);
+
+    typeAt("본 것 @");
+    await waitFor(() => expect(options()).toHaveLength(SYNTHETIC_WORK_FILES.length));
+    expect(asked).toHaveBeenLastCalledWith("ag-1", "", expect.anything());
+    typeAt("본 것 @release");
+    await waitFor(() => expect(named([FIXTURE_REFERENCE])).toBe(true));
+    expect(asked).toHaveBeenLastCalledWith("ag-1", "release", expect.anything());
+
+    typeAt("@https://example.com/a");
+    await waitFor(() => expect(options().map((each) => each.textContent)).toEqual(["https://example.com/a"]));
+    expect(asked).not.toHaveBeenCalledWith("ag-1", "https://example.com/a", expect.anything());
+    fireEvent.click(options()[0]);
+    expect(chips().map((each) => each.textContent)).toEqual(["https://example.com/a"]);
+    expect(field.value).toBe("");
+    expect(box.queryByTestId("mention-list")).toBeNull();
+
+    typeAt("앞 @rel 뒤", 6);
+    await waitFor(() => expect(named([FIXTURE_REFERENCE])).toBe(true));
+    fireEvent.click(options()[0]);
+    expect(chips().map((each) => each.textContent)).toEqual(["https://example.com/a", FIXTURE_REFERENCE]);
+    expect(field.value).toBe("앞 뒤");
+    expect(box.getByRole("button", { name: W.talkRemoveReference(FIXTURE_REFERENCE) })).toBeTruthy();
+    fireEvent.click(box.getByRole("button", { name: W.talkRemoveReference(FIXTURE_REFERENCE) }));
+    expect(chips()).toHaveLength(1);
+  });
+
+  test("the arrow keys, Enter and Escape work the list, and Enter does not send while it is open", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), bodies = sentBodies(source);
+    const { box, field, chips, options, typeAt } = await openTalk(source);
+    typeAt("@s");
+    await waitFor(() => expect(options().length).toBeGreaterThan(1));
+    expect(options()[0].getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+    expect(options()[1].getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(field, { key: "ArrowUp" });
+    fireEvent.keyDown(field, { key: "ArrowUp" });
+    expect(options().at(-1)!.getAttribute("aria-selected")).toBe("true");
+    const last = options().at(-1)!.textContent;
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(chips().map((each) => each.textContent)).toEqual([last]);
+    expect(bodies).toHaveLength(0);
+
+    typeAt("@s");
+    await waitFor(() => expect(options().length).toBeGreaterThan(1));
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(box.queryByTestId("mention-list")).toBeNull();
+    expect(field.value).toBe("@s");
+  });
+
+  test("a Hangul composition is not cut by the list: Enter that ends it chooses nothing, and the list follows the finished word", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const asked = vi.spyOn(source, "talkReferences");
+    const { box, field, chips, options } = await openTalk(source);
+    field.value = "@"; field.setSelectionRange(1, 1);
+    fireEvent.input(field);
+    await waitFor(() => expect(options().length).toBeGreaterThan(0));
+
+    fireEvent.compositionStart(field);
+    field.value = "@릴";
+    fireEvent.input(field, { isComposing: true });
+    fireEvent.keyDown(field, { key: "Enter", isComposing: true, keyCode: 229 });
+    expect(chips()).toHaveLength(0);
+    expect(box.queryByTestId("mention-list")).not.toBeNull();
+    field.setSelectionRange(2, 2);
+    fireEvent.compositionEnd(field);
+    await waitFor(() => expect(asked).toHaveBeenLastCalledWith("ag-1", "릴", expect.anything()));
+  });
+
+  test("a late answer of an older query does not replace the list of a newer one", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const answers = new Map<string, (files: string[]) => void>();
+    vi.spyOn(source, "talkReferences").mockImplementation((_agent, q) => new Promise<ReadResult<TalkReferences>>((resolve) => {
+      answers.set(q, (files) => resolve({ kind: "data", data: { files: files.map((path) => ({ path })) }, at: 0 }));
+    }));
+    const { typeAt, named } = await openTalk(source);
+    typeAt("@a");
+    await waitFor(() => expect(answers.has("a")).toBe(true));
+    typeAt("@ab");
+    await waitFor(() => expect(answers.has("ab")).toBe(true));
+    await act(async () => { answers.get("ab")!(["newer/ab.md"]); await settle(); });
+    await waitFor(() => expect(named(["newer/ab.md"])).toBe(true));
+    await act(async () => { answers.get("a")!(["older/a.md", "older/b.md"]); await settle(); });
+    expect(named(["newer/ab.md"])).toBe(true);
+  });
+});
+
+describe("a refused send and what is attached meanwhile", () => {
+  test("the text and the attachments come back into the empty field, and the core's refusal reads as before", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), talk: "busy" });
+    const { box, field, previews, chips, attach, typeAt, options } = await openTalk(source);
+    await attach(png());
+    typeAt("@README");
+    await waitFor(() => expect(options()).toHaveLength(1));
+    fireEvent.click(options()[0]);
+    typeText(field, "다시 보내 주세요");
+    fireEvent.click(box.getByRole("button", { name: W.send }));
+    await waitFor(() => expect(box.getByTestId("write-error").textContent).toBe(W.talkBusy));
+    expect(field.value).toBe("다시 보내 주세요");
+    expect(previews()).toHaveLength(1);
+    expect(chips().map((each) => each.textContent)).toEqual(["README.md"]);
+    expect(box.queryAllByTestId("talk-mine").some((each) => each.textContent?.includes("다시 보내 주세요"))).toBe(false);
+  });
+
+  test("while a send is pending what is typed and attached next is kept, and a refusal then restores nothing over it", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), gate = openGate();
+    vi.spyOn(source, "agentTalk").mockImplementation(async () => { await gate.promise; return refused; });
+    const { box, field, previews, attach } = await openTalk(source);
+    await attach(png("first.png"));
+    typeText(field, "먼저 보낸 글");
+    fireEvent.click(box.getByRole("button", { name: W.send }));
+    await waitFor(() => expect(previews()).toHaveLength(0));
+    expect(field.value).toBe("");
+
+    typeText(field, "다음 글");
+    await attach(png("next.png"));
+    gate.open();
+    await waitFor(() => expect(box.getByTestId("write-error").textContent).toBe(W.talkBusy));
+    expect(field.value).toBe("다음 글");
+    expect(previews()).toHaveLength(1);
+  });
+});
+
+describe("a sent message's pictures and references in the thread", () => {
+  test("a history message with text and parts shows its text, its pictures through talkImage and its chips", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), attached: true });
+    const image = vi.spyOn(source, "talkImage");
+    const { box } = await openTalk(source);
+    await waitFor(() => expect(box.getAllByTestId("talk-mine").length).toBeGreaterThan(1));
+    const mine = box.getAllByTestId("talk-mine").find((each) => each.textContent?.includes(FIXTURE_PICTURE_TEXT))!;
+    expect(mine.textContent).toContain(FIXTURE_PICTURE_TEXT);
+    await waitFor(() => expect(within(mine).getByTestId("talk-picture").getAttribute("src")).toMatch(/^data:image\//));
+    expect(image).toHaveBeenCalledWith("ag-1", "seed-ag-1-attached", 0, expect.anything());
+    expect(within(mine).getByTestId("talk-chip").textContent).toBe(FIXTURE_REFERENCE);
+  });
+
+  test("a picture the core cannot serve shows a named placeholder and not a broken image", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), attached: true });
+    vi.spyOn(source, "talkImage").mockResolvedValue({ ok: false, status: 404 });
+    const { box } = await openTalk(source);
+    await waitFor(() => expect(box.getByRole("img", { name: W.talkPictureFailed })).toBeTruthy());
+    expect(box.queryByTestId("talk-picture")).toBeNull();
+  });
+
+  test("keptLines shows the typed text and not the content, and leaves a forwarded row as it was", () => {
+    const row = (over: Partial<AgentTalkHistory["messages"][number]>): AgentTalkHistory["messages"][number] => ({ id: "m1", role: "user", content: "[LINA app]\n본문\n[참고 파일 내용]", timestamp: 1, ...over });
+    const lines = keptLines({ agent: "ag-1", session_id: "s", messages: [
+      row({ text: "본문", parts: [{ type: "screen_capture" }, { type: "file", name: "a.txt", media_type: "text/plain", size: 3 }, { type: "image" }] }),
+      row({ id: "m2", text: "" , parts: [{ type: "image" }] }),
+      row({ id: "m3", content: "> 전달", forwarded: [{ from: "민", date: null, text: "안녕" }] }),
+      row({ id: "m4" }),
+    ] });
+    expect(lines.map((line) => line.text)).toEqual(["본문", "", W.forwardedFrom("민") + "\n안녕", "본문\n[참고 파일 내용]"]);
+    expect(lines[0].attached).toEqual([{ kind: "kept-picture", message: "m1", position: 0 }, { kind: "file", name: "a.txt" }, { kind: "kept-picture", message: "m1", position: 1 }]);
+    expect(lines[2].attached).toBeUndefined();
+    expect(lines[3].attached).toBeUndefined();
+  });
+
+  test("the glasses show the typed text of a message that has it", () => {
+    const history: AgentTalkHistory = { agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "user", content: "[LINA app]\n본문\n[참고 파일 내용]", text: "본문", parts: [{ type: "image" }], timestamp: 1 }] };
+    expect(conversationOf(history, []).lines).toEqual([{ mine: true, text: "본문" }]);
+  });
+});
