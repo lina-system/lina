@@ -23,7 +23,8 @@ const PENDING = new Map<string, ViewEdit>();
 const newRequest = () => globalThis.crypto?.randomUUID?.() ?? `r${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 
 type Notice = EditRefusal;
-const NOTICE_WORD: Readonly<Record<Notice, string>> = { invalid_edit: VIEW_WORD.invalid, conflict: VIEW_WORD.conflict, failed: VIEW_WORD.saveFailed, not_allowed: VIEW_WORD.noAccess, unsupported: VIEW_WORD.unsupported, source_missing: VIEW_WORD.gone, unknown_view: VIEW_WORD.gone };
+const NOTICE_WORD: Readonly<Record<Notice, string>> = { // invalid_edit answers a value a field does not take and a file of the view that is broken alike, so it says neither.
+  invalid_edit: VIEW_WORD.cannotSave, conflict: VIEW_WORD.conflict, failed: VIEW_WORD.saveFailed, not_allowed: VIEW_WORD.noAccess, unsupported: VIEW_WORD.unsupported, source_missing: VIEW_WORD.gone, unknown_view: VIEW_WORD.gone };
 const STATE_WORD: Readonly<Record<"loading" | "no-access" | "missing" | "unsupported", string>> = { loading: W.loading, "no-access": VIEW_WORD.noAccess, missing: VIEW_WORD.gone, unsupported: VIEW_WORD.unsupported };
 
 /** The core's view calls, and the Desk's file read for previews. */

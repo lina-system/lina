@@ -355,7 +355,7 @@ describe.skipIf(!CORE || !DIR)("views on a real #26 core", () => {
       const answer = posts()[0].answer as { error?: { code: string } };
       console.log("CASE 13 edit", posts()[0].status, answer.error?.code, "| notice", alert("new_item"));
       expect([posts()[0].status, answer.error?.code]).toEqual([400, "invalid_edit"]);
-      expect(alert("new_item")).toBe(VIEW_WORD.invalid);
+      expect(alert("new_item")).toBe(VIEW_WORD.cannotSave);
       expect(field().value).toBe("Third");
       expect(within(part("queue")).queryByText("Third")).toBeNull();
       expect(bytes(ITEMS)).toBe(stored);

@@ -91,6 +91,20 @@ describe("views from the #26 examples", () => {
     expect(new Set(core.edits.map((e) => e.request_id)).size).toBe(2);
   });
 
+  test("a save the core refuses as invalid_edit says it cannot be saved, without blaming the value, and keeps the typed text", async () => {
+    const core = queueCore();
+    const refusing: ViewHost = { ...host(core), edit: async () => ({ ok: false, code: "invalid_edit" }) };
+    render(<ViewScreen id={QUEUE.id} io={refusing} />);
+    await screen.findByRole("heading", { name: QUEUE.title });
+    const form = within(part("new_item"));
+    fireEvent.input(form.getByLabelText("What to review"), { target: { value: "Invoice" } });
+    fireEvent.click(form.getByRole("button", { name: VIEW_WORD.add }));
+    await waitFor(() => expect(within(part("new_item")).getByRole("alert").textContent).toBe(VIEW_WORD.cannotSave));
+    expect((form.getByLabelText("What to review") as HTMLInputElement).value).toBe("Invoice");
+    expect(records(core, QUEUE.id, "items")).toHaveLength(0);
+    expect(within(part("queue")).queryByText("Invoice")).toBeNull();
+  });
+
   test("a save whose answer was lost is sent again with the same request id and written once", async () => {
     const core = queueCore();
     core.lose = 1;
