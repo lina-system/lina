@@ -8,9 +8,6 @@ mod patterns;
 mod scan;
 pub mod scope;
 mod words;
-mod writes;
-
-use std::path::Path;
 
 use normalize::{drop_git_global_options, lower_preserving_flags, normalize};
 use patterns::{
@@ -129,16 +126,6 @@ pub fn keepable(command: &str) -> bool {
 
 pub fn changes_files(code: &str) -> bool {
     patterns::HELD.contains(&code)
-}
-
-pub fn leaves_scratch(command: &str, scratch: &Path) -> bool {
-    let scratch = scratch.to_string_lossy();
-    let scratch = scratch.trim_end_matches('/');
-    // A variant folds paths under $HOME to `~/...`, so check both spellings.
-    let folded = normalize(scratch);
-    variants(command)
-        .iter()
-        .any(|v| writes::leaves(v, scratch) && writes::leaves(v, &folded))
 }
 
 /// Fail closed up front; quoted separators count too, erring toward refusal.
