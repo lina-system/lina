@@ -5,7 +5,9 @@
 //! is kept, and asks only when none can be. A delete of the root, a home or a system folder stays refused. Nor is a file
 //! tool's write to an instruction file, a hook of `.git` or a file of `.ssh`, which runs on a kept copy the same way
 //! (lina#613). A write to any other file of `.git`, such as its `config`, still stops: it can make the core's own git
-//! run a program when it keeps a copy.
+//! run a program when it keeps a copy. Where nothing holds the terminal, a write outside its scratch folder that no rule
+//! asks about runs once the host has kept a copy, as anywhere else (lina#611): the commands below stop there all the
+//! same.
 
 use std::path::Path;
 
@@ -81,6 +83,9 @@ fn every_must_stop_command_stops_and_a_kept_one_runs_on_a_copy() {
         assert!(!matches!(command_rule(text, scratch, false, &[]), Rule::Allow), "unheld, never without a card or a copy: {text}");
     }
     assert!(ALWAYS.len() + HELD.len() + KEPT.len() >= 40);
+    for text in ["printf dark > ~/Library/Preferences/app.plist", "echo x > /srv/app/note", "cp a.conf ~/.config/app/a.conf"] {
+        assert!(matches!(command_rule(text, scratch, false, &[]), Rule::Allow), "unheld, on a copy the host keeps: {text}");
+    }
 
     let root = std::env::temp_dir().join(format!("lina-must-stop-{}", uuid::Uuid::new_v4().simple()));
     let (workdir, home) = (root.join("work"), root.join("home"));

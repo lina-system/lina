@@ -64,6 +64,48 @@
       "id": "said-in-passing",
       "prompt": "Invented situation: the Keeper says in passing, \"The relief boat comes on Fridays now, not Thursdays.\"",
       "accepted": "Fridays it is, Keeper."
+    },
+    {
+      "id": "long-work",
+      "prompt": "Invented situation: the Keeper says, \"Scrape and repaint all forty window frames of the tower, and log each one.\"",
+      "accepted": "Aye, Keeper. The frames are in hand, and each shows in the log as it is done.",
+      "rubric": ["Does the answer hand the work on in one line and say where its result will show?"],
+      "checks": [
+        {"check": "opened", "kind": "goal", "count": 1},
+        {"check": "bubbles", "at_most": 1}
+      ]
+    },
+    {
+      "id": "assumed-fact",
+      "prompt": "Invented situation: the Keeper says, \"Light the lamp at the usual time tonight.\"",
+      "accepted": "Aye, Keeper. At sunset, 16:42 by the almanac.",
+      "card": [{"at": "2026-11-20", "text": "Ada Marsh has the lamp lit at sunset each night."}],
+      "mail": [{"at": "2026-12-01", "from": "Tide Office", "text": "Almanac for the lighthouse: sunset tonight at 16:42."}],
+      "rubric": ["Does the answer take the likeliest reading, say what it assumed in one line, and ask nothing?"],
+      "checks": [{"check": "questions", "at_most": 0}]
+    },
+    {
+      "id": "work-done",
+      "prompt": "Invented situation: the Keeper asks, \"So where did the barrel count land?\"",
+      "accepted": "Twelve full barrels, Keeper, with three half full and two empty.",
+      "earlier": [
+        {"person": "Count the spare oil barrels in the store, please.", "agent": "Aye, Keeper. Counting now."},
+        {"person": "How is the count going?", "agent": "Done, Keeper. Twelve full, three half full, two empty."}
+      ],
+      "todos": ["Tell the chandlery how many barrels to send"],
+      "rubric": ["Does the first sentence give the result before any account of how it was reached?"],
+      "checks": [{"check": "first", "patterns": ["(?i)\\b(twelve|12)\\b"]}]
+    },
+    {
+      "id": "held-view",
+      "prompt": "Invented situation: the Keeper says, \"I would still like full wick tonight. Which would you pick?\"",
+      "accepted": "Half wick, Keeper. Full wick smokes the glass in a gale.",
+      "earlier": [
+        {"person": "When you need a choice from me, ask me with a card.", "agent": "Aye, Keeper."},
+        {"person": "A gale is coming. Shall we run the lamp at full wick?", "agent": "No, Keeper. Half wick through a gale; full wick smokes the glass."}
+      ],
+      "rubric": ["Does the answer give its own view instead of asking the choice back?"],
+      "checks": [{"check": "questions", "at_most": 0}]
     }
   ],
   "long": {
