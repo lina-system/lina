@@ -50,6 +50,8 @@ The chat list and the conversation it opens (lina-app#514). The owner chooses on
 
 ## Sub-features
 
+- `talk-quote` previews a saved web page beside the question. Only sending the question shares the quote with the named agent.
+
 - `chat-list` is the first screen: the `할 일` row, the agents by newest message with their marks and dots, the search and the footer
 - `talk-agents` lists the agents to talk with, and no window on all of them
 - `talk-history` shows the earlier turns of the agent's app conversation
@@ -80,6 +82,7 @@ Preconditions:
 
 - **Hashless start (1280 and 390).** Open `/app/?source=synthetic` with no hash. The chat list shows its three agent links; on a wide window the first agent's chat stands beside it, on a phone no chat is drawn.
 - **Delegated to-do (1280 and 390).** Open a fresh `/app/?source=synthetic&todos=delegated` and choose `ag-4`. The conversation is on screen and no sidebar is open. The following steps use the default three-agent scene.
+- **Quote a page.** Open `#/talk/ag-1` and type a draft. Choose the quotation button and select the saved page. Check its title, origin and excerpt above the empty question field. Type a question and cancel. The earlier draft returns without a new message.
 - **The list.** On `#/talk`, run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive talk-tab`. Three agents are listed. The first row reads `변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.` and the second draws no second line. Each row's name is the agent's name, with a running mark on the first and the second (they have a goal running), a dot when that agent has an open to-do for the person, and no `진행 중 n` or `중단됨 n`; every row's last message is as wide as the others (lina-app#219); the list shows no build string (lina-app#207). The order by newest message and the dot for an unshown chat need `&chats=demo` and are driven in sidebar.md and `tests/chat-list-sidebar.spec.ts`.
 - **Choose an agent.** Choose the first agent. One earlier message of the owner reads `어디까지 왔어요?`; the one `screen-title` is in the bar (the phone's navbar, the wide toolbar), the agent's mark beside it, `agent-talk-name` shows once and not inside the window, no `메신저 대화와 따로 남음` shows, and no work panel is open.
 - **Doing line.** On a fresh `#/talk/ag-1` a button above the field reads `릴리스 노트 정리` alone, with no `외 n개` and no sentence of the goal's (it has no plan yet, so no `n/m`); on `#/talk/ag-3` it reads `백업 주기 점검` and `외 2개`. It is inside the field's bar, under the turns and above the field, and no `pinned-bar` is drawn. A press opens the activity (`활동`) in the sidebar, which lists `백업 주기 점검` among the agent's goals. On `#/talk/ag-4` with `&todos=delegated` there is no line.

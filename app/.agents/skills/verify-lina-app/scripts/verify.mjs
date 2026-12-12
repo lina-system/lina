@@ -1137,6 +1137,21 @@ const drivers = {
       check((await page.getByTestId("side-panel").count()) === 0, "a sidebar is open with nothing opened");
       return "ag-4, no work panel, no sidebar";
     });
+    await step("preview a saved page and cancel without sending or changing the earlier draft", async () => {
+      await openApp(page, "#/talk/ag-1");
+      const field = box().getByRole("textbox"), mine = box().getByTestId("talk-mine");
+      await mine.first().waitFor();
+      const before = await mine.count();
+      await field.fill("Earlier draft");
+      await box().getByTestId("talk-quote-open").click();
+      await box().getByTestId("talk-quote-option").first().click();
+      const origin = await text(box().getByTestId("talk-quote-origin"));
+      check(origin.includes("example.test") && (await field.inputValue()) === "", "the source and the question are not separate");
+      await field.fill("Which step comes first?");
+      await box().getByTestId("talk-quote-cancel").click();
+      check((await field.inputValue()) === "Earlier draft" && (await mine.count()) === before, "cancel changed the draft or posted a message");
+      return origin;
+    });
     await step("the chat list: the agents by newest message, each with its first line, its running mark and its wait dot", async () => {
       await openApp(page, "#/talk");
       const rows = page.locator("[data-testid^=nav-talk-]");
