@@ -38,9 +38,10 @@ fn key(req: &Request) -> &'static str {
         .find(|m| m["role"] == "user")
         .map(|m| content(&m))
         .unwrap_or_default();
+    let person = last.contains("[LINA app]");
     match session(req) {
-        "goal" if last.contains(AGAIN) => "retry",
-        "goal" if last.contains(LEAVE_OUT) => "said",
+        "goal" if person && last.contains(AGAIN) => "retry",
+        "goal" if person && last.contains(LEAVE_OUT) => "said",
         other => other,
     }
 }

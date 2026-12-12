@@ -24,12 +24,22 @@ fn task(title: &str, brief: &str) -> Value {
 fn narrowed() -> Value {
     json!({"drop": [{"task": 1, "why": "The person narrowed it to Berlin."}], "add": [task(BERLIN_TASK, REVISED)]})
 }
+/// Keyed by the message that opened the turn, which every request of the turn ends its user messages with, so a tool's
+/// result never moves a request to other replies: the person's words for a turn they opened (`[LINA app]`), else the
+/// core's digest for a wake, where the task the change adds marks a wake after it.
 fn key(req: &Request) -> &'static str {
-    let body = req.body["messages"].to_string();
+    let opened = messages(req)
+        .into_iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .map(|m| content(&m))
+        .unwrap_or_default();
+    let person = opened.contains("[LINA app]");
     match session(req) {
-        "goal" if body.contains(THIRD) || body.contains(AGAIN) => "retry",
-        "goal" if body.contains(BERLIN_TASK) => "rewake",
-        "goal" if body.contains(SAID) => "said",
+        "goal" if person && (opened.contains(THIRD) || opened.contains(AGAIN)) => "retry",
+        "goal" if person && opened.contains(SAID) => "said",
+        "goal" if !person && opened.contains(BERLIN_TASK) => "rewake",
+        "goal" if !person && opened.contains(SAID) => "said",
         other => other,
     }
 }
