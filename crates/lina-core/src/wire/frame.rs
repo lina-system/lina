@@ -432,8 +432,8 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 12] = [
-        "hello", "line", "rewrite", "tool_call", "ask", "mask",
+    const KNOWN: [&str; 13] = [
+        "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
         "piece", "usage", "read", "settled", "held", "error",
     ];
     if line.len() > FRAME_LIMIT {
@@ -453,6 +453,14 @@ pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unasked_call_and_a_search_ask_decode() {
+        let Ok(FromEngine::Unasked(u)) = decode(br#"{"type":"unasked","call":"c1","tool":"nope","arguments":{"x":1},"subagent":true}"#) else { panic!("unasked"); };
+        assert!(u.tool == "nope" && u.arguments == serde_json::json!({"x": 1}) && u.subagent);
+        let Ok(FromEngine::Ask(ask)) = decode(br#"{"type":"ask","id":"a1","call":"c1","tool":"grep","arguments":{},"tier":"read","targets":["/x"],"search":true}"#) else { panic!("search ask"); };
+        assert!(ask.search && !ask.subagent);
+    }
 
     #[test]
     fn secrets_hidden_from_debug_and_ask_decodes() {
