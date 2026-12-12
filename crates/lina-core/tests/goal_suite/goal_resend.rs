@@ -508,7 +508,11 @@ async fn a_turn_from_before_plan_changes_named_their_turn_is_not_told_as_a_turn_
 #[tokio::test]
 async fn a_call_that_returned_an_error_is_not_told_as_a_call_that_changed_nothing() {
     let later = |_| {
-        let mut r = vec![("said", call("todo_open", json!({})))];
+        // The schema takes it, the tool refuses it (a to-do needs its reason): the call runs and returns an error.
+        let mut r = vec![(
+            "said",
+            call("todo_open", json!({"what": "Which vendor list?"})),
+        )];
         r.extend(the_plan_again());
         r
     };
