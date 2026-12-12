@@ -561,6 +561,7 @@ async fn a_stop_ends_the_turn_on_the_engine_as_interrupted() {
     let c = TurnCtx::new("stop").await;
     c.assert_stopped_after("stoppable", Duration::ZERO).await;
     assert!(!c.of("stop").is_empty(), "the engine was told to stop");
+    assert!(c.of("hold").is_empty(), "a person's stop holds nothing");
 }
 
 #[tokio::test]
