@@ -10,10 +10,10 @@ use super::{Kind, RoutineId, event, exec, exec_hit, lock, query_col, query_map};
 use crate::goals::cron::{RoutineError, next_slot};
 use crate::store::{AgentId, StoreError, Transaction};
 
-const STORED: &str = "SELECT cron, zone, prompt, state = 'on' FROM goals.routines
+const STORED: &str = "SELECT cron, zone, prompt, state = 'on' FROM public.routines
     WHERE keeper = $1 AND name = $2 AND state <> 'removed'";
 /// Existing active rows keep their id and conversation; removed rows free their name for reuse.
-const SET: &str = "INSERT INTO goals.routines AS s
+const SET: &str = "INSERT INTO public.routines AS s
         (routine_id, keeper, conversation_id, name, cron, zone, prompt, state, next_due)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
     ON CONFLICT (keeper, name) WHERE state <> 'removed' DO UPDATE SET cron = excluded.cron, zone = excluded.zone,
@@ -21,38 +21,37 @@ const SET: &str = "INSERT INTO goals.routines AS s
         state_at = CASE WHEN s.state = excluded.state THEN s.state_at ELSE now() END
     RETURNING routine_id";
 const DUE: &str = "SELECT routine_id, keeper, conversation_id, cron, zone, prompt, next_due
-    FROM goals.routines WHERE job IS NULL AND state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
+    FROM public.routines WHERE job IS NULL AND state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
 const JOBS_DUE: &str = "SELECT routine_id, job, cron, zone, next_due
-    FROM goals.routines WHERE job IS NOT NULL AND state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
-const ADVANCE: &str = "UPDATE goals.routines SET next_due = $3
+    FROM public.routines WHERE job IS NOT NULL AND state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
+const ADVANCE: &str = "UPDATE public.routines SET next_due = $3
     WHERE routine_id = $1 AND state = 'on' AND next_due = $2";
-const PAUSE: &str = "UPDATE goals.routines SET state = 'off', state_at = now() WHERE routine_id = $1 AND keeper = $2 AND state = 'on'";
-const RESUME_SCHEDULE: &str =
-    "SELECT cron, zone FROM goals.routines WHERE routine_id = $1 AND keeper = $2 AND state = 'off'";
-const RESUME: &str = "UPDATE goals.routines SET state = 'on', state_at = now(), next_due = $3
+const PAUSE: &str = "UPDATE public.routines SET state = 'off', state_at = now() WHERE routine_id = $1 AND keeper = $2 AND state = 'on'";
+const RESUME_SCHEDULE: &str = "SELECT cron, zone FROM public.routines WHERE routine_id = $1 AND keeper = $2 AND state = 'off'";
+const RESUME: &str = "UPDATE public.routines SET state = 'on', state_at = now(), next_due = $3
     WHERE routine_id = $1 AND keeper = $2 AND state = 'off'";
-const REMOVE: &str = "UPDATE goals.routines SET state = 'removed', state_at = now()
+const REMOVE: &str = "UPDATE public.routines SET state = 'removed', state_at = now()
     WHERE routine_id = $1 AND keeper = $2 AND state IN ('on', 'off')";
 const RUN: &str = "WITH live AS (
-        SELECT routine_id, conversation_id, prompt FROM goals.routines
+        SELECT routine_id, conversation_id, prompt FROM public.routines
         WHERE routine_id = $1 AND keeper = $2 AND state <> 'removed'),
     fired AS (
-        INSERT INTO goals.fires (routine_id, slot, missed, turn_id)
+        INSERT INTO public.fires (routine_id, slot, missed, turn_id)
         SELECT routine_id, $3::timestamptz, 0, $4::uuid FROM live)
     SELECT conversation_id, prompt FROM live";
 const AUTOMATIONS: &str = "SELECT routine_id, name, cron || ' ' || zone, state,
         CASE WHEN state = 'on' THEN extract(epoch FROM next_due)::bigint END
-    FROM goals.routines
+    FROM public.routines
     WHERE keeper = $1 AND state <> 'removed' AND ($2::uuid IS NULL OR routine_id = $2)
     ORDER BY name, routine_id";
 const AUTOMATION_FIRES: &str =
     "SELECT routine_id, extract(epoch FROM slot)::bigint, missed, turn_id,
         extract(epoch FROM fired_at)::bigint
     FROM (SELECT *, row_number() OVER (PARTITION BY routine_id ORDER BY slot DESC) AS n
-          FROM goals.fires WHERE routine_id = ANY($1)) AS ranked
+          FROM public.fires WHERE routine_id = ANY($1)) AS ranked
     WHERE n <= 10 ORDER BY routine_id, n";
 const FIRE: &str =
-    "INSERT INTO goals.fires (routine_id, slot, missed, turn_id) VALUES ($1, $2, $3, $4)";
+    "INSERT INTO public.fires (routine_id, slot, missed, turn_id) VALUES ($1, $2, $3, $4)";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RoutineChange<'a> {

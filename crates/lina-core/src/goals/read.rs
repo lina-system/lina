@@ -22,7 +22,7 @@ pub(crate) fn no_node() -> &'static str {
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (
-                SELECT 1 FROM goals.nodes able
+                SELECT 1 FROM public.nodes able
                 WHERE able.removed_at IS NULL
                   AND able.token_sha256 IS NOT NULL
                   AND coalesce((able.facts->>'slots')::int, 0) > (
@@ -75,7 +75,7 @@ macro_rules! item_select {
                                 'artifacts', ARRAY(SELECT a.name FROM goals.artifacts a
                                                    WHERE a.run_id = r.run_id ORDER BY a.name))
                             ORDER BY r.attempt)
-                        FROM goals.runs r LEFT JOIN goals.nodes m USING (node_id)
+                        FROM goals.runs r LEFT JOIN public.nodes m USING (node_id)
                         WHERE r.task_id = t.task_id), '[]'))
                     FROM goals.tasks t WHERE t.task_id = i.item_id)
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
@@ -152,10 +152,10 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
                 'failure', CASE WHEN m.failing ? k THEN json_build_object(
                     'kind', m.failing->k->'kind', 'exitCode', m.failing->k->'exit_code',
                     'tail', m.failing->k->'tail', 'since', m.failing->k->'since') END,
-                'signIn', (SELECT a.state FROM goals.node_asks a
+                'signIn', (SELECT a.state FROM public.node_asks a
                            WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
                              AND a.ended_at IS NOT NULL ORDER BY a.ended_at DESC LIMIT 1),
-                'signingIn', EXISTS (SELECT 1 FROM goals.node_asks a
+                'signingIn', EXISTS (SELECT 1 FROM public.node_asks a
                                      WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
                                        AND a.ended_at IS NULL))
                 ORDER BY k), '[]')
@@ -175,7 +175,7 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
                 ORDER BY (g->>'index')::bigint), '[]')
             FROM jsonb_array_elements(
                 CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
-    FROM goals.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
+    FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color FROM world.agent_list ORDER BY id";
 const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM world.person";
 const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos

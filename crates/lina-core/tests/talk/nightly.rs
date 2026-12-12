@@ -80,7 +80,7 @@ async fn night(db: &Database, core: &Core) -> String {
         .count();
     db_batch(
         db,
-        "UPDATE goals.routines SET next_due = now() WHERE job = 'nightly'",
+        "UPDATE public.routines SET next_due = now() WHERE job = 'nightly'",
     )
     .await;
     let dl = Instant::now() + WAIT;
