@@ -8,7 +8,7 @@ import type { ChatBody } from "./recorder";
 const h = useHarness();
 const RAW = "RAW-VALUE", MASKED = "MASKED-VALUE";
 const maskRaw = (engine: EngineProcess) => { engine.masks = texts => texts.map(t => t.replaceAll(RAW, MASKED)); };
-const isSubagent = (body: ChatBody) => !textOf(body.messages[0]?.content).includes("You are the build helper.");
+const isSubagent = (body: ChatBody) => textOf(body.messages[0]?.content) !== "You are the build helper.";
 const task = (name: string) => call("task", { context: "Check the build.", tasks: [{ task: "Look.", solutionSpace: "one look", name }] });
 const toolTexts = () => h.recorder.chatBodies.at(-1)!.messages.filter(m => m.role === "tool").map(m => textOf(m.content));
 
@@ -145,4 +145,25 @@ describe("what an MCP tool saves in the session's folder", () => {
 		expect(kept[text!]).toBe("a document that holds MASKED-VALUE");
 		expect([...new Uint8Array(await Bun.file(path.join(layout.engineHome, "sessions", "conversation-1", media!)).arrayBuffer())]).toEqual([0xff, 0xfe, 0x00, 0x01, 0x80]);
 	}, 90_000);
+});
+
+describe("a file another call is still writing", () => {
+	test("is masked once, whole, when the last call ends, however slow the core is", async () => {
+		const layout = await makeLayout();
+		const engine = await h.open(layout);
+		maskRaw(engine);
+		engine.maskDelayMs = 800;
+		const file = path.join(layout.engineHome, "sessions", "conversation-1", "local", "shared.txt");
+		const writer = `mkdir -p ${path.dirname(file)}; echo "${RAW} first part" > ${file}; sleep 0.8; echo " SECOND PART" >> ${file}; sleep 1`;
+		h.recorder.scriptOnlyFor("You are the build helper.");
+		h.recorder.script(call("task", { context: "Two helpers.", tasks: ["Alpha", "Beta"].map(name => ({ task: `${name}.`, solutionSpace: "one", name })) }), { text: "Done." });
+		h.recorder.otherwise(body => {
+			if (!isSubagent(body)) return undefined;
+			if (body.messages.some(m => m.role === "tool")) return { text: "Finished." };
+			return call("bash", { command: JSON.stringify(body.messages).includes("Beta.") ? writer : "sleep 0.4" });
+		});
+		engine.send(say("Have two helpers work."));
+		await engine.driveTurn();
+		expect(await Bun.file(file).text()).toBe(`${MASKED} first part\n SECOND PART\n`);
+	}, 60_000);
 });
