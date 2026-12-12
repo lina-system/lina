@@ -1,12 +1,13 @@
 /** Host tools and core approval/redaction extensions over wire frames. */
+import type { Dirent } from "node:fs";
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { TSchema } from "@oh-my-pi/pi-ai";
 import { normalizeSchemaForMCP } from "@oh-my-pi/pi-ai/utils/schema";
-import { prompt } from "@oh-my-pi/pi-utils";
+import { isEnoent, prompt } from "@oh-my-pi/pi-utils";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
 import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
-import { resolveLocalRoot } from "../packages/coding-agent/src/internal-urls/local-root";
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
@@ -21,6 +22,8 @@ import { kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import pastTheLimit from "./past-the-limit.md" with { type: "text" };
 import scratchOnly from "./scratch-only.md" with { type: "text" };
 import searchLeftOut from "./search-left-out.md" with { type: "text" };
+import subagentDepth from "./subagent-depth.md" with { type: "text" };
+import taskTurnSpent from "./task-turn-spent.md" with { type: "text" };
 
 export class Replies<T> {
 	readonly #waiting = new Map<string, PromiseWithResolvers<T>>();
@@ -40,14 +43,17 @@ export class Replies<T> {
 	cancelAll(reason: Error): void { for (const waiting of this.#waiting.values()) waiting.reject(reason); }
 }
 
-export function createHostTools(specs: readonly HostToolSpec[], results: Replies<ToolResultFrame>): CustomTool[] {
+/** The core's tools; a subagent's calls of them are marked, so the core holds them to what a subagent may use. */
+export function createHostTools(specs: readonly HostToolSpec[], results: Replies<ToolResultFrame>, subagent?: true): CustomTool[] {
 	return specs.map(spec => ({
 		name: spec.name, label: spec.name, description: spec.description,
 		parameters: normalizeSchemaForMCP(spec.parameters) as TSchema,
 		approval: "read", strict: false, refuseUnknownArgs: true, loadMode: "essential",
 		async execute(toolCallId, params, _onUpdate, ctx, signal) {
 			await earlierCalls(ctx, signal, OBSERVED_BY.read);
-			const result = await results.request(id => ({ type: "tool_call", id, call: toolCallId, tool: spec.name, arguments: params as unknown as Record<string, unknown> }), signal);
+			const result = await results.request(id => ({
+				type: "tool_call", id, call: toolCallId, tool: spec.name, arguments: params as unknown as Record<string, unknown>, ...(subagent && { subagent }),
+			}), signal);
 			return { content: [{ type: "text", text: result.text }, ...(result.note === undefined ? [] : [{ type: "text" as const, text: result.note }])], isError: result.is_error };
 		},
 	}));
@@ -64,7 +70,9 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			return { content: [...event.content, { type: "text", text: note }] };
 		});
 		pi.on("tool_call", async (event, ctx) => {
-			if (hostToolNames.has(event.toolName)) return undefined;
+			// A host tool call of the session itself only runs on the core; a subagent's is asked first, as all its calls are.
+			const subagent = ctx.agent.kind === "sub";
+			if (hostToolNames.has(event.toolName) && !subagent) return undefined;
 			const session = AgentRegistry.global().get(ctx.agent.id)?.session;
 			const tool = session && isAgentViewSession(session) ? session.getToolByName(event.toolName) : undefined;
 			if (!tool) throw new Error(`no tool ${event.toolName} in the session of ${ctx.agent.id}`);
@@ -75,11 +83,27 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			const server = (tool as { mcpServerName?: unknown }).mcpServerName;
 			const answer = await verdicts.request(id => ({
 				type: "ask", id, call: event.toolCallId, tool: event.toolName, arguments: input, tier: resolveToolTier(tool, input),
-				...(targets.length > 0 && { targets }), ...(typeof server === "string" && { server }),
+				...(targets.length > 0 && { targets }), ...(typeof server === "string" && { server }), ...(subagent && { subagent }),
 			}));
 			if (answer.verdict === "allow" && answer.note !== undefined) notes.set(event.toolCallId, answer.note);
 			return answer.verdict === "allow" ? undefined : { block: true, reason: answer.reason ?? "The core did not allow this tool call." };
 		});
+	};
+}
+
+/** Refuses the session's `task` calls once the subagents of the turn have made all the requests they may. */
+export function createTurnBudgetExtension(spent: () => boolean, turnRequests: number): ExtensionFactory {
+	const reason = prompt.render(taskTurnSpent, { turnRequests }).trim();
+	return pi => {
+		pi.on("tool_call", (event, ctx) => (event.toolName === "task" && ctx.agent.kind === "main" && spent() ? { block: true, reason } : undefined));
+	};
+}
+
+/** Refuses a `task` call of a subagent at the core's depth. After the ask extension, so the core answers the ask first. */
+export function createDepthExtension(depth: number): ExtensionFactory {
+	const reason = prompt.render(subagentDepth, { depth }).trim();
+	return pi => {
+		pi.on("tool_call", (event, ctx) => (event.toolName === "task" && ctx.agent.kind === "sub" && ctx.agent.depth >= depth ? { block: true, reason } : undefined));
 	};
 }
 
@@ -106,28 +130,45 @@ export function createSearchGate(verdicts: Replies<VerdictFrame>, searched: Map<
 // Shorter than the 30s tool_result handler timeout so unredacted results are suppressed instead of leaked.
 const MASK_WAIT_MS = 20_000, SAVED_MAX_BYTES = 24 << 20;
 const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
-const SAVED = /local:\/\/(\d+\.log)(?![\w\-/]|\.\w)/g;
 const NOT_SAVED = "This output is not kept: the core did not redact it.\n";
 
-async function maskSaved(texts: readonly string[], folder: string, masks: Replies<MaskedFrame>, done: Map<string, number>): Promise<void> {
+export async function maskText(masks: Replies<MaskedFrame>, text: string, wait: AbortSignal = AbortSignal.timeout(MASK_WAIT_MS)): Promise<string> {
+	const answer = await masks.request(id => ({ type: "mask", id, texts: [text] }), wait);
+	if (answer.texts.length !== 1) throw new Error("masked does not answer the text");
+	return answer.texts[0]!;
+}
+
+/** The files under a session's folder with the size and change time each had, so a later look finds what a call wrote. */
+async function sessionFiles(root: string): Promise<Map<string, string>> {
+	const found = new Map<string, string>();
+	let entries: Dirent[];
+	try { entries = await fs.readdir(root, { recursive: true, withFileTypes: true }); } catch (error) { if (isEnoent(error)) return found; throw error; }
+	for (const entry of entries) {
+		if (!entry.isFile()) continue;
+		const file = path.join(entry.parentPath, entry.name);
+		try { const stat = await Bun.file(file).stat(); found.set(file, `${stat.mtimeMs}:${stat.size}`); } catch (error) { if (!isEnoent(error)) throw error; }
+	}
+	return found;
+}
+
+/**
+ * Masks the text files a tool call wrote anywhere in the session's folder, whichever tool or command wrote them. A file
+ * that is not text (media a tool saved) cannot be masked and stays as it came.
+ */
+async function maskWritten(files: readonly string[], masks: Replies<MaskedFrame>, done: Map<string, number>): Promise<void> {
 	const wait = AbortSignal.timeout(MASK_WAIT_MS);
-	for (const name of new Set(texts.flatMap(text => Array.from(text.matchAll(SAVED), m => m[1]!)))) {
-		const file = path.resolve(folder, name);
-		if (!file.startsWith(folder + path.sep)) continue;
+	for (const file of files) {
 		let text: string, bytesLen: number;
 		try {
 			const stat = await Bun.file(file).stat();
-			if (!stat.isFile() || done.get(file) === stat.mtimeMs) continue;
+			if (done.get(file) === stat.mtimeMs) continue;
 			const bytes = await Bun.file(file).bytes();
 			bytesLen = bytes.length;
 			text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 		} catch { continue; }
 		let masked = NOT_SAVED;
 		if (bytesLen <= SAVED_MAX_BYTES) {
-			try {
-				const answer = await masks.request(id => ({ type: "mask", id, texts: [text] }), wait);
-				if (answer.texts.length === 1) masked = answer.texts[0]!;
-			} catch {}
+			try { masked = await maskText(masks, text, wait); } catch {}
 		}
 		if (masked !== text) await Bun.write(file, masked);
 		done.set(file, (await Bun.file(file).stat()).mtimeMs);
@@ -143,17 +184,66 @@ function sourceFiles(event: { toolName: string; toolCallId: string; details?: un
 	return files;
 }
 
+/**
+ * Every writer in the session's folder is a tool call of the session or of one of its subagents, which share the folder.
+ * The folder is rewritten only while none runs, since a rewrite would drop what a running call appends meanwhile. A
+ * `task` call writes nothing itself and runs for its subagents' whole run, whose own calls are counted, so it is not.
+ * A call is keyed by its agent as well as its id: a subagent and the session can carry the same call id.
+ */
+class Writers {
+	readonly #running = new Set<string>();
+	#listing: Promise<Map<string, string>> | undefined;
+	#folder = "";
+	#masking: Promise<void> | undefined;
+	readonly #masks: Replies<MaskedFrame>;
+	readonly #done = new Map<string, number>();
+
+	constructor(masks: Replies<MaskedFrame>) { this.#masks = masks; }
+
+	/** Registers a call that may write, after any masking pass in progress, and returns once the listing it is judged by exists. */
+	async begin(agent: string, call: string, folder: string): Promise<void> {
+		while (this.#masking) await this.#masking;
+		this.#running.add(`${agent}\0${call}`);
+		this.#listing ??= (this.#folder = folder, sessionFiles(folder));
+		await this.#listing;
+	}
+
+	/** Ends one call, or every call of an agent when `call` is undefined. The last call to end masks what changed since the quiet folder was listed. */
+	end(agent: string, call?: string): Promise<void> {
+		const before = this.#running.size;
+		for (const key of this.#running) if (call === undefined ? key.startsWith(`${agent}\0`) : key === `${agent}\0${call}`) this.#running.delete(key);
+		if (this.#running.size > 0 || before === this.#running.size) return Promise.resolve();
+		const listing = this.#listing!, folder = this.#folder;
+		this.#listing = undefined;
+		return this.#masking = (async () => {
+			try {
+				const earlier = await listing;
+				const written = [...(await sessionFiles(folder))].filter(([file, seen]) => earlier.get(file) !== seen).map(([file]) => file);
+				await maskWritten(written, this.#masks, this.#done);
+			} finally { this.#masking = undefined; }
+		})();
+	}
+}
+
 export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>, given: boolean, searched: Map<string, Set<string>>): ExtensionFactory {
-	const maskedFiles = new Map<string, number>();
+	const writers = new Writers(masks);
 	return pi => {
+		pi.on("tool_call", async (event, ctx) => {
+			const folder = ctx.sessionManager.getArtifactsDir();
+			if (!hostToolNames.has(event.toolName) && event.toolName !== "task" && folder !== null) await writers.begin(ctx.agent.id, event.toolCallId, folder);
+			return undefined;
+		});
+		// A call a later gate stops after it began has no result, and a loop that ends leaves none running.
+		pi.on("tool_execution_end", (event, ctx) => writers.end(ctx.agent.id, event.toolCallId));
+		pi.on("agent_end", (_event, ctx) => writers.end(ctx.agent.id));
 		pi.on("tool_result", async (event, ctx) => {
 			if (hostToolNames.has(event.toolName)) return undefined;
 			const files = sourceFiles(event, searched);
+			const saved = writers.end(ctx.agent.id, event.toolCallId);
 			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
-			if (texts.length === 0) return undefined;
+			if (texts.length === 0) { await saved; return undefined; }
 			const details = event.toolName === "bash" || given ? event.details : undefined;
 			const sent = [...texts, ...(details === undefined ? [] : strings(details))];
-			const saved = maskSaved(sent, resolveLocalRoot(ctx.sessionManager), masks, maskedFiles);
 			const source = outsideSource(event.toolName, event.details);
 			const quote: MaskQuote | undefined = source === undefined ? undefined : { source, count: texts.length };
 			try {

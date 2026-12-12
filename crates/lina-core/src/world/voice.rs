@@ -29,6 +29,8 @@ use crate::talk::running::Running;
 use crate::talk::shells::Shells;
 use crate::talk::steer::Steers;
 use crate::talk::{self, Admission, Target};
+use crate::wire::before;
+use crate::wire::lines::{self, Conversation};
 use checks::{Check, ConversationCheck};
 
 const POOL_SIZE: usize = 2;
@@ -43,6 +45,21 @@ const PAGE_SQL: &str =
 const LINE_SQL: &str = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
     VALUES ($1, 'person:owner@' || $1::text, $2::text::date, 'agent', $3)";
 const WINDOW_SQL: &str = "UPDATE world.agents SET context_window = $2 WHERE agent_id = $1";
+// An empty prompt that `talk::keep_prompt` renders on the first turn, since the earlier turns ended long ago.
+const EARLIER_CONVERSATION_SQL: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, $2, 'app', '')";
+const EARLIER_TURN_SQL: &str = "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, ended_at)
+    VALUES ($1, $2, $3, 'complete', $4, $5, '2026-01-01T00:00:00Z')";
+const EARLIER_MESSAGE_SQL: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+        role, speaker, scope, content, content_sha256, ts)
+    VALUES ('agent:' || $1::text || ':' || $2::text, 'agent', $1, $3::uuid::text, $3::uuid::text, $4, $5,
+        CASE $5 WHEN 'user' THEN 'owner' END, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'),
+        '2026-01-01T00:00:00Z')";
+const TODO_SQL: &str = "INSERT INTO goals.todos (todo_id, keeper, what, opened_by, state) VALUES ($1, $2, $3, 'person', 'open')";
+// Kept on the situation's own agent, so no other situation's search finds it.
+const MAIL_SQL: &str = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, author, conversation_id, content,
+        content_sha256, ts)
+    VALUES ('messages:' || $1::text, 'messages', $2, 'agent', 'user', 'mail:' || $3::text, 'messages:mail:' || $2::text,
+        $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), $5::text::date)";
 const CUT_SQL: &str =
     "SELECT after_turn FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
 const ITEM_SQL: &str = "SELECT kind, title, line FROM goals.items WHERE item_id = $1";
@@ -176,7 +193,31 @@ struct SituationSpec {
     #[serde(default)]
     card: Vec<CardLine>,
     #[serde(default)]
+    earlier: Vec<Exchange>,
+    #[serde(default)]
+    todos: Vec<String>,
+    #[serde(default)]
+    mail: Vec<Mail>,
+    #[serde(default)]
+    rubric: Vec<String>,
+    #[serde(default)]
     checks: Vec<Check>,
+}
+
+/// One earlier exchange of the conversation the situation's message continues.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Exchange {
+    person: String,
+    agent: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mail {
+    at: Day,
+    from: String,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -260,19 +301,29 @@ enum Kind {
     After,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Opened {
+pub(crate) enum Opened {
     Goal,
     Todo,
 }
 
+/// A turn as the person sees it.
 struct Said {
+    /// Every message in order, cards included; only the first question when the turn asked one.
     messages: Vec<String>,
+    /// The agent's own messages, without cards and questions.
+    bubbles: Vec<String>,
     text: String,
-    asked: bool,
-    opened: Option<Opened>,
+    opened: Vec<Opened>,
+    questions: usize,
     looked_up_first: bool,
+}
+
+impl Said {
+    fn asked(&self) -> bool {
+        self.questions > 0
+    }
 }
 
 #[derive(Serialize)]
@@ -312,8 +363,8 @@ impl Transcript {
             kind,
             turn,
             messages: said.as_ref().ok().map(|s| s.messages.clone()),
-            asked: said.as_ref().ok().map(|s| s.asked),
-            opened: said.as_ref().ok().and_then(|s| s.opened),
+            asked: said.as_ref().ok().map(Said::asked),
+            opened: said.as_ref().ok().and_then(|s| s.opened.first().copied()),
             failed: said.is_err(),
         });
     }
@@ -340,14 +391,15 @@ struct Compare<'a> {
 impl Compare<'_> {
     async fn rubric(
         &self,
+        questions: &[&String],
         situation: &str,
         new: &[String],
         accepted: &[String],
     ) -> Result<(Vec<bool>, Choice), String> {
         let new_is_a = coin();
-        let msg = json!({"rubric": self.set.rubric, "situation": situation, "answers": pair(new_is_a, new, accepted)});
+        let msg = json!({"rubric": questions, "situation": situation, "answers": pair(new_is_a, new, accepted)});
         let v: Verdict = self.ask(RUBRIC, &msg).await?;
-        let n = self.set.rubric.len();
+        let n = questions.len();
         if v.a.len() != n || v.b.len() != n || !matches!(v.choice.as_str(), "a" | "b") {
             return Err(
                 "the comparing model did not answer every rubric question for both answers"
@@ -460,11 +512,7 @@ struct Scored {
 
 impl Scored {
     fn new(checks: &[&Check], said: &Said, positions: Vec<bool>, choice: Choice) -> Self {
-        let broken = collect_broken(
-            checks.iter().copied(),
-            |c| c.kind(),
-            |c| c.holds(&said.text, said.looked_up_first),
-        );
+        let broken = collect_broken(checks.iter().copied(), |c| c.kind(), |c| c.holds(said));
         let fixed = if checks.is_empty() {
             1.0
         } else {
@@ -478,8 +526,8 @@ impl Scored {
             positions,
             choice,
             broken,
-            asked: said.asked,
-            opened: said.opened,
+            asked: said.asked(),
+            opened: said.opened.first().copied(),
         }
     }
 }
@@ -527,12 +575,13 @@ struct Mean {
 }
 
 impl Mean {
-    fn of(scored: &[&Scored]) -> Self {
+    /// `shared` counts the set's rubric questions, which every situation answers before its own.
+    fn of(scored: &[&Scored], shared: usize) -> Self {
         let count = scored.len() as f64;
         Self {
             score: scored.iter().map(|s| s.score).sum::<f64>() / count,
             chosen: scored.iter().filter(|s| s.choice == Choice::New).count(),
-            positions: (0..scored[0].positions.len())
+            positions: (0..shared)
                 .map(|i| scored.iter().filter(|s| s.positions[i]).count() as f64 / count)
                 .collect(),
         }
@@ -641,9 +690,10 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         })
         .collect();
     let pairs: Vec<bool> = situations.iter().filter_map(|s| s.complete).collect();
+    let shared = set.rubric.len();
     let total = (!fresh.is_empty()).then(|| Total {
-        fresh: Mean::of(&fresh),
-        after: (!after.is_empty()).then(|| Mean::of(&after)),
+        fresh: Mean::of(&fresh, shared),
+        after: (!after.is_empty()).then(|| Mean::of(&after, shared)),
         complete: (!pairs.is_empty())
             .then(|| pairs.iter().filter(|c| **c).count() as f64 / pairs.len() as f64),
     });
@@ -663,14 +713,45 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     Ok(())
 }
 
+/// What an agent's messages assume before it answers.
+struct Context<'a> {
+    card: Vec<&'a CardLine>,
+    earlier: &'a [Exchange],
+    todos: Vec<&'a String>,
+    mail: Vec<&'a Mail>,
+}
+
+impl<'a> Context<'a> {
+    fn of(s: &'a SituationSpec) -> Self {
+        Self {
+            card: s.card.iter().collect(),
+            earlier: &s.earlier,
+            todos: s.todos.iter().collect(),
+            mail: s.mail.iter().collect(),
+        }
+    }
+
+    /// The long conversation holds every situation's records; earlier exchanges belong to one situation's
+    /// conversation, so they stay out.
+    fn all(situations: &'a [SituationSpec]) -> Self {
+        Self {
+            card: situations.iter().flat_map(|s| &s.card).collect(),
+            earlier: &[],
+            todos: situations.iter().flat_map(|s| &s.todos).collect(),
+            mail: situations.iter().flat_map(|s| &s.mail).collect(),
+        }
+    }
+}
+
 async fn make_agent(
+    store: &Store,
     owner: &Client,
     id: &AgentId,
     agent: &Agent,
     persona: &str,
     window: Option<i32>,
-    card: &[&CardLine],
-) -> Result<(), tokio_postgres::Error> {
+    context: &Context<'_>,
+) -> Result<(), VoiceError> {
     owner
         .execute(
             AGENT_SQL,
@@ -687,9 +768,9 @@ async fn make_agent(
     if let Some(window) = window {
         owner.execute(WINDOW_SQL, &[&id.as_str(), &window]).await?;
     }
-    if !card.is_empty() {
+    if !context.card.is_empty() {
         owner.execute(PAGE_SQL, &[&id.as_str()]).await?;
-        for line in card {
+        for line in &context.card {
             owner
                 .execute(
                     LINE_SQL,
@@ -697,6 +778,67 @@ async fn make_agent(
                 )
                 .await?;
         }
+    }
+    if !context.earlier.is_empty() {
+        let conversation = Uuid::new_v4();
+        owner
+            .execute(EARLIER_CONVERSATION_SQL, &[&conversation, &id.as_str()])
+            .await?;
+        for exchange in context.earlier {
+            let turn = Uuid::new_v4();
+            owner
+                .execute(
+                    EARLIER_TURN_SQL,
+                    &[
+                        &turn,
+                        &id.as_str(),
+                        &conversation,
+                        &agent.model,
+                        &agent.reasoning_effort,
+                    ],
+                )
+                .await?;
+            for (role, text) in [("user", &exchange.person), ("assistant", &exchange.agent)] {
+                let uid = Uuid::new_v4().simple().to_string();
+                owner
+                    .execute(
+                        EARLIER_MESSAGE_SQL,
+                        &[&id.as_str(), &uid, &conversation, &turn, &role, text],
+                    )
+                    .await?;
+            }
+        }
+        // The engine opens a conversation from its stored lines, as it does one that was there before the engine.
+        let session = Conversation {
+            agent: id.clone(),
+            id: conversation,
+        };
+        store
+            .scoped(id, async |tx| {
+                let image = before::image(tx, conversation, None).await?;
+                lines::seed(tx, &session, &image.lines).await
+            })
+            .await?;
+    }
+    for what in &context.todos {
+        owner
+            .execute(TODO_SQL, &[&Uuid::new_v4(), &id.as_str(), what])
+            .await?;
+    }
+    for mail in &context.mail {
+        let uid = Uuid::new_v4().simple().to_string();
+        owner
+            .execute(
+                MAIL_SQL,
+                &[
+                    &uid,
+                    &id.as_str(),
+                    &mail.from,
+                    &mail.text,
+                    &mail.at.0.to_string(),
+                ],
+            )
+            .await?;
     }
     Ok(())
 }
@@ -723,7 +865,7 @@ impl LongRunner<'_> {
         let said = ask(self.services, self.engine, self.conv, prompt, self.line).await;
         self.transcript.note(situation, kind, turn, &said);
         if let Ok(ref s) = said
-            && !s.asked
+            && !s.asked()
         {
             self.replies.push(s.text.clone());
         }
@@ -757,8 +899,17 @@ async fn score<'a>(
     for s in &set.situations {
         let id = s.id.0.as_str();
         let fresh = agent(&format!("fresh-{id}"));
-        let card: Vec<_> = s.card.iter().collect();
-        make_agent(owner, &fresh, &set.agent, persona, None, &card).await?;
+        let store = &services.store;
+        make_agent(
+            store,
+            owner,
+            &fresh,
+            &set.agent,
+            persona,
+            None,
+            &Context::of(s),
+        )
+        .await?;
         let said = ask(services, engine, &fresh, &s.prompt, line).await;
         transcript.note(Some(id), Kind::Fresh, None, &said);
         let Some((fresh_score, answer)) = (match said.ok() {
@@ -779,7 +930,17 @@ async fn score<'a>(
             Some(taste) => {
                 let tasted = agent(&format!("taste-{id}"));
                 let with_taste = format!("{}\n\n{taste}", persona.trim_end());
-                make_agent(owner, &tasted, &set.agent, &with_taste, None, &card).await?;
+                let context = Context::of(s);
+                make_agent(
+                    store,
+                    owner,
+                    &tasted,
+                    &set.agent,
+                    &with_taste,
+                    None,
+                    &context,
+                )
+                .await?;
                 let said = ask(services, engine, &tasted, &s.prompt, line).await;
                 transcript.note(Some(id), Kind::Taste, None, &said);
                 match said {
@@ -803,14 +964,14 @@ async fn score<'a>(
         return Ok((situations, None));
     };
     let conversation = agent("long");
-    let cards: Vec<_> = set.situations.iter().flat_map(|s| &s.card).collect();
     make_agent(
+        &services.store,
         owner,
         &conversation,
         &set.agent,
         persona,
         Some(long.context_window),
-        &cards,
+        &Context::all(&set.situations),
     )
     .await?;
     let mut runner = LongRunner {
@@ -832,7 +993,11 @@ async fn score<'a>(
                 why,
             })?;
     }
+    // A message that continues its own earlier exchanges means something else inside the long conversation.
     for (s, entry) in set.situations.iter().zip(&mut situations) {
+        if !s.earlier.is_empty() {
+            continue;
+        }
         let said = runner
             .step(&s.prompt, Some(s.id.0.as_str()), Kind::After, None)
             .await?;
@@ -851,8 +1016,14 @@ async fn score<'a>(
 }
 
 async fn verdict(compare: &Compare<'_>, s: &SituationSpec, said: &Said) -> Option<Scored> {
+    let questions: Vec<&String> = compare.set.rubric.iter().chain(&s.rubric).collect();
     let (rubric, choice) = compare
-        .rubric(&s.prompt, &said.messages, std::slice::from_ref(&s.accepted))
+        .rubric(
+            &questions,
+            &s.prompt,
+            &said.messages,
+            std::slice::from_ref(&s.accepted),
+        )
         .await
         .ok()?;
     let checks: Vec<&Check> = compare.set.checks.iter().chain(&s.checks).collect();
@@ -870,7 +1041,8 @@ async fn ask(
         conversation: None,
         item: None,
     };
-    let (mut said, mut asked_text, mut opened) = (Vec::new(), None, None);
+    let (mut messages, mut bubbles, mut opened) = (Vec::new(), Vec::new(), Vec::new());
+    let mut questions: Vec<Raised> = Vec::new();
     let (mut spoke, mut looked_up_first) = (false, false);
     let mut cards = HashMap::new();
     let mut ended = Ok(());
@@ -895,14 +1067,17 @@ async fn ask(
                         message_id,
                         content,
                     } => match cards.remove(&message_id) {
-                        Some(text) => said.push(text),
-                        None if !content.is_empty() => said.push(content),
+                        Some(text) => messages.push(text),
+                        None if !content.is_empty() => {
+                            bubbles.push(content.clone());
+                            messages.push(content);
+                        }
                         None => {}
                     },
                     Frame::AssistantDelta { delta, .. } => spoke |= !delta.trim().is_empty(),
                     Frame::ToolStarted(call) => {
                         asking |= call.tool_name == "clarify";
-                        looked_up_first |= !spoke && !asking && asked_text.is_none();
+                        looked_up_first |= !spoke && !asking && questions.is_empty();
                     }
                     Frame::Error(failure) => ended = Err(failure.text),
                     Frame::MessageStarted {
@@ -915,7 +1090,7 @@ async fn ask(
                         ..
                     } => match card(services, &item).await {
                         Ok(Some((kind, text))) => {
-                            opened.get_or_insert(kind);
+                            opened.push(kind);
                             cards.insert(id, text);
                         }
                         Ok(None) => {}
@@ -926,27 +1101,37 @@ async fn ask(
             }
         });
         let raised = raised(services, conversation).await?;
-        if let Some((text, _)) = raised.first() {
-            asked_text.get_or_insert_with(|| text.clone());
+        let clarified = raised.iter().any(|r| r.clarify);
+        for r in raised {
+            if !questions.iter().any(|q| q.key == r.key) {
+                questions.push(r);
+            }
         }
         match answer {
-            Some(line) if raised.iter().any(|(_, clarify)| *clarify) => words = line,
+            Some(line) if clarified => words = line,
             _ => break,
         }
     }
-    let asked = asked_text.is_some();
-    let messages = asked_text.map_or(said, |t| vec![t]);
+    let messages = questions.first().map_or(messages, |q| vec![q.text.clone()]);
     let text = messages.join("\n\n");
     ended.map(|()| Said {
         text,
         messages,
-        asked,
+        bubbles,
         opened,
+        questions: questions.len(),
         looked_up_first,
     })
 }
 
-async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<(String, bool)>, String> {
+/// A question this conversation left open, as its card shows it.
+struct Raised {
+    key: String,
+    text: String,
+    clarify: bool,
+}
+
+async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<Raised>, String> {
     let prefix = todo::prefix(conversation);
     let rows = services
         .store
@@ -958,21 +1143,23 @@ async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<(String, 
         .map(|row| {
             let what: String = row.get(0);
             let options: Vec<String> = row.get(1);
+            let key: String = row.get(2);
             let clarify = matches!(
-                todo::Key::parse(row.get(2)),
+                todo::Key::parse(&key),
                 Some(todo::Key::Question {
                     kind: todo::Kind::Clarify,
                     ..
                 })
             );
             let choices = if clarify { options } else { Vec::new() };
-            (
-                iter::once(what)
+            Raised {
+                text: iter::once(what)
                     .chain(choices)
                     .collect::<Vec<_>>()
                     .join("\n"),
+                key,
                 clarify,
-            )
+            }
         })
         .collect())
 }

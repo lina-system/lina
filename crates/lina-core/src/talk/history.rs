@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::run::tool_call;
 use super::{AGENT, CONVERSATION};
 use crate::model::Call;
+use crate::permissions::words::{self, Words};
 use crate::services::Services;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::frames::Found;
@@ -214,6 +215,9 @@ pub(crate) struct Entry {
     code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     data: Option<Value>,
+    /// On an approval only: what it asks, in the owner's words (lina#323).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    words: Option<Words>,
     /// On the owner's message only: the state of the turn it opened or steered.
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<String>,
@@ -382,11 +386,26 @@ pub(crate) async fn entries(
             let sent = row
                 .get::<_, Option<Json<Value>>>("input")
                 .and_then(|Json(input)| Sent::of(input));
+            let (role, target, code): (String, Option<String>, Option<String>) =
+                (row.get("role"), row.get("target"), row.get("code"));
+            let data = row
+                .get::<_, Option<Json<Value>>>("data")
+                .map(|Json(data)| data);
+            let words = target
+                .as_deref()
+                .filter(|_| role == "approval")
+                .map(|target| {
+                    words::words(
+                        code.as_deref(),
+                        target,
+                        data.as_ref().unwrap_or(&Value::Null),
+                    )
+                });
             Entry {
                 message_id: row.get("message_id"),
                 turn_id: row.get("turn_id"),
                 id: row.get("uid"),
-                role: row.get("role"),
+                role,
                 content: row.get("content"),
                 timestamp: row.get("ts"),
                 pointer: row
@@ -395,11 +414,10 @@ pub(crate) async fn entries(
                 question: row
                     .get::<_, Option<Json<Value>>>("question")
                     .map(|Json(question)| question),
-                target: row.get("target"),
-                code: row.get("code"),
-                data: row
-                    .get::<_, Option<Json<Value>>>("data")
-                    .map(|Json(data)| data),
+                target,
+                code,
+                data,
+                words,
                 state: row.get("state"),
                 answers: row.get("answers"),
                 cause: row.get("cause"),

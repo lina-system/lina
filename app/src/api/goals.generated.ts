@@ -336,6 +336,13 @@ export interface components {
             /** @enum {string} */
             rest: "as_recommended";
         };
+        ApprovalWords: {
+            about?: string;
+            action: string;
+            beside: string[];
+            command: boolean;
+            text: string;
+        };
         Automation: {
             fires: {
                 at: number;
@@ -577,6 +584,7 @@ export interface components {
                         [key: string]: unknown;
                     };
                     target: string;
+                    words: components["schemas"]["ApprovalWords"];
                 };
                 /** Format: int64 */
                 decision?: number;

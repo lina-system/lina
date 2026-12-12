@@ -70,6 +70,8 @@ mod remember;
 mod repeat;
 #[path = "talk/round.rs"]
 mod round;
+#[path = "talk/safe_retry.rs"]
+mod safe_retry;
 #[path = "talk/secrets.rs"]
 mod secrets;
 #[path = "talk/skills.rs"]
@@ -80,6 +82,8 @@ mod steer;
 mod stop;
 #[path = "talk/subagent_calls.rs"]
 mod subagent_calls;
+#[path = "talk/subagent_rules.rs"]
+mod subagent_rules;
 #[path = "talk/terminal.rs"]
 mod terminal;
 #[path = "talk/todo_own.rs"]

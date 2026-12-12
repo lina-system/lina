@@ -29,6 +29,7 @@ use crate::permissions::keep::{self, Place, Unkept};
 use crate::permissions::policy::{self, Roots, Rule, command, write};
 use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
+use crate::talk::subagent;
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
 use crate::wire::landlock;
@@ -96,6 +97,11 @@ impl Host<'_> {
     /// The `tool_result` of a host tool call: its result object as JSON, and whether it has a top-level `error`.
     /// The call's row is stored before the tool runs, which a secret use needs, and is done after its result.
     pub async fn tool_call(&self, call: &Call) -> (String, bool) {
+        if call.subagent {
+            let result = self.subagent_answer(call).await;
+            let is_error = result.get("error").is_some();
+            return (self.tools.fit(&call.tool, result.to_string()), is_error);
+        }
         let staged = self
             .scoped(async |tx| {
                 tx.execute(
@@ -279,11 +285,28 @@ impl Host<'_> {
     /// The verdict on a call of the engine's own tools, by the rule table (crate::permissions::policy::rule), or on a call of an MCP
     /// server's tool, by the server's trust (crate::permissions::policy::served).
     pub async fn ask(&self, ask: &Ask) -> Verdict {
+        // Only a command over `ssh` needs to know the person's own machines (lina#614).
+        let over_ssh = (ask.server.is_none() && ask.tool == "bash")
+            .then(|| ask.arguments.get("command").and_then(Value::as_str))
+            .flatten()
+            .and_then(command::ssh_host);
+        let own = match over_ssh {
+            Some(_) => self
+                .store
+                .shared(async |tx| crate::goals::own_hosts(tx).await)
+                .await
+                .unwrap_or_else(|error| {
+                    report(&error);
+                    Vec::new()
+                }),
+            None => Vec::new(),
+        };
         let roots = Roots {
             workdir: &self.workdir,
             home: &self.home,
             scratch: self.scratch.as_deref(),
             role: &self.role,
+            own: &own,
         };
         let rule = match &ask.server {
             Some(server) => policy::served(ask, server, &self.servers),
@@ -372,6 +395,19 @@ impl Host<'_> {
         }
     }
 
+    /// A subagent's call has no row: its lines are not the conversation's, and its call ids are not unique in it. Its
+    /// tool is one a subagent may use, checked here whether or not the engine asked first, and it asks the person nothing.
+    async fn subagent_answer(&self, call: &Call) -> Value {
+        if !subagent::TOOLS.contains(&call.tool.as_str()) {
+            return json!({"error": subagent::NOT_AVAILABLE});
+        }
+        let arguments = Value::Object(call.arguments.clone());
+        match self.tools.question(&call.tool, &arguments) {
+            None => self.tools.run(&call.tool, &arguments, &call.call).await,
+            Some(_) => json!({"error": subagent::NO_QUESTION}),
+        }
+    }
+
     async fn answer(&self, call: &Call) -> Value {
         let arguments = Value::Object(call.arguments.clone());
         match self.tools.question(&call.tool, &arguments) {
@@ -432,7 +468,6 @@ impl Host<'_> {
     ) -> Result<bool, StoreError> {
         let version = content_version(name, arguments);
         let summary = question.asked().what;
-        let lasting = policy::lasting_keys(question);
         let command = (name == "bash")
             .then(|| arguments["command"].as_str())
             .flatten();
@@ -444,9 +479,6 @@ impl Host<'_> {
                 .collect(),
         };
         self.scoped(async |tx| {
-            if !lasting.is_empty() && grant::lasts(tx, self.conversation, &lasting).await? {
-                return Ok(true);
-            }
             if grant::take(tx, self.conversation, &version, &summary).await? {
                 return Ok(true);
             }

@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::{GoalId, TodoId, query_col, query_map, query_opt_col};
 use crate::goals::run_result::RunResult;
+use crate::permissions::words;
 use crate::store::{AgentId, StoreError, Transaction};
 
 const STAND: &str = "SELECT reading, detail, since FROM goals.goal_stand WHERE goal_id = $1";
@@ -20,7 +21,6 @@ pub(crate) fn no_node() -> &'static str {
             super::run::machine_can_take("able.tools", "able.facts", "r.tool", "t.needs->'joined'");
         format!(
             "r.state = 'queued'
-            AND coalesce(r.tool, t.tool) IS DISTINCT FROM 'subagent'
             AND NOT EXISTS (
                 SELECT 1 FROM goals.nodes able
                 WHERE able.removed_at IS NULL
@@ -207,6 +207,12 @@ impl Item {
                 .and_then(RunResult::parse)
                 .map(|r| r.stands);
             run["line"] = kept.or(stands).into();
+        }
+        // An approval to-do carries its words, so every client shows the same line (lina#323).
+        if let Some(approval) = row.pointer_mut("/todo/approval")
+            && let Some(words) = words::of_approval(approval)
+        {
+            approval["words"] = serde_json::json!(words);
         }
         Self(row)
     }

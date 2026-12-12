@@ -29,7 +29,7 @@ fn gateway(
             return says("The person asked the agent to remember a snack.");
         }
         let first = results(&req.body).is_empty();
-        if !sys(req).contains("How LINA works") {
+        if subagent(req) {
             return if results(&req.body).len() < steps {
                 Reply::Asked(
                     vec![call("call_step", "bash", json!({"command": "true"}))],
