@@ -42,11 +42,11 @@ One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), plus `public` fo
 ## Backups and integrity checks
 
 ```sh
-lina-core storage backup <folder> --forge <git url with {repo}>
+lina-core storage backup <folder> --forge <git url with {repo}> [--store-container <name>]
 lina-core storage check --forge <git url with {repo}>
 lina-core data report <file> [--before <report>]
 ```
 
 - `data report` inspects all user tables inside one read-only snapshot transaction (`LINA_STORE_OWNER_DSN`), recording column lists, row counts, and order-independent MD5 row digests. With `--before`, it exits `0` only on `"only additions"` and `1` if any row changed or vanished.
-- `storage backup` writes `db.dump` (`pg_dump`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file S3 objects after restore.
+- `storage backup` writes `db.dump` (`pg_dump`, or the store container's with `--store-container`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file S3 objects after restore.
 - Restoring a dump taken before migration `0204` or `0205` into a fresh cluster requires `CREATE ROLE honcho NOLOGIN` (pre-`0204`) or `CREATE ROLE lina_refiner NOLOGIN` (pre-`0205`) first; `lina-core migrate` drops them afterward.

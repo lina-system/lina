@@ -125,7 +125,7 @@ Owner input normalization, masking, `@file:`/`@url:` references, forwarded text,
 Run these steps once on a database that holds conversation message rows without `talk.session_lines`. Steps 2 to 7 require `LINA_STORE_OWNER_DSN` because `lina_app` cannot see every row.
 
 1. Stop `lina-core` and anything else writing to the database.
-2. Back up the database and Forge repositories with `lina-core storage backup <folder> --forge <git url with {repo}>` ([storage.md](storage.md)). Keep the previous binaries and `skills/` aside.
+2. Back up the database and Forge repositories with `lina-core storage backup <folder> --forge <git url with {repo}>` (`--store-container <name>` for a store in Docker; [storage.md](storage.md)). Keep the previous binaries and `skills/` aside.
 3. Run `lina-core migrate` with the new release.
 4. Record pre-backfill counts: `lina-core data report before.json`.
 5. Backfill session lines: `lina-core data lines`.
@@ -143,6 +143,9 @@ If step 6 or step 7 fails, or the new release misbehaves:
    ```sh
    pg_restore --create --dbname postgres <backup>
    ```
+
+   For a store in a Docker container, use its tools: `docker exec <container> dropdb -U lina --force lina`, then
+   `docker exec -i <container> pg_restore -U lina --create --dbname postgres < <backup>`.
 
 3. Run `lina-core storage check --forge <git url with {repo}>` ([storage.md](storage.md)).
 4. Restore the previous release binaries and `skills/` and start the previous build.

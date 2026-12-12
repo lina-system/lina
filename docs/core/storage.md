@@ -14,11 +14,14 @@
 ## `lina-core storage backup`
 
 ```sh
-lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
+lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
 ```
 
 Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder>/<UTC date>.partial/` atomically before renaming to `<UTC date>`:
-1. `db.dump` (`pg_dump` custom format) written before Git bundles so commits match rows.
+1. `db.dump` (`pg_dump` custom format) written before Git bundles so commits match rows. With `--store-container <name>`
+   the dump is taken by `docker exec <name> pg_dump` over the container's own socket, for a store that runs in Docker
+   on a machine with no PostgreSQL tools ([install.md](../install.md#upgrade)). Without the flag and with no `pg_dump`
+   on `PATH`, the backup stops and names the flag.
 2. `<repo>.bundle` for every ref in each Desk area repo, `inbox`, and `brain` (missing area or `inbox` fails).
 
 Cleans leftover `*.partial` folders, folders older than `--keep` (default `30` days), and `db.dump` / `brain.bundle` older than `30` days. Nothing runs `storage backup` on a schedule yet; owner-configured backup schedules are tracked in #587.
