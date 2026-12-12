@@ -740,6 +740,16 @@ pub fn printed(m: &Magpie, id: &str) -> String {
 pub fn sys(r: &Request) -> &str {
     vs(&r.body["messages"][0], "content")
 }
+/// The first words of the block the engine puts after the turn's prompt for a subagent (engine/lina/subagent-block.md).
+pub const SUBAGENT: &str = "You are a subagent. The session whose instructions are above";
+/// Whether the request is a subagent's: the turn's own prompt is in both, the subagent block only in a subagent's.
+pub fn subagent(r: &Request) -> bool {
+    r.body["messages"].as_array().is_some_and(|ms| {
+        ms.iter().any(|m| {
+            m["role"] == "system" && m["content"].as_str().is_some_and(|c| c.contains(SUBAGENT))
+        })
+    })
+}
 pub fn tool<'a>(body: &'a Value, name: &str) -> &'a Value {
     &arr(&body["tools"])
         .iter()

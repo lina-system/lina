@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::permissions::policy::command::scope;
+use crate::permissions::policy::command::{self, scope};
 
 /// The folder under the LINA home that holds the store, the snapshots and the latest manifests.
 pub const FOLDER: &str = "kept";
@@ -373,6 +373,10 @@ fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, U
     let work = own.as_ref().map(|o| o.join(WORK));
     let mut found: Vec<Root> = Vec::new();
     let (first, named): (Option<PathBuf>, Vec<PathBuf>) = match target {
+        // Every path of one plain `ssh` call to one host lies on that host, which no copy here holds (lina#614).
+        Target::Command(command) if command::ssh_host(command).is_some() => {
+            (Some(workdir.clone()), Vec::new())
+        }
         Target::Command(command) => (
             Some(workdir.clone()),
             scope::named(command)

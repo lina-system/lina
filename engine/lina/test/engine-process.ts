@@ -60,9 +60,13 @@ export const modelSpec = (recorder: Recorder, overrides: Record<string, unknown>
 	context_window: 32000, max_output: 4096, reasoning: false, images: false, ...overrides,
 });
 
+/** The core's subagent limits (crates/lina-core/src/talk/subagent.rs). */
+export const SUBAGENT_LIMITS = { depth: 1, at_once: 4, answers: 30, turn_requests: 120 };
+
 export const openFrame = (recorder: Recorder, overrides: Record<string, unknown> = {}): Frame => ({
 	type: "open", version: 1, system_prompt: "You are the build helper.", tools: [],
-	models: [modelSpec(recorder)], model: "recorded-model", effort: "none", session: "conversation-1", mcp_servers: [], ...overrides,
+	models: [modelSpec(recorder)], model: "recorded-model", effort: "none", session: "conversation-1", mcp_servers: [],
+	subagents: SUBAGENT_LIMITS, agents: [], ...overrides,
 });
 
 export function useHarness() {
@@ -89,6 +93,8 @@ export function useHarness() {
 export class EngineProcess {
 	readonly seen: Frame[] = [];
 	masks: ((texts: string[]) => string[]) | undefined = texts => texts;
+	/** How long the answer to each `mask` frame is held back, as a slow core would. */
+	maskDelayMs = 0;
 	readonly #child: Bun.Subprocess<"pipe", "pipe", "pipe">;
 	readonly #waiting: Array<() => void> = [];
 	#cursor = 0;
@@ -114,7 +120,10 @@ export class EngineProcess {
 		for await (const bytes of readLines(stdout)) {
 			const frame = JSON.parse(new TextDecoder().decode(bytes)) as Frame;
 			this.seen.push(frame);
-			if (frame.type === "mask" && this.masks) this.send({ type: "masked", id: frame.id, texts: this.masks(frame.texts as string[]) });
+			if (frame.type === "mask" && this.masks) {
+				const answer = { type: "masked", id: frame.id, texts: this.masks(frame.texts as string[]) };
+				if (this.maskDelayMs > 0) setTimeout(() => this.send(answer), this.maskDelayMs); else this.send(answer);
+			}
 			for (const wake of this.#waiting.splice(0)) wake();
 		}
 		for (const wake of this.#waiting.splice(0)) wake();

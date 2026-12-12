@@ -17,7 +17,7 @@ const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them 
                     for its kind of work.\n";
 const LIBRARY_NOTE: &str = "[LINA skills]\n\nThe library skills a worker is given, each as its folder name and one \
                             line. These are the names a task in plan may carry: a name that is not here is refused, \
-                            and no run is made. A subagent task names none. This list stands in for skills_list, \
+                            and no run is made. This list stands in for skills_list, \
                             which this session does not have.\n";
 const NOTE_DESCRIPTION: usize = 60;
 const KEPT: &[&str] = &[

@@ -17,7 +17,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{Kind, Turn, compact, end_frames, send, steer};
+use super::{Kind, Turn, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
@@ -68,7 +68,7 @@ const NOTES: &str = "SELECT content FROM talk.messages
     WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note'] ORDER BY message_id";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
-const NO_OWN_TOOLS: &str = "This tool is not available here.";
+pub(super) const NO_OWN_TOOLS: &str = "This tool is not available here.";
 const READ_ROW: &str = "SELECT message_id FROM talk.messages
     WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
 const SAID: &str = "SELECT uid, content FROM talk.messages
@@ -713,6 +713,8 @@ async fn launch(
         tool_limit: services.tool_limit.as_secs(),
         env: CommandEnv(services.shells.given(turn.conversation)),
         ended_lines: base,
+        subagents: subagent::LIMITS,
+        agents: Vec::new(),
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
         eprintln!("lina-core: making {}: {e}", setup.folder.display());
@@ -954,13 +956,18 @@ impl<'a> Conversing<'a, '_> {
                     }
                     Some(Report::Event(Event::Ask(ask))) => {
                         let refused = match (self.setup.kind, self.services.app_tools) {
+                            (kind, app) if ask.subagent => subagent::refusal(kind, app, &host.tools, &ask),
                             (Kind::App, AppTools::All) => None,
                             (Kind::App, AppTools::Cards) => Some(NO_OWN_TOOLS),
-                            (Kind::Goal, _) => (ask.tier != Tier::Read).then_some(GOAL_WORK),
+                            // `task` starts a subagent, whose own calls are asked here as the session's are and held to reads.
+                            (Kind::Goal, _) => (ask.tier != Tier::Read && ask.tool != "task").then_some(GOAL_WORK),
                         };
+                        // Only a subagent asks about a host tool, which its `tool_call` holds to its own rules.
+                        let hosted = host.tools.hosts(&ask.tool);
                         self.push_answer(&mut answers, &mut length, async move {
                             let verdict = match refused {
                                 Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
+                                None if hosted => frame::Verdict::Allow,
                                 None => host.ask(&ask).await,
                             };
                             Answer::Verdict { id: ask.id, call: ask.call, verdict }

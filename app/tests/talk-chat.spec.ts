@@ -178,8 +178,8 @@ test.describe("core-backed chat window", () => {
 });
 
 test.describe("turn controls, approvals and secret writes", () => {
-  test("a message sent just before opening another agent stays in its window, and the reply joins it there", async ({ page }, info) => {
-    const phone = info.project.name === "phone";
+  test("a message sent just before opening another agent stays in its window, and the reply joins it there", async ({ page }) => {
+    const phone = phoneViewport(page);
     const openAgent = async (index: number) => {
       if (phone && (await page.getByTestId("chat-back").count())) await page.getByTestId("chat-back").click();
       await page.getByTestId(`nav-talk-${index}`).getByRole("link").click();
@@ -208,8 +208,8 @@ test.describe("turn controls, approvals and secret writes", () => {
   });
 
   for (const keyboard of [0, 300]) {
-    test(`a refused send's line is drawn on top, not under the field (keyboard ${keyboard}px)`, async ({ page }, info) => {
-      test.skip(keyboard > 0 && info.project.name !== "phone", "the keyboard inset is a phone's");
+    test(`a refused send's line is drawn on top, not under the field (keyboard ${keyboard}px)`, async ({ page }) => {
+      test.skip(keyboard > 0 && !phoneViewport(page), "the keyboard inset is a phone's");
       await gotoSynthetic(page, "#/talk/ag-1", "&talk=busy", null);
       const talk = page.getByTestId("agent-talk");
       await expectVisible(talk);
