@@ -12,6 +12,7 @@ use std::{env, fs};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use chrono::{DateTime, SecondsFormat};
 use futures_util::{StreamExt, stream};
 use lina_core::large_files::{LARGEST, POINTER_LIMIT};
 use reqwest::StatusCode;
@@ -82,6 +83,8 @@ struct Message {
     #[serde(default)]
     photo: Vec<PhotoSize>,
     document: Option<Document>,
+    /// Kept as it came: a kind of origin this bridge does not know still marks the text as forwarded.
+    forward_origin: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -108,7 +111,60 @@ struct Document {
 struct Inbound {
     chat: i64,
     words: Option<String>,
+    forwarded: Option<Origin>,
     attachment: Option<Attachment>,
+}
+
+/// Where a forwarded message was first written, in plain words, and when.
+struct Origin {
+    from: String,
+    date: Option<String>,
+}
+
+impl Origin {
+    /// Bot API `MessageOrigin`: `user` and `hidden_user` name a person, `chat` and `channel` a place.
+    fn of(origin: &Value) -> Self {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let named = |names: &[String], handle: &Value| {
+            let mut name = names
+                .iter()
+                .filter(|n| !n.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if let Some(handle) = handle.as_str() {
+                name = format!("{name} (@{handle})");
+            }
+            name
+        };
+        let who = match origin["type"].as_str() {
+            Some("user") => {
+                let user = &origin["sender_user"];
+                let names = [text(&user["first_name"]), text(&user["last_name"])];
+                format!("user {}", named(&names, &user["username"]))
+            }
+            Some("hidden_user") => format!("user {}", text(&origin["sender_user_name"])),
+            Some("chat") => {
+                let chat = &origin["sender_chat"];
+                format!("chat {}", named(&[text(&chat["title"])], &chat["username"]))
+            }
+            Some("channel") => {
+                let chat = &origin["chat"];
+                format!(
+                    "channel {}",
+                    named(&[text(&chat["title"])], &chat["username"])
+                )
+            }
+            _ => String::new(),
+        };
+        Self {
+            from: format!("telegram {who}").trim().to_owned(),
+            date: origin["date"]
+                .as_i64()
+                .and_then(|at| DateTime::from_timestamp(at, 0))
+                .map(|at| at.to_rfc3339_opts(SecondsFormat::Secs, true)),
+        }
+    }
 }
 
 struct Attachment {
@@ -129,6 +185,7 @@ impl Inbound {
             caption,
             photo,
             document,
+            forward_origin,
         } = serde_json::from_value(message.clone()).ok()?;
         let largest = photo
             .into_iter()
@@ -152,6 +209,7 @@ impl Inbound {
         (words.is_some() || attachment.is_some()).then_some(Self {
             chat: chat.id,
             words,
+            forwarded: forward_origin.as_ref().map(Origin::of),
             attachment,
         })
     }
@@ -498,7 +556,16 @@ impl Client {
     async fn parts(&self, inbound: &Inbound) -> Result<Vec<Value>, Error> {
         let mut parts = Vec::new();
         if let Some(words) = &inbound.words {
-            parts.push(json!({"type": "text", "text": words}));
+            parts.push(match &inbound.forwarded {
+                Some(Origin { from, date }) => {
+                    let mut part = json!({"type": "forwarded", "text": words, "from": from});
+                    if let Some(date) = date {
+                        part["date"] = json!(date);
+                    }
+                    part
+                }
+                None => json!({"type": "text", "text": words}),
+            });
         }
         if let Some(file) = &inbound.attachment {
             let Fetched { path, body } = self.fetch(&file.file_id).await?;
