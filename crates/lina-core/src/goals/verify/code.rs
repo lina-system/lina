@@ -14,29 +14,24 @@ pub(super) fn check(end: End<'_>, waited: Duration) -> Found {
         ));
     }
     let cause = end.cause;
-    if let Some(report) = end.result.and_then(RunResult::parse)
-        && report.result == Outcome::Blocked
-    {
-        return Found::Unverified(if report.needs.is_empty() {
-            format!("{cause}: the run says it is blocked")
-        } else {
-            format!(
-                "{cause}: the run says it is blocked, needs {}",
-                report.needs
-            )
-        });
-    }
     if cause != "exit" {
         return Found::Rejected(format!("{cause}: the run did not exit cleanly"));
     }
-    match end.exit_code {
-        None => Found::Rejected("exit: the run has no exit code".into()),
-        Some(0) if end.head.is_none_or(|head| head.trim().is_empty()) => {
-            Found::Rejected("exit: no branch head was pushed".into())
-        }
-        Some(0) => Found::Unverified("exit: the pushed branch needs review".into()),
-        Some(code) => Found::Rejected(format!("exit: the run exited with code {code}")),
+    let Some(code) = end.exit_code else {
+        return Found::Rejected("exit: the run has no exit code".into());
+    };
+    if code != 0 {
+        return Found::Rejected(format!("exit: the run exited with code {code}"));
     }
+    if let Some(report) = end.result.and_then(RunResult::parse)
+        && report.result == Outcome::Blocked
+    {
+        return super::blocked(cause, &report.needs);
+    }
+    if end.head.is_none_or(|head| head.trim().is_empty()) {
+        return Found::Rejected("exit: no branch head was pushed".into());
+    }
+    Found::Unverified("exit: the pushed branch needs review".into())
 }
 
 #[cfg(test)]
@@ -54,23 +49,9 @@ mod tests {
     fn only_a_clean_exit_with_a_head_goes_to_review_unless_blocked() {
         let review = check(PUSHED, Duration::ZERO);
         assert!(matches!(review, Found::Unverified(_)));
-        for (cause, exit_code, head) in [
-            ("exit", Some(3), PUSHED.head),
-            ("exit", None, PUSHED.head),
-            ("timeout", Some(0), PUSHED.head),
-            ("exit", Some(0), None),
-            ("exit", Some(0), Some("  ")),
-        ] {
-            let end = End {
-                cause,
-                exit_code,
-                head,
-                result: None,
-            };
-            assert!(
-                matches!(check(end, Duration::ZERO), Found::Rejected(_)),
-                "{end:?}"
-            );
+        for head in [None, Some("  ")] {
+            let end = End { head, ..PUSHED };
+            assert!(matches!(check(end, Duration::ZERO), Found::Rejected(_)));
         }
         let blocked = End {
             head: None,
@@ -80,6 +61,24 @@ mod tests {
         assert!(
             matches!(check(blocked, Duration::ZERO), Found::Unverified(c) if c.contains("permission to push"))
         );
+        for (cause, exit_code) in [
+            ("exit", Some(3)),
+            ("exit", None),
+            ("timeout", None),
+            ("stopped", Some(0)),
+        ] {
+            for report in [PUSHED, blocked] {
+                let end = End {
+                    cause,
+                    exit_code,
+                    ..report
+                };
+                assert!(
+                    matches!(check(end, Duration::ZERO), Found::Rejected(_)),
+                    "{end:?}"
+                );
+            }
+        }
     }
 
     #[test]
