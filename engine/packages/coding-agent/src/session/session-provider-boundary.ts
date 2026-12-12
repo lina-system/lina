@@ -88,6 +88,7 @@ export class SessionProviderBoundary {
 						if (sourcePath === undefined) throw new Error(`No local file backs ${source}`);
 						return [{ label, uri, image, sourcePath }];
 					}
+					if (!this.#host.sessionManager.getArtifactManager().streams) return [];
 					const sourcePath = this.#host.sessionManager.putBlobSync(Buffer.from(image.data, "base64"), {
 						extension: blobExtensionForImageMimeType(image.mimeType),
 					}).displayPath;

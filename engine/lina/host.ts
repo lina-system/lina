@@ -126,7 +126,8 @@ export class Engine {
 		const file = path.join(sessionDir, `${open.session}.jsonl`);
 		if (stored.length > 0) storage.seed(file, stored);
 		// Every text the session or its subagents keep in the folder is masked by the core before its first write, or not kept.
-		const sessionManager = await SessionManager.open(file, sessionDir, storage, { initialCwd: cwd, suppressBreadcrumb: true, keepText: keepMasked(masks) });
+		const kept = new Set<string>();
+		const sessionManager = await SessionManager.open(file, sessionDir, storage, { initialCwd: cwd, suppressBreadcrumb: true, keepText: keepMasked(masks, kept) });
 		if (stored.length > 0) {
 			const branch = sessionManager.getBranch();
 			const abort = createInterruptedTurnAbortMessage(branch, { api: model.api, provider: model.provider, model: model.id }, { assumeExit: true });
@@ -153,7 +154,7 @@ export class Engine {
 				extensions: [
 					createTurnBudgetExtension(() => gate.spent, open.subagents.turn_requests),
 					createAskExtension(hostToolNames, verdicts), createDepthExtension(open.subagents.depth), createScratchNoteExtension(), createToolLimitExtension(open.tool_limit),
-					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched),
+					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched, kept),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
 				sessionManager, ...DISKLESS_SESSION_OPTIONS, ...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),

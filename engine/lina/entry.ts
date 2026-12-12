@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { setAgentDir, setLogsDir } from "@oh-my-pi/pi-utils/dirs";
 import { readLines } from "@oh-my-pi/pi-utils/stream";
+import { disableDocumentCache } from "../packages/coding-agent/src/utils/markit";
 import { useOwnBlobsDir } from "./blobs";
 import { moveFramesOffStdout } from "./channel";
 import { FrameError, PROTOCOL_VERSION, parseCoreFrame, sendFrame, sendFramesTo } from "./frames";
@@ -26,6 +27,7 @@ export async function runLinaEngine(): Promise<void> {
 		fs.mkdirSync(path.join(state, "omp"), { recursive: true });
 		process.env.XDG_STATE_HOME = state;
 		setAgentDir(home);
+		disableDocumentCache();
 		useOwnBlobsDir(home);
 		const stored: string[] = [];
 		for await (const bytes of readLines(Bun.stdin.stream())) {

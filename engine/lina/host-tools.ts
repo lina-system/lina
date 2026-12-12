@@ -132,9 +132,17 @@ export async function maskText(masks: Replies<MaskedFrame>, text: string, wait: 
 }
 
 /** The session's way to keep text in its folder: masked by the core, or not kept when the core does not answer in time. */
-export function keepMasked(masks: Replies<MaskedFrame>): KeepText {
-	return async text => (Buffer.byteLength(text) > SAVED_MAX_BYTES ? undefined : maskText(masks, text));
+export function keepMasked(masks: Replies<MaskedFrame>, kept: Set<string>): KeepText {
+	return async text => {
+		if (Buffer.byteLength(text) > SAVED_MAX_BYTES) return undefined;
+		const masked = await maskText(masks, text);
+		kept.add(digest(masked));
+		return masked;
+	};
 }
+
+// A command can replace a file in the same call. Only identical bytes can reuse the core's answer.
+const digest = (value: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 
 /** The files under a session's folder with the size and change time each had, so a later look finds what a call wrote. */
 async function sessionFiles(root: string): Promise<Map<string, string>> {
@@ -154,7 +162,7 @@ async function sessionFiles(root: string): Promise<Map<string, string>> {
  * keep text there masked from their first write, but a command's own write cannot pass through the engine first. A file
  * that is not text cannot be masked and is replaced by a note that it is not kept.
  */
-async function maskWritten(files: readonly string[], masks: Replies<MaskedFrame>, done: Map<string, number>): Promise<void> {
+async function maskWritten(files: readonly string[], masks: Replies<MaskedFrame>, done: Map<string, number>, kept: ReadonlySet<string>): Promise<void> {
 	const wait = AbortSignal.timeout(MASK_WAIT_MS);
 	for (const file of files) {
 		let bytes: Uint8Array;
@@ -162,6 +170,7 @@ async function maskWritten(files: readonly string[], masks: Replies<MaskedFrame>
 			if (done.get(file) === (await Bun.file(file).stat()).mtimeMs) continue;
 			bytes = await Bun.file(file).bytes();
 		} catch { continue; /* gone, or not readable by the engine either */ }
+		if (kept.has(digest(bytes))) continue;
 		// A file that is not UTF-8, too large, or whose mask does not come keeps only the note.
 		let text: string | undefined, masked = NOT_SAVED;
 		try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { /* not text: the note replaces it */ }
@@ -198,7 +207,7 @@ class Writers {
 	readonly #masks: Replies<MaskedFrame>;
 	readonly #done = new Map<string, number>();
 
-	constructor(masks: Replies<MaskedFrame>) { this.#masks = masks; }
+	constructor(masks: Replies<MaskedFrame>, readonly kept: Set<string>) { this.#masks = masks; }
 
 	/** Registers a call that may write, after any masking pass in progress, and returns once the listing it is judged by exists. */
 	async begin(agent: string, call: string, folder: string): Promise<void> {
@@ -219,15 +228,16 @@ class Writers {
 			try {
 				const earlier = await listing;
 				const written = [...(await sessionFiles(folder))].filter(([file, seen]) => earlier.get(file) !== seen).map(([file]) => file);
-				await maskWritten(written, this.#masks, this.#done);
+				await maskWritten(written, this.#masks, this.#done, this.kept);
+				this.kept.clear();
 				this.#left = await sessionFiles(folder);
 			} finally { this.#masking = undefined; }
 		})();
 	}
 }
 
-export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>, given: boolean, searched: Map<string, Set<string>>): ExtensionFactory {
-	const writers = new Writers(masks);
+export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>, given: boolean, searched: Map<string, Set<string>>, kept = new Set<string>()): ExtensionFactory {
+	const writers = new Writers(masks, kept);
 	return pi => {
 		pi.on("tool_call", async (event, ctx) => {
 			const folder = ctx.sessionManager.getArtifactsDir();

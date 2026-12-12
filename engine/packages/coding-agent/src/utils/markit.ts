@@ -93,12 +93,19 @@ function throwIfAborted(signal?: AbortSignal): void {
 	if (signal?.aborted) throw new ToolAbortError();
 }
 
+let diskCache = true;
+
+export function disableDocumentCache(): void {
+	diskCache = false;
+}
+
 async function runCachedBufferConversion(
 	bytes: Uint8Array,
 	streamInfo: StreamInfo,
 	signal?: AbortSignal,
-	cacheEnabled = true,
+	useCache = true,
 ): Promise<MarkitConversionResult> {
+	const cacheEnabled = useCache && diskCache;
 	const cacheKey = cacheEnabled
 		? markitConversionCacheKey(bytes, streamInfo.extension ?? streamInfo.mimetype ?? ".bin")
 		: undefined;

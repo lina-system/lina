@@ -1814,7 +1814,9 @@ export class SessionManager {
 	}
 
 	#lineFor(entry: FileEntry): string {
-		return `${stringifyJson(prepareEntryForPersistence(entry, this.#blobs)) ?? "null"}\n`;
+		// The core takes inline images in its session lines. A separate blob would write the image to disk.
+		const inline = this.#keepText || this.#adoptedArtifactManager?.streams === false;
+		return `${stringifyJson(prepareEntryForPersistence(entry, inline ? undefined : this.#blobs)) ?? "null"}\n`;
 	}
 	#recordDurableAppend(line: string): void {
 		this.#expectedDiskSize = (this.#expectedDiskSize ?? 0) + Buffer.byteLength(line, "utf8");

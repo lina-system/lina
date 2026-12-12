@@ -17,6 +17,8 @@ import { InternalUrlRouter } from "../internal-urls/router";
 import { formatApprovalArguments } from "../tools/approval";
 import { ToolAbortError, throwIfAborted } from "../tools/tool-errors";
 import { MCP_MEDIA_DIR } from "../session/artifacts-dir-entries";
+import { ensureSupportedImageInput } from "../utils/image-input";
+import { CONVERTIBLE_EXTENSIONS, convertBufferWithMarkit } from "../utils/markit";
 import { schemaDeclaresIntentField } from "../utils/tool-schema";
 import { callTool } from "./client";
 import { elicitHandler } from "./elicitation";
@@ -275,7 +277,15 @@ async function saveMediaBlob(
 	return file;
 }
 
-/** Image types providers accept inline; other `image/*` (SVG, TIFF) is saved as a file. */
+const documentTypes = new Map([
+	["application/pdf", ".pdf"],
+	["application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx"],
+	["application/vnd.openxmlformats-officedocument.presentationml.presentation", ".pptx"],
+	["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"],
+	["application/epub+zip", ".epub"],
+]);
+
+/** Image types providers accept inline. */
 const INLINE_IMAGE_TYPES: Record<string, true> = {
 	"image/png": true,
 	"image/jpeg": true,
@@ -289,10 +299,33 @@ function mediaNote(label: string, mimeType: string | undefined, data: string, sa
 	return `[${label} (${kind}) ${saved ? `saved to ${saved}` : "binary content not available"}]`;
 }
 
-/**
- * Convert MCP content to agent content: images stay inline; other binary media (embedded resource blobs, audio) is
- * saved as a file the agent can open (#14598).
- */
+async function inlineMedia(
+	data: string,
+	type: string | undefined,
+	uri: string | undefined,
+	session: CustomToolContext["sessionManager"],
+): Promise<ImageContent | TextContent> {
+	const ext = path.extname(uri?.split(/[?#]/)[0] ?? "").toLowerCase();
+	const mime = type?.split(";")[0]?.trim().toLowerCase() || Bun.file(`media${ext}`).type || "application/octet-stream";
+	const label = uri ? `Resource: ${uri}` : mime.startsWith("audio/") ? "Audio" : "Image";
+	const unavailable: TextContent = {
+		type: "text",
+		text: `[${label} (${mime}, ${Buffer.byteLength(data, "base64")} bytes) cannot be used in this session.]`,
+	};
+	if (/^(audio|video)\//.test(mime) || /^image\/(heic|heif|avif)$/.test(mime)) return unavailable;
+	const document = documentTypes.get(mime) ?? ext;
+	if (CONVERTIBLE_EXTENSIONS.has(document)) {
+		const result = await convertBufferWithMarkit(Buffer.from(data, "base64"), document, undefined, { useCache: false });
+		return result.ok ? { type: "text", text: `[${label}]\n${result.content}` } : unavailable;
+	}
+	if (mime.startsWith("image/") && mime !== "image/svg+xml" || /\.(bmp|tiff?|ico)$/.test(ext)) {
+		return (await ensureSupportedImageInput({ type: "image", data, mimeType: mime })) ?? unavailable;
+	}
+	if (!mime.startsWith("text/") && !/[/+](json|xml|javascript|yaml|csv)$/.test(mime) && !/\.(txt|json|xml|svg|csv|md|tsv|ya?ml)$/.test(ext)) return unavailable;
+	const saved = await saveMediaBlob(data, mime, uri, session);
+	return saved ? { type: "text", text: mediaNote(label, mime, data, saved) } : unavailable;
+}
+
 async function formatMCPContent(
 	content: MCPContent[],
 	sessionManager: CustomToolContext["sessionManager"],
@@ -309,6 +342,23 @@ async function formatMCPContent(
 	};
 
 	for (const item of content) {
+		if (item.type === "audio" || item.type === "image" || (item.type === "resource" && item.resource.blob !== undefined && !item.resource.text)) {
+			const media = item.type === "resource" ? item.resource : item;
+			if (!sessionManager.getArtifactManager().streams && !Object.hasOwn(INLINE_IMAGE_TYPES, media.mimeType ?? "")) {
+				const block = await inlineMedia(
+					item.type === "resource" ? item.resource.blob! : item.data,
+					media.mimeType,
+					item.type === "resource" ? item.resource.uri : undefined,
+					sessionManager,
+				);
+				if (block.type === "text") appendText(block.text);
+				else {
+					flushText();
+					blocks.push(block);
+				}
+				continue;
+			}
+		}
 		switch (item.type) {
 			case "text":
 				appendText(item.text);

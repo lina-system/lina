@@ -185,7 +185,7 @@ export function forgetExternalizedBlobs(blobStore: BlobStore): void {
  * synchronous blob-store path (`fs.writeFileSync`), so blob bytes are in the
  * kernel page cache before the JSONL line referencing them is written.
  */
-function truncateForPersistence(obj: unknown, blobStore: BlobStore, key?: string): unknown {
+function truncateForPersistence(obj: unknown, blobStore: BlobStore | undefined, key?: string): unknown {
 	if (obj === null || obj === undefined) return obj;
 	if (
 		typeof obj === "object" &&
@@ -196,9 +196,11 @@ function truncateForPersistence(obj: unknown, blobStore: BlobStore, key?: string
 		!isBlobRef(obj.result) &&
 		obj.result.length >= BLOB_EXTERNALIZE_THRESHOLD
 	) {
+		if (!blobStore) return obj;
 		return { ...obj, result: externalizeImagePayloadSync(blobStore, obj, obj.result, undefined) };
 	}
 	if (shouldExternalizeImagePayload(obj, key)) {
+		if (!blobStore) return obj;
 		return { ...obj, data: externalizeImagePayloadSync(blobStore, obj, obj.data, obj.mimeType) };
 	}
 	// Signed content is bound to its exact bytes: a truncated `thinking`/`text`/
@@ -254,7 +256,7 @@ function truncateForPersistence(obj: unknown, blobStore: BlobStore, key?: string
 
 	if (typeof obj === "string") {
 		if (key === "image_url" && isImageDataUrl(obj)) {
-			return externalizeImageDataUrlSync(blobStore, obj);
+			return blobStore ? externalizeImageDataUrlSync(blobStore, obj) : obj;
 		}
 		if (obj.length > MAX_PERSIST_CHARS) {
 			// Defensive: signature keys normally sit on blocks the guard above returns
@@ -563,11 +565,9 @@ function stripSpilledMcpStructuredContent(entry: FileEntry): FileEntry {
 	return { ...entry, message: { ...entry.message, details: persistedDetails } };
 }
 
-export function prepareEntryForPersistence(entry: FileEntry, blobStore: BlobStore): FileEntry {
-	const projected = externalizeCursorHistoryRecords(
-		stripSpilledMcpStructuredContent(stripReplayedReasoningSignatures(entry)),
-		blobStore,
-	);
+export function prepareEntryForPersistence(entry: FileEntry, blobStore: BlobStore | undefined): FileEntry {
+	const stripped = stripSpilledMcpStructuredContent(stripReplayedReasoningSignatures(entry));
+	const projected = blobStore ? externalizeCursorHistoryRecords(stripped, blobStore) : stripped;
 	try {
 		return truncateForPersistence(projected, blobStore) as FileEntry;
 	} catch (error) {
