@@ -399,7 +399,8 @@ fn read_refusal(target: &str, roots: &Roots) -> Option<String> {
         if let Some(block) = read::blocked(p, roots.home) {
             return Some(error(&block.refusal(&display)));
         }
-        // Engine result redaction (`wire::session`) lacks file path context, so secret RC files are blocked here.
+        // An rc file sets a secret in more shell forms than masking can tell (`readonly`, `declare -x`), so the engine
+        // reads none; the masking of an engine result by file (lina#297) covers key blocks only.
         if read::is_secret_file(p) {
             return Some(format!(
                 "Access denied: {display} holds secrets in its assignments, and their values are not shown here."

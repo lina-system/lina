@@ -54,9 +54,9 @@ export type EngineFrame =
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown> }
 	| AskFrame
-	| { type: "mask"; id: string; texts: string[]; quote?: MaskQuote }
+	| { type: "mask"; id: string; texts: string[]; quote?: MaskQuote; files?: string[] }
 	| { type: "piece"; answer: string; text: string }
-	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean }
+	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true }
 	| ReadFrame
 	| { type: "held" }
 	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }

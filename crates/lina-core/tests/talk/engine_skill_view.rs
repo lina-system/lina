@@ -389,6 +389,34 @@ async fn secret_masking_in_outputs_files_and_subagents() {
     }
 }
 
+fn files_under(folder: &Path, found: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.map_while(Result::ok) {
+        let p = entry.path();
+        if p.is_dir() {
+            files_under(&p, found);
+        } else {
+            found.push(p.display().to_string());
+        }
+    }
+}
+
+#[tokio::test]
+async fn subagent_answer_with_a_given_value_leaves_no_file_under_the_home() {
+    let db = alpha_db("engine_skills_subagent_answer");
+    let task = json!({"context": "Read the token.", "tasks": [{"task": "Say the token.", "solutionSpace": "one answer", "name": "Reader"}]});
+    let r = rs! { says("Hi."), call1("call_task", "task", task), says(&format!("The token is {SECRET}")), says("The helper answered.") };
+    let m = Magpie::start(r);
+    let core = answered_with(&db, &m, 4, SECRET).await;
+    has! { &result(&m, "call_task"); MASK };
+    held_nowhere(&db, &m, &core).await;
+    let mut kept = Vec::new();
+    files_under(&core.home.join("engine/sessions"), &mut kept);
+    assert!(kept.is_empty(), "{kept:?}");
+}
+
 #[tokio::test]
 async fn skill_view_secret_card_skip_refusal_and_restart() {
     // 1. Missing variable card -> answer -> value shown nowhere, todo clean, command gets len 21.
