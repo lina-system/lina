@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -71,23 +72,42 @@ def test_alpha_2_and_alpha_3_are_never_released_in_any_form() -> None:
         assert "0.0.1-alpha.4 closes M2, M3 and M4" in problem(version, alpha4(), every_tag, DONE)
 
 
-def test_a_patch_release_needs_its_base_tag_so_alpha_4_k_cannot_come_first() -> None:
-    assert problem("0.0.1-alpha.1.2", [], TAGS, None) is None
+def test_alpha_4_k_needs_the_alpha_4_tag_so_it_cannot_come_first() -> None:
     assert "v0.0.1-alpha.4, which is not tagged" in problem("0.0.1-alpha.4.1", alpha4(), TAGS, DONE)
     assert problem("0.0.1-alpha.4.1", [], TAGS | {"v0.0.1-alpha.4"}, None) is None
-    assert "v0.0.1-alpha.5, which is not tagged" in problem("0.0.1-alpha.5.1", [], TAGS, None)
 
 
-def test_later_milestones_keep_alpha_n_closes_mn() -> None:
-    m5 = [milestone("M5 Always on"), milestone("M6 Hands", 3, "open")]
-    assert problem("0.0.1-alpha.5", m5, TAGS, notes("M5 exit check | Done: run 5")) is None
-    assert "no row for M5" in problem("0.0.1-alpha.5", m5, TAGS, None)
-    assert "2 open issues" in problem("0.0.1-alpha.5", [milestone("M5 Always on", 2, "open")], TAGS, None)
+def old_rule(version: str, milestones: list[dict]) -> str | None:
+    """The check before alpha.4 closed three milestones: alpha.N needs MN to exist once with no open issue."""
+    found = re.match(r"^0\.0\.1-alpha\.([1-9][0-9]*)$", version)
+    if not found:
+        return None
+    named = [m for m in milestones if m["title"].startswith(f"M{found.group(1)} ")]
+    return None if len(named) == 1 and not named[0]["open_issues"] else "fails"
+
+
+def test_every_release_outside_alpha_2_3_and_4_is_judged_as_before() -> None:
+    sets = [
+        [],
+        [milestone("M1 One engine (alpha.1)")],
+        [milestone("M1 One engine", 2, "open"), milestone("M12 Later")],
+        [milestone("M5 Always on", 0, "open"), milestone("M6 Hands", 3, "open")],
+        [milestone("M5 Always on (alpha.5)", 1, "open"), milestone("M5 duplicate")],
+        [milestone("M11 Mobile app", 0, "closed"), milestone("M1 One engine", 0, "open")],
+    ]
+    versions = ["0.0.1-alpha.1", "0.0.1-alpha.5", "0.0.1-alpha.6", "0.0.1-alpha.11", "0.0.1-alpha.12"]
+    versions += ["0.0.1-alpha.1.1", "0.0.1-alpha.1.2", "0.0.1-alpha.5.1", "0.0.1-alpha.11.3"]
+    versions += ["0.0.1-alpha.1+dev.3.abc", "0.0.1-alpha.5+dev", "0.0.1-alpha.1.1+dev.2.abc"]
+    for version in versions:
+        for found in sets:
+            # No tags and no notes: neither matters outside alpha.4.
+            assert (problem(version, found, set(), None) is None) == (old_rule(version, found) is None), (version, found)
 
 
 def test_a_bad_milestone_read_fails() -> None:
-    for bad in ({"message": "Not Found"}, [{"title": "M4 Memory"}], "x"):
-        assert "not a list of milestones" in problem("0.0.1-alpha.4", bad, TAGS, DONE)
+    for version in ("0.0.1-alpha.4", "0.0.1-alpha.5", "0.0.1-alpha.1"):
+        for bad in ({"message": "Not Found"}, [{"title": "M4 Memory"}], "x"):
+            assert "not a list of milestones" in problem(version, bad, TAGS, DONE)
 
 
 def test_builds_that_are_not_releases_pass() -> None:
@@ -106,6 +126,7 @@ def run(tmp_path: Path, version: str, stdin: str, tags: str = "v0.0.1-alpha.1\n"
 
 def test_the_command_fails_on_an_empty_or_broken_read_and_passes_a_good_one(tmp_path: Path) -> None:
     assert run(tmp_path, "0.0.1-alpha.4", "").returncode == 1
+    assert run(tmp_path, "0.0.1-alpha.5", "").returncode == 1
     assert "could not read" in run(tmp_path, "0.0.1-alpha.4", "{not json").stdout
     assert run(tmp_path, "0.0.1-alpha.4", json.dumps(alpha4())).returncode == 0
     failed = run(tmp_path, "0.0.1-alpha.3", json.dumps(alpha4()))

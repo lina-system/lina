@@ -66,8 +66,8 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
-      # The milestones a tag closes are done and their exit checks are in the notes; no alpha.2 or alpha.3; alpha.N.K
-      # follows alpha.N (docs/versioning.md).
+      # alpha.N waits for MN to have no open issue; alpha.4 for M2, M3 and M4 closed with their exit checks in the
+      # notes; no alpha.2 or alpha.3; alpha.4.K follows alpha.4 (docs/versioning.md).
       - name: The release may be made
         if: github.ref_type == 'tag'
         env:

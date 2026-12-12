@@ -25,12 +25,13 @@ numeric identifiers compare as numbers and a longer list of equal identifiers so
 
 The Release workflow fails a tag (`scripts/release/milestone_closed.py`):
 
-- `v0.0.1-alpha.N` unless every milestone it closes (M2, M3 and M4 for `alpha.4`) exists once, is closed, has no open
-  issue, and is named in a row of the `## Exit criteria` table of `docs/releases/0.0.1-alpha.N.md` whose state is
-  `Done: <evidence>`. A milestone with no open issue but no such row fails.
+- `v0.0.1-alpha.N` while the milestone whose title starts with `MN ` is missing or has open issues.
+- `v0.0.1-alpha.4` unless each of M2, M3 and M4 exists once, is closed, has no open issue, and is named in a row of the
+  `## Exit criteria` table of `docs/releases/0.0.1-alpha.4.md` whose state is `Done: <evidence>`. A milestone with no
+  open issue but no such row fails.
 - `v0.0.1-alpha.2`, `v0.0.1-alpha.3` and any `v0.0.1-alpha.2.K` or `v0.0.1-alpha.3.K`, always.
-- `v0.0.1-alpha.N.K` while `v0.0.1-alpha.N` is not tagged, so no `alpha.4.K` comes before `alpha.4`.
-- Any tag when the milestones cannot be read.
+- `v0.0.1-alpha.4.K` while `v0.0.1-alpha.4` is not tagged.
+- Any `v0.0.1-alpha.N` when the milestones cannot be read.
 
 The owner decides when the alpha ends and what version follows it.
 
@@ -68,6 +69,6 @@ What reports it, with the rule above for builds that are not releases:
 3. Tag the commit `v<version>` and push the tag. The release workflow builds the archives from the tag and makes the
    release page. Tags are never moved or deleted.
 
-`0.0.1-alpha.N` gets a full release page with notes, whose `## Exit criteria` table has a row for each milestone it
-closes, named `MN`, with the state `Done: <evidence>`: where its exit check ran and what it showed. `0.0.1-alpha.N.K` gets its tag, a changelog section and a short
-release page. Every release needs the owner's approval.
+`0.0.1-alpha.N` gets a full release page with notes. Those of `0.0.1-alpha.4` have a row in `## Exit criteria` for each
+of M2, M3 and M4 with the state `Done: <evidence>`: where its exit check ran and what it showed. `0.0.1-alpha.N.K` gets
+its tag, a changelog section and a short release page. Every release needs the owner's approval.

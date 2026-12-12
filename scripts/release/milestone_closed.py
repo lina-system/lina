@@ -5,12 +5,12 @@ Usage: milestone_closed.py <version> --tags <file> --notes <file> < milestones.j
 milestones.json is the GitHub milestones API (state=all), --tags a file with the repository's tags one per line, and
 --notes the release notes `docs/releases/<version>.md` of the tagged commit (it may be missing).
 
-- `0.0.1-alpha.N` closes milestone MN, and `0.0.1-alpha.4` closes M2, M3 and M4 together. Each milestone it closes
-  must exist once, be closed and have no open issue, and the notes' `## Exit criteria` table must name it in a row
-  whose state is `Done: <evidence>`.
+- `0.0.1-alpha.N` closes milestone MN: the milestone whose title starts with `MN ` must exist once and have no open
+  issue.
+- `0.0.1-alpha.4` closes M2, M3 and M4 together. Each must also be closed and be named in a row of the notes'
+  `## Exit criteria` table whose state is `Done: <evidence>`.
 - `0.0.1-alpha.2` and `0.0.1-alpha.3` are never made, nor any `0.0.1-alpha.2.K` or `0.0.1-alpha.3.K`.
-- `0.0.1-alpha.N.K` needs the tag `v0.0.1-alpha.N`.
-- A build with `+dev` is not a release and passes.
+- `0.0.1-alpha.4.K` needs the tag `v0.0.1-alpha.4`. Any other `0.0.1-alpha.N.K` passes, as does a `+dev` build.
 """
 
 from __future__ import annotations
@@ -22,14 +22,10 @@ import sys
 from pathlib import Path
 
 RELEASE = re.compile(r"^0\.0\.1-alpha\.([1-9][0-9]*)(?:\.([1-9][0-9]*))?$")
-# alpha.4 closes M2, M3 and M4; every other alpha.N closes MN.
-CLOSES = {4: (2, 3, 4)}
+# The one release that closes several milestones, each with its exit check in the notes.
+ALPHA_4, ALPHA_4_CLOSES = 4, (2, 3, 4)
 NEVER = {2, 3}
 ROW = re.compile(r"^\|\s*(?P<what>[^|]*?)\s*\|\s*(?P<state>[^|]*?)\s*\|\s*$")
-
-
-def closes(n: int) -> tuple[int, ...]:
-    return CLOSES.get(n, (n,))
 
 
 def exit_rows(notes: str | None) -> list[tuple[str, str]]:
@@ -47,21 +43,37 @@ def exit_rows(notes: str | None) -> list[tuple[str, str]]:
     return rows[1:]  # the first row is the header
 
 
-def milestone_problem(version: str, number: int, milestones: list[dict], rows: list[tuple[str, str]]) -> str | None:
+def milestone_problem(version: str, number: int, milestones: list[dict]) -> str | None:
     prefix = f"M{number} "
     named = [m for m in milestones if m["title"].startswith(prefix)]
     if len(named) != 1:
         return f"{version} closes milestone M{number}, but {len(named)} milestones have a title starting {prefix!r}"
-    title = named[0]["title"]
     if named[0]["open_issues"]:
-        return f"{version} closes milestone {title!r}, which still has {named[0]['open_issues']} open issues"
-    if named[0]["state"] != "closed":
+        return f"{version} closes milestone {named[0]['title']!r}, which still has {named[0]['open_issues']} open issues"
+    return None
+
+
+def evidence_problem(version: str, number: int, milestones: list[dict], rows: list[tuple[str, str]]) -> str | None:
+    title = next(m["title"] for m in milestones if m["title"].startswith(f"M{number} "))
+    if next(m["state"] for m in milestones if m["title"] == title) != "closed":
         return f"{version} closes milestone {title!r}, which is not closed"
     mine = [state for what, state in rows if re.search(rf"\bM{number}\b", what)]
     if not any(re.fullmatch(r"Done:\s*\S.*", state) for state in mine):
-        return (f"{version} closes milestone {title!r}, but the release notes' Exit criteria have no row for M{number}"
-                " whose state is 'Done: <evidence>'")
+        return (
+            f"{version} closes milestone {title!r}, but the release notes' Exit criteria have no row for M{number}"
+            " whose state is 'Done: <evidence>'"
+        )
     return None
+
+
+def is_milestones(milestones: object, with_state: bool) -> bool:
+    return isinstance(milestones, list) and all(
+        isinstance(m, dict)
+        and isinstance(m.get("title"), str)
+        and isinstance(m.get("open_issues"), int)
+        and (not with_state or m.get("state") in ("open", "closed"))
+        for m in milestones
+    )
 
 
 def problem(version: str, milestones: object, tags: set[str], notes: str | None) -> str | None:
@@ -73,16 +85,18 @@ def problem(version: str, milestones: object, tags: set[str], notes: str | None)
     if n in NEVER:
         return f"{version}: there is no 0.0.1-alpha.{n} release; 0.0.1-alpha.4 closes M2, M3 and M4 together"
     if k:
-        base = f"v0.0.1-alpha.{n}"
-        return None if base in tags else f"{version} follows {base}, which is not tagged"
-    if not isinstance(milestones, list) or not all(
-        isinstance(m, dict) and isinstance(m.get("title"), str) and isinstance(m.get("open_issues"), int)
-        and m.get("state") in ("open", "closed") for m in milestones
-    ):
+        if n == ALPHA_4 and "v0.0.1-alpha.4" not in tags:
+            return f"{version} follows v0.0.1-alpha.4, which is not tagged"
+        return None
+    if not is_milestones(milestones, with_state=n == ALPHA_4):
         return "the milestones read from GitHub are not a list of milestones"
+    if n != ALPHA_4:
+        return milestone_problem(version, n, milestones)
     rows = exit_rows(notes)
-    for number in closes(n):
-        if reason := milestone_problem(version, number, milestones, rows):
+    for number in ALPHA_4_CLOSES:
+        if reason := milestone_problem(version, number, milestones) or evidence_problem(
+            version, number, milestones, rows
+        ):
             return reason
     return None
 
