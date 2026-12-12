@@ -54,7 +54,7 @@ export interface Source {
   openView(id: string): Promise<ViewOpen>;
   editView(edit: ViewEdit): Promise<ViewEditResult>;
   deskAccess(file: DeskRef): Promise<AccessRead>;
-  allowAccess(file: DeskRef, agent: string, can: AccessCan): Promise<AccessWrite>;
+  allowAccess(file: DeskRef, shown: string, agent: string, can: AccessCan): Promise<AccessWrite>;
   revokeAccess(file: DeskRef, agent: string): Promise<AccessWrite>;
   runFile(run: string, name: string): Promise<DeskFile>;
 }

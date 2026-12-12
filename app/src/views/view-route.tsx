@@ -10,7 +10,7 @@ import { ViewScreen, type ViewHost } from "./view";
 
 export const viewHost = (source: Source, agents?: readonly Agent[]): ViewHost => ({
   open: (id) => source.openView(id), edit: (e) => source.editView(e), file: (f) => source.deskFile(f.repo, f.path),
-  access: { access: (f) => source.deskAccess(f), allow: (f, agent, can) => source.allowAccess(f, agent, can), revoke: (f, agent) => source.revokeAccess(f, agent) },
+  access: { access: (f) => source.deskAccess(f), allow: (f, shown, agent, can) => source.allowAccess(f, shown, agent, can), revoke: (f, agent) => source.revokeAccess(f, agent) },
   ...(agents ? { agents } : {}),
 });
 

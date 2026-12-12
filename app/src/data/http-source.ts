@@ -119,17 +119,17 @@ export class HttpSource implements Source {
     return { ok: false, code: known ? code : "failed", ...(body.source ? { source: body.source } : {}), ...(body.current ? { current: body.current as { version: string; records: ViewRecord[] } } : {}) };
   }
 
-  // Access to one Desk file (#26 v0.7): read by anyone with the session, written from an owner device alone.
+  // Access to one Desk file (#26, docs/api/permissions.yaml): read with the session, written from an owner device alone.
   async deskAccess(file: DeskRef): Promise<AccessRead> {
-    const r = await this.get<{ agents: readonly Allowed[] }>(accessPath(file.repo, file.path), undefined, false);
-    return r.kind === "data" ? { ok: true, agents: r.data.agents } : { ok: false, code: r.kind === "missing" ? "unknown_file" : "failed" };
+    const r = await this.get<{ file: string; agents: readonly Allowed[] }>(accessPath(file.repo, file.path), undefined, false);
+    return r.kind === "data" ? { ok: true, file: r.data.file, agents: r.data.agents } : { ok: false, code: r.kind === "missing" ? "unknown_file" : "failed" };
   }
-  allowAccess = (file: DeskRef, agent: string, can: AccessCan) => this.accessWrite(ACCESS_ALLOW_PATH, { repo: file.repo, path: file.path, agent, can });
+  allowAccess = (file: DeskRef, shown: string, agent: string, can: AccessCan) => this.accessWrite(ACCESS_ALLOW_PATH, { repo: file.repo, path: file.path, file: shown, agent, can });
   revokeAccess = (file: DeskRef, agent: string) => this.accessWrite(ACCESS_REVOKE_PATH, { repo: file.repo, path: file.path, agent });
   private async accessWrite(path: string, body: unknown): Promise<AccessWrite> {
     const r = await this.post<unknown>(path, body);
     if (r.ok) return { ok: true };
-    const known: readonly AccessRefusal[] = ["not_owner_device", "unknown_repo", "unknown_file", "unknown_agent", "invalid_access"];
+    const known: readonly AccessRefusal[] = ["not_owner_device", "unknown_repo", "unknown_file", "unknown_agent", "invalid_access", "file_replaced"];
     return { ok: false, code: known.find((c) => c === r.code) ?? "failed" };
   }
 

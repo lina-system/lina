@@ -301,7 +301,7 @@ export class SyntheticSource implements Source {
   /** Allowances of the files the two example views name; the views' own agent holds what the core made for it. */
   readonly accessCore = new SyntheticAccess(Object.values(VIEW_EXAMPLES).flatMap((d) => sourceFiles(d).map((s) => s.file)));
   deskAccess = (file: DeskRef) => this.accessCore.access(file);
-  allowAccess = (file: DeskRef, agent: string, can: AccessCan) => this.accessCore.allow(file, agent, can);
+  allowAccess = (file: DeskRef, shown: string, agent: string, can: AccessCan) => this.accessCore.allow(file, shown, agent, can);
   revokeAccess = (file: DeskRef, agent: string) => this.accessCore.revoke(file, agent);
 
   async runFile(run: string, name: string): Promise<DeskFile> {
