@@ -633,6 +633,29 @@ async fn outside_pointers(
     Ok(lines)
 }
 
+impl Git {
+    /// The commit that put the file at this path: the newest one that added it. `None` when the path holds no file
+    /// now. A file removed and made again at the same path, and a file moved to another path, have another one.
+    pub async fn born(&self, repo: &str, path: &str) -> Result<Option<String>, ForgeError> {
+        let (_s, dir, head) = match self.open_clone(repo, NO_CONTENTS).await {
+            Err(error) if repository_absent(&error) => return Ok(None),
+            opened => opened?,
+        };
+        let Some(head) = head else {
+            return Ok(None);
+        };
+        if line(&dir, &["ls-tree", "--name-only", &head, "--", path])
+            .await?
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        let added = ["log", "-1", "--diff-filter=A", "--format=%H", "--", path];
+        let commit = line(&dir, &added).await?;
+        Ok((!commit.is_empty()).then_some(commit))
+    }
+}
+
 impl Forge for Git {
     async fn lock(&self) -> Writes<'_> {
         Writes {
