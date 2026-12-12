@@ -23,10 +23,9 @@ const WHOIS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Who may write, from the flags of `lina-core serve`. Device names are lower-cased, as whois's are made.
 pub struct Owner {
-    pub agents: Vec<String>,
-    pub devices: Vec<String>,
-    pub login: String,
-    pub tailscale: String,
+    devices: Vec<String>,
+    login: String,
+    tailscale: String,
 }
 
 /// `--owner-login` without `--owner-devices`, or the other way round: a gate that would admit nobody or anybody. It
@@ -39,7 +38,6 @@ impl Owner {
     /// No owner flags: nobody is asked who they are, every client with the app token writes (a fresh install, a test).
     pub fn local() -> Self {
         Self {
-            agents: Vec::new(),
             devices: Vec::new(),
             login: String::new(),
             tailscale: "tailscale".into(),
@@ -52,7 +50,6 @@ impl Owner {
             return Err(HalfOwner);
         }
         Ok(Self {
-            agents: Vec::new(),
             devices,
             login,
             tailscale,
@@ -60,13 +57,11 @@ impl Owner {
     }
 
     fn anybody(&self) -> bool {
-        !self.agents.is_empty() || (!self.login.is_empty() && !self.devices.is_empty())
+        !self.login.is_empty()
     }
 
     fn admits(&self, login: &str, device: &str) -> bool {
-        let named = |names: &[String]| names.iter().any(|name| name == device);
-        named(&self.agents)
-            || (!self.login.is_empty() && login == self.login && named(&self.devices))
+        self.anybody() && login == self.login && self.devices.iter().any(|name| name == device)
     }
 }
 
@@ -162,7 +157,7 @@ impl FromRequestParts<Arc<App>> for Device {
             Ok(None) | Err(_) => Err(Refusal::new(
                 StatusCode::FORBIDDEN,
                 "not_owner_device",
-                "this is written only from the owner's devices and agent machines",
+                "this is written only from the owner's devices",
             )),
         }
     }

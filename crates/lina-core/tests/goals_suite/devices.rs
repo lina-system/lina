@@ -239,3 +239,46 @@ async fn a_sign_in_that_still_sends_the_field_runner_is_told_to_send_tool_and_st
     .await;
     eq! { (s.asks().await, s.events().await), (vec![], events) };
 }
+
+#[test]
+fn serve_refuses_an_owner_login_without_devices_or_devices_without_a_login() {
+    let login = "owner@example.com";
+    for owner in [["--owner-login", login], ["--owner-devices", "phone"]] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lina-core"))
+            .args([
+                "serve",
+                "--listen",
+                "127.0.0.1:0",
+                "--engine",
+                "lina-engine",
+            ])
+            .args(owner)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{owner:?} alone started: {said}");
+        assert!(
+            said.contains("--owner-login and --owner-devices go together"),
+            "{said}"
+        );
+        assert!(!said.contains(login) && !said.contains("phone"), "{said}");
+    }
+}
+
+#[test]
+fn serve_no_longer_takes_owner_agents() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--engine",
+            "lina-engine",
+        ])
+        .args(["--owner-agents", "builder"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(!said.contains("owner-agents"), "{said}");
+}
