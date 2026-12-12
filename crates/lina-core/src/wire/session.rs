@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 
 use crate::permissions::redact;
+use crate::quoted::{self, Quoted};
 
 use super::frame::{
     Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION,
@@ -92,6 +93,24 @@ impl Unsettled {
     }
 }
 
+/// Outside text reaches the model only inside the quoted block, every line marked (lina#575).
+fn outside(source: &str, text: &str) -> String {
+    let date = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .format("%Y-%m-%d")
+        .to_string();
+    let origin = match source {
+        "web_search" => "a web search",
+        s if s.starts_with("http://") || s.starts_with("https://") => "the web",
+        _ => "a tool's answer",
+    };
+    quoted::block(&[Quoted {
+        source,
+        date: &date,
+        origin,
+        text,
+    }])
+}
+
 fn masked(given: &[String], held: &redact::Held, text: &str) -> String {
     let whole = held.mask(&redact::exact(given, text));
     redact::file_content(&redact::cut_key_blocks(&cut_given(given, whole)), false)
@@ -160,8 +179,16 @@ impl Session {
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }
             // Masked inside Session so no engine session runs without redaction.
-            FromEngine::Mask { id, texts, held, .. } => {
-                vec![Act::Send(ToEngine::Masked { id, texts: texts.iter().map(|t| masked(&self.given, &held, t)).collect() })]
+            FromEngine::Mask { id, texts, quote, held, .. } => {
+                let quoted = quote.as_ref().map_or(0, |q| q.count);
+                let texts = texts.iter().enumerate().map(|(n, t)| {
+                    let text = masked(&self.given, &held, t);
+                    match &quote {
+                        Some(q) if n < quoted => outside(&q.source, &text),
+                        _ => text,
+                    }
+                });
+                vec![Act::Send(ToEngine::Masked { id, texts: texts.collect() })]
             }
             FromEngine::Settled(Settled { says, outcome }) => {
                 self.calls.clear();
@@ -346,7 +373,7 @@ mod tests {
     #[test]
     fn masking_and_column_cut_redaction() {
         let mut s = started(CommandEnv::default());
-        let mask_frame = |s: &mut Session, texts: Vec<String>| s.frame(FromEngine::Mask { id: "m1".into(), texts, files: Vec::new(), held: redact::Held::default() });
+        let mask_frame = |s: &mut Session, texts: Vec<String>| s.frame(FromEngine::Mask { id: "m1".into(), texts, quote: None, files: Vec::new(), held: redact::Held::default() });
         let url = "db postgres://reader:synthetic-pass@db.example/app";
         assert_eq!(mask_frame(&mut s, vec!["plain".into(), url.into()]), vec![Act::Send(ToEngine::Masked { id: "m1".into(), texts: vec!["plain".into(), "db postgres://reader:***@db.example/app".into()] })]);
         let mut s = started(CommandEnv([("DEPLOY_TOKEN".into(), "invented-token-77".into())].into()));

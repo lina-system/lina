@@ -11,11 +11,13 @@ import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-regis
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
 import { isReadableUrlPath, type ReadToolDetails } from "../packages/coding-agent/src/tools/details/read";
+import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { readDetailsLinkPath } from "../packages/coding-agent/src/tools/read";
 import { earlierCalls, OBSERVED_BY } from "../packages/coding-agent/src/tools/earlier-calls";
 import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
-import { type EngineFrame, type HostToolSpec, type MaskedFrame, sendFrame, type ToolResultFrame, type VerdictFrame } from "./frames";
+import { type EngineFrame, type HostToolSpec, type MaskedFrame, type MaskQuote, sendFrame, type ToolResultFrame, type VerdictFrame } from "./frames";
+import { kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import pastTheLimit from "./past-the-limit.md" with { type: "text" };
 import scratchOnly from "./scratch-only.md" with { type: "text" };
 import searchLeftOut from "./search-left-out.md" with { type: "text" };
@@ -143,8 +145,10 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 			const details = event.toolName === "bash" || given ? event.details : undefined;
 			const sent = [...texts, ...(details === undefined ? [] : strings(details))];
 			const saved = maskSaved(sent, resolveLocalRoot(ctx.sessionManager), masks, maskedFiles);
+			const source = outsideSource(event.toolName, event.details);
+			const quote: MaskQuote | undefined = source === undefined ? undefined : { source, count: texts.length };
 			try {
-				const [answer] = await Promise.all([masks.request(id => ({ type: "mask", id, texts: sent, ...(files.length > 0 && { files }) }), AbortSignal.timeout(MASK_WAIT_MS)), saved]);
+				const [answer] = await Promise.all([masks.request(id => ({ type: "mask", id, texts: sent, ...(quote && { quote }), ...(files.length > 0 && { files }) }), AbortSignal.timeout(MASK_WAIT_MS)), saved]);
 				if (answer.texts.length !== sent.length) throw new Error("masked does not answer every text");
 				let next = 0;
 				const masked = () => answer.texts[next++]!;
@@ -155,6 +159,13 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 			} catch { return { content: [{ type: "text", text: NOT_MASKED }], ...(details !== undefined && { details: {} }), isError: true }; }
 		});
 	};
+}
+
+/** Where a tool's answer came from when it is outside text: a web page, a search result, or another tool's answer. */
+function outsideSource(toolName: string, details: unknown): string | undefined {
+	if (toolName === "web_search") return toolName;
+	const d = details as (WithReadOriginals & WithMcpOriginal) | undefined;
+	return d?.[kMcpOriginal]?.source ?? d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source;
 }
 
 function strings(value: unknown, found: string[] = []): string[] {
