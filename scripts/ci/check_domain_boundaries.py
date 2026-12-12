@@ -51,8 +51,9 @@ CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\
 CFG_TEST = re.compile(r"#\[cfg\(test\)\]")
 USE_CRATE = re.compile(r"\buse\s+crate::")
 CRATE_PATH = re.compile(rf"\bcrate::((?:{IDENT}::)*{IDENT})")
-SQL_WORD = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|FROM|JOIN|INTO|RETURNING|WITH|VALUES|WHERE|EXISTS)\b", re.I)
-QUALIFIED = re.compile(rf"(?<![A-Za-z0-9_.:@])({'|'.join(DOMAINS)})\.([a-z_][a-z0-9_]*)\b")
+SQL_WORD = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|MERGE|TRUNCATE|FROM|JOIN|INTO|RETURNING|WITH|VALUES|WHERE|EXISTS)\b",
+                      re.I)
+QUALIFIED = re.compile(rf"(?<![A-Za-z0-9_.:@\"])\"?({'|'.join(DOMAINS)})\"?\.\"?([a-z_][a-z0-9_]*)\"?(?![A-Za-z0-9_])")
 WRITE_BEFORE = re.compile(r"(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE(?:\s+TABLE)?)\s+(?:ONLY\s+)?$",
                           re.I)
 NAME = rf"(?:\"?{IDENT}\"?\.)?\"?{IDENT}\"?"
@@ -262,7 +263,7 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
                     continue
                 if WRITE_BEFORE.search(text[:m.start()]):
                     rule = "write"
-                elif re.match(r"\s*\(", text[m.end():]):
+                elif text[m.end():].lstrip().startswith("("):
                     rule = "call"
                 else:
                     rule = "read"

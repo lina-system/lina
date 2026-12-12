@@ -59,12 +59,14 @@ def test_reports_each_crossing_by_identity(tmp_path: Path) -> None:
         'const A: &str = "INSERT INTO talk.messages (id) SELECT talk.lowest(1)";\n'
         'const B: &str = r#"SELECT id FROM talk.messages"#;\n'
         'const C: &str = "UPDATE ONLY talk.messages SET id = 2";\n'
+        'const D: &str = "TRUNCATE TABLE talk.messages";\n'
+        'const E: &str = r#"SELECT 1 FROM "talk"."messages" JOIN "talk".lowest (1) ON true"#;\n'
     )})
     code, out = run(repo)
     assert code == 1
     assert [line for line in out.splitlines() if line.startswith("new")] == [f"new crossing: {GOALS} {rule}" for rule in (
-        "call talk.lowest", "read talk.messages", "use crate::talk", "use crate::talk::admit",
-        "use crate::talk::run::Engine", "use crate::talk::run::Turn", "write talk.messages 2")]
+        "call talk.lowest 2", "read talk.messages 2", "use crate::talk", "use crate::talk::admit",
+        "use crate::talk::run::Engine", "use crate::talk::run::Turn", "write talk.messages 3")]
 
 
 def test_a_new_crossing_fails_even_when_an_old_one_goes_and_the_count_stays(tmp_path: Path) -> None:
@@ -109,8 +111,8 @@ def test_a_removed_crossing_cannot_come_back(tmp_path: Path) -> None:
 ])
 def test_shared_platform_tables_end_in_public(tmp_path: Path, later: str, expected: list[str]) -> None:
     repo = tree(tmp_path, {}, migrations={
-        "0001_a.sql": "CREATE SCHEMA work; CREATE TABLE IF NOT EXISTS work.routines (id bigint);",
-        "0002_b.sql": "CREATE SCHEMA goals; ALTER TABLE work.routines SET SCHEMA goals; DROP SCHEMA work;\n"
+        "0001_a.sql": "CREATE SCHEMA early; CREATE TABLE IF NOT EXISTS early.routines (id bigint);",
+        "0002_b.sql": "CREATE SCHEMA goals; ALTER TABLE early.routines SET SCHEMA goals; DROP SCHEMA early;\n"
                       "-- Rollback: DROP TABLE goals.routines;",
         "0003_c.sql": later,
     })
