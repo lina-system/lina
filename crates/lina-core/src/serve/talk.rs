@@ -524,7 +524,17 @@ pub(super) async fn goals(app: Arc<App>) {
     }
 }
 
+/// The turn that ended last. Its stream stays open until the check of what it left unanswered is done, so a client
+/// that reads it to the end finds the conversation free or the extra turn already queued (lina#599).
+struct Ended {
+    agent: AgentId,
+    turn: Uuid,
+    stream: UnboundedSender<Frame>,
+    owed: Option<bool>,
+}
+
 async fn work(app: Arc<App>, conversation: Uuid) {
+    let mut ended: Option<Ended> = None;
     loop {
         let mut waiting = app.waiting.lock().await;
         let next = match waiting.get_mut(&conversation).and_then(VecDeque::pop_front) {
@@ -534,19 +544,76 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                     Some(next) => next,
                     None => continue,
                 },
-                None => {
-                    waiting.remove(&conversation);
-                    return;
-                }
+                None => match ended.take() {
+                    // The check reads the store with every conversation's queue open; this one's entry stays, so a
+                    // message that comes in meanwhile is the next turn and carries what awaits.
+                    Some(Ended {
+                        agent,
+                        turn,
+                        stream,
+                        owed: None,
+                    }) => {
+                        drop(waiting);
+                        let owed =
+                            talk::awaiting::owed(&app.services.store, &agent, conversation, turn)
+                                .await;
+                        ended = Some(Ended {
+                            agent,
+                            turn,
+                            stream,
+                            owed: Some(owed),
+                        });
+                        continue;
+                    }
+                    // Nothing came in since the check: the extra turn is queued under the lock, so no message the
+                    // person sends meanwhile is stored before it and left unseen by it (lina#599).
+                    Some(Ended {
+                        agent,
+                        turn,
+                        stream: _open,
+                        owed: Some(true),
+                    }) => match more(&app, conversation, (agent, turn)).await {
+                        Some(next) => next,
+                        None => {
+                            waiting.remove(&conversation);
+                            return;
+                        }
+                    },
+                    rest => {
+                        waiting.remove(&conversation);
+                        drop(rest);
+                        return;
+                    }
+                },
             },
         };
         drop(waiting);
-        let (turn, frames, stops) = next;
-        let stop = stopped(stops, turn.agent.clone());
-        talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
-        // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
-        app.services.refine.notify_one();
+        drop(ended.take());
+        ended = Some(turn(&app, next).await);
     }
+}
+
+/// Runs one turn of the conversation.
+async fn turn(app: &App, (turn, frames, stops): Waiting) -> Ended {
+    let ended = Ended {
+        agent: turn.agent.clone(),
+        turn: turn.id,
+        stream: frames.clone(),
+        owed: None,
+    };
+    let stop = stopped(stops, turn.agent.clone());
+    talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
+    // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
+    app.services.refine.notify_one();
+    ended
+}
+
+/// The turn for the person's messages the turn that just ended left without a reply (lina#599), run with no client
+/// reading its frames.
+async fn more(app: &App, conversation: Uuid, (agent, ended): (AgentId, Uuid)) -> Option<Waiting> {
+    let turn = talk::awaiting::extra(&app.services.store, &agent, conversation, ended).await?;
+    let (frames, _) = mpsc::unbounded_channel();
+    Some((turn, frames, app.stops.subscribe()))
 }
 
 async fn open(app: &App, steer: Steer) -> Option<Waiting> {
