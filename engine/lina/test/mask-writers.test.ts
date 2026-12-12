@@ -25,7 +25,15 @@ let folder: string;
 beforeEach(async () => { folder = await fs.mkdtemp(path.join(os.tmpdir(), "lina-writers-")); });
 afterEach(() => fs.rm(folder, { recursive: true, force: true }));
 
-function extension(core: SlowCore) {
+/** The extension's events, as the engine sends them for a call of `agent`. */
+interface Events {
+	begin(agent: string, call: string, toolName?: string): Promise<unknown>;
+	result(agent: string, call: string): Promise<unknown>;
+	executionEnd(agent: string, call: string): Promise<unknown>;
+	agentEnd(agent: string): Promise<unknown>;
+}
+
+function extension(core: SlowCore): Events {
 	const handlers = new Map<string, Handler>();
 	const factory: ExtensionFactory = createMaskExtension(new Set(["search"]), core, false, new Map());
 	factory({ on: (name: string, handler: Handler) => void handlers.set(name, handler) } as never);
@@ -89,8 +97,8 @@ describe("a file a running call appends to", () => {
 
 describe("a call that never gets a result", () => {
 	test.each([
-		["its execution ends", (events: ReturnType<typeof extension>) => events.executionEnd("Main", "call_0")],
-		["its agent's run ends", (events: ReturnType<typeof extension>) => events.agentEnd("Main")],
+		["its execution ends", (events: Events) => events.executionEnd("Main", "call_0")],
+		["its agent's run ends", (events: Events) => events.agentEnd("Main")],
 	])("does not stop later files from being masked once %s", async (_name, end) => {
 		const events = extension(new SlowCore(5));
 		await events.begin("Main", "call_0");
