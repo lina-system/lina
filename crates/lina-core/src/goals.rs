@@ -49,6 +49,7 @@ pub use artifact::{
     artifacts_after,
 };
 pub use drive::{go_ahead, show_held};
+pub use end::admit as ends;
 pub use goal::{
     AreaSet, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add, goal_area,
     goal_area_by_person, goal_done, goal_done_by_person, goal_folders, goal_open, goal_rename,

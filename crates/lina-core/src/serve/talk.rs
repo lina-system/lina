@@ -507,7 +507,7 @@ pub(super) async fn goals(app: Arc<App>) {
         }
         passed = last;
         let mut waiting = app.waiting.lock().await;
-        let (turns, says) = drive::pass(store).await;
+        let (turns, says) = drive::pass(store, app.services.forge.is_some()).await;
         for turn in turns {
             push_quiet(&app, &mut waiting, turn);
         }
