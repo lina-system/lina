@@ -223,16 +223,24 @@ async fn a_subagent_waits_for_the_core_to_count_the_calls_it_repeats() {
             let _ = first.send(());
             return call1(&format!("sub_{done}"), "no_such_tool", json!({"x": 1}));
         }
-        if done == 0 { one_helper() } else { says("Done.") }
+        if done == 0 {
+            one_helper()
+        } else {
+            says("Done.")
+        }
     });
     let core = Core::start(&db, &m);
     let mut slow = owner(&db).await;
     let said = say(&core, "Have a helper look.");
     let slowed = async {
-        let asked = tokio::task::spawn_blocking(move || on_first.recv_timeout(WAIT)).await.unwrap();
+        let asked = tokio::task::spawn_blocking(move || on_first.recv_timeout(WAIT))
+            .await
+            .unwrap();
         asked.expect("the subagent is asked");
         let lock = slow.transaction().await.unwrap();
-        lock.batch_execute("LOCK TABLE public.model_calls IN EXCLUSIVE MODE").await.unwrap();
+        lock.batch_execute("LOCK TABLE public.model_calls IN EXCLUSIVE MODE")
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_secs(3)).await;
         lock.commit().await.unwrap();
     };
