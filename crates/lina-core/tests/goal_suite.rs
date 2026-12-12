@@ -1,6 +1,8 @@
 //! Consolidated integration tests for goals, handoffs, run briefs, verification, and routine ticks.
 
 use lina_mock_magpie as magpie;
+#[allow(dead_code)]
+mod lina_node;
 mod opening;
 mod server;
 mod support;
@@ -31,6 +33,8 @@ mod goal_owner;
 mod goal_read;
 #[path = "goal_suite/goal_resend.rs"]
 mod goal_resend;
+#[path = "goal_suite/goal_resend_worker.rs"]
+mod goal_resend_worker;
 #[path = "goal_suite/goal_todos.rs"]
 mod goal_todos;
 #[path = "goal_suite/goal_watch.rs"]

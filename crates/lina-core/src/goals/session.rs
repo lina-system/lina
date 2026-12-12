@@ -10,6 +10,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use crate::goals::attempts;
 use crate::goals::drive::LIMITS;
 use crate::goals::run_result::RunResult;
 use crate::goals::{self, GoalId, TaskId};
@@ -74,7 +75,9 @@ macro_rules! undelivered {
 }
 
 const SAID: &str = concat!(
-    "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid) WHERE ",
+    // A message told again keeps each turn it was told to before in `tried` (crate::goals::attempts).
+    "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid)
+        || CASE WHEN native ? 'told' THEN jsonb_build_object('tried', coalesce(native -> 'tried', '[]') || jsonb_build_array(native -> 'told')) ELSE '{}' END WHERE ",
     undelivered!("'failed', 'interrupted'"),
     " RETURNING message_id, content, turn_id) SELECT told.message_id, told.content,
         (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ? 'forwarded'
@@ -317,6 +320,31 @@ pub async fn digest(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Str
         .collect();
     section(&mut lines, "Earlier in this conversation:", recent);
     section_bullets(&mut lines, "The person said about this goal:", &said);
+    let tried = attempts::earlier(tx, &goal.agent, turn, goal.conversation).await?;
+    let mut before = Vec::new();
+    for t in &tried {
+        before.push(attempts::line(
+            &attempts::saved(tx, &goal.agent, goal.id.0, *t).await?,
+        ));
+    }
+    section(
+        &mut lines,
+        "Earlier attempts at the instruction this turn reads (what they saved stands, and plan does not add it again):",
+        before,
+    );
+    let mut ended = Vec::new();
+    for t in attempts::unfinished(tx, goal.conversation, turn).await? {
+        if !tried.contains(&t) {
+            ended.push(attempts::line(
+                &attempts::saved(tx, &goal.agent, goal.id.0, t).await?,
+            ));
+        }
+    }
+    section(
+        &mut lines,
+        "Your turns that ended before they finished (what they saved stands):",
+        ended,
+    );
     Ok(lines.join("\n"))
 }
 

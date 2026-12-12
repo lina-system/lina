@@ -14,6 +14,7 @@ macro_rules! str_enum {
 }
 
 mod artifact;
+pub(crate) mod attempts;
 pub mod cron;
 pub(crate) mod drive;
 pub(crate) mod end;
@@ -60,7 +61,7 @@ pub use node::{
     invite_code, machine_ask, machine_ask_end, machine_by_token, machine_invite, machine_join,
     machine_remove, machine_seen, machine_tools, own_hosts,
 };
-pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
+pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in};
 pub use read::{
     Agent, Filter, Item, Machine, Person, Reading, Stand, Told, agent_served, agents, item, items,
     machines, person, stand, todo_keeper, todo_told, todo_went, todos_raised,
