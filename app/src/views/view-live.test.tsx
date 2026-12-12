@@ -235,26 +235,26 @@ describe.skipIf(!CORE || !DIR)("views on a real #26 core", () => {
     console.log("CASE 8 resend", posts()[2].status, JSON.stringify(posts()[2].answer), "| chips", chips("pick").join(" "), "| notice", alert("pick"));
   });
 
-  test("9 only an owner device writes: another device is refused, the typed text stays and nothing is written", async () => {
+  test("9 only an owner device writes: another device opens the view to read, offered no button, and a write from it is refused", async () => {
     begin("9-owner-device");
-    await show(QUEUE);
     const stored = bytes(ITEMS);
     net.from = STRANGER;
-    fireEvent.input(field(), { target: { value: "From a stranger" } });
-    add();
-    await waitFor(() => expect(alert("new_item")).toBe(VIEW_WORD.noAccess));
-    expect(posts()[0].status).toBe(403);
-    expect((posts()[0].answer as { error: { code: string } }).error.code).toBe("not_owner_device");
-    expect(field().value).toBe("From a stranger");
-    expect(bytes(ITEMS)).toBe(stored);
-    net.from = null;
-    add();
-    await waitFor(() => expect(posts()).toHaveLength(2));
-    await waitFor(() => expect(alert("new_item")).not.toBeNull());
-    console.log("CASE 9 states", states().join(" "), "| no address:", posts()[1].status, JSON.stringify(posts()[1].answer));
+    await show(QUEUE);
+    expect(states()).toEqual(["new_item:read-only", "by_state:ready", "queue:ready"]);
+    expect(within(part("new_item")).queryByRole("button", { name: VIEW_WORD.add })).toBeNull();
+    const opened = calls.find((c) => c.method === "GET" && c.path.includes(QUEUE))!;
+    expect((opened.answer as { can: { sources: Record<string, string[]> } }).can.sources.items).toEqual(["read"]);
+    // The core refuses it too, whatever a screen offers.
+    const now = await source(QUEUE, "items");
+    const tried = await other("POST", "/desk/view/edit", { id: QUEUE, source: "items", base: now.version, request_id: crypto.randomUUID(), change: { add: { values: { title: "From a stranger" } } } }, STRANGER);
+    expect([tried.status, tried.body.error.code]).toEqual([403, "not_owner_device"]);
+    const bare = await other("POST", "/desk/view/edit", { id: QUEUE, source: "items", base: now.version, request_id: crypto.randomUUID(), change: { add: { values: { title: "From nowhere" } } } }, null);
+    expect([bare.status, bare.body.error.code]).toEqual([403, "not_owner_device"]);
     expect(bytes(ITEMS)).toBe(stored);
     net.from = OWNER;
-    fireEvent.input(field(), { target: { value: "" } });
+    await show(QUEUE);
+    expect(states()).toEqual(["new_item:ready", "by_state:ready", "queue:ready"]);
+    expect(within(part("new_item")).getByRole("button", { name: VIEW_WORD.add })).toBeTruthy();
   });
 
   test("10 a mix that is gone keeps its place and cannot be opened or picked", async () => {

@@ -85,3 +85,16 @@ test("a pick on the comparison saves through the core and is there after a reloa
   await expect(page.locator("body")).not.toContainText("mix-");
   await shot(page, "compare", info);
 });
+
+test.describe("from a device that is not the owner's", () => {
+  test.use({ extraHTTPHeaders: { "X-Forwarded-For": "100.64.0.2" } });
+  test("the view reads, offers no add button, and the core keeps its records", async ({ page }, info) => {
+    const before = (await other(`/desk/view?id=${QUEUE}`)).body.sources.items.records.length;
+    await page.goto(`/app/#/views/${QUEUE}`);
+    await expect(page.getByRole("heading", { name: "Review queue" })).toBeVisible({ timeout: 15_000 });
+    await expect(part(page, "new_item")).toHaveAttribute("data-state", "read-only");
+    await expect(part(page, "new_item").getByRole("button", { name: "추가" })).toHaveCount(0);
+    await shot(page, "queue-other-device", info);
+    expect((await other(`/desk/view?id=${QUEUE}`)).body.sources.items.records.length).toBe(before);
+  });
+});
