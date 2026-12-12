@@ -13,8 +13,11 @@ const task = (name: string) => call("task", { context: "Check the build.", tasks
 
 async function filesUnder(root: string): Promise<Map<string, string>> {
 	const found = new Map<string, string>();
-	for (const file of await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: root, dot: true, onlyFiles: true }))) {
-		found.set(file, await Bun.file(path.join(root, file)).text());
+	const entries = await fs.readdir(root, { recursive: true, withFileTypes: true }).catch(() => []);
+	for (const entry of entries) {
+		if (!entry.isFile()) continue;
+		const file = path.join(entry.parentPath, entry.name);
+		found.set(path.relative(root, file), await Bun.file(file).text());
 	}
 	return found;
 }

@@ -1,5 +1,6 @@
 //! Daily removal pass (docs/core/storage.md): prunes unreferenced S3 objects and staging folders after
-//! [`UNNAMED_FOR`], and scratch and work folders after [`SCRATCH_FOR`]. Never deletes from buckets or staging on partial read errors.
+//! [`UNNAMED_FOR`], scratch and work folders after [`SCRATCH_FOR`], and the session folders of an engine that ended without
+//! removing its own after [`ENGINE_SESSIONS_FOR`]. Never deletes from buckets or staging on partial read errors.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -12,13 +13,19 @@ use uuid::Uuid;
 use crate::forge::{self, Git};
 use crate::goals;
 use crate::large_files::{Bucket, LargeFiles, Sha256};
-use crate::permissions::keep;
+use crate::permissions::{keep, policy};
 use crate::store::{Store, StoreError};
 
 pub const UNNAMED_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const SCRATCH_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
+/// An engine removes its own session folder when it ends, so a folder still here was left by one that was killed or
+/// crashed. A day is longer than any turn goes without writing in its folder, and short enough that an output a killed
+/// engine left unmasked is not kept for weeks.
+pub const ENGINE_SESSIONS_FOR: Duration = Duration::from_secs(24 * 3600);
 pub const EVERY: Duration = Duration::from_secs(24 * 3600);
 const SCRATCH: [&str; 3] = ["tool-results", "scratch", keep::WORK];
+/// The folder of the engine's sessions under its home (`engine/lina/host.ts`).
+const ENGINE_SESSIONS: &str = "sessions";
 
 const ROWS: &str = "SELECT a.sha256, bool_or(r.state NOT IN ('rejected', 'cancelled')),
         extract(epoch FROM max(r.state_at))::bigint
@@ -63,6 +70,7 @@ pub async fn pass(
     now: i64,
 ) {
     sweep_scratch(home, now).await;
+    sweep_engine_sessions(home, now).await;
     crate::permissions::decision::sweep(store, &home.join(crate::permissions::keep::FOLDER), now)
         .await;
     let Some(forge) = forge else { return };
@@ -276,24 +284,46 @@ async fn prune_staged_dirs(
 async fn sweep_scratch(home: &Path, now: i64) {
     let home = home.to_owned();
     let swept = tokio::task::spawn_blocking(move || {
-        let limit = now - SCRATCH_FOR.as_secs().cast_signed();
         for folder in SCRATCH {
-            let Ok(entries) = fs::read_dir(home.join(folder)) else {
-                continue;
-            };
-            for entry in entries.filter_map(Result::ok) {
-                let path = entry.path();
-                if last_write(&path).is_ok_and(|at| at <= limit)
-                    && let Err(error) = remove(&path)
-                {
-                    eprintln!("lina-core: removing {}: {error}", path.display());
-                }
-            }
+            sweep_old(&home.join(folder), SCRATCH_FOR, now, |_| {});
         }
     })
     .await;
     if let Err(error) = swept {
         eprintln!("lina-core: sweeping the scratch folders: {error}");
+    }
+}
+
+async fn sweep_engine_sessions(home: &Path, now: i64) {
+    let folder = home.join(policy::ENGINE).join(ENGINE_SESSIONS);
+    let swept = tokio::task::spawn_blocking(move || {
+        sweep_old(&folder, ENGINE_SESSIONS_FOR, now, |path| {
+            eprintln!(
+                "lina-core: removed {}, left by an engine that ended without closing its session",
+                path.display()
+            );
+        });
+    })
+    .await;
+    if let Err(error) = swept {
+        eprintln!("lina-core: sweeping the engine's session folders: {error}");
+    }
+}
+
+/// Removes each entry of `folder` whose last write is `age` or more before `now`, and tells `removed` of each.
+fn sweep_old(folder: &Path, age: Duration, now: i64, removed: impl Fn(&Path)) {
+    let limit = now - age.as_secs().cast_signed();
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if last_write(&path).is_ok_and(|at| at <= limit) {
+            match remove(&path) {
+                Ok(()) => removed(&path),
+                Err(error) => eprintln!("lina-core: removing {}: {error}", path.display()),
+            }
+        }
     }
 }
 

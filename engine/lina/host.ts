@@ -1,9 +1,11 @@
 /** One session driven by wire frames (docs/core/engine.md). */
+import type { Dirent } from "node:fs";
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@oh-my-pi/pi-ai";
 import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
-import { extractRetryHint, logger } from "@oh-my-pi/pi-utils";
+import { extractRetryHint, isEnoent, logger } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
@@ -12,6 +14,7 @@ import { listLeftoverProcesses } from "../packages/coding-agent/src/exec/session
 import type { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
+import { setLongReplyMask } from "../packages/coding-agent/src/session/async-job-delivery";
 import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from "../packages/coding-agent/src/session/exit-diagnostics";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/session/session-settle";
@@ -25,7 +28,7 @@ import {
 	type CoreFrame, type Effort, type EngineFrame, FrameError, type MaskedFrame, nonNegativeMs, type OpenFrame,
 	type ReadFrame, retryAfterMs, type RetryFrame, type SayFrame, sendFrame, type SettledError, type ToolResultFrame, type VerdictFrame,
 } from "./frames";
-import { createAskExtension, createHostTools, createMaskExtension, createScratchNoteExtension, createSearchGate, createToolLimitExtension, Replies } from "./host-tools";
+import { createAskExtension, createHostTools, createMaskExtension, createScratchNoteExtension, createSearchGate, createToolLimitExtension, maskText, Replies } from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
 
@@ -98,11 +101,13 @@ export class Engine {
 
 		const [results, verdicts, masks] = [new Replies<ToolResultFrame>("c"), new Replies<VerdictFrame>("a"), new Replies<MaskedFrame>("m")];
 		setSearchGate(createSearchGate(verdicts));
+		setLongReplyMask(text => maskText(masks, text));
 		const hostToolNames = new Set(open.tools.map(t => t.name)), cwd = process.cwd();
 		const storage = new FrameSessionStorage(), sessionDir = path.join(agentDir, "sessions");
 		let sessionManager: SessionManager;
 		if (stored.length > 0) {
-			const file = path.join(sessionDir, "session.jsonl");
+			// A folder of its own for each process, so closing this session removes only its files.
+			const file = path.join(sessionDir, `${Bun.randomUUIDv7()}.jsonl`);
 			storage.seed(file, stored);
 			sessionManager = await SessionManager.open(file, sessionDir, storage, { initialCwd: cwd, suppressBreadcrumb: true });
 			const branch = sessionManager.getBranch();
@@ -150,7 +155,18 @@ export class Engine {
 	}
 
 	async endMcp(): Promise<void> { if (this.#mcp) await endMcp(this.#mcp); }
-	async close(): Promise<void> { await this.endMcp(); await this.#session.dispose(); }
+	async close(): Promise<void> { await this.endMcp(); await this.#session.dispose(); await this.#removeFiles(); }
+
+	/** The core's home must hold nothing of a session that has ended: a spill, a `local://` file, whatever a tool kept. */
+	async #removeFiles(): Promise<void> {
+		const folder = this.#session.sessionManager.getArtifactsDir();
+		if (!folder) return;
+		let entries: Dirent[];
+		try { entries = await fs.readdir(folder, { recursive: true, withFileTypes: true }); } catch (error) { if (isEnoent(error)) return; throw error; }
+		await fs.rm(folder, { recursive: true, force: true });
+		const files = entries.filter(entry => entry.isFile()).length;
+		if (files > 0) logger.info("lina: removed the files of a closed session", { folder, files });
+	}
 
 	#say(frame: SayFrame): void {
 		this.#says++;
