@@ -153,22 +153,72 @@ test("a picture and a file named with @ reach the core, and the message shows bo
 
 // Run with its own core, scripted by safe-retry.mock.json, one project at a time (a second post would use up another scripted reply):
 // scripts/mock-core.sh app/tests/safe-retry.mock.json -- <playwright> -g "lost its answer" --workers=1.
-test("a send that reached the core and lost its answer is posted once when sent again", async ({ page }, info) => {
-  test.setTimeout(90_000);
-  const tag = info.project.name, typed = `${tag}: ship it once`, headers = { "X-Lina-Token": token ?? "" }, ids: (string | undefined)[] = [];
-  // The first post goes through to the core and its answer is cut on the page's side, as a flaky link does.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// The first post goes through to the core and its answer is cut on the page's side, as a flaky link does. After `hold()` the
+// page's reads of the history wait until `release()`, so a test can choose when the page learns what the core holds.
+async function loseFirstAnswer(page: Page) {
+  const ids: (string | undefined)[] = [], gate = { open: () => {}, wait: Promise.resolve() };
   await page.route("**/api/lina/agents/mock/talk", async (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
+    if (route.request().method() === "GET") { await gate.wait; return route.fallback(); }
     ids.push((route.request().postDataJSON() as { id?: string }).id);
     if (ids.length > 1) return route.fallback();
     await route.fetch();
     return route.abort("connectionfailed");
   });
+  const hold = () => { gate.wait = new Promise<void>((resolve) => { gate.open = resolve; }); };
+  return { ids, hold, release: () => gate.open() };
+}
+
+async function history(page: Page) {
+  const messages = ((await (await page.request.get("/api/lina/agents/mock/talk", { headers: { "X-Lina-Token": token ?? "" } })).json()) as { messages: { id: string; role: string; text?: string; content: string }[] }).messages;
+  return messages;
+}
+
+test("a send that reached the core and lost its answer shows once when the page reads the history, without sending again", async ({ page }, info) => {
+  test.setTimeout(90_000);
+  const tag = info.project.name, typed = `${tag}: ship it by itself`, lost = await loseFirstAnswer(page);
+  await withToken(page, token, "/app/#/talk/mock");
+  const talk = page.getByTestId("agent-talk"), field = talk.getByRole("textbox", { name: "메시지" }), mine = talk.getByTestId("talk-mine").filter({ hasText: typed });
+  await expect(talk.getByTestId("talk-loading")).toHaveCount(0);
+  const repliesBefore = await talk.getByTestId("talk-reply").filter({ hasText: "Posted once." }).count();
+  // The most copies of the message the thread ever drew, watched from inside the page, so a moment of two cannot slip between polls.
+  await page.evaluate((text) => {
+    const seen = { most: 0 };
+    (window as unknown as { __mostCopies: typeof seen }).__mostCopies = seen;
+    const count = () => { seen.most = Math.max(seen.most, [...document.querySelectorAll("[data-testid=talk-mine]")].filter((el) => el.textContent?.includes(text)).length); };
+    new MutationObserver(count).observe(document.body, { childList: true, subtree: true, characterData: true });
+  }, typed);
+
+  await field.fill(typed);
+  await field.press("Enter");
+  await expect(talk.getByTestId("talk-reply").filter({ hasText: "Posted once." })).toHaveCount(repliesBefore + 1, { timeout: 30_000 });
+  await expect(mine).toHaveCount(1);
+  await expect(talk.locator("[data-testid=talk-mine][data-state=unsent]")).toHaveCount(0);
+  await expect(talk.getByTestId("talk-resend")).toHaveCount(0);
+  await expect(talk.getByTestId("talk-stop")).toHaveCount(0);
+  await expect(talk.getByTestId("write-error")).toHaveCount(0);
+  await expect(field).toHaveValue("");
+  expect(await page.evaluate(() => (window as unknown as { __mostCopies: { most: number } }).__mostCopies.most)).toBe(1);
+  expect(lost.ids).toHaveLength(1);
+  expect(lost.ids[0]).toMatch(UUID);
+  expect((await history(page)).filter((m) => m.role === "user" && m.text === typed).map((m) => m.id)).toEqual([`agent:mock:${lost.ids[0]!.replaceAll("-", "")}`]);
+  await page.screenshot({ path: info.outputPath(`reconciled-${tag}.png`) });
+
+  await reloadTalk(page);
+  await expect(mine).toHaveCount(1);
+  await expect(talk.getByTestId("talk-reply").filter({ hasText: "Posted once." })).toHaveCount(repliesBefore + 1);
+});
+
+test("a send that reached the core and lost its answer is posted once when sent again from the button", async ({ page }, info) => {
+  test.setTimeout(90_000);
+  const tag = info.project.name, typed = `${tag}: ship it once`, lost = await loseFirstAnswer(page);
   await withToken(page, token, "/app/#/talk/mock");
   const talk = page.getByTestId("agent-talk"), field = talk.getByRole("textbox", { name: "메시지" });
   await expect(talk.getByTestId("talk-loading")).toHaveCount(0);
   const repliesBefore = await talk.getByTestId("talk-reply").filter({ hasText: "Posted once." }).count();
 
+  lost.hold();
   await field.fill(typed);
   await field.press("Enter");
   const unsent = talk.locator("[data-testid=talk-mine][data-state=unsent]").filter({ hasText: typed });
@@ -176,20 +226,21 @@ test("a send that reached the core and lost its answer is posted once when sent 
   await expect(field).toHaveValue("");
   await page.screenshot({ path: info.outputPath(`lost-${tag}.png`) });
 
+  // The page has not read what the core holds, so the button is what ends it: the core answers duplicate to the same id.
   await unsent.getByRole("button", { name: "다시 보내기" }).click();
+  lost.release();
   const mine = talk.getByTestId("talk-mine").filter({ hasText: typed });
   await expect(unsent).toHaveCount(0);
   await expect(mine).toHaveCount(1);
   await expect(talk.getByTestId("talk-reply").filter({ hasText: "Posted once." })).toHaveCount(repliesBefore + 1, { timeout: 30_000 });
   await expect(talk.getByTestId("talk-stop")).toHaveCount(0);
   await expect(talk.getByTestId("write-error")).toHaveCount(0);
-  expect(ids).toHaveLength(2);
-  expect(ids[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-  expect(ids[1]).toBe(ids[0]);
+  expect(lost.ids).toHaveLength(2);
+  expect(lost.ids[0]).toMatch(UUID);
+  expect(lost.ids[1]).toBe(lost.ids[0]);
 
   // What the core holds: the message once, with one reply under it.
-  const history = async () => ((await (await page.request.get("/api/lina/agents/mock/talk", { headers })).json()) as { messages: { id: string; role: string; text?: string; content: string }[] }).messages;
-  const kept = await history(), at = kept.findIndex((m) => m.role === "user" && m.text === typed);
+  const kept = await history(page), at = kept.findIndex((m) => m.role === "user" && m.text === typed);
   expect(kept.filter((m) => m.role === "user" && m.text === typed)).toHaveLength(1);
   expect(kept.slice(at + 1).filter((m) => m.role === "assistant" && m.content.includes("Posted once."))).toHaveLength(1);
 

@@ -2,7 +2,7 @@ import { expect, test, type Locator } from "@playwright/test";
 import { gotoSynthetic, onTop } from "./helpers";
 
 // A message that got no answer stays in the thread, marked not sent, and sending it again posts it once (lina#32).
-// The synthetic scene's `&talk=lost` takes the first send in full and gives the page no answer, as a dropped link does.
+// The synthetic scene's `&talk=lost` drops the first send on the way, and `&talk=arrived` takes it in full and gives the page no answer, as a dropped link does.
 // Runs at the desktop widths and on the phone (the projects wide, wide-dark and phone).
 const rectOf = (target: Locator) => target.evaluate((el) => { const { left, right, top, bottom, height } = el.getBoundingClientRect(); return { left, right, top, bottom, height }; });
 const SENT = "오늘 어디까지 했어요?";
@@ -54,4 +54,18 @@ test("no delivery line stands under a sent message: only a send nobody answered 
   await expect(asked.locator("> *")).toHaveCount(1);
   await expect(talk.getByTestId("talk-unsent")).toHaveCount(0);
   await expect(talk.getByTestId("talk-resend")).toHaveCount(0);
+});
+
+test("a send nobody answered that the core had taken is found in the history: one message, its reply, no mark and no button", async ({ page }) => {
+  await gotoSynthetic(page, "#/talk/ag-1", "&talk=arrived");
+  const talk = page.getByTestId("agent-talk"), field = talk.getByRole("textbox", { name: "메시지" });
+  await field.fill(SENT);
+  await field.press("Enter");
+  await expect(talk.getByTestId("talk-reply").last()).toContainText("알려 드릴게요.", { timeout: 10_000 });
+  await expect(talk.getByTestId("talk-mine").filter({ hasText: SENT })).toHaveCount(1);
+  await expect(talk.getByTestId("talk-reply")).toHaveCount(2);
+  await expect(talk.locator("[data-testid=talk-mine][data-state=unsent]")).toHaveCount(0);
+  await expect(talk.getByTestId("talk-resend")).toHaveCount(0);
+  await expect(talk.getByTestId("write-error")).toHaveCount(0);
+  await expect(field).toHaveValue("");
 });
