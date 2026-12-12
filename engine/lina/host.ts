@@ -88,6 +88,8 @@ export class Engine {
 			"launch.enabled": false, "task.workerThreads": 0, "task.isolation.enabled": false, "read.recoverMissingPath": false,
 			"async.enabled": false, "bash.autoBackground.enabled": false, "bash.remindBackground": false, "compaction.enabled": false,
 			"compaction.supersedeReads": false, "compaction.dropUseless": false, "model.loopGuard.enabled": false,
+			// The core counts every call of a turn by itself (docs/core/engine.md); two guards would end a turn at two counts.
+			"model.toolCallLoopGuard.enabled": false,
 			"images.describeForTextModels": false, "magicKeywords.enabled": false, "todo.reminders": false,
 			// A spilled view (10 KB of head and of tail) and a read page, which stops at the threshold, stay under the result bound.
 			"tools.artifactSpillThreshold": 24, "tools.artifactHeadBytes": 10, "tools.artifactTailBytes": 10,
