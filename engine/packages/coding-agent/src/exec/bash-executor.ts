@@ -26,7 +26,12 @@ import { $env } from "@oh-my-pi/pi-utils/env";
 import { isCmdShell, isExecutable, type ShellConfig } from "@oh-my-pi/pi-utils/procmgr";
 import { Settings } from "../config/settings";
 import type { MinimizedMeta } from "../tools/output-meta-format";
-import { type ArtifactAllocator, OutputSink, type OutputSummary } from "../tools/streaming-output";
+import {
+	type ArtifactAllocator,
+	OutputSink,
+	type OutputSinkOptions,
+	type OutputSummary,
+} from "../tools/streaming-output";
 import {
 	resolveOutputMaxColumns,
 	resolveOutputSinkArtifactMaxBytes,
@@ -142,6 +147,8 @@ export interface BashExecutorOptions {
 	minimize?: boolean;
 	/** Claims the spill file for output that overflows the inline view. */
 	allocateArtifact?: ArtifactAllocator;
+	/** Saves the overflowing capture once, whole, when the run ends; see {@link OutputSinkOptions.saveArtifact}. */
+	saveArtifact?: OutputSinkOptions["saveArtifact"];
 	/** Mask captured output before previews or spill files expose it. */
 	sanitizeOutput?: (text: string) => string;
 	/**
@@ -742,6 +749,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 					}
 				: undefined,
 		allocateArtifact: options?.allocateArtifact,
+		saveArtifact: options?.saveArtifact,
 		sanitizeOutput: options?.sanitizeOutput,
 		headBytes: resolveOutputSinkHeadBytes(settings),
 		artifactMaxBytes: resolveOutputSinkArtifactMaxBytes(settings),

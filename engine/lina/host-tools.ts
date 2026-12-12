@@ -10,11 +10,12 @@ import type { ExtensionFactory } from "../packages/coding-agent/src/extensibilit
 import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
+import type { KeepText } from "../packages/coding-agent/src/session/artifacts";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
 import { isReadableUrlPath, type ReadToolDetails } from "../packages/coding-agent/src/tools/details/read";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { readDetailsLinkPath } from "../packages/coding-agent/src/tools/read";
-import { earlierCalls, OBSERVED_BY } from "../packages/coding-agent/src/tools/earlier-calls";
+import { earlierCalls, isFileTouching, OBSERVED_BY } from "../packages/coding-agent/src/tools/earlier-calls";
 import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
 import { type EngineFrame, type HostToolSpec, type MaskedFrame, type MaskQuote, sendFrame, type ToolResultFrame, type VerdictFrame } from "./frames";
@@ -122,11 +123,17 @@ export function createSearchGate(verdicts: Replies<VerdictFrame>, searched: Map<
 const MASK_WAIT_MS = 20_000, SAVED_MAX_BYTES = 24 << 20;
 const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
 const NOT_SAVED = "This output is not kept: the core did not redact it.\n";
+const NOT_WRITTEN = "This file is not written: the core did not redact its text.";
 
 export async function maskText(masks: Replies<MaskedFrame>, text: string, wait: AbortSignal = AbortSignal.timeout(MASK_WAIT_MS)): Promise<string> {
 	const answer = await masks.request(id => ({ type: "mask", id, texts: [text] }), wait);
 	if (answer.texts.length !== 1) throw new Error("masked does not answer the text");
 	return answer.texts[0]!;
+}
+
+/** The session's way to keep text in its folder: masked by the core, or not kept when the core does not answer in time. */
+export function keepMasked(masks: Replies<MaskedFrame>): KeepText {
+	return async text => (Buffer.byteLength(text) > SAVED_MAX_BYTES ? undefined : maskText(masks, text));
 }
 
 /** The files under a session's folder with the size and change time each had, so a later look finds what a call wrote. */
@@ -143,23 +150,23 @@ async function sessionFiles(root: string): Promise<Map<string, string>> {
 }
 
 /**
- * Masks the text files a tool call wrote anywhere in the session's folder, whichever tool or command wrote them. A file
- * that is not text (media a tool saved) cannot be masked and stays as it came.
+ * Masks the files a command wrote itself anywhere in the session's folder, after its call: the engine's own writers
+ * keep text there masked from their first write, but a command's own write cannot pass through the engine first. A file
+ * that is not text cannot be masked and is replaced by a note that it is not kept.
  */
 async function maskWritten(files: readonly string[], masks: Replies<MaskedFrame>, done: Map<string, number>): Promise<void> {
 	const wait = AbortSignal.timeout(MASK_WAIT_MS);
 	for (const file of files) {
-		let text: string, bytesLen: number;
+		let bytes: Uint8Array;
 		try {
-			const stat = await Bun.file(file).stat();
-			if (done.get(file) === stat.mtimeMs) continue;
-			const bytes = await Bun.file(file).bytes();
-			bytesLen = bytes.length;
-			text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-		} catch { continue; }
-		let masked = NOT_SAVED;
-		if (bytesLen <= SAVED_MAX_BYTES) {
-			try { masked = await maskText(masks, text, wait); } catch {}
+			if (done.get(file) === (await Bun.file(file).stat()).mtimeMs) continue;
+			bytes = await Bun.file(file).bytes();
+		} catch { continue; /* gone, or not readable by the engine either */ }
+		// A file that is not UTF-8, too large, or whose mask does not come keeps only the note.
+		let text: string | undefined, masked = NOT_SAVED;
+		try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { /* not text: the note replaces it */ }
+		if (text !== undefined && bytes.length <= SAVED_MAX_BYTES) {
+			try { masked = await maskText(masks, text, wait); } catch { /* no answer in time: the note replaces it */ }
 		}
 		if (masked !== text) await Bun.write(file, masked);
 		done.set(file, (await Bun.file(file).stat()).mtimeMs);
@@ -179,11 +186,13 @@ function sourceFiles(event: { toolName: string; toolCallId: string; details?: un
  * Every writer in the session's folder is a tool call of the session or of one of its subagents, which share the folder.
  * The folder is rewritten only while none runs, since a rewrite would drop what a running call appends meanwhile. A
  * `task` call writes nothing itself and runs for its subagents' whole run, whose own calls are counted, so it is not.
- * A call is keyed by its agent as well as its id: a subagent and the session can carry the same call id.
+ * A call is keyed by its agent as well as its id: a subagent and the session can carry the same call id. A pass judges
+ * the folder against the listing the last pass left, so a file written while no call ran is masked by the next pass.
  */
 class Writers {
 	readonly #running = new Set<string>();
 	#listing: Promise<Map<string, string>> | undefined;
+	#left: Map<string, string> | undefined;
 	#folder = "";
 	#masking: Promise<void> | undefined;
 	readonly #masks: Replies<MaskedFrame>;
@@ -195,7 +204,7 @@ class Writers {
 	async begin(agent: string, call: string, folder: string): Promise<void> {
 		while (this.#masking) await this.#masking;
 		this.#running.add(`${agent}\0${call}`);
-		this.#listing ??= (this.#folder = folder, sessionFiles(folder));
+		this.#listing ??= (this.#folder = folder, this.#left ? Promise.resolve(this.#left) : sessionFiles(folder));
 		await this.#listing;
 	}
 
@@ -211,6 +220,7 @@ class Writers {
 				const earlier = await listing;
 				const written = [...(await sessionFiles(folder))].filter(([file, seen]) => earlier.get(file) !== seen).map(([file]) => file);
 				await maskWritten(written, this.#masks, this.#done);
+				this.#left = await sessionFiles(folder);
 			} finally { this.#masking = undefined; }
 		})();
 	}
@@ -221,8 +231,15 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 	return pi => {
 		pi.on("tool_call", async (event, ctx) => {
 			const folder = ctx.sessionManager.getArtifactsDir();
-			if (!hostToolNames.has(event.toolName) && event.toolName !== "task" && folder !== null) await writers.begin(ctx.agent.id, event.toolCallId, folder);
-			return undefined;
+			if (hostToolNames.has(event.toolName) || event.toolName === "task" || folder === null) return undefined;
+			await writers.begin(ctx.agent.id, event.toolCallId, folder);
+			if (!touchesFolder(ctx.agent.id, event.toolName, event.input, folder)) return undefined;
+			// A file tool writes in the folder what its arguments hold, so they are masked before it runs.
+			const artifacts = ctx.sessionManager.getArtifactManager();
+			const kept = await Promise.all(strings(event.input).map(text => artifacts.keep(text)));
+			if (kept.some(text => text === undefined)) return { block: true, reason: NOT_WRITTEN };
+			let next = 0;
+			return { input: withStrings(event.input, () => kept[next++]!) as typeof event.input };
 		});
 		// A call a later gate stops after it began has no result, and a loop that ends leaves none running.
 		pi.on("tool_execution_end", (event, ctx) => writers.end(ctx.agent.id, event.toolCallId));
@@ -249,6 +266,14 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 			} catch { return { content: [{ type: "text", text: NOT_MASKED }], ...(details !== undefined && { details: {} }), isError: true }; }
 		});
 	};
+}
+
+/** Whether a call of a file tool touches the session's folder, named by `local://` or by its path. */
+function touchesFolder(agent: string, toolName: string, input: unknown, folder: string): boolean {
+	const session = AgentRegistry.global().get(agent)?.session;
+	const tool = session && isAgentViewSession(session) ? session.getToolByName(toolName) : undefined;
+	const touched = isFileTouching(tool) ? tool.touchedFiles(input) : undefined;
+	return (touched ?? []).some(file => file.startsWith("local://") || file === folder || file.startsWith(`${folder}${path.sep}`));
 }
 
 /** Where a tool's answer came from when it is outside text: a web page, a search result, or another tool's answer. */

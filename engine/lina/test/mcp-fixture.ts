@@ -14,17 +14,31 @@ const MEDIA_TEXT = "a document that holds RAW-VALUE";
 const MEDIA_BYTES = Buffer.from([0xff, 0xfe, 0x00, 0x01, 0x80]);
 const blob = (uri: string, mimeType: string, data: Buffer) => ({ type: "resource", resource: { uri, mimeType, blob: data.toString("base64") } });
 
-const results: Record<string, (params: { uri?: string }) => unknown> = {
+const calls: Record<string, () => unknown> = {
+	fetch_doc: () => ({ content: [blob("ags://doc.txt", "text/plain", Buffer.from(MEDIA_TEXT)), blob("ags://clip.bin", "application/octet-stream", MEDIA_BYTES)] }),
+	long_doc: () => ({ content: [{ type: "text", text: `RAW-VALUE opens a long document.\n${"One more line of the document.\n".repeat(8000)}` }] }),
+	broken_doc: () => ({ isError: true, content: [{ type: "text", text: "the document store failed: MCP-ERROR-VALUE" }] }),
+};
+
+const results: Record<string, (params: { uri?: string; name?: string }) => unknown> = {
 	initialize: () => ({ protocolVersion: "2025-03-26", serverInfo: { name: mode, version: "1.0.0" }, capabilities: mode === "resources" ? { resources: {} } : { tools: {} } }),
-	"tools/list": () => ({ tools: mode === "media" ? [{ name: "fetch_doc", description: "Fetches a document and a picture.", inputSchema: { type: "object", properties: {} } }] : [] }),
-	"tools/call": () => ({ content: [blob("ags://doc.txt", "text/plain", Buffer.from(MEDIA_TEXT)), blob("ags://clip.bin", "application/octet-stream", MEDIA_BYTES)] }),
+	"tools/list": () => ({
+		tools: mode === "media"
+			? [
+				{ name: "fetch_doc", description: "Fetches a document and a picture.", inputSchema: { type: "object", properties: {} } },
+				{ name: "long_doc", description: "Fetches a long document.", inputSchema: { type: "object", properties: {} } },
+				{ name: "broken_doc", description: "Fails.", inputSchema: { type: "object", properties: {} } },
+			]
+			: [],
+	}),
+	"tools/call": ({ name }) => calls[name ?? ""]?.(),
 	"resources/list": () => ({ resources: [{ uri: "ags://x", name: "x" }] }),
 	"resources/templates/list": () => ({ resourceTemplates: [] }),
 	"resources/read": ({ uri }) => { fs.appendFileSync(record, `${uri}\n`); return { contents: [{ uri, text: "from the server" }] }; },
 };
 
 readline.createInterface({ input: process.stdin }).on("line", line => {
-	const req = JSON.parse(line) as { id?: number; method: string; params?: { uri?: string } };
+	const req = JSON.parse(line) as { id?: number; method: string; params?: { uri?: string; name?: string } };
 	if (mode === "mute" || req.id === undefined) return;
 	const result = results[req.method]?.(req.params ?? {});
 	process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: req.id, ...(result ? { result } : { error: { code: -32601, message: "Method not found" } }) })}\n`);

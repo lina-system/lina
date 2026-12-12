@@ -232,6 +232,8 @@ async function prepareOutboundArgs(
 /**
  * Write base64 media an MCP tool returned inline (embedded resource blobs, audio) into the session's artifacts
  * directory so the agent can read or transcribe it; the file path, or `undefined` for a session without one.
+ * A folder that takes text only as its host keeps it (`streams` false) holds a blob only when it is text, masked;
+ * other media is not written there.
  */
 async function saveMediaBlob(
 	data: string,
@@ -249,8 +251,22 @@ async function saveMediaBlob(
 			? `.${subtype}`
 			: "";
 	const file = path.join(dir, MCP_MEDIA_DIR, `${Bun.hash(data).toString(36)}${ext}`);
+	const bytes = Buffer.from(data, "base64");
+	const artifacts = sessionManager.getArtifactManager();
+	let kept: string | Uint8Array = bytes;
+	if (!artifacts.streams) {
+		let text: string;
+		try {
+			text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		} catch {
+			return undefined;
+		}
+		const masked = await artifacts.keep(text);
+		if (masked === undefined) return undefined;
+		kept = masked;
+	}
 	try {
-		await Bun.write(file, Buffer.from(data, "base64"));
+		await Bun.write(file, kept);
 	} catch (error) {
 		// The tool call succeeded; a full or read-only artifacts dir only costs the file.
 		logger.warn("Failed to save MCP media to the session artifacts", { file, error: String(error) });

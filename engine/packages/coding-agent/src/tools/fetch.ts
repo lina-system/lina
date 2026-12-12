@@ -490,6 +490,11 @@ async function persistReadUrlArtifact(
 	session: ToolSession,
 	output: string,
 ): Promise<{ id?: string; path?: string } | undefined> {
+	const artifacts = session.getArtifactManager?.();
+	if (artifacts && !artifacts.streams) {
+		const id = await artifacts.save(output);
+		return id === undefined ? undefined : { id, path: (await artifacts.getPath(id)) ?? undefined };
+	}
 	const artifact = await session.allocateOutputArtifact?.();
 	if (!artifact?.path) return undefined;
 	await Bun.write(artifact.path, output);
@@ -641,7 +646,11 @@ export async function materializeReadUrlToFile(
 	const hash = Bun.hash(`${params.raw ? "raw" : "rendered"}:${details.finalUrl}`).toString(36);
 	const ext = getExtensionHint(details.finalUrl);
 	const contentPath = path.join(dir, `${hash}${/^\.[a-z0-9][a-z0-9+.-]{0,15}$/i.test(ext) ? ext : ".txt"}`);
-	await Bun.write(contentPath, content);
+	const artifacts = session.getArtifactManager?.();
+	const kept = artifacts ? await artifacts.keep(content) : content;
+	if (kept === undefined)
+		throw new ToolError("This page cannot be searched: its text could not be kept in the session's folder.");
+	await Bun.write(contentPath, kept);
 	return { path: contentPath, details };
 }
 
