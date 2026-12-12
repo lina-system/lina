@@ -95,6 +95,17 @@ impl Launch {
 #[rustfmt::skip]
 pub enum Report { Event(Event), End(End) }
 
+/// Whether the session was stopped, and how the lines the engine writes after the stop are kept (`wire::kept`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Running,
+    /// As the engine wrote them.
+    Whole,
+    /// Each answer cut to the text reported of it before [`Event::Stopped`], which is all a stream that stops there
+    /// has sent (lina#286).
+    ToSent,
+}
+
 #[rustfmt::skip]
 enum Order {
     Say(Words, When, Option<String>), Stop, Retry(Option<bool>), Hold,
@@ -105,7 +116,7 @@ pub struct Handle {
     commands: mpsc::UnboundedSender<Order>,
     pid: Option<u32>,
     tail: Arc<Mutex<Vec<u8>>>,
-    stopped: watch::Sender<bool>,
+    stopped: watch::Sender<Stop>,
 }
 
 #[rustfmt::skip]
@@ -116,11 +127,13 @@ impl Handle {
     pub fn retry(&self) { let _ = self.commands.send(Order::Retry(None)); }
     pub fn retry_without_images(&self) { let _ = self.commands.send(Order::Retry(Some(false))); }
     pub fn hold(&self) { let _ = self.commands.send(Order::Hold); }
-    pub fn stop(&self) {
-        self.stopped.send_replace(true);
+    pub fn stop(&self) { self.stop_with(Stop::Whole); }
+    pub fn stop_to_sent(&self) { self.stop_with(Stop::ToSent); }
+    fn stop_with(&self, stop: Stop) {
+        self.stopped.send_if_modified(|now| { let first = *now == Stop::Running; if first { *now = stop; } first });
         let _ = self.commands.send(Order::Stop);
     }
-    pub fn stopped(&self) -> watch::Receiver<bool> { self.stopped.subscribe() }
+    pub fn stopped(&self) -> watch::Receiver<Stop> { self.stopped.subscribe() }
     pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool) {
         let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error));
     }
@@ -225,7 +238,7 @@ pub fn start(
             commands,
             pid,
             tail,
-            stopped: watch::Sender::new(false),
+            stopped: watch::Sender::new(Stop::Running),
         },
         heard,
     ))
