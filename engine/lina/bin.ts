@@ -5,13 +5,14 @@ try {
 	delete process.env.MallocStackLoggingNoCompact;
 } catch {}
 
-import { APP_NAME, VERSION } from "@lina-engine/utils/dirs";
+import { VERSION } from "@lina-engine/utils/dirs";
 import * as postmortem from "@lina-engine/utils/postmortem";
+import { name } from "../package.json" with { type: "json" };
 
 async function runBin(argv: string[]): Promise<void> {
 	const command = argv[0];
 	if (command === "--version" || command === "-v") {
-		process.stdout.write(`${APP_NAME}/${VERSION}\n`);
+		process.stdout.write(`${name}/${VERSION}\n`);
 		return;
 	}
 	if (command === "lina") {
