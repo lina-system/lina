@@ -1,6 +1,9 @@
 //! Checking runs stay `checking` until verified so a crash leaves work for the next pass.
 
+mod code;
+
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde::Deserialize;
 use tokio_postgres::types::Json;
@@ -11,6 +14,7 @@ use crate::goals::{self, Check, End, RunId};
 use crate::store::{Store, StoreError};
 
 const RUN: &str = "SELECT t.kind, t.done_when, r.cause, r.exit_code, r.result, r.head,
+        floor(extract(epoch FROM now() - r.state_at))::bigint AS waited,
         (SELECT coalesce(json_object_agg(a.name, a.bytes), '{}') FROM goals.artifacts a WHERE a.run_id = r.run_id) AS uploaded
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1 AND r.state = 'checking'";
 const CHECKING: &str = "SELECT run_id FROM goals.runs WHERE state = 'checking' ORDER BY state_at";
@@ -36,16 +40,19 @@ fn blocked(cause: &str, needs: &str) -> Found {
     })
 }
 
-fn check(
-    ended: &str,
-    exit_code: Option<i32>,
-    report: Option<RunResult>,
-    done_when: &str,
-    uploaded: &HashMap<String, i64>,
-) -> Found {
-    let Some(rr) = report else {
+fn check(end: End<'_>, done_when: &str, uploaded: &HashMap<String, i64>) -> Found {
+    let End {
+        cause: ended,
+        exit_code,
+        result,
+        ..
+    } = end;
+    let Some(rr) = result.and_then(RunResult::parse) else {
         return Found::Unverified(format!("{ended}: RESULT.md is missing or does not parse"));
     };
+    if rr.result == Outcome::Blocked {
+        return blocked(ended, &rr.needs);
+    }
     if ended != "exit" && !ended.starts_with("exit ") {
         return Found::Unverified(format!("{ended}: the run did not exit cleanly"));
     }
@@ -97,20 +104,12 @@ pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
                 result: r.get("result"),
                 head: r.get("head"),
             };
-            let report = end.result.and_then(RunResult::parse);
-            let found = if let Some(rr) = report.as_ref().filter(|r| r.result == Outcome::Blocked) {
-                blocked(end.cause, &rr.needs)
-            } else if r.get::<_, &str>("kind") == "code" {
-                return Ok(());
+            let found = if r.get::<_, &str>("kind") == "code" {
+                let seconds: i64 = r.get("waited");
+                code::check(end, Duration::from_secs(seconds.max(0) as u64))
             } else {
                 let Json(uploaded) = r.get("uploaded");
-                check(
-                    end.cause,
-                    end.exit_code,
-                    report,
-                    r.get("done_when"),
-                    &uploaded,
-                )
+                check(end, r.get("done_when"), &uploaded)
             };
             let check = match &found {
                 Found::Proven => Check::Proven,
