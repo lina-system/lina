@@ -112,8 +112,10 @@ fn outside(source: &str, text: &str) -> String {
 }
 
 fn masked(given: &[String], held: &redact::Held, text: &str) -> String {
-    let whole = held.mask(&redact::exact(given, text));
-    redact::file_content(&redact::cut_key_blocks(&cut_given(given, whole)), false)
+    let whole = redact::exact(given, text);
+    // The block's own markers first: what the file holds masks its marker lines too, and a cut body line matches none.
+    let blocks = redact::cut_key_blocks(&cut_given(given, whole));
+    redact::file_content(&held.mask(&blocks), false)
 }
 
 const COLUMN_CUT: &str = "\u{2026}";
@@ -390,6 +392,14 @@ mod tests {
         for before in ["", "x ", "abc", "123", "x=", "\u{e9}"] {
             assert_eq!(masked(&given, &redact::Held::default(), &format!("{before}invented-to\u{2026}")), format!("{before}{mask}"));
         }
+        // A block's body line the engine cut at its column cap is masked by the block's markers, also when the file the
+        // text came from is known (lina#297).
+        let (begin, end) = (["-----BEGIN ", "PRIVATE KEY-----"].concat(), ["-----END ", "PRIVATE KEY-----"].concat());
+        let body = "c3ludGhldGljIGtleSBib2R5IGxpbmUgdGhhdCBpcyBsb25n";
+        let held = redact::Held::of(&format!("{begin}\n{body}\n{end}\n"));
+        let shown = format!("1:{begin}\n2:{}\u{2026}\n3:{end}", &body[..20]);
+        let out = masked(&[], &held, &shown);
+        assert!(!out.contains(&body[..20]), "{out}");
         let utf8 = ["\u{c9}t\u{e9}-secret-\u{4e16}\u{754c}".to_owned()];
         for (input, exp) in [("ab\u{c9}t\u{e9}-secret-\u{4e16}\u{2026}", format!("ab{mask}")), ("xx\u{c9}\u{2026}", format!("xx{mask}"))] {
             assert_eq!(masked(&utf8, &redact::Held::default(), input), exp);
