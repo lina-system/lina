@@ -53,7 +53,7 @@ pub(super) async fn pending(
 ) -> Result<Option<TodoId>, StoreError> {
     Ok(tx
         .query_opt(
-            "SELECT todo_id FROM goals.spend_cards WHERE goal_id = $1 AND approved IS NULL",
+            "SELECT todo_id FROM goals.spend_cards WHERE goal_id = $1 AND approved IS NULL ORDER BY (kind = 'review') DESC LIMIT 1",
             &[&goal.0],
         )
         .await?
@@ -126,21 +126,27 @@ pub async fn propose(
         ),
         _ => return Ok(None),
     };
-    let todo = open(tx, goal, &text, true, None).await?;
+    let todo = open(tx, goal, &text, Card::Request, None).await?;
     tx.execute("INSERT INTO goals.spend_cards (todo_id, goal_id, kind, service, amount, day_cap, month_cap, margin) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
         &[&todo.0, &goal.0, &kind, &service, &value, &caps.map(|c|c.day), &caps.map(|c|c.month), &caps.map(|c|c.margin_percent)]).await?;
     Ok(Some(todo))
+}
+
+enum Card {
+    Request,
+    Unpriced,
+    Review,
 }
 
 async fn open(
     tx: &Transaction<'_>,
     goal: GoalId,
     text: &str,
-    priced: bool,
+    card: Card,
     revise: Option<TodoId>,
 ) -> Result<TodoId, StoreError> {
     let mut options = vec![REJECT.to_owned()];
-    if priced {
+    if !matches!(card, Card::Unpriced) {
         options.push(APPROVE.to_owned());
     }
     let todo = if let Some(todo) = revise {
@@ -165,6 +171,11 @@ async fn open(
             )
             .await?
             .get::<_, String>(0);
+        let group = if matches!(card, Card::Review) {
+            "review"
+        } else {
+            "request"
+        };
         goals::todo_open(
             tx,
             &AgentId::new(agent),
@@ -175,7 +186,7 @@ async fn open(
                 why: "",
                 recommend: "",
                 material: "",
-                once_key: Some(&format!("spend:{}", goal.0)),
+                once_key: Some(&format!("spend:{group}:{}", goal.0)),
                 options: &options,
                 due: None,
                 judgement: true,
@@ -220,7 +231,12 @@ pub(super) async fn ask(
         amount(left.month),
         amount(raise)
     );
-    let todo = open(tx, call.goal, &text, quote.estimate.is_some(), revise).await?;
+    let card = if quote.estimate.is_some() {
+        Card::Request
+    } else {
+        Card::Unpriced
+    };
+    let todo = open(tx, call.goal, &text, card, revise).await?;
     tx.execute("INSERT INTO goals.spend_cards (todo_id,goal_id,kind,call_id,request,amount) VALUES ($1,$2,$3,$4,$5,$6)
         ON CONFLICT (todo_id) DO UPDATE SET kind = excluded.kind, request = excluded.request, amount = excluded.amount",
         &[&todo.0, &call.goal.0, &kind, &call.id, &call.digest(quote), &raise]).await?;
@@ -234,7 +250,11 @@ pub(super) async fn review(
     text: &str,
 ) -> Result<TodoId, StoreError> {
     goals::goal_stop(tx, goal, text).await?;
-    let todo = open(tx, goal, text, true, None).await?;
+    let prior = tx.query_opt("SELECT todo_id FROM goals.spend_cards WHERE goal_id=$1 AND kind='review' AND approved IS NULL", &[&goal.0]).await?.map(|r| TodoId(r.get(0)));
+    let todo = open(tx, goal, text, Card::Review, prior).await?;
+    if prior.is_some() {
+        return Ok(todo);
+    }
     tx.execute(
         "INSERT INTO goals.spend_cards (todo_id,goal_id,kind,call_id) VALUES ($1,$2,'review',$3)",
         &[&todo.0, &goal.0, &id],

@@ -73,7 +73,8 @@ pub(super) async fn finish(
     tool: &impl PaidTool,
     timeout: Duration,
 ) -> Result<Outcome, StoreError> {
-    let (charge, results, stopped) = match receipt {
+    let timed_out = receipt.is_none();
+    let (charge, results, confirmed) = match receipt {
         Some(receipt) => (
             receipt.charge.values(),
             receipt
@@ -81,32 +82,39 @@ pub(super) async fn finish(
                 .into_iter()
                 .filter(ResultLink::safe)
                 .collect::<Vec<_>>(),
-            false,
-        ),
-        None => (
-            tokio::time::timeout(timeout, tool.stop(id))
-                .await
-                .ok()
-                .flatten()
-                .and_then(Charge::values),
-            Vec::new(),
             true,
         ),
+        None => match tokio::time::timeout(timeout, tool.stop(id)).await {
+            Ok(charge) => (charge.and_then(Charge::values), Vec::new(), true),
+            Err(_) => (None, Vec::new(), false),
+        },
     };
+    let cost = charge.map(|c| c.0);
+    let before = charge.and_then(|c| c.1);
+    let after = charge.and_then(|c| c.2);
+    let stopped = timed_out || cost.is_none();
+    let links = serde_json::json!(results);
     store.shared(async |tx| {
-        tx.execute(events::LOCK,&[]).await?;
-        let Some(row) = tx.query_opt("SELECT goal_id, stopped_at IS NOT NULL FROM goals.paid_calls WHERE call_id = $1 AND actual IS NULL", &[&id]).await? else {return Ok(Outcome::AlreadyStarted)};
+        tx.execute(events::LOCK, &[]).await?;
+        let sql = "SELECT goal_id, stop_requested_at IS NOT NULL FROM goals.paid_calls
+            WHERE call_id = $1 AND actual IS NULL";
+        let Some(row) = tx.query_opt(sql, &[&id]).await? else {
+            return Ok(Outcome::AlreadyStarted);
+        };
         let goal = GoalId(row.get(0));
         let previous: bool = row.get(1);
-        let cost = charge.map(|c| c.0);
-        tx.execute("UPDATE goals.paid_calls SET actual=$2,balance_before=$3,balance_after=$4,results=$5,
-            stopped_at = CASE WHEN $6 THEN coalesce(stopped_at,clock_timestamp()) ELSE stopped_at END WHERE call_id=$1",
-            &[&id,&cost,&charge.and_then(|c|c.1),&charge.and_then(|c|c.2),&serde_json::json!(results),&(stopped || cost.is_none())]).await?;
+        let update = "UPDATE goals.paid_calls SET actual=$2, balance_before=$3, balance_after=$4,
+            results = CASE WHEN $5::jsonb = '[]' THEN results ELSE $5 END,
+            stop_requested_at = CASE WHEN $6 THEN coalesce(stop_requested_at,clock_timestamp()) END,
+            stopped_at = CASE WHEN $6 AND $7 THEN coalesce(stopped_at,clock_timestamp()) ELSE stopped_at END
+            WHERE call_id=$1";
+        tx.execute(update, &[&id,&cost,&before,&after,&links,&stopped,&confirmed]).await?;
         super::super::event(tx, super::super::Kind::Goal, goal.0).await?;
-        if previous { return Ok(cost.map_or(Outcome::AlreadyStarted,Outcome::Settled)); }
         let message = match cost {
-            None => "Final cost unknown. The service may still be billing. Keep the reservation and resume the goal?".to_owned(),
-            Some(n) if stopped => format!("Paid run stopped without a result. Cost {}. Resume the goal?", amount(n)),
+            None if previous => return Ok(Outcome::AlreadyStarted),
+            None if !confirmed => "Stop unconfirmed. Billing may continue. Paid work must wait for confirmation. Resume the goal?".to_owned(),
+            None => "Final cost unknown. Keep the reservation and resume the goal?".to_owned(),
+            Some(n) if timed_out && !previous => format!("Paid run stopped without a result. Cost {}. Resume the goal?", amount(n)),
             Some(n) => match overrun(tx, goal).await? {
                 Some(message) => message,
                 None => return Ok(Outcome::Settled(n)),

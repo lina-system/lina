@@ -14,7 +14,7 @@ CREATE TABLE goals.spend_cards (
     CHECK ((approved IS NULL) = (answered_at IS NULL)),
     CHECK (kind <> 'quote' OR approved IS NOT TRUE)
 );
-CREATE UNIQUE INDEX spend_one_pending ON goals.spend_cards (goal_id) WHERE approved IS NULL;
+CREATE UNIQUE INDEX spend_one_pending ON goals.spend_cards (goal_id, (kind = 'review')) WHERE approved IS NULL;
 CREATE INDEX spend_card_call ON goals.spend_cards (call_id);
 CREATE INDEX spend_card_goal ON goals.spend_cards (goal_id) WHERE approved;
 
@@ -30,6 +30,7 @@ CREATE TABLE goals.paid_calls (
     standing boolean NOT NULL,
     started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     deadline timestamptz NOT NULL,
+    stop_requested_at timestamptz,
     stopped_at timestamptz,
     actual bigint CHECK (actual >= 0),
     balance_before bigint,
