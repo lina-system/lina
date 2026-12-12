@@ -41,3 +41,5 @@ mod run_brief;
 mod tick;
 #[path = "goal_suite/verify.rs"]
 mod verify;
+#[path = "goal_suite/view_tool.rs"]
+mod view_tool;
