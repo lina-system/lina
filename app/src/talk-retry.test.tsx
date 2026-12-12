@@ -53,6 +53,22 @@ describe("a message carries an id the client made, and a send again reuses it", 
     expect(bodies[0].id).not.toBe(bodies[1].id);
   });
 
+  test("a page opened over plain http, where the browser gives no randomUUID, still sends with a UUID of its own", async () => {
+    const { root, bodies, flush, mineTexts } = await open([answered("1", "첫 답"), answered("2", "둘째 답")]);
+    // Shadows the method the browser's Crypto gives, as a page outside a secure context sees it; the delete brings it back.
+    Object.defineProperty(crypto, "randomUUID", { value: undefined, configurable: true });
+    try {
+      sendTalk(root, "첫 글"); await flush(3_000);
+      sendTalk(root, "둘째 글"); await flush(3_000);
+    } finally {
+      delete (crypto as { randomUUID?: unknown }).randomUUID;
+    }
+    expect(typeof crypto.randomUUID).toBe("function");
+    expect(mineTexts()).toEqual(["어디까지 왔어요?", "첫 글", "둘째 글"]);
+    expect(bodies.map((body) => body.id)).toEqual([expect.stringMatching(UUID), expect.stringMatching(UUID)]);
+    expect(bodies[0].id).not.toBe(bodies[1].id);
+  });
+
   test("a send with no answer stays where it was, marked not sent with a button, and the field stays free", async () => {
     const { root, box, bodies, field, flush, mine, mineTexts } = await open([NO_ANSWER, answered("2", "둘째 답")]);
     sendTalk(root, "첫 글"); await flush();
