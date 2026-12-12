@@ -14,6 +14,7 @@ import { Disclosure, ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
 import { ROLLBACK_KEY, useSettingsEdits } from "../ui/settings-edits";
 import { APP_VERSION } from "../version";
 import { SEP, W } from "../words";
+import { Header } from "./details";
 import { writeError } from "./write-error";
 
 const WARNINGS_SHOWN = 3, pageHref = (page: string) => href({ name: "setting", page });
@@ -300,7 +301,7 @@ export function SettingPage({ page }: { page: string }) {
   return (
     <article class="detail settings settings-page" data-testid="setting-page" data-page={page}>
       {wide && parent.name === "setting" && <Link href={href(parent)} class="crumb settings-crumb">{`‹ ${settingTitle(parent.page, settings)}`}</Link>}
-      <header class="detail-head"><h1 class="detail-title">{settingTitle(page, settings)}</h1></header>
+      <Header title={settingTitle(page, settings)} />
       {showsModels(page) && <StaleNote />}
       {edits.view ? <SettingPageBody key={selected} page={page} /> : <Pending />}
     </article>

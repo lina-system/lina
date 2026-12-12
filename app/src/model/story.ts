@@ -3,7 +3,7 @@ import { RUN_STATE_WORD, SECRET_WRITE, SEP, STATE_WORD, W } from "../words";
 import { answerLabel, goalAsk, todoTitle } from "./todos";
 
 export interface StoryLine {
-  readonly at: number | null;
+  readonly at: number;
   readonly kind: "run" | "asked" | "answered" | "closed";
   readonly text: string;
 }
@@ -49,10 +49,10 @@ export function story(item: Item, items: readonly Item[]): Story {
   for (const todo of item.kind === "todo" ? [item, ...todos] : todos) {
     const title = todoTitle(todo, [item, ...items].find((row) => row.id === todo.goal_id)?.title);
     if (todo.todo.answer !== null) history.push({ at: todo.since, kind: "answered", text: [title, answerLabel(todo, todo.todo.answer)].filter(Boolean).join(SEP) });
-    else if (!closed(todo)) history.push({ at: todo.since, kind: "asked", text: title });
+    else if (!closed(todo) && (todo.on_person || todo.todo.went_ahead)) history.push({ at: todo.since, kind: "asked", text: title });
   }
   if (closed(item)) history.push({ at: item.since, kind: "closed", text: item.state === "done" ? [STATE_WORD.done, item.line].filter(Boolean).join(SEP) : W.notDone });
-  history.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  history.sort((a, b) => a.at - b.at);
 
   const decided = item.kind === "goal" ? item.goal.decisions.map((each) => ({ text: decisionLine(each), origin: each.origin })).filter((each) => each.text) : [];
   return { why: whyOf(item), decided, follows: followed(item, items), check, history };

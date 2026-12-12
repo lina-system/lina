@@ -65,6 +65,9 @@ describe("words vocabulary, markup safety and contrast tokens", () => {
     const lines = [...strings(shown), ...[30, 59 * 60, 3 * 3600, 2 * 86400].flatMap((s) => [duration(s), ago(s), until(s)])];
     expect(lines.length).toBeGreaterThan(300);
     expect([...new Set(lines.filter((line) => BANNED.some((w) => (typeof w === "string" ? line.includes(w) : w.test(line)))))]).toEqual([]);
+    const states = ["planned", "in_progress", "waiting", "stopped", "done"] as const;
+    const labels = states.flatMap((state) => Object.keys(words.REASON_WORD).map((reason) => words.stateLabel(state, reason)));
+    expect([...lines, ...labels].filter((line) => /(?:할게요|했어요|드려요|드릴게요|할까요|있어요|해요|했어|할게|할까|합니다|했습니다)[.!?]?$/.test(line))).toEqual([]);
     expect(words.STOP_WORD.why.gate).toBe("승인 필요");
     expect([duration(30), duration(12 * 60), duration(3 * 3600 + 5), duration(2 * 86400)]).toEqual(["1분 전 시작", "12분 전 시작", "3시간 전 시작", "2일 전 시작"]);
 

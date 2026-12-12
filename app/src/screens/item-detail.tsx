@@ -50,7 +50,7 @@ export function StoryBoxes({ id }: { id: string }) {
       {history.length ? (
         <Box title={W.record} testid="item-history">
           <ul class="history-rows" aria-label={W.record}>
-            {history.map((line, i) => <li key={i} class="history-row one-line" data-testid="history-row" data-kind={line.kind}>{[line.at === null ? null : clockAt(line.at, now), line.text].filter(Boolean).join(SEP).replace(/(?<!\.)\.$/, "")}</li>)}
+            {history.map((line, i) => <li key={i} class="history-row" data-testid="history-row" data-kind={line.kind}>{clockAt(line.at, now)}{SEP}{line.text}</li>)}
           </ul>
         </Box>
       ) : null}

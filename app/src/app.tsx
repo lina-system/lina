@@ -41,7 +41,8 @@ const useWide = () => useMedia(WIDE_QUERY, window.innerWidth >= 900);
 export function titleOf(route: Route, model: Model, store: Store): string {
   switch (route.name) {
     case "home": return W.tabWork;
-    case "settings": case "todos": case "desk": case "nodes": return W[route.name];
+    case "todos": return route.panel?.kind === "detail" ? titleOf({ name: "item", id: route.panel.id }, model, store) : W.todos;
+    case "settings": case "desk": case "nodes": return W[route.name];
     case "talks": return W.talk;
     case "talk": return model.names.get(route.id) ?? W.talk;
     case "setting": return settingTitle(route.page);
@@ -220,6 +221,12 @@ function TalkShell({ route }: { route: Route }) {
   );
 }
 
+function FrameBody({ route }: { route: Route }) {
+  const { wide } = useApp();
+  if (route.name !== "todos" || route.panel?.kind !== "detail") return <Screen route={route} />;
+  return <div data-testid="todo-panel">{wide && <TodoPanelHead panel={route.panel} />}<TodoPanelBody panel={route.panel} /></div>;
+}
+
 function WideShell({ route, stack, scroll }: { route: Route; stack: readonly string[]; scroll: Readonly<Record<string, number>> }) {
   const { model, store } = useApp(), frame = isFrame(route) ? route : null, base = baseOf(route, stack), tab = tabOf(base);
   const listRoute: Route = base.name === "home" ? { name: "todos" } : isList(base) ? base : (lastListIn(stack, tab) ?? defaultListFor(base));
@@ -231,7 +238,7 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
       <section class="pane list-pane" ref={listRef} aria-label={titleOf(listRoute, model, store)}><Screen route={listRoute} /></section>
       {detailRoute ? (
         <section class="pane detail-pane" ref={detailRef} aria-label={titleOf(detailRoute, model, store)} data-testid="detail-pane">
-          {frame ? <div class="detail-frame" data-testid="detail-frame" data-frame="panel"><Screen key={href(frame)} route={frame} /></div> : <Screen route={detailRoute} />}
+          {frame ? <div class="detail-frame" data-testid="detail-frame" data-frame="panel"><FrameBody key={href(frame)} route={frame} /></div> : <Screen route={detailRoute} />}
         </section>
       ) : panel ? (
         <aside class="pane card-pane detail-pane todo-panel" aria-label={titleOf(panel.kind === "chat" ? { name: "talk", id: panel.agent } : { name: "goal", id: panel.id }, model, store)} data-testid="todo-panel">
@@ -282,8 +289,10 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
         <>
           <div class="detail-scrim" aria-hidden="true" onClick={goBack} />
           <section class={reportDrag ? "detail-sheet is-report" : "detail-sheet"} role="dialog" aria-modal="true" aria-label={titleOf(sheet, model, store)} data-testid="detail-frame" data-frame="sheet" data-height={reportDrag ? reportDrag.height : undefined} style={reportDrag && reportDrag.offset > 0 ? { transform: `translateY(${reportDrag.offset}px)`, transition: "none" } : undefined}>
-            <div class="detail-sheet-bar" {...(reportDrag ? reportDrag.bar : {})} data-testid={reportDrag ? "report-sheet-bar" : undefined}><span class="detail-sheet-grabber" aria-hidden="true" /><button type="button" class="text-button" onClick={goBack} data-testid="frame-close">{W.close}</button></div>
-            <div class="detail-sheet-body" ref={sheetRef}><Screen key={href(sheet)} route={sheet} /></div>
+            <div class="detail-sheet-bar" {...(reportDrag ? reportDrag.bar : {})} data-testid={reportDrag ? "report-sheet-bar" : undefined}><span class="detail-sheet-grabber" aria-hidden="true" />
+              {sheet.name === "todos" && sheet.panel?.kind === "detail" ? <TodoPanelHead panel={sheet.panel} /> : <button type="button" class="text-button" onClick={goBack} data-testid="frame-close">{W.close}</button>}
+            </div>
+            <div class="detail-sheet-body" ref={sheetRef}><FrameBody key={href(sheet)} route={sheet} /></div>
           </section>
         </>
       ) : null}

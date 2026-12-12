@@ -67,6 +67,44 @@ describe("item and goal details, runs, purpose and rename", () => {
     for (const row of rMeta) for (const word of ["codex", "timeout", ...machines]) expect(row).not.toContain(word);
   });
 
+  test.each(["G1", "k-101"])("%s history keeps shown and defaulted questions but omits held judgements", async (id) => {
+    const source = new SyntheticSource(), question = source.scene.rows.find((r) => r.id === "T2");
+    if (question?.kind !== "todo") throw new Error("Missing question");
+    question.task_id = "k-101";
+    question.todo.judgement = true;
+    source.scene.rows.push(
+      { ...question, id: "held", title: "보류 질문", on_person: false },
+      { ...question, id: "defaulted", title: "추천대로 진행", on_person: false, todo: { ...question.todo, went_ahead: true } },
+    );
+    const view = await openApp(`#/items/${id}`, { source });
+    const history = await waitFor(() => view.getByTestId("item-history"));
+    expect(history.textContent).toContain(question.title);
+    expect(history.textContent).toContain("추천대로 진행");
+    expect(history.textContent).not.toContain("보류 질문");
+  });
+
+  test("goal history orders a merge decision, a question and the close without rewriting the person's answer", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 10, 4, 14, 7));
+    const now = Date.now() / 1000, source = new SyntheticSource({ now });
+    const goal = source.scene.rows.find((r) => r.id === "G1");
+    const question = source.scene.rows.find((r) => r.id === "T2");
+    if (goal?.kind !== "goal" || question?.kind !== "todo") throw new Error("Missing goal or question");
+    goal.state = "done";
+    goal.since = now;
+    goal.line = "변경 사항 반영";
+    question.since = now - 60;
+    source.scene.rows.push({ ...question, id: "merge", title: "병합 승인", since: now - 120, state: "done", on_person: false,
+      todo: { ...question.todo, answer: "검사 통과 후 병합했어요.", answered_by: "person" } });
+    const view = await openApp("#/goals/G1", { source });
+    const rows = within(await waitFor(() => view.getByTestId("item-history"))).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "14:05 · 병합 승인 · 검사 통과 후 병합했어요.",
+      "14:06 · 배포를 금요일 오후에 할지 결정 필요",
+      "14:07 · 완료 · 변경 사항 반영",
+    ]);
+  });
+
   test("goal and task render purpose under 왜 (not direction or done_when) and format bullet lists", async () => {
     const now = Math.floor(Date.now() / 1000);
     const s1 = new SyntheticSource({ now });

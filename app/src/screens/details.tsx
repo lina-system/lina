@@ -40,9 +40,9 @@ function closeFrame() {
 }
 
 function FrameClose() {
-  const { wide } = useApp(), shown = wide && isFrame(parse(window.location.hash || "#/"));
+  const { wide } = useApp(), route = parse(window.location.hash || "#/"), shown = wide && isFrame(route);
   useDismiss(shown, closeFrame, { skip: () => Boolean(document.querySelector(".popover")) });
-  return shown ? <button type="button" class="text-button frame-close" onClick={closeFrame} data-testid="frame-close">{W.close}</button> : null;
+  return shown && route.name !== "todos" ? <button type="button" class="text-button frame-close" onClick={closeFrame} data-testid="frame-close">{W.close}</button> : null;
 }
 
 const itemHead = (model: Model, item: Item) => itemContext(model.items, item) || item.title;
