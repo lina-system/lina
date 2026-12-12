@@ -26,8 +26,10 @@ fn brief(out: &str, port: u16) -> String {
          printf 'result: done\\nstands: The review is written.\\nnext: Read the review.\\nartifacts: review.md\\n\\nSee the review.\\n' > RESULT.md\n"
     )
 }
+/// The run is proven when it uploads review.md and the file is not empty.
+const DONE_WHEN: &str = r#"{"nonempty_files":["review.md"]}"#;
 fn review(title: &str, brief: String) -> Value {
-    json!({"title": title, "purpose": "A review of the vendors", "done_when": "RESULT.md names review.md", "kind": "other", "brief": brief})
+    json!({"title": title, "purpose": "A review of the vendors", "done_when": DONE_WHEN, "kind": "other", "brief": brief})
 }
 /// The last message a request reads that is not a tool's result: the person's words for a turn they opened, the
 /// core's digest for a wake.
