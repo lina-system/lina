@@ -3,7 +3,6 @@
 //! requests to it over calls it makes to the core. Nothing here listens or accepts a connection.
 
 use std::collections::BTreeSet;
-use std::convert::Infallible;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::{Mutex, OnceLock};
@@ -13,6 +12,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use reqwest::{Method, Url, redirect};
 use rustix::process::Pid;
+use uuid::Uuid;
 
 use crate::PAUSE;
 use crate::protocol::{Core, Handed, Held, Next, PreviewAnswer, PreviewAsk};
@@ -21,6 +21,10 @@ use crate::secrets::Search;
 pub const PORT_ENV: &str = "LINA_PREVIEW_PORT";
 /// The path the owner opens the preview at, for a server that takes a base path.
 pub const BASE_ENV: &str = "LINA_PREVIEW_BASE";
+/// Added to the brief only of a run whose task asked for a preview and that holds a port with both variables set.
+pub const NOTICE: &str = "\n\nFor this requested preview, you may run one server at 127.0.0.1:$LINA_PREVIEW_PORT under \
+    $LINA_PREVIEW_BASE. Serve only this run's web result. Stop the server when the run ends. Start no other background \
+    helper. All approval rules still apply.\n";
 /// How often a run whose port nothing of it listens on is looked at again.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// Under the core's 30 s wait for the answer.
@@ -54,6 +58,28 @@ impl Port {
     }
 }
 
+/// A run's share of a preview, all or none: a port only for a task that asked, and the notice in its brief only when
+/// the port is held. `reserve` is asked only for such a task.
+pub fn grant(
+    asked: bool,
+    brief: &mut String,
+    reserve: impl FnOnce() -> io::Result<Port>,
+) -> Option<Port> {
+    let port = asked.then(reserve)?.ok()?;
+    brief.push_str(NOTICE);
+    Some(port)
+}
+
+/// The run's two variables, both or none; the base names this run.
+pub fn variables(port: Option<&Port>, run: Uuid) -> Vec<(&'static str, String)> {
+    port.map_or_else(Vec::new, |port| {
+        vec![
+            (PORT_ENV, port.number().to_string()),
+            (BASE_ENV, format!("/preview/{run}/")),
+        ]
+    })
+}
+
 impl Drop for Port {
     fn drop(&mut self) {
         taken().remove(&self.0);
@@ -61,21 +87,16 @@ impl Drop for Port {
 }
 
 /// Carries the owner's requests to the run's server for as long as it is polled; the drive drops it when the run
-/// ends, which ends every request still being carried. Returns only by being dropped.
-pub async fn carry(
-    core: &Core,
-    held: Held,
-    port: u16,
-    led: &OnceLock<Pid>,
-    secrets: &[Handed],
-) -> Infallible {
+/// ends, which ends every request still being carried. It returns early only when it can carry nothing more: no HTTP
+/// client, or the claim no longer holds the run.
+pub async fn carry(core: &Core, held: Held, port: u16, led: &OnceLock<Pid>, secrets: &[Handed]) {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(redirect::Policy::none())
         .timeout(RUN_ANSWER)
         .build();
     let Ok(client) = client else {
-        return std::future::pending().await;
+        return;
     };
     let mut carrying = FuturesUnordered::new();
     loop {
@@ -103,7 +124,7 @@ pub async fn carry(
             Ok(Next::Idle) => {}
             Ok(Next::Stale) => {
                 while carrying.next().await.is_some() {}
-                return std::future::pending().await;
+                return;
             }
             Err(_) => drain_for(&mut carrying, PAUSE).await,
         }
@@ -311,6 +332,29 @@ mod tests {
         assert!(taken().contains(&number));
         drop(a);
         assert!(!taken().contains(&number));
+    }
+
+    /// A failed reservation gives the run exactly what a run that never asked gets.
+    #[test]
+    fn a_reservation_that_fails_leaves_the_run_as_if_it_never_asked() {
+        let run = Uuid::new_v4();
+        let given = |asked: bool, reserve: fn() -> io::Result<Port>| {
+            let mut brief = String::from("do it\n\nRules of this run:\n- one\n");
+            let port = grant(asked, &mut brief, reserve);
+            let variables = variables(port.as_ref(), run);
+            (brief, variables, port.is_some())
+        };
+        let unasked = given(false, || panic!("a task that did not ask reserves nothing"));
+        let failed = given(true, || Err(io::Error::other("no free port")));
+        assert_eq!(failed, unasked);
+        assert!(unasked.1.is_empty());
+        let (brief, variables, held) = given(true, Port::reserve);
+        assert!(held && brief.ends_with(NOTICE) && brief.matches(NOTICE).count() == 1);
+        assert_eq!(
+            variables.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            [PORT_ENV, BASE_ENV]
+        );
+        assert_eq!(variables[1].1, format!("/preview/{run}/"));
     }
 
     #[test]

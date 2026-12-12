@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use lina_core::goals::{RunId, TaskId, TaskKind};
+use lina_core::goals::{self, Needs, RunId, TaskId, TaskKind};
 use lina_core::permissions;
 use reqwest::header::{CONTENT_SECURITY_POLICY, COOKIE, SET_COOKIE};
 use reqwest::{Response, StatusCode};
@@ -95,17 +95,26 @@ impl Owner {
     }
 }
 
-async fn serving(h: &Harness, brief: &str) -> (TaskId, RunId, lina_node::Runner) {
-    let (_, task, run) = h
-        .queue_one(
-            "ship",
-            TaskOpts {
-                kind: TaskKind::Other { doer: None },
-                brief,
-                ..Default::default()
+/// A task, asking for a preview or not, queued under a goal of its own.
+async fn task(h: &Harness, brief: &str, preview: bool) -> (goals::GoalId, TaskId, RunId) {
+    h.queue_one(
+        "ship",
+        TaskOpts {
+            kind: TaskKind::Other { doer: None },
+            brief,
+            needs: Needs {
+                preview,
+                ..Needs::NONE
             },
-        )
-        .await;
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// A task that asked for a preview, and a node to run it.
+async fn serving(h: &Harness, brief: &str) -> (TaskId, RunId, lina_node::Runner) {
+    let (_, task, run) = task(h, brief, true).await;
     let (_, token) = h.join("previewer").await;
     let runner = h.runner("machine", &token, 1, &[]);
     (task, run, runner)
@@ -322,4 +331,136 @@ async fn removing_a_paired_device_closes_the_address_it_was_given() {
         StatusCode::NOT_FOUND
     );
     stop(&h, task);
+}
+
+/// Writes what the run was given of the preview into `../env.txt`, then waits like a run serving it.
+const RECORDS: &str = "env | grep '^LINA_PREVIEW' | sort > ../env.tmp; mv ../env.tmp ../env.txt\nuntil [ -e ../stop ]; do sleep 0.2; done\nprintf 'result: done\\nstands: Recorded.\\nnext: Nothing.\\n\\nDone.\\n' > RESULT.md\n";
+const NOTICE: &str =
+    "For this requested preview, you may run one server at 127.0.0.1:$LINA_PREVIEW_PORT";
+
+#[tokio::test]
+async fn only_a_task_that_asked_gets_a_port_a_base_and_the_notice() {
+    let h = Harness::with_args("preview_asked", &["--lease", LEASE]).await;
+    let (_, plain, _) = task(&h, RECORDS, false).await;
+    let (_, asked, asked_run) = task(&h, RECORDS, true).await;
+    let (_, token) = h.join("previewer").await;
+    let _runner = h.runner("machine", &token, 2, &[]);
+    let read = |task: TaskId, name: &str| {
+        let path = h.task_dir("machine", task).join(name);
+        async move {
+            eventually("the run wrote nothing", async || {
+                fs::read_to_string(&path).ok()
+            })
+            .await
+        }
+    };
+    let (plain_env, asked_env) = (read(plain, "env.txt").await, read(asked, "env.txt").await);
+    assert_eq!(
+        plain_env, "",
+        "a task that did not ask gets no preview variable"
+    );
+    let lines: Vec<&str> = asked_env.lines().collect();
+    assert_eq!(lines.len(), 2, "{asked_env}");
+    assert_eq!(
+        lines[0],
+        format!("LINA_PREVIEW_BASE=/preview/{}/", asked_run.0)
+    );
+    assert!(
+        lines[1]
+            .strip_prefix("LINA_PREVIEW_PORT=")
+            .is_some_and(|p| p.parse::<u16>().is_ok())
+    );
+    // The brief file the tool reads: the same task text gives the same brief, the notice once and only when asked.
+    let (plain_brief, asked_brief) = (read(plain, "brief.md").await, read(asked, "brief.md").await);
+    assert!(
+        !plain_brief.contains(NOTICE),
+        "a task that did not ask gets no notice"
+    );
+    assert_eq!(asked_brief.matches(NOTICE).count(), 1);
+    let notice_start = asked_brief.find("\n\nFor this requested preview").unwrap();
+    let without = format!(
+        "{}{}",
+        &asked_brief[..notice_start],
+        asked_brief[notice_start..]
+            .split_once("still apply.\n")
+            .unwrap()
+            .1
+    );
+    assert_eq!(without, plain_brief);
+    stop(&h, plain);
+    stop(&h, asked);
+}
+
+#[tokio::test]
+async fn a_node_cannot_offer_a_preview_its_task_did_not_ask_for() {
+    let h = Harness::with_args("preview_unasked", &["--lease", LEASE]).await;
+    let (_, token) = h.join("scripted").await;
+    let node = h.scripted(&token);
+    for asked in [false, true] {
+        task(&h, "true", asked).await;
+        let answer = node.poll(1, &[]).await;
+        let given = &answer["run"];
+        assert_eq!(
+            given.get("preview"),
+            asked.then_some(&Value::Bool(true)),
+            "{given}"
+        );
+        let next = node
+            .client
+            .post(format!(
+                "{}/runs/{}/preview/next",
+                node.base,
+                given["run"].as_str().unwrap()
+            ))
+            .bearer_auth(&node.token)
+            .header("x-lina-claim", given["claim"].as_str().unwrap())
+            .timeout(Duration::from_secs(40))
+            .send()
+            .await
+            .unwrap();
+        let expected = if asked {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::CONFLICT
+        };
+        assert_eq!(next.status(), expected, "asked: {asked}");
+    }
+}
+
+#[tokio::test]
+async fn stopping_the_goal_ends_the_run_s_server_and_closes_its_address() {
+    let h = Harness::with_args("preview_cancel", &["--lease", LEASE]).await;
+    let owner = Owner::of(&h.core);
+    let (goal, task, run) = task(&h, SERVES, true).await;
+    let (_, token) = h.join("previewer").await;
+    let _runner = h.runner("machine", &token, 1, &[]);
+    offered(&owner, run).await;
+    let (address, cookie) = owner.open(run, server::TOKEN).await;
+    assert_eq!(
+        owner.page(&address, Some(&cookie)).await.status(),
+        StatusCode::OK
+    );
+    let port: u16 = fs::read_to_string(h.task_dir("machine", task).join("preview.port"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        h.shared(async |tx| goals::goal_stop(tx, goal, "no").await)
+            .await
+    );
+    eventually("the run's server outlived the stop", async || {
+        std::net::TcpStream::connect(("127.0.0.1", port))
+            .is_err()
+            .then_some(())
+    })
+    .await;
+    assert_eq!(
+        owner.page(&address, Some(&cookie)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    eventually("the preview is still listed after the stop", async || {
+        owner.previews().await.is_empty().then_some(())
+    })
+    .await;
 }

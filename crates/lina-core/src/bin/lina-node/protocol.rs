@@ -72,6 +72,9 @@ pub struct Given {
     pub secrets: Vec<Handed>,
     #[serde(default)]
     pub gpu: Option<u32>,
+    /// The task asked for a preview of its web result (docs/core/preview.md).
+    #[serde(default)]
+    pub preview: bool,
 }
 
 /// Vault secret handed to a run. No Debug, Clone, or Serialize so values never leak via formatting.

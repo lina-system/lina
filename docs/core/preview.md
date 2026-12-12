@@ -4,11 +4,15 @@
 
 A run that builds a web app can serve it while it runs, and the owner opens it from the client at one short-lived address of the core. The owner fetches nothing, and nothing runs on the owner's device. The node carries the requests over calls it makes itself, so the core never connects to a node ([nodes.md](nodes.md)).
 
+## Which runs serve one
+
+Only a run whose task asked for it. The goal session sets `needs.preview: true` on a task of its plan when the person asked to look at the task's web result during the run. The flag is the task's own: a skill or a tool that the task uses never turns it on, and a task that leaves it out, or sets it false, gets no port, no variable, no notice and no path to the core. The poll answer carries `preview: true` only for such a run ([platform-node.yaml](../api/platform-node.yaml)), so every other run's answer stays as it was.
+
 ## How a request travels
 
-1. When `lina-node` starts a run, it picks a free port of `127.0.0.1` that no other run on the node holds and names it in the run's environment as `LINA_PREVIEW_PORT`, with the path the owner will open as `LINA_PREVIEW_BASE` (`/preview/<run>/`). The run may serve its result there.
+1. When `lina-node` starts a run whose task asked for a preview, it picks a free port of `127.0.0.1` that no other run on the node holds. Only when it holds one does it set both `LINA_PREVIEW_PORT` and `LINA_PREVIEW_BASE` (`/preview/<run>/`) in the run's environment and add this one notice to the run's brief: "For this requested preview, you may run one server at 127.0.0.1:$LINA_PREVIEW_PORT under $LINA_PREVIEW_BASE. Serve only this run's web result. Stop the server when the run ends. Start no other background helper. All approval rules still apply." Without a port, the run gets none of the three.
 2. The node offers the preview only while something listens on that port and every process that listens there belongs to the run's own process group. A port where nothing listens, or one another process took, is not offered.
-3. While it offers the preview, the node waits at `POST /api/lina/node/runs/{run}/preview/next` under the run's claim ([platform-node.yaml](../api/platform-node.yaml)). The core answers with the next request of the owner's client, or `204` after 20 seconds. An offer whose node has not waited there for 30 seconds closes.
+3. While it offers the preview, the node waits at `POST /api/lina/node/runs/{run}/preview/next` under the run's claim. The core answers `409` for a run whose task did not ask for a preview, so a node cannot open one on its own. The core answers with the next request of the owner's client, or `204` after 20 seconds. An offer whose node has not waited there for 30 seconds closes.
 4. The node checks again that the port is the run's, sends the request to `http://127.0.0.1:<port><path>`, and posts the answer to `POST .../preview/answers/{ask}`. It follows no redirect and uses no proxy. An answer that holds the value of a secret handed to the run does not leave the node: the owner gets `502` instead.
 5. The core hands the answer to the waiting request of the owner's client.
 

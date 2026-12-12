@@ -71,7 +71,11 @@ const ANSWERED: [HeaderName; 7] = [
 ];
 
 const HOLDS: &str = "SELECT FROM goals.runs WHERE run_id = $1 AND claim = $2 AND state = 'running'";
-const HOLDS_ON: &str = "SELECT FROM goals.runs WHERE run_id = $1 AND claim = $2 AND node_id = $3 AND state = 'running'";
+/// The node holds the run, and the run's task asked for a preview: a node cannot offer one on its own.
+const HOLDS_ON: &str = "SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    WHERE r.run_id = $1 AND r.claim = $2 AND r.node_id = $3 AND r.state = 'running'
+    AND (t.needs->'own'->>'preview')::boolean";
+const PREVIEW_ASKED: &str = "SELECT coalesce((needs->'own'->>'preview')::boolean, false) FROM goals.tasks WHERE task_id = $1";
 const RUNNING: &str = "SELECT run_id FROM goals.runs AS r
     JOIN unnest($1::uuid[], $2::uuid[]) AS o(run_id, claim) USING (run_id)
     WHERE r.claim = o.claim AND r.state = 'running'";
@@ -440,6 +444,11 @@ async fn running(tx: &Transaction<'_>, offers: &[(Uuid, Uuid)]) -> Result<Vec<Uu
         .iter()
         .map(|r| r.get(0))
         .collect())
+}
+
+/// Whether the person asked to look at the task's web result while its run runs.
+pub(super) async fn asked(tx: &Transaction<'_>, task: Uuid) -> Result<bool, StoreError> {
+    Ok(tx.query_one(PREVIEW_ASKED, &[&task]).await?.get(0))
 }
 
 async fn holds(app: &App, run: Uuid, claim: Uuid) -> Result<bool, Refusal> {
