@@ -10,6 +10,9 @@ pub(super) struct Options {
     pub(super) long_flags: &'static [&'static str],
     pub(super) short_values: &'static str,
     pub(super) short_flags: &'static str,
+    /// Long options that take the next word only when it names one of their settings (npm's and pnpm's `--color`,
+    /// "always" or Boolean), and are a flag alone otherwise.
+    pub(super) settings: &'static [(&'static str, &'static [&'static str])],
     /// Options after which the call only reports (help, version, a trial run) and changes or sends nothing.
     pub(super) no_action_long: &'static [&'static str],
     pub(super) no_action_short: &'static str,
@@ -41,7 +44,7 @@ impl Options {
     /// does not know, the next word may be its value, so it does not count.
     pub(super) fn only_reports(&self, words: &[String]) -> bool {
         let (mut value_next, mut unsure) = (false, false);
-        for word in words {
+        for (k, word) in words.iter().enumerate() {
             if std::mem::take(&mut value_next) {
                 continue;
             }
@@ -55,7 +58,7 @@ impl Options {
             if !std::mem::take(&mut unsure) && self.reports_only(word) {
                 return true;
             }
-            match self.takes_value(word) {
+            match self.takes_value_before(word, words.get(k + 1).map(String::as_str)) {
                 Some(true) => value_next = true,
                 Some(false) => {}
                 None => unsure = true,
@@ -90,6 +93,18 @@ impl Options {
             }
         }
         Some(false)
+    }
+
+    /// [`Self::takes_value`], knowing the word `next` after `word`: an option with settings takes it only when it
+    /// names one.
+    pub(super) fn takes_value_before(&self, word: &str, next: Option<&str>) -> Option<bool> {
+        let settings = word
+            .strip_prefix("--")
+            .and_then(|long| self.settings.iter().find(|(name, _)| *name == long));
+        match settings {
+            Some((_, values)) => Some(next.is_some_and(|v| values.contains(&v))),
+            None => self.takes_value(word),
+        }
     }
 }
 
@@ -126,6 +141,7 @@ static NONE: Options = Options {
     long_flags: &[],
     short_values: "",
     short_flags: "",
+    settings: &[],
     no_action_long: &[],
     no_action_short: "",
 };
@@ -176,6 +192,7 @@ static CURL: Options = Options {
     ],
     short_values: "ACDEFHKPQTUXYbcdemortuwxyz",
     short_flags: "#012346:BGIJLMNORSVZafghijklnpqsv",
+    settings: &[],
     no_action_long: &["help", "manual", "version"],
     no_action_short: "hMV",
 };
@@ -213,6 +230,7 @@ static WGET: Options = Options {
     ],
     short_values: "ABDIOPQRTUXaeilnotw",
     short_flags: "46EFHKLNSVbcdhkmpqrvx",
+    settings: &[],
     no_action_long: &["help", "version"],
     no_action_short: "hV",
 };
@@ -246,6 +264,7 @@ static RSYNC: Options = Options {
     ],
     short_values: "@BMTef",
     short_flags: "0468ACDEFHIJKLNOPRSUVWXabcdghiklmnopqrstuvxyz",
+    settings: &[],
     no_action_long: &["dry-run", "list-only", "only-write-batch", "help", "version"],
     no_action_short: "nV",
 };
@@ -260,6 +279,7 @@ static SCP: Options = Options {
     ],
     short_values: "DFJPSXcilo",
     short_flags: "346ABCORTpqrsv",
+    settings: &[],
     no_action_long: &[],
     no_action_short: "",
 };
@@ -300,6 +320,7 @@ static NPM: Options = Options {
     ],
     short_values: "CLcmw",
     short_flags: "?BDEHOPSadfghlnpqsvy",
+    settings: &[("color", &["always", "auto", "never", "true", "false"])],
     no_action_long: &["dry-run", "help", "usage", "version"],
     no_action_short: "?Hhv",
 };
@@ -344,6 +365,7 @@ static PNPM: Options = Options {
     ],
     short_values: "CF",
     short_flags: "hrvwy",
+    settings: &[("color", &["always", "auto", "never", "true", "false"])],
     no_action_long: &["dry-run", "help", "version"],
     no_action_short: "hv",
 };
@@ -358,6 +380,7 @@ static YARN: Options = Options {
     ],
     short_values: "",
     short_flags: "hv",
+    settings: &[],
     no_action_long: &["dry-run", "help", "version"],
     no_action_short: "hv",
 };
@@ -386,6 +409,7 @@ static BUN: Options = Options {
     ],
     short_values: "Fcdelpr",
     short_flags: "bhiv",
+    settings: &[],
     no_action_long: &["dry-run", "help", "version"],
     no_action_short: "hv",
 };
@@ -400,6 +424,7 @@ static CARGO: Options = Options {
     ],
     short_values: "CZ",
     short_flags: "Vhqv",
+    settings: &[],
     no_action_long: &["dry-run", "help", "version", "list"],
     no_action_short: "hnV",
 };
@@ -414,6 +439,7 @@ static POETRY: Options = Options {
     ],
     short_values: "CP",
     short_flags: "Vhnqv",
+    settings: &[],
     no_action_long: &["dry-run", "help", "version"],
     no_action_short: "hV",
 };
@@ -428,6 +454,7 @@ static DOCKER: Options = Options {
     ],
     short_values: "Hcl",
     short_flags: "Dhv",
+    settings: &[],
     no_action_long: &["help", "version"],
     no_action_short: "hv",
 };
@@ -445,6 +472,7 @@ static PODMAN: Options = Options {
     ],
     short_values: "Hc",
     short_flags: "Dhrv",
+    settings: &[],
     no_action_long: &["help", "version"],
     no_action_short: "hv",
 };
@@ -459,6 +487,7 @@ static GEM: Options = Options {
     ],
     short_values: "k",
     short_flags: "Vhqv",
+    settings: &[],
     no_action_long: &["help", "version"],
     no_action_short: "h",
 };
@@ -475,6 +504,7 @@ static TWINE: Options = Options {
     ],
     short_values: "cipru",
     short_flags: "hsv",
+    settings: &[],
     no_action_long: &["help", "version"],
     no_action_short: "h",
 };
@@ -489,6 +519,7 @@ static FLIT: Options = Options {
     ],
     short_values: "f",
     short_flags: "h",
+    settings: &[],
     no_action_long: &["help", "version"],
     no_action_short: "h",
 };
@@ -505,6 +536,7 @@ static HATCH: Options = Options {
     ],
     short_values: "aeopru",
     short_flags: "nqvy",
+    settings: &[],
     no_action_long: &["help", "version"],
     no_action_short: "",
 };
@@ -521,6 +553,7 @@ static AWS: Options = Options {
     ],
     short_values: "",
     short_flags: "",
+    settings: &[],
     no_action_long: &["dryrun", "dry-run", "help", "version"],
     no_action_short: "",
 };
@@ -536,6 +569,7 @@ static GCLOUD: Options = Options {
     ],
     short_values: "",
     short_flags: "hqv",
+    settings: &[],
     no_action_long: &["help", "version"],
     no_action_short: "h",
 };
@@ -550,6 +584,7 @@ static AZ: Options = Options {
     ],
     short_values: "o",
     short_flags: "h",
+    settings: &[],
     no_action_long: &["help"],
     no_action_short: "h",
 };
@@ -565,6 +600,7 @@ static DOCTL: Options = Options {
     ],
     short_values: "cotu",
     short_flags: "hv",
+    settings: &[],
     no_action_long: &["help"],
     no_action_short: "h",
 };
@@ -579,6 +615,7 @@ static GSUTIL: Options = Options {
     ],
     short_values: "hiou",
     short_flags: "?Ddmqv",
+    settings: &[],
     no_action_long: &["help", "version"],
     no_action_short: "",
 };

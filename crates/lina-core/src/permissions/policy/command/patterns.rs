@@ -277,16 +277,8 @@ fn publishes(program: &str, args: &str) -> bool {
     while let Some(word) = words.get(at) {
         at += 1;
         if word.starts_with('-') {
-            let takes = match word.as_str() {
-                // npm's and pnpm's `--color` is a flag alone ("always" or Boolean); it takes only a word that names a
-                // setting.
-                "--color" if matches!(program, "npm" | "pnpm") => {
-                    Some(words.get(at).is_some_and(|v| {
-                        ["always", "auto", "never", "true", "false"].contains(&v.as_str())
-                    }))
-                }
-                _ => options::of(program).takes_value(word),
-            };
+            let takes =
+                options::of(program).takes_value_before(word, words.get(at).map(String::as_str));
             at += usize::from(takes == Some(true));
             maybe_value = takes.is_none();
             continue;
