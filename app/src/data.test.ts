@@ -7,7 +7,7 @@ import type { Source } from "./data/source";
 import { readSse, SseParser, type SseFrame } from "./data/sse";
 import { LIST_ROUTES, SLOW_ROUTES, Store } from "./data/store";
 import { STORED_FORMAT, storedCopy, storedKey, type StoredCopy } from "./data/stored";
-import { AGENT_REPLY_DELTAS, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
+import { AGENT_REPLY_DELTAS, FIXTURE_REFERENCE, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { headerToken } from "./data/token";
 import { openGate, settle } from "./test/helpers";
 import { APP_BUILD, APP_VERSION } from "./version";
@@ -777,5 +777,57 @@ describe("SseParser, readSse and nextSeen", () => {
     expect(nextSeen(k, null, 20, true)).toBe(k);
     expect(nextSeen(k, "b", null, true)).toBe(k);
     expect(nextSeen(k, "a", 10, true)).toBe(k);
+  });
+});
+
+describe("pictures and references of the write field", () => {
+  test("HttpSource asks a message's picture and what @ names with the token header, and a picture it cannot show is a failure", async () => {
+    const created = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:talk-picture");
+    try {
+      const png = recordingFetch(() => new Response(new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }), { status: 200, headers: { "Content-Type": "image/png" } }));
+      const picture = await new HttpSource("web", { fetch: png.fetchImpl, token: () => "token-a" }).talkImage("ag-1", "msg/1", 1);
+      expect(picture).toMatchObject({ ok: true, url: "blob:talk-picture" });
+      expect(png.calls.map(({ url, headers, credentials }) => ({ url, headers, credentials }))).toEqual([{ url: `${BOARD_BASE}/agents/ag-1/talk/messages/msg%2F1/images/1`, headers: { Accept: "image/*", "X-Lina-Token": "token-a" }, credentials: "same-origin" }]);
+
+      const octet = recordingFetch(() => new Response(new Blob([new Uint8Array([1])]), { status: 200, headers: { "Content-Type": "application/octet-stream" } }));
+      expect((await new HttpSource("web", { fetch: octet.fetchImpl, token: () => "token-a" }).talkImage("ag-1", "m", 0)).ok).toBe(false);
+
+      const listed = recordingFetch(() => new Response(JSON.stringify({ files: [{ path: "docs/a b.md" }] }), { status: 200, headers: { "Content-Type": "application/json", ETag: '"t1"' } }));
+      const http = new HttpSource("web", { fetch: listed.fetchImpl, token: () => "token-a" });
+      expect(await http.talkReferences("ag-1", "a b&c")).toMatchObject({ kind: "data", data: { files: [{ path: "docs/a b.md" }] } });
+      await http.talkReferences("ag-1", "a b&c");
+      expect(listed.calls.map(({ url, headers }) => ({ url, headers }))).toEqual(Array(2).fill({ url: `${BOARD_BASE}/agents/ag-1/talk/references?q=a%20b%26c`, headers: { Accept: "application/json", "X-Lina-Token": "token-a" } }));
+    } finally { created.mockRestore(); }
+  });
+
+  test("the synthetic core keeps what was sent with text and parts, serves its pictures, lists work files and refuses over 20 MiB", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const source = new SyntheticSource({ attached: true });
+      const first = await source.agentTalkHistory("ag-1");
+      if (first.kind !== "data") throw new Error("no history");
+      const fixture = first.data.messages.find((m) => m.parts?.length);
+      expect(fixture).toMatchObject({ role: "user", text: expect.any(String), parts: [{ type: "image" }, { type: "reference", kind: "file", target: FIXTURE_REFERENCE }] });
+      expect(await source.talkImage("ag-1", fixture!.id, 0)).toMatchObject({ ok: true });
+      expect(await source.talkImage("ag-1", fixture!.id, 1)).toMatchObject({ ok: false, status: 404 });
+
+      expect(await source.talkReferences("ag-1", "RELEASE")).toMatchObject({ kind: "data", data: { files: [{ path: FIXTURE_REFERENCE }] } });
+      const all = await source.talkReferences("ag-1", "");
+      expect(all.kind === "data" ? all.data.files.length : 0).toBeGreaterThan(3);
+
+      const url = "data:image/png;base64,AAAA";
+      const sent = await source.agentTalk("ag-1", { parts: [{ type: "image", url }, { type: "reference", kind: "url", target: "https://example.com/a" }], after_this: false });
+      if (!sent.ok) throw new Error("refused");
+      const reading = (async () => { for await (const _event of sent.events) { /* drain */ } })();
+      await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 20);
+      await reading;
+      const after = await source.agentTalkHistory("ag-1");
+      const mine = after.kind === "data" ? after.data.messages.filter((m) => m.role === "user").at(-1) : undefined;
+      expect(mine).toMatchObject({ text: "", parts: [{ type: "image" }, { type: "reference", kind: "url", target: "https://example.com/a" }] });
+      expect(await source.talkImage("ag-1", mine!.id, 0)).toMatchObject({ ok: true, url });
+
+      const big = await source.agentTalk("ag-1", { parts: [{ type: "image", url: `data:image/png;base64,${"A".repeat(20 * 1024 * 1024)}` }], after_this: false });
+      expect(big).toMatchObject({ ok: false, status: 413, code: "image_too_large" });
+    } finally { vi.useRealTimers(); }
   });
 });

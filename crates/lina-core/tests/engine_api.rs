@@ -975,7 +975,7 @@ async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: 
     let ans_v: Value = serde_json::from_str(&text).unwrap();
     assert!(call == "call_clarify" && ans_v["asked"].is_string());
 
-    let user = json!({"role": "user", "content": "Book the room.", "state": "complete"});
+    let user = json!({"role": "user", "content": "Book the room.", "text": "Book the room.", "parts": [], "state": "complete"});
     let q_row = |state: &str, ans: Value, by: Value| {
         let q = json!({"options": ["Monday", "Friday"], "recommend": "Monday", "state": state, "answer": ans, "answered_by": by, "answered_at": null});
         json!({"role": "clarify", "content": "Which day?", "question": q})

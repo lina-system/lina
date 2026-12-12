@@ -12,11 +12,12 @@ use std::{
 use lina_core::{
     goals::{self, EndedBy, NewRun, RoutineChange, StartedBy, cron},
     permissions,
-    store::AgentId,
+    store::{AgentId, Store},
     talk,
 };
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::desk;
 use super::magpie_reads::{models, quotas, usage};
@@ -130,6 +131,24 @@ async fn run_row(core: &Core, row: &Row, answers: &mut Vec<Answer>) {
     }
 }
 
+/// An owner message that holds one picture, the way the row of a sent picture keeps it.
+async fn picture_message(store: &Store, conversation: Uuid, uid: &str) {
+    let native = json!({"parts": [
+        {"type": "text", "text": "A dot."},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGVsbG8="}},
+    ]});
+    let q = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, ts, native)
+        VALUES ($1, 'agent', 'alpha', $2, $2, 'user', 'agent', 'A dot.', 'x', now(), $3::text::jsonb)";
+    store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            tx.execute(q, &[&uid, &conversation.to_string(), &native.to_string()])
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_yet() {
     let (database, store) = setup_store("contract").await;
@@ -140,6 +159,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let open_todo = todo(&store, "alpha", Some(goal), "Which day suits you?").await;
     let reopen = todo(&store, "alpha", None, "Buy stamps").await;
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
+    let picture = "msg_picture_000001";
+    picture_message(&store, conv, picture).await;
     let water = plan(&store, garden, &[task("Water them", None)]).await[0];
     seq! {
         todo(&store, "alpha", Some(packed), "Which bag?").await;
@@ -257,6 +278,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "POST /goals/items/{item_id}/talk" => with(format!("/goals/items/{g}/talk"), hi.clone()), with(format!("/goals/items/{z}/talk"), hi);
         "talk" "GET /goals/items/{item_id}/talk" => to(format!("/goals/items/{g}/talk")), to(format!("/goals/items/{z}/talk"));
         "talk" "POST /agents/{agent}/talk/stop" => to("/agents/alpha/talk/stop");
+        "talk" "GET /agents/{agent}/talk/messages/{message}/images/{position}" => to(format!("/agents/alpha/talk/messages/{picture}/images/0")), to(format!("/agents/alpha/talk/messages/{picture}/images/1"));
+        "talk" "GET /agents/{agent}/talk/references" => to("/agents/alpha/talk/references?q=notes"), to("/agents/nobody/talk/references");
         "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
         "work" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");
         "work" "GET /goals/items/{id}" => to(format!("/goals/items/{g}")), to(format!("/goals/items/{z}"));
