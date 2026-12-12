@@ -176,7 +176,7 @@ export interface components {
             data: {
                 agent: string;
                 /** @enum {string} */
-                delivery?: "steered" | "queued";
+                delivery?: "steered" | "queued" | "duplicate";
                 message_id?: components["schemas"]["SentMessageId"];
                 session_id: string;
             };
@@ -401,6 +401,11 @@ export interface components {
         TalkRequest: {
             /** @default false */
             after_this: boolean;
+            /**
+             * Format: uuid
+             * @description A UUID the client makes for this message, once, and sends again unchanged when it retries after no answer. A request whose id the core already took for this agent posts nothing: it answers 200 with talk.started carrying the first request's message_id and delivery duplicate, then done, and the client reads the outcome from the history. A request with no id is a new message each time. An id that is not a UUID is refused with 400 invalid_talk_body. An id that already names a turn or a message of something else is refused with 409 id_in_use, and nothing is stored.
+             */
+            id?: string;
             /** @description At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent. */
             parts: components["schemas"]["TalkPart"][];
         };
@@ -527,6 +532,7 @@ export interface operations {
             };
             400: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             413: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             502: components["responses"]["ErrorResponse"];
@@ -678,6 +684,7 @@ export interface operations {
             };
             400: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             413: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             502: components["responses"]["ErrorResponse"];

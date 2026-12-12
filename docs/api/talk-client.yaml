@@ -8,7 +8,7 @@ paths:
       operationId: talkWithItemAgent
       parameters: [{$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TalkRequest'}}}}
-      responses: {'200': {content: {text/event-stream: {schema: {$ref: '#/components/schemas/AgentTalkEvent'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '413': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '502': {$ref: '#/components/responses/ErrorResponse'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+      responses: {'200': {content: {text/event-stream: {schema: {$ref: '#/components/schemas/AgentTalkEvent'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '413': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '502': {$ref: '#/components/responses/ErrorResponse'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
     get: {operationId: itemTalkHistory, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/AgentTalkHistory'}}}}, '404': {$ref: '#/components/responses/ErrorResponse'}}}
   /agents/{agent}/talk:
     parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
@@ -16,7 +16,7 @@ paths:
       operationId: talkWithAgent
       parameters: [{$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TalkRequest'}}}}
-      responses: {'200': {content: {text/event-stream: {schema: {$ref: '#/components/schemas/AgentTalkEvent'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '413': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '502': {$ref: '#/components/responses/ErrorResponse'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+      responses: {'200': {content: {text/event-stream: {schema: {$ref: '#/components/schemas/AgentTalkEvent'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '413': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '502': {$ref: '#/components/responses/ErrorResponse'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
     get: {operationId: agentTalkHistory, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/AgentTalkHistory'}}}}, '404': {$ref: '#/components/responses/ErrorResponse'}}}
   /talk/files:
     post:
@@ -55,7 +55,7 @@ components:
   responses:
     ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
-    TalkRequest: {type: object, additionalProperties: false, required: [parts], properties: {parts: {type: array, minItems: 1, items: {$ref: '#/components/schemas/TalkPart'}, description: 'At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent.'}, after_this: {type: boolean, default: false}}}
+    TalkRequest: {type: object, additionalProperties: false, required: [parts], properties: {parts: {type: array, minItems: 1, items: {$ref: '#/components/schemas/TalkPart'}, description: 'At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent.'}, after_this: {type: boolean, default: false}, id: {type: string, format: uuid, description: 'A UUID the client makes for this message, once, and sends again unchanged when it retries after no answer. A request whose id the core already took for this agent posts nothing: it answers 200 with talk.started carrying the first request''s message_id and delivery duplicate, then done, and the client reads the outcome from the history. A request with no id is a new message each time. An id that is not a UUID is refused with 400 invalid_talk_body. An id that already names a turn or a message of something else is refused with 409 id_in_use, and nothing is stored.'}}}
     TalkPart:
       oneOf: [{$ref: '#/components/schemas/TalkText'}, {$ref: '#/components/schemas/TalkImage'}, {$ref: '#/components/schemas/TalkScreenCapture'}, {$ref: '#/components/schemas/TalkFile'}, {$ref: '#/components/schemas/TalkReference'}, {$ref: '#/components/schemas/TalkForwarded'}]
       discriminator: {propertyName: type, mapping: {text: '#/components/schemas/TalkText', image: '#/components/schemas/TalkImage', screen_capture: '#/components/schemas/TalkScreenCapture', file: '#/components/schemas/TalkFile', reference: '#/components/schemas/TalkReference', forwarded: '#/components/schemas/TalkForwarded'}}
@@ -78,7 +78,7 @@ components:
     AgentTalkStartedEvent:
       type: object
       required: [event, data]
-      properties: {event: {type: string, enum: [talk.started]}, data: {type: object, required: [agent, session_id], additionalProperties: false, properties: {agent: {type: string}, session_id: {type: string}, message_id: {$ref: '#/components/schemas/SentMessageId'}, delivery: {type: string, enum: [steered, queued]}}}}
+      properties: {event: {type: string, enum: [talk.started]}, data: {type: object, required: [agent, session_id], additionalProperties: false, properties: {agent: {type: string}, session_id: {type: string}, message_id: {$ref: '#/components/schemas/SentMessageId'}, delivery: {type: string, enum: [steered, queued, duplicate]}}}}
     AgentTalkHistory:
       type: object
       required: [agent, session_id, messages]
