@@ -1,5 +1,6 @@
 //! The pull request the core opens for the branch a code run pushed (lina#649) and the checks it runs against the
-//! pushed head. The result of the checks ends the run's `checking`: all green proves it, the first red one rejects it.
+//! pushed head. The checks say the branch is there and merges, not that the task is done: a red one rejects the run, and
+//! a run they pass waits for the goal session's verdict.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -102,7 +103,8 @@ async fn merges(work: &Work) -> Result<Option<String>, ForgeError> {
     }
 }
 
-/// Fetches the base and the branch, whichever the forge holds, into a scratch repository and runs the checks.
+/// Fetches the base and the branch, whichever the forge holds, into a scratch repository and runs the checks. Returns
+/// them with the name of the red one, if any.
 async fn hooks(
     forge: &Git,
     repo: &str,
@@ -110,7 +112,7 @@ async fn hooks(
     branch: &str,
     run: &CodeRun,
     base: &str,
-) -> Result<(Vec<Checked>, Found), ForgeError> {
+) -> Result<(Vec<Checked>, Option<&'static str>), ForgeError> {
     let scratch = ScratchDir::new(&forge.scratch).await?;
     git(&scratch.0, &["init", "--quiet", "--bare", "repo"]).await?;
     let dir = scratch.0.join("repo");
@@ -137,11 +139,10 @@ async fn hooks(
         let red = !checked.passed;
         checks.push(checked);
         if red {
-            let found = Found::Rejected(format!("required check red: {}", hook.name()));
-            return Ok((checks, found));
+            return Ok((checks, Some(hook.name())));
         }
     }
-    Ok((checks, Found::Proven))
+    Ok((checks, None))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -162,10 +163,16 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
         .clone()
         .or_else(|| listed.default.clone())
         .ok_or(Unsettled::NoBase)?;
-    let text = run.result.as_deref().and_then(RunResult::parse);
-    let (checks, found) = match verify::settled(&run.cause, run.exit_code, text) {
-        Err(found) => (Vec::new(), found),
-        Ok(_) => hooks(forge, repo, &listed, &branch, run, &base).await?,
+    // The checks run whatever the run reported, so a run that waits for a verdict has them to be judged by.
+    let (checks, red) = hooks(forge, repo, &listed, &branch, run, &base).await?;
+    let report = run.result.as_deref().and_then(RunResult::parse);
+    let found = match (verify::settled(&run.cause, run.exit_code, report), red) {
+        (Err(found), _) => found,
+        (Ok(_), Some(name)) => Found::Rejected(format!("required check red: {name}")),
+        (Ok(_), None) => Found::Unverified(format!(
+            "{}: the pushed branch passed its checks and needs review",
+            run.cause
+        )),
     };
     let opened = Opened {
         repo,
@@ -182,7 +189,7 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
 }
 
 /// Opens a pull request for each ended code run on a repository of the forge that is an area's, and ends the run's
-/// check by the checks of its head. A run of any other repository stays as it is. A failure is no verdict: nothing is
+/// check by what it reported and the checks of its head. A run of any other repository stays as it is. A failure is no verdict: nothing is
 /// recorded and the next pass tries again, and `failed` keeps what each run's last pass said so a message is told once.
 pub async fn drive(store: &Store, forge: &Git, failed: &mut HashMap<RunId, String>) {
     let (runs, areas) = shared_or(store, async |tx| {

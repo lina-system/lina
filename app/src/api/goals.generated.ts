@@ -733,7 +733,7 @@ export interface components {
             at: number;
             by: components["schemas"]["PullRequestReviewer"];
             head: components["schemas"]["CommitId"];
-            note: string | null;
+            note: string;
             /** Format: uuid */
             run: string;
             /** @enum {string} */

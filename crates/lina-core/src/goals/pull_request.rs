@@ -8,10 +8,12 @@ use uuid::Uuid;
 use super::{Check, RunId, TaskId, lock, query_map, run_check};
 use crate::store::{StoreError, Transaction};
 
+/// Only a full commit id counts as a pushed head: anything else is no commit the checks could be kept with.
 const CODE_CHECKING: &str =
     "SELECT r.run_id, t.task_id, t.repo, t.base, r.head, r.cause, r.exit_code, r.result
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
-    WHERE r.state = 'checking' AND t.kind = 'code' AND r.head IS NOT NULL ORDER BY r.state_at";
+    WHERE r.state = 'checking' AND t.kind = 'code' AND r.head ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
+    ORDER BY r.state_at";
 /// The run must still be waiting for this verdict on this head: a verdict worked out before the run was stopped, taken
 /// over or ended again never lands.
 const STILL_CHECKING: &str = "SELECT task_id FROM goals.runs
@@ -33,8 +35,7 @@ const CHECKS: &str =
 const RUNS: &str = "SELECT run_id, head FROM goals.runs WHERE pull_request = $1 ORDER BY state_at";
 /// A review is the verdict of a run that was checked on this pull request, so it stays with the pull request it was
 /// given on whatever branch the task pushes to later.
-const REVIEWS: &str = "SELECT run_id, head, verified_by, state,
-        CASE WHEN state = 'proven' THEN NULL ELSE cause END, floor(extract(epoch FROM state_at))::bigint
+const REVIEWS: &str = "SELECT run_id, head, verified_by, state, cause, floor(extract(epoch FROM state_at))::bigint
     FROM goals.runs
     WHERE pull_request = $1 AND state IN ('proven', 'accepted', 'rejected') AND verified_by IS NOT NULL
     ORDER BY state_at";
@@ -172,7 +173,7 @@ pub struct Review {
     pub by: Reviewer,
     pub approved: bool,
     /// Why the verdict was given; none for a run the core proved, whose cause only says how it ended.
-    pub note: Option<String>,
+    pub note: String,
     pub at: i64,
 }
 

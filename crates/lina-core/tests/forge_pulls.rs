@@ -16,7 +16,7 @@ use lina_core::forge::sync::OutsideSync;
 use lina_core::forge::{Git, pulls};
 use lina_core::goals::{
     self, Check, Checked, End, GoalId, NewRun, NewTask, Opened, PullRequest, Reviewer, RunId,
-    StartedBy, TaskId, TaskKind,
+    StartedBy, TaskId, TaskKind, Verdict,
 };
 use lina_core::nodes::{self, MachineId};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
@@ -31,6 +31,8 @@ use uuid::Uuid;
 const RESULT: &str =
     "result: done\nstands: It is written.\nnext: Read the files.\n\nSee the branch.";
 const LINK: &str = "/forge/pulls/";
+const REVIEW: &str = "exit: the pushed branch passed its checks and needs review";
+const ACCEPTED: &str = "it is changed";
 
 fn folder(name: &str) -> PathBuf {
     let f = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("pulls-{name}"));
@@ -255,6 +257,15 @@ impl Ctx {
         pulls::drive(&self.store, &self.forge, &mut self.failed).await;
     }
 
+    /// The goal's agent accepts the run that waits for its verdict.
+    async fn accept(&self, run: RunId) {
+        let by = AgentId::new("alpha");
+        let accepted = self
+            .shared(async |tx| goals::run_verdict(tx, run, &by, Verdict::Accepted, ACCEPTED).await)
+            .await;
+        assert!(accepted);
+    }
+
     async fn seen(&self, run: RunId) -> Seen {
         let q = "SELECT state, cause, pull_request FROM goals.runs WHERE run_id = $1";
         self.shared(async |tx| {
@@ -294,8 +305,12 @@ async fn a_code_run_on_a_forge_area_repository_becomes_one_pull_request() {
     c.drive().await;
 
     let seen = c.seen(run).await;
-    assert_eq!(seen.state, "proven");
-    let pr = c.pull_request(&seen.pull_request.unwrap()).await;
+    assert_eq!(
+        (seen.state.as_str(), seen.cause.as_str()),
+        ("unverified", REVIEW)
+    );
+    let link = seen.pull_request.unwrap();
+    let pr = c.pull_request(&link).await;
     assert_eq!(
         (
             pr.repo.as_str(),
@@ -313,10 +328,16 @@ async fn a_code_run_on_a_forge_area_repository_becomes_one_pull_request() {
     let green = |name| (run, name, head.as_str(), true);
     assert_eq!(checks, [green("pushed"), green("changes"), green("merges")]);
     assert!(pr.checks.iter().all(|k| k.detail.is_none()));
+    // Passing the checks is no verdict: the review is the goal session's.
+    assert!(pr.reviews.is_empty());
+
+    c.accept(run).await;
+
+    let pr = c.pull_request(&link).await;
     assert_eq!(pr.reviews.len(), 1);
     let review = &pr.reviews[0];
-    assert!(review.approved && matches!(review.by, Reviewer::Core));
-    assert_eq!(review.note, None);
+    assert!(review.approved && matches!(&review.by, Reviewer::Agent(name) if name == "alpha"));
+    assert_eq!(review.note, ACCEPTED);
     assert_eq!((review.run, review.head.as_str()), (run, head.as_str()));
     assert_eq!(c.count("pull_requests").await, 1);
 }
@@ -331,7 +352,8 @@ async fn a_task_that_names_its_repository_by_folder_is_the_same_place_as_the_for
 
     c.drive().await;
 
-    assert_eq!(c.seen(run).await.state, "proven");
+    let seen = c.seen(run).await;
+    assert!(seen.state == "unverified" && seen.pull_request.is_some());
 }
 
 #[tokio::test]
@@ -373,8 +395,9 @@ async fn a_conflicting_branch_is_rejected_and_its_fixed_retry_keeps_the_old_resu
     c.drive().await;
 
     let seen = c.seen(second).await;
-    assert_eq!(seen.state, "proven");
+    assert_eq!(seen.state, "unverified");
     assert_eq!(seen.pull_request.as_deref(), Some(link.as_str()));
+    c.accept(second).await;
     let pr = c.pull_request(&link).await;
     assert_eq!(pr.head, head_two);
     let by_run = |run: RunId| -> Vec<_> {
@@ -412,8 +435,8 @@ async fn a_conflicting_branch_is_rejected_and_its_fixed_retry_keeps_the_old_resu
             (second, head_two.as_str(), true)
         ]
     );
-    let notes: Vec<_> = pr.reviews.iter().map(|r| r.note.as_deref()).collect();
-    assert_eq!(notes, [Some("required check red: merges"), None]);
+    let notes: Vec<_> = pr.reviews.iter().map(|r| r.note.as_str()).collect();
+    assert_eq!(notes, ["required check red: merges", ACCEPTED]);
     let runs: Vec<_> = pr.runs.iter().map(|r| (r.run, r.head.as_str())).collect();
     assert_eq!(
         runs,
@@ -451,9 +474,10 @@ async fn two_runs_that_end_on_one_commit_keep_their_results_apart() {
     let (one, two) = (c.seen(first).await, c.seen(second).await);
     assert_eq!(
         (one.state.as_str(), two.state.as_str()),
-        ("rejected", "proven")
+        ("rejected", "unverified")
     );
     assert_eq!(one.pull_request, two.pull_request);
+    c.accept(second).await;
     let pr = c.pull_request(&two.pull_request.unwrap()).await;
     let results = |run: RunId| -> Vec<_> {
         pr.checks
@@ -508,7 +532,7 @@ async fn a_reported_head_the_branch_does_not_hold_is_rejected_as_not_pushed() {
 }
 
 #[tokio::test]
-async fn a_run_with_no_result_file_waits_for_a_verdict_with_its_pull_request_and_no_checks() {
+async fn a_run_with_no_result_file_waits_for_a_verdict_and_keeps_the_checks_of_its_head() {
     let mut c = Ctx::setup("unverified").await;
     let task = c.code_task(&c.repo_url("album"), None).await;
     let branch = format!("lina/{}", task.0);
@@ -523,10 +547,65 @@ async fn a_run_with_no_result_file_waits_for_a_verdict_with_its_pull_request_and
         ("unverified", "exit: RESULT.md is missing or does not parse")
     );
     let pr = c.pull_request(&seen.pull_request.unwrap()).await;
-    assert!(pr.checks.is_empty() && pr.reviews.is_empty());
+    let checks: Vec<_> = pr
+        .checks
+        .iter()
+        .map(|k| (k.run, k.name.as_str(), k.head.as_str(), k.passed))
+        .collect();
+    let green = |name| (run, name, head.as_str(), true);
+    assert_eq!(checks, [green("pushed"), green("changes"), green("merges")]);
+    assert!(pr.reviews.is_empty());
     let runs: Vec<_> = pr.runs.iter().map(|r| (r.run, r.head.as_str())).collect();
     assert_eq!(runs, [(run, head.as_str())]);
-    assert_eq!(c.count("pull_request_checks").await, 0);
+}
+
+#[tokio::test]
+async fn what_the_run_reported_comes_before_a_red_check_and_the_red_check_is_kept() {
+    let mut c = Ctx::setup("unreported").await;
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    c.push_branch("origin/main", &format!("lina/{}", task.0), "b.txt", "two\n");
+    let reported = "0123456789abcdef0123456789abcdef01234567";
+    let run = c.run_ended(task, reported, None).await;
+
+    c.drive().await;
+
+    let seen = c.seen(run).await;
+    assert_eq!(
+        (seen.state.as_str(), seen.cause.as_str()),
+        ("unverified", "exit: RESULT.md is missing or does not parse")
+    );
+    let pr = c.pull_request(&seen.pull_request.unwrap()).await;
+    let checks: Vec<_> = pr
+        .checks
+        .iter()
+        .map(|k| (k.name.as_str(), k.passed))
+        .collect();
+    assert_eq!(checks, [("pushed", false)]);
+}
+
+#[tokio::test]
+async fn a_head_that_is_not_a_full_lowercase_commit_id_is_left_alone() {
+    let mut c = Ctx::setup("heads").await;
+    for head in ["0123456789ABCDEF0123456789ABCDEF01234567", "0123abcd"] {
+        let task = c.code_task(&c.repo_url("album"), None).await;
+        let run = c.run_ended(task, head, Some(RESULT)).await;
+
+        c.drive().await;
+
+        let seen = c.seen(run).await;
+        assert_eq!(
+            (seen.state.as_str(), seen.pull_request),
+            ("checking", None),
+            "{head}"
+        );
+    }
+    assert_eq!(
+        (
+            c.count("pull_requests").await,
+            c.count("pull_request_checks").await
+        ),
+        (0, 0)
+    );
 }
 
 #[tokio::test]
@@ -568,7 +647,7 @@ async fn a_verdict_that_arrives_late_changes_nothing() {
 
     c.drive().await;
     let done = c.seen(run).await;
-    assert_eq!(done.state, "proven");
+    assert_eq!(done.state, "unverified");
     let (requests, checks) = (
         c.count("pull_requests").await,
         c.count("pull_request_checks").await,
@@ -742,15 +821,14 @@ async fn the_core_opens_the_pull_request_by_itself_and_serves_it_and_the_branche
         &["--forge", &forge_url(&c.forge_dir)],
     );
     let base = core.agents.strip_suffix("/agents").unwrap().to_owned();
-    until("the core did not prove the run", async || {
-        c.seen(run).await.state == "proven"
+    until("the core did not check the run", async || {
+        c.seen(run).await.state == "unverified"
     })
     .await;
     let link = c.seen(run).await.pull_request.unwrap();
     let id = pull_request_id(&link);
 
     let (status, body) = get(&base, &link, true).await;
-    eprintln!("{}", serde_json::to_string_pretty(&body).unwrap());
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["id"], id.to_string());
     assert_eq!(
@@ -767,11 +845,15 @@ async fn the_core_opens_the_pull_request_by_itself_and_serves_it_and_the_branche
         serde_json::json!({"run": run.0, "head": head})
     );
     assert_eq!(body["checks"].as_array().unwrap().len(), 3);
+    assert_eq!(body["reviews"], serde_json::json!([]));
+    c.accept(run).await;
+    let (_, body) = get(&base, &link, true).await;
+    eprintln!("{}", serde_json::to_string_pretty(&body).unwrap());
     assert_eq!(body["reviews"][0]["verdict"], "approved");
-    assert_eq!(body["reviews"][0]["note"], Value::Null);
+    assert_eq!(body["reviews"][0]["note"], ACCEPTED);
     assert_eq!(
         body["reviews"][0]["by"],
-        serde_json::json!({"kind": "core"})
+        serde_json::json!({"kind": "agent", "name": "alpha"})
     );
 
     // The route takes nothing from the caller but the id.
@@ -817,7 +899,10 @@ async fn the_core_opens_the_pull_request_by_itself_and_serves_it_and_the_branche
 fn bare(dir: &Path, repo: &str) {
     fs::create_dir_all(dir).unwrap();
     let name = format!("{repo}.git");
-    git(dir, &["init", "--quiet", "--bare", "--initial-branch=main", &name]);
+    git(
+        dir,
+        &["init", "--quiet", "--bare", "--initial-branch=main", &name],
+    );
 }
 
 /// A clone of `host`'s repository under `root`, to push to it from.
@@ -873,8 +958,19 @@ fn the_forge_is_copied_nowhere_unless_the_address_and_the_repositories_are_both_
 fn serve_refuses_an_outside_address_with_no_repositories_and_does_not_repeat_it() {
     let address = "https://someone:synthetic-sign-in@git.example.com/{repo}.git";
     let out = Command::new(env!("CARGO_BIN_EXE_lina-core"))
-        .args(["serve", "--listen", "127.0.0.1:0", "--engine", "lina-engine"])
-        .args(["--forge", "file:///nowhere/{repo}.git", "--forge-sync", address])
+        .args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--engine",
+            "lina-engine",
+        ])
+        .args([
+            "--forge",
+            "file:///nowhere/{repo}.git",
+            "--forge-sync",
+            address,
+        ])
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
@@ -918,7 +1014,10 @@ async fn the_branches_of_a_named_repository_go_outside_and_a_branch_moved_there_
     let theirs = clone_of(&root, &outside, "album", "theirs");
     git(&theirs, &["reset", "--quiet", "--hard", "origin/main"]);
     let outside_main = push(&theirs, "main", "d.txt", "made outside\n");
-    git(&album, &["checkout", "--quiet", "-B", "main", "origin/main"]);
+    git(
+        &album,
+        &["checkout", "--quiet", "-B", "main", "origin/main"],
+    );
     push(&album, "main", "e.txt", "made inside\n");
     sync.drive(&forge).await;
     assert_eq!(tip(&outside, "album", "main"), Some(outside_main));
