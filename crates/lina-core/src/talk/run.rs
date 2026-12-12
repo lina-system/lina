@@ -1007,6 +1007,8 @@ impl<'a> Conversing<'a, '_> {
                         self.stream.line(&line, &host.tools);
                         if let Some(tool) = self.tally(&line) && course == Course::Running {
                             self.repeated = Some(repeats::failure(&tool));
+                            // The engine goes on to its next model request until it reads the stop (see `shut`).
+                            self.handle.hold();
                             self.stop_turn(&mut length, &mut course);
                         }
                         self.keep_reads(host, &line).await;
@@ -1112,9 +1114,12 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    /// The refusal goes first: a stop sent before it would cancel the engine's wait for it.
+    /// A turn the repeats end gets `hold` first, then the refusal, then `stop`. The refusal goes before the stop,
+    /// which would cancel the engine's wait for it, and the engine may start its next model request once it has
+    /// the refusal, before it reads the stop: the hold is what that request waits at.
     fn shut(&mut self, answer: Answer, ends: bool, length: &mut Length<'_>, course: &mut Course) {
         if ends {
+            self.handle.hold();
             self.answer(answer);
             self.stop_turn(length, course);
         } else {
