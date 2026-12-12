@@ -28,9 +28,9 @@ Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Each 
 | `rewrite` | `from`, `lines`, `size` | Replace lines `[from..]` cleanly with byte-size check. |
 | `tool_call` | `id`, `call`, `tool`, `arguments` | Run host tool; core responds with `tool_result`. |
 | `ask` | `id`, `call`, `tool`, `arguments`, `tier` (`read\|write\|exec`), `targets?`, `server?` | Gate an engine or MCP tool call; core responds with `verdict`. |
-| `mask` | `id`, `texts`, optional `quote` (`source`, `count`) | Redact engine tool output texts before model sees them (`masked`). With `quote`, the first `count` texts are outside text (a web page, a search result, an MCP tool's answer) and come back inside the core's quoted `<external-data>` block, every line marked (lina#575). |
+| `mask` | `id`, `texts`, optional `quote` (`source`, `count`), `files?` | Redact engine tool output texts before model sees them (`masked`). With `quote`, the first `count` texts are outside text (a web page, a search result, an MCP tool's answer) and come back inside the core's quoted `<external-data>` block, every line marked (lina#575). `files` are the absolute paths the texts came from (a read's file, the files a search shows); the core reads each itself and masks the lines of its private key blocks (lina#297). |
 | `piece` | `answer` (assistant timestamp ms), `text` | Streaming text delta (`"\n"` between text blocks). |
-| `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed` | Model call usage/timing for every completed, stopped, or failed assistant call. |
+| `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed`, `subagent?` (`true`) | Model call usage/timing for every completed, stopped, or failed assistant call, including each request of a subagent the `task` tool starts (`subagent: true`, no `first_token_ms`). |
 | `read` | `tool`, `call`, `kind` (`file\|web_page\|tool_result`), `source`, (`text` or `sha256`+`bytes`) | File/page/MCP/web_search ground record (`<= 8 MiB` inline text, larger digested). The first one that is not a `file` marks the turn: `talk.turns.outside_tool` and `outside_call` (lina#575). |
 | `settled` | `says`, `outcome` (`completed\|stopped\|failed`), `error?` (`message`, `status?`, `retry_after_ms?`, `model_call?`, `images?`) | Turn finished; reconciles counted `say`/`retry` frames. |
 | `held` | none | Paused cleanly before next top-level model request after `hold`. |
@@ -52,6 +52,8 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"held"}
 {"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
 ```
+
+A subagent's requests are recorded like the session's own: one `public.model_calls` row per `usage` frame, with the turn's model, tied to the turn that started the subagent. A subagent runs at the turn's model and effort, so the row needs no effort of its own. A `usage` frame with `subagent: true` writes that row and nothing else: it does not change the usage stored with the turn, which the next turn's compaction trigger reads, it does not feed the retry state, and it does not count toward the conversation's length.
 
 ### Frames the core sends
 
@@ -107,7 +109,7 @@ Every client sends the owner's input in one shape, and the core turns it into th
 - **Reaping and errors.** Closing stdin lets a healthy engine exit within stop grace before the core kills its entire process group (`SIGTERM`/`SIGINT` kills all live engines). Protocol/process errors: `malformed`, `unknown_frame`, `version`, `out_of_order`, `no_hello` (60s), `exited`, `unsettled` (5s), `engine`, `size`, `reopened`, `store`.
 - **Working folder.** The engine runs in its agent's folder, or else in `LINA_HOME/work/<conversation>` ([permissions.md](permissions.md#where-a-terminal-starts)), never in `LINA_ENGINE_HOME`.
 - **`lina` entry.** `engine/lina/bin.ts` bypasses the interactive CLI/TUI and requires `LINA_ENGINE_HOME` plus the `lina` subcommand. Every non-read/non-noop tool call emits `ask` before running; shell tools inherit `tool_limit`; relative `file_path` resolves under the working directory or `TMPDIR` without expanding `~`.
-- **Turns, goals, and plain subagents.** Conversation and routine turns replay `talk.session_lines`, support mid-turn `now` steering and queued `after` messages, and retry transient gateway errors (`429`/5xx). Goal wakes open empty sessions with a fresh `[LINA goal]` digest. Plain subagents run on `lina-engine` with the `artifact` tool plus read-only engine tools and renew their run lease until finished.
+- **Turns, goals, and plain subagents.** Conversation and routine turns replay `talk.session_lines`, support mid-turn `now` steering and queued `after` messages, and retry transient gateway errors (`429`/5xx). Goal wakes open empty sessions with a fresh `[LINA goal]` digest. Plain subagents run on `lina-engine` with the `artifact` tool plus read-only engine tools and renew their run lease until finished. A subagent the engine starts with the `task` tool keeps its session and its answer in memory: the engine writes no file for either, and the core keeps what it answered as the masked `task` result line of the session that started it. A long answer is not shortened to a preview with a pointer to a file: it reaches that session in the result itself, cut only at the engine's output cap of 500 KB or 5000 lines, where the result keeps the end of the answer and says the start is missing.
 - **No provider sign-in or silent startup requests.** Models arrive only via `open` pointing at the configured Magpie gateway. `engine/lina/checks/provider-login.ts`, `engine/lina/test/no-provider-login.test.ts`, and `engine/lina/test/startup-requests.test.ts` enforce zero OAuth login paths, zero stored provider tokens, and zero pre-call outbound requests.
 
 ## Cut over a database
