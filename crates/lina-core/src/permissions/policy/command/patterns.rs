@@ -60,9 +60,13 @@ enum Kind {
     UploadSecret,
     /// As `Plain`, on the text with each declared secret hidden, so a declared secret is not what the shell brings in.
     DeclaredHidden,
+    /// As `Plain`, unless the command the match is in (up to its separators) carries `--dry-run`.
+    UnlessDryRun,
 }
 
-use Kind::{DeclaredHidden, DeleteWithoutWhere, Plain, ProseMasked, QuoteMasked, UploadSecret};
+use Kind::{
+    DeclaredHidden, DeleteWithoutWhere, Plain, ProseMasked, QuoteMasked, UnlessDryRun, UploadSecret,
+};
 
 #[rustfmt::skip]
 const HARDLINE: &[(Kind, &str, &str)] = &[
@@ -126,9 +130,10 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     // backtick or a variable. A declared secret is hidden before the rules run, so a sign-in with one passes; data
     // written in the command itself passes too, as do `--data-raw` and `--form-string`, which curl sends as written. A
     // data option reads a file only when its value starts with `@`; only a form option reads `name=@file` and `name=<file`.
-    // Single quotes expand nothing.
-    (DeclaredHidden, r#"%CMDPOS%(?:\S*/)?(?:curl|wget)\b[^;|&\n]*[^\S\n](?:(?-i:-[a-zA-Z]*[TK])(?:\s|$)|--upload-file\b|--post-file\b|--body-file\b|--config\b|--variable[\s=]+["']?(?:\x25|[^\s"'=]*@)|--data-urlencode[\s=]+["']?[^\s"'=]*@|(?:(?-i:-H)|--header)[\s=]*["']?@|(?:(?-i:-[a-zA-Z]*d)[\s=]*|(?:--data(?:-binary|-ascii)?|--json)[\s=]+)["']?@|(?:(?-i:-[a-zA-Z]*F)[\s=]*|--form[\s=]+)["']?(?:@|[^\s"'=]*=[@<])|%UPLOAD_FLAG%[\s=]*(?:"[^"]*[$`]|[^\s"']*[$`]))"#, "send content of this machine to an address", "data_send"),
-    (Plain, r"%CMDPOS%(?:\S*/)?(?:npm|pnpm|yarn|bun)\s+%PKG_OPTS%(?:npm\s+)?publish\b|%CMDPOS%(?:cargo|poetry|flit|hatch)\s+%PKG_OPTS%publish\b|%CMDPOS%twine\s+upload\b|%CMDPOS%gem\s+push\b|%CMDPOS%(?:docker|podman)\s+%PKG_OPTS%(?:image\s+)?push\b", "publish a package", "package_publish"),
+    // Single quotes expand nothing. wget has options of its own: its `-T` is a timeout and `-K` keeps a backup.
+    (DeclaredHidden, r#"%CMDPOS%(?:\S*/)?(?:wget\b[^;|&\n]*[^\S\n](?:--post-file\b|--body-file\b|--(?:post|body)-data[\s=]*(?:"[^"]*[$`]|[^\s"']*[$`]))|curl\b[^;|&\n]*[^\S\n](?:(?-i:-[a-zA-Z]*[TK])(?:\s|$)|--upload-file\b|--config\b|--variable[\s=]+["']?(?:\x25|[^\s"'=]*@)|--data-urlencode[\s=]+["']?[^\s"'=]*@|(?:(?-i:-H)|--header)[\s=]*["']?@|(?:(?-i:-[a-zA-Z]*d)[\s=]*|(?:--data(?:-binary|-ascii)?|--json)[\s=]+)["']?@|(?:(?-i:-[a-zA-Z]*F)[\s=]*|--form[\s=]+)["']?(?:@|[^\s"'=]*=[@<])|%UPLOAD_FLAG%[\s=]*(?:"[^"]*[$`]|[^\s"']*[$`])))"#, "send content of this machine to an address", "data_send"),
+    // A dry run in the same command only reports what it would publish.
+    (UnlessDryRun, r"%CMDPOS%(?:\S*/)?(?:npm|pnpm|yarn|bun)\s+%PKG_OPTS%(?:npm\s+)?publish\b|%CMDPOS%(?:cargo|poetry|flit|hatch)\s+%PKG_OPTS%publish\b|%CMDPOS%twine\s+upload\b|%CMDPOS%gem\s+push\b|%CMDPOS%(?:docker|podman)\s+%PKG_OPTS%(?:image\s+)?push\b", "publish a package", "package_publish"),
     // The last operand is on another machine (`host:path`, `rsync://`): a copy there, not a copy from there.
     (Plain, r"%CMDPOS%(?:\S*/)?(?:scp|rsync)\b[^;|&\n]*\s(?:[\w.-]+@)?(?:[\w.-]+:[^\s;|&]*|rsync://\S+)[^\S\n]*(?:$|[;|&\n)])", "copy files to another machine", "remote_copy"),
     (Plain, r"%CMDPOS%(?:\S*/)?(?:sendmail|msmtp|swaks|mutt)\b|%CMDPOS%(?:\S*/)?mailx?(?:\s+(?:-[fu]\s+\S+|-[fu]\S+|-[^\sfu]\S*))*\s+[^\s<>|;&\-]", "send mail", "mail_send"),
@@ -178,6 +183,7 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
 ];
 
 static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
+static DRY_RUN: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|\s)--dry-run(?:\s|$|=true\b)"));
 static UPLOAD_FLAG_AT: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|\s)%UPLOAD_FLAG%"));
 static UPLOAD_LEAD: LazyLock<Regex> = LazyLock::new(|| compile(r"^[\s=]+"));
 static SECRET_VAR: LazyLock<Regex> = LazyLock::new(|| compile("%SECRET_VAR%"));
@@ -241,7 +247,7 @@ impl Rule {
         match self.kind {
             QuoteMasked => Masking::Quotes,
             ProseMasked => Masking::QuotesUnlessShellCarrier,
-            Plain | DeleteWithoutWhere | UploadSecret | DeclaredHidden => Masking::None,
+            Plain | DeleteWithoutWhere | UploadSecret | DeclaredHidden | UnlessDryRun => Masking::None,
         }
     }
 
@@ -255,6 +261,11 @@ impl Rule {
         match self.kind {
             Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
             DeclaredHidden => self.regex.is_match(values),
+            UnlessDryRun => self.regex.find_iter(text).any(|m| {
+                let start = text[..m.start()].rfind([';', '|', '&', '\n']).map_or(0, |i| i + 1);
+                let end = text[m.end()..].find([';', '|', '&', '\n']).map_or(text.len(), |i| m.end() + i);
+                !DRY_RUN.is_match(&text[start..end])
+            }),
             DeleteWithoutWhere => self.regex.find_iter(text)
                 .any(|m| !DELETE_WHERE.is_match(text[m.end()..].split('\n').next().unwrap_or_default())),
             // Python: `(?<!\S)FLAG(?:[\s=]+|(?=[@"'$]))VALUE`.

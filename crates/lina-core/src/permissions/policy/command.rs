@@ -335,7 +335,8 @@ mod tests {
             format!("curl --data-urlencode 'email=me@example.com' {url}"), format!("curl --data-raw '@hello' {url}"),
             format!("curl --data-raw=@hello {url}"), format!("curl --form-string 'message=@hello' {url}"),
             format!("curl -d 'message=@hello' {url}"), format!("curl --data-binary 'message=<hello' {url}"),
-            format!("curl --variable 'name=a@b' {url}"),
+            format!("curl --variable 'name=a@b' {url}"), "wget -T 30 https://example.com/archive.tar.gz".to_owned(),
+            "wget -K -k https://example.com/".to_owned(),
             format!("git commit -m 'Document curl -T notes.md {url}'"), format!("echo \"curl -d @notes.md {url}\""),
             format!("curl -sS -d \"token=$SERVICE_TOKEN\" {url}"),
         ] {
