@@ -65,9 +65,8 @@ enum Kind {
     /// A `curl` or `wget` call that sends content of this machine ([`send::sends`]), on the text with each declared
     /// secret hidden, so a declared secret is not what the shell brings in. The pattern finds the program's name.
     Sends,
-    /// As `Plain` on the text with its shell comments taken out, unless the command the match is in (up to its
-    /// separators) is a trial run, or the package manager runs a script or a program by that name (`npm --silent run
-    /// publish`).
+    /// A package tool whose subcommand publishes ([`publishes`]), on the text with its shell comments taken out,
+    /// unless the command is a trial run. The pattern finds the program's name.
     Publish,
     /// An `scp` or `rsync` call whose destination is another machine ([`copy::destination_host`]), on the text with
     /// its shell comments taken out, unless the command is a trial run. The pattern finds the program's name.
@@ -143,7 +142,7 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     // the text with each declared secret hidden, so a sign-in with one passes.
     (Sends, r"%CMDPOS%(?:\S*/)?(curl|wget)(?:\s|$)", "send content of this machine to an address", "data_send"),
     // A dry run in the same command only reports what it would publish.
-    (Publish, r"(?:%CMDPOS%(?:\S*/)?(?:npm|pnpm|yarn|bun)\s+%PKG_OPTS%(?:npm\s+)?publish|%CMDPOS%(?:cargo|poetry|flit|hatch)\s+%PKG_OPTS%publish|%CMDPOS%twine\s+upload|%CMDPOS%gem\s+push|%CMDPOS%(?:docker|podman)\s+%PKG_OPTS%(?:image\s+)?push)(?:\s|$|[;|&)])", "publish a package", "package_publish"),
+    (Publish, r"%CMDPOS%(?:\S*/)?(npm|pnpm|yarn|bun|cargo|poetry|flit|hatch|twine|gem|docker|podman)(?:[^\S\n]+|$)", "publish a package", "package_publish"),
     // The last operand is on another machine (`host:path`, `rsync://`): a copy there, not a copy from there.
     (RemoteCopy, r"%CMDPOS%(?:\S*/)?(scp|rsync)(?:[^\S\n]+|$)", "copy files to another machine", "remote_copy"),
     (Plain, r"%CMDPOS%(?:\S*/)?(?:sendmail|msmtp|swaks|mutt)\b|%CMDPOS%(?:\S*/)?mailx?(?:\s+(?:-[fu]\s+\S+|-[fu]\S+|-[^\sfu]\S*))*\s+[^\s<>|;&\-]", "send mail", "mail_send"),
@@ -223,9 +222,58 @@ fn deletes_on_cloud(args: &str) -> bool {
     }
 }
 
-/// A package manager's subcommand that runs a script or a program, named before `publish`: `npm run publish`.
-static RUNS_SCRIPT: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"\b(?:npm|pnpm|yarn|bun)\s(?:.*\s)?(?:run|run-script|exec)\s"));
+/// Options of the package tools ([`publishes`]) that take their value as the next word, and ones that take none.
+#[rustfmt::skip]
+const PACKAGE_OPTION_VALUES: &[&str] = &[
+    "C", "F", "H", "P", "Z", "c", "l", "w", "access", "cache", "color", "config", "context", "cwd", "dir", "directory",
+    "filter", "globalconfig", "host", "log-level", "loglevel", "manifest-path", "otp", "prefix", "project", "registry",
+    "tag", "tlscacert", "tlscert", "tlskey", "userconfig", "workspace",
+];
+#[rustfmt::skip]
+const PACKAGE_OPTION_FLAGS: &[&str] = &[
+    "D", "d", "dd", "ddd", "debug", "f", "force", "foreground-scripts", "frozen", "frozen-lockfile", "g", "global",
+    "ignore-scripts", "include-workspace-root", "iwr", "json", "locked", "n", "no-interaction", "offline",
+    "prefer-offline", "q", "quiet", "r", "recursive", "s", "silent", "v", "verbose", "workspaces", "ws", "y", "yes",
+];
+
+/// Whether `program`'s arguments `args` name its publish subcommand: `publish` (`yarn npm publish` too), `twine
+/// upload`, `gem push`, `docker push` or `docker image push`. The subcommand is the first word after the tool's own
+/// options, so `npm --silent test publish` runs a script and `npm --registry <url> publish` publishes. After an option
+/// neither list knows, the next word may be its value, so the word after that is read too.
+fn publishes(program: &str, args: &str) -> bool {
+    let (verb, group) = match program {
+        "twine" => ("upload", None),
+        "gem" => ("push", None),
+        "docker" | "podman" => ("push", Some("image")),
+        "yarn" => ("publish", Some("npm")),
+        _ => ("publish", None),
+    };
+    let (mut pos, mut value_next, mut maybe_value) = (0, false, false);
+    loop {
+        let (start, end) = scan::read_word(args, pos);
+        if start == end || args[pos..start].contains('\n') {
+            return false;
+        }
+        pos = end;
+        let word = scan::strip_word_syntax(&args[start..end]);
+        if std::mem::take(&mut value_next) {
+            continue;
+        }
+        if let Some(name) = word.strip_prefix('-').map(|o| o.trim_start_matches('-')) {
+            value_next = !name.contains('=') && PACKAGE_OPTION_VALUES.contains(&name);
+            maybe_value =
+                !name.contains('=') && !value_next && !PACKAGE_OPTION_FLAGS.contains(&name);
+            continue;
+        }
+        if word == verb {
+            return true;
+        }
+        if Some(word.as_str()) != group && !std::mem::take(&mut maybe_value) {
+            return false;
+        }
+    }
+}
+
 /// Whether the command the match `m` is in (up to its separators) is a trial run ([`DRY_RUN`]).
 fn trial_run(text: &str, m: &regex::Match) -> bool {
     let start = text[..m.start()]
@@ -340,8 +388,9 @@ impl Rule {
                 let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
                 send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
             }),
-            Publish => self.regex.find_iter(text)
-                .any(|m| !trial_run(text, &m) && !RUNS_SCRIPT.is_match(m.as_str())),
+            Publish => self.regex.captures_iter(text).any(|c| {
+                c.get(0).is_some_and(|m| !trial_run(text, &m) && publishes(&c[1], &text[m.end()..]))
+            }),
             RemoteCopy => self.regex.captures_iter(text).any(|c| {
                 c.get(0).is_some_and(|m| {
                     !trial_run(text, &m) && copy::destination_host(&c[1], &text[m.end()..]).is_some()
