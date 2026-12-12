@@ -1061,7 +1061,7 @@ async fn start_driver(
         .await
         .unwrap();
     tokio::spawn(conn);
-    let rsql = "UPDATE goals.routines SET next_due = now() + interval '1 hour' WHERE state = 'on'";
+    let rsql = "UPDATE public.routines SET next_due = now() + interval '1 hour' WHERE state = 'on'";
     owner.execute(rsql, &[]).await.unwrap();
     let cs = Store::connect(&db.app_dsn(), 8).await.unwrap();
     let notify = cs.clone();

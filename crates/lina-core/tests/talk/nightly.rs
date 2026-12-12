@@ -80,7 +80,7 @@ async fn night(db: &Database, core: &Core) -> String {
         .count();
     db_batch(
         db,
-        "UPDATE goals.routines SET state = 'on', next_due = now() WHERE job = 'nightly'",
+        "UPDATE public.routines SET state = 'on', next_due = now() WHERE job = 'nightly'",
     )
     .await;
     let dl = Instant::now() + WAIT;
@@ -94,7 +94,7 @@ async fn night(db: &Database, core: &Core) -> String {
             // Off again, so the batch runs only when a test asks for it: the clock must not start one between steps.
             db_batch(
                 db,
-                "UPDATE goals.routines SET state = 'off' WHERE job = 'nightly'",
+                "UPDATE public.routines SET state = 'off' WHERE job = 'nightly'",
             )
             .await;
             return ended[before].clone();

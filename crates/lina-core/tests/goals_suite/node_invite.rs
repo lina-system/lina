@@ -89,7 +89,7 @@ async fn pressing_again_replaces_an_unused_code_and_a_name_that_joined_is_refuse
     owner(&s.db)
         .await
         .execute(
-            "UPDATE goals.nodes SET join_until = now() - interval '1 second' WHERE name = 'box'",
+            "UPDATE public.nodes SET join_until = now() - interval '1 second' WHERE name = 'box'",
             &[],
         )
         .await

@@ -23,5 +23,6 @@ pub mod store;
 pub mod talk;
 mod tools;
 pub use tools::RESULT_MAX;
+pub mod voice;
 pub mod wire;
 pub mod world;
