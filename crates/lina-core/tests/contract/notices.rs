@@ -189,6 +189,18 @@ async fn a_tool_notice_with_no_kept_sentence_reads_in_the_persons_language() {
 }
 
 #[tokio::test]
+async fn a_desk_notice_reads_that_the_files_are_not_saved_yet_and_why() {
+    let (_db, store, _m, core) = setup_core("contract_notice_desk", vec![]).await;
+    let (goal, _) = goal(&store, "alpha", "Plan the trip").await;
+    let data = json!({"run": "6f1d2c3a-0000-4000-8000-000000000581", "task": "Write it", "cause": "git push: no space left on device"});
+    sh! { store, |tx| talk::notice_add(tx, &AgentId::new("alpha"), Notice::DeskFailing(&data), Some(goal.0)).await };
+    let read = notices(&core).await;
+    let said =
+        "The files of Write it are not saved to the Desk yet: git push: no space left on device.";
+    check!(&read["notices"][0]; "kind" => "desk_failing", "agent" => "alpha", "sentence" => said, "item_id" => json!(goal.0), "data" => data, "read" => false);
+}
+
+#[tokio::test]
 async fn the_read_is_newest_first_and_a_read_mark_is_one_event_once() {
     let (_db, store, _m, core) = setup_core("contract_notice_read", vec![]).await;
     let (goal, _) = goal(&store, "alpha", "Plan the trip").await;

@@ -356,7 +356,7 @@ export interface components {
             /** Format: uuid */
             item_id: string | null;
             /** @enum {string} */
-            kind: "word" | "secret_write" | "tool_failing" | "channel_failing" | "channel_silent";
+            kind: "word" | "secret_write" | "tool_failing" | "channel_failing" | "channel_silent" | "desk_failing";
             read: boolean;
             sentence: string;
         };
