@@ -1076,10 +1076,12 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Unasked(call))) => {
                         if self.repeats.call(&call.tool, &call.arguments) == repeats::Step::End && course == Course::Running {
                             self.repeated = Some(repeats::failure(&call.tool));
-                            // The engine goes on to its next model request until it reads the stop (see `shut`).
+                            // The session goes on to its next model request until it reads the stop (see `shut`).
                             self.handle.hold();
                             self.stop_turn(&mut length, &mut course);
                         }
+                        // A subagent's next request waits for this, so the hold above reaches it first (lina#844).
+                        if let Some(id) = call.id { self.handle.counted(id); }
                     }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
                     Some(Report::Event(Event::Held)) => {
