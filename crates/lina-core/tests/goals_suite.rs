@@ -72,6 +72,8 @@ mod settings;
 mod todo;
 #[path = "goals_suite/usage_agents.rs"]
 mod usage_agents;
+#[path = "goals_suite/views.rs"]
+mod views;
 
 #[allow(dead_code)]
 mod helpers {

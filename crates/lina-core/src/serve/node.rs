@@ -105,6 +105,7 @@ struct Given {
     branch_at: Option<String>,
 }
 
+/// `file` stays on the wire for nodes that read it, always `false`: [`give`] refuses a task that asks for a file.
 #[derive(Serialize)]
 struct Handed {
     item: String,
@@ -222,6 +223,12 @@ async fn give(
     mut claimed: Claimed,
 ) -> Result<Option<(Given, Vec<secrets::Entry>)>, StoreError> {
     let entries = std::mem::take(&mut claimed.secrets);
+    // Before any vault read: no value is resolved for a run that cannot be given it.
+    if let Some(entry) = entries.iter().find(|e| e.file) {
+        let cause = secrets::in_a_file(&entry.item, &entry.env);
+        goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
+        return Ok(None);
+    }
     let skills = if claimed.skills.is_empty() {
         None
     } else {
@@ -322,7 +329,7 @@ async fn handed(
         .map(|(entry, used)| Handed {
             item: entry.item.clone(),
             env: entry.env.clone(),
-            file: entry.file,
+            file: false,
             value: STANDARD.encode(used.value.open()),
         })
         .collect();

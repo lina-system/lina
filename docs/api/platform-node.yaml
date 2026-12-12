@@ -108,7 +108,7 @@ components:
         branch_pushed: {type: boolean, description: 'The branch was the person''s: the run starts only from it on origin, as they pushed it, and fails its set-up when it is not there.'}
         branch_at: {type: string, nullable: true, description: 'The commit the person handed the branch back at, for the run of that hand-back: it starts only from a new clone with the branch on origin at exactly this commit, and ends with cause not_handed otherwise.'}
         skills: {nullable: true, allOf: [{$ref: '#/components/schemas/Skills'}]}
-        secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean}, value: {type: string, format: byte}}}}
+        secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean, description: 'Always false: no value is handed in a file. Kept for nodes that read it.'}, value: {type: string, format: byte}}}}
         after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
     Skills:
       type: object
