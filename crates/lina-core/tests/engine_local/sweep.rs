@@ -1,49 +1,68 @@
-//! The folders an engine left under the core's home when it ended without closing its session (lina#736).
+//! The files an engine's sessions keep under the core's home are removed by age (lina#736).
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::magpie::Magpie;
 use super::support;
-use super::{StandIn, alpha};
+use super::{StandIn, alpha, wait_until};
 
-fn session(folder: &Path, age: Duration) {
-    fs::create_dir_all(folder.join("local")).unwrap();
-    fs::write(folder.join("local/0.log"), "a saved output").unwrap();
-    let then = SystemTime::now() - age;
-    for path in [
-        folder.join("local/0.log"),
-        folder.join("local"),
-        folder.to_owned(),
-    ] {
-        File::open(path).unwrap().set_modified(then).unwrap();
+const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
+
+fn put(file: &Path, age: Duration) {
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, "a saved output").unwrap();
+    File::open(file)
+        .unwrap()
+        .set_modified(SystemTime::now() - age)
+        .unwrap();
+}
+
+fn old_folders(from: &Path, to: &Path) {
+    let then = SystemTime::now() - WEEK;
+    let mut folder: PathBuf = to.to_owned();
+    while folder != from.parent().unwrap() {
+        File::open(&folder).unwrap().set_modified(then).unwrap();
+        folder.pop();
     }
 }
 
 #[tokio::test]
-async fn an_old_session_folder_goes_at_start_with_one_log_line_and_a_recent_one_stays() {
+async fn an_old_file_goes_with_a_log_line_a_fresh_one_beside_it_stays_and_an_emptied_folder_goes() {
     let database = support::database("engine_sweep_sessions");
     alpha(&database);
     let magpie = Magpie::start(Vec::new());
     let stand_in = StandIn::new("engine-sweep", "sessions");
     let sessions = stand_in.home.join("engine/sessions");
-    let (old, recent) = (
-        sessions.join("2026-01-01T00-00-00-000Z_old"),
-        sessions.join("2026-01-01T00-00-00-000Z_recent"),
+    let (mixed, over) = (
+        sessions.join("conversation-a"),
+        sessions.join("conversation-b"),
     );
-    session(&old, Duration::from_secs(7 * 24 * 3600));
-    session(&recent, Duration::from_secs(60));
+    let (old, fresh) = (mixed.join("local/0.log"), mixed.join("local/1.log"));
+    let gone = over.join("local/0.log");
+    put(&old, WEEK);
+    put(&fresh, Duration::from_secs(60));
+    put(&gone, WEEK);
+    old_folders(&over, &over.join("local"));
     let core = stand_in.core(&database, &magpie, &[]);
-    core.logged("_old").await;
-    assert!(!old.exists() && recent.join("local/0.log").exists());
+    wait_until("the emptied folder is removed", async || {
+        (!over.exists() && !old.exists()).then_some(())
+    })
+    .await;
+    assert!(fresh.exists() && mixed.join("local").exists());
     let said: Vec<_> = core
         .stderr()
         .into_iter()
         .filter(|line| line.contains("engine/sessions"))
         .collect();
+    let named = |file: &Path| {
+        said.iter()
+            .filter(|l| l.contains(&*file.to_string_lossy()) && l.contains("removed"))
+            .count()
+    };
     assert!(
-        said.len() == 1 && said[0].contains("removed") && said[0].contains("_old"),
+        said.len() == 2 && named(&old) == 1 && named(&gone) == 1,
         "{said:?}"
     );
 }
