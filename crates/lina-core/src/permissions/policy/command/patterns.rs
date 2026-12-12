@@ -245,6 +245,11 @@ pub(super) struct Rule {
 
 #[rustfmt::skip]
 impl Rule {
+    /// Whether the rule reads the command with `\$` kept escaped (`Variants::sends` in `command.rs`).
+    pub(super) fn reads_expansion_escapes(&self) -> bool {
+        matches!(self.kind, Sends)
+    }
+
     pub(super) fn masking(&self) -> Masking {
         match self.kind {
             QuoteMasked => Masking::Quotes,

