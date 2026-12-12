@@ -1,5 +1,6 @@
-// lina#25 on a real #26 core and the real engine, the model a mock answering by what it is asked (no paid call; scratch
-// harness goal_suite app25_share, LINA25_SHARE_DIR): the owner lets beta edit one source of a view from the view's
+// lina#25 on a real #26 core and the real engine, the model a mock answering by what it is asked (no paid call). The
+// folder LINA25_SHARE_DIR holds `core-url` and the agents' tool answers by call id in `tool-results.json`; beta's turns
+// follow the markers B1 and B2 in the messages below. The owner lets beta edit one source of a view from the view's
 // "같이 쓰기" panel, beta works on that source alone in its own conversation and gets nothing else of the view, the
 // owner takes it back, and beta's next edit from what it read before is refused and writes nothing.
 import { mkdirSync, readFileSync } from "node:fs";
@@ -20,7 +21,7 @@ const access = async (p: string) => (await read(`/desk/access?${new URLSearchPar
 const results = () => JSON.parse(readFileSync(path.join(DIR, "tool-results.json"), "utf8")) as Record<string, Record<string, any>>;
 const notes = async () => ((await read(`/desk/view?id=${COMPARE}`)).sources.notes.records as { note: string }[]).map((r) => r.note);
 
-test.skip(!DIR, "needs the core's scratch harness: LINA25_SHARE_DIR");
+test.skip(!DIR, "needs a core held for this run: LINA25_SHARE_DIR");
 test.use({
   storageState: { cookies: [], origins: [{ origin: `http://127.0.0.1:${port}`, localStorage: [{ name: "lina-app:token", value: TOKEN }] }] },
   extraHTTPHeaders: { "X-Forwarded-For": OWNER },

@@ -1,7 +1,8 @@
 // lina#25 end to end on a real #26 core and the real engine, with the scripted mock model (no paid call): the person
 // asks an agent for a tool, the agent's card opens it, an entry survives a restart of the core, and a message that
-// names the view from the @ list brings the agent's copy of it. Needs LINA25_AGENT_DIR from the core's scratch
-// harness (goal_suite app25_agent), which restarts the core when `restart` appears and stops on `stop`.
+// names the view from the @ list brings the agent's copy of it. LINA25_AGENT_DIR is a folder kept by whatever runs
+// that core: it holds `core-url`; the core is restarted on the same database and Desk when `restart` appears there
+// (and writes `restarted`), and on `stop` it writes the model's requests to `requests.txt` and ends.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect as baseExpect, test, type Page } from "@playwright/test";
@@ -20,7 +21,7 @@ async function read(p: string) {
 }
 async function until(file: string) { for (let i = 0; i < 240 && !existsSync(path.join(DIR, file)); i += 1) await new Promise((r) => setTimeout(r, 500)); expect(existsSync(path.join(DIR, file))).toBe(true); }
 
-test.skip(!DIR, "needs the core's scratch harness: LINA25_AGENT_DIR");
+test.skip(!DIR, "needs a core held for this run: LINA25_AGENT_DIR");
 test.use({
   storageState: { cookies: [], origins: [{ origin: `http://127.0.0.1:${port}`, localStorage: [{ name: "lina-app:token", value: TOKEN }] }] },
   extraHTTPHeaders: { "X-Forwarded-For": OWNER },
