@@ -65,7 +65,32 @@ fn validator() -> &'static jsonschema::Validator {
 }
 
 pub fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(crate::support::client_headers("web"))
+        .build()
+        .unwrap()
+}
+
+pub fn typed_with(msg: &str, images: &[String]) -> Value {
+    let images = images
+        .iter()
+        .map(|url| json!({"type": "image", "url": url}));
+    let parts: Vec<Value> = [json!({"type": "text", "text": msg})]
+        .into_iter()
+        .chain(images)
+        .collect();
+    json!({"parts": parts})
+}
+
+pub fn typed(msg: &str) -> Value {
+    typed_with(msg, &[])
+}
+
+pub fn typed_after(msg: &str) -> Value {
+    let mut body = typed(msg);
+    body["after_this"] = json!(true);
+    body
 }
 
 async fn go(b: reqwest::RequestBuilder) -> reqwest::Response {
@@ -79,7 +104,7 @@ pub async fn post(core: &Core, agent: &str, msg: &str) -> Vec<Frame> {
 /// A message sent as a reply to the card `item`.
 pub async fn reply_to(core: &Core, item: &str, msg: &str) -> Vec<Frame> {
     let url = format!("{}/goals/items/{item}/talk", api(core));
-    let r = go(client().post(url).json(&json!({"message": msg}))).await;
+    let r = go(client().post(url).json(&typed(msg))).await;
     assert!(r.status() == 200, "{}", r.status());
     frames(&whole(r).await)
 }
@@ -101,7 +126,7 @@ pub async fn whole(mut resp: reqwest::Response) -> String {
 }
 
 pub async fn send(core: &Core, agent: &str, msg: &str) -> reqwest::Response {
-    talk(core, agent, json!({"message": msg})).await
+    talk(core, agent, typed(msg)).await
 }
 
 pub async fn talk(core: &Core, agent: &str, req: Value) -> reqwest::Response {
@@ -809,6 +834,11 @@ pub async fn db_cnt(db: &Database, from: &str) -> i64 {
 }
 pub async fn db_col<T: for<'a> FromSql<'a>>(db: &Database, sql: &str) -> Vec<T> {
     db_rows(db, sql).await.iter().map(|r| r.get(0)).collect()
+}
+
+/// The `input` of every message row that kept one, oldest first: the client that sent it and its parts (lina#646).
+pub async fn kept_input(db: &Database) -> Vec<Value> {
+    db_col(db, "SELECT native->'input' FROM talk.messages WHERE native->'input' IS NOT NULL ORDER BY message_id").await
 }
 
 pub async fn until<T, F, Fut>(what: &str, mut check: F) -> T

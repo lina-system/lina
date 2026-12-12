@@ -3,14 +3,10 @@ import { HttpSource } from "../data/http-source";
 import { chooseSource } from "../data/select";
 import { readToken, writeToken } from "../data/token";
 import { W } from "../words";
+import { coreSource } from "./core";
 import { Lens } from "./lens";
 
 declare const __LINA_GLASSES_CORE__: string;
-
-function coreSource(): HttpSource {
-  const core = __LINA_GLASSES_CORE__;
-  return new HttpSource({ fetch: (input, init) => fetch(new URL(String(input), core), init), location: { href: core } });
-}
 
 function tokenForm(root: HTMLElement): void {
   const form = document.createElement("form");
@@ -36,7 +32,7 @@ const root = document.getElementById("app");
 if (!root) throw new Error("missing #app");
 const picked = chooseSource();
 const live = picked instanceof HttpSource;
-const lens = new Lens(await waitForEvenAppBridge(), live ? coreSource() : picked);
+const lens = new Lens(await waitForEvenAppBridge(), live ? coreSource(__LINA_GLASSES_CORE__) : picked);
 if (live) tokenForm(root);
 if (live && !readToken()) lens.block(W.lensNoToken);
 else lens.start();

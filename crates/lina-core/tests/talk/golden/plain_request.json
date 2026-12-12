@@ -1,0 +1,25 @@
+{
+  "model": "test-model",
+  "messages": [
+    {
+      "role": "system"
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Today is WEEKDAY DATE (UTC).\nThe next 14 days: WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE, WEEKDAY DATE.\nModel: test-model. Reasoning effort: medium.\n\n[LINA app] DATE TIME UTC\n\nPlan the week.\n\n한국어도 그대로, let x = 1; PATH=/usr/bin"
+        }
+      ]
+    }
+  ],
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  },
+  "store": false,
+  "tools": null,
+  "max_completion_tokens": 16384,
+  "reasoning_effort": "medium"
+}

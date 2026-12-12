@@ -203,7 +203,11 @@ impl Served {
         db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
         let core = server::Core::start_with_args(&db, &m, extra);
         let owner = owner_of(&db).await;
-        let http = Http::builder().no_proxy().build().unwrap();
+        let http = Http::builder()
+            .no_proxy()
+            .default_headers(support::client_headers("web"))
+            .build()
+            .unwrap();
         Self {
             db,
             m,
@@ -222,7 +226,12 @@ impl Served {
         v["items"].as_array().unwrap().clone()
     }
     async fn say(&self, msg: &str) -> Vec<(String, Value)> {
-        talk_req(&self.http, &self.core.agents, json!({"message": msg})).await
+        talk_req(
+            &self.http,
+            &self.core.agents,
+            json!({"parts": [{"type": "text", "text": msg}]}),
+        )
+        .await
     }
     async fn say_done(&self, msg: &str) {
         assert_eq!(self.say(msg).await.last().unwrap().0, "done");
@@ -557,7 +566,7 @@ async fn a_steer_joins_the_running_turn_and_a_message_after_this_waits_for_its_e
     let s = Served::start("contract_steer", m, &[]).await;
     let spawn_talk = |msg: &'static str, after: bool| {
         let (h, u) = (s.http.clone(), s.core.agents.clone());
-        let mut body = json!({"message": msg});
+        let mut body = json!({"parts": [{"type": "text", "text": msg}]});
         if after {
             body["after_this"] = json!(true);
         }

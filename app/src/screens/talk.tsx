@@ -365,7 +365,9 @@ function arrivedAfter(before: readonly ThreadLine[], lines: readonly ThreadLine[
   return 0;
 }
 
-export const ownText = (content: string) => content.replace(/^\[LINA app\][^\n]*\n*/, "");
+const ownText = (content: string) => content.replace(/^\[LINA app\][^\n]*\n*/, "");
+/** What a user entry says: the forwarded text with its source, else the owner's words. Never the quoted block the model reads. */
+export const userText = (m: AgentTalkHistory["messages"][number]) => m.forwarded ? m.forwarded.map((f) => `${W.forwardedFrom(f.from)}\n${f.text}`).join("\n\n") : ownText(m.content);
 const firstLine = (text: string) => text.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
 const lastLineWatchers = new Set<() => void>(), tellRows = () => { for (const w of lastLineWatchers) w(); };
 function useLastLineRedraw(): void {
@@ -395,7 +397,7 @@ function lastLineOf(history: AgentTalkHistory, brokenOff: readonly string[] = []
     const m = history.messages[at];
     if ((m.ref && !m.content.trim()) || m.role === "approval") continue;
     if (m.role !== "user") return plainLine(referencesAsSummaries(m.content));
-    if (brokenOff.includes(ownText(m.content))) return firstLine(ownText(m.content));
+    if (brokenOff.includes(userText(m))) return firstLine(userText(m));
   }
   return "";
 }
@@ -466,7 +468,7 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
     const asked: Asked | null = m.question && (m.role === "clarify" || m.role === "approval") ? { approval: m.role === "approval", question: words, content: m.content, state: m.question.state, answer: m.question.answer } : null;
     const steps = m.role === "assistant" && m.tools?.length ? { steps: m.tools.map(keptStep) } : {};
     const label = m.role !== "user" && m.kind_label ? { label: m.kind_label } : {};
-    return { key: `h${index}`, mine: m.role === "user", text: m.role === "user" ? ownText(m.content) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(asked ? { asked } : {}), ...steps, ...label };
+    return { key: `h${index}`, mine: m.role === "user", text: m.role === "user" ? userText(m) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(asked ? { asked } : {}), ...steps, ...label };
   });
   const carded = new Set(lines.flatMap((line, i) => (!history.messages[i].answers && drawnAsCard(line) && line.ref.kind === "item" ? [line.ref.id] : [])));
   const kept = lines.map((line, i) => {
@@ -803,7 +805,7 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
     boxNow.turns.push(turn); boxNow.window?.redraw();
     const held = boxNow.hasHeld ? boxNow.heldLine : boxNow.lastLine;
     keepLastLine(store.source, agent, firstLine(message));
-    const rowAt = boxNow.revision, result = await store.source.agentTalk(agent, { message, after_this: queue, images: [] });
+    const rowAt = boxNow.revision, result = await store.source.agentTalk(agent, { parts: [{ type: "text", text: message }], after_this: queue });
     if (!result.ok) {
       boxNow.turns.splice(boxNow.turns.indexOf(turn), 1);
       if (boxNow.revision === rowAt) keepLastLine(store.source, agent, held);

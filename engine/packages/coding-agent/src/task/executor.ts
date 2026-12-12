@@ -3515,7 +3515,14 @@ async function finalizeRunResult(args: FinalizeRunArgs): Promise<SingleResult> {
 		!monitor.runtimeLimitExceeded() &&
 		rawOutput.trim().length > 0;
 	// A launch that never held its id writes no `<id>.md` or `<id>.json`: they are the owner's.
-	if (args.artifactsDir && !done.refused && (!args.followUpTurn || hasYield || hasMessageResult)) {
+	// LINA: under the core the answer is the `task` result the core masks; a file here would hold it unmasked with
+	// nothing to remove it. Without `outputPath` the result carries the whole answer, never a pointer to a file.
+	if (
+		args.artifactsDir &&
+		discoversFromDisk &&
+		!done.refused &&
+		(!args.followUpTurn || hasYield || hasMessageResult)
+	) {
 		const candidatePath = path.join(args.artifactsDir, `${id}.md`);
 		try {
 			await writeArtifact(candidatePath, rawOutput);

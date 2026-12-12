@@ -144,7 +144,11 @@ async fn q_all<T: Send + 'static>(
     .await
 }
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(support::client_headers("web"))
+        .build()
+        .unwrap()
 }
 async fn authed_req(m: Method, url: String, body: Option<&Value>) -> reqwest::Response {
     let mut b = client().request(m, url).header("x-lina-token", TOKEN);
@@ -157,7 +161,12 @@ fn api(core: &Core) -> &str {
     core.agents.strip_suffix("/agents").unwrap()
 }
 async fn post_talk(url: String, msg: &str) {
-    let r = authed_req(Method::POST, url, Some(&json!({"message": msg}))).await;
+    let r = authed_req(
+        Method::POST,
+        url,
+        Some(&json!({"parts": [{"type": "text", "text": msg}]})),
+    )
+    .await;
     assert!(r.status() == StatusCode::OK);
     let body = r.text().await.unwrap();
     assert!(body.contains("event: run.completed"), "{body}");
@@ -2300,6 +2309,28 @@ async fn a_question_on_a_goal_asked_from_a_conversation_goes_ahead_in_the_goals_
     shared(&s, async |tx| goals::todo_wait(tx, todo, at).await).await;
     let turns = goals::go_ahead(&s, DateTime::from(at)).await;
     assert_eq!(turns.len(), 1, "no turn went on with the recommendation");
+    // The core wrote these words, so no row of the turn is the person's, and the turn is told why it woke.
+    let turn = turns[0].id;
+    let speakers: Vec<(String, String)> = scoped(&s, async |tx| {
+        let q = "SELECT speaker, content FROM talk.messages WHERE turn_id = $1 ORDER BY message_id";
+        Ok(tx
+            .query(q, &[&turn])
+            .await?
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect())
+    })
+    .await;
+    assert!(
+        speakers.iter().all(|(speaker, _)| speaker != "owner"),
+        "{speakers:?}"
+    );
+    assert!(
+        speakers.iter().any(|(_, said)| said
+            .contains("Why you are woken: Nobody answered \"Which wood?\" in time")
+            && said.contains("your recommendation: Oak")),
+        "{speakers:?}"
+    );
 }
 
 #[tokio::test]
