@@ -1,12 +1,13 @@
 /** Host tools and core approval/redaction extensions over wire frames. */
+import type { Dirent } from "node:fs";
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { TSchema } from "@oh-my-pi/pi-ai";
 import { normalizeSchemaForMCP } from "@oh-my-pi/pi-ai/utils/schema";
-import { prompt } from "@oh-my-pi/pi-utils";
+import { isEnoent, prompt } from "@oh-my-pi/pi-utils";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
 import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
-import { resolveLocalRoot } from "../packages/coding-agent/src/internal-urls/local-root";
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
@@ -120,28 +121,45 @@ export function createSearchGate(verdicts: Replies<VerdictFrame>, searched: Map<
 // Shorter than the 30s tool_result handler timeout so unredacted results are suppressed instead of leaked.
 const MASK_WAIT_MS = 20_000, SAVED_MAX_BYTES = 24 << 20;
 const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
-const SAVED = /local:\/\/(\d+\.log)(?![\w\-/]|\.\w)/g;
 const NOT_SAVED = "This output is not kept: the core did not redact it.\n";
 
-async function maskSaved(texts: readonly string[], folder: string, masks: Replies<MaskedFrame>, done: Map<string, number>): Promise<void> {
+export async function maskText(masks: Replies<MaskedFrame>, text: string, wait: AbortSignal = AbortSignal.timeout(MASK_WAIT_MS)): Promise<string> {
+	const answer = await masks.request(id => ({ type: "mask", id, texts: [text] }), wait);
+	if (answer.texts.length !== 1) throw new Error("masked does not answer the text");
+	return answer.texts[0]!;
+}
+
+/** The files under a session's folder with the size and change time each had, so a later look finds what a call wrote. */
+async function sessionFiles(root: string): Promise<Map<string, string>> {
+	const found = new Map<string, string>();
+	let entries: Dirent[];
+	try { entries = await fs.readdir(root, { recursive: true, withFileTypes: true }); } catch (error) { if (isEnoent(error)) return found; throw error; }
+	for (const entry of entries) {
+		if (!entry.isFile()) continue;
+		const file = path.join(entry.parentPath, entry.name);
+		try { const stat = await Bun.file(file).stat(); found.set(file, `${stat.mtimeMs}:${stat.size}`); } catch (error) { if (!isEnoent(error)) throw error; }
+	}
+	return found;
+}
+
+/**
+ * Masks the text files a tool call wrote anywhere in the session's folder, whichever tool or command wrote them. A file
+ * that is not text (media a tool saved) cannot be masked and stays as it came.
+ */
+async function maskWritten(files: readonly string[], masks: Replies<MaskedFrame>, done: Map<string, number>): Promise<void> {
 	const wait = AbortSignal.timeout(MASK_WAIT_MS);
-	for (const name of new Set(texts.flatMap(text => Array.from(text.matchAll(SAVED), m => m[1]!)))) {
-		const file = path.resolve(folder, name);
-		if (!file.startsWith(folder + path.sep)) continue;
+	for (const file of files) {
 		let text: string, bytesLen: number;
 		try {
 			const stat = await Bun.file(file).stat();
-			if (!stat.isFile() || done.get(file) === stat.mtimeMs) continue;
+			if (done.get(file) === stat.mtimeMs) continue;
 			const bytes = await Bun.file(file).bytes();
 			bytesLen = bytes.length;
 			text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 		} catch { continue; }
 		let masked = NOT_SAVED;
 		if (bytesLen <= SAVED_MAX_BYTES) {
-			try {
-				const answer = await masks.request(id => ({ type: "mask", id, texts: [text] }), wait);
-				if (answer.texts.length === 1) masked = answer.texts[0]!;
-			} catch {}
+			try { masked = await maskText(masks, text, wait); } catch {}
 		}
 		if (masked !== text) await Bun.write(file, masked);
 		done.set(file, (await Bun.file(file).stat()).mtimeMs);
@@ -159,15 +177,25 @@ function sourceFiles(event: { toolName: string; toolCallId: string; details?: un
 
 export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>, given: boolean, searched: Map<string, Set<string>>): ExtensionFactory {
 	const maskedFiles = new Map<string, number>();
+	const before = new Map<string, Map<string, string>>();
 	return pi => {
+		pi.on("tool_call", async (event, ctx) => {
+			const folder = ctx.sessionManager.getArtifactsDir();
+			if (!hostToolNames.has(event.toolName) && folder !== null) before.set(event.toolCallId, await sessionFiles(folder));
+			return undefined;
+		});
 		pi.on("tool_result", async (event, ctx) => {
 			if (hostToolNames.has(event.toolName)) return undefined;
 			const files = sourceFiles(event, searched);
+			const earlier = before.get(event.toolCallId);
+			before.delete(event.toolCallId);
+			const folder = ctx.sessionManager.getArtifactsDir();
+			const written = earlier === undefined || folder === null ? [] : [...(await sessionFiles(folder))].filter(([file, seen]) => earlier.get(file) !== seen).map(([file]) => file);
+			const saved = maskWritten(written, masks, maskedFiles);
 			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
-			if (texts.length === 0) return undefined;
+			if (texts.length === 0) { await saved; return undefined; }
 			const details = event.toolName === "bash" || given ? event.details : undefined;
 			const sent = [...texts, ...(details === undefined ? [] : strings(details))];
-			const saved = maskSaved(sent, resolveLocalRoot(ctx.sessionManager), masks, maskedFiles);
 			const source = outsideSource(event.toolName, event.details);
 			const quote: MaskQuote | undefined = source === undefined ? undefined : { source, count: texts.length };
 			try {

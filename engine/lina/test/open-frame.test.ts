@@ -90,3 +90,11 @@ test.each([["a negative limit", -1], ["a part of a second", 1.5], ["a limit that
 		expect(() => parseCoreFrame(open({ tool_limit }))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"tool_limit"') }));
 	},
 );
+
+test.each(["conversation-1", "0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d"])("the session %s is a folder name", session => {
+	expect((parseCoreFrame(open({ session })) as OpenFrame).session).toBe(session);
+});
+
+test.each(["", ".", "..", "../x", "a/b", "a\\b", "/etc", ".hidden", "a b", "a\u0000b"])("the session %j could leave its folder, so it is malformed", session => {
+	expect(() => parseCoreFrame(open({ session }))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"session"') }));
+});

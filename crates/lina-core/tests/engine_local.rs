@@ -7,6 +7,8 @@ mod support;
 
 #[path = "engine_local/goal.rs"]
 mod goal;
+#[path = "engine_local/sweep.rs"]
+mod sweep;
 #[path = "engine_local/turn.rs"]
 mod turn;
 #[path = "engine_local/wire.rs"]

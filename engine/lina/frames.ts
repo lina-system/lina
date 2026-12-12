@@ -77,6 +77,8 @@ const isBool = (v: unknown): v is boolean => typeof v === "boolean";
 const isStringList = (v: unknown): v is string[] => Array.isArray(v) && v.every(isString);
 const isStringMap = (v: unknown): v is Record<string, string> => isObject(v) && Object.values(v).every(isString);
 const isObjList = (v: unknown): v is JsonObject[] => Array.isArray(v) && v.every(isObject);
+/** The session names a folder under the engine home, so nothing in it may lead out of that folder. */
+const isFolderName = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(v);
 const isDuration = (v: unknown): v is number => isNumber(v) && v > 0;
 const malformed = (type: string, problem: string): FrameError => new FrameError("malformed", `frame "${type}": ${problem}`);
 
@@ -164,7 +166,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	if (!(EFFORTS as readonly string[]).includes(effort)) throw malformed("open", `"effort" is one of ${EFFORTS.join(", ")}`);
 	return {
 		type: "open", version, system_prompt: str(frame, "system_prompt"), tools, models,
-		model: str(frame, "model"), effort: effort as Effort, session: str(frame, "session"),
+		model: str(frame, "model"), effort: effort as Effort, session: req(frame, "session", isFolderName, "a name of letters, digits and hyphens that starts with a letter or digit"),
 		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"),
 		env: { ...opt(frame, "env", isStringMap, "an object of strings") }, ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
 		subagents: parseSubagents(frame), agents: parseAgents(frame),
