@@ -453,6 +453,31 @@ describe("a turn crosses the wire", () => {
 		expect(usages.filter(f => f.failed === true && f.subagent === true)).toHaveLength(1);
 	}, 180_000);
 
+	test("every file a subagent reads is a read frame under the task call that started it", async () => {
+		const root = "You are the build helper.";
+		const layout = await makeLayout();
+		const files = { First: "first.txt", Second: "second.txt" };
+		for (const file of Object.values(files)) await Bun.write(path.join(layout.project, file), `Inside ${file}\n`);
+		const engine = await h.open(layout);
+		h.recorder.scriptOnlyFor(root);
+		h.recorder.script(call("task", {
+			context: "Check the notes.", tasks: Object.keys(files).map(name => ({ task: `Read ${name}.`, solutionSpace: "one look", name })),
+		}), call("wait"), { text: "Done." });
+		h.recorder.otherwise(body => {
+			if (body.messages[0]?.content === root || body.messages.some(m => m.role === "tool")) return undefined;
+			const mine = Object.entries(files).find(([name]) => JSON.stringify(body.messages).includes(`Read ${name}.`));
+			return mine && readCall(mine[1]);
+		});
+		engine.send(say("check the notes"));
+		await engine.driveTurn();
+		const task = engine.framesOf("ask").find(f => f.tool === "task");
+		expect(task).toBeDefined();
+		const frames = engine.framesOf("read").sort((a, b) => String(a.source).localeCompare(String(b.source)));
+		expect(frames).toEqual(Object.values(files).map(file => ({
+			type: "read", tool: "read", call: task!.call, kind: "file", source: path.join(layout.project, file), text: `Inside ${file}\n`,
+		})));
+	}, 180_000);
+
 	test("stop ends a running turn with settled stopped, and the next say still works", async () => {
 		const engine = await h.open(await makeLayout());
 		h.recorder.script({ neverEnds: "I am thinking" }, { text: "Back again." });
