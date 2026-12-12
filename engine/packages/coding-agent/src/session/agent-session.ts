@@ -13161,11 +13161,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	/** Retry the last failed assistant turn when the session is idle. */
-	retry(options?: { replayTools?: boolean }): Promise<boolean> {
+	retry(options?: { replayTools?: boolean; acceptTerminalEmptyStop?: boolean }): Promise<boolean> {
 		return this.#retry(options);
 	}
 
-	async #retry(options?: { replayTools?: boolean }): Promise<boolean> {
+	async #retry(options?: { replayTools?: boolean; acceptTerminalEmptyStop?: boolean }): Promise<boolean> {
+		// A retry on a fresh process starts with the default; only a caller that says so lets the turn end empty.
+		if (options?.acceptTerminalEmptyStop) this.#recovery.setAcceptTerminalEmptyStop(true);
 		const didRetry = await this.#recovery.retry(this.#prunedTerminalFailure, options);
 		if (didRetry) this.#autoResumeSuppressed = false;
 		return didRetry;

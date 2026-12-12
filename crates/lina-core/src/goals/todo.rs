@@ -116,8 +116,10 @@ const ASKED: &str = "SELECT todo_id FROM goals.todos
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id LIMIT 1";
 const DUE: &str = "UPDATE goals.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
+/// The last column is an approval card, as `todos_gated_wait` (0213) tells one.
 const STATE: &str = "SELECT state, options, recommend, goal_id, judgement,
-        coalesce(state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> '', false)
+        coalesce(state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> '', false),
+        approval IS NOT NULL OR coalesce(once_key LIKE 'question:%:approval:%', false)
     FROM goals.todos WHERE todo_id = $1";
 /// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
 const UNDEFAULT: &str =
@@ -681,6 +683,10 @@ pub async fn todo_answer(
     let defaulted: bool = row.get(5);
     if row.get::<_, &str>(0) != "open" && !(defaulted && !matches!(answer, Answer::Rest)) {
         return Ok(Answered::NotOpen);
+    }
+    // An approval card ends only on its own approve or reject (lina#772): typed words are neither.
+    if row.get::<_, bool>(6) && matches!(answer, Answer::Text(_)) {
+        return Ok(Answered::NotAnOption);
     }
     let answer = match answer {
         Answer::Text(words) if words.trim().is_empty() => {
