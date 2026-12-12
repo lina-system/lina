@@ -490,12 +490,22 @@ async fn a_red_required_check_is_followed_up_once_as_any_rejection_of_the_core()
     let core = driver(&db, &m);
     let r = Runner::new(&core, &tok);
     let first = r.take().await;
-    let report = json!({"cause": "exit", "exit_code": 0, "result": null, "head": "0123abcd"});
-    assert_eq!(r.end(&first, report).await, StatusCode::NO_CONTENT);
-    let checking = reads(&s, goal, Reading::Waiting, &["checks: Ship it"]).await;
-
-    let chk = Check::Rejected("required check red: ci");
-    assert!(shared(&s, async |tx| goals::run_check(tx, first.run, chk).await).await);
+    let checking = shared(&s, async |tx| {
+        let end = End {
+            cause: "exit",
+            exit_code: Some(0),
+            result: None,
+            head: Some("0123abcd"),
+        };
+        assert!(goals::run_end(tx, first.run, Claim(first.claim), end).await?);
+        let checking = goals::stand(tx, goal).await?.unwrap();
+        let chk = Check::Rejected("required check red: ci");
+        assert!(goals::run_check(tx, first.run, chk).await?);
+        Ok(checking)
+    })
+    .await;
+    assert_eq!(checking.reading, Reading::Waiting);
+    assert_eq!(checking.detail, ["checks: Ship it"]);
     wait_runs(&s, tasks[0], 2).await;
     let both = runs(&s, tasks[0]).await;
     assert_eq!(both[0].verified_by.as_deref(), Some("core"));
