@@ -1,8 +1,9 @@
 /** What a session keeps on disk is masked from its first write, or not written: looked at while calls run, after a kill or a stop. */
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { encodeArchive } from "@oh-my-pi/pi-utils/ar";
+import { encodeArchive, readArchiveEntries } from "@oh-my-pi/pi-utils/ar";
 import { call, type EngineProcess, type Layout, makeLayout, modelSpec, say, textOf, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
 
@@ -136,6 +137,74 @@ describe("a file a tool writes in the session's folder", () => {
 		await engine.driveTurn();
 		expect(await seenRaw()).toEqual([]);
 		expect(await fs.readFile(path.join(folderOf(layout), "local", "note.md"), "utf8")).toBe(`token ${MASKED}`);
+	}, 60_000);
+
+	test("a masked archive member survives a second write and both members remain readable", async () => {
+		const layout = await makeLayout();
+		const engine = await h.open(layout);
+		maskRaw(engine);
+		const file = path.join(folderOf(layout), "local", "bundle.tar.gz");
+		const seen = watch(layout.root);
+		h.recorder.script(
+			call("write", { path: "local://bundle.tar.gz:note.txt", content: `first ${RAW}` }),
+			{ parts: [call("write", { path: `${file}:other.txt`, content: `second ${RAW}` }), call("bash", { command: "sleep 1" })] },
+			call("read", { path: `${file}:note.txt` }),
+			{ text: "Done." },
+		);
+		try {
+			engine.send(say("Write two notes and read the first."));
+			await engine.driveTurn();
+		} finally {
+			expect(await seen()).toEqual([]);
+		}
+		const entries = await readArchiveEntries(file);
+		expect(new TextDecoder().decode(entries.get("note.txt"))).toBe(`first ${MASKED}`);
+		expect(new TextDecoder().decode(entries.get("other.txt"))).toBe(`second ${MASKED}`);
+		expect(toolTexts().at(-1)).toContain(`first ${MASKED}`);
+	}, 60_000);
+
+	test("a masked SQLite row remains readable in the original database", async () => {
+		const layout = await makeLayout();
+		const file = path.join(folderOf(layout), "local", "notes.sqlite");
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		const seed = new Database(file, { create: true });
+		seed.run("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)");
+		seed.run("INSERT INTO notes VALUES (1, 'earlier')");
+		seed.close();
+		const engine = await h.open(layout);
+		maskRaw(engine);
+		const seen = watch(layout.root);
+		h.recorder.script(
+			call("write", { path: "local://notes.sqlite:notes", content: JSON.stringify({ body: RAW }) }),
+			call("read", { path: `${file}:notes` }),
+			{ text: "Done." },
+		);
+		try {
+			engine.send(say("Insert a note and check the table."));
+			await engine.driveTurn();
+		} finally {
+			expect(await seen()).toEqual([]);
+		}
+		using db = new Database(file, { readonly: true });
+		expect(db.query("SELECT body FROM notes ORDER BY id").all()).toEqual([{ body: "earlier" }, { body: MASKED }]);
+		expect(toolTexts().at(-1)).toContain(MASKED);
+	}, 60_000);
+
+	test("a masked member does not clear an archive a command supplied in the same batch", async () => {
+		const layout = await makeLayout();
+		const file = path.join(folderOf(layout), "local", "from-command.tar.gz");
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		await Bun.write(path.join(layout.project, "seed.tar.gz"), await encodeArchive("tar.gz", [["earlier.txt", "unchecked"]]));
+		const engine = await h.open(layout);
+		maskRaw(engine);
+		h.recorder.script({ parts: [
+			call("bash", { command: `cp seed.tar.gz '${file}'; sleep 1` }),
+			call("write", { path: "local://from-command.tar.gz:note.txt", content: RAW }),
+		] }, { text: "Done." });
+		engine.send(say("Copy the archive and add a note."));
+		await engine.driveTurn();
+		expect(toolTexts().some(text => text.includes("Successfully wrote"))).toBe(true);
+		expect(await Bun.file(file).text()).toBe("This output is not kept: the core did not redact it.\n");
 	}, 60_000);
 
 	test("a long MCP answer saved for later reading holds the masked text from its first write", async () => {
