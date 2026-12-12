@@ -8,6 +8,7 @@
 | --- | --- |
 | [`base/`](base/) | Base rules prepended to conversation and goal sessions. Overrides any conflicting playbook or work kit. |
 | [`skills/`](skills/) | Flat skill folders (`SKILL.md`, `scripts/`, `references/`) currently packaging both playbooks and work kits; sibling links use `../<name>/SKILL.md`. |
+| [`kits/`](kits/) | One folder per kind of work, holding the kit's manifest (`kit.yaml`) and its adapter page. `lina-core` compiles both in. The code kit is every folder in `skills/` except the two lists in [`kits/code/kit.yaml`](kits/code/kit.yaml): `on_request` skills come only when the task's brief names them, and `never` skills, meant for a machine's human user, never reach a run. |
 | [`NOTICES.md`](NOTICES.md) | Pinned upstream commits and full MIT notices (mirrored in `LICENSES/`). |
 
 ## How assets load today
