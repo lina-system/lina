@@ -274,6 +274,20 @@ describe("a choice is one value of the one record, moved by one set", () => {
     expect(records(core, QUEUE.id, "items")).toHaveLength(0);
   });
 
+  test("of several picks, a lost one is sent again as it was by a tap on its marked item, and written once", async () => {
+    const core = new SyntheticViews().put(MANY);
+    await opened(core, MANY);
+    core.lose = 1;
+    fireEvent.click(within(part("pick")).getByRole("button", { name: "1" }));
+    await waitFor(() => expect(within(part("pick")).getByRole("alert").textContent).toBe(VIEW_WORD.saveFailed));
+    expect(chips("pick")).toEqual(["1~", "2", "3"]);
+    fireEvent.click(within(part("pick")).getByRole("button", { name: "1" }));
+    await waitFor(() => expect(chips("pick")).toEqual(["1*", "2", "3"]));
+    expect(within(part("pick")).queryByRole("alert")).toBeNull();
+    expect(core.edits).toHaveLength(1);
+    expect(records(core, MANY.id, "pick")).toEqual([{ id: "one", chosen: ["f_a1"] }]);
+  });
+
   test("several picks are one list, changed by one set each time", async () => {
     const core = new SyntheticViews().put(MANY);
     await opened(core, MANY);

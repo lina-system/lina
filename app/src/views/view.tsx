@@ -171,7 +171,9 @@ function Choice({ part, readOnly, ctx }: { part: LayoutPart; readOnly: boolean; 
   };
   const tap = (item: string) => {
     ctx.setCurrent((c) => ({ ...c, [of]: item }));
-    const from = attempt ?? saved, next = one ? [item] : from.includes(item) ? from.filter((x) => x !== item) : [...from, item];
+    // Of several picks, a tap on a marked item sends the held attempt again as it was; a tap on another changes it.
+    const marked = attempt !== null && attempt.includes(item) !== saved.includes(item), from = attempt ?? saved;
+    const next = one ? [item] : marked ? from : from.includes(item) ? from.filter((x) => x !== item) : [...from, item];
     if (attempt === null && next.length === saved.length && next.every((x) => saved.includes(x))) return;
     void send(next);
   };
