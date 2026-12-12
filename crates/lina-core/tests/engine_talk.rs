@@ -22,6 +22,8 @@ mod act_grant;
 mod agent_first;
 #[path = "talk/asked_again.rs"]
 mod asked_again;
+#[path = "talk/awaiting.rs"]
+mod awaiting;
 #[path = "talk/briefing.rs"]
 mod briefing;
 #[path = "talk/call_records.rs"]

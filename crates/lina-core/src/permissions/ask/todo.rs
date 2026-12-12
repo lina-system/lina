@@ -423,8 +423,9 @@ pub struct WentAhead {
 /// The person's next message in `conversation`, against its open questions (lina#112, the explicit answers of
 /// lina#134). A clarification question shown on a card is answered only by a message sent as a reply to it (`item`)
 /// or one whose whole text is one of its options, by label or number, when no other open card has that option. Any
-/// other message ends its wait: it goes ahead on its recommendation, which the turn is told. An approval card is
-/// ended by the message as before, and a secret's card or one not shown yet is left as it is.
+/// other message ends its wait: it goes ahead on its recommendation, which the turn is told. An approval card, a
+/// secret's card and one not shown yet are left as they are: an approval card ends only on its own approve or reject
+/// (lina#772), whatever the message says or whichever card it replies to.
 pub async fn heard(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -463,14 +464,11 @@ pub async fn heard(
         match Key::parse(r.get(1)) {
             Some(Key::Question {
                 secret: Some(_), ..
-            }) => continue,
-            Some(Key::Question {
+            })
+            | Some(Key::Question {
                 kind: Kind::Approval,
                 ..
-            }) => {
-                goals::todo_close(tx, todo, Some(words), EndedBy::Person, None).await?;
-                continue;
-            }
+            }) => continue,
             _ if !shown_clarify(r) => continue,
             _ => {}
         }
