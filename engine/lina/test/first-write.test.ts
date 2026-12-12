@@ -2,7 +2,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { call, type EngineProcess, type Layout, makeLayout, say, textOf, useHarness } from "./engine-process";
+import { encodeArchive } from "@oh-my-pi/pi-utils/ar";
+import { call, type EngineProcess, type Layout, makeLayout, modelSpec, say, textOf, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
 
 const h = useHarness();
@@ -162,9 +163,100 @@ describe("a file a tool writes in the session's folder", () => {
 		expect(await seenRaw()).toEqual([]);
 		const kept = await files(folderOf(layout));
 		expect(kept.map(([file, bytes]) => [file.endsWith(".txt"), bytes.toString()])).toEqual([[true, `a document that holds ${MASKED}`]]);
-		expect(toolTexts()[0]).toContain("binary content not available");
+		expect(toolTexts()[0]).toContain("application/octet-stream, 5 bytes) cannot be used in this session");
 	}, 90_000);
 });
+
+function bitmap(): Buffer {
+	const bytes = Buffer.alloc(54 + 32 * 32 * 3);
+	bytes.write("BM");
+	bytes.writeUInt32LE(bytes.length, 2);
+	bytes.writeUInt32LE(54, 10);
+	bytes.writeUInt32LE(40, 14);
+	bytes.writeUInt32LE(32, 18);
+	bytes.writeUInt32LE(32, 22);
+	bytes.writeUInt16LE(1, 26);
+	bytes.writeUInt16LE(24, 28);
+	// Keep the PNG large enough for the session to try storing it separately.
+	for (let i = 54; i < bytes.length; i++) bytes[i] = Bun.hash.crc32(String(i)) & 255;
+	return bytes;
+}
+
+function letter(lines: number) {
+	const paragraph = `<w:p><w:r><w:t>Letter contains ${RAW}.</w:t></w:r></w:p>`;
+	return encodeArchive("zip", [["word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${paragraph.repeat(lines)}</w:body></w:document>`]]);
+}
+
+async function mediaTurn(tool: string, data?: Uint8Array) {
+	const layout = await makeLayout();
+	const record = path.join(layout.tmp, "record");
+	if (data) await Bun.write(record, data);
+	const fixture = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", record] };
+	const engine = await h.open(layout, { mcp_servers: [fixture], models: [modelSpec(h.recorder, { images: true })] });
+	maskRaw(engine);
+	const seenRaw = watch(layout.engineHome);
+	h.recorder.script(call(`mcp__media_${tool}`), { text: "Done." });
+	engine.send(say("Fetch it."));
+	await engine.driveTurn();
+	expect(await seenRaw()).toEqual([]);
+	const kept = await files(layout.engineHome);
+	if (data) expect(kept.filter(([, bytes]) => bytes.includes(data) || bytes.includes(Buffer.from(data).toString("base64")))).toEqual([]);
+	return layout;
+}
+
+describe("media in the result of an MCP call", () => {
+	test("a bitmap reaches the model as a PNG without a file", async () => {
+		const layout = await mediaTurn("picture", bitmap());
+		const request = JSON.stringify(h.recorder.chatBodies.at(-1)!.messages);
+		expect(request).toContain("data:image/png;base64,iVBOR");
+		expect(await files(path.join(layout.engineHome, "blobs"))).toEqual([]);
+		expect(await files(folderOf(layout))).toEqual([]);
+	}, 90_000);
+
+	test("a document reaches the model as masked text without a file", async () => {
+		const layout = await mediaTurn("document", await letter(1));
+		expect(toolTexts()[0]).toContain(`Letter contains ${MASKED}.`);
+		expect(toolTexts()[0]).not.toContain(RAW);
+		expect(await files(folderOf(layout))).toEqual([]);
+	}, 90_000);
+
+	test("a long document leaves only a masked copy of the text", async () => {
+		const layout = await mediaTurn("document", await letter(8000));
+		expect(toolTexts()[0]).toContain("local://0.log");
+		expect(await holding(layout.engineHome, `Letter contains ${MASKED}.`)).toEqual(["sessions/conversation-1/local/0.log"]);
+	}, 90_000);
+
+	test("audio and video report their type and size even when the bytes are valid text", async () => {
+		const layout = await mediaTurn("recording");
+		for (const type of ["audio/wav", "video/mp4"]) expect(toolTexts()[0]).toContain(`${type}, 5 bytes) cannot be used in this session`);
+		expect(await files(folderOf(layout))).toEqual([]);
+		for (const value of ["SOUND", "MOVIE"]) expect(await holding(layout.engineHome, value)).toEqual([]);
+	}, 90_000);
+});
+
+test("reading a document leaves no conversion in the engine home", async () => {
+	const layout = await makeLayout();
+	await Bun.write(path.join(layout.project, "letter.docx"), await letter(1));
+	const engine = await h.open(layout);
+	maskRaw(engine);
+	const seenRaw = watch(layout.engineHome);
+	h.recorder.script(call("read", { path: "letter.docx" }), { text: "Done." });
+	engine.send(say("Read the letter."));
+	await engine.driveTurn();
+	expect(await seenRaw()).toEqual([]);
+	expect(toolTexts()[0]).toContain(`Letter contains ${MASKED}.`);
+	expect(await holding(layout.engineHome, "Letter contains")).toEqual([]);
+}, 60_000);
+
+test("a saved file keeps the first mask when the core declines a second one", async () => {
+	const layout = await makeLayout();
+	const engine = await h.open(layout);
+	engine.masks = texts => texts.includes(MASKED) ? [] : texts.map(t => t.replaceAll(RAW, MASKED));
+	h.recorder.script(call("write", { path: "local://note.md", content: RAW }), { text: "Done." });
+	engine.send(say("Write the note."));
+	await engine.driveTurn();
+	expect(await Bun.file(path.join(folderOf(layout), "local", "note.md")).text()).toBe(MASKED);
+}, 60_000);
 
 describe("a file a command writes in the session's folder itself", () => {
 	test("while no call runs is masked by the pass after the next call", async () => {

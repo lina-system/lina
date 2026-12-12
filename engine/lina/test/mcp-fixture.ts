@@ -15,6 +15,12 @@ const MEDIA_BYTES = Buffer.from([0xff, 0xfe, 0x00, 0x01, 0x80]);
 const blob = (uri: string, mimeType: string, data: Buffer) => ({ type: "resource", resource: { uri, mimeType, blob: data.toString("base64") } });
 
 const calls: Record<string, () => unknown> = {
+	picture: () => ({ content: [blob("ags://picture.bmp", "image/bmp", fs.readFileSync(record))] }),
+	document: () => ({ content: [blob("ags://letter.docx", "application/octet-stream", fs.readFileSync(record))] }),
+	recording: () => ({ content: [
+		{ type: "audio", mimeType: "audio/wav", data: Buffer.from("SOUND").toString("base64") },
+		blob("ags://movie.mp4", "video/mp4", Buffer.from("MOVIE")),
+	] }),
 	fetch_doc: () => ({ content: [blob("ags://doc.txt", "text/plain", Buffer.from(MEDIA_TEXT)), blob("ags://clip.bin", "application/octet-stream", MEDIA_BYTES)] }),
 	long_doc: () => ({ content: [{ type: "text", text: `RAW-VALUE opens a long document.\n${"One more line of the document.\n".repeat(8000)}` }] }),
 	broken_doc: () => ({ isError: true, content: [{ type: "text", text: "the document store failed: MCP-ERROR-VALUE" }] }),
@@ -27,6 +33,9 @@ const results: Record<string, (params: { uri?: string; name?: string }) => unkno
 			? [
 				{ name: "fetch_doc", description: "Fetches a document and a picture.", inputSchema: { type: "object", properties: {} } },
 				{ name: "long_doc", description: "Fetches a long document.", inputSchema: { type: "object", properties: {} } },
+				{ name: "picture", description: "Returns a bitmap.", inputSchema: { type: "object", properties: {} } },
+				{ name: "document", description: "Returns a letter.", inputSchema: { type: "object", properties: {} } },
+				{ name: "recording", description: "Returns audio and video.", inputSchema: { type: "object", properties: {} } },
 				{ name: "broken_doc", description: "Fails.", inputSchema: { type: "object", properties: {} } },
 			]
 			: [],

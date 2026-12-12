@@ -171,6 +171,49 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
 }
 
 #[tokio::test]
+async fn a_goal_turn_refuses_a_program_a_redirect_and_even_cat() {
+    let (db, s) = store_agents("goal_bash", &["alpha"]).await;
+    let home = temp_dir(&format!("goal-bash-{}", std::process::id()));
+    let open = json!({"title": "Check a note", "purpose": "Find a note", "direction": "Check it."});
+    let m = keyed(vec![
+        ("app", call_id("call_open_goal", "goal_open", open)),
+        ("app", text("The goal is open.")),
+        (
+            "goal",
+            call_id("program", "bash", json!({"command": "uname"})),
+        ),
+        (
+            "goal",
+            call_id(
+                "redirect",
+                "bash",
+                json!({"command": "echo MADE-UP > local://goal-note.txt"}),
+            ),
+        ),
+        (
+            "goal",
+            call_id("cat", "bash", json!({"command": "cat /dev/null"})),
+        ),
+        ("goal", text("No command ran.")),
+    ]);
+    let core = driver_home(&db, &m, &home);
+    talk(&core, "Check the note.").await;
+    wait_asked(&m, "goal", 4).await;
+    let goal = asked(&m, "goal");
+    for (request, id) in goal[1..].iter().zip(["program", "redirect", "cat"]) {
+        let result = tool_result_text(request, id);
+        assert!(
+            result.contains("a goal session never does the work itself"),
+            "{result}"
+        );
+    }
+    let sql = "SELECT conversation_id::text FROM goals.goals WHERE agent = 'alpha'";
+    let conversation: String = sq1(&s, "alpha", sql, &[]).await;
+    let folder = home.join("engine/sessions").join(conversation);
+    assert!(!folder.join("local/goal-note.txt").exists());
+}
+
+#[tokio::test]
 async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
     let (_db, s, m, _core) = {
         let task = |who: (&str, &str), needs: Value| json!({"add": [{"title": "Render the clip", "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "kind": "other", "brief": "Render one.", who.0: who.1, "needs": needs}]});
