@@ -500,25 +500,28 @@ async fn sent_to_the_goal_and_answered_the_person_reads_the_answer_and_the_next_
     );
 }
 
+// The engine does not end a turn on an empty reply: it asks again three times, then fails the turn. What a tool of
+// that turn changed stays changed.
 #[tokio::test]
-async fn sent_to_the_goal_and_not_answered_only_the_record_and_the_next_run_change() {
-    let later = |_| vec![("goal", call("plan", narrowed())), ("goal", text(""))];
+async fn sent_to_the_goal_and_never_answered_the_turn_fails_and_only_the_record_and_the_next_run_change()
+ {
+    let later = |_| {
+        let mut r = vec![("goal", call("plan", narrowed()))];
+        r.extend((0..4).map(|_| ("goal", text(""))));
+        r
+    };
     let p = planned("evidence_direct_silent", later).await;
-    talk_item(&p.core, p.goal.0, SAID).await;
-    answered(&p.m, &p.s, p.conv, 4).await;
-    let exp = [pair("assistant", "The plan is set."), pair("user", SAID)];
-    assert_eq!(
-        goal_reads(&p).await,
-        exp,
-        "the turn ended with no words for the person"
+    let stream = talk_item_stream(&p.core, p.goal.0, SAID).await;
+    assert!(
+        stream.contains("event: error") && !stream.contains("event: run.completed"),
+        "{stream}"
     );
-    let state = item_talk(&p.core, p.goal.0)
-        .await
-        .iter()
-        .find(|e| e["text"] == SAID)
-        .unwrap()["state"]
-        .clone();
-    assert_eq!(state, "complete");
+    answered(&p.m, &p.s, p.conv, 7).await;
+    let exp = [pair("assistant", "The plan is set."), pair("user", SAID)];
+    assert_eq!(goal_reads(&p).await, exp, "no words for the person");
+    let read = item_talk(&p.core, p.goal.0).await;
+    let line = read.iter().find(|e| e["text"] == SAID).unwrap();
+    assert_eq!(line["state"], "failed", "{line}");
     let brief = next_brief(&p).await;
     assert!(brief.contains(REVISED) && !brief.contains(FIRST), "{brief}");
 }

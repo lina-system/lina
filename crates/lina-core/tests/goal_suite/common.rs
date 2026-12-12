@@ -517,6 +517,14 @@ pub async fn talk_item(core: &Core, id: Uuid, msg: &str) -> Vec<(String, Value)>
     let url = format!("{}/goals/items/{id}/talk", api(core));
     talk_to(url, json!([{"type": "text", "text": msg}])).await
 }
+/// The event stream of a message to a goal, however its turn ends.
+pub async fn talk_item_stream(core: &Core, id: Uuid, msg: &str) -> String {
+    let url = format!("{}/goals/items/{id}/talk", api(core));
+    let parts = json!([{"type": "text", "text": msg}]);
+    let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    r.text().await.unwrap()
+}
 async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
     let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
     assert_eq!(r.status(), StatusCode::OK);
