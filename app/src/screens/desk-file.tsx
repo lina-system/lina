@@ -48,13 +48,13 @@ function FilePreview({ file, name }: { file: DeskFile | null; name: string }) {
   if (!preview) return <p class="empty">{W.unsupportedPreview}</p>;
   const content = file.kind === "bytes" ? file.blob : file.url;
   if (!content) return <PreviewStatus state="no-url" />;
-  return <Contents preview={preview} name={name} content={content} />;
+  return <Contents preview={preview} name={name} content={content} size={file.size} />;
 }
 
-export function Contents({ preview, name, content }: { preview: Preview; name: string; content: Content }) {
+export function Contents({ preview, name, content, size }: { preview: Preview; name: string; content: Content; size: number }) {
   if (preview === "text" || preview === "markdown") return <TextPreview content={content} markdown={preview === "markdown"} />;
   if (preview === "image") return <ImagePreview name={name} content={content} />;
-  if (preview === "pdf") return <PdfPages content={content} />;
+  if (preview === "pdf") return <PdfPages content={content} size={size} />;
   if (preview === "audio") return <AudioPreview content={content} />;
   if (preview === "video") return <VideoPreview content={content} />;
   return <OfficePreview kind={preview} content={content} />;

@@ -28,9 +28,12 @@ export function PreviewStatus({ state }: { state: PreviewState }) {
   return <p class="empty">{message} {reload && <button type="button" class="text-button" onClick={reload}>{W.retry}</button>}</p>;
 }
 
-export async function fetchContent(content: Content): Promise<Blob | Response> {
-  if (typeof content !== "string") return content;
-  const response = await fetch(content, { credentials: "omit" });
+export function fetchContent(content: Content): Promise<Blob | Response> {
+  return typeof content === "string" ? download(content) : Promise.resolve(content);
+}
+
+export async function download(url: string, options?: Pick<RequestInit, "headers" | "signal">): Promise<Response> {
+  const response = await fetch(url, { ...options, credentials: "omit" });
   if (!response.ok) {
     const code = response.status === 403 ? (await readJsonError(response)).code : null;
     throw Object.assign(new Error(String(response.status)), { status: response.status, code });
