@@ -143,6 +143,7 @@ import { recordStepsSent, type StepProgress, type StepReportRoute, sendStepRepor
 import type { WorkPoolYieldItem } from "./workpool-yield";
 import {
 	type AgentDefinition,
+	type HostedSubagents,
 	MAX_OUTPUT_BYTES,
 	MAX_OUTPUT_LINES,
 	TASK_SUBAGENT_EVENT_CHANNEL,
@@ -583,6 +584,8 @@ export interface ExecutorOptions {
 	enableMCP?: boolean;
 	/** Kernel-defined tools explicitly exposed by the parent eval session. */
 	customTools?: CustomTool[];
+	/** Set where the host runs subagents as the parent session narrowed. */
+	hostedSubagents?: HostedSubagents;
 	/** Workpool items accepted by the child yield tool during this turn. */
 	workPoolYieldItems?: WorkPoolYieldItem[];
 	/**
@@ -4747,6 +4750,8 @@ interface SubagentPromptInputs {
 	ircRoster?: IrcPeerRosterData;
 	/** Set while a warm revive rebuilds the session. */
 	reviving: boolean;
+	/** The host's prompt replaces the engine's own when it runs this subagent. */
+	hosted?: HostedSubagents;
 }
 
 /**
@@ -4843,6 +4848,8 @@ function buildSubagentSessionOptions(
 			// prompt prefix as a cache hit.
 			return [...defaultPrompt, subagentPrompt];
 		},
+		// A hosted subagent runs on its host's prompt alone.
+		...(inputs.hosted && { systemPrompt: inputs.hosted.systemPrompt(inputs.agentSystemPrompt, inputs.context) }),
 	};
 }
 
@@ -5250,10 +5257,14 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 	const restrictToolNames = options.restrictToolNames === true;
 	const atMaxDepth = maxRecursionDepth >= 0 && childDepth >= maxRecursionDepth;
 
+	const hosted = options.hostedSubagents;
+	// Set when the host stops the run before a request; its reason is then the run's result.
+	let hostStop: string | undefined;
+
 	// Add tools if specified. Unstructured runs never get `yield`, even when
-	// the frontmatter lists it.
+	// the frontmatter lists it. A hosted subagent gets its parent's tools, whatever its agent lists.
 	let toolNames: string[] | undefined;
-	if (agent.tools) {
+	if (agent.tools && !hosted) {
 		toolNames = structured ? agent.tools : agent.tools.filter(name => name !== "yield");
 		// Auto-include task tool if spawns defined but task not in tools
 		if (agent.spawns !== undefined && !toolNames.includes("task") && !atMaxDepth) {
@@ -5753,7 +5764,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					preloadedCustomToolPaths: restrictToolNames ? [] : options.preloadedCustomToolPaths,
 					hasUI: false,
 					prewalk,
-					spawns: spawnsEnv,
+					// A hosted subagent's `task` tool reads as its parent's: the host refuses its calls.
+					spawns: hosted ? undefined : spawnsEnv,
 					taskDepth: childDepth,
 					// The whole spawn tree shares the root session's observability bus,
 					// so nested lifecycle/progress/event frames reach its surfaces
@@ -5774,7 +5786,9 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					enableMCP,
 					mcpManager,
 					// MCP proxies are minted per build as `mcpTools` in buildSubagentSessionOptions.
-					customTools: options.customTools,
+					customTools: hosted ? [...hosted.customTools, ...(options.customTools ?? [])] : options.customTools,
+					// Its own `task` and `wait` then describe themselves as its parent's do.
+					hostedSubagents: hosted,
 					localProtocolOptions: options.localProtocolOptions,
 					telemetry: subagentTelemetry,
 				},
@@ -5794,6 +5808,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					ircRoot: {},
 					ircRenders: new Map(),
 					reviving: false,
+					hosted,
 				},
 			};
 
@@ -5871,6 +5886,13 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			sessionCreatedAt = performance.now();
 
 			monitor.setActiveSession(session);
+			if (hosted) {
+				session.agent.addBeforeModelCall(() => {
+					const stop = hosted.beforeRequest(id, session.agent);
+					if (stop) hostStop = stop.reason;
+					return stop;
+				});
+			}
 			// Neither the agent's patterns nor the parent's model resolved (the session
 			// says why): name the agent and the setting to fix instead of letting the
 			// first prompt fail with the generic `/login` error.
@@ -5908,8 +5930,9 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			}
 			// Todos are parent-owned bookkeeping and stripped from subagents —
 			// except under prewalk, whose plan nudge + todo gate require the
-			// subagent to commit its own todo list before the hand-off.
-			const isParentOwnedTool = (name: string): boolean => !prewalk && name === "todo";
+			// subagent to commit its own todo list before the hand-off, and for a
+			// hosted subagent, whose tools are its parent's.
+			const isParentOwnedTool = (name: string): boolean => !prewalk && !hosted && name === "todo";
 			if (sessionFile !== null) {
 				const reviveCapture: WarmReviveCapture = {
 					sessionFile,
@@ -6063,6 +6086,11 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			error = outcome.error;
 			aborted = outcome.aborted;
 			abortReasonText = outcome.abortReasonText;
+			// The host stopped the run before a request: its reason is the result, whether or not a message was open.
+			if (hostStop !== undefined && !aborted) {
+				exitCode = 1;
+				error = hostStop;
+			}
 		} catch (err) {
 			exitCode = 1;
 			if (!abortSignal.aborted) {

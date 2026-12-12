@@ -23,10 +23,15 @@ export type McpServerSpec = { name: string; timeout_ms?: number } & (
 	| { url: string; headers?: Record<string, string> }
 );
 
+/** The core's limits on the subagents of one turn: how many run at once, and how many model requests one and all may make. */
+export interface SubagentLimits { at_once: number; answers: number; turn_requests: number }
+/** An agent the core gives for `task` to offer: its prompt is the role text of the subagent's block. */
+export interface AgentSpec { name: string; description: string; prompt: string }
+
 export interface OpenFrame {
 	type: "open"; version: number; system_prompt: string; tools: HostToolSpec[]; models: ModelSpec[];
 	model: string; effort: Effort; session: string; mcp_servers: McpServerSpec[]; tool_limit: number;
-	env: Record<string, string>; ended_lines: number;
+	env: Record<string, string>; ended_lines: number; subagents: SubagentLimits; agents: AgentSpec[];
 }
 
 export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[] }
@@ -39,7 +44,7 @@ export type CoreFrame =
 	| { type: "line"; line: string } | OpenFrame | SayFrame | { type: "stop" } | RetryFrame | { type: "hold" }
 	| ToolResultFrame | VerdictFrame | MaskedFrame;
 
-export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string }
+export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string; subagent?: true }
 export interface SettledError { message: string; status?: number; retry_after_ms?: number; model_call?: false; images?: true }
 
 /** The first `count` texts of a mask are outside text from `source`, which the core returns quoted (lina#575). */
@@ -52,7 +57,7 @@ export type EngineFrame =
 	| { type: "hello"; version: number }
 	| { type: "line"; line: string }
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
-	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown> }
+	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown>; subagent?: true }
 	| AskFrame
 	| { type: "mask"; id: string; texts: string[]; quote?: MaskQuote }
 	| { type: "piece"; answer: string; text: string }
@@ -91,6 +96,27 @@ function wholeOrZero(open: JsonObject, key: string, unit: string): number {
 	if (value === undefined) return 0;
 	if (!Number.isInteger(value) || value < 0) throw malformed("open", `"${key}" must be ${unit}`);
 	return value;
+}
+
+function parseSubagents(open: JsonObject): SubagentLimits {
+	const limits = req(open, "subagents", isObject, "an object");
+	const count = (key: keyof SubagentLimits): number => {
+		const value = limits[key];
+		if (!isNumber(value) || !Number.isInteger(value) || value < 1) throw malformed("open", `in "subagents", "${key}" must be a whole number above 0`);
+		return value;
+	};
+	return { at_once: count("at_once"), answers: count("answers"), turn_requests: count("turn_requests") };
+}
+
+function parseAgents(open: JsonObject): AgentSpec[] {
+	const names = new Set<string>();
+	return req(open, "agents", isObjList, "a list of objects").map(entry => {
+		const f = { ...entry, type: "open" }, p = 'in "agents", ';
+		const name = req(f, "name", isString, "a string", p);
+		if (names.has(name)) throw malformed("open", `two agents are named "${name}"`);
+		names.add(name);
+		return { name, description: req(f, "description", isString, "a string", p), prompt: req(f, "prompt", isString, "a string", p) };
+	});
 }
 
 function imagesField(frame: JsonObject): ImageContent[] | undefined {
@@ -141,6 +167,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		model: str(frame, "model"), effort: effort as Effort, session: str(frame, "session"),
 		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"),
 		env: { ...opt(frame, "env", isStringMap, "an object of strings") }, ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
+		subagents: parseSubagents(frame), agents: parseAgents(frame),
 	};
 }
 

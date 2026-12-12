@@ -20,6 +20,7 @@ import { kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import pastTheLimit from "./past-the-limit.md" with { type: "text" };
 import scratchOnly from "./scratch-only.md" with { type: "text" };
 import searchLeftOut from "./search-left-out.md" with { type: "text" };
+import taskTurnSpent from "./task-turn-spent.md" with { type: "text" };
 
 export class Replies<T> {
 	readonly #waiting = new Map<string, PromiseWithResolvers<T>>();
@@ -39,14 +40,17 @@ export class Replies<T> {
 	cancelAll(reason: Error): void { for (const waiting of this.#waiting.values()) waiting.reject(reason); }
 }
 
-export function createHostTools(specs: readonly HostToolSpec[], results: Replies<ToolResultFrame>): CustomTool[] {
+/** The core's tools; a subagent's calls of them are marked, so the core holds them to what a subagent may use. */
+export function createHostTools(specs: readonly HostToolSpec[], results: Replies<ToolResultFrame>, subagent?: true): CustomTool[] {
 	return specs.map(spec => ({
 		name: spec.name, label: spec.name, description: spec.description,
 		parameters: normalizeSchemaForMCP(spec.parameters) as TSchema,
 		approval: "read", strict: false, refuseUnknownArgs: true, loadMode: "essential",
 		async execute(toolCallId, params, _onUpdate, ctx, signal) {
 			await earlierCalls(ctx, signal, OBSERVED_BY.read);
-			const result = await results.request(id => ({ type: "tool_call", id, call: toolCallId, tool: spec.name, arguments: params as unknown as Record<string, unknown> }), signal);
+			const result = await results.request(id => ({
+				type: "tool_call", id, call: toolCallId, tool: spec.name, arguments: params as unknown as Record<string, unknown>, ...(subagent && { subagent }),
+			}), signal);
 			return { content: [{ type: "text", text: result.text }], isError: result.is_error };
 		},
 	}));
@@ -55,7 +59,9 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts: Replies<VerdictFrame>): ExtensionFactory {
 	return pi => {
 		pi.on("tool_call", async (event, ctx) => {
-			if (hostToolNames.has(event.toolName)) return undefined;
+			// A host tool call of the session itself only runs on the core; a subagent's is asked first, as all its calls are.
+			const subagent = ctx.agent.kind === "sub";
+			if (hostToolNames.has(event.toolName) && !subagent) return undefined;
 			const session = AgentRegistry.global().get(ctx.agent.id)?.session;
 			const tool = session && isAgentViewSession(session) ? session.getToolByName(event.toolName) : undefined;
 			if (!tool) throw new Error(`no tool ${event.toolName} in the session of ${ctx.agent.id}`);
@@ -66,10 +72,18 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			const server = (tool as { mcpServerName?: unknown }).mcpServerName;
 			const answer = await verdicts.request(id => ({
 				type: "ask", id, call: event.toolCallId, tool: event.toolName, arguments: input, tier: resolveToolTier(tool, input),
-				...(targets.length > 0 && { targets }), ...(typeof server === "string" && { server }),
+				...(targets.length > 0 && { targets }), ...(typeof server === "string" && { server }), ...(subagent && { subagent }),
 			}));
 			return answer.verdict === "allow" ? undefined : { block: true, reason: answer.reason ?? "The core did not allow this tool call." };
 		});
+	};
+}
+
+/** Refuses the session's `task` calls once the subagents of the turn have made all the requests they may. */
+export function createTurnBudgetExtension(spent: () => boolean, turnRequests: number): ExtensionFactory {
+	const reason = prompt.render(taskTurnSpent, { turnRequests }).trim();
+	return pi => {
+		pi.on("tool_call", (event, ctx) => (event.toolName === "task" && ctx.agent.kind === "main" && spent() ? { block: true, reason } : undefined));
 	};
 }
 
