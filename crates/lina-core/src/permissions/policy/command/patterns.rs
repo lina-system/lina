@@ -191,11 +191,16 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     (Plain, r"%CMDPOS%brew\s+%PKG_OPTS%(?:uninstall|remove|rm)\b", "package manager uninstall", "package_uninstall"),
 ];
 
-/// Operations other than a delete. In gcloud, az and doctl one ends the command's path; what follows names resources.
+/// The verbs gcloud, az and doctl name operations other than a delete with, alone or starting a compound
+/// (`get-serial-port-output`, `add-tags`). One ends the command's path: what follows names resources. Not `run` or
+/// `deploy`, which name gcloud's Cloud Run and Cloud Deploy groups.
 #[rustfmt::skip]
-const CLOUD_OTHER_OPERATIONS: &[&str] = &[
-    "add", "cat", "cp", "create", "describe", "du", "get", "list", "logs", "ls", "mb", "mv", "restart", "rsync", "run",
-    "scp", "set", "show", "ssh", "start", "stat", "stop", "sync", "update", "wait",
+const CLOUD_OTHER_VERBS: &[&str] = &[
+    "add", "apply", "attach", "call", "cancel", "cat", "check", "connect", "cp", "create", "describe", "detach",
+    "disable", "download", "du", "enable", "execute", "export", "generate", "get", "import", "invoke", "list", "logs",
+    "ls", "mb", "move", "mv", "print", "query", "read", "reboot", "remove", "rename", "reset", "resize", "restart",
+    "restore", "resume", "rsync", "scp", "search", "set", "show", "ssh", "start", "stat", "stop", "suspend", "sync",
+    "tail", "update", "upload", "validate", "view", "wait", "watch", "write",
 ];
 
 /// Whether a call of the cloud tool `program` (`aws`, `gcloud`, `gsutil`, `az`, `doctl`) whose arguments start `args`
@@ -234,7 +239,14 @@ fn deletes_on_cloud(program: &str, args: &str) -> bool {
             Some(n) if place > n + slack => return false,
             Some(n) if place >= n && deletes => return true,
             None if deletes => return true,
-            None if !unsure && CLOUD_OTHER_OPERATIONS.contains(&word.as_str()) => return false,
+            None if !unsure
+                && CLOUD_OTHER_VERBS.iter().any(|v| {
+                    word.strip_prefix(v)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+                }) =>
+            {
+                return false;
+            }
             _ => {}
         }
     }
