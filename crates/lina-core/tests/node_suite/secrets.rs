@@ -126,7 +126,7 @@ impl SecretCtx {
         let opts = TaskOpts {
             title: "Sign in",
             purpose: "Sign in to the service.",
-            done_when: "RESULT.md says signed in",
+            done_when: r#"{"nonempty_files":["notes.md"]}"#,
             kind,
             brief,
             secrets,

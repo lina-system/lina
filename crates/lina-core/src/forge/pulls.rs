@@ -164,7 +164,7 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
         .ok_or(Unsettled::NoBase)?;
     let text = run.result.as_deref().and_then(RunResult::parse);
     let (checks, found) = match verify::settled(&run.cause, run.exit_code, text) {
-        Err(cause) => (Vec::new(), Found::Unverified(cause)),
+        Err(found) => (Vec::new(), found),
         Ok(_) => hooks(forge, repo, &listed, &branch, run, &base).await?,
     };
     let opened = Opened {

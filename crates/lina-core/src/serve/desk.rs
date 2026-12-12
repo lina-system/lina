@@ -143,7 +143,7 @@ fn hex_commit(value: Option<String>) -> Result<String, Refusal> {
         .ok_or_else(|| Refusal::bad_request("invalid_commit", "a commit is 40 or 64 hex digits"))
 }
 
-async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
+pub(super) async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
     app.shared(async |tx| goals::area_repos(tx).await).await
 }
 
