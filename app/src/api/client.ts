@@ -102,5 +102,7 @@ export function routePath(name: RouteName, id?: string): string {
   }[name];
 }
 
+export const VIEWS_PATH = `${BOARD_BASE}/desk/views`, VIEW_EDIT_PATH = `${BOARD_BASE}/desk/view/edit`;
+export const viewPath = (id: string) => `${BOARD_BASE}/desk/view?${new URLSearchParams({ id })}`;
 export const deskFilePath = (repo: string, path: string) => `${BOARD_BASE}/desk/file?${new URLSearchParams({ repo, path })}`;
 export const runFilePath = (run: string, name: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/artifacts/${name.split("/").map(encodeURIComponent).join("/")}`;

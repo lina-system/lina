@@ -4,13 +4,13 @@
 // version the screen showed. Shapes follow the #26 contract v0.1; nothing here decides access or where a source lives.
 
 export const PART_KINDS = ["collection", "input", "choice", "preview", "memo", "status"] as const;
-export type FieldType = "text" | "number" | "date" | "bool" | "choice" | "item";
+export type FieldType = "text" | "number" | "date" | "bool" | "choice" | "item" | "items";
 export type FieldOption = string | { readonly value: string; readonly label: string };
 export interface FieldDef { readonly type: FieldType; readonly options?: readonly FieldOption[]; readonly of?: string }
 export interface DeskRef { readonly repo: string; readonly path: string }
 export interface FileRef extends DeskRef { readonly id: string }
 export type SourceDef =
-  | { readonly kind: "records"; readonly file: DeskRef; readonly fields: Readonly<Record<string, FieldDef>> }
+  | { readonly kind: "records"; readonly single?: boolean; readonly file: DeskRef; readonly fields: Readonly<Record<string, FieldDef>> }
   | { readonly kind: "files"; readonly files: readonly FileRef[] };
 export type Action = "add" | "set" | "remove";
 export interface LayoutField { readonly key: string; readonly label: string }
@@ -42,20 +42,37 @@ export type ViewEditResult =
   | { readonly ok: true; readonly version: string; readonly record?: ViewRecord }
   | { readonly ok: false; readonly code: EditRefusal; readonly source?: string; readonly current?: { readonly version: string | null; readonly records: readonly ViewRecord[] } };
 export type ViewOpen = { readonly ok: true; readonly view: ViewRead } | { readonly ok: false; readonly code: "unknown_view" | "not_allowed" | "failed" };
+export interface ViewSummary { readonly id: string; readonly title: string; readonly owner: string; readonly goal: string | null; readonly version: string }
+export type ViewList = { readonly ok: true; readonly views: readonly ViewSummary[] } | { readonly ok: false; readonly status: number };
 export interface ViewIO { open(id: string): Promise<ViewOpen>; edit(edit: ViewEdit): Promise<ViewEditResult> }
 
 export type PartState = "loading" | "ready" | "empty" | "read-only" | "no-access" | "missing" | "unsupported";
 const KNOWN: ReadonlySet<string> = new Set(PART_KINDS);
 
+/** The one record of a `single` source, which the core writes when it makes the source. */
+export const SINGLE_RECORD = "one";
+
+/**
+ * How a choice is stored: in the one record of a `single` source, as an `item` field (one pick) or an `items` field
+ * (several). Moving a pick, or changing the set, is then one value in one write, so a refused, lost or resent write
+ * keeps or repeats the whole choice. Any other shape is not drawn.
+ */
+export function choiceShape(def: ViewDefinition, part: LayoutPart): "one" | "many" | null {
+  const source = def.sources[part.source ?? ""], field = fieldOf(def, part.source ?? "", part.key ?? "");
+  if (source?.kind !== "records" || !source.single || field?.of !== part.of) return null;
+  return part.one ? (field?.type === "item" ? "one" : null) : field?.type === "items" ? "many" : null;
+}
+
 /** Sources a part reads. A status part's `of` names the collection it filters, not a source. */
 export const readsOf = (part: LayoutPart): readonly string[] =>
   [part.kind === "choice" || part.kind === "preview" || part.kind === "memo" ? part.of : undefined, part.kind === "preview" ? undefined : part.source].filter((s): s is string => s !== undefined);
 /** The records source a part writes, and the actions it needs there. */
-const WRITES: Readonly<Partial<Record<string, readonly Action[]>>> = { input: ["add"], memo: ["add"], choice: ["add", "set"] };
+const WRITES: Readonly<Partial<Record<string, readonly Action[]>>> = { input: ["add"], memo: ["add"], choice: ["set"] };
 
 /** A part's state comes from the definition's kinds and the core's answer only: never from where a source lives. */
 export function partState(part: LayoutPart, view: ViewRead | null): PartState {
   if (!KNOWN.has(part.kind)) return "unsupported";
+  if (part.kind === "choice" && view && !choiceShape(view.definition, part)) return "unsupported";
   if (!view) return "loading";
   for (const name of readsOf(part)) {
     const data = view.sources[name];
@@ -101,6 +118,7 @@ export const linkField = (def: ViewDefinition, records: string, of: string): str
 /** What the person reads for a stored value: an option's label, an item's name or place, the value itself otherwise. */
 export function shown(def: ViewDefinition, hidden: ReadonlySet<string>, field: FieldDef | undefined, value: unknown, sources?: Readonly<Record<string, SourceData>>): string {
   if (value === undefined || value === null || value === "" || typeof value === "boolean") return "";
+  if (field?.type === "items" && field.of && Array.isArray(value)) return value.map((v) => itemLabel(def, hidden, field.of!, String(v), sources?.[field.of!])).join(", ");
   if (field?.type === "choice") return field.options?.map(optionOf).find((o) => o.value === value)?.label ?? String(value);
   if (field?.type === "item" && field.of && typeof value === "string") return itemLabel(def, hidden, field.of, value, sources?.[field.of]);
   return String(value);

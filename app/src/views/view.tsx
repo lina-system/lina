@@ -5,10 +5,11 @@ import type { DeskFile } from "../data/source";
 import { previewOf } from "../model/desk";
 import { Contents } from "../screens/desk-file";
 import { PreviewStatus } from "../screens/desk-media";
+import { href, linkClick } from "../router";
 import { CheckIcon } from "../ui/icons";
 import { SEP, VIEW_WORD, W } from "../words";
 import {
-  confirmed, fieldOf, hiddenSources, itemLabel, linkField, optionOf, partState, rowsOf, shown,
+  choiceShape, confirmed, SINGLE_RECORD, fieldOf, hiddenSources, itemLabel, linkField, optionOf, partState, rowsOf, shown,
   type DeskRef, type EditRefusal, type LayoutPart, type PartState, type Row, type SourceData, type ViewChange, type ViewDefinition, type ViewIO, type ViewRead,
 } from "./view-model";
 
@@ -63,6 +64,7 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
   return (
     <article class="detail view" data-testid="view">
       <h2 class="view-title">{def.title}</h2>
+      <Originals ctx={{ def, hidden, view }} />
       {def.layout.map((part) => {
         const state = partState(part, view), notice = notices[part.id];
         return (
@@ -132,20 +134,34 @@ function Status({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
 }
 
 function Choice({ part, readOnly, ctx }: { part: LayoutPart; readOnly: boolean; ctx: Ctx }) {
-  const of = part.of ?? "", into = part.source ?? "", flag = part.key ?? "", link = linkField(ctx.def, into, of), items = rowsOf(ctx.view.sources[of]);
-  if (!link) return <p class="view-state">{VIEW_WORD.unsupported}</p>;
-  const records = () => rowsOf(ctx.view.sources[into]), on = (item: string) => records().some((r) => r.values[link] === item && r.values[flag] === true);
-  const mark = async (item: string, value: boolean, base: SourceData | undefined) => {
-    const mine = rowsOf(base).find((r) => r.values[link] === item);
-    return ctx.edit(part, `${part.id}/${item}`, into, mine ? { set: { record: mine.id, values: { [flag]: value } } } : { add: { values: { [link]: item, [flag]: value } } }, base);
+  // The whole choice is one value of the one record of a single source: one set moves it, and the saved choice stays
+  // until the core confirms the next one. A refused or lost attempt stays marked and is sent again on a tap.
+  const of = part.of ?? "", into = part.source ?? "", key = part.key ?? "", one = choiceShape(ctx.def, part) === "one", items = rowsOf(ctx.view.sources[of]);
+  const stored = rowsOf(ctx.view.sources[into]).find((r) => r.id === SINGLE_RECORD)?.values[key];
+  const saved: readonly string[] = one ? (typeof stored === "string" ? [stored] : []) : Array.isArray(stored) ? stored.map(String) : [];
+  const held = ctx.draft(part.id)?.chosen, attempt: readonly string[] | null = held === undefined ? null : held ? held.split("\n") : [];
+  const send = async (next: readonly string[]) => {
+    ctx.setDraft(part.id, { chosen: next.join("\n") });
+    const value = one ? next[0] ?? null : next;
+    if (await ctx.edit(part, part.id, into, { set: { record: SINGLE_RECORD, values: { [key]: value } } }, ctx.view.sources[into])) ctx.setDraft(part.id, null);
   };
-  const toggle = async (item: string) => {
+  const tap = (item: string) => {
     ctx.setCurrent((c) => ({ ...c, [of]: item }));
-    let base: SourceData | undefined = ctx.view.sources[into];
-    if (part.one && !on(item)) for (const other of items.filter((i) => i.id !== item && on(i.id))) { base = (await mark(other.id, false, base)) ?? undefined; if (!base) return; }
-    await mark(item, !on(item), base);
+    const from = attempt ?? saved, next = one ? [item] : from.includes(item) ? from.filter((x) => x !== item) : [...from, item];
+    if (attempt === null && next.length === saved.length && next.every((x) => saved.includes(x))) return;
+    void send(next);
   };
-  return <div class="view-chips" role="group">{items.map((it) => <button key={it.id} type="button" class="view-chip" aria-pressed={on(it.id)} disabled={readOnly || it.file?.state === "missing" || ctx.busy.has(`${part.id}/${it.id}`)} onClick={() => void toggle(it.id)}>{label(ctx, of, it)}</button>)}</div>;
+  return (
+    <div class="view-chips" role="group">
+      {items.map((it) => {
+        const on = saved.includes(it.id), waiting = attempt !== null && attempt.includes(it.id) !== on;
+        return (
+          <button key={it.id} type="button" class={`view-chip${waiting ? " is-pending" : ""}`} aria-pressed={on} data-pending={waiting || undefined} aria-busy={ctx.busy.has(part.id) || undefined}
+            disabled={readOnly || it.file?.state === "missing" || ctx.busy.has(part.id)} onClick={() => tap(it.id)}>{on ? <CheckIcon /> : null}{label(ctx, of, it)}</button>
+        );
+      })}
+    </div>
+  );
 }
 
 function Fields({ part, source, slot, readOnly, ctx, extra }: { part: LayoutPart; source: string; slot: string; readOnly: boolean; ctx: Ctx; extra?: Readonly<Record<string, unknown>> }) {
@@ -192,7 +208,7 @@ function Preview({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
   const of = part.of ?? "", items = rowsOf(ctx.view.sources[of]), now = ctx.current[of] ?? null, row = items.find((i) => i.id === now);
   return (
     <div class="view-preview">
-      <div class="view-chips" role="group">{items.map((it) => <button key={it.id} type="button" class="view-chip" aria-pressed={it.id === now} disabled={it.file?.state === "missing"} onClick={() => ctx.setCurrent((c) => ({ ...c, [of]: it.id }))}>{label(ctx, of, it)}</button>)}</div>
+      <div class="view-tabs" role="tablist">{items.map((it) => <button key={it.id} type="button" role="tab" class="view-tab" aria-selected={it.id === now} disabled={it.file?.state === "missing"} onClick={() => ctx.setCurrent((c) => ({ ...c, [of]: it.id }))}>{label(ctx, of, it)}</button>)}</div>
       {row?.file ? <FileShown key={row.id} file={row.file} name={label(ctx, of, row)} io={ctx.io} /> : null}
     </div>
   );
@@ -203,4 +219,16 @@ function FileShown({ file, name, io }: { file: DeskRef; name: string; io: ViewHo
   useEffect(() => { let live = true; void io.file(file).then((f) => live && setGot(f), () => live && setGot({ ok: false, status: 0 })); return () => { live = false; }; }, [file.repo, file.path]);
   const content = got?.ok ? (got.kind === "bytes" ? got.blob : got.url) : null;
   return <>{!got || !got.ok ? <PreviewStatus state={!got ? "loading" : "failed"} /> : null}{kind && content !== null ? <Contents preview={kind} name={name} content={content} /> : null}</>;
+}
+
+/** The Desk files a view reads, to open as they are. Files whose names the view hides are left out, or this would name them. */
+function Originals({ ctx }: { ctx: Pick<Ctx, "def" | "hidden" | "view"> }) {
+  const files = Object.entries(ctx.def.sources).flatMap(([name, s]) => (s.kind === "files" && !ctx.hidden.has(name) ? rowsOf(ctx.view.sources[name]).filter((r) => r.file && r.file.state !== "missing") : []));
+  if (!files.length) return null;
+  return (
+    <details class="view-originals" data-testid="view-originals">
+      <summary>{VIEW_WORD.originals}</summary>
+      <ul class="rows">{files.map((r) => <li key={r.id} class="row"><a href={href({ name: "file", repo: r.file!.repo, path: r.file!.path })} onClick={linkClick}>{r.file!.path.slice(r.file!.path.lastIndexOf("/") + 1)}</a></li>)}</ul>
+    </details>
+  );
 }

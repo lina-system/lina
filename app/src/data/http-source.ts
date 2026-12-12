@@ -1,5 +1,5 @@
 import {
-  agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, deskFilePath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
+  agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reopenPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, titlePath,
   type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
@@ -8,6 +8,7 @@ import {
   type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
 } from "../api/client";
 import { pointerSize } from "../model/desk";
+import type { ViewEdit, ViewEditResult, ViewList, ViewOpen, ViewRead, ViewRecord, ViewSummary } from "../views/view-model";
 import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
 import { headerToken, readToken } from "./token";
@@ -93,6 +94,27 @@ export class HttpSource implements Source {
   picture = (path: string, signal?: AbortSignal) => this.loadImage(path, signal);
   deskFile = (repo: string, path: string) => this.file(deskFilePath(repo, path));
   runFile = (run: string, name: string) => this.file(runFilePath(run, name));
+
+  // Views (#26 contract v0.1): opened by an id that survives moves; every write is one edit over the version shown.
+  async views(): Promise<ViewList> {
+    const r = await this.get<{ views: readonly ViewSummary[] }>(VIEWS_PATH, undefined, false);
+    return r.kind === "data" ? { ok: true, views: r.data.views } : { ok: false, status: r.kind === "failed" && r.denied ? 403 : r.kind === "missing" ? 404 : 0 };
+  }
+  async openView(id: string): Promise<ViewOpen> {
+    const r = await this.get<ViewRead>(viewPath(id), undefined, false);
+    if (r.kind === "data") return { ok: true, view: r.data };
+    return { ok: false, code: r.kind === "missing" ? "unknown_view" : r.kind === "failed" && r.denied ? "not_allowed" : "failed" };
+  }
+  async editView(edit: ViewEdit): Promise<ViewEditResult> {
+    const res = await this.request(VIEW_EDIT_PATH, { method: "POST", accept: "application/json", body: edit });
+    if ("err" in res) return { ok: false, code: "failed" };
+    let json: unknown = null;
+    try { json = await res.response.json(); } catch { json = null; }
+    const body = (json ?? {}) as { version?: string; record?: ViewRecord; error?: { code?: string }; source?: string; current?: { version: string | null; records: readonly ViewRecord[] } };
+    if (res.response.ok && typeof body.version === "string") return { ok: true, version: body.version, ...(body.record ? { record: body.record } : {}) };
+    const code = body.error?.code, known = code === "conflict" || code === "not_allowed" || code === "unsupported" || code === "unknown_view" || code === "source_missing";
+    return { ok: false, code: known ? code : "failed", ...(body.source ? { source: body.source } : {}), ...(body.current ? { current: body.current } : {}) };
+  }
 
   private async file(address: string): Promise<DeskFile> {
     const headers = this.withToken({});

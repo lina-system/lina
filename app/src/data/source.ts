@@ -1,5 +1,7 @@
 import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 
+import type { ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../views/view-model";
+
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
   | { readonly kind: "unchanged"; readonly at: number }
@@ -47,6 +49,9 @@ export interface Source {
   reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   deskFile(repo: string, path: string): Promise<DeskFile>;
+  views(): Promise<ViewList>;
+  openView(id: string): Promise<ViewOpen>;
+  editView(edit: ViewEdit): Promise<ViewEditResult>;
   runFile(run: string, name: string): Promise<DeskFile>;
 }
 
