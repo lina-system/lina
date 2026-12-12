@@ -58,6 +58,8 @@ mod mcp_servers;
 mod memory;
 #[path = "talk/nightly.rs"]
 mod nightly;
+#[path = "talk/others.rs"]
+mod others;
 #[path = "talk/pages.rs"]
 mod pages;
 #[path = "talk/point.rs"]

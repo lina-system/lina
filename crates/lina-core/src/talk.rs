@@ -42,6 +42,7 @@ use crate::permissions::ask::todo;
 use crate::prompt;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::wire::lines::Conversation;
+use crate::world::others::others;
 use failure::Failure;
 use frames::Frame;
 use input::Input;
@@ -218,6 +219,7 @@ pub(crate) async fn system(
         row.get("specialty"),
         row.get("persona"),
         &briefing::render(tx, agent).await?,
+        &others(tx, agent).await?,
     ))
 }
 
