@@ -18,7 +18,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::repeats::{self, Repeats};
-use super::{Kind, Turn, compact, end_frames, send, steer, subagent};
+use super::{Kind, Turn, cold, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
@@ -692,6 +692,9 @@ async fn start(
         {
             setup.prompt = prompt;
         }
+        cold::trim(services, turn, &setup.model)
+            .await
+            .map_err(Failure::store)?;
         let session = turn.session();
         base = turn
             .scoped(&services.store, async |tx| lines::count(tx, &session).await)

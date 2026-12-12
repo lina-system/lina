@@ -62,7 +62,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-devices <a,b>] [--owner-login <login>]
                        [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
-                       [--ticket-life <seconds>] [--tool-limit <seconds>]
+                       [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
@@ -307,10 +307,15 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
+    let mut cache_lives = Vec::new();
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
     parse_pairs(flags, |flag, value| {
         match flag {
             "--app" => app = Some(value),
+            "--cache-life" => {
+                let (model, life) = value.rsplit_once('=').ok_or(Error::Usage)?;
+                cache_lives.push((model, secs(life)?));
+            }
             "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
             "--engine" => engine = Some(value),
             "--forge" => forge = Some(value),
@@ -372,7 +377,13 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (secrets, token, model) = (
         vault(secrets)?.map(Arc::new),
         required("LINA_APP_TOKEN")?,
-        magpie()?,
+        cache_lives
+            .into_iter()
+            .try_fold(magpie()?, |m, (id, life)| {
+                (!id.is_empty() && !life.is_zero())
+                    .then(|| m.with_cache_life(id, life))
+                    .ok_or(Error::Usage)
+            })?,
     );
     let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
