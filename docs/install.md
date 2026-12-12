@@ -136,7 +136,12 @@ upgrade command with automated rollback is tracked in #554.
    ```
 
    `data report --before` exits `0` only on `only additions` (a reviewed drop migration such as `0204` lists its dropped
-   tables under `missing`; verify any mismatch against `services/store/migrations/`). If a check fails unexpectedly, or
+   tables under `missing`; verify any mismatch against `services/store/migrations/`). A store that `migrate` took past
+   `0212` lists `public.events` as `rewritten by a migration`: `0212` renames the source of the goals domain's events
+   from `work` to `goals`, and the report accepts exactly the rows that migration wrote, with nothing else changed.
+   `data read-back` starts the engine from a folder in `TMPDIR` (`/tmp` when unset); where `/tmp` does not allow
+   programs to run (`noexec`), the engine never starts and every agent fails with `no_hello`, so run it with
+   `TMPDIR=~/lina-server/tmp` (make the folder first). If a check fails unexpectedly, or
    if the new release does not serve as expected, follow [The way back](core/engine.md#the-way-back): stop
    `lina-core`, drop the database, restore `<backup folder>/<UTC date>/db.dump` with
    `pg_restore --create --dbname postgres <backup>` as the owner role (never pass `--no-owner`), run
