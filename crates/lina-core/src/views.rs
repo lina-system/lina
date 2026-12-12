@@ -1254,6 +1254,9 @@ pub async fn revise(
     base: &str,
     definition: &Value,
 ) -> Result<Opened, Refused> {
+    // The definition, the files the revision binds and the paths of its new sources are looked at under the same
+    // lock the commit is made under, so nothing saved in between is bound unseen or written over.
+    let writes = forge.lock().await;
     let held = load(forge, repos, id).await?;
     let agent = owned(access, actor, &held).await?;
     let mut next = parse(definition, true)?;
@@ -1261,13 +1264,7 @@ pub async fn revise(
     if (&next.id, &next.owner, next.goal) != (&was.id, &was.owner, was.goal) {
         return Err(invalid("id, owner and goal are set by the core"));
     }
-    // The definition's version, the files the revision binds and the paths of its new sources are looked at under
-    // the same lock the commit is made under, so nothing saved in between is bound unseen or written over.
-    let writes = forge.lock().await;
-    let now = current(forge, &held.at)
-        .await?
-        .ok_or(Refused::UnknownView)?;
-    let version = version(&held.at, &now);
+    let version = held.version();
     if version != base {
         return Err(Refused::Stale { version });
     }
@@ -1340,8 +1337,9 @@ fn record_id(request: &str) -> String {
 }
 
 /// One change to one records source, written only when the source is still the file and the content the caller
-/// read. The file is read, its access asked and the change written under the forge's one lock for writes, so the
-/// file that is allowed is the file that is compared and written.
+/// read. The definition and the file are read, the access asked and the change written under the forge's one lock
+/// for writes, so the definition that offers the change and the file that is allowed are the ones in force when it
+/// is written.
 pub async fn edit(
     forge: &Git,
     access: &impl Access,
@@ -1351,6 +1349,7 @@ pub async fn edit(
     id: &str,
     write: Write<'_>,
 ) -> Result<Saved, Refused> {
+    let writes = forge.lock().await;
     let held = load(forge, repos, id).await?;
     let (d, name) = (&held.definition, write.source);
     let whole = may(access, actor, &held.at, &held.now.born, Can::Read).await;
@@ -1400,7 +1399,6 @@ pub async fn edit(
         fits(d, name, key, field, value)?;
     }
 
-    let writes = forge.lock().await;
     let denied = || Refused::NotAllowed {
         of: Some(name.to_owned()),
     };
@@ -1526,20 +1524,22 @@ pub async fn remove(
     id: &str,
     base: &str,
 ) -> Result<(), Refused> {
+    let writes = forge.lock().await;
     let held = load(forge, repos, id).await?;
     let agent = owned(access, actor, &held).await?;
     let version = held.version();
     if version != base {
         return Err(Refused::Stale { version });
     }
-    // The forge removes the file only while it still holds these bytes.
     let files = [(held.at.path.clone(), held.now.bytes)];
     let message = format!("Remove the view {}", held.definition.title);
+    let by = agent_author(agent);
     forge
-        .commit(
+        .commit_held(
+            &writes,
             &held.at.repo,
             Change::Remove(&files),
-            &agent_author(agent),
+            &by,
             &message,
         )
         .await?;

@@ -1342,3 +1342,78 @@ async fn a_revision_that_makes_a_kept_list_a_single_source_is_refused_unless_the
         .unwrap();
     assert_eq!(now.version, made.version);
 }
+
+/// Revises the view the first time an edit asks whether its caller may read the definition, as a revision can land
+/// between an edit's look at the definition and its write. It revises only when no write is going on.
+struct RevisesMeanwhile<'a> {
+    desk: &'a Desk,
+    view: &'a Opened,
+    next: Value,
+    asked: std::sync::atomic::AtomicBool,
+    revised: std::sync::atomic::AtomicBool,
+}
+
+impl Access for RevisesMeanwhile<'_> {
+    async fn may(&self, agent: &str, file: &FileRef, born: &str, can: Can) -> bool {
+        let first = || !self.asked.swap(true, std::sync::atomic::Ordering::SeqCst);
+        if *file == self.view.at && first() {
+            let wait = std::time::Duration::from_millis(200);
+            let free = tokio::time::timeout(wait, self.desk.forge.lock())
+                .await
+                .is_ok();
+            if free {
+                let alpha = Actor::Agent("alpha");
+                self.desk
+                    .revise(alpha, self.view, &self.next)
+                    .await
+                    .unwrap();
+                self.revised
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.desk.allowed.may(agent, file, born, can).await
+    }
+    async fn made(&self, agent: &str, file: &FileRef) {
+        self.desk.allowed.made(agent, file).await;
+    }
+}
+
+#[tokio::test]
+async fn an_edit_does_only_what_the_definition_offers_at_the_moment_it_is_written() {
+    let desk = Desk::new("edit-revised");
+    let made = desk.make("alpha", &INBOX, &queue()).await.unwrap();
+    let (base, _) = records(&made, "items");
+    let items = bound(&made, "items");
+    // The revision takes adding away.
+    let mut next = made.definition.clone();
+    next["actions"]["items"] = json!(["set", "remove"]);
+    let access = RevisesMeanwhile {
+        desk: &desk,
+        view: &made,
+        next,
+        asked: std::sync::atomic::AtomicBool::new(false),
+        revised: std::sync::atomic::AtomicBool::new(false),
+    };
+    let by = Author {
+        name: "alpha".into(),
+        email: "alpha".into(),
+    };
+    let write = Write {
+        source: "items",
+        base: &base,
+        request: "req-1",
+        edit: add(json!({"title": "Contract draft", "state": "waiting"})),
+    };
+    let (alpha, id) = (Actor::Agent("alpha"), id_of(&made));
+    let saved = views::edit(&desk.forge, &access, alpha, &by, &REPOS, &id, write).await;
+    let added = desk.bytes(&items).unwrap().contains("Contract draft");
+    if access.revised.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(
+            matches!(saved, Err(Refused::Unsupported(_))) && !added,
+            "an edit added a record after a revision took adding away: {saved:?}"
+        );
+    } else {
+        saved.unwrap();
+        assert!(added);
+    }
+}

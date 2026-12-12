@@ -19,7 +19,7 @@ Every answer carries a `version` for the definition and for each source. It name
 - **Sent again.** An edit carries an id its sender made once. Sent again after its answer was lost, it writes nothing and is answered with the source as it is now, on the file it was saved to only.
 - **Missing.** A source whose file is gone takes no write until the view's agent revises the definition and names a file. The core never binds one by itself.
 
-The file is read, its access asked and the change written under the forge's one lock for writes.
+The definition and the file are read, the access asked and the change written under the forge's one lock for writes, so an edit does what the definition offers at the moment it is written. Making, revising and removing a view read and write under the same lock.
 
 ## Who may do what
 
