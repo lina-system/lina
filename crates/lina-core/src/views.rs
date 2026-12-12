@@ -245,6 +245,9 @@ enum Labels {
 enum Component {
     Collection {
         id: String,
+        /// A name a person tells this component by, when two would look alike.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
         source: String,
         fields: Vec<Label>,
         #[serde(default)]
@@ -252,11 +255,17 @@ enum Component {
     },
     Input {
         id: String,
+        /// A name a person tells this component by, when two would look alike.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
         source: String,
         fields: Vec<Label>,
     },
     Choice {
         id: String,
+        /// A name a person tells this component by, when two would look alike.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
         of: String,
         #[serde(default)]
         one: bool,
@@ -265,18 +274,27 @@ enum Component {
     },
     Preview {
         id: String,
+        /// A name a person tells this component by, when two would look alike.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
         of: String,
         #[serde(default)]
         labels: Labels,
     },
     Memo {
         id: String,
+        /// A name a person tells this component by, when two would look alike.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
         of: String,
         source: String,
         fields: Vec<Label>,
     },
     Status {
         id: String,
+        /// A name a person tells this component by, when two would look alike.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
         of: String,
         source: String,
         key: String,
@@ -441,12 +459,15 @@ fn check(d: &Definition) -> Result<(), Refused> {
                 source,
                 fields,
                 hide,
+                ..
             } => {
                 let mut keys: Vec<&str> = fields.iter().map(|f| f.key.as_str()).collect();
                 keys.extend(hide.iter().map(String::as_str));
                 (id, Some(source), keys, None)
             }
-            Component::Input { id, source, fields } => (
+            Component::Input {
+                id, source, fields, ..
+            } => (
                 id,
                 Some(source),
                 fields.iter().map(|f| f.key.as_str()).collect(),
@@ -457,6 +478,7 @@ fn check(d: &Definition) -> Result<(), Refused> {
                 of,
                 source,
                 fields,
+                ..
             } => (
                 id,
                 Some(source),
@@ -516,6 +538,7 @@ fn check(d: &Definition) -> Result<(), Refused> {
                 one,
                 source,
                 key,
+                ..
             } => {
                 let fits = match typed(source, key) {
                     Some(Field::Item { of: items }) => *one && items == *of,

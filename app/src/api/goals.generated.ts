@@ -799,6 +799,7 @@ export interface components {
              * @enum {string}
              */
             kind: "choice";
+            label?: string;
             of: string;
             one: boolean;
             source: string;
@@ -812,9 +813,10 @@ export interface components {
              * @enum {string}
              */
             kind: "collection";
+            label?: string;
             source: string;
         };
-        /** @description A component of the toolkit. Its id stays when components are moved. */
+        /** @description A component of the toolkit. Its id stays when components are moved. The optional label is the name a person tells it by when two would look alike, such as a preview and a choice over the same files. */
         ViewComponent: components["schemas"]["ViewCollection"] | components["schemas"]["ViewInput"] | components["schemas"]["ViewChoice"] | components["schemas"]["ViewPreview"] | components["schemas"]["ViewMemo"] | components["schemas"]["ViewStatus"];
         /** @description A view (lina#26), version 1. It names components, sources and actions of the toolkit alone, and holds no access rule: access is asked from Permissions on every open and write. */
         ViewDefinition: {
@@ -866,6 +868,7 @@ export interface components {
              * @enum {string}
              */
             kind: "input";
+            label?: string;
             source: string;
         };
         ViewLabel: {
@@ -881,6 +884,7 @@ export interface components {
              * @enum {string}
              */
             kind: "memo";
+            label?: string;
             of: string;
             source: string;
         };
@@ -891,6 +895,7 @@ export interface components {
              * @enum {string}
              */
             kind: "preview";
+            label?: string;
             /** @enum {string} */
             labels: "shown" | "hidden";
             of: string;
@@ -937,6 +942,7 @@ export interface components {
              * @enum {string}
              */
             kind: "status";
+            label?: string;
             of: string;
             source: string;
         };
