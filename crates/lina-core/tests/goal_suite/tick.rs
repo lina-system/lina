@@ -30,7 +30,7 @@ fn new(cron: &'static str, zone: &'static str) -> RoutineChange<'static> {
 }
 async fn fires(s: &Store) -> BTreeMap<Uuid, Vec<(DateTime<Utc>, i32)>> {
     let mut out: BTreeMap<Uuid, Vec<_>> = BTreeMap::new();
-    let sql = "SELECT routine_id, slot, missed FROM goals.fires ORDER BY slot";
+    let sql = "SELECT routine_id, slot, missed FROM public.fires ORDER BY slot";
     for r in query(s, sql, &[]).await {
         out.entry(r.get(0))
             .or_default()
@@ -62,7 +62,7 @@ async fn due_routine(name: &str, prompt: &str) -> (Database, Store, Uuid) {
         ..new("0 0 1 1 *", "UTC")
     };
     let r = set(&s, "yearly", ch, set_at).await;
-    let csql = "SELECT conversation_id FROM goals.routines WHERE routine_id = $1";
+    let csql = "SELECT conversation_id FROM public.routines WHERE routine_id = $1";
     let c = q1(&s, csql, &[&r.0]).await;
     (db, s, c)
 }
@@ -71,7 +71,7 @@ async fn turns(s: &Store, conv: Uuid) -> Vec<(Uuid, String)> {
     srows2(s, "alpha", sql, &[&conv]).await
 }
 async fn fire_rows(s: &Store) -> Vec<(Uuid, i32)> {
-    rows2(s, "SELECT turn_id, missed FROM goals.fires", &[]).await
+    rows2(s, "SELECT turn_id, missed FROM public.fires", &[]).await
 }
 async fn wait_fire_complete(s: &Store, conv: Uuid) {
     let done = async || turns(s, conv).await.iter().any(|(_, st)| st == "complete");
@@ -126,7 +126,7 @@ async fn racing_ticks_fire_each_slot_once_across_a_fold_and_catch_up_once() {
     assert_eq!(fired, expected);
     assert_eq!(race(&s, instant("2026-11-04T09:10:00Z")).await, 0);
 
-    let nd_sql = "SELECT routine_id, next_due FROM goals.routines WHERE job IS NULL";
+    let nd_sql = "SELECT routine_id, next_due FROM public.routines WHERE job IS NULL";
     let nd_rows = rows2::<Uuid, SystemTime>(&s, nd_sql, &[]).await;
     let next_due: BTreeMap<Uuid, DateTime<Utc>> =
         nd_rows.into_iter().map(|(id, t)| (id, t.into())).collect();
@@ -139,7 +139,7 @@ async fn racing_ticks_fire_each_slot_once_across_a_fold_and_catch_up_once() {
 
     let count: usize = fired.values().map(Vec::len).sum();
     assert_eq!(turns_count, count);
-    let sql = "SELECT count(*) FROM goals.fires f JOIN goals.routines s USING (routine_id) JOIN talk.turns t ON t.turn_id = f.turn_id WHERE t.conversation_id = s.conversation_id AND t.state = 'queued'";
+    let sql = "SELECT count(*) FROM public.fires f JOIN public.routines s USING (routine_id) JOIN talk.turns t ON t.turn_id = f.turn_id WHERE t.conversation_id = s.conversation_id AND t.state = 'queued'";
     assert_eq!(
         sq1::<i64>(&s, "alpha", sql, &[]).await,
         i64::try_from(count).unwrap()
@@ -190,7 +190,7 @@ async fn a_routine_created_off_never_fires_and_a_pause_is_one_change() {
         "off",
     ];
     db.lina_core(&args);
-    let st_sql = "SELECT state FROM goals.routines WHERE name = 'nightly' AND job IS NULL";
+    let st_sql = "SELECT state FROM public.routines WHERE name = 'nightly' AND job IS NULL";
     let state = async || q1::<String>(&s, st_sql, &[]).await;
     assert_eq!(state().await, "off");
     let far = instant("2100-01-01T00:00:00Z");
@@ -322,7 +322,7 @@ async fn a_fire_cut_off_by_a_restart_is_not_fired_again() {
         .map(|(_, st)| st)
         .collect();
     assert_eq!(states, ["interrupted", "complete"]);
-    let sql = "SELECT state FROM goals.routines WHERE job IS NULL";
+    let sql = "SELECT state FROM public.routines WHERE job IS NULL";
     assert_eq!(q1::<String>(&s, sql, &[]).await, "on");
 }
 
@@ -361,7 +361,7 @@ async fn a_routine_set_in_a_conversation_fires_there_at_its_due_time() {
     );
     drop(core);
 
-    let sql = "SELECT t.conversation_id, s.routine_id, s.next_due FROM talk.turns t, goals.routines s WHERE s.name = 'morning' AND s.cron = '0 8 * * *' AND s.zone = 'Asia/Seoul' AND s.prompt = $1 AND s.state = 'on'";
+    let sql = "SELECT t.conversation_id, s.routine_id, s.next_due FROM talk.turns t, public.routines s WHERE s.name = 'morning' AND s.cron = '0 8 * * *' AND s.zone = 'Asia/Seoul' AND s.prompt = $1 AND s.state = 'on'";
     let r = &squery(&s, "alpha", sql, &[&PROMPT]).await[0];
     let (talk_conv, routine, next_due) = (
         r.get::<_, Uuid>(0),
