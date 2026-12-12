@@ -105,7 +105,7 @@ describe("the files of a conversation are kept for its next turns", () => {
 		expect(Object.values(kept).filter(text => text.includes(RAW))).toEqual([]);
 	});
 
-	test("each conversation reads its own files, and none of another's on the same engine home", async () => {
+	test("two conversations on one engine home each keep and read their own files", async () => {
 		const layout = await makeLayout();
 		const write = async (session: string, name: string, text: string) => {
 			h.recorder.reset();
