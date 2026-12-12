@@ -13,6 +13,21 @@ fn with_id(mut body: Value, id: &str) -> Value {
     body
 }
 
+/// The message id of a message sent with `ID`: the agent and the id as 32 lowercase hex digits, no hyphens.
+fn own_id() -> String {
+    format!("agent:alpha:{}", ID.replace('-', ""))
+}
+
+fn assert_owner_entry(history: &Value) {
+    assert!(
+        said(history)
+            .iter()
+            .any(|(id, role, _)| *id == json!(own_id()) && role == "user"),
+        "the history entry of a message sent with id {ID} has the id {}",
+        own_id()
+    );
+}
+
 async fn owner_rows(db: &Database) -> i64 {
     db_one(
         db,
@@ -58,6 +73,9 @@ async fn a_repeat_after_the_first_finished_posts_nothing() {
             .any(|(id, role, _)| *id == second[0].data["message_id"] && role == "user"),
         "the client finds the outcome of its message in the history"
     );
+    // The contract: the id the client made is the message's id in the history, with no help from talk.started.
+    assert_eq!(first[0].data["message_id"], json!(own_id()));
+    assert_owner_entry(&history);
 }
 
 #[tokio::test]
@@ -119,6 +137,8 @@ async fn a_repeat_of_a_steered_message_that_still_waits_posts_it_once() {
         2,
         "a repeat after the turn took it posts nothing either"
     );
+    assert_eq!(steered[0].data["message_id"], json!(own_id()));
+    assert_owner_entry(&hist(&core).await);
 }
 
 #[tokio::test]
