@@ -197,10 +197,11 @@ async fn open(
         }
         _ => false,
     };
-    // A decision the person already answered is not asked again (lina#766); a judgement always is. Outside goals that
-    // is a decision of this conversation only.
+    // A decision the person already answered is not asked again (lina#766); a judgement always is, and so is one the
+    // agent marks as another decision (`different`). Outside goals that is a decision of this conversation only.
     let asked_in = goal.map_or(AskedIn::Conversation(conversation), AskedIn::Goal);
     if args.same_as.is_none()
+        && !args.different
         && !args.judgement
         && let Some((todo, answer)) =
             goals::todo_answered_before(tx, agent, asked_in, &args.what, &args.options).await?

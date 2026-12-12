@@ -90,9 +90,14 @@ async fn a_judgement_or_a_question_about_an_act_is_asked_again_whatever_was_answ
 #[tokio::test]
 async fn a_decision_the_person_answered_is_not_opened_again_by_todo_open() {
     let paint = json!({"what": "Pick the paint", "why": "The wall waits on it.", "options": ["White", "Grey"], "recommend": "White"});
+    // The same words and options marked as another decision (`different`) are asked.
+    let mut other = paint.clone();
+    other["different"] = json!(true);
+    other["material"] = json!("The back wall.");
     let replies = rs! {
         call1("call_1", "todo_open", paint.clone()), says("Asked."),
-        call1("call_2", "todo_open", paint), says("Grey then."),
+        call1("call_2", "todo_open", paint.clone()), says("Grey then."),
+        call1("call_3", "todo_open", other), says("Asked about the other wall."),
     };
     let (db, m, core) = start_alpha("asked_again_todo", replies);
     ev_end(&say(&core, "Paint the wall.").await, "run.completed done");
@@ -106,6 +111,13 @@ async fn a_decision_the_person_answered_is_not_opened_again_by_todo_open() {
         1,
         "an answered decision was opened again"
     );
+    ev_end(
+        &say(&core, "And the back wall.").await,
+        "run.completed done",
+    );
+    let another = result(&m, "call_3");
+    assert!(!another.contains("answered"), "{another}");
+    assert_eq!(cards_for(&db, "Pick the paint").await, 2);
 }
 
 /// A conversation of the agent other than its chat.
