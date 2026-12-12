@@ -1,6 +1,7 @@
 //! What `lina-core serve` serves under `/api/lina`: token check, shared state, views, events socket, and `Error`
 //! refusals. Each domain lives in a file under `serve/`.
 
+mod access;
 mod app;
 mod decisions;
 mod desk;
@@ -14,6 +15,7 @@ mod preview;
 mod push;
 mod settings;
 mod talk;
+mod views;
 
 use std::{
     collections::HashMap,
@@ -266,6 +268,8 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let mut api = Router::new()
         .merge(decisions::routes())
         .merge(desk::routes(large_files::file_limit(&app)))
+        .merge(views::routes())
+        .merge(access::routes())
         .merge(devices::routes())
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))
