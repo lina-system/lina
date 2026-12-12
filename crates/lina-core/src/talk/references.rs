@@ -230,31 +230,27 @@ pub const LISTED: usize = 50;
 const LEFT_OUT: [&str; 2] = ["node_modules", "target"];
 
 /// What `@` can name in the working folder: the files whose path contains `q` (ignoring case), relative to the
-/// folder, in path order, among the first [`VISITED`] entries. No link is followed or listed, and a file is listed only
-/// when `@file:<path>` would read it by place.
+/// folder, in path order, among the [`VISITED`] entries the walk reads. No link is followed or listed, and a file is
+/// listed only when `@file:<path>` would read it by place.
 pub fn files(workdir: &Path, home: &Path, q: &str) -> Vec<String> {
     let Ok(folder) = fs::canonicalize(workdir) else {
         return Vec::new();
     };
     let q = q.to_lowercase();
-    let (mut found, mut seen) = (Vec::new(), 0);
-    let mut open = vec![(PathBuf::new(), entries(&folder))];
+    let (mut found, mut left) = (Vec::new(), VISITED);
+    let mut open = vec![(PathBuf::new(), entries(&folder, &mut left))];
     while let Some((at, children)) = open.last_mut() {
         let Some((name, kind)) = children.next() else {
             open.pop();
             continue;
         };
-        seen += 1;
-        if seen > VISITED {
-            break;
-        }
         let path = at.join(&name);
         if kind.is_dir() {
             let skipped = name
                 .to_str()
                 .is_none_or(|name| name.starts_with('.') || LEFT_OUT.contains(&name));
             if !skipped {
-                let children = entries(&folder.join(&path));
+                let children = entries(&folder.join(&path), &mut left);
                 open.push((path, children));
             }
             continue;
@@ -272,14 +268,23 @@ pub fn files(workdir: &Path, home: &Path, q: &str) -> Vec<String> {
     found
 }
 
-/// A folder's entries by name, so a listing visits paths in path order. A folder that cannot be read has none.
-fn entries(folder: &Path) -> std::vec::IntoIter<(std::ffi::OsString, fs::FileType)> {
+/// A folder's entries by name, so a listing visits paths in path order. A folder that cannot be read has none. It
+/// reads `left` entries at most and takes what it read off `left`: the budget is spent while the folder is read, so
+/// a folder of any size costs no more than the budget to read, hold and sort.
+fn entries(
+    folder: &Path,
+    left: &mut usize,
+) -> std::vec::IntoIter<(std::ffi::OsString, fs::FileType)> {
+    let mut read = 0;
     let mut found: Vec<_> = fs::read_dir(folder)
         .into_iter()
         .flatten()
+        .take(*left)
+        .inspect(|_| read += 1)
         .flatten()
         .filter_map(|entry| Some((entry.file_name(), entry.file_type().ok()?)))
         .collect();
+    *left -= read;
     found.sort_by(|a, b| a.0.cmp(&b.0));
     found.into_iter()
 }
@@ -399,4 +404,34 @@ async fn public(address: &Url) -> Result<(Option<String>, Vec<SocketAddr>), Miss
         ));
     }
     Ok((Some(domain.to_owned()), at))
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_read_only_as_far_as_the_budget_goes() {
+        let folder =
+            std::env::temp_dir().join(format!("lina-listing-budget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        for n in 0..40 {
+            fs::write(folder.join(format!("f{n:02}.txt")), "").unwrap();
+        }
+        let mut left = 15;
+        let read: Vec<_> = entries(&folder, &mut left).collect();
+        assert_eq!((read.len(), left), (15, 0));
+        assert!(read.is_sorted_by(|a, b| a.0 <= b.0));
+        assert_eq!(
+            entries(&folder, &mut left).count(),
+            0,
+            "a spent budget reads nothing"
+        );
+
+        let mut left = 100;
+        assert_eq!(entries(&folder, &mut left).count(), 40);
+        assert_eq!(left, 60);
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }

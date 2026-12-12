@@ -74,6 +74,30 @@ describe("pictures in the write field", () => {
     expect(previews()).toHaveLength(1);
   });
 
+  test("a send while a picture is still being read waits for it: the message goes out with the picture, not without it", async () => {
+    const reads: (() => void)[] = [];
+    class SlowReader {
+      result: string | null = null; onload: (() => void) | null = null; onerror: (() => void) | null = null; error = null;
+      readAsDataURL() { reads.push(() => { this.result = "data:image/png;base64,AAAA"; this.onload?.(); }); }
+    }
+    vi.stubGlobal("FileReader", SlowReader);
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), bodies = sentBodies(source);
+    const { box, field, previews } = await openTalk(source);
+    typeText(field, "이 사진이에요");
+    fireEvent.change(box.getByTestId("talk-picker"), { target: { files: [png("slow.png")] } });
+    await waitFor(() => expect(reads).toHaveLength(1));
+    fireEvent.click(box.getByRole("button", { name: W.send }));
+    await act(async () => { await settle(); });
+    expect(bodies).toHaveLength(0);
+    expect(field.value).toBe("이 사진이에요");
+
+    await act(async () => { reads[0](); await settle(); });
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].parts.map((part) => part.type)).toEqual(["text", "image"]);
+    expect(field.value).toBe("");
+    expect(previews()).toHaveLength(0);
+  });
+
   test("send is enabled by a picture alone, and posts the text, then the pictures, then the references", async () => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), bodies = sentBodies(source);
     const { box, field, attach, typeAt, options } = await openTalk(source);
@@ -130,8 +154,8 @@ describe("@ in the write field", () => {
     await waitFor(() => expect(options()).toHaveLength(SYNTHETIC_WORK_FILES.length));
     expect(asked).toHaveBeenLastCalledWith("ag-1", "", expect.anything());
     typeAt("본 것 @release");
+    await waitFor(() => expect(asked).toHaveBeenLastCalledWith("ag-1", "release", expect.anything()));
     await waitFor(() => expect(named([FIXTURE_REFERENCE])).toBe(true));
-    expect(asked).toHaveBeenLastCalledWith("ag-1", "release", expect.anything());
 
     typeAt("@https://example.com/a");
     await waitFor(() => expect(options().map((each) => each.textContent)).toEqual(["https://example.com/a"]));
@@ -191,6 +215,28 @@ describe("@ in the write field", () => {
     field.setSelectionRange(2, 2);
     fireEvent.compositionEnd(field);
     await waitFor(() => expect(asked).toHaveBeenLastCalledWith("ag-1", "릴", expect.anything()));
+  });
+
+  test("the list of an earlier word is not offered for a new word: Enter right after the change names nothing", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const answers = new Map<string, (files: string[]) => void>();
+    vi.spyOn(source, "talkReferences").mockImplementation((_agent, q) => new Promise<ReadResult<TalkReferences>>((resolve) => {
+      answers.set(q, (files) => resolve({ kind: "data", data: { files: files.map((path) => ({ path })) }, at: 0 }));
+    }));
+    const { field, chips, options, typeAt, named } = await openTalk(source);
+    typeAt("@read");
+    await waitFor(() => expect(answers.has("read")).toBe(true));
+    await act(async () => { answers.get("read")!(["README.md", "docs/read-me-first.md"]); await settle(); });
+    await waitFor(() => expect(named(["README.md", "docs/read-me-first.md"])).toBe(true));
+
+    // One more letter: what still fits the word stays while the core is asked again.
+    typeAt("@readm");
+    expect(named(["README.md"])).toBe(true);
+
+    typeAt("@deploy");
+    expect(options()).toHaveLength(0);
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(chips()).toHaveLength(0);
   });
 
   test("a late answer of an older query does not replace the list of a newer one", async () => {

@@ -92,18 +92,22 @@ export function withoutMention(text: string, mention: Mention): { readonly text:
 
 /** What the list offers for the word at the caret: the address typed, then the files the core lists for it. */
 export function useReferenceEntries(agent: string, query: string | null): readonly Reference[] {
-  const { store } = useApp(), [files, setFiles] = useState<readonly string[]>([]);
+  const { store } = useApp(), [listed, setListed] = useState<readonly string[]>([]);
   const address = query !== null && isAddress(query);
   useEffect(() => {
-    if (query === null || address) { setFiles([]); return; }
+    if (query === null || address) { setListed([]); return; }
     const abort = new AbortController();
     // The cleanup drops an answer that comes after a newer query was typed, so a slow older answer never replaces the list.
     let current = true;
     const timer = window.setTimeout(() => {
-      void store.source.talkReferences(agent, query, abort.signal).then((result) => { if (current) setFiles(result.kind === "data" ? result.data.files.map((file) => file.path) : []); });
+      void store.source.talkReferences(agent, query, abort.signal).then((result) => { if (current) setListed(result.kind === "data" ? result.data.files.map((file) => file.path) : []); });
     }, REFERENCE_DEBOUNCE_MS);
     return () => { current = false; window.clearTimeout(timer); abort.abort(); };
   }, [store, agent, query, address]);
+  // Until the core answers for the word as it is now, only what was listed and still fits that word is offered, by the
+  // core's own rule (the path holds the word, whatever its case). So Enter never names a file of an earlier word.
+  const word = query?.toLowerCase() ?? "";
+  const files = query === null || address ? [] : listed.filter((path) => path.toLowerCase().includes(word));
   return [...(address && query !== null ? [{ kind: "url" as const, target: query }] : []), ...files.map((path) => ({ kind: "file" as const, target: path }))];
 }
 
