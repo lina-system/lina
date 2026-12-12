@@ -123,6 +123,13 @@ export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
   unverified: "검증 중", proven: "검증 통과", accepted: "검증 통과", rejected: "검증 실패", cancelled: STATE_WORD.stopped,
 };
 
+export const FILE_VERSION_WORD = {
+  label: "파일 버전", draft: "초안", final: "최종본", accept: "최종 승인", upload: "새 버전 올리기",
+  person: "사람", latest: "최신", compare: "최신과 비교", same: "차이 없음", restore: "복원하기", restoreAsNew: "새 버전으로 복원",
+  mine: "내 초안", changed: "새 버전이 있어요", current: "최신 버전", readAgain: "최신 버전 다시 읽기", download: "최신 파일 받기",
+  saveOver: "최신 버전 위에 저장", reopen: "새 버전이 있어요. 다시 열어 주세요.", denied: "이 기기에 변경 권한이 없어요",
+} as const;
+
 export const REPORT_WORD = {
   report: "보고서", updated: "업데이트", updatedNow: "업데이트됨",
   version: (n: number) => `v${n}`, versions: (count: number) => `버전 ${count}개`, history: "버전 기록",

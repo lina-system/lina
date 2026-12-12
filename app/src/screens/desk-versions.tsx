@@ -4,7 +4,7 @@ import type { DeskFile, Source, WriteResult } from "../data/source";
 import { previewOf, sizeLabel } from "../model/desk";
 import { dateClock } from "../time";
 import { useApp } from "../ui/parts";
-import { REPORT_WORD, SEP, W } from "../words";
+import { FILE_VERSION_WORD as V, REPORT_WORD, SEP, W } from "../words";
 import { fetchContent, useAddress } from "./desk-media";
 import "./desk-versions.css";
 
@@ -26,7 +26,7 @@ async function readContent(file: Loaded, text: boolean) {
 
 function LatestFile({ blob, name }: { blob: Blob; name: string }) {
   const url = useAddress(blob);
-  return url ? <a href={url} download={name}>최신 파일 받기{SEP}{sizeLabel(blob.size)}</a> : null;
+  return url ? <a href={url} download={name}>{V.download}{SEP}{sizeLabel(blob.size)}</a> : null;
 }
 
 export function DeskVersions(props: FileProps) {
@@ -69,19 +69,19 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     } else if (result.status === 412 || result.status === 409) {
       if (panel.kind === "editing") return compare(panel);
       setPanel({ kind: "closed" });
-      setError("새 버전이 있어요. 다시 열어 주세요.");
+      setError(V.reopen);
       onChanged();
-    } else setError(result.status === 401 || result.status === 403 ? "이 기기에 변경 권한이 없어요" : W.saveFailed);
+    } else setError(result.status === 401 || result.status === 403 ? V.denied : W.saveFailed);
     setBusy(false);
   }
   const close = () => show({ kind: "closed" });
   return (
-    <section class="desk-versions" aria-label="파일 버전" aria-busy={busy}>
+    <section class="desk-versions" aria-label={V.label} aria-busy={busy}>
       <div class="version-actions">
-        {artifacts.length > 0 && <span class="version-mark">{draft ? "초안" : "최종본"}</span>}
-        {panel.kind === "closed" && draft && <button disabled={busy} onClick={() => write(() => api.accept(address))}>최종 승인</button>}
+        {artifacts.length > 0 && <span class="version-mark">{draft ? V.draft : V.final}</span>}
+        {panel.kind === "closed" && draft && <button disabled={busy} onClick={() => write(() => api.accept(address))}>{V.accept}</button>}
         {panel.kind === "closed" && (text ? <button disabled={busy} onClick={edit}>{W.edit}</button> : (
-          <label class="version-upload">새 버전 올리기<input type="file" disabled={busy} onChange={(event) => {
+          <label class="version-upload">{V.upload}<input type="file" disabled={busy} onChange={(event) => {
             const value = event.currentTarget.files?.[0];
             if (value) show({ kind: "editing", etag, draft: { kind: "upload", value } });
           }} /></label>
@@ -107,14 +107,14 @@ function Editor({ name, panel, busy, setPanel, cancel, retry, save }: {
   };
   return <>
     {conflict && <div role="alert">
-      <strong>새 버전이 있어요</strong>
-      {conflict.kind === "unread" ? <button disabled={busy} onClick={retry}>최신 버전 다시 읽기</button>
-        : typeof conflict.content === "string" ? <><p>최신 버전</p><pre class="desk-text">{conflict.content}</pre></>
+      <strong>{V.changed}</strong>
+      {conflict.kind === "unread" ? <button disabled={busy} onClick={retry}>{V.readAgain}</button>
+        : typeof conflict.content === "string" ? <><p>{V.current}</p><pre class="desk-text">{conflict.content}</pre></>
         : <LatestFile name={name} blob={conflict.content} />}
     </div>}
-    {draft.kind === "text" ? <label>내 초안<textarea disabled={busy} rows={8} value={draft.value} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></label> : <p>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
+    {draft.kind === "text" ? <label>{V.mine}<textarea disabled={busy} rows={8} value={draft.value} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></label> : <p>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
     <div class="version-actions">
-      <button disabled={busy || unchanged || conflict?.kind === "unread"} onClick={submit}>{conflict ? "최신 버전 위에 저장" : W.save}</button>
+      <button disabled={busy || unchanged || conflict?.kind === "unread"} onClick={submit}>{conflict ? V.saveOver : W.save}</button>
       <button disabled={busy} onClick={cancel}>{W.cancel}</button>
     </div>
   </>;
@@ -130,13 +130,13 @@ function History({ file, api, text, busy, restore }: { file: Address; api: Versi
   if (!versions?.length) return <p>{versions ? W.readFailed() : W.loading}</p>;
   return <ol>{versions.map((v, index) => <li key={v.commit}>
     <div class="version-actions">
-      <span>{REPORT_WORD.version(versions.length - index)}{SEP}{v.author.kind === "person" ? "사람" : "에이전트"}{SEP}{v.author.name}</span>
+      <span>{REPORT_WORD.version(versions.length - index)}{SEP}{v.author.kind === "person" ? V.person : W.agents}{SEP}{v.author.name}</span>
       <time dateTime={new Date(v.at * 1000).toISOString()}>{dateClock(v.at)}</time>
-      {index === 0 ? <span>최신</span> : <button disabled={busy} aria-expanded={selected === v} onClick={() => select(selected === v ? null : v)}>{text ? "최신과 비교" : "복원하기"}</button>}
+      {index === 0 ? <span>{V.latest}</span> : <button disabled={busy} aria-expanded={selected === v} onClick={() => select(selected === v ? null : v)}>{text ? V.compare : V.restore}</button>}
     </div>
     {selected === v && <>
       {text && <Diff api={api} file={file} from={v.commit} to={versions[0].commit} />}
-      <button disabled={busy} onClick={() => restore(v.commit)}>새 버전으로 복원</button>
+      <button disabled={busy} onClick={() => restore(v.commit)}>{V.restoreAsNew}</button>
     </>}
   </li>)}</ol>;
 }
@@ -145,7 +145,7 @@ function Diff({ api, file, from, to }: { api: VersionSource; file: Address; from
   const [diff, setDiff] = useState<string | null>(null);
   useEffect(() => {
     let current = true;
-    void api.diff(file, from, to).then((result) => { if (current) setDiff(result.kind === "data" ? result.data.diff || "차이 없음" : W.readFailed()); });
+    void api.diff(file, from, to).then((result) => { if (current) setDiff(result.kind === "data" ? result.data.diff || V.same : W.readFailed()); });
     return () => { current = false; };
   }, [api, file.repo, file.path, from, to]);
   const start = diff?.indexOf("\n@@ ") ?? -1;
