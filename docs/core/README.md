@@ -19,7 +19,7 @@ Run `lina-core migrate` to apply pending SQL files from `services/store/migratio
 
 - **Required external service.** A Magpie model gateway is required (`MAGPIE_BASE_URL`, default `http://127.0.0.1:3425/v1`; `MAGPIE_API_KEY`, required even when the gateway takes none).
 - **Required env.** `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `LINA_APP_TOKEN` (`X-Lina-Token` or paired device token), `MAGPIE_API_KEY`.
-- **Optional env.** `LINA_HOME`, `LINA_EMBEDDING_MODEL` (default `qwen3-embedding-8b`, probed on start and disabled if rejected), `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`.
+- **Optional env.** `LINA_HOME`, `LINA_EMBEDDING_MODEL` (default `qwen3-embedding-8b`, probed on start once the store is open and disabled if rejected), `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`.
 - **Flags.** `--app`, `--cors-origin`, `--forge`, `--goal-driver on|off`, `--hold` (default `1800`s), `--large-files`, `--large-files-app`, `--large-files-region`, `--lease` (default `90`s), `--owner-devices`, `--owner-login` (both or neither; one without the other stops `serve` at start), `--secrets`, `--spool` (runs `keep` every 5m via owner DSN), `--tailscale`, `--ticket-life`, `--tool-limit` (default `60`s).
 
 ## Owner-client gate
@@ -34,7 +34,7 @@ Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/
 
 - **Exclusive core lock.** Before `Store::connect` opens the pool, `CoreLock::take` acquires the PostgreSQL session advisory lock `lina.core` and [recovers interrupted turns](talk.md#turn-lifecycle-steering-compaction-and-crash-recovery). Only one core can hold this lock per store.
 - **Event stream (`public.events`).** Committed state changes append under a transaction advisory lock (`public.events`) with monotonically increasing `seq` values (`crates/lina-core/src/events.rs`), streamed to app clients over the `/api/lina/events` WebSocket. Lightweight and messaging clients consume the updates their interfaces support.
-- **Settings and model ledger.** Versioned settings (`public.settings`, `docs/api/platform.yaml`) enforce `ETag` / `If-Match` checks and keep revision history with rollback (`crates/lina-core/src/settings.rs`). Every engine and core model call lands in `public.model_calls`.
+- **Settings and model ledger.** Versioned settings (`public.settings`, `docs/api/platform.yaml`) enforce `ETag` / `If-Match` checks and keep revision history with rollback (`crates/lina-core/src/settings.rs`). Every engine and core model call lands in `public.model_calls`, an embedding request too: `index` for a batch of memory rows, `search` for a search's query on the turn that searched, `probe` for the check at startup, each with the number of texts it sent. A row keeps the `usage` the gateway sent and no estimate: a reply without one leaves it NULL and is not a failure. `GET /usage/agents` sums the tokens of that usage and, per window, counts the calls they leave out: `unmeasured` (answered with no usage) and `failed`.
 - **Push notifications and pairings.** Web push subscriptions and deliveries live in `public.push_subscriptions` and `public.pushes` (`crates/lina-core/src/push.rs`, `docs/api/platform.yaml`); paired device tokens live in `permissions.pairings`.
 
 ## Reference docs
