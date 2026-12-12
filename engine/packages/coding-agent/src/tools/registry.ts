@@ -81,8 +81,8 @@ export type ImageAttachmentEntry = {
 	label: string;
 	uri: string;
 	image: ImageContent;
-	/** Existing content-addressed file path containing the original image bytes. */
-	sourcePath: string;
+	/** Absent when the session holds the image only in memory. */
+	sourcePath?: string;
 };
 
 /**
