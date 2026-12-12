@@ -100,6 +100,7 @@ struct Given {
     after_rows: Vec<AfterRow>,
     secrets: Vec<Handed>,
     gpu: Option<u32>,
+    fresh: bool,
 }
 
 #[derive(Serialize)]
@@ -254,6 +255,7 @@ async fn give(
         after: Vec::new(),
         after_rows,
         gpu: claimed.gpu,
+        fresh: claimed.fresh,
     };
     Ok(Some((given, entries)))
 }
@@ -503,6 +505,7 @@ pub(super) fn routes(artifact_limit: usize) -> Router<Arc<App>> {
         .route("/join", post(join))
         .route("/poll", post(poll))
         .route("/runs/{run}/end", post(end))
+        .route("/runs/{run}/push", post(push))
         .route(
             "/runs/{run}/artifacts/{*name}",
             put(upload).layer(DefaultBodyLimit::max(artifact_limit)),
@@ -676,6 +679,38 @@ async fn end(
         }
     });
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Push {
+    claim: Uuid,
+    head: Option<String>,
+}
+
+/// Asked before each push of a run's branch (lina#600): 204 while the claim holds the running run and the person
+/// does not hold the branch, else 409 and the node does not push. `head` is the commit the run pushed last.
+async fn push(
+    State(app): AppState,
+    Machine(_machine): Machine,
+    Path(run): Path<Uuid>,
+    Json(push): Json<Push>,
+) -> Res<StatusCode> {
+    if push.head.as_deref().is_some_and(|h| !goals::branch::commit(h)) {
+        return Err(Refusal::unprocessable(
+            "invalid_head",
+            "head must be a commit id of 40 or 64 hex digits",
+        ));
+    }
+    let may = app
+        .shared(async |tx| {
+            goals::run_may_push(tx, RunId(run), Claim(push.claim), push.head.as_deref()).await
+        })
+        .await?;
+    if may {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(stale_claim())
+    }
 }
 
 async fn upload(

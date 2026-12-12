@@ -18,6 +18,13 @@ paths:
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EndReport'}}}}
       responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/push:
+    post:
+      operationId: nodePush
+      description: 'Asked before each push of a run''s branch, and told the commit after it (lina#600). 204 while the claim holds the running run and the person does not hold the branch; 409 otherwise, and the node does not push. head is the commit the run pushed last; the core keeps it as the run''s head.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [claim, head], properties: {claim: {type: string, format: uuid}, head: {type: string, nullable: true, pattern: '^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$'}}}}}}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/artifacts/{name}:
     put:
       operationId: nodeArtifactPut
@@ -87,7 +94,7 @@ components:
       properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}}}}, lease: {type: number}}
     Given:
       type: object
-      required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu]
+      required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu, fresh]
       properties:
         run: {type: string, format: uuid}
         claim: {type: string, format: uuid}
@@ -97,6 +104,7 @@ components:
         repo: {type: string, nullable: true}
         base: {type: string, nullable: true}
         gpu: {type: integer, nullable: true, minimum: 0}
+        fresh: {type: boolean, description: 'The person held the task''s branch once: the run starts from a new clone of the branch as pushed (lina#600).'}
         skills: {nullable: true, allOf: [{$ref: '#/components/schemas/Skills'}]}
         secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean}, value: {type: string, format: byte}}}}
         after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}

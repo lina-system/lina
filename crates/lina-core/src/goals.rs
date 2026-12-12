@@ -14,6 +14,7 @@ macro_rules! str_enum {
 }
 
 mod artifact;
+pub(crate) mod branch;
 pub(crate) mod drive;
 pub(crate) mod end;
 mod goal;
@@ -44,6 +45,7 @@ pub use artifact::{
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after,
 };
+pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub use drive::{go_ahead, show_held};
 pub use end::admit as ends;
 pub use goal::{

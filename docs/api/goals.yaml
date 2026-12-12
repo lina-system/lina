@@ -45,6 +45,18 @@ paths:
       operationId: reopenItem
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/take-over:
+    post:
+      operationId: takeOverBranch
+      description: 'The person takes a code task''s branch over (lina#600): its live run is cancelled, and while the person holds the branch no run is queued for the task and no run may push to it. 409 branch_not_held when the task has no repository, is not planned, or the person holds it already.'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/hand-back:
+    post:
+      operationId: handBackBranch
+      description: 'The person hands a branch they hold back (lina#600): one new run is queued, started by the person, and starts from the branch as the person pushed it. 409 branch_not_held when the person does not hold it, or the task is no longer planned or its goal not open.'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /runs/{run}/cancel:
     post:
       operationId: cancelSilentRun
@@ -269,7 +281,7 @@ components:
                 type: object
                 additionalProperties: false
                 required: [kind]
-                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, todo] }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string } }
+                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, owner, todo] }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string } }
     TaskItem:
       type: object
       additionalProperties: false
@@ -289,7 +301,7 @@ components:
         task_id: {type: string, format: uuid, nullable: true}
         conversation_id: {type: string, format: uuid, nullable: true}
         due: {type: string, format: date, nullable: true}
-        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
+        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, owner]}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
     TodoItem:
       type: object
       additionalProperties: false
@@ -316,7 +328,7 @@ components:
     Run:
       type: object
       additionalProperties: false
-      required: [run, attempt, state, no_node, silent_since, line, node, at, pull_request, artifacts]
+      required: [run, attempt, state, no_node, silent_since, line, node, at, pull_request, branch, artifacts]
       properties:
         run: {type: string, format: uuid}
         attempt: {type: integer}
@@ -327,7 +339,22 @@ components:
         node: {type: string, nullable: true}
         at: {type: integer}
         pull_request: {type: string, nullable: true}
+        branch: {$ref: '#/components/schemas/RunBranch'}
         artifacts: {type: array, items: {type: string}}
+    # A code task's branch (lina#600), null for a task with no repository. repository is null when its text could carry
+    # a sign-in (a user or password in the URL, a query or a fragment) or is not one line; head is the commit the run
+    # last pushed. open_command, made by the core and copied as it is, opens head in a new worktree beside the person's
+    # clone with a detached HEAD; it names no address, and it is null while head or repository is null.
+    RunBranch:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [repository, name, head, open_command]
+      properties:
+        repository: {type: string, nullable: true}
+        name: {type: string}
+        head: {type: string, nullable: true}
+        open_command: {type: string, nullable: true}
     Artifact:
       type: object
       additionalProperties: false

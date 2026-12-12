@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{GoalId, TodoId, query_col, query_map, query_opt_col};
+use super::{GoalId, TodoId, branch, query_col, query_map, query_opt_col};
 use crate::goals::run_result::RunResult;
 use crate::permissions::words;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -62,6 +62,7 @@ macro_rules! item_select {
                         FROM goals.tasks WHERE goal_id = g.goal_id) n
                     WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
+                    'branch_holder', t.branch_holder,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', r.line,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name,
@@ -71,7 +72,7 @@ macro_rules! item_select {
             ")
                                     THEN floor(extract(epoch FROM m.seen_at))::bigint END,
                                 'at', floor(extract(epoch FROM r.state_at))::bigint,
-                                'pull_request', r.pull_request,
+                                'pull_request', r.pull_request, 'repo', t.repo, 'head', r.head,
                                 'artifacts', ARRAY(SELECT a.name FROM goals.artifacts a
                                                    WHERE a.run_id = r.run_id ORDER BY a.name))
                             ORDER BY r.attempt)
@@ -162,6 +163,10 @@ impl Item {
     }
 
     fn read(mut row: Value) -> Self {
+        let task = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok());
         for run in row
             .pointer_mut("/task/runs")
             .and_then(Value::as_array_mut)
@@ -180,6 +185,10 @@ impl Item {
                 .and_then(RunResult::parse)
                 .map(|r| r.stands);
             run["line"] = kept.or(stands).into();
+            let (repo, head) = (take_str(run, "repo"), take_str(run, "head"));
+            run["branch"] = task
+                .and_then(|task| branch::of(task, repo.as_deref(), head.as_deref()))
+                .into();
         }
         // An approval to-do carries its words, so every client shows the same line (lina#323).
         if let Some(approval) = row.pointer_mut("/todo/approval")
@@ -188,6 +197,13 @@ impl Item {
             approval["words"] = serde_json::json!(words);
         }
         Self(row)
+    }
+}
+
+fn take_str(object: &mut Value, key: &str) -> Option<String> {
+    match object.as_object_mut()?.remove(key)? {
+        Value::String(s) => Some(s),
+        _ => None,
     }
 }
 

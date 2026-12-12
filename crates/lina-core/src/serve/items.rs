@@ -21,8 +21,8 @@ use super::{
 };
 use crate::{
     goals::{
-        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed,
-        Reopened, RunId, TodoId,
+        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, Moved, NewTodo, OpenedBy,
+        Renamed, Reopened, RunId, TaskId, TodoId,
     },
     permissions::ask::{
         grant,
@@ -93,6 +93,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/goals/items/{id}/title", post(title))
         .route("/goals/items/{id}/area", post(area))
         .route("/goals/items/{id}/reopen", post(reopen))
+        .route("/goals/items/{id}/take-over", post(take_over))
+        .route("/goals/items/{id}/hand-back", post(hand_back))
         .route("/runs/{run}/cancel", post(cancel))
         .route("/reports", get(reports))
         .route("/reports/{id}", get(report))
@@ -368,6 +370,47 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
         })
         .await??;
     Ok(Json(item))
+}
+
+/// The person takes a code task's branch to work on it on their own Mac, or hands it back (lina#600).
+async fn branch_move(
+    app: &App,
+    id: &str,
+    hand_back: bool,
+) -> JsonRes<Item> {
+    let unknown_task = || unknown("task");
+    let id = parse_uuid(id, unknown_task)?;
+    let item = app
+        .shared(async |tx| {
+            let moved = if hand_back {
+                goals::branch_hand_back(tx, TaskId(id)).await?
+            } else {
+                goals::branch_take_over(tx, TaskId(id)).await?
+            };
+            Ok(match moved {
+                Moved::Moved => Ok(load_item(tx, id, app.hold).await?),
+                Moved::Unknown => Err(unknown_task()),
+                Moved::Refused if hand_back => Err(Refusal::conflict(
+                    "branch_not_held",
+                    "the person does not hold the branch, the task is no longer planned, its goal is not open, \
+                     or a run of the task still waits for its check",
+                )),
+                Moved::Refused => Err(Refusal::conflict(
+                    "branch_not_held",
+                    "the task has no repository, is no longer planned, or the person holds its branch already",
+                )),
+            })
+        })
+        .await??;
+    Ok(Json(item))
+}
+
+async fn take_over(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
+    branch_move(&app, &id, false).await
+}
+
+async fn hand_back(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
+    branch_move(&app, &id, true).await
 }
 
 async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
