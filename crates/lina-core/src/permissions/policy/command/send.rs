@@ -31,16 +31,25 @@ const LONG_VALUES: &[&str] = &[
     "resolve", "post-file", "body-file", "post-data", "body-data", "method", "output-document", "password", "timeout",
 ];
 
+/// Options that print help or the version and send nothing.
+const NO_REQUEST: &[&str] = &["--help", "-h", "--manual", "-M", "--version", "-V"];
+
 /// Whether the call whose arguments start `args` (after the program's name) sends a file or what the shell puts in
-/// its data. Data written in the command, `--data-raw` and `--form-string` literals, and options of no request body
-/// do not count.
+/// its data. Data written in the command, `--data-raw` and `--form-string` literals, options of no request body, and a
+/// call that only prints help or its version do not count.
 pub(super) fn sends(program: Program, args: &str) -> bool {
     let words = words(args);
-    let mut at = 0;
+    let (mut at, mut found) = (0, false);
+    // The word before may be an option whose value this one is (`--oauth2-bearer --help`).
+    let mut may_be_value = false;
     while let Some(word) = words.get(at) {
         at += 1;
         // Quotes do not stop an option: curl gets `'-T'` as `-T`.
         let raw = word.plain.as_str();
+        if NO_REQUEST.contains(&raw) && !may_be_value {
+            return false;
+        }
+        may_be_value = false;
         if !raw.starts_with('-') || raw.len() < 2 || raw == "--" {
             continue;
         }
@@ -58,11 +67,12 @@ pub(super) fn sends(program: Program, args: &str) -> bool {
             let (name, value) = match long.split_once('=') {
                 Some((name, value)) => (name, part(value)),
                 None if LONG_VALUES.contains(&long) => (long, next()),
-                None => (long, Word::default()),
+                None => {
+                    may_be_value = true;
+                    (long, Word::default())
+                }
             };
-            if asks(program, name, &value) {
-                return true;
-            }
+            found |= asks(program, name, &value);
         } else if program == Program::Curl {
             let letters = &raw[1..];
             if let Some((i, c)) = letters
@@ -79,13 +89,13 @@ pub(super) fn sends(program: Program, args: &str) -> bool {
                     'H' => "header",
                     _ => continue,
                 };
-                if asks(program, name, &value) {
-                    return true;
-                }
+                found |= asks(program, name, &value);
             }
+        } else {
+            may_be_value = true;
         }
     }
-    false
+    found
 }
 
 fn asks(program: Program, name: &str, value: &Word) -> bool {
