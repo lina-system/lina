@@ -47,9 +47,10 @@ export function story(item: Item, items: readonly Item[]): Story {
     history.push({ at: run.at, kind: "run", text: [RUN_STATE_WORD[run.state], run.line].filter(Boolean).join(SEP) });
   }
   for (const todo of item.kind === "todo" ? [item, ...todos] : todos) {
+    if (!(todo.todo.shown ?? todo.on_person)) continue;
     const title = todoTitle(todo, [item, ...items].find((row) => row.id === todo.goal_id)?.title);
     if (todo.todo.answer !== null) history.push({ at: todo.since, kind: "answered", text: [title, answerLabel(todo, todo.todo.answer)].filter(Boolean).join(SEP) });
-    else if (!closed(todo) && (todo.on_person || todo.todo.went_ahead)) history.push({ at: todo.since, kind: "asked", text: title });
+    else if (!closed(todo)) history.push({ at: todo.since, kind: "asked", text: title });
   }
   if (closed(item)) history.push({ at: item.since, kind: "closed", text: item.state === "done" ? [STATE_WORD.done, item.line].filter(Boolean).join(SEP) : W.notDone });
   history.sort((a, b) => a.at - b.at);

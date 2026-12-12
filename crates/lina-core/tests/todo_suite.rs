@@ -1479,6 +1479,35 @@ fn held<'a>(g: Option<GoalId>, what: &'a str, opts: &'a [String]) -> NewTodo<'a>
         ..new_todo(g, None, what, opts)
     }
 }
+
+#[tokio::test]
+async fn a_held_judgement_can_go_ahead_before_it_is_shown() {
+    let (_db, s) = store("todo_shown_after_default").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let options = ["Oak".to_owned(), "Pine".to_owned()];
+    let what = "Which wood?";
+    let mut question = held(Some(goal), what, &options);
+    question.recommend = "Oak";
+    let id = insert_todo(&s, question).await;
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, id, what, "Oak", true).await
+    })
+    .await;
+    for shown in [false, true] {
+        if shown {
+            assert!(shared(&s, async |tx| goals::todo_release(tx, id).await).await);
+        }
+        let single = shared(&s, async |tx| goals::item(tx, id.0, Duration::ZERO).await).await;
+        let item = serde_json::to_value(single.unwrap()).unwrap();
+        assert_eq!(item["todo"]["shown"], shown);
+        assert_eq!(item["todo"]["went_ahead"], true);
+        assert_eq!(item["on_person"], false);
+        let list = shared(&s, async |tx| goals::items(tx, &Filter::default()).await).await;
+        let rows = serde_json::to_value(list).unwrap();
+        assert!(rows.as_array().unwrap().contains(&item));
+    }
+}
+
 async fn asked_count(s: &Store, count: i64) {
     until("the goal session did not ask", async || {
         let todos: i64 = scalar(s, "SELECT count(*) FROM goals.todos").await;

@@ -72,15 +72,20 @@ describe("item and goal details, runs, purpose and rename", () => {
     if (question?.kind !== "todo") throw new Error("Missing question");
     question.task_id = "k-101";
     question.todo.judgement = true;
+    const pending = { ...question, on_person: false, todo: { ...question.todo, went_ahead: true } };
+    const legacy = { ...pending, id: "legacy", title: "이전 응답", todo: { ...pending.todo } };
+    Reflect.deleteProperty(legacy.todo, "shown");
     source.scene.rows.push(
-      { ...question, id: "held", title: "보류 질문", on_person: false },
-      { ...question, id: "defaulted", title: "추천대로 진행", on_person: false, todo: { ...question.todo, went_ahead: true } },
+      { ...pending, id: "held", title: "보류 질문", todo: { ...pending.todo, shown: false } },
+      { ...pending, id: "defaulted", title: "추천대로 진행" },
+      legacy,
     );
     const view = await openApp(`#/items/${id}`, { source });
     const history = await waitFor(() => view.getByTestId("item-history"));
     expect(history.textContent).toContain(question.title);
     expect(history.textContent).toContain("추천대로 진행");
     expect(history.textContent).not.toContain("보류 질문");
+    expect(history.textContent).not.toContain("이전 응답");
   });
 
   test("goal history orders a merge decision, a question and the close without rewriting the person's answer", async () => {
