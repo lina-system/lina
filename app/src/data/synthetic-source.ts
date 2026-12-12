@@ -1,4 +1,5 @@
 import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import type { Lookup } from "./desk-versions";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
@@ -277,6 +278,22 @@ export class SyntheticSource implements Source {
     if (report && id === REPORT_IDS.slow && position === 0) await new Promise((r) => setTimeout(r, SLOW_IMAGE_MS));
     const url = report ? reportImageData(position, report.imageRevision ?? 0) : null;
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
+  }
+
+  async deskLookup(repo: string, path: string): Promise<ReadResult<Lookup>> {
+    const at = nowSeconds();
+    if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
+    const artifacts: Lookup["artifacts"] = [];
+    for (const row of this.scene.rows) {
+      if (repo !== "inbox" || row.kind !== "task" || !row.goal_id) continue;
+      for (const run of row.task.runs) {
+        if (run.artifacts.some((name) => `${row.goal_id}/${name}` === path)) {
+          artifacts.push({ repo, path, goal: row.goal_id, task: row.id, run: run.run, kind: "final", commit: null });
+        }
+      }
+    }
+    const ids = (key: "run" | "task" | "goal") => [...new Set(artifacts.map((a) => a[key]))];
+    return { kind: "data", at, data: { repo, path, artifacts, goals: ids("goal"), tasks: ids("task"), runs: ids("run") } };
   }
 
   async deskFile(repo: string, path: string): Promise<DeskFile> {

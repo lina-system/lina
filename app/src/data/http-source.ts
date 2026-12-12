@@ -9,7 +9,7 @@ import {
 } from "../api/client";
 import { pointerSize } from "../model/desk";
 import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
-import { versionSource } from "./desk-versions";
+import { versionSource, type Lookup } from "./desk-versions";
 import { readSse } from "./sse";
 import { headerToken, readToken } from "./token";
 
@@ -94,6 +94,7 @@ export class HttpSource implements Source {
   reportImage = (id: string, position: number, signal?: AbortSignal) => this.loadImage(reportImagePath(id, position), signal);
   talkImage = (agent: string, message: string, position: number, signal?: AbortSignal) => this.loadImage(talkImagePath(agent, message, position), signal);
   picture = (path: string, signal?: AbortSignal) => this.loadImage(path, signal);
+  deskLookup = (repo: string, path: string, signal?: AbortSignal) => this.get<Lookup>(`${BOARD_BASE}/desk/lookup?${new URLSearchParams({ repo, path })}`, signal, false);
   deskFile = (repo: string, path: string) => this.file(deskFilePath(repo, path));
   runFile = (run: string, name: string) => this.file(runFilePath(run, name));
 

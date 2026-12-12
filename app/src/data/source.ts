@@ -1,4 +1,5 @@
 import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { Lookup } from "./desk-versions";
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -47,6 +48,7 @@ export interface Source {
   reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   readonly deskVersions?: import("./desk-versions").VersionSource;
+  deskLookup(repo: string, path: string, signal?: AbortSignal): Promise<ReadResult<Lookup>>;
   deskFile(repo: string, path: string): Promise<DeskFile>;
   runFile(run: string, name: string): Promise<DeskFile>;
 }
