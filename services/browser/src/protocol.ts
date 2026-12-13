@@ -107,6 +107,14 @@ const optBool = (o: Fields, k: string) => field<boolean>(o, k, "boolean", false)
 const num = (o: Fields, k: string) => field<number>(o, k, "number", true)!;
 const optNum = (o: Fields, k: string) => field<number>(o, k, "number", false);
 
+export const MAX_WAIT_MS = 60_000;
+
+function waitMs(o: Fields): number | undefined {
+  const ms = optNum(o, "timeout_ms");
+  if (ms !== undefined && (!Number.isInteger(ms) || ms < 1 || ms > MAX_WAIT_MS)) throw new ToolError(`"timeout_ms" must be a whole number from 1 to ${MAX_WAIT_MS}`);
+  return ms;
+}
+
 function target(o: Fields, required: boolean): Target | undefined {
   const ref = optStr(o, "ref");
   const role = optStr(o, "role");
@@ -135,7 +143,7 @@ export function parseCall(raw: unknown): Call {
     case "snapshot":
       return { action: "snapshot", tab: optStr(o, "tab"), scope: optStr(o, "scope"), interactive: optBool(o, "interactive"), diff: optBool(o, "diff") };
     case "read_text": return { action: "read_text", ref: str(o, "ref") };
-    case "wait_for_text": return { action: "wait_for_text", text: str(o, "text"), timeout_ms: optNum(o, "timeout_ms") };
+    case "wait_for_text": return { action: "wait_for_text", text: str(o, "text"), timeout_ms: waitMs(o) };
     case "click": return { action: "click", ...target(o, true)! };
     case "fill": return { action: "fill", value: str(o, "value"), ...target(o, true)! };
     case "select": return { action: "select", value: str(o, "value"), ...target(o, true)! };
