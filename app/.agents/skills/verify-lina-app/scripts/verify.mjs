@@ -613,11 +613,11 @@ const drivers = {
       check(JSON.stringify(after) === JSON.stringify(before), "after a reload it reads " + JSON.stringify(after));
       return before.line + " | " + before.way;
     });
-    await step("an unverified run reads 검증 중, never 완료", async () => {
+    await step("an unverified run reads 검증 안 됨, never 검증 중 or 완료", async () => {
       await openApp(page, "#/items/k-104");
       await history();
       const run = (await page.getByTestId("item-history").locator("[data-kind=run]").first().innerText()).trim();
-      check(Boolean(run && run.includes("검증 중") && !run.includes("완료")), "the item run reads " + run);
+      check(Boolean(run && run.includes("검증 안 됨") && !run.includes("검증 중") && !run.includes("완료")), "the item run reads " + run);
       return run ?? "";
     });
     await step("a stopped task: head 중단됨 · 52분 전, and its last run with no line reads 중단됨 alone (lina-app#411)", async () => {
@@ -1714,8 +1714,8 @@ const drivers = {
         const question = of("c-ask-1").querySelector(".item-card-mark");
         const ring = (id) => {
           const svg = of(id).querySelector(".item-card-ring");
-          const fill = svg.querySelector(".item-card-ring-fill");
-          return { size: `${Math.round(box(svg).width)}x${Math.round(box(svg).height)}`, part: fill ? Number(fill.getAttribute("stroke-dasharray").split(" ")[0]) : 0, stroke: fill ? style(fill).strokeWidth : style(svg.querySelector(".item-card-ring-track")).strokeWidth, colour: fill ? style(fill).stroke : null };
+          const fill = svg.querySelector(".item-card-ring-fill"), track = svg.querySelector(".item-card-ring-track");
+          return { size: `${Math.round(box(svg).width)}x${Math.round(box(svg).height)}`, part: fill ? Number(fill.getAttribute("stroke-dasharray").split(" ")[0]) : 0, stroke: fill ? style(fill).strokeWidth : track ? style(track).strokeWidth : null, colour: fill ? style(fill).stroke : null, circle: Boolean(track), dash: Boolean(svg.querySelector(".item-card-ring-dash")), name: svg.getAttribute("role") === "img" ? svg.getAttribute("aria-label") : null };
         };
         const faces = [...document.querySelectorAll("[data-testid=agent-talk] .talk-card")].map((node) => node.innerText.replace(/\s+/g, " ").trim());
         return {
@@ -1732,7 +1732,8 @@ const drivers = {
       });
       check(marks.checkbox.tag === "BUTTON" && marks.checkbox.size === "26x26" && marks.checkbox.border === "2px solid" && marks.checkbox.radius === "50%", "the checkbox is " + JSON.stringify(marks.checkbox));
       check(marks.question.tag !== "BUTTON" && marks.question.size === "26x26" && marks.question.border === "2px dashed" && !marks.question.focusable, "the question's mark is " + JSON.stringify(marks.question));
-      check(marks.G6.size === "28x28" && marks.G6.part === 0 && marks.G6.stroke === "4px", "the goal before its plan has the ring " + JSON.stringify(marks.G6));
+      check(marks.G6.size === "28x28" && !marks.G6.circle && marks.G6.dash && marks.G6.name === "진행률 미상", "the goal before its plan, with no count, has a short dash and no circle " + JSON.stringify(marks.G6));
+      check(marks.G7.circle && !marks.G7.dash && marks.G7.name === "33%", "a counted goal's ring is a circle named by its part " + JSON.stringify(marks.G7));
       check(Math.abs(marks.G7.part - 1 / 3) < 0.01 && marks.G7.stroke === "4px" && marks.G7.colour === marks.agentColour, `the planned goal's ring is ${JSON.stringify(marks.G7)}, the agent's colour ${marks.agentColour}`);
       check(Math.abs(marks.G8.part - 1 / 3) < 0.01 && marks.G8status.startsWith("문제 생김 · "), `the stuck goal keeps its ring ${JSON.stringify(marks.G8)} and reads "${marks.G8status}"`);
       check(marks.G9.check && marks.G9.size === 26 && marks.G9.struck === "line-through" && marks.G9.file === "이사 체크리스트.pdf" && marks.G9.divider === "1px solid", "the done goal is " + JSON.stringify(marks.G9));

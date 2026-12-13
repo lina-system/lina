@@ -24,10 +24,13 @@ export const workState = (state: Item["state"]): WorkState => WORK_STATES[state]
 const latestRun = (task: TaskItem) => [...task.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
 
 export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkState; reason: string | null } {
-  if (item.kind === "task" && item.state === "running") {
+  // A task's open to-do is in its detail and comes first; without one, a delivered run that nothing checked reads as
+  // such whether the record calls the task running or, once no run is active, waiting.
+  if (item.kind === "task" && (item.state === "running" || (item.state === "waiting" && item.detail.length === 0))) {
     const latest = latestRun(item);
     if (latest?.state === "queued") return { state: "planned", reason: latest.no_node ? "no_node" : "queued" };
-    if (latest?.state === "checking" || latest?.state === "unverified") return { state: "in_progress", reason: "verifying" };
+    if (latest?.state === "checking") return { state: "in_progress", reason: "verifying" };
+    if (latest?.state === "unverified") return { state: workState(item.state), reason: "unchecked" };
   }
   if (item.kind === "goal" && item.state === "not_started") return { state: "planned", reason: "ceiling" };
   const waits = item.kind === "goal" ? (item.goal.waits ?? []) : [];

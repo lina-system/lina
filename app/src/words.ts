@@ -9,7 +9,7 @@ export const REASON_WORD: Readonly<Record<string, string>> = {
   no_response: "응답 없음", unresponsive: "응답 없음", failed: "실패", rejected: "실패", result_missing: "결과 누락",
 };
 
-export const READING_WORD = { queued: "대기열", no_node: "머신 없음", verifying: "검증 중", ceiling: "결정 대기" } as const;
+export const READING_WORD = { queued: "대기열", no_node: "머신 없음", verifying: "검증 중", unchecked: "검증 안 됨", ceiling: "결정 대기" } as const;
 const wordIn = (map: Readonly<Record<string, string>>, key: string | null | undefined): string | null =>
   key && Object.hasOwn(map, key) ? map[key] : null;
 export const reasonWord = (reason: string | null | undefined) => wordIn(REASON_WORD, reason);
@@ -17,7 +17,8 @@ export const todoWord = (reason: string | null | undefined) =>
   wordIn(STOP_WAIT, reason) ?? (reason === "blocked_by_item" ? STOP_WORD.why.blocked_by_item : null);
 
 export function stateLabel(state: WorkState, reason?: string | null): string {
-  if (reason === "queued" || reason === "no_node" || reason === "verifying" || reason === "ceiling") return READING_WORD[reason];
+  const reading = wordIn(READING_WORD, reason);
+  if (reading) return reading;
   const wait = todoWord(reason);
   if (wait) return state === "waiting" ? wait : `${STATE_WORD[state]} · ${wait}`;
   const word = reasonWord(reason);
@@ -114,6 +115,8 @@ export const W = {
   ruleOrder: "배정 규칙 순서", alias: (name: string) => `${name} 별칭`, modeDefault: (mode: string) => `${mode} 기본`,
   rollbackOne: "한 단계 되돌리기", rollbackQuestion: "이전 설정으로 되돌립니다. 되돌리기도 기록에 남습니다.", rollbackConfirm: "이전 설정으로 되돌리기",
   stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", answer: "답",
+  // A goal ring's name for assistive tech. A part above 0 never reads 0%, and one below 1 never reads 100%.
+  progressUnknown: "진행률 미상", progressPercent: (part: number) => `${part > 0 && part < 1 ? Math.min(99, Math.max(1, Math.round(part * 100))) : Math.round(part * 100)}%`,
 };
 
 export const GOAL_ASK = {
@@ -123,7 +126,7 @@ export const GOAL_ASK = {
 export const DECISION_CHOICE: Readonly<Record<string, string>> = { keep: "그대로 두기", change: "바꾸기" };
 export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
   queued: READING_WORD.queued, running: STATE_WORD.in_progress, checking: READING_WORD.verifying,
-  unverified: "검증 중", proven: "검증 통과", accepted: "검증 통과", rejected: "검증 실패", cancelled: STATE_WORD.stopped,
+  unverified: READING_WORD.unchecked, proven: "검증 통과", accepted: "검증 통과", rejected: "검증 실패", cancelled: STATE_WORD.stopped,
 };
 
 export const FILE_WORDS = {

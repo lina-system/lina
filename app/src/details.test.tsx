@@ -42,17 +42,17 @@ describe("item and goal details, runs, purpose and rename", () => {
     const k103 = scene.rows.find((r): r is TaskItem => r.kind === "task" && r.id === "k-103")!;
     const base103 = k103.task.runs[0];
     k103.task.runs = [{ ...base103, attempt: 1, state: "rejected", line: "초안을 남김", at: base103.at }, { ...base103, attempt: 2, state: "unverified", line: null, at: base103.at + 1200 }];
-    expect(story(k103, scene.rows).history.filter((l) => l.kind === "run").map((l) => l.text)).toEqual(["검증 실패 · 초안을 남김", "검증 중"]);
+    expect(story(k103, scene.rows).history.filter((l) => l.kind === "run").map((l) => l.text)).toEqual(["검증 실패 · 초안을 남김", "검증 안 됨"]);
 
     const runSrc = new SyntheticSource({ now });
     const k104 = runSrc.scene.rows.find((r): r is TaskItem => r.kind === "task" && r.id === "k-104")!;
     const b104 = k104.task.runs[0];
     k104.task.runs = [1, 2, 3, 4].map((n, i) => ({ ...b104, attempt: n, state: (["unverified", "proven", "accepted", "rejected"] as const)[i], line: null, artifacts: [], at: b104.at + n }));
-    expect(story(k104, runSrc.scene.rows).history.filter((l) => l.kind === "run").map((l) => l.text)).toEqual(["검증 중", "검증 통과", "검증 통과", "검증 실패"]);
+    expect(story(k104, runSrc.scene.rows).history.filter((l) => l.kind === "run").map((l) => l.text)).toEqual(["검증 안 됨", "검증 통과", "검증 통과", "검증 실패"]);
     const vRun = await openApp("#/items/k-104", { source: runSrc });
     const itemRows = [...(await waitFor(() => vRun.getByTestId("item-history"))).querySelectorAll("[data-testid=history-row]")].map((r) => r.textContent ?? "");
-    expect(itemRows.filter((r) => r.includes("검증"))).toEqual([expect.stringContaining("검증 중"), expect.stringContaining("검증 통과"), expect.stringContaining("검증 통과"), expect.stringContaining("검증 실패")]);
-    expect(itemRows.find((r) => r.includes("검증 중"))).not.toContain("완료");
+    expect(itemRows.filter((r) => r.includes("검증"))).toEqual([expect.stringContaining("검증 안 됨"), expect.stringContaining("검증 통과"), expect.stringContaining("검증 통과"), expect.stringContaining("검증 실패")]);
+    expect(itemRows.find((r) => r.includes("검증 안 됨"))).not.toContain("완료");
     vRun.unmount();
 
     const metaSrc = new SyntheticSource({ now });

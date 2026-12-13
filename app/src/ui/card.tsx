@@ -22,10 +22,14 @@ export function CardMark({ card }: { card: Card }) {
   }
   if (mark.kind === "ring") {
     const agent = model.agents.find((each) => each.id === card.agent);
+    // No count draws no circle at all, so it reads neither as 0% nor as a question's dashed circle.
+    if (mark.part === null) {
+      return <svg class="item-card-ring is-unknown" viewBox="0 0 28 28" role="img" aria-label={W.progressUnknown}><line x1="8" y1="14" x2="20" y2="14" class="item-card-ring-dash" /></svg>;
+    }
     return (
-      <svg class="item-card-ring" viewBox="0 0 28 28" aria-hidden="true" style={agent ? { "--dot": `var(--agent-${agent.index % 6})` } : undefined}>
+      <svg class="item-card-ring" viewBox="0 0 28 28" role="img" aria-label={W.progressPercent(mark.part)} style={agent ? { "--dot": `var(--agent-${agent.index % 6})` } : undefined}>
         <circle cx="14" cy="14" r="12" class="item-card-ring-track" />
-        {mark.part > 0 ? <circle cx="14" cy="14" r="12" class="item-card-ring-fill" pathLength={1} stroke-dasharray={`${mark.part} 1`} transform="rotate(-90 14 14)" /> : null}
+        {mark.part ? <circle cx="14" cy="14" r="12" class="item-card-ring-fill" pathLength={1} stroke-dasharray={`${mark.part} 1`} transform="rotate(-90 14 14)" /> : null}
       </svg>
     );
   }
