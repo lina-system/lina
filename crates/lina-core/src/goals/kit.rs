@@ -1,5 +1,5 @@
-//! The code kit (#538): every library skill a worker may hold, chosen by the task's kind of work and
-//! never by the goal agent's role, so `disable-model-invocation` does not keep a skill out.
+//! The code kit (#538): every library skill a worker may hold but the ones another kit enters through, chosen by the
+//! task's kind of work and never by the goal agent's role, so `disable-model-invocation` does not keep a skill out.
 
 use std::sync::LazyLock;
 
@@ -10,7 +10,6 @@ use crate::kits;
 use crate::skills::frontmatter_yaml;
 use crate::wire::frame::Agent;
 
-const MANIFEST: &str = include_str!("../../../../library/kits/code/manifest.yaml");
 const ADAPTER: &str = include_str!("../../../../library/kits/code/adapter.md");
 const AGENT: &str = include_str!("../../../../library/kits/code/agent.md");
 /// Every agent the kit defines ends with these rules, kept once in `follow-playbook`.
@@ -62,15 +61,18 @@ static AGENTS: LazyLock<Vec<Agent>> = LazyLock::new(|| {
         .expect("library/kits/code/agent.md is compiled in and checked by the kit tests")
 });
 
-static LISTS: LazyLock<kits::Skills> = LazyLock::new(|| {
-    kits::parse("code", MANIFEST)
-        .expect("library/kits/code/manifest.yaml is compiled in and parsed by the kit tests")
+fn lists() -> &'static kits::Skills {
+    &kits::bundled()
+        .iter()
+        .find(|kit| kit.kind.as_str() == "code")
+        .expect("library/kits/code is compiled in and checked by the kit tests")
         .skills
-});
+}
 
 /// `named` is the task's `skills`: the gated multi-model skills its brief asks for.
 pub fn code(folder: &Folder, named: &[String]) -> Result<Kit, GatherError> {
-    let lists = &*LISTS;
+    let lists = lists();
+    let bundled = kits::bundled();
     if let Some(name) = named
         .iter()
         .find(|n| lists.never.iter().any(|v| v.as_str() == n.as_str()))
@@ -81,11 +83,11 @@ pub fn code(folder: &Folder, named: &[String]) -> Result<Kit, GatherError> {
         .entry
         .iter()
         .map(kits::Name::as_str)
-        .chain(folder.names().filter(|n| lists.gives(n, named)))
+        .chain(folder.names().filter(|n| lists.gives(n, named, bundled)))
         .chain(named.iter().map(String::as_str))
         .map(str::to_owned)
         .collect();
-    let skills = folder.gather(&wanted, |name, _| lists.gives(name, named))?;
+    let skills = folder.gather(&wanted, |name, _| lists.gives(name, named, bundled))?;
     let mut prompt = String::new();
     for name in lists.entry.iter().map(kits::Name::as_str) {
         let entry = skills
@@ -113,6 +115,7 @@ fn body(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::path::Path;
 
     use super::*;
@@ -136,6 +139,8 @@ mod tests {
             "tdd",
             "principle-prove-it-works",
             "unslop",
+            "sourcechk",
+            "factchk",
         ] {
             assert!(got.contains(&name), "{name} is missing from the code kit");
         }
@@ -154,7 +159,39 @@ mod tests {
                 "{name} is in a code kit whose brief names none"
             );
         }
-        assert_eq!(got.len(), folder.names().count() - 8);
+        let entered_elsewhere: BTreeSet<&str> = kits::bundled()
+            .iter()
+            .filter(|kit| kit.kind.as_str() != "code")
+            .flat_map(|kit| &kit.skills.entry)
+            .map(kits::Name::as_str)
+            .collect();
+        assert_eq!(
+            got.len(),
+            folder.names().count() - 8 - entered_elsewhere.len()
+        );
+    }
+
+    #[test]
+    fn a_code_run_never_gets_the_skill_another_kit_enters_through() {
+        let folder = library();
+        let kit = code(&folder, &[]).unwrap();
+        let got = names(&kit);
+        for name in [
+            "transcribe",
+            "image-rent-gpu",
+            "image-judge",
+            "research-report",
+        ] {
+            assert!(
+                !got.contains(&name),
+                "{name} is in a code kit, and another kit enters through it"
+            );
+            let err = code(&folder, &[name.to_owned()]).err().unwrap();
+            assert!(
+                matches!(&err, GatherError::Role(n) if n == name),
+                "{name}: {err}"
+            );
+        }
     }
 
     #[test]
@@ -164,7 +201,7 @@ mod tests {
             .skills
             .skills
             .iter()
-            .find(|s| LISTS.entry.iter().any(|e| e.as_str() == s.name))
+            .find(|s| lists().entry.iter().any(|e| e.as_str() == s.name))
             .unwrap();
         let text = String::from_utf8_lossy(
             &entry
@@ -197,11 +234,12 @@ mod tests {
     #[test]
     fn every_name_on_the_kit_lists_is_a_library_skill() {
         let folder = library();
-        let unknown: Vec<&str> = LISTS
+        let lists = lists();
+        let unknown: Vec<&str> = lists
             .on_request
             .iter()
-            .chain(&LISTS.never)
-            .chain(&LISTS.entry)
+            .chain(&lists.never)
+            .chain(&lists.entry)
             .map(kits::Name::as_str)
             .filter(|n| !folder.names().any(|f| f == *n))
             .collect();
@@ -242,6 +280,20 @@ mod tests {
         assert_eq!(
             calling("tdd", &[]).unwrap(),
             ["follow-playbook", "plan", "tdd"]
+        );
+    }
+
+    #[test]
+    fn a_related_skill_cannot_bring_in_the_skill_another_kit_enters_through() {
+        for named in [&[][..], &["transcribe"][..]] {
+            assert!(
+                matches!(calling("transcribe", named), Err(GatherError::Role(n)) if n == "transcribe"),
+                "{named:?}"
+            );
+        }
+        assert_eq!(
+            calling("sourcechk", &[]).unwrap(),
+            ["follow-playbook", "plan", "sourcechk"]
         );
     }
 
