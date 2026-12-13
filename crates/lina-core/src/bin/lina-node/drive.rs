@@ -300,7 +300,7 @@ struct Process {
     log_from: u64,
     copy: Option<JoinHandle<()>>,
     events: bool,
-    /// The answers whose notes are in the tool's input.
+    /// The receipts of the answer notes in the tool's input.
     read: Arc<Mutex<Vec<Uuid>>>,
 }
 

@@ -53,8 +53,8 @@ pub struct Answer {
 pub struct Noted {
     pub run: Uuid,
     pub words: String,
-    /// The to-do whose answer of the person the note carries: once the note is in the tool's input, the end report
-    /// names it in `read`.
+    /// The receipt of the version of the person's answer the note carries: once the note is in the tool's input, the
+    /// end report gives it back in `read`.
     #[serde(default)]
     pub answer: Option<Uuid>,
 }
@@ -130,7 +130,7 @@ pub struct Report {
     pub leak: Option<Leak>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
-    /// The answers whose notes were written into the tool's input before its result.
+    /// The receipts of the answer notes written into the tool's input before its result.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub read: Vec<Uuid>,
 }

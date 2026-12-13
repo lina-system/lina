@@ -87,8 +87,8 @@ struct Answer {
 struct Note {
     run: Uuid,
     words: String,
-    /// The to-do whose answer of the person this note carries (lina#1058); the end report names it in `read` once
-    /// the run took it in.
+    /// The receipt of the version of the person's answer this note carries (lina#1058); the end report gives it back
+    /// in `read` once the run took the note in.
     #[serde(skip_serializing_if = "Option::is_none")]
     answer: Option<Uuid>,
 }
@@ -147,7 +147,7 @@ struct Report {
     leak: Option<Leak>,
     #[serde(default)]
     line: Option<String>,
-    /// The answers whose notes the run took in (lina#1058).
+    /// The receipts of the answer notes the run took in (lina#1058).
     #[serde(default)]
     read: Vec<Uuid>,
 }

@@ -10,6 +10,7 @@ use crate::common::*;
 
 const QUESTION: &str = "Which city should the vendors deliver to?";
 const ANSWER: &str = "Deliver to Berlin, not Paris.";
+const NEW_ANSWER: &str = "Deliver to Munich instead.";
 const DONE: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: notes.md";
 const NOTES: &[u8] = b"five vendors\n";
 
@@ -47,9 +48,13 @@ async fn reaches(s: &Store, task: TaskId, run: RunId, state: &str) -> Run {
     found.unwrap()
 }
 
-async fn ends_done(r: &Runner, given: &Given, read: &[TodoId]) {
+/// The receipt a note of an answer carries, which the node gives back once the run read the note.
+fn receipt(note: &Value) -> Uuid {
+    note["answer"].as_str().unwrap().parse().unwrap()
+}
+
+async fn ends_done(r: &Runner, given: &Given, read: &[Uuid]) {
     r.upload(given, "notes.md", NOTES).await;
-    let read: Vec<Uuid> = read.iter().map(|t| t.0).collect();
     let report =
         json!({"cause": "exit", "exit_code": 0, "result": DONE, "head": null, "read": read});
     assert_eq!(r.end(given, report).await, StatusCode::NO_CONTENT);
@@ -103,21 +108,23 @@ async fn a_run_that_ends_with_an_answer_it_never_got_is_rejected_and_its_follow_
 async fn an_answer_handed_to_the_running_run_once_and_read_lets_it_be_proven() {
     let g = goal_box("answers_read", Vec::new()).await;
     let first = g.runner.take().await;
-    let todo = person_answers(&g).await;
+    person_answers(&g).await;
 
     let handed = g.runner.notes(&first).await;
     let words = format!("The person's answers:\n- {QUESTION} -> {ANSWER}");
+    assert_eq!(handed.len(), 1, "{handed:?}");
     assert_eq!(
-        handed,
-        [json!({"run": first.run.0, "words": words, "answer": todo.0})]
+        (&handed[0]["run"], &handed[0]["words"]),
+        (&json!(first.run.0), &json!(words))
     );
+    let read = receipt(&handed[0]);
     assert_eq!(
         record(&g.store, first.run).await,
         [("note".to_owned(), true, false)]
     );
     assert_eq!(g.runner.notes(&first).await, Vec::<Value>::new());
 
-    ends_done(&g.runner, &first, &[todo]).await;
+    ends_done(&g.runner, &first, &[read]).await;
     reaches(&g.store, g.task, first.run, "proven").await;
     assert_eq!(
         record(&g.store, first.run).await,
@@ -134,8 +141,9 @@ async fn an_answer_that_reached_the_run_but_was_not_read_is_not_accepted_and_rea
  {
     let g = goal_box("answers_unread", Vec::new()).await;
     let first = g.runner.take().await;
-    let todo = person_answers(&g).await;
-    assert_eq!(g.runner.notes(&first).await.len(), 1);
+    person_answers(&g).await;
+    let handed = g.runner.notes(&first).await;
+    assert_eq!(handed.len(), 1);
 
     // A claim that does not hold the run reads nothing: only the run's own end report counts.
     let stale = Given {
@@ -145,8 +153,7 @@ async fn an_answer_that_reached_the_run_but_was_not_read_is_not_accepted_and_rea
         brief: String::new(),
         repo: None,
     };
-    let report =
-        json!({"cause": "exit", "exit_code": 0, "result": DONE, "head": null, "read": [todo.0]});
+    let report = json!({"cause": "exit", "exit_code": 0, "result": DONE, "head": null, "read": [receipt(&handed[0])]});
     assert_eq!(g.runner.end(&stale, report).await, StatusCode::CONFLICT);
     ends_done(&g.runner, &first, &[]).await;
     let rejected = reaches(&g.store, g.task, first.run, "rejected").await;
@@ -221,4 +228,39 @@ async fn an_answer_given_before_the_run_was_queued_is_in_its_brief_and_never_han
     assert_eq!(runner.notes(&first).await, Vec::<Value>::new());
     ends_done(&runner, &first, &[]).await;
     reaches(&s, task, first.run, "proven").await;
+}
+
+#[tokio::test]
+async fn reading_an_answer_the_person_since_replaced_does_not_read_the_new_answer() {
+    let g = goal_box("answers_replaced", Vec::new()).await;
+    let first = g.runner.take().await;
+    let todo = person_answers(&g).await;
+    let old = g.runner.notes(&first).await;
+    assert_eq!(old.len(), 1);
+
+    // The person answers the to-do again before the run ends. The poll hands the new answer, but the tool already
+    // gave its result, so the node never writes that note and reports only the first one as read.
+    let person = goals::EndedBy::Person;
+    let (reopened, closed) = shared(&g.store, async |tx| {
+        let reopened = goals::todo_reopen(tx, todo).await?;
+        let closed = goals::todo_close(tx, todo, Some(NEW_ANSWER), person, None).await?;
+        Ok((matches!(reopened, goals::Reopened::Open), closed))
+    })
+    .await;
+    assert!(reopened && closed);
+    let new = g.runner.notes(&first).await;
+    assert_eq!(new.len(), 1);
+    assert!(new[0]["words"].as_str().unwrap().ends_with(NEW_ANSWER));
+    assert_ne!(receipt(&new[0]), receipt(&old[0]));
+
+    ends_done(&g.runner, &first, &[receipt(&old[0])]).await;
+    let rejected = reaches(&g.store, g.task, first.run, "rejected").await;
+    assert_eq!(rejected.cause, unread_cause());
+
+    let next = g.runner.take().await;
+    let line = format!("\n\nThe person's answers:\n- {QUESTION} -> {NEW_ANSWER}");
+    assert_contains_all(&next.brief, &[&line]);
+    assert_eq!(next.brief.matches(NEW_ANSWER).count(), 1, "{}", next.brief);
+    assert!(!next.brief.contains(ANSWER), "{}", next.brief);
+    assert_eq!(g.runner.notes(&next).await, Vec::<Value>::new());
 }

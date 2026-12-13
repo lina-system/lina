@@ -6,7 +6,7 @@
 
 use uuid::Uuid;
 
-use super::{Claim, RunId, TaskId, TodoId, exec, node_tools, query_col, query_map};
+use super::{Claim, RunId, TaskId, exec, node_tools, query_col, query_map};
 use crate::store::{StoreError, Transaction};
 
 /// One answer of the person on a to-do of the task: the brief's `ANSWERS` without the ones that went ahead by default
@@ -24,6 +24,20 @@ macro_rules! seen {
     () => {
         "EXISTS (SELECT FROM goals.run_answers a WHERE a.run_id = r.run_id AND a.todo_id = w.todo_id
             AND a.answered_at = w.state_at AND (a.via = 'brief' OR a.read_at IS NOT NULL))"
+    };
+}
+
+/// The receipt of one version of an answer: a note carries it, and the node gives it back once the run took the note
+/// in. A later answer on the same to-do has another receipt, so reading the earlier note never reads it.
+macro_rules! receipt {
+    ($todo:literal, $at:literal) => {
+        concat!(
+            "md5(",
+            $todo,
+            "::text || ':' || extract(epoch FROM ",
+            $at,
+            ")::text)::uuid"
+        )
     };
 }
 
@@ -51,12 +65,18 @@ const HAND: &str = concat!(
         SELECT run_id, todo_id, state_at, 'note', now() FROM due
         ON CONFLICT (run_id, todo_id) DO UPDATE SET answered_at = EXCLUDED.answered_at, via = 'note',
             reached_at = EXCLUDED.reached_at, read_at = NULL)
-    SELECT run_id, todo_id, what, answer FROM due ORDER BY state_at, todo_id"
+    SELECT run_id, ",
+    receipt!("todo_id", "state_at"),
+    ", what, answer FROM due ORDER BY state_at, todo_id"
 );
-/// Only a note handed under the claim that reports it is read: a claim that no longer holds the run reads nothing.
-const READ: &str = "UPDATE goals.run_answers a SET read_at = now() FROM goals.runs r
-    WHERE a.run_id = $1 AND r.run_id = a.run_id AND r.claim = $2 AND r.state = 'running'
-      AND a.todo_id = ANY ($3) AND a.via = 'note' AND a.read_at IS NULL AND a.reached_at >= r.state_at";
+/// Only a note handed under the claim that reports it is read, and only the version of the answer it carried: a claim
+/// that no longer holds the run reads nothing, and a receipt of an answer the person has since replaced reads nothing.
+const READ: &str = concat!(
+    "UPDATE goals.run_answers a SET read_at = now() FROM goals.runs r
+    WHERE a.run_id = $1 AND r.run_id = a.run_id AND r.claim = $2 AND r.state = 'running' AND ",
+    receipt!("a.todo_id", "a.answered_at"),
+    " = ANY ($3) AND a.via = 'note' AND a.read_at IS NULL AND a.reached_at >= r.state_at"
+);
 const UNREAD: &str = concat!(
     "SELECT w.what FROM goals.runs r JOIN goals.todos w USING (task_id) WHERE r.run_id = $1 AND ",
     person_answer!(),
@@ -71,11 +91,11 @@ const NOT_IN_BRIEF: &str = concat!(
         AND a.answered_at = w.state_at AND a.via = 'brief'))"
 );
 
-/// An answer handed to a running run as a note, in the brief's words for it.
+/// An answer handed to a running run as a note, in the brief's words for it, with the receipt of its version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handed {
     pub run: RunId,
-    pub todo: TodoId,
+    pub receipt: Uuid,
     pub words: String,
 }
 
@@ -107,7 +127,7 @@ pub(super) async fn hand(tx: &Transaction<'_>, runs: &[Uuid]) -> Result<Vec<Hand
     }
     query_map(tx, HAND, &[&noted], |r| Handed {
         run: RunId(r.get(0)),
-        todo: TodoId(r.get(1)),
+        receipt: r.get(1),
         words: format!(
             "{}- {} -> {}",
             super::drive::BRIEF_ANSWERS.trim_start(),
@@ -118,17 +138,17 @@ pub(super) async fn hand(tx: &Transaction<'_>, runs: &[Uuid]) -> Result<Vec<Hand
     .await
 }
 
-/// The node says the run took in the notes of these answers.
+/// The node says the run took in the notes with these receipts.
 pub(super) async fn read(
     tx: &Transaction<'_>,
     run: RunId,
     claim: Claim,
-    todos: &[Uuid],
+    receipts: &[Uuid],
 ) -> Result<(), StoreError> {
-    if todos.is_empty() {
+    if receipts.is_empty() {
         return Ok(());
     }
-    exec(tx, READ, &[&run.0, &claim.0, &todos]).await
+    exec(tx, READ, &[&run.0, &claim.0, &receipts]).await
 }
 
 /// The question of each answer the person gave after the run's brief was written that the run has not read.

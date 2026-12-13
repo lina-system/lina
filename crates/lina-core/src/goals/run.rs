@@ -337,8 +337,8 @@ pub enum Noted {
     NoNotes(String),
 }
 
-/// A note a poll hands to a running run: the goal session's words, or one answer of the person (`answer`, the to-do)
-/// the run's brief did not hold (lina#1058).
+/// A note a poll hands to a running run: the goal session's words, or one answer of the person the run's brief did not
+/// hold, with the receipt of that version of the answer in `answer` (lina#1058).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunNote {
     pub run: Uuid,
@@ -1178,13 +1178,13 @@ pub async fn run_notes_hand(
             .map(|a| RunNote {
                 run: a.run.0,
                 words: a.words,
-                answer: Some(a.todo.0),
+                answer: Some(a.receipt),
             }),
     );
     Ok(notes)
 }
 
-/// The node reports that the run took in the notes of these answers, under the claim it holds (lina#1058).
+/// The node reports that the run took in the notes with these receipts, under the claim it holds (lina#1058).
 pub async fn run_read(
     tx: &Transaction<'_>,
     run: RunId,
