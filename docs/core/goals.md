@@ -16,7 +16,7 @@ A plan change names the goal turn that saved it, in its own transaction: `goals.
    - **Owner input:** wake (uncounted) on untold owner messages (unless the last `tries = 3` wakes failed) or newly answered goal to-dos.
    - **Limits:** hitting `runs = 40` or `wakes = 60` stops the goal and opens a `limit:<goal>` to-do (`continue`/`stop`, `continue` recommended).
    - **Auto-retry:** a core-rejected non-`lost` run with no open to-do queues one automatic retry up to `attempts = 3`.
-   - **Start tasks:** queue ready `planned` tasks (dependencies done, no open to-do) while active runs `< live = 3`.
+   - **Start tasks:** queue ready `planned` tasks (dependencies done, no open to-do) while active runs `< live = 3`. A task that names vault items waits without a run until the person's words on the goal name them ([secrets.md](secrets.md#worker-runs-and-current-limits)); the goal session is woken once when one is held.
    - **Wake:** wake the goal session when `reading == running`.
    - **Stuck:** `3` consecutive wakes with no record change mark the goal `stuck` and open a `stuck:<goal>` to-do (`change`/`stop`, `change` recommended).
 

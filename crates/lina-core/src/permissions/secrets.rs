@@ -8,7 +8,11 @@ use uuid::Uuid;
 use crate::goals::RunId;
 use crate::store::{StoreError, Transaction};
 
+mod grounds;
 mod op;
+
+pub(crate) use grounds::clear;
+pub use grounds::{ALLOWED, NO_WORDS, WITHDRAWN};
 
 pub use op::Op;
 

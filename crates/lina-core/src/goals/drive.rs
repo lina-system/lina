@@ -68,7 +68,15 @@ const SKILLS: &str = "SELECT skills FROM goals.tasks WHERE task_id = $1";
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
 
+/// A task was held for its vault items after the session's last turn (crate::permissions::secrets::clear).
+const HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = $1
+        AND d.data #>> '{secret_grounds,verdict}' = 'held'
+        AND d.at > (SELECT coalesce(max(created_at), '-infinity') FROM talk.turns WHERE conversation_id = $2))";
+
 const SAID: &str = "the person said something about this goal";
+const HELD_WAKE: &str = "a task waits before it runs: no words of the person on this goal name a vault item it uses, \
+    or the item was archived or deleted since, and its decision says which. Ask the person; once they name the item, record \
+    it with plan decided by person, and the task starts by itself";
 const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";
 const ANSWERED_OPEN: &str = "a to-do of this goal was answered";
 
@@ -375,6 +383,13 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
     if !pending {
         let wake = if session::untold(tx, goal).await? {
             Some(SAID)
+        } else if goal.state == "open"
+            && tx
+                .query_one(HELD, &[&goal.id.0, &goal.conversation])
+                .await?
+                .get::<_, bool>(0)
+        {
+            Some(HELD_WAKE)
         } else {
             answer_wake(tx, goal).await?
         };

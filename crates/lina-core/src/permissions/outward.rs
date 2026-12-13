@@ -103,9 +103,6 @@ const WHY: &str = "The run waits for this answer before it acts.";
 const RUN: &str = "SELECT t.task_id, t.n, g.goal_id, g.agent, g.conversation_id
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' FOR UPDATE OF r";
-/// The agent the transaction acts for, to put back once the act is decided; unset (NULL) and '' both mean the core.
-const SCOPE: &str = "SELECT current_setting('lina.agent_id', true)";
-const RESCOPE: &str = "SELECT set_config('lina.agent_id', $1, true)";
 /// The act's open card, when it shows this draft; a card of another draft is closed by [`ask`] and asked again.
 const OPEN: &str = "SELECT todo_id FROM goals.todos
     WHERE once_key = $1 AND state = 'open' AND approval #>> '{data,digest}' = $2";
@@ -146,11 +143,10 @@ pub async fn ask(tx: &Transaction<'_>, asked: Asked<'_>) -> Result<Option<Answer
     // The grant the person's approval wrote, like the card and its pointer, is a row of the goal's agent, which only
     // that agent's scope reads. The agent is the one of the run that holds this claim, never one the caller names, and
     // the caller's scope comes back before the transaction goes on.
-    let was: Option<String> = tx.query_one(SCOPE, &[]).await?.get(0);
-    store::scope(tx, &agent).await?;
-    let answer = decide(tx, &asked, task, n, goal, &agent, conversation).await?;
-    tx.query_one(RESCOPE, &[&was.unwrap_or_default()]).await?;
-    Ok(Some(answer))
+    let decided = store::within(tx, &agent, async || {
+        decide(tx, &asked, task, n, goal, &agent, conversation).await
+    });
+    Ok(Some(decided.await?))
 }
 
 async fn decide(

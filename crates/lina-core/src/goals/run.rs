@@ -338,12 +338,18 @@ pub(super) async fn cancel(tx: &Transaction<'_>, run: RunId) -> Result<(), Store
     Ok(())
 }
 
+/// Queues a run of a planned task. `None` when the task is not planned, has a run on its way, is handed to an agent,
+/// or waits for the person's words on the vault items it names (crate::permissions::secrets::clear).
 pub async fn run_queue(
     tx: &Transaction<'_>,
     task: TaskId,
     new: NewRun<'_>,
 ) -> Result<Option<RunId>, StoreError> {
     lock(tx).await?;
+    // A task that names vault items is queued only on the person's own words for them (lina#572).
+    if !secrets::clear(tx, task).await? {
+        return Ok(None);
+    }
     let run = RunId(Uuid::new_v4());
     let Some(goal) = query_opt_col(
         tx,
