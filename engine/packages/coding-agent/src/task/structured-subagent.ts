@@ -581,7 +581,7 @@ export async function resolveEffectiveSubagentPolicy(
 	const modelResolution = {
 		requestModel:
 			request.invocationKind === "task"
-				? (request.session.hostedSubagents?.modelForSize?.(request.size) ?? request.model)
+				? (request.model ?? request.session.hostedSubagents?.modelForSize?.(request.size))
 				: request.model,
 		settingsOverride: agentModelOverrides[agentName],
 		agentModel: effectiveAgent.model,
