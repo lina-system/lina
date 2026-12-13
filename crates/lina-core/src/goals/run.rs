@@ -13,7 +13,7 @@ use super::{
     event, exec, exec_hit, lock, query_map, query_opt_col,
 };
 use crate::goals::node_tools;
-use crate::nodes::MachineId;
+use crate::nodes::{self, MachineId};
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -79,7 +79,8 @@ fn open_sql() -> &'static str {
         n.seen_at IS NOT NULL AND n.seen_at < now() - make_interval(secs => $2) AS node_quiet,
         floor(extract(epoch FROM now() - n.seen_at))::bigint AS quiet_seconds
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
-        JOIN public.nodes n ON n.node_id = r.node_id, public.nodes m
+        JOIN unnest($5::uuid[], $6::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id,
+        public.nodes m
     WHERE m.node_id = $3 AND r.state = 'running'
       AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND {fit}
@@ -151,7 +152,7 @@ fn tool_rows() -> Vec<(&'static str, String)> {
 const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         floor(extract(epoch FROM $1::timestamptz - n.seen_at))::bigint AS quiet_seconds
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
-        JOIN public.nodes n ON n.node_id = r.node_id
+        JOIN unnest($3::uuid[], $4::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id
     WHERE r.state = 'running' AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND r.lease_until < $1 - make_interval(secs => $2)
       AND n.seen_at < $1 - make_interval(secs => $2) FOR UPDATE OF r";
@@ -411,10 +412,11 @@ pub async fn run_take(
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let free = indexes(free_gpus);
+    let (ids, seen) = nodes::last_polls(tx).await?;
     let Some(row) = tx
         .query_opt(
             open_sql(),
-            &[&tools, &hold.as_secs_f64(), &machine.0, &free],
+            &[&tools, &hold.as_secs_f64(), &machine.0, &free, &ids, &seen],
         )
         .await?
     else {
@@ -622,7 +624,11 @@ pub async fn runs_recover_quiet(
     hold: Duration,
 ) -> Result<(), StoreError> {
     lock(tx).await?;
-    for row in tx.query(QUIET, &[&now, &hold.as_secs_f64()]).await? {
+    let (ids, seen) = nodes::last_polls(tx).await?;
+    for row in tx
+        .query(QUIET, &[&now, &hold.as_secs_f64(), &ids, &seen])
+        .await?
+    {
         recover_quiet(tx, &row).await?;
     }
     Ok(())
