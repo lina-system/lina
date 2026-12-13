@@ -2,7 +2,7 @@
 
 mod check;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,7 @@ impl SettingsRevision {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelChoice {
     pub(crate) model: String,
@@ -89,7 +89,7 @@ pub struct ModelChoice {
 #[derive(Clone, Copy)]
 pub enum SettingsEdit<'a> {
     Patch(&'a Value),
-    GoalModel(Option<&'a ModelChoice>),
+    ModelUses(&'a Value),
     Rollback,
 }
 
@@ -135,6 +135,14 @@ pub(crate) async fn goal_model(tx: &Transaction<'_>) -> Result<Option<ModelChoic
     Ok(serde_json::from_value(goal.clone()).ok())
 }
 
+pub(crate) async fn subagent_models(
+    tx: &Transaction<'_>,
+) -> Result<BTreeMap<String, ModelChoice>, StoreError> {
+    let current = newest(tx).await?;
+    let sizes = &current.settings["model_uses"]["subagent"];
+    Ok(serde_json::from_value(sizes.clone()).unwrap_or_default())
+}
+
 pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Value>, StoreError> {
     Ok(tx
         .query(HISTORY, &[&limit])
@@ -174,18 +182,15 @@ pub async fn settings_write(
             merge(&mut settings, patch);
             (settings, None, "revised")
         }
-        SettingsEdit::GoalModel(choice) => {
+        SettingsEdit::ModelUses(patch) => {
             let mut settings = newest.settings.clone();
-            if let Some(choice) = choice {
-                settings["model_uses"]["goal"] = json!(choice);
-            } else if let Some(uses) = settings
-                .get_mut("model_uses")
-                .and_then(Value::as_object_mut)
-            {
-                uses.shift_remove("goal");
-                if uses.is_empty() {
-                    settings.as_object_mut().unwrap().shift_remove("model_uses");
-                }
+            let uses = &mut settings["model_uses"];
+            merge(uses, patch);
+            if uses["subagent"].as_object().is_some_and(Map::is_empty) {
+                uses.as_object_mut().unwrap().shift_remove("subagent");
+            }
+            if uses.as_object().is_some_and(Map::is_empty) {
+                settings.as_object_mut().unwrap().shift_remove("model_uses");
             }
             (settings, None, "revised")
         }

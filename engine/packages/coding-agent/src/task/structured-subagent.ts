@@ -73,6 +73,7 @@ import type {
 	SingleResult,
 	StructuredSubagentSchemaMode,
 	StructuredSubagentSchemaSource,
+	TaskSize,
 } from "./task-details";
 import type { WorkPoolYieldItem } from "./workpool-yield";
 import { parseIsolationBackend } from "./worktree";
@@ -123,6 +124,7 @@ export interface StructuredSubagentIdentity {
 
 /** One normalized child invocation. */
 export interface StructuredSubagentRequest {
+	size?: TaskSize;
 	session: ToolSession;
 	invocationKind: "task" | "eval";
 	assignment: string;
@@ -577,7 +579,10 @@ export async function resolveEffectiveSubagentPolicy(
 				);
 	const parentActiveModelPattern = perCallModelGrants ? undefined : request.session.getActiveModelString?.();
 	const modelResolution = {
-		requestModel: request.model,
+		requestModel:
+			request.invocationKind === "task"
+				? (request.session.hostedSubagents?.modelForSize?.(request.size) ?? request.model)
+				: request.model,
 		settingsOverride: agentModelOverrides[agentName],
 		agentModel: effectiveAgent.model,
 		settings: request.session.settings,
@@ -777,6 +782,7 @@ function buildExecutorOptions(
 			policy.modelOverride[0] === request.perCallModel.trim(),
 		thinkingLevel: policy.effectiveAgent.thinkingLevel,
 		effort: policy.effort,
+		size: request.size,
 		solutionSpace: request.solutionSpace?.trim() || undefined,
 		...(policy.schema.source === "none"
 			? {}

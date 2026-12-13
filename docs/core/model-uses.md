@@ -1,4 +1,4 @@
-# Model choices for goal sessions
+# Model choices for goals and direct subagents
 
 > Architecture: [Core domains](../../ARCHITECTURE.md#core-domains)
 
@@ -15,6 +15,7 @@ An agent can use a different model and reasoning effort for goals. The goal over
   "writable": true,
   "uses": {
     "goal": {"model": "model-b", "reasoning_effort": "high"},
+    "subagent": {"S": {"model": "model-a", "reasoning_effort": "low"}},
     "embedding": {"model": "model-a"}
   }
 }
@@ -44,7 +45,38 @@ The model must be nonblank. Reasoning effort accepts `none`, `minimal`, `low`, `
 
 A rejected edit changes no entry, even when the request also contains a valid choice.
 
-## When the choice takes effect
+## Choose a model for a direct subagent
+
+Use the same endpoint and settings ETag to set one or more sizes. Omitted keys keep their current choices. A patch can also include a goal choice.
+
+```json
+{
+  "subagent": {
+    "S": {"model": "model-a", "reasoning_effort": "low"},
+    "L": {"model": "model-b", "reasoning_effort": "medium"}
+  }
+}
+```
+
+Send `{"subagent":{"S":null}}` to clear only S. The read response returns an empty object for `subagent` when no sizes are set.
+
+Each item in a `task` call accepts an optional `size`. The only values are `S`, `M` and `L`, in uppercase. For example, this call starts two subagents.
+
+```json
+{
+  "context": "Check the samples.",
+  "tasks": [
+    {"task": "Check the labels.", "solutionSpace": "one check", "size": "S"},
+    {"task": "Check the dates.", "solutionSpace": "one check"}
+  ]
+}
+```
+
+The core reads the size rules when the parent turn starts. The engine selects each model locally. With the choices above, the first item uses `model-a` at `low`. The second inherits the model and effort of the active turn, as would an item marked `M`. In a goal using `model-b` at `high`, both inherited settings come from that goal. A choice leaves the parent model, permissions, holds, concurrency and request limits unchanged.
+
+Each request writes one row in `public.model_calls`. The row keeps the parent `turn_id` and purpose (`turn` or `goal_turn`). The `model` and `reasoning_effort` fields identify what the subagent used. The `selection` field names the rule (for example, `subagent.S`) or the reason for inheritance (`inherit:omitted` or `inherit:unmapped:M`). Older rows and ordinary requests leave both new fields null. The `usage` object contains gateway token counts and optional cost. It stays null when the gateway reports no usage. Subagent requests leave the parent's last usage and compaction threshold alone.
+
+## When the goal choice takes effect
 
 `goals/session.rs` reads the latest saved choice in `wake_turn` for both a person's message and an automatic wake. `talk.rs` saves the model and effort together on the new turn. The engine opens that turn with the saved pair. Changing the setting leaves queued and running turns alone.
 
