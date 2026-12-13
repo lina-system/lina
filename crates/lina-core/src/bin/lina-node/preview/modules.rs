@@ -495,6 +495,10 @@ impl Lexer<'_> {
     fn code(&mut self) -> Option<()> {
         let mut regex = true;
         let mut after_dot = false;
+        // Whether the last token was `if`, `while`, `for` (or `for await`) or `with`, and for each open `(` whether it
+        // follows one: a `/` after the `)` that closes such a condition starts a regular expression, not a division.
+        let mut control = false;
+        let mut parens: Vec<bool> = Vec::new();
         loop {
             self.i = self.skip(self.i)?;
             let Some(&c) = self.s.get(self.i) else {
@@ -503,6 +507,7 @@ impl Lexer<'_> {
             let dot = c == b'.'
                 && self.s.get(self.i.wrapping_sub(1)) != Some(&b'.')
                 && self.s.get(self.i + 1) != Some(&b'.');
+            let mut opens_condition = false;
             match c {
                 b'\'' | b'"' => {
                     self.i = self.string(self.i)?;
@@ -558,6 +563,18 @@ impl Lexer<'_> {
                         }
                     }
                     regex = BEFORE_EXPRESSION.contains(&word);
+                    opens_condition = !after_dot
+                        && (matches!(word, "if" | "while" | "for" | "with")
+                            || (control && word == "await"));
+                }
+                b'(' => {
+                    parens.push(control);
+                    self.i += 1;
+                    regex = true;
+                }
+                b')' => {
+                    self.i += 1;
+                    regex = parens.pop().unwrap_or(false);
                 }
                 // `++` and `--` keep what came before them: after an operand they end the expression, so a `/` that
                 // follows divides; before an operand, a regular expression may still follow.
@@ -568,6 +585,7 @@ impl Lexer<'_> {
                 }
             }
             after_dot = dot;
+            control = opens_condition;
         }
     }
 
@@ -1027,6 +1045,22 @@ mod tests {
         // Before an operand, a regular expression still follows: its quote must not start a string.
         let text = "let r = ++/'/.lastIndex, s = 1 - --/'/.lastIndex;\nimport './after.js';";
         assert_eq!(keys_named(text), ["./after.js"], "{text}");
+    }
+
+    #[test]
+    fn a_slash_after_a_condition_starts_a_regular_expression_and_after_other_parentheses_divides() {
+        for text in [
+            "if (ready) /'/.test(value);\nimport './after.js';",
+            "if ((a + b) / 2 > 0) /'/.test(v);\nimport './after.js';",
+            "while (more()) /'/.test(v);\nimport './after.js';",
+            "for (const k of ks) /'/.test(k);\nimport './after.js';",
+            "for await (const k of ks) /'/.test(k);\nimport './after.js';",
+            "const c = (a + b) / 2 + '/'.length;\nimport './after.js';",
+            "const d = foo(x) / 2 + '/'.length;\nimport './after.js';",
+            "const e = obj.if(x) / 2 + '/'.length, f = obj.while(x) / 2 + '/'.length;\nimport './after.js';",
+        ] {
+            assert_eq!(keys_named(text), ["./after.js"], "{text}");
+        }
     }
 
     #[test]
