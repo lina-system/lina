@@ -1772,3 +1772,142 @@ async fn reverting_a_first_publication_that_contests_a_pre_upgrade_fact_restores
         assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&redo));
     }
 }
+
+#[tokio::test]
+async fn reverting_an_intermediate_publication_after_upgrade_restores_a_resolved_contested_fact() {
+    let (db, c) = crate::migrate::store_below("0274").await;
+    batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
+        SELECT memory.person_page('owner', false);
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+            ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now()),
+            ('a:update', 'agent', 'a', 'user', 'owner', 'agent', 'Updated source', 'y', now());");
+    let first: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (page_slug, at, grade, text)
+            VALUES ('person:owner', current_date, 'agent', 'Apricots in April')
+            RETURNING line_id"
+    );
+    let second: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (page_slug, at, grade, text)
+            VALUES ('person:owner', current_date, 'agent', 'Chestnuts in October')
+            RETURNING line_id"
+    );
+    batch!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id)
+            SELECT l.line_id, m.message_id FROM memory.lines l
+            CROSS JOIN talk.messages m WHERE m.uid = 'a:source';"
+    );
+    ex!(
+        c,
+        "UPDATE memory.lines SET state = 'contested',
+            contested_with = CASE WHEN line_id = $1 THEN $2 ELSE $1 END
+            WHERE line_id IN ($1, $2)",
+        first,
+        second
+    );
+    db.migrate("lina");
+    let s = Store::connect(&db.app_dsn("lina"), 1).await.unwrap();
+    let root = tmp_dir("brain-upgrade-contested-resolved");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(forge.head(BRAIN).await.unwrap(), None);
+
+    sc! { &s, "a", |tx| {
+        let ended: bool = tx
+            .query_one(
+                "SELECT memory.end_line($1, 'outdated', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:update'))",
+                &[&first],
+            )
+            .await?
+            .get(0);
+        assert!(ended);
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let first_pub = forge.head(BRAIN).await.unwrap().unwrap();
+
+    sc! { &s, "a", |tx| {
+        let ended: bool = tx
+            .query_one(
+                "SELECT memory.end_line($1, 'outdated', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:update'))",
+                &[&second],
+            )
+            .await?
+            .get(0);
+        assert!(ended);
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let second_pub = forge.head(BRAIN).await.unwrap().unwrap();
+    assert_ne!(second_pub, first_pub);
+
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let undo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'ended'",
+                first
+            ),
+            1
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current' AND contested_with IS NULL",
+                second
+            ),
+            1
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+    let found_first: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Apricots'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    let found_second: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Chestnuts'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert!(found_first.is_empty());
+    assert_eq!(found_second, [format!("line:{second}")]);
+
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let redo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'ended'",
+                first
+            ),
+            1
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'ended' AND end_reason = 'forge_revert'",
+                second
+            ),
+            1
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&redo));
+    }
+    let found_second: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Chestnuts'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert!(found_second.is_empty());
+}

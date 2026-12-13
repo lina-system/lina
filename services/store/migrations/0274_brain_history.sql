@@ -208,9 +208,13 @@ DECLARE
     baseline_lines bigint[];
     version text := encode(sha256(convert_to(body, 'UTF8')), 'hex');
     page_key text;
+    locked_key text;
 BEGIN
-    SELECT p.slug INTO page_key FROM memory.pages p WHERE p.page_id = page AND p.agent_id = '*' FOR UPDATE;
+    SELECT p.slug INTO page_key FROM memory.pages p WHERE p.page_id = page AND p.agent_id = '*';
     IF NOT FOUND THEN RETURN; END IF;
+    PERFORM FROM memory.lines l WHERE l.page_slug = page_key ORDER BY l.line_id FOR UPDATE;
+    SELECT p.slug INTO locked_key FROM memory.pages p WHERE p.page_id = page AND p.agent_id = '*' FOR UPDATE;
+    IF NOT FOUND OR locked_key IS DISTINCT FROM page_key THEN RETURN; END IF;
     SELECT * INTO h FROM memory.refinement_heads WHERE page_id = page FOR UPDATE;
     IF NOT FOUND THEN RETURN; END IF;
     IF body IS NULL THEN
@@ -233,21 +237,6 @@ BEGIN
     FROM memory.refinement_versions WHERE page_id = page AND digest = h.digest;
     prior := coalesce(prior, '{}');
     prior_hidden := coalesce(prior_hidden, '{}');
-    SELECT coalesce(array_agg(l.line_id ORDER BY l.line_id), '{}') INTO baseline_lines
-    FROM memory.lines l
-    WHERE l.line_id = ANY(h.initial_lines)
-        AND (l.line_id = ANY(prior_hidden) OR l.line_id = ANY(prior))
-        AND NOT l.line_id = ANY(target.hidden)
-        AND NOT l.line_id = ANY(target.lines)
-        AND NOT l.line_id = ANY(target.contested_left)
-        AND NOT l.line_id = ANY(target.contested_right)
-        AND l.page_slug = page_key
-        AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner'
-        AND (l.grade <> 'external' OR l.confirmed)
-        AND NOT memory.shared_line_forgotten(l.line_id)
-        AND (EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = l.line_id)
-            OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = l.line_id));
-    target.lines := target.lines || baseline_lines;
     IF body IS NULL THEN
         SELECT coalesce(array_agg(a.line_id ORDER BY a.line_id), '{}'),
             coalesce(array_agg(b.line_id ORDER BY a.line_id), '{}')
@@ -268,6 +257,21 @@ BEGIN
             AND (b.in_file OR EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = b.line_id)
                 OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = b.line_id));
     END IF;
+    SELECT coalesce(array_agg(l.line_id ORDER BY l.line_id), '{}') INTO baseline_lines
+    FROM memory.lines l
+    WHERE l.line_id = ANY(h.initial_lines || h.initial_contested_left || h.initial_contested_right)
+        AND (l.line_id = ANY(prior_hidden) OR l.line_id = ANY(prior))
+        AND NOT l.line_id = ANY(target.hidden)
+        AND NOT l.line_id = ANY(target.lines)
+        AND NOT l.line_id = ANY(target.contested_left)
+        AND NOT l.line_id = ANY(target.contested_right)
+        AND l.page_slug = page_key
+        AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner'
+        AND (l.grade <> 'external' OR l.confirmed)
+        AND NOT memory.shared_line_forgotten(l.line_id)
+        AND (EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = l.line_id)
+            OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = l.line_id));
+    target.lines := target.lines || baseline_lines;
     IF EXISTS (
         WITH RECURSIVE successor(origin, line_id, visited) AS (
             SELECT l.line_id, l.replaced_by, ARRAY[l.line_id]
