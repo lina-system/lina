@@ -1,7 +1,7 @@
 /** The `browser` tool: offered only when `open` names a browser host, and each call goes to that host (docs/core/engine.md). */
 import { afterEach, expect, test } from "bun:test";
 import { type OpenFrame, parseCoreFrame } from "../frames";
-import { call, makeLayout, modelSpec, say, useHarness } from "./engine-process";
+import { call, makeLayout, modelSpec, openFrame, say, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
 
 const h = useHarness();
@@ -37,7 +37,9 @@ const lastToolResult = () =>
 	);
 
 async function drive(args: Record<string, unknown>, extra: Record<string, unknown> = {}) {
-	const engine = await h.open(await makeLayout(), { browser, ...extra });
+	// The harness sends the engine's outbound traffic to the recorder; the fake host is local, so it goes direct.
+	const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" });
+	engine.send(openFrame(h.recorder, { browser, ...extra }));
 	h.recorder.script(call("browser", args), { text: "Done." });
 	engine.send(say("Look at the page."));
 	const turn = await engine.driveTurn();
