@@ -559,6 +559,9 @@ impl Lexer<'_> {
                     }
                     regex = BEFORE_EXPRESSION.contains(&word);
                 }
+                // `++` and `--` keep what came before them: after an operand they end the expression, so a `/` that
+                // follows divides; before an operand, a regular expression may still follow.
+                b'+' | b'-' if self.s.get(self.i + 1) == Some(&c) => self.i += 2,
                 c => {
                     self.i += 1;
                     regex = !matches!(c, b')' | b']');
@@ -1010,6 +1013,20 @@ mod tests {
             "{script}"
         );
         assert!(script.contains("from 'lit'"), "{script}");
+    }
+
+    #[test]
+    fn a_slash_after_a_postfix_increment_or_decrement_divides() {
+        for text in [
+            "let n = 0;\nexport const half = n++ / 2;\nimport './after.js';",
+            "let a = 4, b = 2;\nexport const q = a-- / b;\nimport './after.js';",
+            "let i = 1, j = [2];\ni++ / 2 / 1; j[0]-- /2/ 1;\nimport './after.js';",
+        ] {
+            assert_eq!(keys_named(text), ["./after.js"], "{text}");
+        }
+        // Before an operand, a regular expression still follows: its quote must not start a string.
+        let text = "let r = ++/'/.lastIndex, s = 1 - --/'/.lastIndex;\nimport './after.js';";
+        assert_eq!(keys_named(text), ["./after.js"], "{text}");
     }
 
     #[test]
