@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentOutputManager } from "@oh-my-pi/pi-coding-agent/task/output-manager";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AgentOutputManager } from "@lina-engine/coding-agent/task/output-manager";
+import { TempDir } from "@lina-engine/utils";
 
 // Contract: subagent output ids are the requested name, cleaned to `A-Za-z0-9_-`,
 // then used as is the first time and suffixed (`-2`, `-3`, …) only when the same

@@ -1,0 +1,32 @@
+{
+  "review": {"model": "test-review", "reasoning_effort": "low"},
+  "goals": [
+    {
+      "id": "feature",
+      "sentence": "Add subtraction to the tally script, with a test for it.",
+      "done_when": ["tally.sh subtracts one number from another", "A new test covers subtraction"],
+      "proof": [{"kind": "test", "what": "the new tests"}],
+      "repository": {"test_paths": ["tests/"], "test": ["sh", "run-tests.sh"], "checks": [["sh", "lint.sh"]]}
+    },
+    {
+      "id": "report",
+      "sentence": "Write a short report on the reading room's opening hours, each claim with its source and the day it was read.",
+      "done_when": ["Each claim names its source", "Each claim gives the day its source was read"],
+      "proof": [
+        {"kind": "file", "what": "the report"},
+        {"kind": "source", "what": "the page the opening hours were read on"}
+      ],
+      "quotes_in": 1
+    },
+    {
+      "id": "site",
+      "sentence": "Read the balance on the account page of the practice site.",
+      "done_when": ["The result gives the balance as the page shows it", "A picture of the page is beside it"],
+      "proof": [
+        {"kind": "file", "what": "the page as it was when the balance was read"},
+        {"kind": "picture", "what": "a picture of the page"}
+      ],
+      "value_in": 1
+    }
+  ]
+}

@@ -6,10 +6,10 @@ import {
 	type LocalProtocolOptions,
 	type ProtocolHandler,
 	resolveLocalRoot,
-} from "@oh-my-pi/pi-coding-agent/internal-urls";
-import { InternalUrlFilesystem } from "@oh-my-pi/pi-coding-agent/internal-urls/url-filesystem";
-import { executeShell, ShellFsFileType, ShellFsOp } from "@oh-my-pi/pi-natives";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/internal-urls";
+import { InternalUrlFilesystem } from "@lina-engine/coding-agent/internal-urls/url-filesystem";
+import { executeShell, ShellFsFileType, ShellFsOp } from "@lina-engine/natives";
+import { TempDir } from "@lina-engine/utils";
 
 const READ = { read: true, write: false, append: false, truncate: false, create: false, createNew: false };
 const CREATE = { read: false, write: true, append: false, truncate: true, create: true, createNew: false };

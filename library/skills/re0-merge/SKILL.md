@@ -8,7 +8,7 @@ Land a contribution fairly: credit preserved, the maintainer's changes legible, 
 ## Goal & Workflow
 User-invoked maintainer guide for judging external PRs against the suite's thesis, landing via the smallest outcome with contributor credit intact, and closing with approval and credit.
 1. **Gate before landing.** Default-deny additions unless the suite is worse without them; judge each PR individually (bugfix = easy yes; tooling must mechanize an existing manual rule; new skill must close an uncovered gap; thesis-tied decline keeping branch is a valid end).
-2. **Cold-read first.** Read the full contribution as a stranger via `skill_view` `"shower"` (or manual cold-read if absent).
+2. **Cold-read first.** Read the full contribution as a stranger via the **shower** skill (or manual cold-read if absent).
 3. **Verify, don't re-fix.** Test author fixes with throwaway regression cases rather than rewriting them.
 4. **Approve on acceptance** before landing (records acceptance even if later closed as superseded).
 5. **Land by smallest outcome:**

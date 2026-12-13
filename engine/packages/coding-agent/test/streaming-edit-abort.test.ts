@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import type { Agent, AgentEvent } from "@oh-my-pi/pi-agent-core";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { EditTool, getEditStore } from "@oh-my-pi/pi-coding-agent/edit";
-import type { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { StreamingEditGuard } from "@oh-my-pi/pi-coding-agent/session/stream-guards";
-import { formatHashlineHeader } from "@oh-my-pi/pi-coding-agent/tools/hashline-format";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import type { Agent, AgentEvent } from "@lina-engine/agent-core";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { EditTool, getEditStore } from "@lina-engine/coding-agent/edit";
+import type { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { StreamingEditGuard } from "@lina-engine/coding-agent/session/stream-guards";
+import { formatHashlineHeader } from "@lina-engine/coding-agent/tools/hashline-format";
+import { TempDir } from "@lina-engine/utils";
 import { fileToolSession } from "./helpers/Ucodingagen24";
 
 const id = "call-edit-1";

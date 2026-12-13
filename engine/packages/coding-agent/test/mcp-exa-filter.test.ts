@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import type { SourceMeta } from "@oh-my-pi/pi-coding-agent/capability/types";
-import { filterExaMCPServers, shouldFilterBrowserMCPForPrelude } from "@oh-my-pi/pi-coding-agent/mcp/config";
-import type { MCPServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
+import type { SourceMeta } from "@lina-engine/coding-agent/capability/types";
+import { filterExaMCPServers, shouldFilterBrowserMCPForPrelude } from "@lina-engine/coding-agent/mcp/config";
+import type { MCPServerConfig } from "@lina-engine/coding-agent/mcp/types";
 
 test("filters browser MCP only with unrestricted browser and active, registered Eval", () => {
 	const active = { restrictToolNames: false, browserEnabled: true, evalRegistered: true, evalActive: true };

@@ -12,12 +12,31 @@ paths:
       operationId: nodePoll
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/usage:
+    post:
+      operationId: nodeUsage
+      description: Record one model request while the node holds the run. Retry a delivery with the same request ID and values. A changed report or a stale claim returns a conflict.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/UsageReport'}}}}
+      responses:
+        '204': {}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/StoreError'}
   /runs/{run}/end:
     post:
       operationId: nodeEnd
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EndReport'}}}}
       responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/push:
+    post:
+      operationId: nodePush
+      description: 'Asked before each push of a run''s branch with the commit it pushes, and told the commit origin is at after it (lina#600). 204 while the claim holds the running run and the person does not hold the branch; 409 otherwise, and the node does not push. head is the commit origin''s branch is at as the node saw it last and pushing the commit it pushes next; the core keeps them as the run''s head and pushing. The run of a hand-back asks first with branch_at as head, which gives the branch back to runs.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [claim, head], properties: {claim: {type: string, format: uuid}, head: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}, pushing: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}}}}}}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/artifacts/{name}:
     put:
       operationId: nodeArtifactPut
@@ -38,18 +57,29 @@ paths:
         '422': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/StoreError'}
         '502': {$ref: '#/components/responses/LargeFilesError'}
-        '503': {$ref: '#/components/responses/LargeFilesOff'}
+  /runs/{run}/preview/next:
+    post:
+      operationId: nodePreviewNext
+      description: 'The node offers the preview of a run it holds and waits for the next request of the owner''s client. The first call opens the offer; it stays open while the node keeps calling. `204` when no request came within the wait.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PreviewAsk'}}}}, '204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/preview/answers/{ask}:
+    post:
+      operationId: nodePreviewAnswer
+      description: 'What the run''s web server answered to one request. `404` when the owner''s client no longer waits for it.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: ask, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PreviewAnswer'}}}}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '413': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /large-files/{sha256}:
     get:
       operationId: nodeLargeFile
       parameters: [{name: sha256, in: path, required: true, schema: {type: string}}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '503': {$ref: '#/components/responses/LargeFilesOff'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}}
 components:
   responses:
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     LargeFilesError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    LargeFilesOff: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
     JoinRequest: {type: object, required: [code], properties: {code: {type: string}}}
     JoinAnswer: {type: object, required: [node, token], properties: {node: {type: string, format: uuid}, token: {type: string}}}
@@ -87,7 +117,7 @@ components:
       properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}}}}, lease: {type: number}}
     Given:
       type: object
-      required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu]
+      required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu, branch, branch_pushed, branch_at]
       properties:
         run: {type: string, format: uuid}
         claim: {type: string, format: uuid}
@@ -97,26 +127,63 @@ components:
         repo: {type: string, nullable: true}
         base: {type: string, nullable: true}
         gpu: {type: integer, nullable: true, minimum: 0}
+        branch: {type: string, nullable: true, description: 'The branch a code task''s run works on and pushes to (lina#600): lina/<task id>, then lina/<task id>-<n> after the person took it over n-1 times.'}
+        branch_pushed: {type: boolean, description: 'The branch was the person''s: the run starts only from it on origin, as they pushed it, and fails its set-up when it is not there.'}
+        branch_at: {type: string, nullable: true, description: 'The commit the person handed the branch back at, for the run of that hand-back: it starts only from a new clone with the branch on origin at exactly this commit, and ends with cause not_handed otherwise.'}
+        preview: {type: boolean, description: 'Only on a run whose task asked for a preview of its web result (lina#601); left out otherwise.'}
         skills: {nullable: true, allOf: [{$ref: '#/components/schemas/Skills'}]}
-        secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean}, value: {type: string, format: byte}}}}
+        secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean, description: 'Always false: no value is handed in a file. Kept for nodes that read it.'}, value: {type: string, format: byte}}}}
         after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
+        write: {type: string, description: "The one absolute path outside its folders that the person allowed this run, and only this run, to write on this node. Left out when nothing was allowed; a node that does not read it holds the run to its folders."}
     Skills:
       type: object
       required: [version, skills]
       properties: {version: {type: string}, skills: {type: array, items: {type: object, required: [name, files], properties: {name: {type: string}, files: {type: array, items: {type: object, required: [path, content, executable], properties: {path: {type: string}, content: {type: string, format: byte}, executable: {type: boolean}}}}}}}}
+    UsageReport:
+      type: object
+      additionalProperties: false
+      required: [claim, request_id, model, measured, provided, input, output, cache_read, cache_write, started_at, duration_ms, failed]
+      properties:
+        claim: {type: string, format: uuid}
+        request_id: {type: string, format: uuid}
+        model: {type: string, minLength: 1, maxLength: 128, pattern: '^[a-zA-Z0-9._:/@+\-]+$'}
+        measured: {type: boolean, description: True when the response included at least one token count in provided.}
+        provided:
+          type: array
+          uniqueItems: true
+          description: A zero counts only when its field is listed. A cost or a total alone supplies no count.
+          items: {type: string, enum: [input, output, cache_read, cache_write]}
+        prompt_tokens: {type: integer, minimum: 0, description: Original prompt total including cached tokens. Required only when input is listed.}
+        input: {type: integer, minimum: 0}
+        output: {type: integer, minimum: 0}
+        cache_read: {type: integer, minimum: 0}
+        cache_write: {type: integer, minimum: 0}
+        cost: {type: number, nullable: true, minimum: 0}
+        started_at: {type: integer, minimum: 0, description: Milliseconds since the Unix epoch.}
+        duration_ms: {type: integer, minimum: 0, maximum: 2147483647}
+        first_token_ms: {type: integer, nullable: true, minimum: 0, maximum: 2147483647}
+        subagent: {type: boolean, default: false}
+        reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max], description: Only for a subagent. Send together with selection.}
+        selection: {type: string, enum: [subagent.S, subagent.M, subagent.L, 'inherit:omitted', 'inherit:unmapped:S', 'inherit:unmapped:M', 'inherit:unmapped:L'], description: The rule that selected the subagent model and reasoning effort.}
+        compaction: {type: boolean, default: false, description: A summary cannot also be a subagent call.}
+        failed: {type: boolean}
     EndReport:
       type: object
       required: [claim, cause, exit_code, result, head]
       properties:
         claim: {type: string, format: uuid}
-        cause: {type: string, enum: [exit, timeout, stopped]}
+        cause: {type: string, enum: [exit, timeout, stopped, authentication, permission, missing_binary, not_handed], description: 'not_handed: the run of a hand-back did not find the branch on origin at branch_at; the run is cancelled and the person keeps the branch (lina#600).'}
         exit_code: {type: integer, nullable: true}
         result: {type: string, nullable: true}
         head: {type: string, nullable: true}
         line: {type: string, nullable: true}
         limit_until: {type: integer, nullable: true}
         leak: {type: object, nullable: true, required: [item, file], properties: {item: {type: string}, file: {type: string}}}
+    # One request of the owner's client for a run's preview (lina#601). `path` starts with `/` and carries the query; `body` is base64.
+    PreviewAsk: {type: object, required: [ask, method, path, headers, body], properties: {ask: {type: string, format: uuid}, method: {type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE]}, path: {type: string}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
+    PreviewAnswer: {type: object, required: [status, headers, body], properties: {status: {type: integer, minimum: 200, maximum: 599}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
+    PreviewHeaders: {type: array, items: {type: array, minItems: 2, maxItems: 2, items: {type: string}}}
     LargeFile: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
-    Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
-    Download: {type: object, required: [url, expires_at], properties: {url: {type: string}, expires_at: {type: integer}}}
+    Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. Send no node token to either.'}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Download: {type: object, required: [url, expires_at], properties: {url: {type: string, description: 'GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file. Send no node token to either.'}, expires_at: {type: integer}}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

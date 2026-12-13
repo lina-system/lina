@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
+import type { FetchImpl } from "@lina-engine/ai/types";
 import {
 	type MCPOAuthConfig,
 	MCPOAuthFlow,
 	type RefreshMCPOAuthTokenOptions,
 	refreshMCPOAuthToken,
-} from "@oh-my-pi/pi-coding-agent/mcp/oauth-flow";
+} from "@lina-engine/coding-agent/mcp/oauth-flow";
 
 afterEach(() => {
 	vi.restoreAllMocks();

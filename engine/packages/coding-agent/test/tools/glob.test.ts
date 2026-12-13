@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import type { GlobToolDetails } from "@oh-my-pi/pi-coding-agent/tools/details/glob";
-import { postProcessToolResult } from "@oh-my-pi/pi-coding-agent/tools/output-meta";
-import { formatOutputNotice } from "@oh-my-pi/pi-coding-agent/tools/output-meta-format";
-import { FileType } from "@oh-my-pi/pi-natives";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import type { GlobToolDetails } from "@lina-engine/coding-agent/tools/details/glob";
+import { postProcessToolResult } from "@lina-engine/coding-agent/tools/output-meta";
+import { formatOutputNotice } from "@lina-engine/coding-agent/tools/output-meta-format";
+import { FileType } from "@lina-engine/natives";
 import { Settings } from "../../src/config/settings";
 import type { ToolSession } from "../../src/tools";
 import { GlobTool, type GlobToolInput } from "../../src/tools/glob";

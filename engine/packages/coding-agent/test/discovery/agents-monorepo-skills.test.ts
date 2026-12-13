@@ -6,11 +6,11 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { clearCache } from "@oh-my-pi/pi-coding-agent/capability/fs";
-import type { LoadContext } from "@oh-my-pi/pi-coding-agent/capability/types";
-import { getProjectPathCandidates } from "@oh-my-pi/pi-coding-agent/discovery/agents";
-import { scanSkillsFromDir } from "@oh-my-pi/pi-coding-agent/discovery/helpers";
-import { removeWithRetries } from "@oh-my-pi/pi-utils";
+import { clearCache } from "@lina-engine/coding-agent/capability/fs";
+import type { LoadContext } from "@lina-engine/coding-agent/capability/types";
+import { getProjectPathCandidates } from "@lina-engine/coding-agent/discovery/agents";
+import { scanSkillsFromDir } from "@lina-engine/coding-agent/discovery/helpers";
+import { removeWithRetries } from "@lina-engine/utils";
 import { skillMd, writeFiles } from "../helpers/tcodingagen30-discovery-plugins";
 
 let tempDir = "";

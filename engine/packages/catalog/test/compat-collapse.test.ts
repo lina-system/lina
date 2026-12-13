@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { buildModel } from "@lina-engine/catalog/build";
 import {
 	collapseBuiltVariants,
 	collapseVariants,
@@ -13,12 +13,12 @@ import {
 	resolveVariantSelector,
 	reviewedCollapseTable,
 	type VariantCollapseTable,
-} from "@oh-my-pi/pi-catalog/compat/collapse";
-import { stripThinkingVariantSuffix } from "@oh-my-pi/pi-catalog/compat/taxonomy";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
-import { defaultSupportedEffort, resolveWireModelId } from "@oh-my-pi/pi-catalog/model-thinking";
-import type { Api, ModelSpec } from "@oh-my-pi/pi-catalog/types";
+} from "@lina-engine/catalog/compat/collapse";
+import { stripThinkingVariantSuffix } from "@lina-engine/catalog/compat/taxonomy";
+import { Effort } from "@lina-engine/catalog/effort";
+import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
+import { defaultSupportedEffort, resolveWireModelId } from "@lina-engine/catalog/model-thinking";
+import type { Api, ModelSpec } from "@lina-engine/catalog/types";
 
 function requireReviewedTable(provider: string): VariantCollapseTable {
 	const table = reviewedCollapseTable(provider);

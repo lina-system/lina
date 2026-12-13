@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
-import { type } from "@oh-my-pi/omptype";
-import { closeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import type { MCPToolDefinition } from "@oh-my-pi/pi-coding-agent/mcp/types";
-import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent/sdk";
-import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils/dirs";
+import { type } from "@lina-engine/schema";
+import { closeModelCache } from "@lina-engine/catalog/model-cache";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
+import type { MCPToolDefinition } from "@lina-engine/coding-agent/mcp/types";
+import type { ExtensionFactory } from "@lina-engine/coding-agent/sdk";
+import { getAgentDir, setAgentDir } from "@lina-engine/utils/dirs";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
 
 const originalAgentDir = getAgentDir();

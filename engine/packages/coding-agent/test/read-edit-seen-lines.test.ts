@@ -2,16 +2,16 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { EditTool } from "@oh-my-pi/pi-coding-agent/edit";
-import { getEditStore } from "@oh-my-pi/pi-coding-agent/edit/store";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { GrepTool } from "@oh-my-pi/pi-coding-agent/tools/grep";
-import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@oh-my-pi/pi-coding-agent/tools/streaming-output";
-import { generateFileMentionMessages } from "@oh-my-pi/pi-coding-agent/utils/file-mentions";
-import { removeWithRetries } from "@oh-my-pi/pi-utils";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { EditTool } from "@lina-engine/coding-agent/edit";
+import { getEditStore } from "@lina-engine/coding-agent/edit/store";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { GrepTool } from "@lina-engine/coding-agent/tools/grep";
+import { ReadTool } from "@lina-engine/coding-agent/tools/read";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@lina-engine/coding-agent/tools/streaming-output";
+import { generateFileMentionMessages } from "@lina-engine/coding-agent/utils/file-mentions";
+import { removeWithRetries } from "@lina-engine/utils";
 
 const NEVER_DISPLAYED = "never displayed";
 const textOutput = (result: AgentToolResult<unknown>) =>
