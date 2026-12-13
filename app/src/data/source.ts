@@ -1,4 +1,4 @@
-import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 
@@ -51,6 +51,8 @@ export interface Source {
   pushKey(): Promise<ReadResult<PushKey>>;
   savePushSubscription(body: PushSubscriptionRequest): Promise<WriteResult<PushSubscriptionResult>>;
   removePushSubscription(body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>>;
+  agentSettings(agent: string): Promise<ReadResult<AgentSettings>>;
+  patchAgent(agent: string, patch: AgentChange): Promise<WriteResult<AgentCard>>;
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;
   signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>>;
