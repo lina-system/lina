@@ -9,8 +9,8 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{
-    Claim, Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TaskNeeds, decision_add, emit,
-    event, exec, exec_hit, lock, query_map, query_opt_col,
+    Claim, Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TaskNeeds, acts, decision_add,
+    emit, event, exec, exec_hit, lock, query_map, query_opt_col,
 };
 use crate::goals::node_tools;
 use crate::nodes::{self, MachineId};
@@ -320,6 +320,9 @@ async fn move_run(
     else {
         return Ok(None);
     };
+    if m.leaves.contains(&State::Running) {
+        acts::started_to_unknown(tx, run).await?;
+    }
     emit(tx, Kind::Run, run.0, Some(row.get(1))).await?;
     Ok(Some(TaskId(row.get(0))))
 }
@@ -549,6 +552,7 @@ pub async fn run_waits(
     let Some(goal) = query_opt_col(tx, WAITS, &[&run.0, &claim.0, &until, &cause]).await? else {
         return Ok(false);
     };
+    acts::started_to_unknown(tx, run).await?;
     emit(tx, Kind::Run, run.0, Some(goal)).await?;
     Ok(true)
 }

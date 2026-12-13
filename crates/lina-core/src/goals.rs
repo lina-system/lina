@@ -13,6 +13,7 @@ macro_rules! str_enum {
     };
 }
 
+mod acts;
 mod artifact;
 pub(crate) mod attempts;
 pub mod drift;
@@ -41,12 +42,16 @@ use uuid::Uuid;
 use crate::events;
 use crate::store::{StoreError, Transaction};
 
+pub use acts::{
+    AGAIN, Begun, NewAct, Outcome, Reported, Seen, Standing, Unknown, WAS_DONE, act_begin, act_end,
+    act_key,
+};
 pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after, result_keepers,
 };
-pub use drive::{go_ahead, show_held};
+pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
 pub use goal::{
     AreaSet, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add, goal_area,
@@ -89,6 +94,7 @@ str_enum!(enum Kind [Clone, Copy] {
     Task => "task",
     Run => "run",
     Todo => "todo",
+    Act => "act",
 });
 
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
