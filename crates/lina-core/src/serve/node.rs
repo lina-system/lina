@@ -103,6 +103,9 @@ struct Given {
     after_rows: Vec<AfterRow>,
     secrets: Vec<Handed>,
     gpu: Option<u32>,
+    branch: Option<String>,
+    branch_pushed: bool,
+    branch_at: Option<String>,
     /// Only a task that asked for a preview carries it, so every other run's answer stays as it was.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     preview: bool,
@@ -241,6 +244,9 @@ async fn give(
         after: Vec::new(),
         after_rows,
         gpu: claimed.gpu,
+        branch: claimed.branch,
+        branch_pushed: claimed.branch_pushed,
+        branch_at: claimed.branch_at,
         preview,
     };
     Ok(Some((given, entries)))
@@ -498,6 +504,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/poll", post(poll))
         .route("/runs/{run}/end", post(end))
         .route("/runs/{run}/usage", post(usage::record))
+        .route("/runs/{run}/push", post(push))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
 }
 
@@ -641,6 +648,9 @@ async fn end(
                 );
                 return goals::run_unstarted(tx, run, claim, &cause).await;
             }
+            if matches!(report.cause, Cause::NotHanded) {
+                return goals::run_not_handed(tx, run, claim).await;
+            }
             if let Some(until) = limit {
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
                 return goals::run_waits(tx, run, claim, until, "usage limit").await;
@@ -663,7 +673,7 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    if limit.is_some() || report.leak.is_some() {
+    if limit.is_some() || report.leak.is_some() || matches!(report.cause, Cause::NotHanded) {
         return Ok(StatusCode::NO_CONTENT);
     }
     let store = app.services.store.clone();
@@ -674,6 +684,46 @@ async fn end(
         }
     });
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Push {
+    claim: Uuid,
+    head: Option<String>,
+    #[serde(default)]
+    pushing: Option<String>,
+}
+
+/// Asked before each push of a run's branch with the commit it pushes, and after it with the commit origin is at
+/// (lina#600): 204 while the claim holds the running run and runs hold the branch, else 409 and the node does not push.
+/// The run of a hand-back asks first with the commit it found the person's branch at, which gives the branch back.
+async fn push(
+    State(app): AppState,
+    Machine(_machine): Machine,
+    Path(run): Path<Uuid>,
+    Json(push): Json<Push>,
+) -> Res<StatusCode> {
+    if [&push.head, &push.pushing]
+        .into_iter()
+        .flatten()
+        .any(|h| !goals::branch::commit(h))
+    {
+        return Err(Refusal::unprocessable(
+            "invalid_head",
+            "head and pushing must be commit ids of 40 or 64 lowercase hex digits",
+        ));
+    }
+    let (head, pushing) = (push.head.as_deref(), push.pushing.as_deref());
+    let may = app
+        .shared(async |tx| {
+            goals::run_may_push(tx, RunId(run), Claim(push.claim), head, pushing).await
+        })
+        .await?;
+    if may {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(stale_claim())
+    }
 }
 
 async fn upload(

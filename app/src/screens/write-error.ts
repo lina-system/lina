@@ -1,7 +1,7 @@
 import type { WriteResult } from "../data/source";
 import { W } from "../words";
 
-export type WriteKind = "comment" | "answer" | "reopen" | "signIn" | "invite";
+export type WriteKind = "comment" | "answer" | "reopen" | "signIn" | "invite" | "branch";
 
 const GUIDE = /(?:^|\n)\s*(?:Guide|가이드): .* · work fields (.+)$/;
 const RULE_HIT = /(?:Rule hit|걸린 규칙): (.+)/g;
@@ -41,6 +41,7 @@ export const REFUSALS: readonly (readonly [RegExp, string | ((detail: string) =>
 
 const CONFLICT: Partial<Record<WriteKind, string>> = {
   answer: W.errNoDecision,
+  branch: W.errBranchNotHeld,
 };
 
 const INVITE_CODE: Readonly<Record<string, string>> = { invalid_name: W.errNodeName, node_exists: W.errNodeExists, no_keeper: W.errNoKeeper };
