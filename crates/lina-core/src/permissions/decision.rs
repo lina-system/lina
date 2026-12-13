@@ -14,7 +14,34 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::permissions::keep::{self, Handle, Unrestored};
+use crate::scheduler::{self, Move, RoutineId};
 use crate::store::{AgentId, Store, StoreError, Transaction};
+
+const ROUTINE: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence, undo)
+    VALUES ($1, $2, 'routine', $3, 'created a routine', $4, $5)";
+
+pub(crate) async fn routine(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    name: &str,
+    id: Uuid,
+    evidence: Value,
+) -> Result<(), StoreError> {
+    let undo = json!({"routine": id});
+    tx.execute(
+        ROUTINE,
+        &[
+            &agent.as_str(),
+            &conversation,
+            &name,
+            &Json(evidence),
+            &Json(undo),
+        ],
+    )
+    .await?;
+    Ok(())
+}
 
 const KEPT: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence, undo)
     VALUES ($1, $2, 'kept', $3, 'ran it after keeping a snapshot of what it may change', $4, $5) RETURNING decision_id";
@@ -23,7 +50,7 @@ const REFUSED: &str =
     VALUES ($1, $2, 'refused', $3, $4)";
 const SETTLE: &str = "UPDATE permissions.decisions SET undo = jsonb_set(undo, '{after}', $2)
     WHERE decision_id = $1 AND NOT undo ? 'after'";
-const ROW: &str = "SELECT agent_id, what, undo, spent_by FROM permissions.decisions WHERE decision_id = $1 FOR UPDATE";
+const ROW: &str = "SELECT agent_id, what, undo, spent_by, CASE WHEN kind = 'routine' THEN (undo->>'routine')::uuid END FROM permissions.decisions WHERE decision_id = $1 FOR UPDATE";
 const SPENT: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
     SELECT agent_id, NULL, $2, $3, $4, $5 FROM permissions.decisions WHERE decision_id = $1 RETURNING decision_id";
 const SPEND: &str = "UPDATE permissions.decisions SET spent_by = $2 WHERE decision_id = $1";
@@ -133,6 +160,30 @@ pub async fn undo(
                 (row.get(1), row.get(2), row.get(3));
             if let Some(by) = spent {
                 return Ok(Err(Unundone::Spent(by)));
+            }
+            if let Some(id) = row.get::<_, Option<Uuid>>(4) {
+                let keeper = AgentId::new(row.get::<_, String>(0));
+                if !scheduler::routine_move(
+                    tx,
+                    &keeper,
+                    RoutineId(id),
+                    Move::Pause,
+                    std::time::SystemTime::now().into(),
+                )
+                .await?
+                {
+                    return Ok(Err(Unundone::NoHandle));
+                }
+                let by = spend(
+                    tx,
+                    decision,
+                    "undone",
+                    &what,
+                    "paused the routine",
+                    json!({"decision": decision}),
+                )
+                .await?;
+                return Ok(Ok(by));
             }
             let Some(handle) = undo.and_then(|u| serde_json::from_value::<Handle>(u).ok()) else {
                 return Ok(Err(Unundone::NoHandle));

@@ -117,6 +117,8 @@ enum Cause {
     Exit,
     Timeout,
     Stopped,
+    #[serde(rename = "round_limit")]
+    RoundLimit,
 }
 
 impl Cause {
@@ -125,6 +127,7 @@ impl Cause {
             Cause::Exit => "exit",
             Cause::Timeout => "timeout",
             Cause::Stopped => "stopped",
+            Cause::RoundLimit => "round_limit",
         }
     }
 }
@@ -651,6 +654,9 @@ async fn end(
                 );
                 return goals::run_unstarted(tx, run, claim, &cause).await;
             }
+            if matches!(report.cause, Cause::RoundLimit) {
+                return goals::run_round_limit(tx, run, claim).await;
+            }
             if let Some(until) = report.limit_until {
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
                 return goals::run_waits(tx, run, claim, until, "usage limit").await;
@@ -673,7 +679,10 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    if report.limit_until.is_some() || report.leak.is_some() {
+    if report.limit_until.is_some()
+        || report.leak.is_some()
+        || matches!(report.cause, Cause::RoundLimit)
+    {
         return Ok(StatusCode::NO_CONTENT);
     }
     let store = app.services.store.clone();

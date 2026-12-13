@@ -22,6 +22,9 @@ const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, st
     SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5
     FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $2 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
+      AND g.limit_reason IS NULL AND g.wakes < $6
+      AND (SELECT count(*) FROM goals.runs r JOIN goals.tasks part USING (task_id)
+           WHERE part.goal_id = g.goal_id AND r.state_at >= g.state_at) < $7
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
     RETURNING (SELECT goal_id FROM goals.tasks WHERE task_id = $2)";
 
@@ -41,6 +44,7 @@ fn claim_sql() -> &'static str {
     WHERE r.run_id = (
         SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), public.nodes f
         WHERE f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+          AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
           AND {fit}
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
           AND ($4::uuid IS NULL OR q.run_id = $4)
@@ -354,6 +358,8 @@ pub async fn run_queue(
             &new.brief,
             &new.started_by.as_str(),
             &new.tool,
+            &super::drive::LIMITS.wakes,
+            &super::drive::LIMITS.runs,
         ],
     )
     .await?
@@ -514,6 +520,24 @@ pub async fn run_end(
         .claim(claim);
     m.end = Some(&end);
     move_locked(tx, run, m).await
+}
+
+pub(crate) async fn run_round_limit(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let stopped = Move::to(&[State::Running], State::Cancelled)
+        .cause(Some("round_limit"))
+        .claim(claim);
+    let Some(task) = move_run(tx, run, stopped).await? else {
+        return Ok(false);
+    };
+    let sql = "UPDATE goals.goals g SET limit_reason = 'rounds' FROM goals.tasks t
+        WHERE t.task_id = $1 AND g.goal_id = t.goal_id AND g.state = 'open' AND g.limit_reason IS NULL";
+    tx.execute(sql, &[&task.0]).await?;
+    Ok(true)
 }
 
 pub async fn run_waits(

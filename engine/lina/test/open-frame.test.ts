@@ -72,6 +72,15 @@ test.each([
 	expect(() => parseCoreFrame(open(extra))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining(problem as string) }));
 });
 
+test("the round limit is read as a whole number above 0, and none is no limit", () => {
+	expect((parseCoreFrame(open({ round_limit: 30 })) as OpenFrame).round_limit).toBe(30);
+	expect((parseCoreFrame(open()) as OpenFrame).round_limit).toBeUndefined();
+});
+
+test.each([["0", 0], ["negative", -1], ["fractional", 1.5], ["not a number", "30"], ["null", null]])("a round limit that is %s is malformed", (_name, round_limit) => {
+	expect(() => parseCoreFrame(open({ round_limit }))).toThrow(expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"round_limit"') }));
+});
+
 test("env is read as names to values, and none is an empty one", () => {
 	expect((parseCoreFrame(open({ env: { DEPLOY_TOKEN: "invented-token" } })) as OpenFrame).env).toEqual({ DEPLOY_TOKEN: "invented-token" });
 	expect((parseCoreFrame(open()) as OpenFrame).env).toEqual({});

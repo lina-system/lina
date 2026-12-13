@@ -23,7 +23,8 @@ use crate::talk::point;
 use crate::talk::{self, Opener, Said, Turn};
 
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
-const GOAL_STATE: &str = "SELECT state, wakes, title FROM goals.goals WHERE goal_id = $1";
+const GOAL_STATE: &str = "SELECT state, wakes, title, limit_reason, final_turn, line FROM goals.goals WHERE goal_id = $1";
+const FINAL: &str = "UPDATE goals.goals SET limit_reason = $2, final_turn = $3 WHERE goal_id = $1";
 pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
 const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
 const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
@@ -365,6 +366,37 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
         state,
     };
     let pending: bool = tx.query_one(PENDING, &[&goal.conversation]).await?.get(0);
+    let mut slots = 0;
+    if goal.state == "open" {
+        let runs: i64 = tx.query_one(RUNS, &[&goal.id.0]).await?.get(0);
+        let reason = match goal_row.get::<_, Option<&str>>(3) {
+            Some(reason) => Some(reason),
+            None if runs >= LIMITS.runs => Some("runs"),
+            None if wakes >= LIMITS.wakes => Some("wakes"),
+            None => None,
+        };
+        if let Some(reason) = reason {
+            if pending {
+                return Ok(Driven::None);
+            }
+            if goal_row.get::<_, Option<Uuid>>(4).is_some() {
+                goals::goal_stop(tx, goal.id, reason).await?;
+                return Ok(Driven::None);
+            }
+            let mut why = format!(
+                "The goal reached its {reason} limit. Write the final record now. State what you finished, what remains and where to find the results. Do not start work or ask to continue."
+            );
+            let progress: &str = goal_row.get("line");
+            if !progress.is_empty() {
+                why.push_str("\nLast progress: ");
+                why.push_str(progress);
+            }
+            let turn = session::admit_wake(tx, goal, &row, &why).await?;
+            tx.execute(FINAL, &[&goal.id.0, &reason, &turn.id]).await?;
+            return Ok(Driven::Turn(turn));
+        }
+        slots = LIMITS.runs - runs;
+    }
     if !pending {
         let wake = if session::untold(tx, goal).await? {
             Some(SAID)
@@ -390,10 +422,8 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
     if goal.state != "open" {
         return Ok(Driven::None);
     }
-    if let Some(driven) = limited(tx, goal, &row, wakes).await? {
-        return Ok(driven);
-    }
     let mut live = live(tx, goal.id).await?;
+    let ceiling = LIMITS.live.min(live + slots);
     for r in tx
         .query(
             FOLLOW_UPS,
@@ -401,7 +431,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
         )
         .await?
     {
-        if live >= LIMITS.live {
+        if live >= ceiling {
             break;
         }
         let rej = Rejected {
@@ -420,7 +450,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
         );
     }
     for r in tx.query(READY, &[&goal.id.0]).await? {
-        if live >= LIMITS.live {
+        if live >= ceiling {
             break;
         }
         live += i64::from(queue(tx, &r, r.get(1), StartedBy::Plan, None).await?);
@@ -440,30 +470,6 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
     }
 }
 
-async fn limited(
-    tx: &Transaction<'_>,
-    goal: &Goal,
-    row: &Row,
-    wakes: i32,
-) -> Result<Option<Driven>, StoreError> {
-    let runs: i64 = tx.query_one(RUNS, &[&goal.id.0]).await?.get(0);
-    let cause = if runs >= LIMITS.runs {
-        "runs"
-    } else if wakes >= LIMITS.wakes {
-        "wakes"
-    } else {
-        return Ok(None);
-    };
-    if !goals::goal_stop(tx, goal.id, cause).await? {
-        return Ok(Some(Driven::None));
-    }
-    Ok(Some(
-        ask(tx, goal, row, "stopped", cause, "continue", "limit")
-            .await?
-            .map_or(Driven::None, Driven::Say),
-    ))
-}
-
 async fn stuck(tx: &Transaction<'_>, goal: &Goal, row: &Row) -> Result<Option<Say>, StoreError> {
     let failed: Option<String> = tx
         .query_opt(FAILED, &[&goal.conversation])
@@ -472,7 +478,7 @@ async fn stuck(tx: &Transaction<'_>, goal: &Goal, row: &Row) -> Result<Option<Sa
     let cause = failed
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| "no_progress".to_owned());
-    ask(tx, goal, row, "stuck", &cause, "change", "stuck").await
+    ask(tx, goal, row, &cause).await
 }
 
 async fn queue(
@@ -501,12 +507,11 @@ async fn ask(
     tx: &Transaction<'_>,
     goal: &Goal,
     row: &Row,
-    state: &'static str,
     cause: &str,
-    recommend: &'static str,
-    key_prefix: &str,
 ) -> Result<Option<Say>, StoreError> {
-    let key = format!("{key_prefix}:{}", goal.id.0);
+    let state = "stuck";
+    let recommend = "change";
+    let key = format!("stuck:{}", goal.id.0);
     let options = [recommend.to_owned(), "stop".to_owned()];
     let new = NewTodo {
         goal: Some(goal.id),

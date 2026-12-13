@@ -76,6 +76,7 @@ fn open(magpie: &Magpie) -> Open {
         result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
         ended_lines: 0,
+        round_limit: None,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
     }

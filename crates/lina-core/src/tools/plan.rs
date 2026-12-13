@@ -10,13 +10,20 @@ use super::{
 };
 use crate::goals::run_skills;
 use crate::goals::session;
-use crate::goals::{self, Content, NewTask, Origin, TaskKind};
+use crate::goals::{self, Content, GoalId, NewTask, Origin, TaskKind};
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::skills;
 use crate::store::{self, AgentId, Transaction};
 use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
+const MAX_HANDOFFS: usize = 3;
+const ABOVE: &str = "WITH RECURSIVE up AS (
+        SELECT goal_id, agent, task_id, 0 AS depth FROM goals.goals WHERE goal_id = $1
+        UNION ALL
+        SELECT p.goal_id, p.agent, p.task_id, up.depth + 1
+        FROM up JOIN goals.tasks t ON t.task_id = up.task_id JOIN goals.goals p ON p.goal_id = t.goal_id)
+    SELECT agent FROM up WHERE depth > 0 ORDER BY depth";
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
@@ -118,7 +125,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
                     "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from the [LINA skills] note. A name that is not in that note is refused, and no run is made"},
                     "tool": {"type": "string", "description": "The tool that must run it, one a joined machine offers as proven, e.g. 'claude'; left out, the machine that takes it chooses"},
-                    "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after"},
+                    "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
                     "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
                     "needs": {
                         "type": "object",
@@ -233,7 +240,7 @@ async fn change(
             ));
         }
     }
-    let takers = takers(tx, &goal.agent, add).await?;
+    let takers = takers(tx, goal.id, &goal.agent, add).await?;
     let (conv_s, goal_s) = (ctx.conv.to_string(), goal.id.0.to_string());
     let mut cited = Vec::new();
     for d in &args.decided {
@@ -298,9 +305,19 @@ async fn change(
 
 async fn takers(
     tx: &Transaction<'_>,
+    goal: GoalId,
     own: &AgentId,
     add: &[NewTask],
 ) -> Result<Vec<Option<(AgentId, tokio_postgres::Row, Uuid)>>, ToolErr> {
+    let handed = add
+        .iter()
+        .any(|t| matches!(t.kind, TaskKind::Other { doer: Some(_) }));
+    let above: Vec<String> = if handed {
+        let rows = tx.query(ABOVE, &[&goal.0]).await?;
+        rows.iter().map(|r| r.get(0)).collect()
+    } else {
+        Vec::new()
+    };
     let mut takers = Vec::new();
     for task in add {
         let TaskKind::Other { doer: Some(agent) } = &task.kind else {
@@ -310,6 +327,20 @@ async fn takers(
         ensure!(
             agent != own,
             "you cannot hand a part to yourself: plan it with no agent"
+        );
+        ensure!(
+            !above.iter().any(|a| a == agent.as_str()),
+            format!(
+                "'{}' handed this goal's work down to you, directly or through others, so a part cannot go back to it: plan the part with no agent, or hand it to an agent outside this chain",
+                agent.as_str()
+            )
+        );
+        ensure!(
+            above.len() < MAX_HANDOFFS,
+            format!(
+                "this goal is already {} hand-offs down from the first goal, and a chain goes at most {MAX_HANDOFFS}: plan the part with no agent",
+                above.len()
+            )
         );
         store::scope(tx, agent).await?;
         let row = talk::agent(tx, agent).await?;

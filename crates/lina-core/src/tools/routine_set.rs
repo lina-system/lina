@@ -10,7 +10,7 @@ use crate::scheduler::{self, RoutineChange};
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "routine_set",
-        "Create or change a routine that runs a prompt in this conversation at the times the cron field names. Use it when the person asks for a routine (\"every morning\", \"each Friday at 5\"). A new routine needs cron, zone and prompt; to change one, give its name and only the fields that change. state 'off' pauses it and 'on' resumes it from the next slot.",
+        "Create or change a routine that runs a prompt in this conversation at the times the cron field names. Use it when the person asks for a routine (\"every morning\", \"each Friday at 5\"). A new routine needs cron, zone and prompt. Allow at least 15 minutes between runs. Each agent can have up to 20 routines, including paused ones. To change a routine, give its name and only the fields that change. state 'off' pauses it and 'on' resumes it from the next slot.",
         obj!({
             "name": {"type": "string", "description": "Short name of the routine, e.g. 'morning-news'; the same name changes the same routine"},
             "cron": {"type": "string", "description": "Five fields: minute hour day-of-month month day-of-week, e.g. '0 8 * * *' for 08:00 every day"},

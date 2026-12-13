@@ -32,7 +32,7 @@ export interface AgentSpec { name: string; description: string; prompt: string }
 export interface OpenFrame {
 	type: "open"; version: number; system_prompt: string; tools: HostToolSpec[]; models: ModelSpec[];
 	model: string; effort: Effort; session: string; mcp_servers: McpServerSpec[]; tool_limit: number; result_max: number;
-	env: Record<string, string>; ended_lines: number; subagents: SubagentLimits; agents: AgentSpec[];
+	env: Record<string, string>; ended_lines: number; subagents: SubagentLimits; agents: AgentSpec[]; round_limit?: number;
 }
 
 export interface SayFrame { type: "say"; text: string; when: "now" | "after"; notes?: string; images?: ImageContent[]; may_end_empty?: boolean }
@@ -50,6 +50,7 @@ export type CoreFrame =
 /** `search` asks about the files a running search found, not about a call: the core does not count it as a call. */
 export interface AskFrame { type: "ask"; id: string; call: string; tool: string; arguments: Record<string, unknown>; tier: ToolTier; targets?: string[]; server?: string; subagent?: true; search?: true }
 export interface SettledError { message: string; status?: number; retry_after_ms?: number; model_call?: false; images?: true }
+export type Ending = { outcome: "completed" | "stopped" | "round_limit" } | { outcome: "failed"; error: SettledError };
 
 /** The first `count` texts of a mask are outside text from `source`, which the core returns quoted (lina#575). */
 export interface MaskQuote { source: string; count: number }
@@ -70,7 +71,7 @@ export type EngineFrame =
 	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true }
 	| ReadFrame
 	| { type: "held" }
-	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }
+	| { type: "settled"; says: number } & Ending
 	| { type: "error"; name: ErrorName; message: string };
 
 type JsonObject = Record<string, unknown>;
@@ -109,6 +110,12 @@ function wholeOrZero(open: JsonObject, key: string, unit: string): number {
 function resultMax(open: JsonObject): number {
 	const value = num(open, "result_max");
 	if (!Number.isInteger(value) || value < 1) throw malformed("open", `"result_max" must be a whole number of bytes above 0`);
+	return value;
+}
+
+function roundLimit(open: JsonObject): number | undefined {
+	const value = opt(open, "round_limit", isNumber, "a number");
+	if (value !== undefined && (!Number.isInteger(value) || value < 1)) throw malformed("open", `"round_limit" must be a whole number above 0`);
 	return value;
 }
 
@@ -184,12 +191,13 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	});
 	const effort = str(frame, "effort");
 	if (!(EFFORTS as readonly string[]).includes(effort)) throw malformed("open", `"effort" is one of ${EFFORTS.join(", ")}`);
+	const round_limit = roundLimit(frame);
 	return {
 		type: "open", version, system_prompt: str(frame, "system_prompt"), tools, models,
 		model: str(frame, "model"), effort: effort as Effort, session: req(frame, "session", isFolderName, "a name of letters, digits and hyphens that starts with a letter or digit"),
 		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"), result_max: resultMax(frame),
 		env: { ...opt(frame, "env", isStringMap, "an object of strings") }, ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
-		subagents: parseSubagents(frame), agents: parseAgents(frame),
+		subagents: parseSubagents(frame), agents: parseAgents(frame), ...(round_limit !== undefined && { round_limit }),
 	};
 }
 

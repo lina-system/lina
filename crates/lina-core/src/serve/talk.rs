@@ -791,14 +791,14 @@ async fn automation_run(
             let Some(row) = crate::talk::agent(tx, &agent).await? else {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             };
-            let Some((conversation, prompt)) =
-                scheduler::routine_run(tx, &agent, id, turn_id, SystemTime::now().into()).await?
-            else {
+            let run =
+                scheduler::routine_run(tx, &agent, id, turn_id, SystemTime::now().into()).await?;
+            let Some(line) = scheduler::automation(tx, &agent, id).await? else {
                 return Ok(Err(unknown_automation()));
             };
-            let line = scheduler::automation(tx, &agent, id)
-                .await?
-                .expect("a routine that fired is listed");
+            let Some((conversation, prompt)) = run else {
+                return Ok(Ok((line, None)));
+            };
             let turn = crate::talk::queue(
                 tx,
                 &agent,
@@ -809,9 +809,11 @@ async fn automation_run(
                 None,
             )
             .await?;
-            Ok(Ok((line, turn)))
+            Ok(Ok((line, Some(turn))))
         })
         .await??;
-    push_quiet(&app, &mut waiting, turn);
+    if let Some(turn) = turn {
+        push_quiet(&app, &mut waiting, turn);
+    }
     Ok(Json(line))
 }

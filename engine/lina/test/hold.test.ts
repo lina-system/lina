@@ -2,11 +2,14 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { call, coreLines, type EngineProcess, type Frame, HOST_SEARCH, type Layout, makeLayout, say, toolResult, useHarness } from "./engine-process";
+import { call, coreLines, type EngineProcess, type Frame, HOST_SEARCH, type Layout, makeLayout, say, textOf, toolResult, useHarness } from "./engine-process";
+import type { ChatBody } from "./recorder";
 
 const h = useHarness();
 const search = call("search", { query: "build" });
-const open = (layout: Layout, lines: readonly string[] = []) => h.open(layout, { tools: [HOST_SEARCH] }, lines);
+const open = (layout: Layout, lines: readonly string[] = [], extra: Record<string, unknown> = {}) => h.open(layout, { tools: [HOST_SEARCH], ...extra }, lines);
+const ROOT = "You are the build helper.";
+const isLead = (body: ChatBody) => body.messages.filter(m => m.role === "system" || m.role === "developer").map(m => textOf(m.content)).join("\n\n") === ROOT;
 
 function messagesBefore(engine: EngineProcess, frame: Frame) {
 	return coreLines(engine.seen.slice(0, engine.seen.indexOf(frame))).map(l => JSON.parse(l)).filter(e => e.type === "message")
@@ -148,5 +151,80 @@ describe("retry on a reopened session", () => {
 		const last = await reopenAndRetry(layout, again, coreLines(again.seen, lines));
 		expect(await last.untilSettled()).toMatchObject({ outcome: "failed", error: { model_call: false } });
 		expect(h.recorder.chatBodies).toHaveLength(0);
+	}, 90_000);
+});
+
+describe("round_limit", () => {
+	test("the session's requests stop at the limit: settled as round_limit with no error, and no request after it", async () => {
+		const engine = await open(await makeLayout(), [], { round_limit: 2 });
+		h.recorder.script(search, search, search, { text: "Done." });
+		engine.send(say("is the build green?"));
+		engine.send(toolResult((await engine.nextOfType("tool_call")).id, "Found."));
+		engine.send(toolResult((await engine.nextOfType("tool_call")).id, "Found."));
+		expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "round_limit" });
+		await Bun.sleep(500);
+		expect(h.recorder.chatBodies).toHaveLength(2);
+		expect(engine.framesOf("tool_call")).toHaveLength(2);
+		expect(engine.framesOf("usage")).toHaveLength(2);
+	}, 90_000);
+
+	test("a later say of the session settles as round_limit at once, with no request", async () => {
+		const engine = await open(await makeLayout(), [], { round_limit: 1 });
+		h.recorder.script(search, { text: "Done." });
+		engine.send(say("is the build green?"));
+		engine.send(toolResult((await engine.nextOfType("tool_call")).id, "Found."));
+		expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "round_limit" });
+		engine.send(say("and now?"));
+		expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "round_limit" });
+		await Bun.sleep(500);
+		expect(h.recorder.chatBodies).toHaveLength(1);
+	}, 90_000);
+
+	test("a retry's request is a round: the request after a failed one is the last the limit allows", async () => {
+		const engine = await open(await makeLayout(), [], { round_limit: 2 });
+		h.recorder.script({ status: 400, body: '{"error":{"message":"prompt is too long"}}' }, search, { text: "Done." });
+		engine.send(say("what is up"));
+		expect((await engine.untilSettled()).outcome).toBe("failed");
+		engine.send({ type: "retry" });
+		engine.send(toolResult((await engine.nextOfType("tool_call")).id, "Found."));
+		expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "round_limit" });
+		await Bun.sleep(500);
+		expect(h.recorder.chatBodies).toHaveLength(2);
+	}, 90_000);
+
+	test("a retry after the limit sends no request", async () => {
+		const engine = await open(await makeLayout(), [], { round_limit: 1 });
+		h.recorder.script({ status: 400, body: '{"error":{"message":"prompt is too long"}}' }, { text: "Done." });
+		engine.send(say("what is up"));
+		expect((await engine.untilSettled()).outcome).toBe("failed");
+		engine.send({ type: "retry" });
+		expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "round_limit" });
+		await Bun.sleep(500);
+		expect(h.recorder.chatBodies).toHaveLength(1);
+	}, 90_000);
+
+	test("a subagent's requests are not rounds of the session", async () => {
+		const layout = await makeLayout();
+		await Bun.write(path.join(layout.project, "notes.txt"), "The notes.\n");
+		const engine = await open(layout, [], { round_limit: 2 });
+		const task = call("task", { context: "Check the build.", tasks: [{ task: "Look A.", solutionSpace: "one look", name: "A" }] });
+		h.recorder.scriptOnlyFor(ROOT);
+		h.recorder.script(task, { text: "Done." });
+		h.recorder.otherwise(body => (body.messages.filter(m => m.role === "tool").length < 3 ? call("read", { path: "notes.txt" }) : { text: "Looked." }));
+		engine.send(say("Check the build."));
+		const { settled } = await engine.driveTurn({ onCall: f => toolResult(f.id, "Found.") });
+		expect(settled).toEqual({ type: "settled", says: 1, outcome: "completed" });
+		const leads = h.recorder.chatBodies.filter(isLead);
+		expect(leads).toHaveLength(2);
+		expect(h.recorder.chatBodies.length - leads.length).toBeGreaterThan(2);
+	}, 120_000);
+
+	test("with no limit the turn goes on through every round", async () => {
+		const engine = await open(await makeLayout());
+		h.recorder.script(search, search, search, { text: "Done." });
+		engine.send(say("is the build green?"));
+		const { settled } = await engine.driveTurn({ onCall: f => toolResult(f.id, "Found.") });
+		expect(settled).toEqual({ type: "settled", says: 1, outcome: "completed" });
+		expect(h.recorder.chatBodies).toHaveLength(4);
 	}, 90_000);
 });
