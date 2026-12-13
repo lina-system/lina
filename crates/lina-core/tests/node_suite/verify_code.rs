@@ -48,7 +48,7 @@ async fn a_failed_or_overdue_code_run_gets_one_decision_and_one_follow_up() {
         let (_, task, run) = queue_one(&store, reason, opts).await;
         shared(&store, async |tx| {
             let lease = Duration::from_secs(600);
-            let claim = goals::run_claim(tx, machine, &["claude".into()], &[], lease).await?.unwrap();
+            let claim = goals::run_claim(tx, machine, &["worker".into()], &[], lease).await?.unwrap();
             assert_eq!(claim.run, run);
             let end = End { cause, exit_code, result: None, head };
             assert!(goals::run_end(tx, run, claim.claim, end).await?);
@@ -57,13 +57,22 @@ async fn a_failed_or_overdue_code_run_gets_one_decision_and_one_follow_up() {
             }
             Ok(())
         }).await;
-        cases.push((task, run, reason));
+        cases.push((task, run, reason, overdue));
     }
     verify::drive(&store, None).await;
-    for (_, run, reason) in &cases {
+    for (_, run, reason, overdue) in &cases {
         let (state, cause, ..) = run_info(&store, *run).await;
         assert_eq!(state, "rejected");
         assert!(cause.contains(reason), "{cause}");
+        if *overdue {
+            let seconds = cause
+                .strip_prefix("verification timed out after ")
+                .and_then(|s| s.strip_suffix(" seconds"))
+                .unwrap()
+                .parse::<i64>()
+                .unwrap();
+            assert!(seconds >= 360, "{cause}");
+        }
         verify::one(&store, *run, None).await.unwrap();
         let (again, recorded, ..) = run_info(&store, *run).await;
         assert_eq!((again, recorded), (state, cause));
@@ -74,7 +83,7 @@ async fn a_failed_or_overdue_code_run_gets_one_decision_and_one_follow_up() {
         assert_eq!(events, 4, "queue, claim, end, decision");
     }
     let _core = Core::start_with_args(&db, &model, GOAL_DRIVER_ON);
-    for (task, _, reason) in cases {
+    for (task, _, reason, _) in cases {
         let rows = eventually("no follow-up", async || {
             let sql = "SELECT state, started_by, verified_by, brief FROM goals.runs WHERE task_id = $1 ORDER BY attempt";
             let rows = shared(&store, async |tx| Ok(tx.query(sql, &[&task.0]).await?)).await;

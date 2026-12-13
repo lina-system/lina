@@ -339,6 +339,8 @@ async fn a_code_run_on_a_forge_area_repository_becomes_one_pull_request() {
     );
     let link = seen.pull_request.unwrap();
     let pr = c.pull_request(&link).await;
+    assert_eq!(pr.runs.len(), 1);
+    assert_eq!((pr.runs[0].run, &pr.runs[0].head), (run, &head));
     assert_eq!(
         (
             pr.repo.as_str(),
@@ -388,6 +390,8 @@ async fn a_repository_that_names_its_commits_by_sha_256_is_checked_like_any_othe
         ("unverified", REVIEW)
     );
     let pr = c.pull_request(&seen.pull_request.unwrap()).await;
+    assert_eq!(pr.runs.len(), 1);
+    assert_eq!((pr.runs[0].run, &pr.runs[0].head), (run, &head));
     assert_eq!(
         (pr.base.as_str(), pr.head.as_str()),
         ("main", head.as_str())
