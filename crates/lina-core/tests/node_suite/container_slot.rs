@@ -246,7 +246,8 @@ async fn container_slot_enforces_labels_limits_and_reclaims_after_normal_exit_an
         state_dir.join(format!("{c2}.meta")).exists().then_some(())
     })
     .await;
-    h.shared(async |tx| goals::goal_stop(tx, goal2).await).await;
+    h.shared(async |tx| goals::goal_stop(tx, goal2, "test stop").await)
+        .await;
     eventually("container and temp dir reclaimed after stop", async || {
         let meta_gone = !state_dir.join(format!("{c2}.meta")).exists();
         let temp_gone = !node_dir.join("runs").join(run2.0.to_string()).exists();
@@ -528,7 +529,7 @@ mod real_linux_container {
             info["HostConfig"]["PortBindings"]
         );
 
-        h.shared(async |tx| goals::goal_stop(tx, goal_b).await)
+        h.shared(async |tx| goals::goal_stop(tx, goal_b, "test stop").await)
             .await;
         eventually("container B removed after stop", async || {
             (!container_exists(&runtime, &cb)

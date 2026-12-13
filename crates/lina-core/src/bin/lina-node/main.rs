@@ -443,18 +443,10 @@ impl Runner {
                 led: &led,
                 reported: &reported,
                 notes: noted,
+                container: container.as_ref(),
             };
-            let report = drive::drive(
-                &core,
-                &folder,
-                given,
-                tool,
-                limits,
-                container.as_ref(),
-                ties,
-                &mut stopped,
-            )
-            .await;
+            let report =
+                drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await;
             drop(guard);
             run_sweep(folder, container, active_runs).await;
             let Some(report) = report else {

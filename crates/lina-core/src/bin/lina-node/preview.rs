@@ -482,6 +482,8 @@ fi"#,
     )
 }
 
+type ParsedHttpResponse = (u16, Vec<(String, String)>, Vec<u8>);
+
 #[allow(clippy::too_many_arguments)]
 async fn container_http_request(
     runtime: &Path,
@@ -492,7 +494,7 @@ async fn container_http_request(
     headers: &[(String, String)],
     body: &[u8],
     deadline: tokio::time::Instant,
-) -> Option<(u16, Vec<(String, String)>, Vec<u8>)> {
+) -> Option<ParsedHttpResponse> {
     let raw_req = build_http_request(method, path, port, headers, body);
     let mut cmd = tokio::process::Command::new(runtime);
     cmd.args([
@@ -571,7 +573,7 @@ fn build_http_request(
     out
 }
 
-fn parse_http_response(raw: &[u8], limit: usize) -> Option<(u16, Vec<(String, String)>, Vec<u8>)> {
+fn parse_http_response(raw: &[u8], limit: usize) -> Option<ParsedHttpResponse> {
     let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     if header_end > HEADER_LIMIT {
         return None;

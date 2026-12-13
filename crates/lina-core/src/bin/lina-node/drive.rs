@@ -1056,6 +1056,7 @@ pub struct Ties<'a> {
     pub led: &'a OnceLock<Pid>,
     pub reported: &'a mpsc::UnboundedSender<Uuid>,
     pub notes: mpsc::UnboundedReceiver<Noted>,
+    pub container: Option<&'a ContainerConfig>,
 }
 
 pub async fn drive(
@@ -1064,10 +1065,10 @@ pub async fn drive(
     mut given: Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     limits: Limits,
-    container: Option<&ContainerConfig>,
     ties: Ties<'_>,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
+    let container = ties.container;
     let node_root = folder.to_owned();
     let (root, task) = (folder.to_owned(), given.task);
     let opened = tokio::task::spawn_blocking(move || Folder::open(&root, task))
