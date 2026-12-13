@@ -39,7 +39,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다", "model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다"]);
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row")[1].textContent).toBe("대체 모델model-b");
     expect(within(view.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
-    expect(view.queryByRole("switch", { name: "model-a 켜기" })).toBeNull();
+    expect(view.queryByRole("switch", { name: `model-a ${W.turnOn}` })).toBeNull();
     expect([...view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule], [data-testid=rule-other]")].map((r) => r.textContent)).toEqual(["문서 → model-c", "급함 · S → model-d", "그 외 → model-a"]);
     expect(within(view.getByTestId("devices-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(["모래톱연결됨", "솔방울연결됨 · 탐색 실패", "물레방아연결 끊김 · 글결 실패"]);
     expect(within(view.getByTestId("devices-files")).getByTestId("row").textContent).toBe("징검돌연결됨");
