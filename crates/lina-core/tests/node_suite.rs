@@ -2,6 +2,8 @@
 
 #[allow(dead_code)]
 mod lina_node;
+#[path = "../src/bin/lina-node/owner.rs"]
+pub mod owner;
 #[path = "../src/bin/lina-node/protocol.rs"]
 pub mod protocol;
 use lina_mock_magpie as magpie;
@@ -22,6 +24,8 @@ mod gpu_proof;
 mod large_files;
 #[path = "node_suite/node.rs"]
 mod node;
+#[path = "node_suite/owner_labels.rs"]
+mod owner_labels;
 #[path = "node_suite/preview.rs"]
 mod preview;
 #[path = "node_suite/run_checks.rs"]

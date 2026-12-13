@@ -1,0 +1,589 @@
+//! Owner labels and write-ahead local ledger for run-created objects (docs/core/machines.md, lina#1035).
+//!
+//! Every object a run creates on a node carries `lina.run`, `lina.goal`, and `lina.expires`
+//! (container, volume, network, built image) or sits under one per-run folder beside `owner.json`
+//! (temporary folder). The node appends and syncs the local ledger entry before creating the object,
+//! and refuses to create any object it cannot label.
+
+#![allow(dead_code)]
+
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const RUN_LABEL: &str = "lina.run";
+pub const GOAL_LABEL: &str = "lina.goal";
+pub const EXPIRES_LABEL: &str = "lina.expires";
+
+pub const LEDGER_FILE: &str = "ledger.jsonl";
+pub const RUNS_DIR: &str = "runs";
+pub const OWNER_FILE: &str = "owner.json";
+pub const TEMP_SUBDIR: &str = "tmp";
+
+const RESERVED_LABELS: [&str; 3] = [RUN_LABEL, GOAL_LABEL, EXPIRES_LABEL];
+
+#[derive(Debug, thiserror::Error)]
+pub enum OwnerError {
+    #[error("cannot label object: {reason}")]
+    Unlabelled { reason: String },
+    #[error("could not record ledger entry: {0}")]
+    Ledger(io::Error),
+    #[error("could not create {kind} {id}: {source}")]
+    Create {
+        kind: ObjectKind,
+        id: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("container runtime failed for {kind} {id}: {detail}")]
+    Runtime {
+        kind: ObjectKind,
+        id: String,
+        detail: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectKind {
+    Container,
+    Volume,
+    Network,
+    Image,
+    TempDir,
+}
+
+impl ObjectKind {
+    fn crash_stage(self) -> &'static str {
+        match self {
+            Self::Container => "ledger_container",
+            Self::Volume => "ledger_volume",
+            Self::Network => "ledger_network",
+            Self::Image => "ledger_image",
+            Self::TempDir => "ledger_temp_dir",
+        }
+    }
+}
+
+impl fmt::Display for ObjectKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Container => "container",
+            Self::Volume => "volume",
+            Self::Network => "network",
+            Self::Image => "image",
+            Self::TempDir => "temp_dir",
+        };
+        f.write_str(name)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    pub run: Uuid,
+    pub goal: Uuid,
+    /// Unix timestamp in seconds (UTC) after which the object is reclaimable.
+    pub expires: i64,
+}
+
+impl Owner {
+    pub fn new(run: Uuid, goal: Option<Uuid>, expires: i64) -> Result<Self, OwnerError> {
+        if run.is_nil() {
+            return Err(OwnerError::Unlabelled {
+                reason: "run id is nil".to_owned(),
+            });
+        }
+        let goal = goal
+            .filter(|id| !id.is_nil())
+            .ok_or_else(|| OwnerError::Unlabelled {
+                reason: "run has no goal id".to_owned(),
+            })?;
+        if expires <= 0 {
+            return Err(OwnerError::Unlabelled {
+                reason: "expiry timestamp must be positive".to_owned(),
+            });
+        }
+        Ok(Self { run, goal, expires })
+    }
+
+    pub fn for_run(run: Uuid, goal: Option<Uuid>, ttl: Duration) -> Result<Self, OwnerError> {
+        let secs = i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX);
+        if secs <= 0 {
+            return Err(OwnerError::Unlabelled {
+                reason: "run ttl must be positive".to_owned(),
+            });
+        }
+        let expires = unix_now().saturating_add(secs);
+        Self::new(run, goal, expires)
+    }
+
+    pub fn labels(&self) -> [(&'static str, String); 3] {
+        [
+            (RUN_LABEL, self.run.to_string()),
+            (GOAL_LABEL, self.goal.to_string()),
+            (EXPIRES_LABEL, self.expires.to_string()),
+        ]
+    }
+
+    pub fn label_args(&self) -> Vec<String> {
+        let mut args = Vec::with_capacity(6);
+        for (key, value) in self.labels() {
+            args.push("--label".to_owned());
+            args.push(format!("{key}={value}"));
+        }
+        args
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedgerEntry {
+    pub kind: ObjectKind,
+    pub id: String,
+    pub owner: Owner,
+    pub recorded_at: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Ledger {
+    path: PathBuf,
+}
+
+impl Ledger {
+    pub fn in_folder(node_folder: &Path) -> Self {
+        Self {
+            path: node_folder.join(LEDGER_FILE),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Appends one entry and fsyncs both the ledger file and its parent directory before returning.
+    pub fn record(
+        &self,
+        kind: ObjectKind,
+        id: impl Into<String>,
+        owner: &Owner,
+    ) -> Result<LedgerEntry, OwnerError> {
+        let entry = LedgerEntry {
+            kind,
+            id: id.into(),
+            owner: owner.clone(),
+            recorded_at: unix_now(),
+        };
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| OwnerError::Ledger(io::Error::other("ledger path has no parent")))?;
+        fs::create_dir_all(parent).map_err(OwnerError::Ledger)?;
+
+        let mut line = serde_json::to_vec(&entry)
+            .map_err(|e| OwnerError::Ledger(io::Error::other(e.to_string())))?;
+        line.push(b'\n');
+
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(OwnerError::Ledger)?;
+        file.lock().map_err(OwnerError::Ledger)?;
+        file.write_all(&line).map_err(OwnerError::Ledger)?;
+        file.sync_all().map_err(OwnerError::Ledger)?;
+        sync_dir(parent).map_err(OwnerError::Ledger)?;
+        let _ = file.unlock();
+        Ok(entry)
+    }
+
+    pub fn read_all(&self) -> io::Result<Vec<LedgerEntry>> {
+        let text = match fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut entries = Vec::new();
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let entry: LedgerEntry = serde_json::from_str(line)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            entries.push(entry);
+        }
+        Ok(entries)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunTemp {
+    pub root: PathBuf,
+    pub owner_file: PathBuf,
+    pub tmp: PathBuf,
+}
+
+impl RunTemp {
+    pub fn read_owner(run_root: &Path) -> io::Result<Owner> {
+        let bytes = fs::read(run_root.join(OWNER_FILE))?;
+        serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+}
+
+pub fn prepare_run_temp(node_folder: &Path, owner: &Owner) -> Result<RunTemp, OwnerError> {
+    prepare_run_temp_with_hook(node_folder, owner, |_| Ok(()))
+}
+
+pub fn prepare_run_temp_with_hook(
+    node_folder: &Path,
+    owner: &Owner,
+    after_ledger: impl FnOnce(&LedgerEntry) -> Result<(), OwnerError>,
+) -> Result<RunTemp, OwnerError> {
+    let runs_dir = node_folder.join(RUNS_DIR);
+    let root = runs_dir.join(owner.run.to_string());
+    let owner_file = root.join(OWNER_FILE);
+    let tmp = root.join(TEMP_SUBDIR);
+    let id = root.to_string_lossy().into_owned();
+
+    let ledger = Ledger::in_folder(node_folder);
+    let entry = ledger.record(ObjectKind::TempDir, id.clone(), owner)?;
+    crash_seam(ObjectKind::TempDir.crash_stage());
+    after_ledger(&entry)?;
+
+    fs::create_dir_all(&root).map_err(|source| OwnerError::Create {
+        kind: ObjectKind::TempDir,
+        id: id.clone(),
+        source,
+    })?;
+    let payload = serde_json::to_vec_pretty(owner).map_err(|e| OwnerError::Create {
+        kind: ObjectKind::TempDir,
+        id: id.clone(),
+        source: io::Error::other(e.to_string()),
+    })?;
+    write_synced_atomic(&owner_file, &payload).map_err(|source| OwnerError::Create {
+        kind: ObjectKind::TempDir,
+        id: id.clone(),
+        source,
+    })?;
+    crash_seam("owner_file");
+
+    fs::create_dir_all(&tmp).map_err(|source| OwnerError::Create {
+        kind: ObjectKind::TempDir,
+        id: id.clone(),
+        source,
+    })?;
+    sync_dir(&root).map_err(|source| OwnerError::Create {
+        kind: ObjectKind::TempDir,
+        id,
+        source,
+    })?;
+
+    Ok(RunTemp {
+        root,
+        owner_file,
+        tmp,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContainerOp {
+    Create,
+    Run,
+}
+
+impl ContainerOp {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Run => "run",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ObjectSpec {
+    Container {
+        name: String,
+        op: ContainerOp,
+        args: Vec<String>,
+    },
+    Volume {
+        name: String,
+        args: Vec<String>,
+    },
+    Network {
+        name: String,
+        args: Vec<String>,
+    },
+    Image {
+        tag: String,
+        context: PathBuf,
+        args: Vec<String>,
+    },
+    /// An object the node cannot attach owner labels to; refused before creation.
+    Unlabellable {
+        kind: String,
+        reason: String,
+    },
+}
+
+impl ObjectSpec {
+    fn container_op(&self) -> Option<ContainerOp> {
+        match self {
+            Self::Container { op, .. } => Some(*op),
+            _ => None,
+        }
+    }
+
+    pub fn build_args(
+        &self,
+        owner: &Owner,
+    ) -> Result<(ObjectKind, String, Vec<String>), OwnerError> {
+        let (kind, id, argv) = match self {
+            Self::Unlabellable { kind, reason } => {
+                return Err(OwnerError::Unlabelled {
+                    reason: format!("cannot attach owner labels to {kind}: {reason}"),
+                });
+            }
+            Self::Container { name, op, args } => {
+                if name.trim().is_empty() {
+                    return Err(OwnerError::Unlabelled {
+                        reason: "container name is empty".to_owned(),
+                    });
+                }
+                reject_reserved_labels(args)?;
+                let mut argv = vec![op.as_str().to_owned(), "--name".to_owned(), name.clone()];
+                argv.extend(owner.label_args());
+                argv.extend(args.iter().cloned());
+                (ObjectKind::Container, name.clone(), argv)
+            }
+            Self::Volume { name, args } => {
+                if name.trim().is_empty() {
+                    return Err(OwnerError::Unlabelled {
+                        reason: "volume name is empty".to_owned(),
+                    });
+                }
+                reject_reserved_labels(args)?;
+                let mut argv = vec!["volume".to_owned(), "create".to_owned()];
+                argv.extend(owner.label_args());
+                argv.extend(args.iter().cloned());
+                argv.push(name.clone());
+                (ObjectKind::Volume, name.clone(), argv)
+            }
+            Self::Network { name, args } => {
+                if name.trim().is_empty() {
+                    return Err(OwnerError::Unlabelled {
+                        reason: "network name is empty".to_owned(),
+                    });
+                }
+                reject_reserved_labels(args)?;
+                let mut argv = vec!["network".to_owned(), "create".to_owned()];
+                argv.extend(owner.label_args());
+                argv.extend(args.iter().cloned());
+                argv.push(name.clone());
+                (ObjectKind::Network, name.clone(), argv)
+            }
+            Self::Image { tag, context, args } => {
+                if tag.trim().is_empty() {
+                    return Err(OwnerError::Unlabelled {
+                        reason: "image tag is empty".to_owned(),
+                    });
+                }
+                reject_reserved_labels(args)?;
+                let mut argv = vec!["build".to_owned()];
+                argv.extend(owner.label_args());
+                argv.push("-t".to_owned());
+                argv.push(tag.clone());
+                argv.extend(args.iter().cloned());
+                argv.push(context.to_string_lossy().into_owned());
+                (ObjectKind::Image, tag.clone(), argv)
+            }
+        };
+        verify_labels_present(&argv, owner)?;
+        Ok((kind, id, argv))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Runtime {
+    pub binary: PathBuf,
+}
+
+impl Runtime {
+    pub fn new(binary: impl Into<PathBuf>) -> Self {
+        Self {
+            binary: binary.into(),
+        }
+    }
+
+    pub fn supports_labels(
+        &self,
+        kind: ObjectKind,
+        op: Option<ContainerOp>,
+    ) -> Result<(), OwnerError> {
+        let help_args: &[&str] = match kind {
+            ObjectKind::Container => &[op.unwrap_or(ContainerOp::Create).as_str(), "--help"],
+            ObjectKind::Volume => &["volume", "create", "--help"],
+            ObjectKind::Network => &["network", "create", "--help"],
+            ObjectKind::Image => &["build", "--help"],
+            ObjectKind::TempDir => return Ok(()),
+        };
+        let output = Command::new(&self.binary)
+            .args(help_args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| OwnerError::Unlabelled {
+                reason: format!(
+                    "runtime {} cannot be probed for --label on {kind}: {e}",
+                    self.binary.display()
+                ),
+            })?;
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if output.status.success() && combined.contains("--label") {
+            Ok(())
+        } else {
+            Err(OwnerError::Unlabelled {
+                reason: format!(
+                    "runtime {} does not support --label for {kind}",
+                    self.binary.display()
+                ),
+            })
+        }
+    }
+
+    pub fn create_object(
+        &self,
+        ledger: &Ledger,
+        owner: &Owner,
+        spec: &ObjectSpec,
+    ) -> Result<LedgerEntry, OwnerError> {
+        self.create_object_with_hook(ledger, owner, spec, |_| Ok(()))
+    }
+
+    pub fn create_object_with_hook(
+        &self,
+        ledger: &Ledger,
+        owner: &Owner,
+        spec: &ObjectSpec,
+        after_ledger: impl FnOnce(&LedgerEntry) -> Result<(), OwnerError>,
+    ) -> Result<LedgerEntry, OwnerError> {
+        let (kind, id, argv) = spec.build_args(owner)?;
+        self.supports_labels(kind, spec.container_op())?;
+
+        let entry = ledger.record(kind, id.clone(), owner)?;
+        crash_seam(kind.crash_stage());
+        after_ledger(&entry)?;
+
+        let output = Command::new(&self.binary)
+            .args(&argv)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|source| OwnerError::Create {
+                kind,
+                id: id.clone(),
+                source,
+            })?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(OwnerError::Runtime {
+                kind,
+                id,
+                detail: if detail.is_empty() {
+                    format!("exit status {}", output.status)
+                } else {
+                    detail
+                },
+            });
+        }
+        Ok(entry)
+    }
+}
+
+fn reject_reserved_labels(args: &[String]) -> Result<(), OwnerError> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let candidate = if arg == "--label" || arg == "-l" {
+            iter.next().map(String::as_str)
+        } else if let Some(val) = arg.strip_prefix("--label=") {
+            Some(val)
+        } else {
+            arg.strip_prefix("-l=")
+        };
+        if let Some(label) = candidate {
+            let key = label.split_once('=').map_or(label, |(k, _)| k);
+            if RESERVED_LABELS.contains(&key) {
+                return Err(OwnerError::Unlabelled {
+                    reason: format!("caller arguments may not override {key}"),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_labels_present(argv: &[String], owner: &Owner) -> Result<(), OwnerError> {
+    for (key, value) in owner.labels() {
+        let expected = format!("{key}={value}");
+        let found = argv
+            .windows(2)
+            .any(|pair| pair[0] == "--label" && pair[1] == expected);
+        if !found {
+            return Err(OwnerError::Unlabelled {
+                reason: format!("missing required owner label {key}"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+fn write_synced_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("target file has no parent"))?;
+    let staging = parent.join(format!(".owner-{}.tmp", Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&staging);
+        return Err(e);
+    }
+    drop(file);
+    fs::rename(&staging, path)?;
+    sync_dir(parent)
+}
+
+#[cfg(feature = "test-tools")]
+fn crash_seam(stage: &str) {
+    if std::env::var("LINA_NODE_KILL_AFTER").as_deref() == Ok(stage) {
+        if let Ok(raw) = i32::try_from(std::process::id())
+            && let Some(pid) = rustix::process::Pid::from_raw(raw)
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        std::process::abort();
+    }
+}
+
+#[cfg(not(feature = "test-tools"))]
+fn crash_seam(_stage: &str) {}

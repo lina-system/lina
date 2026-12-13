@@ -160,6 +160,7 @@ components:
         run: {type: string, format: uuid}
         claim: {type: string, format: uuid}
         task: {type: string, format: uuid}
+        goal: {type: string, format: uuid, description: 'The goal this run belongs to, attached as the lina.goal owner label on the node (lina#1035).'}
         tool: {type: string}
         brief: {type: string}
         worker: {$ref: '#/components/schemas/Worker'}

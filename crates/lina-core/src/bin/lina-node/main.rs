@@ -5,6 +5,7 @@ mod disk;
 mod drive;
 mod fetch;
 mod folder;
+pub mod owner;
 mod preview;
 pub mod protocol;
 mod seal;

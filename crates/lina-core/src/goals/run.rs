@@ -267,6 +267,7 @@ pub struct Claimed {
     pub run: RunId,
     pub claim: Claim,
     pub task: TaskId,
+    pub goal: GoalId,
     pub brief: String,
     pub tool: Option<String>,
     pub repo: Option<String>,
@@ -707,12 +708,13 @@ async fn granted(
     machine: MachineId,
 ) -> Result<Option<Claimed>, StoreError> {
     let Some(row) = row else { return Ok(None) };
-    let (run, task) = (RunId(row.get(0)), TaskId(row.get(2)));
+    let (run, task, goal) = (RunId(row.get(0)), TaskId(row.get(2)), GoalId(row.get(5)));
     let write = write_grant::take(tx, task.0, run.0, machine.0).await?;
     let mut claimed = Claimed {
         run,
         claim: Claim(row.get(1)),
         task,
+        goal,
         brief: row.get(3),
         tool: row.get(4),
         repo: row.get(6),
@@ -732,7 +734,7 @@ async fn granted(
         (claimed.branch, claimed.branch_pushed) =
             (Some(super::branch::name(claimed.task.0, n)), n > 1);
     }
-    emit(tx, Kind::Run, claimed.run.0, Some(row.get(5))).await?;
+    emit(tx, Kind::Run, claimed.run.0, Some(claimed.goal.0)).await?;
     Ok(Some(claimed))
 }
 

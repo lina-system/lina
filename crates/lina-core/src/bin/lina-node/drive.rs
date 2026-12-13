@@ -27,6 +27,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
+use crate::owner::{Owner, RunTemp, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Report,
@@ -643,6 +644,7 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
 async fn start(
     core: &Core,
     folder: &Folder,
+    run_temp: &RunTemp,
     given: &Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     disk: u64,
@@ -682,13 +684,16 @@ async fn start(
         &binary,
         tool,
         mode,
-        &[&folder.work, &tasks, &files],
+        &[&folder.work, &tasks, &files, &run_temp.tmp],
         allowed,
     )?;
     command
         .args(tool.args(mode, &prepared.brief, prepared.continued))
         .args(tool.notes.unwrap_or_default())
         .current_dir(&folder.work)
+        .env("TMPDIR", &run_temp.tmp)
+        .env("TEMP", &run_temp.tmp)
+        .env("TMP", &run_temp.tmp)
         .process_group(0)
         .stdin(stdin);
     if let Some(gpu) = given.gpu {
@@ -832,6 +837,7 @@ pub async fn drive(
     ties: Ties<'_>,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
+    let node_root = folder.to_owned();
     let (root, task) = (folder.to_owned(), given.task);
     let opened = tokio::task::spawn_blocking(move || Folder::open(&root, task))
         .await
@@ -844,6 +850,37 @@ pub async fn drive(
             return Some(failed(Cause::Exit));
         }
     };
+    let owner = match Owner::for_run(given.run, given.goal, limits.wall) {
+        Ok(owner) => owner,
+        Err(error) => {
+            let line = error.to_string();
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+    };
+    let run_temp =
+        match tokio::task::spawn_blocking(move || prepare_run_temp(&node_root, &owner)).await {
+            Ok(Ok(temp)) => temp,
+            Ok(Err(error)) => {
+                let line = error.to_string();
+                note(&folder.log, &line);
+                return Some(Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                });
+            }
+            Err(error) => {
+                let line = format!("could not prepare run temp folder: {error}");
+                note(&folder.log, &line);
+                return Some(Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                });
+            }
+        };
     // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
     if let Some(asked) = given.secrets.iter().find(|h| h.file) {
         let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
@@ -873,7 +910,7 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        res = start(core, &folder, &given, tool, limits.disk, ties, port.as_ref()) => match res {
+        res = start(core, &folder, &run_temp, &given, tool, limits.disk, ties, port.as_ref()) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));

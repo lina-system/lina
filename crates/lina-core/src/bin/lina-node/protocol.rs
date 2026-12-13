@@ -61,6 +61,9 @@ pub struct Given {
     pub run: Uuid,
     pub claim: Uuid,
     pub task: Uuid,
+    /// The goal this run belongs to, used to label every object the run creates (lina#1035).
+    #[serde(default)]
+    pub goal: Option<Uuid>,
     pub tool: Option<String>,
     pub brief: String,
     pub worker: Option<lina_core::goals::worker::Worker>,
