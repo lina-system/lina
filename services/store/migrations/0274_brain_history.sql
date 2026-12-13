@@ -101,6 +101,7 @@ CREATE FUNCTION memory.track_refinement() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     target_page bigint;
+    newly_confirmed boolean := false;
 BEGIN
     IF TG_TABLE_NAME = 'pages' THEN
         INSERT INTO memory.refinement_heads AS h (page_id, compiled, initial_summary)
@@ -118,16 +119,26 @@ BEGIN
             ON CONFLICT (page_id) DO UPDATE SET tracked = h.tracked || excluded.tracked, generation = h.generation + 1;
         END IF;
     ELSE
+        IF TG_OP = 'UPDATE' THEN
+            newly_confirmed := NEW.grade <> 'owner' AND NEW.state IN ('current', 'contested')
+                AND OLD.grade = 'external' AND NOT OLD.confirmed
+                AND (NEW.grade <> 'external' OR NEW.confirmed);
+        END IF;
         SELECT p.page_id INTO target_page FROM memory.pages p
         WHERE p.slug = OLD.page_slug AND p.agent_id = '*' FOR UPDATE;
         IF FOUND THEN
             UPDATE memory.refinement_heads h SET generation = h.generation + 1,
-                tracked = CASE WHEN TG_OP = 'DELETE' THEN array_remove(h.tracked, OLD.line_id) ELSE h.tracked END
+                tracked = CASE
+                    WHEN TG_OP = 'DELETE' THEN array_remove(h.tracked, OLD.line_id)
+                    WHEN newly_confirmed AND NOT OLD.line_id = ANY(h.tracked) THEN h.tracked || OLD.line_id
+                    ELSE h.tracked
+                END
             WHERE h.page_id = target_page
                 AND (OLD.line_id = ANY(h.tracked)
                     OR OLD.line_id = ANY(h.initial_lines)
                     OR OLD.line_id = ANY(h.initial_contested_left)
-                    OR OLD.line_id = ANY(h.initial_contested_right));
+                    OR OLD.line_id = ANY(h.initial_contested_right)
+                    OR newly_confirmed);
             IF FOUND AND (TG_OP = 'DELETE' OR (OLD.grade = 'external' AND OLD.confirmed AND NOT NEW.confirmed)) THEN
                 PERFORM memory.stale_compiled(OLD.page_slug);
             END IF;

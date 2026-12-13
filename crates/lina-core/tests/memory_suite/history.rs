@@ -1911,3 +1911,111 @@ async fn reverting_an_intermediate_publication_after_upgrade_restores_a_resolved
     );
     assert!(found_second.is_empty());
 }
+
+#[tokio::test]
+async fn confirming_a_pre_upgrade_external_fact_publishes_and_reverts_only_that_fact() {
+    let (db, c) = crate::migrate::store_below("0274").await;
+    batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
+        SELECT memory.person_page('owner', false);
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+            ('a:ext', 'messages', 'a', 'user', 'outside', 'agent', 'External note', 'e', now()),
+            ('a:prior', 'agent', 'a', 'user', 'owner', 'agent', 'Owner prior note', 'p', now()),
+            ('a:confirm', 'agent', 'a', 'user', 'owner', 'agent', 'Owner confirms external note', 'c', now());");
+    let prior_id: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (page_slug, at, grade, text)
+            VALUES ('person:owner', current_date, 'agent', 'Existing pre-upgrade fact')
+            RETURNING line_id"
+    );
+    let ext_id: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (page_slug, at, grade, text)
+            VALUES ('person:owner', current_date, 'external', 'Pre-upgrade unconfirmed external fact')
+            RETURNING line_id"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id)
+            SELECT $1, message_id FROM talk.messages WHERE uid = 'a:prior'",
+        prior_id
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id)
+            SELECT $1, message_id FROM talk.messages WHERE uid = 'a:ext'",
+        ext_id
+    );
+    let confirm_msg: i64 = q1!(
+        c,
+        "SELECT message_id FROM talk.messages WHERE uid = 'a:confirm'"
+    );
+    db.migrate("lina");
+    let s = Store::connect(&db.app_dsn("lina"), 1).await.unwrap();
+    let root = tmp_dir("brain-upgrade-external-confirm");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(forge.head(BRAIN).await.unwrap(), None);
+
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.confirm_line($1, $2)", &[&ext_id, &confirm_msg]).await?;
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let pub_head = forge.head(BRAIN).await.unwrap().unwrap();
+    let files = forge.files(BRAIN, &pub_head, ".md").await.unwrap();
+    assert_eq!(files.len(), 1);
+    let body = String::from_utf8_lossy(&files[0].1);
+    assert!(body.contains("Pre-upgrade unconfirmed external fact"));
+    assert!(!body.contains("Existing pre-upgrade fact"));
+
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let undo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current'",
+                prior_id
+            ),
+            1
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'ended' AND end_reason = 'forge_revert'",
+                ext_id
+            ),
+            1
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let redo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current'",
+                prior_id
+            ),
+            1
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current'",
+                ext_id
+            ),
+            1
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&redo));
+    }
+}
