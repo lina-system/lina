@@ -73,7 +73,7 @@ describe("sign_in and profile", () => {
   it("refuses an item with a one-time code and registers nothing", async () => {
     const run = await Run.create("totp", start(), browser);
     await run.call({ action: "open", url: base });
-    await assert.rejects(run.call({ action: "sign_in", item: "bank" }), /one-time codes? .*not .*yet.*#169/i);
+    await assert.rejects(run.call({ action: "sign_in", item: "bank" }), /one-time codes are not served yet \(#169\)/);
     assert.match((await run.call({ action: "snapshot" })).text, /textbox "Password"/);
     await run.release();
   });

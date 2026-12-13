@@ -306,7 +306,7 @@ export class Run {
     const response = await fetch(`${this.start.control}/vault/${encodeURIComponent(name)}`);
     const item = (await response.json()) as VaultItem & { error?: string };
     if (!response.ok) throw new ToolError(item.error ?? `vault item ${name} answered ${response.status}`);
-    if (item.totp) throw new ToolError(`vault item ${name} needs a one-time code, which the host does not serve yet (#169)`);
+    if (item.totp) throw new ToolError(`vault item ${name} needs a one-time code: one-time codes are not served yet (#169)`);
     if (item.password !== "") this.#secrets.add(item.password);
     const page = this.#tab().page;
     await page.getByLabel(/user|e-?mail/i).fill(item.username);
