@@ -566,6 +566,38 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
 }
 
 #[tokio::test]
+async fn a_done_goal_item_carries_its_finish_in_the_declared_shape() {
+    let (_db, store, _m, core, goal, _conv) = trip("contract_goal_finish").await;
+    let lease = Duration::from_secs(600);
+    let tasks = plan_t(&store, goal, &["Book the train", "Book the hotel"]).await;
+    let m = sh! { &store, |tx| Ok(nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await?.unwrap()) };
+    queue_run(&store, tasks[0], None).await;
+    let c = claim_run(&store, m, &["codex"], &[], lease).await.unwrap();
+    let data = json!({"action": "add", "title": "Rail pass", "vault": "Travel", "fields": ["number"], "item": "internal-id"});
+    let kept = goals::Decision {
+        content: goals::Content::Data(&data),
+        origin: goals::Origin::Agent,
+        tier: Some(3),
+        todo: None,
+        message: None,
+        why: None,
+        turn: None,
+    };
+    sh! { &store, |tx| let end = End { cause: "exit", exit_code: Some(0), result: Some("done"), head: None }; assert!(goals::run_end(tx, c.run, c.claim, end).await? && goals::run_check(tx, c.run, Check::Proven).await?); Ok(()) };
+    sh! { &store, |tx| goals::plan_change(tx, goal, &[], &[(tasks[1], "not needed")]).await };
+    sh! { &store, |tx| goals::decision_add(tx, goal, kept).await };
+    seq! { eq! { item(&core, goal.0).await["goal"]["finish"] => Value::Null; } }
+    sh! { &store, |tx| { assert!(goals::goal_done(tx, goal, Some("Both are booked"), &[], &[]).await?); Ok(()) } };
+    let finish = item(&core, goal.0).await["goal"]["finish"].clone();
+    seq! { eq! {
+        finish["proven"] => json!([{"task": tasks[0].0, "n": 1, "title": "Book the train", "done_when": "Book the train is done"}]);
+        finish["not_proven"] => json!([]);
+        finish["result"] => "Both are booked";
+        finish["decisions"][0]["data"] => json!({"kind": "vault_write", "action": "add", "title": "Rail pass", "vault": "Travel", "fields": ["number"]});
+    } }
+}
+
+#[tokio::test]
 async fn each_agent_s_goal_shows_in_the_list_and_each_history_holds_only_its_own_talk() {
     let replies = vec![stream_reply("Alpha here."), stream_reply("Beta here.")];
     let (_db, store, _m, core) = setup_core("contract_two_agents", replies).await;

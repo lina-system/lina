@@ -941,6 +941,41 @@ export interface components {
                 message: string;
             };
         };
+        /** @description The core queued the task again after its node went quiet or its token was revoked. */
+        FinishNodeRecovery: {
+            /** @enum {string} */
+            kind: "node_quiet" | "node_revoked";
+            quiet_seconds?: number;
+            /** Format: uuid */
+            task: string;
+        };
+        /** @description The core's verdict on the person's words for a vault item that task `n` names. */
+        FinishSecretGrounds: {
+            item: string;
+            /** @enum {string} */
+            kind: "secret_grounds";
+            n: number;
+            /** @enum {string} */
+            verdict: "allowed" | "held";
+        };
+        FinishTask: {
+            done_when: string;
+            n: number;
+            /** Format: uuid */
+            task: string;
+            title: string;
+        };
+        /** @description The agent added, changed or archived a vault item. */
+        FinishVaultWrite: {
+            /** @enum {string} */
+            action: "add" | "change" | "archive";
+            fields?: string[];
+            /** @enum {string} */
+            kind: "vault_write";
+            restorable?: boolean;
+            title: string;
+            vault: string;
+        };
         ForgeBranch: {
             head: components["schemas"]["CommitId"];
             name: string;
@@ -982,6 +1017,21 @@ export interface components {
                 }[];
                 direction: string;
                 expected: string | null;
+                /** @description The finish of a done goal as data, null until the goal is done. `proven` lists each done task whose run the core proved, `not_proven` each done task whose run the goal's agent accepted; a task its sub-goal ended is in neither. `result` is the line the agent ended the goal with, null when the person ended it. `decisions` are the goal's decisions not made by the person. */
+                finish: {
+                    decisions: {
+                        /** @description What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied. */
+                        data: (components["schemas"]["FinishVaultWrite"] | components["schemas"]["FinishSecretGrounds"] | components["schemas"]["FinishNodeRecovery"] | null) | null;
+                        decision: number;
+                        /** @enum {string} */
+                        origin: "agent" | "default";
+                        sentence: string | null;
+                    }[];
+                    expected: string | null;
+                    not_proven: components["schemas"]["FinishTask"][];
+                    proven: components["schemas"]["FinishTask"][];
+                    result: string | null;
+                } | null;
                 /**
                  * @description Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task's last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person's own date, in the time zone of their LINA agent or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.
                  * @enum {string|null}

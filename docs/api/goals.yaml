@@ -534,7 +534,7 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [purpose, area, direction, expected, decided, decisions, tasks_verified, tasks_planned, waits, since, nowLine, workers, flag]
+          required: [purpose, area, direction, expected, decided, decisions, finish, tasks_verified, tasks_planned, waits, since, nowLine, workers, flag]
           properties:
             purpose: { type: string, nullable: true }
             area: { type: string, nullable: true }
@@ -575,6 +575,31 @@ components:
                   held_todo: { type: string, format: uuid, description: 'The original question has not been shown. Reveal this entry only when the person opens it.' }
                   origin: { type: string, enum: [person, agent, default] }
                   tier: { type: integer, nullable: true, enum: [1, 2, 3, null] }
+            finish:
+              description: The finish of a done goal as data, null until the goal is done. `proven` lists each done task whose run the core proved, `not_proven` each done task whose run the goal's agent accepted; a task its sub-goal ended is in neither. `result` is the line the agent ended the goal with, null when the person ended it. `decisions` are the goal's decisions not made by the person.
+              type: object
+              nullable: true
+              additionalProperties: false
+              required: [proven, not_proven, expected, result, decisions]
+              properties:
+                proven: { type: array, items: { $ref: '#/components/schemas/FinishTask' } }
+                not_proven: { type: array, items: { $ref: '#/components/schemas/FinishTask' } }
+                expected: { type: string, nullable: true }
+                result: { type: string, nullable: true }
+                decisions:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [decision, sentence, data, origin]
+                    properties:
+                      decision: { type: integer }
+                      sentence: { type: string, nullable: true }
+                      data:
+                        description: What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied.
+                        nullable: true
+                        oneOf: [{ $ref: '#/components/schemas/FinishVaultWrite' }, { $ref: '#/components/schemas/FinishSecretGrounds' }, { $ref: '#/components/schemas/FinishNodeRecovery' }, { enum: [null] }]
+                      origin: { type: string, enum: [agent, default] }
             tasks_verified: { type: integer, nullable: true }
             tasks_planned: { type: integer, nullable: true }
             spend:
@@ -622,6 +647,46 @@ components:
               nullable: true
               enum: [limit, stopped, stuck, overdue, check_left, null]
               description: 'Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task''s last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person''s own date, in the time zone of their LINA agent or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.'
+    FinishVaultWrite:
+      description: The agent added, changed or archived a vault item.
+      type: object
+      additionalProperties: false
+      required: [kind, action, title, vault]
+      properties:
+        kind: { type: string, enum: [vault_write] }
+        action: { type: string, enum: [add, change, archive] }
+        title: { type: string }
+        fields: { type: array, items: { type: string } }
+        vault: { type: string }
+        restorable: { type: boolean }
+    FinishSecretGrounds:
+      description: The core's verdict on the person's words for a vault item that task `n` names.
+      type: object
+      additionalProperties: false
+      required: [kind, n, item, verdict]
+      properties:
+        kind: { type: string, enum: [secret_grounds] }
+        n: { type: integer }
+        item: { type: string }
+        verdict: { type: string, enum: [allowed, held] }
+    FinishNodeRecovery:
+      description: The core queued the task again after its node went quiet or its token was revoked.
+      type: object
+      additionalProperties: false
+      required: [kind, task]
+      properties:
+        kind: { type: string, enum: [node_quiet, node_revoked] }
+        task: { type: string, format: uuid }
+        quiet_seconds: { type: integer }
+    FinishTask:
+      type: object
+      additionalProperties: false
+      required: [task, n, title, done_when]
+      properties:
+        task: { type: string, format: uuid }
+        n: { type: integer }
+        title: { type: string }
+        done_when: { type: string }
     TaskItem:
       type: object
       additionalProperties: false
