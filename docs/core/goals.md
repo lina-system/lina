@@ -139,7 +139,9 @@ A to-do has two fields besides its keeper, the agent that asked (lina#60). Both 
 - **An unknown outcome off the floor** asks nobody. What the core settled or left unknown without asking is one `permissions.decisions` row of the kind `act` ([permissions.md](permissions.md#decision-rows)).
 - **Events.** Every write of a row appends one `goals` event of the kind `act` with the act's id.
 
-No route calls `act_begin` yet. The host tool `lina_act`, the draft on the approval card and the progress file are tracked in #165 with #163, #111 and #572.
+- **An outward act on the approval floor** (`goals/outward.rs`, lina#572) is declared with `goals::outward_begin`, which calls `act_begin` with Permissions' answer in the same transaction. Its kind is one of the kinds Permissions lists ([permissions.md](permissions.md#outward-acts-of-a-run)), so a kind off the list cannot be declared this way. A new act, or one that `failed`, opens its own approval card: a to-do of the goal with `once_key` `outward:<run>:<claim>:<key>` that shows the act's content with its secrets masked. Nothing is recorded while the card waits, and asking again opens no second card. Once the person approves, the next `outward_begin` of the same act under the same claim spends the approval and writes `started` in one transaction; an error rolls back both. Another content is another key with its own card, a new claim asks again, and an act that `failed` needs a new approval. A refusal cancels the run while it still holds that claim, so no automatic retry follows, and records nothing.
+
+The host tool that lets a run declare an act, and the progress file, are tracked in #165 with #163 and #111.
 
 ## Run verification (`RESULT.md`)
 

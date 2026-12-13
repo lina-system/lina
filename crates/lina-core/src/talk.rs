@@ -191,6 +191,18 @@ pub(crate) fn pointed(
     );
 }
 
+/// The owner's own messages among `ids` whose text holds `holding`, case ignored: their id and text.
+pub(crate) async fn owner_words(
+    tx: &Transaction<'_>,
+    ids: &[i64],
+    holding: &str,
+) -> Result<Vec<(i64, String)>, StoreError> {
+    let q = "SELECT message_id, content FROM talk.messages
+        WHERE message_id = ANY($1) AND role = 'user' AND speaker = 'owner' AND strpos(lower(content), lower($2)) > 0";
+    let rows = tx.query(q, &[&ids, &holding]).await?;
+    Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+}
+
 pub(crate) async fn agent(
     tx: &Transaction<'_>,
     agent: &AgentId,

@@ -291,9 +291,6 @@ pub async fn answered(
     made: SystemTime,
     answer: &str,
 ) -> Result<(), StoreError> {
-    if crate::permissions::outward::is_act(once_key) {
-        return crate::permissions::outward::answered(tx, once_key, made, answer).await;
-    }
     if let Some(Key::Question {
         conversation,
         content_version,

@@ -4,34 +4,15 @@
 //! of its own, not inside another word like `email` for `mail`. Words that say not to use it (`don't use mail`,
 //! `mail 쓰지 마`) hold the task, however it was allowed before. An earlier use of the item, by this goal or any
 //! other, is not a ground. Archiving or deleting the item after those words withdraws them. Without a ground only
-//! that task waits: nothing is read from the vault, no card opens, and the goal's other tasks go on. Each verdict is
-//! a decision row of the goal that names the task, the item and a fixed reason.
+//! that task waits: nothing is read from the vault, no card opens, and the goal's other tasks go on. Goals reads the
+//! words and records each verdict (crate::goals::run_queue); this says what they come to.
 
-use serde_json::{Value, json};
-use tokio_postgres::types::Json;
-use uuid::Uuid;
+use std::time::SystemTime;
 
-use super::Entry;
-use crate::goals::{self, Content, GoalId, Origin, TaskId};
-use crate::store::{self, AgentId, StoreError, Transaction};
+use crate::store::{StoreError, Transaction};
 
-/// A task that would be queued now and names vault items.
-const TASK: &str = "SELECT t.n, t.secrets, g.goal_id, g.agent FROM goals.tasks t JOIN goals.goals g USING (goal_id)
-    WHERE t.task_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
-      AND jsonb_array_length(t.secrets) > 0
-      AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id
-                      AND r.state IN ('queued', 'running', 'checking', 'unverified'))";
-/// The person's words on the goal that hold the item's title, newest first, read in the goal agent's scope, and
-/// whether the item was archived or deleted after each. [`named`] tells which of them name the item.
-const WORDS: &str = "SELECT d.decision_id, m.content, EXISTS (SELECT FROM permissions.secret_uses u
-        WHERE u.title = $2 AND u.action IN ('archive', 'delete') AND u.at > d.at)
-    FROM goals.decisions d JOIN talk.messages m ON m.message_id = d.message_id
-    WHERE d.goal_id = $1 AND d.origin = 'person' AND m.role = 'user' AND m.speaker = 'owner'
-      AND strpos(lower(m.content), lower($2)) > 0
-    ORDER BY d.decision_id DESC";
-const LAST: &str = "SELECT data -> 'secret_grounds' FROM goals.decisions
-    WHERE goal_id = $1 AND data #>> '{secret_grounds,task}' = $2::int::text AND data #>> '{secret_grounds,item}' = $3
-    ORDER BY decision_id DESC LIMIT 1";
+/// When the item was last archived or deleted through LINA.
+const WITHDRAWN_AT: &str = "SELECT max(at) FROM permissions.secret_uses WHERE title = $1 AND action IN ('archive', 'delete')";
 
 pub const ALLOWED: &str = "the person's words on this goal name this vault item";
 pub const NO_WORDS: &str =
@@ -39,60 +20,59 @@ pub const NO_WORDS: &str =
 pub const WITHDRAWN: &str = "held before it runs: this vault item was archived or deleted after the person's words named it";
 pub const REFUSED: &str = "held before it runs: the person's latest words on this goal that name this vault item say not to use it";
 
-/// Whether the task's run may be queued now. A task with no vault item, or that would not be queued anyway, is clear.
-pub(crate) async fn clear(tx: &Transaction<'_>, task: TaskId) -> Result<bool, StoreError> {
-    let Some(row) = tx.query_opt(TASK, &[&task.0]).await? else {
-        return Ok(true);
-    };
-    let (n, entries, goal, agent): (i32, Json<Vec<Entry>>, Uuid, String) =
-        (row.get(0), row.get(1), row.get(2), row.get(3));
-    let (goal, agent) = (GoalId(goal), AgentId::new(agent));
-    let mut items: Vec<&str> = entries.0.iter().map(|e| e.item.as_str()).collect();
-    items.sort_unstable();
-    items.dedup();
-    let mut clear = true;
-    for item in items {
-        let rows = store::within(tx, &agent, async || {
-            Ok::<_, StoreError>(tx.query(WORDS, &[&goal.0, &item]).await?)
-        })
-        .await?;
-        let latest = rows.iter().find_map(|r| {
-            named(r.get(1), item).map(|said| (r.get::<_, i64>(0), said, r.get::<_, bool>(2)))
-        });
-        let held =
-            |why, id| json!({"task": n, "item": item, "verdict": "held", "why": why, "words": id});
-        let verdict = match latest {
-            Some((id, Said::Use, false)) => {
-                json!({"task": n, "item": item, "verdict": "allowed", "why": ALLOWED, "words": id})
-            }
-            Some((id, Said::Use, true)) => held(WITHDRAWN, id),
-            Some((id, Said::Refuse, _)) => held(REFUSED, id),
-            None => json!({"task": n, "item": item, "verdict": "held", "why": NO_WORDS}),
-        };
-        clear &= verdict["verdict"] == "allowed";
-        record(tx, goal, n, item, verdict).await?;
-    }
-    Ok(clear)
+/// A decision of the person on the goal and the text of the message they said it in.
+#[derive(Clone, Copy, Debug)]
+pub struct Words<'a> {
+    pub decision: i64,
+    pub text: &'a str,
+    pub at: SystemTime,
 }
 
-/// Writes the verdict unless it is the one already standing for this task and item.
-async fn record(
-    tx: &Transaction<'_>,
-    goal: GoalId,
-    n: i32,
+/// What the person's words come to for one item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    /// The run may take the item, on these words.
+    Allowed { words: i64 },
+    /// The task waits, for this fixed reason, and on these words when some name the item.
+    Held {
+        why: &'static str,
+        words: Option<i64>,
+    },
+}
+
+/// The ground for `item` from the person's words on the goal, newest first, and when the item was last archived or
+/// deleted through LINA. Only the latest words that name the item count.
+pub fn ground(
     item: &str,
-    verdict: Value,
-) -> Result<(), StoreError> {
-    let last: Option<Value> = tx
-        .query_opt(LAST, &[&goal.0, &n, &item])
-        .await?
-        .map(|r| r.get(0));
-    if last.as_ref() == Some(&verdict) {
-        return Ok(());
+    words: impl IntoIterator<Item = Words<'_>>,
+    withdrawn: Option<SystemTime>,
+) -> Ground {
+    let latest = words
+        .into_iter()
+        .find_map(|w| named(w.text, item).map(|said| (w, said)));
+    match latest {
+        None => Ground::Held {
+            why: NO_WORDS,
+            words: None,
+        },
+        Some((w, Said::Refuse)) => Ground::Held {
+            why: REFUSED,
+            words: Some(w.decision),
+        },
+        Some((w, Said::Use)) if withdrawn.is_some_and(|at| at > w.at) => Ground::Held {
+            why: WITHDRAWN,
+            words: Some(w.decision),
+        },
+        Some((w, Said::Use)) => Ground::Allowed { words: w.decision },
     }
-    let data = json!({"secret_grounds": verdict});
-    let row = crate::tools::decision(Content::Data(&data), Origin::Agent, None, None, None);
-    goals::decision_add(tx, goal, row).await
+}
+
+/// When the item titled `title` was last archived or deleted through LINA, which withdraws the words before it.
+pub async fn withdrawn_at(
+    tx: &Transaction<'_>,
+    title: &str,
+) -> Result<Option<SystemTime>, StoreError> {
+    Ok(tx.query_one(WITHDRAWN_AT, &[&title]).await?.get(0))
 }
 
 /// What a message of the person says of an item it names.
@@ -200,7 +180,9 @@ fn named(text: &str, item: &str) -> Option<Said> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Said, named};
+    use std::time::{Duration, SystemTime};
+
+    use super::{Ground, NO_WORDS, REFUSED, Said, WITHDRAWN, Words, ground, named};
 
     #[test]
     fn the_item_inside_another_word_is_not_named() {
@@ -266,6 +248,46 @@ mod tests {
         ] {
             assert_eq!(named(text, "mail"), Some(Said::Refuse), "{text}");
         }
+    }
+
+    #[test]
+    fn only_the_latest_words_that_name_the_item_decide_and_a_later_archive_withdraws_them() {
+        let at = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        let w = |decision, text, s| Words {
+            decision,
+            text,
+            at: at(s),
+        };
+        let newest_first = [
+            w(3, "Forward it to my gmail", 30),
+            w(2, "Don't use mail", 20),
+            w(1, "Use mail", 10),
+        ];
+        let refused = Ground::Held {
+            why: REFUSED,
+            words: Some(2),
+        };
+        assert_eq!(ground("mail", newest_first, None), refused);
+        let again = [w(4, "mail로 로그인해", 40), w(2, "Don't use mail", 20)];
+        assert_eq!(ground("mail", again, None), Ground::Allowed { words: 4 });
+        assert_eq!(
+            ground("mail", again, Some(at(50))),
+            Ground::Held {
+                why: WITHDRAWN,
+                words: Some(4)
+            }
+        );
+        assert_eq!(
+            ground("mail", again, Some(at(35))),
+            Ground::Allowed { words: 4 }
+        );
+        assert_eq!(
+            ground("mail", [w(5, "Check my email", 60)], None),
+            Ground::Held {
+                why: NO_WORDS,
+                words: None
+            }
+        );
     }
 
     #[test]

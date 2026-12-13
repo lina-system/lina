@@ -1,19 +1,15 @@
-//! The core's one question before a run's outward act (lina#572). An act on the approval floor runs only after the
-//! person approves it on its own card, and each approval lets it run once, under the claim and the act key it was asked
-//! for. A brief, an answer to another question and a kind off the list never stand for that approval.
+//! What Permissions says of a run's outward act (lina#572). An act on the approval floor runs only after the person
+//! approves it on its own card, and each approval lets it run once, under the claim and the act key it was asked for.
+//! A brief, a summary, an answer to another question and a kind off the list never stand for that approval. The card
+//! itself is a to-do of the goal, which Goals opens and closes (crate::goals::outward_begin).
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::events;
-use crate::goals::{
-    self, Claim, EndedBy, GoalId, NewTodo, OpenedBy, RunId, TaskId, TodoId, session,
-};
 use crate::permissions::ask::grant;
-use crate::permissions::ask::todo::{APPROVE, REJECT, content_version};
-use crate::permissions::floor;
-use crate::store::{self, AgentId, StoreError, Transaction};
-use crate::talk::point;
+use crate::permissions::ask::todo::content_version;
+use crate::permissions::{floor, redact};
+use crate::store::{AgentId, StoreError, Transaction};
 
 /// An outward act a run may ask about: one of [`KINDS`], so a kind off the list cannot be named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,49 +72,77 @@ impl Kind {
     }
 }
 
-pub struct Asked<'a> {
-    pub run: RunId,
-    pub claim: Claim,
+/// The card of one act under one claim: what it asks, the draft it shows, and what the person's approval is held to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
     pub kind: Kind,
-    /// The act's key as the record of outward acts makes it (lina#165), never made again here.
-    pub key: &'a str,
-    /// The act as it will go out, checked and made safe to show by the record of outward acts (lina#165) from the
-    /// input the run acts on. The card shows it, and the approval holds only for this draft.
-    pub draft: &'a Value,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Answer {
-    /// The act may run once. `floor` says whether it is on the approval floor, apart from who answered.
-    Go { floor: bool },
-    /// The act waits for the person's answer on this card.
-    Wait { todo: TodoId },
+    /// The to-do's once key: the run, the claim and the act key, so an approval holds for nothing else.
+    pub once: String,
+    pub what: String,
+    /// The act's content as it will go out, with every secret it holds masked.
+    pub draft: Value,
+    /// The draft's digest, which the approval and the open card are held to.
+    pub digest: String,
 }
 
 /// What a refused run's cause says, in the goal session's next digest.
 pub const REFUSED: &str = "refused by the person on its card";
+pub const WHY: &str = "The run waits for this answer before it acts.";
 const PREFIX: &str = "outward:";
-const WHY: &str = "The run waits for this answer before it acts.";
 
-const RUN: &str = "SELECT t.task_id, t.n, g.goal_id, g.agent, g.conversation_id
-    FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
-    WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' FOR UPDATE OF r";
-/// The act's open card, when it shows this draft; a card of another draft is closed by [`ask`] and asked again.
-const OPEN: &str = "SELECT todo_id FROM goals.todos
-    WHERE once_key = $1 AND state = 'open' AND approval #>> '{data,digest}' = $2";
-const STALE: &str = "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND state = 'open'";
-const CLOSED: &str = "SELECT w.what, w.approval #>> '{data,digest}', g.agent, g.conversation_id
-    FROM goals.todos w JOIN goals.goals g USING (goal_id)
-    WHERE w.once_key = $1 AND w.created_at = $2 AND w.state = 'done'";
+impl Card {
+    /// `key` is the act's key as the record of outward acts makes it from the whole content (lina#165), so a content
+    /// that changes or loses a field is another act with another card. The words name the task by its number and the
+    /// kind alone: a title or a summary is text the run or the session wrote.
+    pub fn new(run: Uuid, claim: Uuid, n: i32, kind: Kind, key: &str, content: &Value) -> Card {
+        let draft = draft(content);
+        Card {
+            kind,
+            once: format!("{PREFIX}{run}:{claim}:{key}"),
+            what: format!("Task {n} asks to {}.", kind.does),
+            digest: content_version(kind.code, &draft),
+            draft,
+        }
+    }
 
-fn once_key(run: RunId, claim: Claim, key: &str) -> String {
-    format!("{PREFIX}{}:{}:{key}", run.0, claim.0)
+    /// What the card carries for the person: the act's kind and the draft it would send.
+    pub fn approval(&self, run: Uuid, n: i32) -> Value {
+        let data = json!({"run": run, "task": n, "draft": self.draft, "digest": self.digest});
+        let code = self.kind.code;
+        json!({"target": code, "code": code, "data": data})
+    }
+
+    /// Spends the person's approval of this card, once. `Some(floor)` when it was there: whether the act is on the
+    /// approval floor, apart from who answered.
+    pub async fn spend(
+        &self,
+        tx: &Transaction<'_>,
+        conversation: Uuid,
+    ) -> Result<Option<bool>, StoreError> {
+        let summary = granted(&self.what, &self.digest);
+        let spent = grant::take(tx, conversation, &self.once, &summary).await?;
+        Ok(spent.then(|| floor::ground(self.kind.code).is_some()))
+    }
 }
 
-/// The card's words name the task by its number and the kind alone: a title, a summary or a draft is text the run or
-/// the session wrote, and showing the act's target is the record of outward acts' (lina#165).
-fn what(n: i32, kind: Kind) -> String {
-    format!("Task {n} asks to {}.", kind.does)
+/// The act's content with each string masked as a stored record is, keys included, so the card shows no secret the
+/// run would send. A content that masking leaves as no JSON is shown as its masked text.
+pub fn draft(content: &Value) -> Value {
+    fn masked(value: &Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(redact::stored(text)),
+            Value::Array(items) => Value::Array(items.iter().map(masked).collect()),
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(k, v)| (redact::stored(k), masked(v)))
+                    .collect::<Map<_, _>>(),
+            ),
+            other => other.clone(),
+        }
+    }
+    // A field named like a secret (`"password": "hunter2"`) is masked by its name, which the text of the whole holds.
+    let whole = redact::stored(&masked(content).to_string());
+    serde_json::from_str(&whole).unwrap_or(Value::String(whole))
 }
 
 /// What a grant holds the approval to: the card's words and the draft it showed, by digest, so a changed draft finds
@@ -127,117 +151,69 @@ fn granted(what: &str, digest: &str) -> String {
     format!("{what} {digest}")
 }
 
-/// Asks the core whether the act may run now. `None` when the run is not running under this claim.
-pub async fn ask(tx: &Transaction<'_>, asked: Asked<'_>) -> Result<Option<Answer>, StoreError> {
-    tx.execute(events::LOCK, &[]).await?;
-    let Some(row) = tx.query_opt(RUN, &[&asked.run.0, &asked.claim.0]).await? else {
-        return Ok(None);
-    };
-    let (task, n, goal, agent, conversation) = (
-        TaskId(row.get(0)),
-        row.get::<_, i32>(1),
-        GoalId(row.get(2)),
-        AgentId::new(row.get::<_, String>(3)),
-        row.get(4),
-    );
-    // The grant the person's approval wrote, like the card and its pointer, is a row of the goal's agent, which only
-    // that agent's scope reads. The agent is the one of the run that holds this claim, never one the caller names, and
-    // the caller's scope comes back before the transaction goes on.
-    let decided = store::within(tx, &agent, async || {
-        decide(tx, &asked, task, n, goal, &agent, conversation).await
-    });
-    Ok(Some(decided.await?))
-}
-
-async fn decide(
+/// The person approved an act's card: the act may run once under the claim the card was asked for. `what` and `digest`
+/// are the closed card's.
+pub async fn approve(
     tx: &Transaction<'_>,
-    asked: &Asked<'_>,
-    task: TaskId,
-    n: i32,
-    goal: GoalId,
     agent: &AgentId,
     conversation: Uuid,
-) -> Result<Answer, StoreError> {
-    let once = once_key(asked.run, asked.claim, asked.key);
-    let what = what(n, asked.kind);
-    let digest = content_version(asked.kind.code, asked.draft);
-    if grant::take(tx, conversation, &once, &granted(&what, &digest)).await? {
-        let floor = floor::ground(asked.kind.code).is_some();
-        return Ok(Answer::Go { floor });
-    }
-    if let Some(open) = tx.query_opt(OPEN, &[&once, &digest]).await? {
-        return Ok(Answer::Wait {
-            todo: TodoId(open.get(0)),
-        });
-    }
-    for stale in tx.query(STALE, &[&once]).await? {
-        goals::todo_close(tx, TodoId(stale.get(0)), None, EndedBy::Core, None).await?;
-    }
-    let options = [APPROVE.to_owned(), REJECT.to_owned()];
-    let new = NewTodo {
-        goal: Some(goal),
-        task: Some(task),
-        what: &what,
-        why: WHY,
-        recommend: "",
-        material: "",
-        once_key: Some(&once),
-        options: &options,
-        due: None,
-        judgement: true,
-        held: false,
-        opened_by: OpenedBy::Agent,
-    };
-    let todo = goals::todo_open(tx, agent, new)
-        .await?
-        .expect("under the lock no card of this act is open");
-    let code = asked.kind.code;
-    let data = json!({"run": asked.run.0, "task": n, "draft": asked.draft, "digest": digest});
-    let approval = json!({"target": code, "code": code, "data": data});
-    goals::todo_approval(tx, todo, &approval).await?;
-    if let Some(chat) = session::chat(tx, agent).await? {
-        point::card(tx, chat, todo.0).await?;
-    }
-    Ok(Answer::Wait { todo })
-}
-
-/// The person's answer on an act's card, in the transaction that ends it: `approve` grants that act once under the
-/// claim it was asked for, and `reject` cancels the run while it still holds that claim, whose cause the goal session
-/// reads in its next digest. A late answer on the card of a claim that ended moves no later claim or run.
-pub(crate) async fn answered(
-    tx: &Transaction<'_>,
-    once_key: &str,
-    made: std::time::SystemTime,
-    answer: &str,
+    once: &str,
+    what: &str,
+    digest: &str,
 ) -> Result<(), StoreError> {
-    let mut parts = once_key.strip_prefix(PREFIX).unwrap_or_default().split(':');
-    let (Some(Ok(run)), Some(Ok(claim))) = (
-        parts.next().map(str::parse::<Uuid>),
-        parts.next().map(str::parse::<Uuid>),
-    ) else {
-        return Ok(());
-    };
-    let (run, claim) = (RunId(run), Claim(claim));
-    match answer {
-        APPROVE => {
-            let row = tx.query_one(CLOSED, &[&once_key, &made]).await?;
-            let (what, digest, agent): (String, String, String) =
-                (row.get(0), row.get(1), row.get(2));
-            let agent = AgentId::new(agent);
-            grant::grant(tx, &agent, row.get(3), once_key, &granted(&what, &digest)).await
-        }
-        REJECT => goals::run_refused(tx, run, claim, REFUSED).await.map(drop),
-        _ => Ok(()),
-    }
+    grant::grant(tx, agent, conversation, once, &granted(what, digest)).await
 }
 
-pub(crate) fn is_act(once_key: &str) -> bool {
-    once_key.starts_with(PREFIX)
+/// The run and the claim an act's card was asked under, from its once key; `None` for any other to-do.
+pub fn asked_under(once_key: &str) -> Option<(Uuid, Uuid)> {
+    let mut parts = once_key.strip_prefix(PREFIX)?.split(':');
+    let run = parts.next()?.parse().ok()?;
+    let claim = parts.next()?.parse().ok()?;
+    Some((run, claim))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_draft_shows_no_secret_the_act_would_send() {
+        let content = json!({"to": "a@example.com", "body": {"text": "Hi", "password": "hunter2"},
+            "auth": {"accessToken": "abc123xyz"}});
+        let shown = draft(&content).to_string();
+        assert!(
+            !shown.contains("hunter2") && !shown.contains("abc123xyz"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("a@example.com") && shown.contains("Hi"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_card_is_held_to_its_run_claim_and_whole_content() {
+        let (run, claim, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let kind = Kind::parse("mail_send").unwrap();
+        let a = Card::new(run, claim, 1, kind, "k1", &json!({"to": "a@example.com"}));
+        assert_eq!(asked_under(&a.once), Some((run, claim)));
+        assert_ne!(
+            a.once,
+            Card::new(run, other, 1, kind, "k1", &json!({"to": "a@example.com"})).once
+        );
+        assert_ne!(
+            a.once,
+            Card::new(run, claim, 1, kind, "k2", &json!({"to": "a@example.com"})).once
+        );
+        assert_ne!(
+            a.digest,
+            Card::new(run, claim, 1, kind, "k1", &json!({"to": "b@example.com"})).digest
+        );
+        assert_eq!(
+            asked_under("act:00000000-0000-0000-0000-000000000000"),
+            None
+        );
+    }
 
     #[test]
     fn every_kind_is_on_the_floor_and_a_kind_off_the_list_is_none() {

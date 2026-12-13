@@ -2,10 +2,8 @@ use std::time::{Duration, SystemTime};
 
 use crate::common::*;
 use lina_core::goals::Answer as Answering;
-use lina_core::permissions::outward::{self, Answer, Asked, Kind};
-
-const KEY: &str = "5f2c0d8f0b1e4a7c9d3e6f1a2b4c8d0e5f7a9b1c3d5e7f9a0b2c4d6e8f0a1b3c";
-const OTHER_KEY: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9";
+use lina_core::goals::{Begun, Outcome, OutwardAct, Reported};
+use lina_core::permissions::outward::{self, Kind};
 
 fn send() -> Kind {
     Kind::parse("message_send").unwrap()
@@ -13,6 +11,10 @@ fn send() -> Kind {
 
 fn draft() -> Value {
     json!({"to": "the vendor's sales channel", "text": "We take the blue chairs."})
+}
+
+fn red() -> Value {
+    json!({"to": "the vendor's sales channel", "text": "We take the red chairs."})
 }
 
 async fn running(s: &Store, task: TaskId, brief: &str) -> (MachineId, RunId, Claim) {
@@ -40,22 +42,40 @@ async fn claim(s: &Store, machine: MachineId) -> (RunId, Claim) {
     (c.run, c.claim)
 }
 
-async fn ask(s: &Store, run: RunId, claim: Claim, key: &str, draft: &Value) -> Option<Answer> {
-    let asked = Asked {
-        run,
-        claim,
+/// The run declares the act of sending `content`, which asks Permissions in the same transaction.
+async fn begin(s: &Store, run: RunId, claim: Claim, content: &Value) -> Option<(String, Begun)> {
+    let act = OutwardAct {
         kind: send(),
-        key,
-        draft,
+        summary: "Tell the vendor which chairs",
+        content,
     };
-    shared(s, async |tx| outward::ask(tx, asked).await).await
+    shared(s, async |tx| {
+        goals::outward_begin(tx, run, claim, act).await
+    })
+    .await
 }
 
-fn card(a: Option<Answer>) -> Uuid {
+async fn ask(s: &Store, run: RunId, claim: Claim, content: &Value) -> Option<Begun> {
+    begin(s, run, claim, content).await.map(|(_, begun)| begun)
+}
+
+fn card(a: Option<Begun>) -> Uuid {
     match a {
-        Some(Answer::Wait { todo }) => todo.0,
+        Some(Begun::Wait { todo }) => todo.0,
         other => panic!("the act did not wait on a card: {other:?}"),
     }
+}
+
+async fn acts(s: &Store, task: TaskId) -> Vec<(String, bool)> {
+    let sql = "SELECT state, floor FROM goals.acts WHERE task_id = $1 ORDER BY created_at";
+    let rows = query(s, sql, &[&task.0]).await;
+    rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+}
+
+/// The approvals of outward acts spent so far, which only the goal agent's scope reads.
+async fn spent(s: &Store) -> i64 {
+    let sql = "SELECT count(*) FROM permissions.call_grants WHERE content_version LIKE 'outward:%' AND used_at IS NOT NULL";
+    sq1(s, "alpha", sql, &[]).await
 }
 
 async fn approve(s: &Store, todo: Uuid, option: &str) {
@@ -77,7 +97,7 @@ async fn an_act_waits_on_its_own_card_and_one_approval_lets_it_run_once() {
     let (goal, _, task) = one_task(&s).await;
     let (_, run, claim) = running(&s, task, "Tell the vendor.").await;
 
-    let first = card(ask(&s, run, claim, KEY, &draft()).await);
+    let first = card(ask(&s, run, claim, &draft()).await);
     let sql = "SELECT what, options, recommend, judgement, auto_at IS NULL, approval #>> '{code}', approval #> '{data,draft}', task_id, goal_id FROM goals.todos WHERE todo_id = $1";
     let row = &query(&s, sql, &[&first]).await[0];
     assert_eq!(row.get::<_, String>(0), "Task 1 asks to send a message.");
@@ -91,23 +111,28 @@ async fn an_act_waits_on_its_own_card_and_one_approval_lets_it_run_once() {
         (task.0, goal.0)
     );
 
-    let again = card(ask(&s, run, claim, KEY, &draft()).await);
+    let again = card(ask(&s, run, claim, &draft()).await);
     assert_eq!(
         (again, open_cards(&s).await),
         (first, 1),
         "asking again opens no second card"
     );
 
+    assert!(
+        acts(&s, task).await.is_empty(),
+        "a waiting act is not recorded"
+    );
+
     approve(&s, first, "approve").await;
+    assert_eq!(ask(&s, run, claim, &draft()).await, Some(Begun::Go));
+    assert_eq!(acts(&s, task).await, [("started".to_owned(), true)]);
+    assert_eq!(spent(&s).await, 1);
     assert_eq!(
-        ask(&s, run, claim, KEY, &draft()).await,
-        Some(Answer::Go { floor: true })
+        ask(&s, run, claim, &draft()).await,
+        Some(Begun::OutcomeUnknown),
+        "a used approval lets the act go out no second time"
     );
-    let next = card(ask(&s, run, claim, KEY, &draft()).await);
-    assert_ne!(
-        next, first,
-        "a used approval lets the act run no second time"
-    );
+    assert_eq!((open_cards(&s).await, spent(&s).await), (0, 1));
 }
 
 #[tokio::test]
@@ -115,16 +140,17 @@ async fn an_approval_holds_for_its_draft_key_and_claim_alone() {
     let (_db, s) = store("outward_bound").await;
     let (_, _, task) = one_task(&s).await;
     let (machine, run, first) = running(&s, task, "Tell the vendor.").await;
-    let todo = card(ask(&s, run, first, KEY, &draft()).await);
+    let todo = card(ask(&s, run, first, &draft()).await);
     approve(&s, todo, "approve").await;
 
-    let changed = json!({"to": "the vendor's sales channel", "text": "We take the red chairs."});
-    card(ask(&s, run, first, KEY, &changed).await);
-    card(ask(&s, run, first, OTHER_KEY, &draft()).await);
-    assert_eq!(
-        ask(&s, run, Claim(Uuid::new_v4()), KEY, &draft()).await,
-        None
+    let changed = card(ask(&s, run, first, &red()).await);
+    assert_ne!(
+        changed, todo,
+        "another content is another act with its own card"
     );
+    let short = json!({"to": "the vendor's sales channel"});
+    card(ask(&s, run, first, &short).await);
+    assert_eq!(ask(&s, run, Claim(Uuid::new_v4()), &draft()).await, None);
 
     // The same run queued again and claimed under a new claim does not take the earlier claim's approval.
     let until = SystemTime::now();
@@ -138,8 +164,8 @@ async fn an_approval_holds_for_its_draft_key_and_claim_alone() {
     let (again, second) = claim(&s, machine).await;
     assert_eq!(again, run);
     assert_ne!(second, first);
-    card(ask(&s, run, second, KEY, &draft()).await);
-    assert_eq!(ask(&s, run, first, KEY, &draft()).await, None);
+    card(ask(&s, run, second, &draft()).await);
+    assert_eq!(ask(&s, run, first, &draft()).await, None);
 }
 
 #[tokio::test]
@@ -157,7 +183,7 @@ async fn words_of_a_brief_or_an_answer_to_another_question_never_approve_an_act(
     let other = open_todo(&s, "alpha", asked).await;
     approve(&s, other.0, "approve").await;
 
-    card(ask(&s, run, claim, KEY, &draft()).await);
+    card(ask(&s, run, claim, &draft()).await);
     assert_eq!(open_cards(&s).await, 1);
 }
 
@@ -166,7 +192,7 @@ async fn a_refusal_cancels_the_run_and_the_goal_session_reads_why_in_its_next_di
     let (db, s) = store("outward_refused").await;
     let (_, _, task) = one_task(&s).await;
     let (_, run, claim) = running(&s, task, "Tell the vendor.").await;
-    let todo = card(ask(&s, run, claim, KEY, &draft()).await);
+    let todo = card(ask(&s, run, claim, &draft()).await);
 
     let m = keyed(vec![("goal", text("The vendor is not told."))]);
     let core = driver(&db, &m);
@@ -187,7 +213,11 @@ async fn a_refusal_cancels_the_run_and_the_goal_session_reads_why_in_its_next_di
         (ran.len(), ran[0].state.as_str(), ran[0].cause.as_str()),
         (1, "cancelled", outward::REFUSED)
     );
-    assert_eq!(ask(&s, run, claim, KEY, &draft()).await, None);
+    assert_eq!(ask(&s, run, claim, &draft()).await, None);
+    assert!(
+        acts(&s, task).await.is_empty(),
+        "a refused act is not recorded"
+    );
     passes().await;
     assert_eq!(
         runs(&s, task).await.len(),
@@ -209,7 +239,7 @@ enum Ended {
 async fn late_card(s: &Store, ended: Ended) -> (Uuid, RunId, Claim, RunId) {
     let (_, _, task) = one_task(s).await;
     let (machine, first, asked) = running(s, task, "Tell the vendor.").await;
-    let todo = card(ask(s, first, asked, KEY, &draft()).await);
+    let todo = card(ask(s, first, asked, &draft()).await);
     match ended {
         Ended::Requeued => {
             let until = SystemTime::now();
@@ -281,7 +311,7 @@ async fn a_late_answer_moves_nothing_of_the_run_that_holds_the_task_now(
             "the ended run keeps its own end"
         );
     }
-    let next = card(ask(&s, now, held, KEY, &draft()).await);
+    let next = card(ask(&s, now, held, &draft()).await);
     assert_ne!(
         next, todo,
         "the act under the claim held now waits on a card of its own"
@@ -309,4 +339,64 @@ async fn a_late_approval_after_another_run_took_the_task_lets_nothing_run() {
 #[tokio::test]
 async fn a_late_refusal_after_another_run_took_the_task_cancels_nothing() {
     a_late_answer_moves_nothing_of_the_run_that_holds_the_task_now(Ended::Replaced, "reject").await;
+}
+
+/// The whole way of one act through the record and its card: it waits with nothing recorded, one approval is spent with
+/// the write of `started`, a done act is answered from the record, and a failed one needs a new approval.
+#[tokio::test]
+async fn an_act_is_recorded_only_when_its_approval_is_spent_and_a_failed_act_is_asked_again() {
+    let (_db, s) = store("outward_record").await;
+    let (_, _, task) = one_task(&s).await;
+    let (_, run, claim) = running(&s, task, "Tell the vendor.").await;
+    assert!(Kind::parse("comment").is_none() && Kind::parse("mail").is_none());
+
+    let blue = card(ask(&s, run, claim, &draft()).await);
+    assert!(acts(&s, task).await.is_empty());
+    approve(&s, blue, "approve").await;
+    let (key, begun) = begin(&s, run, claim, &draft()).await.unwrap();
+    assert_eq!(
+        (begun, acts(&s, task).await),
+        (Begun::Go, vec![("started".to_owned(), true)])
+    );
+    assert_eq!(spent(&s).await, 1);
+    let told = shared(&s, async |tx| {
+        goals::act_end(tx, run, claim, &key, Outcome::Done, "sent").await
+    })
+    .await;
+    assert_eq!(told, Reported::Recorded);
+    let done = Begun::Done {
+        result: Some("sent".to_owned()),
+    };
+    assert_eq!(ask(&s, run, claim, &draft()).await, Some(done));
+    assert_eq!(
+        (open_cards(&s).await, spent(&s).await),
+        (0, 1),
+        "a done act is asked of nobody"
+    );
+
+    let first = card(ask(&s, run, claim, &red()).await);
+    approve(&s, first, "approve").await;
+    let (red_key, begun) = begin(&s, run, claim, &red()).await.unwrap();
+    assert_eq!(begun, Begun::Go);
+    let told = shared(&s, async |tx| {
+        goals::act_end(tx, run, claim, &red_key, Outcome::NotDone, "refused").await
+    })
+    .await;
+    assert_eq!(told, Reported::Recorded);
+    let second = card(ask(&s, run, claim, &red()).await);
+    assert_ne!(second, first, "the approval of the failed try is spent");
+    let states: Vec<String> = acts(&s, task)
+        .await
+        .into_iter()
+        .map(|(state, _)| state)
+        .collect();
+    assert_eq!(states, ["done", "failed"]);
+    approve(&s, second, "approve").await;
+    assert_eq!(ask(&s, run, claim, &red()).await, Some(Begun::Go));
+    assert_eq!(
+        acts(&s, task).await,
+        [("done".to_owned(), true), ("started".to_owned(), true)]
+    );
+    // The grant of an act's card under one claim is one row, written again by each approval and spent by each Go.
+    assert_eq!(spent(&s).await, 2);
 }

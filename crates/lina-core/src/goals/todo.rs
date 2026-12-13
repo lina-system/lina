@@ -546,6 +546,7 @@ pub async fn todo_close(
     {
         crate::permissions::ask::todo::answered(tx, once_key, row.get(4), words).await?;
         super::acts::answered(tx, once_key, words).await?;
+        super::outward::answered(tx, once_key, row.get(4), words).await?;
     }
     if let Some(once_key) = row.get::<_, Option<&str>>(3) {
         crate::permissions::ask::todo::show_next(tx, once_key).await?;

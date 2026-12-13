@@ -29,7 +29,9 @@ use crate::talk::{self, Opener, Said, Turn};
 
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
 const GOAL_STATE: &str = "SELECT state, wakes, title FROM goals.goals WHERE goal_id = $1";
-pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
+/// Whether the session has a turn on its way, and when its last turn began.
+pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running')),
+    (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1)";
 const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
 const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
@@ -74,10 +76,9 @@ const SKILLS: &str = "SELECT skills, needs FROM goals.tasks t WHERE task_id = $1
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
 
-/// A task was held for its vault items after the session's last turn (crate::permissions::secrets::clear).
+/// A task was held for its vault items after the session's last turn began (crate::goals::grounds).
 const HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = $1
-        AND d.data #>> '{secret_grounds,verdict}' = 'held'
-        AND d.at > (SELECT coalesce(max(created_at), '-infinity') FROM talk.turns WHERE conversation_id = $2))";
+        AND d.data #>> '{secret_grounds,verdict}' = 'held' AND d.at > coalesce($2::timestamptz, '-infinity'))";
 
 const SAID: &str = "the person said something about this goal";
 const HELD_WAKE: &str = "a task waits before it runs: no words of the person on this goal name a vault item it uses, \
@@ -420,13 +421,14 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         title: goal_row.get(2),
         state,
     };
-    let pending: bool = tx.query_one(PENDING, &[&goal.conversation]).await?.get(0);
+    let turns = tx.query_one(PENDING, &[&goal.conversation]).await?;
+    let (pending, last_turn): (bool, Option<SystemTime>) = (turns.get(0), turns.get(1));
     if !pending {
         let wake = if session::untold(tx, goal).await? {
             Some(SAID)
         } else if goal.state == "open"
             && tx
-                .query_one(HELD, &[&goal.id.0, &goal.conversation])
+                .query_one(HELD, &[&goal.id.0, &last_turn])
                 .await?
                 .get::<_, bool>(0)
         {
@@ -632,6 +634,18 @@ pub(crate) async fn attempt(
         point::card(tx, chat, todo.0).await?;
     }
     Ok(admission)
+}
+
+/// Points the agent's chat at a to-do, when the agent has a chat.
+pub(super) async fn point_card(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    todo: TodoId,
+) -> Result<(), StoreError> {
+    if let Some(chat) = session::chat(tx, agent).await? {
+        point::card(tx, chat, todo.0).await?;
+    }
+    Ok(())
 }
 
 async fn ask(

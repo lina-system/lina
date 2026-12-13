@@ -395,7 +395,7 @@ pub(super) async fn cancel(tx: &Transaction<'_>, run: RunId) -> Result<(), Store
 }
 
 /// Queues a run of a planned task. `None` when the task is not planned, has a run on its way, is handed to an agent,
-/// or waits for the person's words on the vault items it names (crate::permissions::secrets::clear).
+/// or waits for the person's words on the vault items it names (crate::goals::grounds).
 pub async fn run_queue(
     tx: &Transaction<'_>,
     task: TaskId,
@@ -414,7 +414,7 @@ pub(crate) enum Admission {
     Queued(RunId),
     Unchanged(Option<TodoId>),
     SkillsUnavailable,
-    /// Waits for the person's words on a vault item it names (crate::permissions::secrets::clear).
+    /// Waits for the person's words on a vault item it names (crate::goals::grounds).
     Held,
     Unavailable,
 }
@@ -427,7 +427,7 @@ pub(crate) async fn queue_attempt(
 ) -> Result<Admission, StoreError> {
     lock(tx).await?;
     // A task that names vault items is queued only on the person's own words for them (lina#572).
-    if !secrets::clear(tx, task).await? {
+    if !super::grounds::clear(tx, task).await? {
         return Ok(Admission::Held);
     }
     let Some(row) = tx.query_opt(CONDITIONS, &[&task.0, &instruction]).await? else {

@@ -11,8 +11,7 @@ use crate::store::{StoreError, Transaction};
 mod grounds;
 mod op;
 
-pub(crate) use grounds::clear;
-pub use grounds::{ALLOWED, NO_WORDS, REFUSED, WITHDRAWN};
+pub use grounds::{ALLOWED, Ground, NO_WORDS, REFUSED, WITHDRAWN, Words, ground, withdrawn_at};
 
 pub use op::Op;
 
