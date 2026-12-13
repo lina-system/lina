@@ -16,7 +16,7 @@ const UNVERIFIED: &str =
     "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state = 'unverified'";
 const ATTEMPTS: &str = "SELECT count(*) FROM goals.runs WHERE task_id = $1 AND cause <> 'lost'";
 const TASK: &str = "SELECT brief, tool FROM goals.tasks WHERE task_id = $1";
-const LAST: &str = "SELECT state, cause, result, verified_by = 'core' FROM goals.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
+const LAST: &str = "SELECT state, cause, result, verified_by = 'core', run_id, state_at FROM goals.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -137,6 +137,8 @@ async fn retry(
     );
     let rej = last.as_ref().filter(|l| l.get::<_, &str>(0) == "rejected");
     let rejected = rej.map(|l| Rejected {
+        run: RunId(l.get(4)),
+        at: l.get(5),
         by_core: l.get(3),
         cause: l.get(1),
         result: l.get(2),

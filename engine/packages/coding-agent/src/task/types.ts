@@ -1,4 +1,4 @@
-import type { AgentSource, TaskSize } from "./task-details";
+import type { AgentSource, SingleResult, TaskSize } from "./task-details";
 export { TASK_SUBAGENT_PROGRESS_CHANNEL, TASK_SUBAGENT_LIFECYCLE_CHANNEL } from "./session-observer-registry";
 export type { SubagentProgressPayload, SubagentLifecyclePayload, SubagentRunEnd } from "./session-observer-registry";
 import { type BaseType, type FluentType, type } from "@lina-engine/schema";
@@ -159,6 +159,7 @@ function createTaskSchema(options: {
 	structured: boolean;
 	steps: boolean;
 	perCallModel: boolean;
+	again: boolean;
 }): BaseType {
 	const agent = taskAgentSchemaRule(options.defaultAgent);
 	const taskFields = options.steps ? { steps: "string[]" } : { task: "string" };
@@ -174,6 +175,7 @@ function createTaskSchema(options: {
 	const gatedFields = {
 		...(options.perCallModel && { "model?": "string" }),
 		...(options.sizeEnabled && { "size?": '"S" | "M" | "L"' }),
+		...(options.again && { "again?": "string" }),
 	};
 	if (options.batchEnabled) {
 		if (options.isolationEnabled) {
@@ -258,6 +260,8 @@ export function getTaskSchema(options: {
 	defaultAgent?: string;
 	/** Advertise the per-call `model` field (`task.perCallModel` allows task calls); default off. */
 	perCallModel?: boolean;
+	/** Advertise `again`, the id of the run an item is given again for (`HostedSubagents.parts`); default off. */
+	again?: boolean;
 }): TaskToolSchemaInstance {
 	const defaultAgent = options.defaultAgent ?? "task";
 	const effortEnabled = options.effortEnabled ?? false;
@@ -265,6 +269,7 @@ export function getTaskSchema(options: {
 	const structured = options.structured ?? true;
 	const steps = options.steps ?? false;
 	const perCallModel = options.perCallModel ?? false;
+	const again = options.again ?? false;
 	if (
 		!options.sizeEnabled &&
 		defaultAgent === "task" &&
@@ -272,12 +277,13 @@ export function getTaskSchema(options: {
 		evalToolsEnabled &&
 		structured &&
 		!steps &&
-		!perCallModel
+		!perCallModel &&
+		!again
 	) {
 		if (options.batchEnabled) return options.isolationEnabled ? taskSchemaBatch : taskSchemaBatchNoIsolation;
 		return options.isolationEnabled ? taskSchema : taskSchemaNoIsolation;
 	}
-	const key = `${options.sizeEnabled ? "size" : "plain"}:${options.isolationEnabled ? "iso" : "flat"}:${options.batchEnabled ? "batch" : "single"}:${effortEnabled ? "effort" : "default"}:${evalToolsEnabled ? "tools" : "notools"}:${structured ? "structured" : "prose"}:${steps ? "steps" : "task"}:${perCallModel ? "model" : "nomodel"}:${defaultAgent}`;
+	const key = `${options.sizeEnabled ? "size" : "plain"}:${options.isolationEnabled ? "iso" : "flat"}:${options.batchEnabled ? "batch" : "single"}:${effortEnabled ? "effort" : "default"}:${evalToolsEnabled ? "tools" : "notools"}:${structured ? "structured" : "prose"}:${steps ? "steps" : "task"}:${perCallModel ? "model" : "nomodel"}:${again ? "again" : "once"}:${defaultAgent}`;
 	const cached = taskSchemaCache.get(key);
 	if (cached) return cached;
 	const schema = createTaskSchema({
@@ -288,6 +294,7 @@ export function getTaskSchema(options: {
 		structured,
 		defaultAgent,
 		perCallModel,
+		again,
 	});
 	taskSchemaCache.set(key, schema);
 	return schema;
@@ -329,6 +336,27 @@ export interface HostedSubagents {
 		| undefined;
 	/** The session's last word on each tool result, a subagent's too (`CreateAgentSessionOptions.boundToolResult`). */
 	boundToolResult?(result: AgentToolResult<unknown>): AgentToolResult<unknown>;
+	readonly parts?: HostedParts;
+}
+
+export interface PartSpot {
+	call: string;
+	index: number;
+}
+
+export interface PartPlan {
+	agent?: string;
+	model?: string;
+	assignment?: string;
+}
+
+/** The host does not run an item; its message is the item's result. */
+export class PartRefused extends Error {}
+
+export interface HostedParts {
+	plan(item: { agent?: string; task: string; again?: string; size?: TaskSize }, spot: PartSpot): PartPlan | undefined;
+	/** A new plan replaces a failed start. An absent result releases a reservation after an exception. */
+	settled(result: SingleResult | undefined, spot: PartSpot): PartPlan | undefined;
 }
 
 /** The agents `task` offers: the host's first, then each bundled or discovered one the host's do not replace. */
