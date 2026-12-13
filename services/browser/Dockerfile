@@ -12,6 +12,10 @@
 #
 # `seccomp_profile.json` is Playwright's profile (https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json).
 # Runs write under the `runDir` the caller names, so mount that folder writable if it is not under /tmp.
+# To serve POST /v1/tasks, mount the engine read-only and give it an exec-capable home, because the engine loads its
+# native add-on from there and /tmp is noexec:
+#   -v <lina-engine>:/opt/lina-engine:ro --tmpfs /engine:rw,exec,size=768m,uid=1000,gid=1000 \
+#   ... node src/main.ts --host 0.0.0.0 --port 7300 --engine /opt/lina-engine --engine-home /engine --model <id> --model-url <url>
 FROM mcr.microsoft.com/playwright:v1.64.1-noble
 
 WORKDIR /app
