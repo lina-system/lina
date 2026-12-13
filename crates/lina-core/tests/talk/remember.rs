@@ -439,3 +439,44 @@ async fn recall_73_only_sends_unseen_matches_in_the_current_session() {
     }
     assert_eq!(seen.len(), 8);
 }
+
+async fn search_pages(name: &str, args: Value, page_size: usize) {
+    let db = alpha_db(name);
+    page(&db, PAGE, "*").await;
+    let mut expected = Vec::new();
+    for n in 0..2 * page_size {
+        let id = line(&db, PAGE, "agent", &format!("Amberstone sample {n}.")).await;
+        expected.push(format!("line:{id}"));
+    }
+    expected.reverse();
+    let mut replies = Vec::new();
+    for call in ["first", "second", "end"] {
+        replies.extend([call1(call, "search", args.clone()), says("OK.")]);
+    }
+    let (model, core) = run(&db, replies);
+    for (call, refs) in [
+        ("first", &expected[..page_size]),
+        ("second", &expected[page_size..]),
+        ("end", &[][..]),
+    ] {
+        say_ok(&core, "Find another sample.").await;
+        let result = result_of(&last_body(&model), call);
+        let found: Vec<_> = result["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| vs(h, "ref"))
+            .collect();
+        assert_eq!(found, refs, "{call}");
+    }
+}
+
+#[tokio::test]
+async fn recall_73_limit_one_returns_the_next_unseen_match() {
+    search_pages("recall_one", json!({"query":"amberstone", "limit":1}), 1).await;
+}
+
+#[tokio::test]
+async fn recall_73_default_reaches_matches_beyond_the_first_ten() {
+    search_pages("recall_twelve", json!({"query":"amberstone"}), 6).await;
+}

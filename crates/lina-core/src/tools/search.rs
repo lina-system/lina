@@ -10,6 +10,7 @@ use crate::memory::recall::{Hit, Session};
 use crate::model::{self, Embed as _, EmbedFor, Embedding};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
+use crate::talk::Kind;
 
 const DEFAULT_LIMIT: i32 = 10;
 const MAX_LIMIT: i32 = 50;
@@ -94,16 +95,20 @@ impl Line {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
+    let session = match needs.kind {
+        Kind::Goal => Session::default(),
+        Kind::App => needs
+            .services
+            .running
+            .recall
+            .conversation(needs.conversation),
+    };
     let ctx = (
         needs.turn.agent.clone(),
         needs.turn.id,
         needs.services.store.clone(),
         needs.services.embed.clone(),
-        needs
-            .services
-            .running
-            .recall
-            .conversation(needs.conversation),
+        session,
     );
     tools.add(
         "search",
@@ -157,7 +162,9 @@ async fn search(
     let model = vector.is_some().then(|| embed.model());
     let (hits, lines, mut origins) = store
         .scoped(agent, async |tx| {
-            let hits = tx.query(HITS, &[&terms, &vector, &model, &limit]).await?;
+            let hits = tx
+                .query(HITS, &[&terms, &vector, &model, &MAX_LIMIT])
+                .await?;
             let ids: Vec<i64> = hits.iter().filter_map(line_id).collect();
             let lines: HashMap<i64, Line> = if ids.is_empty() {
                 HashMap::new()
@@ -214,7 +221,7 @@ async fn search(
         }
         Hit::Plain(hit)
     });
-    Ok(session.pack(records, missing, super::RESULT_MAX))
+    Ok(session.pack(records, limit, missing, super::RESULT_MAX))
 }
 
 fn line_id(row: &Row) -> Option<i64> {

@@ -37,6 +37,7 @@ impl Session {
     pub(crate) fn pack<'a>(
         &self,
         hits: impl Iterator<Item = Hit<'a>>,
+        mut remaining: i32,
         missing: Option<String>,
         byte_limit: usize,
     ) -> Value {
@@ -49,7 +50,7 @@ impl Session {
         }
         let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mut outside = Vec::new();
-        let mut count = 0;
+        let mut memories = 0;
         for hit in hits {
             let (reference, memory) = match &hit {
                 Hit::Outside(q) => (q.source, true),
@@ -58,7 +59,7 @@ impl Session {
                     matches!(v["kind"].as_str(), Some("msg" | "sum" | "line" | "page")),
                 ),
             };
-            if memory && (count == RECORDS || seen.contains(reference)) {
+            if memory && (memories == RECORDS || seen.contains(reference)) {
                 continue;
             }
             let reference = reference.to_owned();
@@ -92,9 +93,13 @@ impl Session {
             }
             if memory {
                 seen.insert(reference);
-                count += 1;
+                memories += 1;
             }
             answer = next;
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
         }
         answer
     }
@@ -119,7 +124,7 @@ mod tests {
         for (symbol, expected) in [('a', 4), ('\u{10000}', 3)] {
             let session = Session::default();
             let text = symbol.to_string().repeat(2100);
-            let pack = || session.pack((0..6).map(|n| hit("line", n, &text)), None, RESULT_MAX);
+            let pack = || session.pack((0..6).map(|n| hit("line", n, &text)), 10, None, RESULT_MAX);
             let first = pack();
             assert_eq!(first["hits"].as_array().unwrap().len(), expected);
             assert!(first.to_string().chars().count() <= 9000);
@@ -127,6 +132,44 @@ mod tests {
             assert_eq!(pack()["hits"].as_array().unwrap().len(), 6 - expected);
             assert_eq!(pack(), json!({"hits":[]}));
         }
+    }
+
+    #[test]
+    fn recall_applies_the_requested_limit_to_work_and_quoted_hits_together() {
+        let session = Session::default();
+        let pack = || {
+            session.pack(
+                [
+                    hit("goal", 1, "Work."),
+                    Hit::Outside(Quoted {
+                        source: "msg:a",
+                        date: "2031-05-08",
+                        origin: "sample",
+                        text: "Outside.",
+                    }),
+                    hit("todo", 2, "Check."),
+                    hit("decision", 3, "Keep."),
+                ]
+                .into_iter(),
+                2,
+                None,
+                RESULT_MAX,
+            )
+        };
+        let first = pack();
+        assert_eq!(first["hits"].as_array().unwrap().len(), 1);
+        assert_eq!(first["hits"][0]["ref"], "goal:1");
+        assert!(
+            first["external"]
+                .as_str()
+                .unwrap()
+                .contains("source: msg:a")
+        );
+        let next = pack();
+        assert!(next.get("external").is_none());
+        assert_eq!(next["hits"].as_array().unwrap().len(), 2);
+        assert_eq!(next["hits"][0]["ref"], "goal:1");
+        assert_eq!(next["hits"][1]["ref"], "todo:2");
     }
 
     #[test]
@@ -147,6 +190,7 @@ mod tests {
                     hit("goal", 1, "Work."),
                 ]
                 .into_iter(),
+                10,
                 None,
                 RESULT_MAX,
             )
