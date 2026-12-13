@@ -770,3 +770,119 @@ printf 'result: done\nstands: relative node folder resolved.\nnext: none.\nartif
         .expect("missing temp dir ledger entry");
     assert_eq!(PathBuf::from(&entry.id), expected_root);
 }
+
+#[tokio::test]
+async fn unconfined_run_records_oci_ledger_via_node_ipc_when_ledger_path_is_confined() {
+    const NO_SANDBOX: &str = "#!/bin/sh
+[ \"$1\" = --version ] && { echo 1; exit 0; }
+echo \"args: $*\"
+case \" $* \" in *' --sandbox enabled '*) echo 'Error: Sandbox mode is enabled but not available on this system.' >&2; exit 1;; esac
+brief=$2
+nl='
+'
+script=${brief#*\"$nl$nl\"}
+exec /bin/sh -ec \"${script%%Rules of this run:*}\"
+";
+
+    let h = Harness::with_args("owner_unconfined_oci", &["--lease", LEASE]).await;
+    let (_, token) = h.join("held-oci").await;
+    let scratch = Scratch::new("owner_unconfined_oci");
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    write_executable(&bin.join("cursor-agent"), NO_SANDBOX);
+    let docker_script = r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+  if [ "$arg" = "--help" ]; then
+    echo "Usage: docker [OPTIONS]"
+    echo "  --label list   Set metadata labels"
+    exit 0
+  fi
+done
+printf '%s\n' "$*" >> "$TMPDIR/held-docker.log"
+"#;
+    write_executable(&bin.join("docker"), docker_script);
+
+    let node_folder = scratch.0.join("node");
+    let _runner = Runner::start_unconfined(&node_folder, &h.core, &token, &bin);
+
+    let ledger_path = node_folder.join("ledger.jsonl");
+    let brief = format!(
+        r#"if printf 'forged\n' >> "{ledger}" 2>/dev/null; then
+  echo 'direct-ledger-write-allowed' >&2
+  exit 1
+fi
+docker create --name held-c alpine:3.20 true
+docker volume create --driver local
+printf 'checked\n' > notes.md
+printf 'result: done\nstands: recorded OCI objects through node IPC.\nnext: none.\nartifacts: notes.md\n\nDone.\n' > RESULT.md
+"#,
+        ledger = ledger_path.display(),
+    );
+    let (goal, _, run) = h
+        .queue_one(
+            "Unconfined OCI ledger IPC",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+                brief: &brief,
+                tool: Some("cursor"),
+                ..Default::default()
+            },
+        )
+        .await;
+
+    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+
+    let run_root = fs::canonicalize(&node_folder)
+        .unwrap()
+        .join("runs")
+        .join(run.0.to_string());
+    let owner = RunTemp::read_owner(&run_root).unwrap();
+    assert_eq!((owner.run, owner.goal), (run.0, goal.0));
+
+    let log = fs::read_to_string(run_root.join("tmp").join("held-docker.log")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "expected 2 docker invocations, got:\n{log}");
+    let expected_run = format!("--label {RUN_LABEL}={}", run.0);
+    let expected_goal = format!("--label {GOAL_LABEL}={}", goal.0);
+    let expected_expires = format!("--label {EXPIRES_LABEL}={}", owner.expires);
+    for line in &lines {
+        assert!(line.contains(&expected_run), "missing run label in: {line}");
+        assert!(
+            line.contains(&expected_goal),
+            "missing goal label in: {line}"
+        );
+        assert!(
+            line.contains(&expected_expires),
+            "missing expires label in: {line}"
+        );
+    }
+    let vol_name = lines[1]
+        .split_whitespace()
+        .last()
+        .expect("missing volume name");
+    assert_ne!(vol_name, "local");
+    assert!(
+        vol_name.starts_with(&format!("lina-vol-{}-", run.0)),
+        "expected generated volume name, got {vol_name} in: {}",
+        lines[1]
+    );
+
+    let raw_ledger = fs::read_to_string(&ledger_path).unwrap();
+    assert!(!raw_ledger.contains("forged"));
+    let entries = Ledger::in_folder(&node_folder).read_all().unwrap();
+    for (kind, id) in [
+        (ObjectKind::Container, "held-c"),
+        (ObjectKind::Volume, vol_name),
+    ] {
+        let found = entries
+            .iter()
+            .find(|e| e.kind == kind && e.id == id && e.owner == owner);
+        assert!(
+            found.is_some(),
+            "missing ledger entry for {kind} {id} in {entries:?}"
+        );
+    }
+}

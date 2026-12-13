@@ -628,11 +628,12 @@ async fn main() -> ExitCode {
         println!("lina-node {}", lina_core::VERSION);
         return ExitCode::SUCCESS;
     }
-    if let Some([cmd, node_folder, run_root, real_bin, rest @ ..]) = args.as_deref()
+    if let Some([cmd, endpoint, token, run_root, real_bin, rest @ ..]) = args.as_deref()
         && cmd == "oci-wrap"
     {
         return match owner::exec_oci_wrap(
-            Path::new(node_folder),
+            endpoint,
+            token,
             Path::new(run_root),
             Path::new(real_bin),
             rest,

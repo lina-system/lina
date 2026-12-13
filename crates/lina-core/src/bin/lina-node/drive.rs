@@ -27,7 +27,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
-use crate::owner::{Owner, RunTemp, prepare_run_temp};
+use crate::owner::{LedgerServer, Owner, RunTemp, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Report,
@@ -642,9 +642,9 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
 }
 
 struct RunDirs<'a> {
-    node_root: &'a Path,
     folder: &'a Folder,
     temp: &'a RunTemp,
+    ledger: &'a LedgerServer,
 }
 
 async fn start(
@@ -693,7 +693,7 @@ async fn start(
         &[&folder.work, &tasks, &files, &run_temp.tmp],
         allowed,
     )?;
-    if run_temp.install_oci_shims(dirs.node_root)? {
+    if run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())? {
         let mut paths = vec![run_temp.bin.clone()];
         paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         if let Ok(joined) = env::join_paths(paths) {
@@ -875,28 +875,41 @@ pub async fn drive(
         }
     };
     let node_root_for_temp = node_root.clone();
-    let run_temp =
-        match tokio::task::spawn_blocking(move || prepare_run_temp(&node_root_for_temp, &owner))
-            .await
-        {
-            Ok(Ok(temp)) => temp,
-            Ok(Err(error)) => {
-                let line = error.to_string();
-                note(&folder.log, &line);
-                return Some(Report {
-                    line: Some(line),
-                    ..failed(Cause::Exit)
-                });
-            }
-            Err(error) => {
-                let line = format!("could not prepare run temp folder: {error}");
-                note(&folder.log, &line);
-                return Some(Report {
-                    line: Some(line),
-                    ..failed(Cause::Exit)
-                });
-            }
-        };
+    let owner_for_temp = owner.clone();
+    let run_temp = match tokio::task::spawn_blocking(move || {
+        prepare_run_temp(&node_root_for_temp, &owner_for_temp)
+    })
+    .await
+    {
+        Ok(Ok(temp)) => temp,
+        Ok(Err(error)) => {
+            let line = error.to_string();
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+        Err(error) => {
+            let line = format!("could not prepare run temp folder: {error}");
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+    };
+    let ledger_server = match LedgerServer::start(node_root, owner).await {
+        Ok(server) => server,
+        Err(error) => {
+            let line = format!("could not start run ledger server: {error}");
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+    };
     // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
     if let Some(asked) = given.secrets.iter().find(|h| h.file) {
         let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
@@ -929,9 +942,9 @@ pub async fn drive(
         res = start(
             core,
             RunDirs {
-                node_root: &node_root,
                 folder: &folder,
                 temp: &run_temp,
+                ledger: &ledger_server,
             },
             &given,
             tool,

@@ -10,7 +10,8 @@
 use std::env;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -239,9 +240,8 @@ impl RunTemp {
     }
 
     /// Installs per-run `docker`/`podman` shims under `runs/<run_id>/bin` that route creation
-    /// commands through `lina-node oci-wrap` for write-ahead ledger recording and owner labelling.
-    pub fn install_oci_shims(&self, node_folder: &Path) -> io::Result<bool> {
-        let abs_node = fs::canonicalize(node_folder)?;
+    /// commands through `lina-node oci-wrap` and the node process's write-ahead ledger server.
+    pub fn install_oci_shims(&self, ledger_endpoint: &str, ledger_token: &str) -> io::Result<bool> {
         let exe = fs::canonicalize(env::current_exe()?)?;
         let path_var = env::var_os("PATH").unwrap_or_default();
         let mut installed = false;
@@ -252,9 +252,10 @@ impl RunTemp {
             fs::create_dir_all(&self.bin)?;
             let shim = self.bin.join(name);
             let script = format!(
-                "#!/bin/sh\nexec {} oci-wrap {} {} {} \"$@\"\n",
+                "#!/bin/sh\nexec {} oci-wrap {} {} {} {} \"$@\"\n",
                 shell_quote(&exe.to_string_lossy()),
-                shell_quote(&abs_node.to_string_lossy()),
+                shell_quote(ledger_endpoint),
+                shell_quote(ledger_token),
                 shell_quote(&self.root.to_string_lossy()),
                 shell_quote(&real_bin.to_string_lossy()),
             );
@@ -624,15 +625,188 @@ fn crash_seam(stage: &str) {
 #[cfg(not(feature = "test-tools"))]
 fn crash_seam(_stage: &str) {}
 
+const LEDGER_IPC_TIMEOUT: Duration = Duration::from_secs(5);
+const LEDGER_IPC_MAX_LINE: u64 = 64 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct LedgerRequest {
+    token: String,
+    kind: ObjectKind,
+    id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LedgerResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// Per-run loopback IPC server owned by the node process. Confined child shims (`oci-wrap`)
+/// send write-ahead ledger requests here so the node process writes and syncs
+/// `<node_root>/ledger.jsonl` outside the child's filesystem confinement.
+pub struct LedgerServer {
+    addr: SocketAddr,
+    token: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl LedgerServer {
+    pub async fn start(node_folder: PathBuf, owner: Owner) -> io::Result<Self> {
+        let abs_node = fs::canonicalize(&node_folder).unwrap_or(node_folder);
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let expected = token.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let node = abs_node.clone();
+                let run_owner = owner.clone();
+                let tok = expected.clone();
+                tokio::spawn(async move {
+                    let _ = handle_ledger_conn(stream, node, run_owner, tok).await;
+                });
+            }
+        });
+        Ok(Self { addr, token, task })
+    }
+
+    pub fn endpoint(&self) -> String {
+        self.addr.to_string()
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+}
+
+impl Drop for LedgerServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn handle_ledger_conn(
+    stream: tokio::net::TcpStream,
+    node_folder: PathBuf,
+    owner: Owner,
+    expected_token: String,
+) -> io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
+
+    let (reader, mut writer) = stream.into_split();
+    let mut limited = AsyncBufReader::new(reader.take(LEDGER_IPC_MAX_LINE));
+    let mut line = String::new();
+    let read_res = tokio::time::timeout(LEDGER_IPC_TIMEOUT, limited.read_line(&mut line)).await;
+    let resp = match read_res {
+        Ok(Ok(0)) => return Ok(()),
+        Ok(Ok(_)) => match serde_json::from_str::<LedgerRequest>(line.trim()) {
+            Ok(req) if req.token == expected_token => {
+                let recorded = tokio::task::spawn_blocking(move || {
+                    Ledger::in_folder(&node_folder).record(req.kind, req.id, &owner)
+                })
+                .await;
+                match recorded {
+                    Ok(Ok(_)) => LedgerResponse {
+                        ok: true,
+                        error: None,
+                    },
+                    Ok(Err(e)) => LedgerResponse {
+                        ok: false,
+                        error: Some(e.to_string()),
+                    },
+                    Err(e) => LedgerResponse {
+                        ok: false,
+                        error: Some(format!("ledger task failed: {e}")),
+                    },
+                }
+            }
+            Ok(_) => LedgerResponse {
+                ok: false,
+                error: Some("unauthorized ledger request".to_owned()),
+            },
+            Err(e) => LedgerResponse {
+                ok: false,
+                error: Some(format!("invalid ledger request: {e}")),
+            },
+        },
+        Ok(Err(e)) => LedgerResponse {
+            ok: false,
+            error: Some(format!("read failed: {e}")),
+        },
+        Err(_) => LedgerResponse {
+            ok: false,
+            error: Some("ledger request timed out".to_owned()),
+        },
+    };
+    let mut encoded = serde_json::to_vec(&resp).map_err(io::Error::other)?;
+    encoded.push(b'\n');
+    let _ = tokio::time::timeout(LEDGER_IPC_TIMEOUT, writer.write_all(&encoded)).await;
+    let _ = writer.shutdown().await;
+    Ok(())
+}
+
+fn record_via_ipc(
+    endpoint: &str,
+    token: &str,
+    kind: ObjectKind,
+    id: &str,
+) -> Result<(), OwnerError> {
+    let mut stream = TcpStream::connect(endpoint).map_err(|e| {
+        OwnerError::Ledger(io::Error::new(
+            e.kind(),
+            format!("could not reach node ledger at {endpoint}: {e}"),
+        ))
+    })?;
+    stream
+        .set_read_timeout(Some(LEDGER_IPC_TIMEOUT))
+        .map_err(OwnerError::Ledger)?;
+    stream
+        .set_write_timeout(Some(LEDGER_IPC_TIMEOUT))
+        .map_err(OwnerError::Ledger)?;
+    let req = LedgerRequest {
+        token: token.to_owned(),
+        kind,
+        id: id.to_owned(),
+    };
+    let mut payload = serde_json::to_vec(&req)
+        .map_err(|e| OwnerError::Ledger(io::Error::other(e.to_string())))?;
+    payload.push(b'\n');
+    stream.write_all(&payload).map_err(OwnerError::Ledger)?;
+    stream.flush().map_err(OwnerError::Ledger)?;
+
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let n = reader.read_line(&mut line).map_err(OwnerError::Ledger)?;
+    if n == 0 {
+        return Err(OwnerError::Ledger(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "node ledger closed connection without response",
+        )));
+    }
+    let resp: LedgerResponse = serde_json::from_str(line.trim())
+        .map_err(|e| OwnerError::Ledger(io::Error::new(io::ErrorKind::InvalidData, e)))?;
+    if resp.ok {
+        Ok(())
+    } else {
+        Err(OwnerError::Ledger(io::Error::other(
+            resp.error
+                .unwrap_or_else(|| "node ledger rejected request".to_owned()),
+        )))
+    }
+}
+
 struct ParsedOci {
     prefix_args: Vec<String>,
     spec: ObjectSpec,
 }
 
 /// Intercepts OCI object-creation CLI invocations from a run's child process, enforcing
-/// label capability checks, write-ahead ledger recording, and owner label injection.
+/// label capability checks, write-ahead ledger recording through the node process, and
+/// owner label injection.
 pub fn exec_oci_wrap(
-    node_folder: &Path,
+    ledger_endpoint: &str,
+    ledger_token: &str,
     run_root: &Path,
     real_bin: &Path,
     args: &[String],
@@ -656,8 +830,7 @@ pub fn exec_oci_wrap(
     let runtime = Runtime::new(real_bin);
     runtime.supports_labels(kind, parsed.spec.container_op())?;
 
-    let ledger = Ledger::in_folder(node_folder);
-    ledger.record(kind, id.clone(), &owner)?;
+    record_via_ipc(ledger_endpoint, ledger_token, kind, &id)?;
     crash_seam(kind.crash_stage());
 
     let mut full_argv = parsed.prefix_args;
@@ -732,10 +905,7 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
             })
         }
         "volume_create" => {
-            if has_help_flag(tail, true) {
-                return None;
-            }
-            let (name, cleaned) = extract_last_positional(tail, false);
+            let (name, cleaned) = parse_volume_create_args(tail)?;
             let name = name
                 .unwrap_or_else(|| format!("lina-vol-{}-{}", owner.run, Uuid::new_v4().simple()));
             Some(ParsedOci {
@@ -747,10 +917,7 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
             })
         }
         "network_create" => {
-            if has_help_flag(tail, true) {
-                return None;
-            }
-            let (name, cleaned) = extract_last_positional(tail, false);
+            let (name, cleaned) = parse_network_create_args(tail)?;
             let name = name
                 .unwrap_or_else(|| format!("lina-net-{}-{}", owner.run, Uuid::new_v4().simple()));
             Some(ParsedOci {
@@ -768,7 +935,7 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
             let (tag, without_tag) = extract_flag_value(tail, &["-t", "--tag"]);
             let tag = tag
                 .unwrap_or_else(|| format!("lina-img-{}:{}", owner.run, Uuid::new_v4().simple()));
-            let (context, cleaned) = extract_last_positional(&without_tag, true);
+            let (context, cleaned) = extract_build_context(&without_tag);
             let context = PathBuf::from(context.unwrap_or_else(|| ".".to_owned()));
             let mut prefix_args = prefix;
             if cmd == "buildx_build" {
@@ -902,9 +1069,101 @@ fn extract_flag_value(args: &[String], names: &[&str]) -> (Option<String>, Vec<S
     (found, out)
 }
 
-fn extract_last_positional(args: &[String], allow_dash: bool) -> (Option<String>, Vec<String>) {
+fn parse_volume_create_args(args: &[String]) -> Option<(Option<String>, Vec<String>)> {
+    parse_named_object_args(args, true, volume_flag_takes_value)
+}
+
+fn parse_network_create_args(args: &[String]) -> Option<(Option<String>, Vec<String>)> {
+    parse_named_object_args(args, false, network_flag_takes_value)
+}
+
+fn parse_named_object_args(
+    args: &[String],
+    extract_name_flag: bool,
+    flag_takes_value: fn(&str) -> bool,
+) -> Option<(Option<String>, Vec<String>)> {
+    let mut name = None;
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            if name.is_none() && i + 2 == args.len() {
+                name = Some(args[i + 1].clone());
+            } else {
+                out.extend_from_slice(&args[i..]);
+            }
+            break;
+        }
+        if arg == "--help" || arg == "-h" {
+            return None;
+        }
+        if extract_name_flag && name.is_none() && arg == "--name" && i + 1 < args.len() {
+            name = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if extract_name_flag
+            && name.is_none()
+            && let Some(val) = arg.strip_prefix("--name=")
+        {
+            name = Some(val.to_owned());
+            i += 1;
+            continue;
+        }
+        if arg.starts_with('-') && arg != "-" {
+            out.push(arg.clone());
+            if flag_takes_value(arg) && i + 1 < args.len() {
+                out.push(args[i + 1].clone());
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if name.is_none() {
+            name = Some(arg.clone());
+        } else {
+            out.push(arg.clone());
+        }
+        i += 1;
+    }
+    Some((name, out))
+}
+
+fn volume_flag_takes_value(flag: &str) -> bool {
+    if flag.contains('=') {
+        return false;
+    }
+    if let Some(long) = flag.strip_prefix("--") {
+        return !matches!(long, "ignore" | "quiet");
+    }
+    matches!(flag, "-d" | "-o" | "-l")
+}
+
+fn network_flag_takes_value(flag: &str) -> bool {
+    if flag.contains('=') {
+        return false;
+    }
+    if let Some(long) = flag.strip_prefix("--") {
+        return !matches!(
+            long,
+            "attachable"
+                | "config-only"
+                | "disable-dns"
+                | "ignore"
+                | "ingress"
+                | "internal"
+                | "ipv4"
+                | "ipv6"
+        );
+    }
+    matches!(flag, "-d" | "-o" | "-l")
+}
+
+fn extract_build_context(args: &[String]) -> (Option<String>, Vec<String>) {
     if let Some(last) = args.last()
-        && (!last.starts_with('-') || (allow_dash && last == "-"))
+        && (!last.starts_with('-') || last == "-")
     {
         return (Some(last.clone()), args[..args.len() - 1].to_vec());
     }
@@ -1020,6 +1279,75 @@ mod tests {
         assert_eq!((kind, id.as_str()), (ObjectKind::Image, "demo"));
         assert!(
             argv.ends_with(&strs(&["-t", "demo", "-"])),
+            "unexpected argv: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn volume_create_distinguishes_option_values_from_volume_name() {
+        let owner = test_owner();
+
+        let driver_only =
+            parse_oci_create(&strs(&["volume", "create", "--driver", "local"]), &owner)
+                .expect("docker volume create --driver local must parse");
+        let (kind, id, argv) = driver_only.spec.build_args(&owner).unwrap();
+        assert_eq!(kind, ObjectKind::Volume);
+        assert_ne!(id, "local");
+        assert!(id.starts_with(&format!("lina-vol-{}-", owner.run)));
+        assert!(
+            argv.ends_with(&strs(&["--driver", "local", &id])),
+            "unexpected argv: {argv:?}"
+        );
+
+        let named = parse_oci_create(&strs(&["volume", "create", "-d", "local", "myvol"]), &owner)
+            .expect("docker volume create -d local myvol must parse");
+        let (kind, id, argv) = named.spec.build_args(&owner).unwrap();
+        assert_eq!((kind, id.as_str()), (ObjectKind::Volume, "myvol"));
+        assert!(
+            argv.ends_with(&strs(&["-d", "local", "myvol"])),
+            "unexpected argv: {argv:?}"
+        );
+
+        let opt_only =
+            parse_oci_create(&strs(&["volume", "create", "--opt", "type=tmpfs"]), &owner)
+                .expect("docker volume create --opt type=tmpfs must parse");
+        let (kind, id, argv) = opt_only.spec.build_args(&owner).unwrap();
+        assert_eq!(kind, ObjectKind::Volume);
+        assert_ne!(id, "type=tmpfs");
+        assert!(id.starts_with(&format!("lina-vol-{}-", owner.run)));
+        assert!(
+            argv.ends_with(&strs(&["--opt", "type=tmpfs", &id])),
+            "unexpected argv: {argv:?}"
+        );
+
+        let via_flag = parse_oci_create(
+            &strs(&[
+                "volume",
+                "create",
+                "--name",
+                "explicit-vol",
+                "--driver",
+                "local",
+            ]),
+            &owner,
+        )
+        .expect("docker volume create --name explicit-vol must parse");
+        let (kind, id, argv) = via_flag.spec.build_args(&owner).unwrap();
+        assert_eq!((kind, id.as_str()), (ObjectKind::Volume, "explicit-vol"));
+        assert!(
+            argv.ends_with(&strs(&["--driver", "local", "explicit-vol"])),
+            "unexpected argv: {argv:?}"
+        );
+
+        let net_driver =
+            parse_oci_create(&strs(&["network", "create", "--driver", "bridge"]), &owner)
+                .expect("docker network create --driver bridge must parse");
+        let (kind, id, argv) = net_driver.spec.build_args(&owner).unwrap();
+        assert_eq!(kind, ObjectKind::Network);
+        assert_ne!(id, "bridge");
+        assert!(id.starts_with(&format!("lina-net-{}-", owner.run)));
+        assert!(
+            argv.ends_with(&strs(&["--driver", "bridge", &id])),
             "unexpected argv: {argv:?}"
         );
     }
