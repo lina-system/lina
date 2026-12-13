@@ -16,6 +16,7 @@ macro_rules! str_enum {
 pub(crate) mod activity;
 mod acts;
 mod artifact;
+pub mod assign;
 pub(crate) mod attempts;
 pub(crate) mod branch;
 pub mod drift;

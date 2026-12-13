@@ -65,6 +65,7 @@ import {
 	Replies,
 } from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
+import { Parts } from "./parts";
 import { ReportCards } from "./report-card";
 import { toolCatalog } from "./tool-search";
 import { resultBound } from "./result-bound";
@@ -108,6 +109,7 @@ export class Engine {
 	// Subagent id to the id of the `task` call that started it: the call whose tool row a subagent's reads are kept under.
 	#subagentCalls = new Map<string, string>();
 	readonly #subagents: SubagentGate;
+	#parts: Parts | undefined;
 	#failure: SettledError | undefined;
 	#lastAnswer: AssistantMessage | undefined;
 	#streaming: { answer: number; textParts: number; firstTokenMs?: number } | undefined;
@@ -141,6 +143,9 @@ export class Engine {
 		setCommandConfigValuesEnabled(false);
 		setReadPathVariantsEnabled(false);
 		const index = open.models.findIndex(spec => spec.id === open.model);
+		const selector = (id: string, effort = open.effort) =>
+			`lina-${open.models.findIndex(spec => spec.id === id)}/${id}:${THINKING[effort]}`;
+		const routes = new Map(open.agents.flatMap(agent => (agent.route ? [[agent.name, agent.route] as const] : [])));
 		const settings = Settings.isolated({
 			"extensionHandlers.toolCallTimeoutMs": NO_HANDLER_TIMEOUT_MS,
 			"retry.enabled": false,
@@ -248,12 +253,20 @@ export class Engine {
 		const subagentEvents = new EventBus(),
 			gate = new SubagentGate(open.subagents),
 			boundToolResult = resultBound(open.result_max);
+		const parts =
+			routes.size > 0 || open.worker_activity
+				? new Parts(
+						routes,
+						open.model,
+						open.subagents.models,
+						selector,
+						open.worker_activity ? sendFrame : undefined,
+					)
+				: undefined;
 		const hostedSubagents: HostedSubagents = {
 			modelForSize(size) {
 				const choice = size && open.subagents.models?.[size];
-				const id = choice?.model ?? open.model;
-				const provider = open.models.findIndex(spec => spec.id === id);
-				return `lina-${provider}/${id}:${THINKING[choice?.reasoning_effort ?? open.effort]}`;
+				return selector(choice?.model ?? open.model, choice?.reasoning_effort);
 			},
 			agents: open.agents.map(agent => ({
 				name: agent.name,
@@ -269,6 +282,7 @@ export class Engine {
 			toolCatalog,
 			beforeRequest: (id, agent, signal) => gate.before(id, agent, signal),
 			boundToolResult,
+			...(parts && { parts }),
 		};
 		try {
 			({ session } = await createAgentSession({
@@ -321,6 +335,7 @@ export class Engine {
 		);
 		subagentEvents.on(TASK_SUBAGENT_EVENT_CHANNEL, payload => engine.#subagentEvent(payload as SubagentEventPayload));
 		engine.#mcp = mcp;
+		engine.#parts = parts;
 		return engine;
 	}
 
@@ -513,8 +528,10 @@ export class Engine {
 	}
 
 	// The `started` frame of a subagent comes before its first event, and names the call of this session that started it.
-	#subagentStarted({ id, status, parentToolCallId }: SubagentLifecyclePayload): void {
-		if (status === "started" && parentToolCallId !== undefined) this.#subagentCalls.set(id, parentToolCallId);
+	#subagentStarted({ id, status, parentToolCallId, index }: SubagentLifecyclePayload): void {
+		if (status !== "started" || parentToolCallId === undefined) return;
+		this.#subagentCalls.set(id, parentToolCallId);
+		this.#parts?.started(id, { call: parentToolCallId, index });
 	}
 
 	// A subagent's request is spent on the turn that started it, but it is not this session's last answer and not its stream.
@@ -529,6 +546,7 @@ export class Engine {
 						? `subagent.${size}`
 						: `inherit:unmapped:${size}`;
 			this.#sendUsage(event.message, undefined, { selection, reasoning_effort: reasoningEffort });
+			this.#parts?.answered(id, event.message);
 		} else if (event.type === "tool_execution_end" && !event.isError) {
 			const call = this.#subagentCalls.get(id);
 			if (call !== undefined) this.#emitRead(event.toolName, call, event.result);
