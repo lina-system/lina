@@ -2,7 +2,17 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getBundledModels, getBundledProviders } from "@lina-engine/catalog/models";
-import { call, HOST_SEARCH, makeLayout, modelSpec, say, textOf, toolResult, useHarness } from "./engine-process";
+import {
+	call,
+	HOST_SEARCH,
+	makeLayout,
+	modelSpec,
+	say,
+	SUBAGENT_LIMITS,
+	textOf,
+	toolResult,
+	useHarness,
+} from "./engine-process";
 import type { ChatBody } from "./recorder";
 import { ambientSeeds, writeSeeds } from "./seeds";
 
@@ -71,23 +81,56 @@ test("a worker and its subagent use the supplied kit and reads without loading t
 	expect(await fs.readdir(markers)).toEqual([]);
 }, 120_000);
 
-test("a worker whose model takes patches edits a file with a patch", async () => {
+const addFruit = call("edit", { input: "*** Begin Patch\n*** Add File: fruit.txt\n+pear\n*** End Patch" });
+
+function patchModelId() {
 	const row = getBundledProviders()
 		.flatMap(getBundledModels)
 		.find(m => m.applyPatchToolType === "freeform");
 	if (!row) throw new Error("The catalog has no patch model");
+	return row.id;
+}
+
+test("a worker whose model takes patches edits a file with a patch", async () => {
+	const id = patchModelId();
 	const layout = await makeLayout();
 	const engine = await h.open(layout, {
-		model: row.id,
-		models: [modelSpec(h.recorder, { id: row.id })],
+		model: id,
+		models: [modelSpec(h.recorder, { id })],
 		tools: [{ ...HOST_SEARCH, name: "lina_recall", load_mode: "essential" }],
 	});
-	h.recorder.script(call("edit", { input: "*** Begin Patch\n*** Add File: fruit.txt\n+pear\n*** End Patch" }), {
-		text: "Done.",
-	});
+	h.recorder.script(addFruit, { text: "Done." });
 	engine.send(say("Create the fruit list."));
 	const { settled } = await engine.driveTurn();
 	expect(settled.outcome).toBe("completed");
+	expect((await fs.readFile(path.join(layout.project, "fruit.txt"), "utf8")).trim()).toBe("pear");
+}, 120_000);
+
+test("a worker subagent uses patches when only its model takes them", async () => {
+	const id = patchModelId();
+	const layout = await makeLayout();
+	const prompt = "You delegate the fruit list.";
+	const engine = await h.open(layout, {
+		system_prompt: prompt,
+		models: [modelSpec(h.recorder), modelSpec(h.recorder, { id })],
+		subagents: { ...SUBAGENT_LIMITS, models: { S: { model: id, reasoning_effort: "none" } } },
+		tools: [{ ...HOST_SEARCH, name: "lina_recall", load_mode: "essential" }],
+	});
+	h.recorder.scriptOnlyFor(prompt);
+	h.recorder.script(
+		call("task", {
+			context: "Prepare the list.",
+			tasks: [{ name: "Fruit", task: "Create fruit.txt.", solutionSpace: "one file", size: "S" }],
+		}),
+		{ text: "Done." },
+	);
+	h.recorder.otherwise(body => (body.messages.some(m => m.role === "tool") ? { text: "Created." } : addFruit));
+	engine.send(say("Delegate the fruit list."));
+	const { settled, asked } = await engine.driveTurn();
+	expect(settled.outcome).toBe("completed");
+	expect(h.recorder.chatBodies[0]?.model).not.toBe(id);
+	expect(h.recorder.chatBodies.find(body => instructions(body).includes("You are a subagent."))?.model).toBe(id);
+	expect(asked).toContainEqual(expect.objectContaining({ tool: "edit", subagent: true }));
 	expect((await fs.readFile(path.join(layout.project, "fruit.txt"), "utf8")).trim()).toBe("pear");
 }, 120_000);
 

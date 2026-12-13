@@ -143,18 +143,22 @@ export class Engine {
 		setReadPathVariantsEnabled(false);
 		const index = open.models.findIndex(spec => spec.id === open.model);
 		const worker = open.tools.some(tool => tool.name === "lina_recall");
+		const modelVariants: Record<string, "apply_patch"> = {};
 		if (worker) {
 			const bundled = loadBundledAgents();
 			const clash = open.agents.find(agent => bundled.some(other => other.name === agent.name));
 			if (clash) throw new FrameError("malformed", `A bundled agent already uses the name "${clash.name}".`);
+			const ids = new Set(open.models.map(spec => spec.id));
+			for (const choice of Object.values(open.subagents.models ?? {})) ids.add(choice.model);
+			const providers = getBundledProviders();
+			for (const id of ids) {
+				if (providers.some(provider => getBundledModel(provider, id)?.applyPatchToolType === "freeform")) {
+					modelVariants[id] = "apply_patch";
+				}
+			}
 		}
-		const patch =
-			worker &&
-			getBundledProviders().some(
-				provider => getBundledModel(provider, open.model)?.applyPatchToolType === "freeform",
-			);
 		const settings = Settings.isolated({
-			"edit.modelVariants": patch ? { [open.model]: "apply_patch" } : {},
+			"edit.modelVariants": modelVariants,
 			"extensionHandlers.toolCallTimeoutMs": NO_HANDLER_TIMEOUT_MS,
 			"retry.enabled": false,
 			"retry.maxHttpAttempts": 1,
