@@ -90,7 +90,8 @@ A preset is computed at join and again when the measured facts change. The owner
 R_cpu, R_mem   = host reserve (nodes.md: 2 CPUs, 4 GiB)
 W_class        = ceil_to_0.5GiB(1.25 × p95 anon peak)
 by_memory      = floor((M − R_mem − reserves of higher roles) / W_class)
-by_cpu         = max(1, ceil((C − R_cpu − CPU reserves of higher roles) / P_class))
+C_left         = C − R_cpu − CPU reserves of higher roles
+by_cpu         = C_left > 0 ? max(1, ceil(C_left / P_class)) : 0
 by_disk        = floor(D / disk per run)
 slots_class    = min(by_memory, by_cpu, by_disk)
 ```
