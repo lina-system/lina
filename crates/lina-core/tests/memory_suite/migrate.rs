@@ -687,6 +687,40 @@ async fn the_handoff_migration_keeps_every_task_and_run_and_gives_the_tasks_no_p
     eq! { runs, [run(1, "rejected", "plan", Some("core")), run(2, "queued", "rule", None), run(1, "accepted", "plan", Some("alpha"))] };
 }
 
+#[tokio::test]
+async fn the_limit_wait_migration_preserves_claims_and_only_marks_quota_waits() {
+    let (store, c) = store_below("0252").await;
+    batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES (gen_random_uuid(), 'alpha', 'goal', 'Drive a goal.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+            SELECT gen_random_uuid(), agent_id, conversation_id, 'Chairs', 'Find offers' FROM talk.conversations;
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, purpose, done_when, kind, brief)
+            SELECT gen_random_uuid(), goal_id, n, task.title, task.title, 'Report ready', 'other', task.title
+            FROM goals.goals CROSS JOIN (VALUES (1, 'List'), (2, 'Compare'), (3, 'Review')) AS task(n, title);
+        INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, cause, not_before, node_id, claim, lease_until)
+            SELECT gen_random_uuid(), task_id, 1, brief, 'plan', CASE WHEN n = 3 THEN 'running' ELSE 'queued' END,
+                CASE n WHEN 1 THEN 'usage limit' WHEN 2 THEN 'secrets: away' ELSE '' END, now() + interval '1 hour',
+                CASE WHEN n = 3 THEN node_id END, CASE WHEN n = 3 THEN gen_random_uuid() END,
+                CASE WHEN n = 3 THEN now() + interval '90 seconds' END
+            FROM goals.tasks CROSS JOIN public.nodes" };
+    let before: Vec<Value> = rows! { c, "SELECT to_jsonb(r) FROM goals.runs r ORDER BY run_id" };
+    eq! { before.len(), 3 };
+    store.migrate("lina");
+    let kept: Vec<Value> = rows! { c, "SELECT to_jsonb(r) - ARRAY['limit_until', 'limit_waited', 'limit_spent'] FROM goals.runs r ORDER BY run_id" };
+    eq! { kept, before };
+    let waits: Value = q1! { c, "SELECT waits FROM goals.goal_stand" };
+    let reset: i64 = q1! { c, "SELECT floor(extract(epoch FROM not_before))::bigint FROM goals.runs
+    WHERE cause = 'usage limit' AND limit_until = not_before AND limit_waited = interval '1 hour' AND NOT limit_spent" };
+    eq! { waits, serde_json::json!([
+        {"kind": "queued", "task": "List", "until": reset},
+        {"kind": "queued", "task": "Compare"},
+        {"kind": "running", "task": "Review", "node": "box"}
+    ]) };
+}
+
 #[test]
 fn clusters_started_together_in_one_process_get_no_shared_folder() {
     let threads: Vec<_> = (0..64)

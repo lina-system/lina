@@ -97,14 +97,14 @@ export const talkImagePath = (agent: string, message: string, position: number) 
 export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;
 export const agentTalkStopPath = (agent: string) => `${agentTalkPath(agent)}/stop`;
 export const reportKey = (id: string, version?: number) => (version === undefined ? id : `${id}@${version}`);
-export const reportImagePath = (id: string, position: number) => `/reports/${encodeURIComponent(id)}/images/${position}`;
+export const reportImagePath = (id: string, position: number, version: number) => `${BOARD_BASE}/reports/${encodeURIComponent(id)}/images/${position}?version=${version}`;
 
 export function routePath(name: RouteName, id?: string): string {
   const enc = id === undefined ? "" : encodeURIComponent(id);
   if (name === "items") {
     if (id === undefined) return ITEMS_PATH;
     const scoped = agentFinalOf(id);
-    if (scoped) return `${ITEMS_PATH}?agent=${encodeURIComponent(scoped)}&final=true&limit=${FINAL_LIMIT}`;
+    if (scoped) return `${ITEMS_PATH}?agent=${encodeURIComponent(scoped)}&final=true&kind=goal&limit=${FINAL_LIMIT}`;
     const [filter, value] = id.split(":");
     return filter === "conversation" ? `${ITEMS_PATH}?conversation=${encodeURIComponent(value)}`
       : filter === "final" ? `${ITEMS_PATH}?final=true&limit=${encodeURIComponent(value ?? String(FINAL_LIMIT))}` : ITEMS_PATH;

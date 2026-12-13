@@ -109,6 +109,24 @@ pub fn of_approval(approval: &Value) -> Option<Words> {
 
 pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
     let text = |key: &str| data[key].as_str().filter(|s| !s.is_empty());
+    // A write outside a task's folder (lina#403): the path as code, then the node and the one run it is for.
+    let write = &data["write"];
+    if let (Some(path), Some(node), Some(task)) = (
+        write["target"].as_str(),
+        write["node"].as_str(),
+        write["task"].as_i64(),
+    ) {
+        let beside = vec![
+            format!("{node} 노드"),
+            format!("{task}번 작업의 다음 실행 한 번"),
+        ];
+        return laid_out(
+            "작업 폴더 밖 쓰기".to_owned(),
+            Some(path.to_owned()),
+            true,
+            beside,
+        );
+    }
     let rule = code.and_then(rule);
     let title = text("title");
     // An outward act's card (crate::permissions::outward) shows the masked draft it would send: where it goes, then
@@ -144,7 +162,10 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
     if data["once"] == true {
         beside.push("한 번만 열림".to_owned());
     }
-    let action = rule.unwrap_or(target).to_owned();
+    laid_out(rule.unwrap_or(target).to_owned(), about, command, beside)
+}
+
+fn laid_out(action: String, about: Option<String>, command: bool, beside: Vec<String>) -> Words {
     let text = [Some(action.as_str()), about.as_deref()]
         .into_iter()
         .flatten()
@@ -210,6 +231,21 @@ mod tests {
         assert_eq!(
             of_approval(&ssh).unwrap().text,
             "폴더째 삭제 · ssh box 'rm -rf /srv/old'"
+        );
+    }
+
+    #[test]
+    fn a_write_outside_a_task_folder_names_the_path_the_node_and_the_one_run() {
+        let write = json!({"target": "Write /srv/site/index.html on web in the next run of task 2",
+            "data": {"write": {"target": "/srv/site/index.html", "node": "web", "task": 2}}});
+        let w = of_approval(&write).unwrap();
+        assert_eq!(
+            w.text,
+            "작업 폴더 밖 쓰기 · /srv/site/index.html · web 노드 · 2번 작업의 다음 실행 한 번"
+        );
+        assert_eq!(
+            (w.action.as_str(), w.about.as_deref(), w.command),
+            ("작업 폴더 밖 쓰기", Some("/srv/site/index.html"), true)
         );
     }
 

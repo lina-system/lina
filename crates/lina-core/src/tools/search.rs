@@ -18,15 +18,69 @@ const HITS: &str = "SELECT ref, kind, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD
 
 const ORIGINS: &str = "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speaker_ref, m.speaker),
             CASE WHEN m.source = 'messages' THEN ' in ' || m.conversation_id END)
-        FROM talk.messages AS m WHERE m.uid = ANY($1)
-    UNION ALL
-    SELECT 'line:' || l.line_id, coalesce('line of page:' || l.page_slug, 'line about ' || l.who)
-        FROM memory.lines AS l WHERE l.line_id = ANY($2)";
+        FROM talk.messages AS m WHERE m.uid = ANY($1)";
 
-const LINE_PAGES: &str = "SELECT l.line_id, 'page:' || l.page_slug,
-        CASE WHEN l.agent_id = '*' THEN 'shared' ELSE 'own' END
+const LINES: &str = "SELECT l.line_id, 'page:' || l.page_slug, CASE WHEN l.agent_id = '*' THEN 'shared' ELSE 'own' END,
+        l.who, l.state, 'line:' || l.contested_with,
+        ARRAY(SELECT 'span:' || s.span_id FROM memory.line_sources AS s
+              WHERE s.line_id = l.line_id AND s.span_id IS NOT NULL ORDER BY s.span_id)
     FROM memory.lines AS l
-    WHERE l.line_id = ANY($1) AND l.page_slug IS NOT NULL";
+    WHERE l.line_id = ANY($1)";
+
+/// What a line hit says beside its text: where the line is, its state, and the passages it cites.
+struct Line {
+    /// The page's ref and whose page it is (`shared` or `own`); a line no page claims yet is about `who`.
+    page: Option<(String, String)>,
+    who: Option<String>,
+    /// `current` or `contested`: search returns no other.
+    state: String,
+    contested_with: Option<String>,
+    spans: Vec<String>,
+}
+
+impl Line {
+    fn of(row: &Row) -> Self {
+        let page = row
+            .get::<_, Option<String>>(1)
+            .map(|page| (page, row.get(2)));
+        Self {
+            page,
+            who: row.get(3),
+            state: row.get(4),
+            contested_with: row.get(5),
+            spans: row.get(6),
+        }
+    }
+
+    fn mark(&self, hit: &mut Value) {
+        if let Some((page, whose)) = &self.page {
+            (hit["page"], hit["whose"]) = (json!(page), json!(whose));
+        }
+        hit["state"] = json!(self.state);
+        if let Some(with) = &self.contested_with {
+            hit["contested_with"] = json!(with);
+        }
+        if !self.spans.is_empty() {
+            hit["spans"] = json!(self.spans);
+        }
+    }
+
+    /// The same, for an external line, whose hit is a quoted item with an origin and no fields.
+    fn origin(&self) -> String {
+        let mut origin = match (&self.page, &self.who) {
+            (Some((page, _)), _) => format!("line of {page}"),
+            (None, who) => format!("line about {}", who.as_deref().unwrap_or_default()),
+        };
+        match &self.contested_with {
+            Some(with) => origin.push_str(&format!(", contested with {with}")),
+            None => origin.push_str(&format!(", {}", self.state)),
+        }
+        if !self.spans.is_empty() {
+            origin.push_str(&format!(", passages {}", self.spans.join(" ")));
+        }
+        origin
+    }
+}
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let ctx = (
@@ -84,38 +138,34 @@ async fn search(
         Err(error) => (None, Some(error.into_message())),
     };
     let model = vector.is_some().then(|| embed.model());
-    let (hits, pages, origins) = store
+    let (hits, lines, mut origins) = store
         .scoped(agent, async |tx| {
             let hits = tx.query(HITS, &[&terms, &vector, &model, &limit]).await?;
             let ids: Vec<i64> = hits.iter().filter_map(line_id).collect();
-            let pages: HashMap<i64, (String, String)> = if ids.is_empty() {
+            let lines: HashMap<i64, Line> = if ids.is_empty() {
                 HashMap::new()
             } else {
-                tx.query(LINE_PAGES, &[&ids])
+                tx.query(LINES, &[&ids])
                     .await?
                     .iter()
-                    .map(|r| (r.get(0), (r.get(1), r.get(2))))
+                    .map(|r| (r.get(0), Line::of(r)))
                     .collect()
             };
-            let (mut uids, mut lines): (Vec<&str>, Vec<i64>) = (Vec::new(), Vec::new());
-            for row in hits.iter().filter(|r| quoted::external(r.get(1), r.get(3))) {
-                let r: &str = row.get(0);
-                if let Some(uid) = r.strip_prefix("msg:") {
-                    uids.push(uid);
-                } else if let Some(id) = r.strip_prefix("line:").and_then(|id| id.parse().ok()) {
-                    lines.push(id);
-                }
-            }
-            let origins: HashMap<String, String> = if uids.is_empty() && lines.is_empty() {
+            let uids: Vec<&str> = hits
+                .iter()
+                .filter(|r| quoted::external(r.get(1), r.get(3)))
+                .filter_map(|r| r.get::<_, &str>(0).strip_prefix("msg:"))
+                .collect();
+            let origins: HashMap<String, String> = if uids.is_empty() {
                 HashMap::new()
             } else {
-                tx.query(ORIGINS, &[&uids, &lines])
+                tx.query(ORIGINS, &[&uids])
                     .await?
                     .iter()
                     .map(|r| (r.get(0), r.get(1)))
                     .collect()
             };
-            Ok((hits, pages, origins))
+            Ok((hits, lines, origins))
         })
         .await
         .map_err(store_err)?;
@@ -129,14 +179,18 @@ async fn search(
                 "ref": row.get::<_, String>(0), "kind": row.get::<_, String>(1),
                 "date": row.get::<_, String>(2), "grade": row.get::<_, String>(3), "excerpt": row.get::<_, String>(4),
             });
-            if let Some((page, whose)) = line_id(row).and_then(|id| pages.get(&id)) {
-                (h["page"], h["whose"]) = (json!(page), json!(whose));
+            if let Some(line) = line_id(row).and_then(|id| lines.get(&id)) {
+                line.mark(&mut h);
             }
             h
         })
         .collect();
     let mut answer = json!({"hits": hits_json});
     if !external.is_empty() {
+        origins.extend(external.iter().filter_map(|r| {
+            let id = line_id(r)?;
+            Some((format!("line:{id}"), lines.get(&id)?.origin()))
+        }));
         let items: Vec<_> = external
             .iter()
             .map(|r| Quoted {

@@ -24,7 +24,7 @@ use crate::goals::recovery::ReportCause as Cause;
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
 use crate::goals::run_skills::{Folder, Skills};
-use crate::goals::{self, AfterRow, Claim, Claimed, End, Handoff, RunId, guidance, verify};
+use crate::goals::{self, AfterRow, Claim, Claimed, End, Handoff, RunId, Wait, guidance, verify};
 use crate::large_files::Pointer;
 use crate::nodes::{self, MachineId};
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
@@ -109,6 +109,9 @@ struct Given {
     /// Only a task that asked for a preview carries it, so every other run's answer stays as it was.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     preview: bool,
+    /// Left out when nothing was allowed, so a node that does not read it holds the run to its folders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    write: Option<String>,
 }
 
 /// `file` stays on the wire for nodes that read it, always `false`: [`give`] refuses a task that asks for a file.
@@ -180,6 +183,11 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
         .into_iter()
         .filter(|run| run.needs.skills.as_deref() != Some(folder.version.as_str()))
     {
+        if run.resumes {
+            let cause = "skills: the skills folder changed while the run waited at a usage limit";
+            goals::run_unjoined(tx, run.run, cause).await?;
+            continue;
+        }
         let role = agent_role(tx, run.run.0).await?;
         let joined = folder.requirements(&run.skills, &role, &run.needs.own, run.tool.as_deref());
         match joined {
@@ -253,6 +261,7 @@ async fn give(
         branch_pushed: claimed.branch_pushed,
         branch_at: claimed.branch_at,
         preview,
+        write: claimed.write,
     };
     Ok(Some((given, entries)))
 }
@@ -340,10 +349,12 @@ async fn unread(
     let until = SystemTime::now() + SECRETS_WAIT;
     match error {
         SecretsError::Away(line) => {
-            goals::run_waits(tx, run, claim, until, &format!("secrets: {line}")).await?;
+            let cause = format!("secrets: {line}");
+            goals::run_waits(tx, run, claim, until, Wait::Unstarted(&cause)).await?;
         }
         error @ SecretsError::Off => {
-            goals::run_waits(tx, run, claim, until, &format!("secrets: {error}")).await?;
+            let cause = format!("secrets: {error}");
+            goals::run_waits(tx, run, claim, until, Wait::Unstarted(&cause)).await?;
         }
         SecretsError::Missing(title) => {
             goals::run_unstarted(
@@ -653,12 +664,15 @@ async fn end(
                 );
                 return goals::run_unstarted(tx, run, claim, &cause).await;
             }
+            if matches!(report.cause, Cause::RoundLimit) {
+                return goals::run_round_limit(tx, run, claim).await;
+            }
             if matches!(report.cause, Cause::NotHanded) {
                 return goals::run_not_handed(tx, run, claim).await;
             }
             if let Some(until) = limit {
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
-                return goals::run_waits(tx, run, claim, until, "usage limit").await;
+                return goals::run_waits(tx, run, claim, until, Wait::Limit).await;
             }
             let kind = tx
                 .query_opt(KIND, &[&run.0])
@@ -678,7 +692,10 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    if limit.is_some() || report.leak.is_some() || matches!(report.cause, Cause::NotHanded) {
+    if limit.is_some()
+        || report.leak.is_some()
+        || matches!(report.cause, Cause::NotHanded | Cause::RoundLimit)
+    {
         return Ok(StatusCode::NO_CONTENT);
     }
     let store = app.services.store.clone();

@@ -134,6 +134,7 @@ components:
         skills: {nullable: true, allOf: [{$ref: '#/components/schemas/Skills'}]}
         secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean, description: 'Always false: no value is handed in a file. Kept for nodes that read it.'}, value: {type: string, format: byte}}}}
         after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
+        write: {type: string, description: "The one absolute path outside its folders that the person allowed this run, and only this run, to write on this node. Left out when nothing was allowed; a node that does not read it holds the run to its folders."}
     Skills:
       type: object
       required: [version, skills]
@@ -171,7 +172,7 @@ components:
       required: [claim, cause, exit_code, result, head]
       properties:
         claim: {type: string, format: uuid}
-        cause: {type: string, enum: [exit, timeout, stopped, authentication, permission, missing_binary, not_handed], description: 'not_handed: the run of a hand-back did not find the branch on origin at branch_at; the run is cancelled and the person keeps the branch (lina#600).'}
+        cause: {type: string, enum: [exit, timeout, stopped, authentication, permission, missing_binary, not_handed, round_limit], description: 'not_handed: the run of a hand-back did not find the branch on origin at branch_at; the run is cancelled and the person keeps the branch (lina#600).'}
         exit_code: {type: integer, nullable: true}
         result: {type: string, nullable: true}
         head: {type: string, nullable: true}

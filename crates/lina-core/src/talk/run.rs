@@ -124,6 +124,7 @@ impl Length<'_> {
 
 enum Ended {
     Completed,
+    RoundLimit,
     Failed(Failure),
     Stopped,
 }
@@ -250,6 +251,7 @@ fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Opti
 
 struct Setup {
     kind: Kind,
+    final_record: bool,
     said: Words,
     model: String,
     effort: String,
@@ -702,7 +704,17 @@ pub async fn run(
         }
     }
     match ended {
-        Ended::Completed => completed(services, &turn, &frames, &stream.started, usage).await,
+        Ended::Completed | Ended::RoundLimit => {
+            completed(
+                services,
+                &turn,
+                &frames,
+                &stream.started,
+                usage,
+                matches!(ended, Ended::RoundLimit),
+            )
+            .await
+        }
         Ended::Failed(failure) => {
             carry(services, &turn, said, false).await;
             let tail = if stderr.is_empty() {
@@ -772,15 +784,19 @@ async fn start(
             .await
             .map_err(Failure::store)?;
     }
-    let tools = Tools::host(&Needs {
-        agent: &turn.agent,
-        conversation: turn.conversation,
-        frames,
-        kind: setup.kind,
-        role: &setup.role,
-        services,
-        turn,
-    });
+    let tools = if setup.final_record {
+        Tools::new(services.home.clone(), services.tool_limit)
+    } else {
+        Tools::host(&Needs {
+            agent: &turn.agent,
+            conversation: turn.conversation,
+            frames,
+            kind: setup.kind,
+            role: &setup.role,
+            services,
+            turn,
+        })
+    };
     let granted = match setup.kind {
         Kind::App => servers::read(&services.home, &setup.mcp),
         Kind::Goal => Granted::default(),
@@ -818,6 +834,11 @@ async fn launch(
         session: turn.conversation.to_string(),
         mcp_servers: setup.servers.clone(),
         tool_limit: services.tool_limit.as_secs(),
+        round_limit: match setup.kind {
+            Kind::App => None,
+            Kind::Goal if setup.final_record => std::num::NonZeroU32::new(3),
+            Kind::Goal => Some(crate::goals::ROUND_LIMIT),
+        },
         result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
         ended_lines: base,
@@ -931,8 +952,10 @@ async fn setup(
         notes.extend(crate::permissions::ask::todo::withdrawn(tx, turn.id).await?);
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
+    let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
     Ok(Setup {
         kind,
+        final_record,
         said: Words {
             text: texts.join("\n\n"),
             images: images.concat(),
@@ -943,7 +966,11 @@ async fn setup(
         folder: folder(services, turn, row.get(2)),
         window: row.get(3),
         role,
-        prompt: row.get(5),
+        prompt: if final_record {
+            "Write the final record from the supplied goal digest. Your answer goes into the record. Use the person's language. Do not call tools or ask to continue.".to_owned()
+        } else {
+            row.get(5)
+        },
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
         awaiting: row.get(11),
@@ -1067,7 +1094,7 @@ impl<'a> Conversing<'a, '_> {
                 report = self.reports.recv() => match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
                         // A subagent's host tool call was counted at its `ask`, which it passed to get here.
-                        let gate = if call.subagent { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
+                        let gate = if call.subagent && !self.setup.final_record { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
@@ -1093,7 +1120,7 @@ impl<'a> Conversing<'a, '_> {
                         };
                         // Only a subagent asks about a host tool, which its `tool_call` holds to its own rules.
                         let hosted = host.tools.hosts(&ask.tool);
-                        let gate = if ask.search { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
+                        let gate = if ask.search && !self.setup.final_record { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
                         match gate {
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let verdict = match refused {
@@ -1218,6 +1245,12 @@ impl<'a> Conversing<'a, '_> {
     /// Counts a call the engine made and says what it may do. The turn ends at the second refusal of a call, but only
     /// when it still runs: a person's stop already ends it.
     fn gate(&mut self, tool: &str, args: &Map<String, Value>, course: Course) -> Gate {
+        if self.setup.final_record {
+            return Gate::Shut {
+                reason: "Only the final record is allowed. Write it in your answer.".into(),
+                ends: false,
+            };
+        }
         match self.repeats.call(tool, &Value::Object(args.clone())) {
             repeats::Step::Run => Gate::Open(None),
             repeats::Step::Warn => Gate::Open(Some(repeats::note(tool))),
@@ -1519,6 +1552,7 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
     match (course, outcome) {
         (Course::Stopping(_), _) | (Course::Running, Outcome::Stopped) => Ended::Stopped,
         (Course::Running, Outcome::Completed) => Ended::Completed,
+        (Course::Running, Outcome::RoundLimit) => Ended::RoundLimit,
         (Course::Running, Outcome::Failed(f)) => {
             let cause = match f.status {
                 Some(400..=499) => Cause::Refused,
@@ -1562,10 +1596,14 @@ async fn completed(
     frames: &UnboundedSender<Frame>,
     started: &HashSet<String>,
     usage: Option<Value>,
+    rounds_spent: bool,
 ) {
     let committed = turn
         .scoped(&services.store, async |tx| {
             if super::complete(tx, turn, &usage).await? {
+                if rounds_spent {
+                    session::rounds_spent(tx, turn).await?;
+                }
                 events::append(tx, &turn.agent).await?;
             }
             let said: Vec<(String, String)> = tx

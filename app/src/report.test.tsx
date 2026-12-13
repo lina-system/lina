@@ -186,7 +186,7 @@ describe("report viewer, references, versions, inspector and live report card", 
     const released: string[] = [];
     const { view: vImg, source: sImg } = await openRep(`#/reports/${REPORT_IDS.long}`, true, (syn) => {
       const r = syn.reportImage.bind(syn);
-      syn.reportImage = async (id, pos) => { const img = await r(id, pos); return img.ok ? { ...img, release: () => released.push(img.url) } : img; };
+      syn.reportImage = async (id, pos, version) => { const img = await r(id, pos, version); return img.ok ? { ...img, release: () => released.push(img.url) } : img; };
     });
     const shownImgs = () => [...vImg.getByTestId("report").querySelectorAll(".report-body img")].map((i) => i.getAttribute("src") ?? "");
     await waitFor(() => expect(shownImgs()).toHaveLength(3));

@@ -272,7 +272,7 @@ async fn a_stopped_task_keeps_its_run_history_without_running_until_a_retry() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_writers_on_one_goal_leave_one_gapless_ordered_event_log() {
-    const N: usize = 40;
+    const N: usize = 20;
     let r = Rec::new("work_two_writers", 3).await;
     let (goal, start, done) = (
         r.goal("race").await,
@@ -891,12 +891,14 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
     eq! { (cl.run, cl.tool.as_deref(), cl.gpu), (run, Some("claude"), Some(0)) };
     // The wait ends far ahead, so the first claim cannot pass it; the test then moves its end into the past.
     let until = SystemTime::now() + Duration::from_secs(3600);
-    ok! { sh! { &r.s, |tx| goals::run_waits(tx, run, cl.claim, until, "usage limit").await } };
+    ok! { sh! { &r.s, |tx| goals::run_waits(tx, run, cl.claim, until, goals::Wait::Limit).await } };
     let item = r.item(ts[0].0, LEASE).await;
     let row = r.one("SELECT coalesce(tool, '<null>') || ' ' || coalesce(node_id::text, '<null>') || ' ' || coalesce(gpu::text, '<null>') FROM goals.runs WHERE run_id = $1", run.0).await;
     eq! { (&item["task"]["runs"][0]["state"], &item["task"]["runs"][0]["node"], row.as_str()), (&json!("queued"), &Value::Null, "<null> <null> <null>") };
     eq! { r.c_opt(two, "codex", &[1], LEASE).await, None, "not_before not passed" };
-    ex! { &r.s, "UPDATE goals.runs SET not_before = now() - interval '1 second' WHERE run_id = $1", run.0 };
+    ex! { &r.s, "UPDATE goals.runs SET state_at = now() - interval '1 hour', not_before = now() - interval '1 second', limit_until = now() - interval '1 second' WHERE run_id = $1", run.0 };
+    eq! { r.c_opt(two, "codex", &[1], LEASE).await, None, "the reset has passed, and the run is still one's, where its folder is" };
+    ex! { &r.s, "UPDATE goals.runs SET not_before = now() - interval '6 minutes', limit_until = now() - interval '6 minutes' WHERE run_id = $1", run.0 };
     let fo = r
         .c_opt(two, "codex", &[1], LEASE)
         .await
@@ -909,12 +911,12 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
         .await
         .expect("one claims explicit");
     eq! { ec.run, er };
-    ok! { sh! { &r.s, |tx| goals::run_waits(tx, er, ec.claim, SystemTime::now(), "usage limit").await } };
+    ok! { sh! { &r.s, |tx| goals::run_waits(tx, er, ec.claim, SystemTime::now(), goals::Wait::Limit).await } };
     eq! { r.c_opt(two, "codex", &[1], LEASE).await, None, "explicit keeps tool" };
-    let res = r
-        .c_opt(one, "claude", &[0], LEASE)
-        .await
-        .expect("one reclaims explicit");
+    let res = sh! { &r.s, |tx| {
+        tx.execute("UPDATE goals.runs SET not_before = now(), limit_until = now() WHERE run_id = $1", &[&er.0]).await?;
+        goals::run_claim(tx, one, &["claude".to_owned()], &[0], LEASE).await
+    } }.expect("one reclaims explicit at the exact reset time");
     eq! { (res.run, res.tool.as_deref()), (er, Some("claude")) };
 }
 

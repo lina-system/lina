@@ -63,6 +63,8 @@ mod migrate;
 mod pages;
 #[path = "memory_suite/search.rs"]
 mod search;
+#[path = "memory_suite/search_forgotten.rs"]
+mod search_forgotten;
 #[path = "memory_suite/search_goals.rs"]
 mod search_goals;
 #[path = "memory_suite/secrets_check.rs"]

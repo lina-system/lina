@@ -14,9 +14,9 @@ use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::lina_node::{self, Runner, git};
+use super::lina_node::{self, Runner, Scratch, git};
 use super::server::Core;
-use super::{Harness, LEASE, TaskOpts, eventually, run_info, run_lease, shared};
+use super::{Harness, LEASE, ScriptedRunner, TaskOpts, eventually, run_info, run_lease, shared};
 
 const TABLES: [&str; 10] = [
     "public.nodes",
@@ -696,6 +696,94 @@ async fn a_run_resumed_after_a_usage_limit_is_verified_on_the_files_it_uploads()
             lina_core::artifacts::sha256(fresh).to_vec(),
             i64::try_from(fresh.len()).unwrap()
         )
+    );
+}
+
+#[tokio::test]
+async fn a_usage_limit_that_names_no_reset_time_waits_the_set_backoff() {
+    const BRIEF: &str = "echo 'usage limit reached'\nexit 1\n";
+    let h = Harness::with_args("runner_limit_no_reset", &["--lease", LEASE]).await;
+    let (_, _, run_id) = queued_task(&h, other(), BRIEF).await;
+    let (_, token) = h.join("runner_limit_no_reset").await;
+    let _runner = h.runner("machine", &token, 1, &[]);
+    let waits = "SELECT state, attempt, extract(epoch FROM limit_until - now())::float8 FROM goals.runs WHERE run_id = $1 AND limit_until IS NOT NULL";
+    let (state, attempt, ahead): (String, i32, f64) =
+        eventually("the run does not wait", async || {
+            h.shared(async |tx| {
+                let row = tx.query_opt(waits, &[&run_id.0]).await?;
+                Ok(row.map(|r| (r.get(0), r.get(1), r.get(2))))
+            })
+            .await
+        })
+        .await;
+    assert_eq!((state.as_str(), attempt), ("queued", 1));
+    assert!((3500.0..=3600.0).contains(&ahead), "{ahead}");
+}
+
+async fn ends_at_a_limit(node: &ScriptedRunner, given: &Value) -> StatusCode {
+    let report = json!({"claim": given["claim"], "cause": "exit", "exit_code": 1, "result": null, "head": null, "limit_until": 0});
+    let run = given["run"].as_str().unwrap();
+    let end = node.client.post(format!("{}/runs/{run}/end", node.base));
+    end.bearer_auth(&node.token)
+        .json(&report)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn a_run_resumed_after_a_usage_limit_holds_the_skills_version_it_started_on() {
+    let home = Scratch::new("runner_limit_skills_home");
+    let skill = home.0.join("skills/alpha/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(&skill, "---\nname: alpha\n---\nAlpha.\n").unwrap();
+    let vars = [("LINA_HOME", home.0.to_str().unwrap())];
+    let h = Harness::with_env("runner_limit_skills", &vars).await;
+    let opts = TaskOpts {
+        skills: &["alpha"],
+        ..Default::default()
+    };
+    let (_, task, run_id) = h.queue_one("ship", opts).await;
+    let (_, token) = h.join("only").await;
+    let node = h.scripted(&token);
+
+    let first = node.poll(1, &[]).await["run"].take();
+    assert_eq!(first["run"], json!(run_id.0));
+    assert!(first["skills"]["version"].is_string(), "{first}");
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    let again = node.poll(1, &[]).await["run"].take();
+    for same in ["run", "skills", "brief", "tool"] {
+        assert_eq!(again[same], first[same], "{same}");
+    }
+    assert_ne!(again["claim"], first["claim"]);
+
+    assert_eq!(ends_at_a_limit(&node, &again).await, StatusCode::NO_CONTENT);
+    fs::write(&skill, "---\nname: alpha\n---\nAlpha, changed.\n").unwrap();
+    assert!(node.poll(1, &[]).await["run"].is_null());
+    let (state, cause, ..) = run_info(&h.store, run_id).await;
+    assert_eq!(
+        (state.as_str(), cause.as_str()),
+        (
+            "unverified",
+            "skills: the skills folder changed while the run waited at a usage limit"
+        )
+    );
+    let attempts: Vec<i32> = h
+        .shared(async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT attempt FROM goals.runs WHERE task_id = $1",
+                    &[&task.0],
+                )
+                .await?;
+            Ok(rows.iter().map(|r| r.get(0)).collect())
+        })
+        .await;
+    assert_eq!(
+        attempts,
+        [1],
+        "the run is not started again on other skills"
     );
 }
 

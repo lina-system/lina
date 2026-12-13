@@ -90,6 +90,8 @@ mod result_bound;
 mod round;
 #[path = "talk/safe_retry.rs"]
 mod safe_retry;
+#[path = "talk/search_hits.rs"]
+mod search_hits;
 #[path = "talk/secrets.rs"]
 mod secrets;
 #[path = "talk/skills.rs"]

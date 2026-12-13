@@ -380,6 +380,21 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
     expect(within(folded).getByRole("button", { name: "앨범 표지는 어느 사진으로 할까요?" })).toBeTruthy();
   });
 
+  test("the agent sidebar keeps a completed goal after 50 newer completed to-dos", async () => {
+    const source = new SyntheticSource();
+    const { rows, now } = source.scene;
+    const goal = rows.find((row) => row.kind === "goal" && row.agent === "ag-1" && row.state === "done");
+    const todo = rows.find((row) => row.kind === "todo");
+    if (!goal || !todo) throw new Error("Missing goal or to-do");
+    for (let i = 0; i < 50; i++) {
+      rows.push({ ...todo, id: `recent-${i}`, agent: goal.agent, doer: null, on_person: false, state: "done", since: now - i });
+    }
+    const view = await openApp("#/talk/ag-1/me", { source });
+    const panel = within(await view.findByTestId("side-panel"));
+    const goals = within(await panel.findByRole("list", { name: W.goals }));
+    expect(await goals.findByText(goal.title)).toBeTruthy();
+  });
+
   test("chat bar head, phone back, panel button, and avatar/letter mark", async () => {
     for (const wide of [false, true]) {
       const v1 = await openApp("#/talk/ag-2", { wide });

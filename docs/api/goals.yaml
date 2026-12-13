@@ -5,7 +5,7 @@ paths:
   /goals/items:
     get:
       operationId: listItems
-      parameters: [{name: on_person, in: query, required: false, schema: {type: boolean}}, {name: agent, in: query, required: false, schema: {type: string}}, {name: conversation, in: query, required: false, schema: {type: string, format: uuid}}, {name: final, in: query, required: false, schema: {type: boolean}}, {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, default: 50}}, {$ref: '#/components/parameters/IfNoneMatch'}]
+      parameters: [{name: on_person, in: query, required: false, schema: {type: boolean}}, {name: agent, in: query, required: false, schema: {type: string}}, {name: conversation, in: query, required: false, schema: {type: string, format: uuid}}, {name: final, in: query, required: false, schema: {type: boolean}}, {name: kind, in: query, required: false, schema: {type: string, enum: [goal, task, todo]}}, {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, default: 50}}, {$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '304': {}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
     post:
       operationId: addItem
@@ -140,6 +140,23 @@ paths:
       operationId: getReport
       parameters: [{$ref: '#/components/parameters/Id'}, {name: version, in: query, required: false, schema: {type: integer, minimum: 1}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreReport'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /reports/{id}/images/{position}:
+    servers: [{url: /api/lina}]
+    get:
+      operationId: getReportImage
+      description: The picture at a zero-based position in this version, or the newest version when omitted.
+      parameters: [{$ref: '#/components/parameters/Id'}, {name: position, in: path, required: true, schema: {type: integer, minimum: 0}}, {name: version, in: query, required: false, schema: {type: integer, minimum: 1}}]
+      responses:
+        '200':
+          content:
+            image/png: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/gif: {schema: {type: string, format: binary}}
+            image/webp: {schema: {type: string, format: binary}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '404': {description: 'Code unknown_image: no visible report, version or image at this position.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /runs/{run}/artifacts/{name}:
     servers: [{url: /api/lina}]
     get:
@@ -526,7 +543,7 @@ components:
                 type: object
                 additionalProperties: false
                 required: [kind]
-                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, owner, todo] }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string } }
+                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, owner, todo] }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string }, until: { type: integer, description: "Scheduled usage limit reset in Unix seconds while the run waits." } }
             # The history behind the card reads these (lina#59); the card's face shows none of them. The item's own
             # `since` is the time of its last change; this one is when the goal was made.
             since: { type: integer, description: 'When the goal was made, in seconds since the epoch.' }
@@ -629,6 +646,7 @@ components:
         line: {type: string, nullable: true}
         node: {type: string, nullable: true}
         at: {type: integer}
+        limit_until: {type: integer, nullable: true, description: "Usage limit reset in Unix seconds during a wait or after the wait budget runs out."}
         pull_request: {type: string, nullable: true, pattern: '^/forge/pulls/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', description: 'A path under /api/lina to the run''s pull request on the forge; null when the run has none.'}
         branch: {$ref: '#/components/schemas/RunBranch'}
         artifacts: {type: array, items: {type: string}}

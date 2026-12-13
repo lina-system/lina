@@ -50,7 +50,7 @@ use tokio_postgres::types::{FromSql, ToSql};
 use uuid::Uuid;
 
 use crate::events;
-use crate::store::{StoreError, Transaction};
+use crate::store::{AgentId, StoreError, Transaction};
 
 pub use acts::{
     AGAIN, Begun, NewAct, Outcome, Reported, Seen, Standing, Unknown, WAS_DONE, act_begin, act_end,
@@ -62,6 +62,7 @@ pub use artifact::{
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after, result_keepers,
 };
+pub const ROUND_LIMIT: std::num::NonZeroU32 = std::num::NonZeroU32::new(30).unwrap();
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
@@ -82,8 +83,9 @@ pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
+pub(crate) use run::run_round_limit;
 pub use run::{
-    Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel,
+    Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, Wait, WithSkills, run_cancel,
     run_cancel_silent, run_check, run_claim, run_claim_without_skills, run_end, run_lost,
     run_not_handed, run_note, run_notes_hand, run_queue, run_refused, run_renew, run_take,
     run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet, runs_running,
@@ -122,6 +124,23 @@ type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 
 const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', $1, $2)";
 const TOUCH: &str = "UPDATE goals.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
+
+pub(crate) async fn report_image_add(
+    tx: &Transaction<'_>,
+    report: &str,
+    agent: &AgentId,
+    position: i32,
+    media: &str,
+    bytes: &[u8],
+) -> Result<(), StoreError> {
+    const IMAGE: &str = "INSERT INTO goals.report_images (report_id, version, position, agent_id, media, bytes) VALUES ($1, 1, $2, $3, $4, $5)";
+    exec(
+        tx,
+        IMAGE,
+        &[&report, &position, &agent.as_str(), &media, &bytes],
+    )
+    .await
+}
 
 /// Writers queue here before any row write so they never deadlock on lock order and `seq` order is commit order.
 async fn lock(tx: &Transaction<'_>) -> Result<(), StoreError> {

@@ -261,7 +261,7 @@ async fn every_way_out_of_running_leaves_a_started_act_outcome_unknown() {
             }
             "waits" => {
                 let until = SystemTime::now() + Duration::from_secs(3600);
-                sh! { &l.s, |tx| goals::run_waits(tx, run.run, run.claim, until, "usage limit").await }
+                sh! { &l.s, |tx| goals::run_waits(tx, run.run, run.claim, until, goals::Wait::Limit).await }
             }
             _ => sh! { &l.s, |tx| goals::goal_stop(tx, goal, "pause").await },
         };

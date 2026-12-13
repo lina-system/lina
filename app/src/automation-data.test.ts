@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
-import { agentFinalItems, routePath } from "./api/client";
+import { agentFinalItems } from "./api/client";
+import { HttpSource } from "./data/http-source";
 import { Live } from "./data/live";
 import { Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
@@ -29,13 +30,19 @@ test("a routine change reaches a second reader and stays with its agent", async 
   }
 });
 
-test("recent work is limited after selecting the agent", async () => {
+test("recent goals are limited after selecting the agent", async () => {
   const source = new SyntheticSource({ manyFinished: true });
   const id = agentFinalItems("ag-1");
   const result = await source.read("items", id);
   if (result.kind !== "data") throw new Error("missing recent work");
   expect(result.data.items.length).toBeGreaterThan(0);
   expect(result.data.items.length).toBeLessThanOrEqual(50);
-  for (const item of result.data.items) expect(item.doer ?? item.agent).toBe("ag-1");
-  expect(routePath("items", agentFinalItems("agent one"))).toBe("/api/lina/goals/items?agent=agent%20one&final=true&limit=50");
+  for (const item of result.data.items) {
+    expect(item.kind).toBe("goal");
+    expect(item.doer ?? item.agent).toBe("ag-1");
+  }
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ items: [] }));
+  const http = new HttpSource("web", { fetch, token: () => null });
+  await http.read("items", agentFinalItems("agent one"));
+  expect(fetch.mock.calls[0][0]).toBe("/api/lina/goals/items?agent=agent%20one&final=true&kind=goal&limit=50");
 });
