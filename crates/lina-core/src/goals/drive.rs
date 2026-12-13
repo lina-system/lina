@@ -29,7 +29,7 @@ const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (
 const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
 /// Planned tasks whose last run was core-rejected (non-`lost`) within follow-up/attempt caps and with no open to-do.
-const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief
+pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief
     FROM goals.tasks t JOIN LATERAL (SELECT * FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     WHERE t.goal_id = $1 AND t.state = 'planned' AND r.state = 'rejected' AND r.verified_by = 'core' AND r.cause <> 'lost'
       AND (SELECT count(*) FROM goals.runs f WHERE f.task_id = t.task_id AND f.state = 'rejected' AND f.verified_by = 'core' AND f.cause <> 'lost'
