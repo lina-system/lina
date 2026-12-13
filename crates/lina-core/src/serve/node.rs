@@ -3,6 +3,7 @@
 
 mod check;
 mod model;
+mod probe;
 mod usage;
 
 use std::path::Path as FsPath;
@@ -83,6 +84,9 @@ struct Answer {
     stop: Vec<Uuid>,
     notes: Vec<Note>,
     lease: f64,
+    /// Left out when the owner asked no probe, so the answer to every other poll stays as it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe: Option<nodes::GivenProbe>,
 }
 
 #[derive(Serialize)]
@@ -566,6 +570,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/runs/{run}/usage", post(usage::record))
         .route("/runs/{run}/push", post(push))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
+        .route("/probes/{probe}/end", post(probe::end))
         .merge(model::routes())
 }
 
@@ -628,11 +633,12 @@ async fn poll(
     Json(poll): Json<Poll>,
 ) -> JsonRes<Answer> {
     let token = bearer(&headers)?;
-    let (stop, notes, run) = app
+    let (stop, notes, run, probe) = app
         .shared(async |tx| {
             if !nodes::poll_authorized(tx, machine, token).await? {
                 return Ok(None);
             }
+            let probe = nodes::probe_give(tx, machine).await?;
             // machine_tools reads tools as the set that was working, before this poll replaces it.
             nodes::machine_tools(tx, machine, &poll.failing).await?;
             nodes::machine_seen(tx, machine, &poll.tools, &poll.facts).await?;
@@ -677,7 +683,7 @@ async fn poll(
                 Some(claimed) => give(tx, &app.services.home, folder.as_ref(), claimed).await?,
                 None => None,
             };
-            Ok(Some((stop, notes, run)))
+            Ok(Some((stop, notes, run, probe)))
         })
         .await?
         .ok_or_else(unauthorized)?;
@@ -700,6 +706,7 @@ async fn poll(
         stop,
         notes,
         lease: app.lease.as_secs_f64(),
+        probe,
     }))
 }
 

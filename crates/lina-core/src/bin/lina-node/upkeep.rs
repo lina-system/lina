@@ -317,7 +317,7 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             p.version != ver || p.at.elapsed() >= age
         })
     };
-    let proof = match version(&job).await {
+    let proof = match version(&job.binary, private_home(&job).as_deref()).await {
         Err(f)
             if job
                 .proof
@@ -415,12 +415,12 @@ async fn update(name: &str, binary: &Path) {
     }
 }
 
-async fn version(job: &Job) -> Result<String, Option<Failure>> {
-    if !job.binary.exists() {
+/// `home` is the private home of a tool that must not see the machine user's own (the engine).
+pub(crate) async fn version(binary: &Path, home: Option<&Path>) -> Result<String, Option<Failure>> {
+    if !binary.exists() {
         return Err(None);
     }
-    let home = private_home(job);
-    let out = run_arg(&job.binary, VERSION, VERSION_LIMIT, home.as_deref())
+    let out = run_arg(binary, VERSION, VERSION_LIMIT, home)
         .await
         .map_err(Some)?;
     // 127 (Linux) or 126 (macOS bash exec) means a stale shim whose underlying binary is gone.

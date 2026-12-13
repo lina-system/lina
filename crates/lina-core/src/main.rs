@@ -63,6 +63,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core node set <name> [--name <new-name>] [--keeper <agent>]
        lina-core node remove <name>
        lina-core node renew <name>
+       lina-core node probe <name>
        lina-core secrets check --secrets <vault>
        lina-core goal receipt <goal-id>
        lina-core turn failure <turn-id>
@@ -105,6 +106,10 @@ enum Error {
     NodeNotFound(String),
     #[error(transparent)]
     NodeUpdate(#[from] nodes::UpdateError),
+    #[error(transparent)]
+    NodeProbe(#[from] nodes::ProbeError),
+    #[error("the probe of {0} did not pass")]
+    NodeUnproven(String),
     #[error("{0} must be set")]
     Unset(&'static str),
     #[error("{0}")]
@@ -731,6 +736,16 @@ async fn machine_remove(name: &str, renew: bool) -> Result<(), Error> {
     Ok(())
 }
 
+async fn machine_probe(name: &str) -> Result<(), Error> {
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let outcome = nodes::probe(&store, name, nodes::PROBE_WAIT).await??;
+    println!("{}", serde_json::json!(outcome));
+    if !matches!(outcome, nodes::ProbeOutcome::Passed { .. }) {
+        return Err(Error::NodeUnproven(name.to_owned()));
+    }
+    Ok(())
+}
+
 async fn routine_set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Error> {
     let mut change = RoutineChange::default();
     parse_pairs(flags, |flag, value| {
@@ -793,6 +808,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["node", "set", name, flags @ ..] => machine_set(name, flags).await,
         ["node", "remove", name] => machine_remove(name, false).await,
         ["node", "renew", name] => machine_remove(name, true).await,
+        ["node", "probe", name] => machine_probe(name).await,
         ["migrate"] => migrate_run(&mut owner_client().await?).await,
         ["agent", "list"] => Ok(agent::list(&owner_client().await?, &levels().await).await?),
         ["agent", "set", id, flags @ ..] => {
