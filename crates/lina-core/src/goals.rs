@@ -45,7 +45,7 @@ mod todo;
 pub mod verify;
 pub mod worker;
 
-pub(crate) use goal::{goal_expect_at_open, goal_link};
+pub(crate) use goal::goal_link;
 pub(crate) use read::no_node;
 pub(crate) use run::Admission;
 

@@ -305,7 +305,7 @@ fn goal_session_turns() -> Vec<(&'static str, Reply)> {
     let open = call1(
         "open",
         "goal_open",
-        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey.", "expected": "A harvest date in June, named on the calendar."}),
+        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey."}),
     );
     vec![
         ("app", open),

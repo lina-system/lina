@@ -428,7 +428,7 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         call1(
             c,
             "goal_open",
-            json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey.", "expected": "A harvest date in June, named on the calendar."}),
+            json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey."}),
         )
     };
     let r = rs! { ("app", open("first")), ("app", says("Opened.")), ("app", open("second")), ("app", says("Opened.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };

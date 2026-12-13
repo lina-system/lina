@@ -216,7 +216,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "read": {"type": "integer", "minimum": 1, "description": "Task number in this goal. Read the next page by passing next as at."},
             "at": {"type": "integer", "minimum": 0, "description": "Character offset for read, starting at zero."},
             "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"},
-            "expected": {"type": "string", "description": "The goal's expected line, replaced: only when the person corrected what done looks like. One concrete example, with their figures or names"}
+            "expected": {"type": "string", "description": "The goal's expected line: one concrete example of what done looks like, with the person's figures or names. Set it when you first plan; replace it only when the person corrects what done looks like"}
         }),
         Step::Goal,
         Some(BUDGET),

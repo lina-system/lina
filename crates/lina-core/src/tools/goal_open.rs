@@ -44,9 +44,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "title": {"type": "string", "description": "A short title of the goal, as the person would name it"},
             "purpose": {"type": "string", "description": "Why the person wants the goal, in their terms, apart from the direction"},
             "direction": {"type": "string", "description": "The working direction for the goal's session: every requirement, preference and limit the person gave"},
-            "expected": {"type": "string", "description": "One concrete example of what done looks like, with real figures or names from the request"},
             "area": {"type": "string", "description": "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox."}
-        }, "title", "purpose", "direction", "expected"),
+        }, "title", "purpose", "direction"),
         Step::Goal,
         Some(BUDGET),
         |args| arg_str(args, "title").to_owned(),
@@ -54,8 +53,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         |ctx, args, _| async move {
             let purpose = arg_str(&args, "purpose").trim();
             ensure!(!purpose.is_empty(), "goal_open needs a purpose: why the person wants it");
-            let expected = arg_str(&args, "expected").trim();
-            ensure!(!expected.is_empty(), "goal_open needs an expected: one concrete example of what done looks like");
             let title = arg_str(&args, "title").trim();
             let direction = args["direction"].as_str().ok_or_else(|| err("goal_open needs a direction: what the person wants"))?;
             ensure!(!title.is_empty(), "goal_open needs a title");
@@ -67,7 +64,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     ensure!(known.iter().any(|one| one == area), unknown_area(area, &known));
                 }
                 let id = session::open(tx, &ctx.agent, &row, title, direction, None, Some(purpose), area).await?;
-                goals::goal_expect_at_open(tx, id, expected).await?;
                 tx.execute(OPENED, &[&ctx.turn, &id.0.to_string()]).await?;
                 let card = point::card(tx, ctx.conv, id.0).await?;
                 let next = "The goal's own session plans it now; its card in this conversation shows where it stands.";

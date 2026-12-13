@@ -44,7 +44,7 @@ async fn a_goal_reads_its_model_and_effort_on_each_wake_and_survives_a_restart()
         call1(
             "open",
             "goal_open",
-            json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "Pick a date.", "expected": "A harvest date in June, named on the calendar."}),
+            json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "Pick a date."}),
         ),
         says("Opened."),
         says("Planning."),
@@ -135,7 +135,7 @@ async fn check_batch(name: &str, goal: bool, turn_effort: &str, large_effort: &s
         let open = call1(
             "open",
             "goal_open",
-            json!({"title": "Samples", "purpose": "Check colors", "direction": "Inspect them.", "expected": "Each sample named with its color."}),
+            json!({"title": "Samples", "purpose": "Check colors", "direction": "Inspect them."}),
         );
         replies.extend([("parent", open), ("parent", says("Opened."))]);
     }

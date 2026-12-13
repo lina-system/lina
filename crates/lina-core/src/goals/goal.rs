@@ -122,15 +122,6 @@ pub async fn goal_expect(
     lock_exec_event(tx, EXPECT, &[&goal.0, &expected], Kind::Goal, goal.0).await
 }
 
-/// For the transaction that opens the goal: its opening event already tells of the goal, line included.
-pub(crate) async fn goal_expect_at_open(
-    tx: &Transaction<'_>,
-    goal: GoalId,
-    expected: &str,
-) -> Result<(), StoreError> {
-    exec(tx, EXPECT, &[&goal.0, &expected]).await
-}
-
 pub(crate) async fn goal_link(
     tx: &Transaction<'_>,
     goal: GoalId,

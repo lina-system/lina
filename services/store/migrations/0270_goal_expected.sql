@@ -1,4 +1,4 @@
--- NULL for a goal opened before lina#1080 or a part handed to another agent.
+-- NULL until the goal session sets it with plan, and for a part handed to another agent.
 ALTER TABLE goals.goals ADD COLUMN expected text CHECK (expected <> '');
 -- A line a goal leaves stays as its own row, so a corrected line does not erase the earlier one (lina#1080).
 CREATE TABLE goals.goal_expected (

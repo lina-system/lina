@@ -134,11 +134,10 @@ pub fn text(words: &str) -> Reply {
 pub fn failed() -> Reply {
     Reply::Status(500, r#"{"error":{"message":"magpie broke"}}"#.to_owned())
 }
-pub const EXPECTED: &str = "Five chair vendors with prices in one table.";
 pub fn gopen(title: &str, purpose: &str, dir: &str) -> Reply {
     call(
         "goal_open",
-        json!({"title": title, "purpose": purpose, "direction": dir, "expected": EXPECTED}),
+        json!({"title": title, "purpose": purpose, "direction": dir}),
     )
 }
 pub fn gset(state: &str, why: &str) -> Reply {

@@ -350,7 +350,7 @@ fn arguments(tool: &str) -> Value {
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"})
         }
         "goal_open" => {
-            json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries", "expected": "The notes fit on one page."})
+            json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries"})
         }
         "goal_tell" => json!({"goal": "no-such-goal"}),
         "open" => json!({"ref": "no-such-ref"}),
