@@ -21,7 +21,9 @@ CREATE TABLE permissions.write_grants (
     CHECK (run_id IS NULL OR granted_at IS NOT NULL),
     CHECK ((run_id IS NULL) = (taken_at IS NULL))
 );
-CREATE INDEX write_grants_untaken ON permissions.write_grants (task_id) WHERE run_id IS NULL;
+-- A task has one write pending at a time: a card unanswered, or granted and not taken yet.
+CREATE UNIQUE INDEX write_grants_one_pending ON permissions.write_grants (task_id)
+    WHERE run_id IS NULL AND (ended_at IS NULL OR granted_at IS NOT NULL);
 
 CREATE POLICY lina_core_rows ON permissions.write_grants
     USING (public.lina_current_agent() IS NULL)

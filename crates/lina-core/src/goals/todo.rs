@@ -499,6 +499,10 @@ pub enum Reopened {
 
 pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened, StoreError> {
     lock(tx).await?;
+    // A task asks for one write at a time (lina#403): a write card is not reopened beside another pending write.
+    if crate::permissions::write_grant::reopen_held(tx, todo.0).await? {
+        return Ok(Reopened::Refused);
+    }
     let Some(goal) = query_opt_col::<Option<Uuid>>(tx, REOPEN, &[&todo.0]).await? else {
         return Ok(if exists(tx, ROW, &[&todo.0]).await? {
             Reopened::Refused

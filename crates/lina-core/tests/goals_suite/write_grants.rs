@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use lina_core::goals::{
-    self, Answer, Answered, EndedBy, GoalId, NewTodo, OpenedBy, RunId, Source, TaskId, TodoId,
+    self, Answer, Answered, EndedBy, GoalId, NewTodo, OpenedBy, Reopened, RunId, Source, TaskId,
+    TodoId,
 };
 use lina_core::nodes::{self, MachineId, Os};
 use lina_core::permissions::write_grant::{self, Write};
@@ -80,6 +81,14 @@ impl Rec {
         assert!(matches!(answered, Answered::Ended(_)), "{answered:?}");
     }
 
+    async fn reopen(&self, todo: TodoId) -> Reopened {
+        sh! { &self.s, |tx| goals::todo_reopen(tx, todo).await }
+    }
+
+    async fn state(&self, todo: TodoId) -> String {
+        sh! { &self.s, |tx| Ok(tx.query_one("SELECT state FROM goals.todos WHERE todo_id = $1", &[&todo.0]).await?.get::<_, String>(0)) }
+    }
+
     /// Queues the task's next run and claims it on `node`, giving the write it was handed. The claim's lease is over at
     /// once, so the run is lost and the task can run again, as a run queued again after a lost one does.
     async fn next_run(&self, task: TaskId, node: MachineId) -> (RunId, Option<String>) {
@@ -118,6 +127,29 @@ async fn the_next_run_on_the_allowed_node_alone_writes_the_target_and_no_later_r
         Ok(rows.iter().map(|row| row.get(0)).collect())
     } };
     assert_eq!(taken, [Some(taken_by.0)]);
+}
+
+#[tokio::test]
+async fn a_rejected_write_card_is_not_reopened_beside_another_pending_write_of_its_task() {
+    let r = Rec::new("write_grant_reopen_held").await;
+    let (task, node) = (r.task("publish").await, r.node("web").await);
+    let rejected = r.card(task, "web", TARGET).await.unwrap();
+    r.answer(rejected, "reject").await;
+    let other = r.card(task, "web", "/srv/site/other.html").await.unwrap();
+
+    assert_eq!(r.reopen(rejected).await, Reopened::Refused);
+    assert_eq!(r.state(rejected).await, "done");
+    r.answer(other, "approve").await;
+    assert_eq!(
+        r.next_run(task, node).await.1.as_deref(),
+        Some("/srv/site/other.html"),
+        "the run gets the one write still pending"
+    );
+
+    // Once that write is taken, nothing else is pending, and the rejected card reopens and can be approved.
+    assert_eq!(r.reopen(rejected).await, Reopened::Open);
+    r.answer(rejected, "approve").await;
+    assert_eq!(r.next_run(task, node).await.1.as_deref(), Some(TARGET));
 }
 
 #[tokio::test]
