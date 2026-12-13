@@ -26,6 +26,7 @@ pub enum Reply {
     Asked(Vec<(String, String, Value)>, Value),
     Said(Vec<String>, Vec<(String, String, String)>),
     GatedCalls(Vec<(String, String, Value)>, Receiver<()>),
+    PausedCall(String, String, String, Receiver<()>),
     BrokenCalls(Vec<(String, String, Value)>),
     Headed(u16, Vec<(String, String)>, String),
     Mixed(Vec<Part>, Option<Value>),
@@ -363,6 +364,15 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
         Reply::Gated(chunks, gate) => return send_streamed(&mut socket, &chunks, None, Some(gate)),
         Reply::Slow(chunks, pause) => {
             return send_streamed(&mut socket, &chunks, Some(pause), None);
+        }
+        Reply::PausedCall(id, name, args, gate) => {
+            socket.write_all(SSE_HDR)?;
+            let events = said(Vec::new(), vec![(id, name, args)], None);
+            let parts = sse_events(&events, true);
+            send_parts(&mut socket, &parts[..2])?;
+            let _ = gate.recv();
+            send_parts(&mut socket, &parts[2..])?;
+            return Ok(None);
         }
         Reply::GatedCalls(calls, gate) => {
             let _ = gate.recv();

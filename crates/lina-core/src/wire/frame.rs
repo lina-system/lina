@@ -442,6 +442,13 @@ impl TryFrom<RawSettled> for Settled {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ReportCard {
+    pub call: String,
+    pub title: String,
+    pub line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[rustfmt::skip]
 pub enum FromEngine {
@@ -464,6 +471,7 @@ pub enum FromEngine {
         held: redact::Held,
     },
     Piece { answer: String, text: String },
+    ReportCard(ReportCard),
     Usage(Usage),
     Read(Read),
     Settled(Settled),
@@ -484,9 +492,9 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 13] = [
+    const KNOWN: [&str; 14] = [
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "usage", "read", "settled", "held", "error",
+        "piece", "report_card", "usage", "read", "settled", "held", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);

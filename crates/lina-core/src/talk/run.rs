@@ -285,6 +285,7 @@ struct Stream<'a> {
 /// Where a tool call stands on the stream. The engine asks the core before it runs one of its tools, and a call the core
 /// blocks or turns into a card never runs, so the stream does not show it as started until the core allows it.
 enum Shown {
+    Draft,
     /// Seen on a line of the answer, the verdict not in.
     Held(ToolCall),
     /// Shown as started, and not ended.
@@ -293,6 +294,11 @@ enum Shown {
     Allowed,
     /// Blocked or carded: shows nothing, started or ended.
     Refused,
+}
+
+enum DraftEnd {
+    Discarded,
+    Steered,
 }
 
 struct Answering {
@@ -393,6 +399,53 @@ impl<'a> Stream<'a> {
         self.answer = Some(open);
     }
 
+    fn report_card(&mut self, card: frame::ReportCard, tools: &Tools) {
+        if self.late.is_some() || !tools.hosts("report") {
+            return;
+        }
+        if matches!(
+            self.calls.entry(card.call.clone()).or_insert(Shown::Draft),
+            Shown::Draft
+        ) {
+            send(self.frames, Frame::ReportCard(card));
+        }
+    }
+
+    fn end_drafts(&mut self, end: DraftEnd) {
+        self.calls.retain(|id, state| {
+            if !matches!(state, Shown::Draft) {
+                return true;
+            }
+            send(
+                self.frames,
+                Frame::ToolEnded {
+                    call: ToolCall {
+                        call_id: id.clone(),
+                        tool_name: "report".into(),
+                        preview: String::new(),
+                        step: Step::Report,
+                    },
+                    failed: true,
+                    found: None,
+                },
+            );
+            match end {
+                DraftEnd::Discarded => false,
+                DraftEnd::Steered => {
+                    *state = Shown::Refused;
+                    true
+                }
+            }
+        });
+    }
+
+    fn interrupted_report(&self, call: &frame::Call, course: Course) -> bool {
+        !call.subagent
+            && call.tool == "report"
+            && (course != Course::Running
+                || matches!(self.calls.get(&call.call), Some(Shown::Refused)))
+    }
+
     fn line(&mut self, line: &str, tools: &Tools) {
         if let Some(late) = &mut self.late {
             late.push(line.to_owned());
@@ -459,6 +512,7 @@ impl<'a> Stream<'a> {
             };
             self.calls.insert(id, state);
         }
+        self.end_drafts(DraftEnd::Discarded);
     }
 
     fn start(&self, call: ToolCall) -> Shown {
@@ -616,6 +670,7 @@ pub async fn run(
             ended
         }
     };
+    stream.end_drafts(DraftEnd::Discarded);
     if !matches!(ended, Ended::Completed) {
         for call in stream.calls.into_values() {
             if let Shown::Open(call) = call {
@@ -935,6 +990,7 @@ impl<'a> Conversing<'a, '_> {
                 }
                 Ok(()) = pushes.changed(), if course == Course::Running => match self.steers().await {
                     Ok(said) if said > 0 => {
+                        self.stream.end_drafts(DraftEnd::Steered);
                         pending += said;
                         let refused = matches!(length, Length::Refused { .. });
                         if refused { length = Length::Idle; }
@@ -983,6 +1039,10 @@ impl<'a> Conversing<'a, '_> {
                         // A subagent's host tool call was counted at its `ask`, which it passed to get here.
                         let gate = if call.subagent { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
                         match gate {
+                            Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
+                                let text = "Skipped because the person interrupted the report.".to_owned();
+                                self.deliver(Answer::Result { id: call.id, text, is_error: true, note: None }, &mut length);
+                            }
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let (text, is_error) = host.tool_call(&call).await;
                                 Answer::Result { id: call.id, text, is_error, note }
@@ -1021,6 +1081,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Stopped)) => self.stream.stop(),
+                    Some(Report::Event(Event::ReportCard(card))) => self.stream.report_card(card, &host.tools),
                     Some(Report::Event(Event::Piece { answer, text })) => {
                         retries.piece(&answer, &text);
                         self.stream.piece(answer, &text);
@@ -1036,6 +1097,7 @@ impl<'a> Conversing<'a, '_> {
                         self.record(&usage).await;
                     }
                     Some(Report::Event(Event::Usage(usage))) => {
+                        if usage.failed { self.stream.end_drafts(DraftEnd::Discarded); }
                         retries.usage(&usage);
                         *self.usage = self.record(&usage).await;
                         let window = u64::try_from(self.setup.window).unwrap_or(0);
@@ -1049,6 +1111,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Settled { says, outcome })) => {
+                        self.stream.end_drafts(DraftEnd::Discarded);
                         pending = pending.saturating_sub(says);
                         if matches!(length, Length::Holding | Length::Long) { length = Length::Idle; }
                         if retries.stripped && matches!(outcome, Outcome::Completed) {

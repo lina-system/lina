@@ -34,6 +34,7 @@ import {
 	Replies,
 } from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
+import { ReportCards } from "./report-card";
 import { toolCatalog } from "./tool-search";
 import { resultBound } from "./result-bound";
 import { FrameSessionStorage } from "./session-lines";
@@ -69,11 +70,13 @@ export class Engine {
 	#failure: SettledError | undefined;
 	#lastAnswer: AssistantMessage | undefined;
 	#streaming: { answer: number; textParts: number; firstTokenMs?: number } | undefined;
+	readonly #cards: ReportCards | undefined;
 
 	constructor(
 		session: AgentSession, results: Replies<ToolResultFrame>, verdicts: Replies<VerdictFrame>, masks: Replies<MaskedFrame>, subagents: SubagentGate,
-		send: (frame: EngineFrame) => void = sendFrame,
+		send: (frame: EngineFrame) => void = sendFrame, reportTool = false,
 	) {
+		this.#cards = reportTool ? new ReportCards(send) : undefined;
 		this.#session = session; this.#results = results; this.#verdicts = verdicts; this.#masks = masks; this.#subagents = subagents; this.#send = send;
 		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled());
 		session.subscribe(event => this.#onEvent(event));
@@ -169,7 +172,7 @@ export class Engine {
 			}));
 		} catch (error) { if (mcp) await endMcp(mcp); throw error; }
 		session.agent.setSteerSkipsWaitingCalls(true);
-		const engine = new Engine(session, results, verdicts, masks, gate);
+		const engine = new Engine(session, results, verdicts, masks, gate, sendFrame, hostToolNames.has("report"));
 		subagentEvents.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, payload => engine.#subagentStarted(payload as SubagentLifecyclePayload));
 		subagentEvents.on(TASK_SUBAGENT_EVENT_CHANNEL, payload => engine.#subagentEvent(payload as SubagentEventPayload));
 		engine.#mcp = mcp;
@@ -268,8 +271,8 @@ export class Engine {
 	#onEvent(event: AgentSessionEvent): void {
 		this.#settle.observe(event);
 		if (event.type === "agent_start") this.#agentStarted = true;
-		else if (event.type === "message_update") this.#streamed(event.assistantMessageEvent);
-		else if (event.type === "message_end" && event.message.role === "assistant") this.#answered(event.message);
+		else if (event.type === "message_update") { this.#streamed(event.assistantMessageEvent); this.#cards?.stream(event.assistantMessageEvent); }
+		else if (event.type === "message_end" && event.message.role === "assistant") { this.#cards?.reconcileCallIds(event.message); this.#answered(event.message); }
 		else if (event.type === "tool_execution_end" && !event.isError) this.#emitRead(event.toolName, event.toolCallId, event.result);
 	}
 
