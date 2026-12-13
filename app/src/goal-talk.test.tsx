@@ -11,32 +11,35 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-// A goal opened beside the chat can take the next message from the chat's one write field, once (lina#793). Nothing
-// reads the goal shown or the newest question as the target: only the person's press does.
-const toGoal = "이 목표에 말하기", clearTarget = "목표 지정 해제";
+// Quoting a goal's card in the chat points the chat's one write field at that goal for one message (lina#800). Nothing
+// else does: not the goal open in the panel, not a card elsewhere, not a new question. Quoting it again, or the mark
+// above the field, takes it back.
+const quoteOf = (title: string) => `${title} 인용`, clearTarget = "목표 지정 해제";
 
-async function chatWithGoal(source: SyntheticSource, goal: string) {
-  const view = await openApp(`#/talk/ag-1/items/${goal}`, { source });
+async function chat(source: SyntheticSource, hash = "#/talk/ag-1") {
+  const view = await openApp(hash, { source });
   const talk = within(view.getByTestId("agent-talk"));
-  const side = within(await waitFor(() => screen.getByTestId("side-panel")));
-  return { view, talk, side };
+  return { view, talk };
 }
 
-const form = (talk: ReturnType<typeof within>) => (talk.getByRole("textbox", { name: "메시지" }) as HTMLElement).closest(".talk-form") as HTMLElement;
+const quote = (talk: ReturnType<typeof within>, title: string) => talk.findByRole("button", { name: quoteOf(title) });
+const field = (talk: ReturnType<typeof within>) => talk.getByRole("textbox", { name: "메시지" }) as HTMLTextAreaElement;
+const form = (talk: ReturnType<typeof within>) => field(talk).closest(".talk-form") as HTMLElement;
 
 function send(talk: ReturnType<typeof within>, text: string) {
-  typeText(talk.getByRole("textbox", { name: "메시지" }) as HTMLTextAreaElement, text);
+  typeText(field(talk), text);
   fireEvent.click(talk.getByRole("button", { name: "보내기" }));
 }
 
-describe("a message to one goal from the chat's write field", () => {
-  test("pressed on the goal, the next message goes to that goal once, then the field writes to the agent again", async () => {
+describe("a message to one goal, by quoting its card in the chat", () => {
+  test("quoted, the next message goes to that goal once, then the field writes to the agent again", async () => {
     const source = new SyntheticSource();
     const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
-    const { talk, side } = await chatWithGoal(source, "G1");
-    fireEvent.click(side.getByRole("button", { name: toGoal }));
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
     const target = await waitFor(() => talk.getByTestId("talk-target"));
     expect(target.textContent).toContain("릴리스 노트 정리");
+    expect((await quote(talk, "릴리스 노트 정리")).getAttribute("aria-pressed")).toBe("true");
     expect(talk.queryByTestId("doing-line")).toBeNull();
     expect(form(talk).textContent!.split("릴리스 노트 정리").length - 1).toBe(1);
     send(talk, "깨지는 변경은 맨 위에 올려 주세요");
@@ -51,12 +54,12 @@ describe("a message to one goal from the chat's write field", () => {
     expect(item).toHaveBeenCalledTimes(1);
   });
 
-  test("the goal stays the target while another goal is running, and the one row above the field names only the target", async () => {
+  test("the quoted goal stays the target while another goal is running, and the one row above the field names only it", async () => {
     const source = new SyntheticSource();
     source.scene.rows.find((row) => row.id === "G4")!.state = "running";
     const item = vi.spyOn(source, "talk");
-    const { talk, side } = await chatWithGoal(source, "G4");
-    fireEvent.click(side.getByRole("button", { name: toGoal }));
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "온보딩 문서 갱신"));
     await waitFor(() => expect(talk.getByTestId("talk-target").textContent).toContain("온보딩 문서 갱신"));
     expect(talk.queryByTestId("doing-line")).toBeNull();
     expect(form(talk).textContent).not.toContain("릴리스 노트 정리");
@@ -67,20 +70,38 @@ describe("a message to one goal from the chat's write field", () => {
     expect(talk.queryByTestId("talk-target")).toBeNull();
   });
 
-  test("cleared, or left for another agent, the target is gone and the draft stays in the field", async () => {
+  test("opening the goal beside the chat points nothing at it, and its detail offers no way to", async () => {
     const source = new SyntheticSource();
     const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
-    const { talk, side } = await chatWithGoal(source, "G1");
-    fireEvent.click(side.getByRole("button", { name: toGoal }));
-    typeText(talk.getByRole("textbox", { name: "메시지" }) as HTMLTextAreaElement, "이건 기본 대화로");
+    const { talk } = await chat(source, "#/talk/ag-1/items/G1");
+    const side = within(await waitFor(() => screen.getByTestId("side-panel")));
+    expect(side.queryByTestId("goal-quote")).toBeNull();
+    expect(side.queryByRole("button", { name: "이 목표에 말하기" })).toBeNull();
+    expect(talk.queryByTestId("talk-target")).toBeNull();
+    send(talk, "이건 기본 대화로");
+    await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
+    expect(item).not.toHaveBeenCalled();
+  });
+
+  test("quoted again, or cleared, or left for another agent, the target is gone and the draft stays in the field", async () => {
+    const source = new SyntheticSource();
+    const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    typeText(field(talk), "이건 기본 대화로");
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    await waitFor(() => expect(talk.queryByTestId("talk-target")).toBeNull());
+    expect(field(talk).value).toBe("이건 기본 대화로");
+
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
     fireEvent.click(await waitFor(() => talk.getByRole("button", { name: clearTarget })));
     expect(talk.queryByTestId("talk-target")).toBeNull();
-    expect((talk.getByRole("textbox", { name: "메시지" }) as HTMLTextAreaElement).value).toBe("이건 기본 대화로");
+    expect(field(talk).value).toBe("이건 기본 대화로");
     fireEvent.click(talk.getByRole("button", { name: "보내기" }));
     await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
     expect(item).not.toHaveBeenCalled();
 
-    fireEvent.click(side.getByRole("button", { name: toGoal }));
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
     await waitFor(() => talk.getByTestId("talk-target"));
     await act(async () => navigate({ name: "talk", id: "ag-2" }));
     await act(async () => navigate({ name: "talk", id: "ag-1" }));
@@ -89,10 +110,26 @@ describe("a message to one goal from the chat's write field", () => {
     expect(back.queryByTestId("talk-target")).toBeNull();
   });
 
+  test("a send nobody answered is tried again under the same id, to the same goal, and never to the agent", async () => {
+    const source = new SyntheticSource();
+    const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, "깨지는 변경은 맨 위에 올려 주세요");
+    fireEvent.click(await talk.findByTestId("talk-resend"));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(2));
+    expect(item.mock.calls.map(([goal]) => goal)).toEqual(["G1", "G1"]);
+    expect(item.mock.calls[1][1].id).toBe(item.mock.calls[0][1].id);
+    await waitFor(() => expect(talk.queryByTestId("talk-unsent")).toBeNull());
+    expect(talk.getAllByTestId("talk-mine").filter((each) => each.textContent?.includes("깨지는 변경은 맨 위에 올려 주세요"))).toHaveLength(1);
+    expect(agent).not.toHaveBeenCalled();
+    expect(talk.queryByTestId("talk-target")).toBeNull();
+  });
+
   test("the message stays in the chat as the person's line with the goal's name, which opens the goal; the goal's reply stays there", async () => {
     const source = new SyntheticSource();
-    const { view, talk, side } = await chatWithGoal(source, "G1");
-    fireEvent.click(side.getByRole("button", { name: toGoal }));
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
     send(talk, "깨지는 변경은 맨 위에 올려 주세요");
     const line = () => talk.getAllByTestId("talk-mine").filter((each) => each.textContent?.includes("깨지는 변경은 맨 위에 올려 주세요"));
     await waitFor(() => expect(line()).toHaveLength(1));
@@ -107,11 +144,13 @@ describe("a message to one goal from the chat's write field", () => {
     await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1/items/G1"));
   });
 
-  test("an approval or a question is never a target: only a goal offers it", async () => {
-    const { view, side } = await chatWithGoal(new SyntheticSource(), "G1");
-    expect(side.getByRole("button", { name: toGoal })).toBeTruthy();
-    view.unmount();
-    const { side: todoSide } = await chatWithGoal(new SyntheticSource(), "T2");
-    expect(todoSide.queryByRole("button", { name: toGoal })).toBeNull();
+  test("only an open goal's card in the chat offers the quote: no question, no approval, no finished goal", async () => {
+    const source = new SyntheticSource();
+    source.scene.rows.find((row) => row.id === "G4")!.state = "done";
+    const { talk } = await chat(source);
+    const quotes = await waitFor(() => { const all = talk.getAllByTestId("goal-quote"); expect(all.length).toBeGreaterThan(0); return all; });
+    for (const each of quotes) expect(each.closest("[data-item]")?.getAttribute("data-item")).toMatch(/^G/);
+    expect(talk.queryByRole("button", { name: quoteOf("온보딩 문서 갱신") })).toBeNull();
+    expect(talk.queryByTestId("talk-dock")?.querySelector("[data-testid=goal-quote]") ?? null).toBeNull();
   });
 });

@@ -111,6 +111,10 @@
 .talk-target-clear { display: grid; flex: none; place-items: center; width: 32px; height: 32px; margin-left: auto; border-radius: var(--r-round); color: var(--label-2); }
 .talk-target-clear svg { width: 14px; height: 14px; }
 .stack .talk-target-clear { width: var(--hit); height: var(--hit); }
+/* The quote on a goal's card in the chat (lina#800): above the title's whole-card link, filled while it is the target. */
+.item-card-quote { position: relative; z-index: 1; flex: none; min-height: 32px; padding: 0 12px; border-radius: var(--r-pill); background: var(--fill); color: var(--label-2); font-size: var(--text-small); font-weight: 600; }
+.item-card-quote[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.stack .item-card-quote { min-height: var(--hit); }
 .talk-to-goal { max-width: 100%; padding: 0; color: var(--label-2); font-size: var(--text-small); line-height: 16px; text-align: right; }
 .talk-to-goal::before { content: "→ "; }
 

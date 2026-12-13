@@ -1,8 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
 import type { Store } from "../data/store";
 
-// What the chat's one write field sends its next message to, besides the agent itself (lina#793). Only the person's
-// press sets it: nothing the chat shows, the goal on the line above the field or a new question, moves it. One target
+// What the chat's one write field sends its next message to, besides the agent itself (lina#800). Only the person's
+// quote of a goal's card in the chat sets it: nothing the chat shows, the goal open in the panel, a source quoted into
+// the field or a new question, moves it. One target
 // at a time, for one message; a refused send keeps it, and nothing turns it into another target.
 export type TalkTarget = { readonly kind: "goal"; readonly id: string };
 

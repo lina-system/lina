@@ -12,7 +12,7 @@ import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { ViewCard } from "../views/view-route";
 import { href, linkClick } from "../router";
 import { clock, clockAt } from "../time";
-import { ItemCard } from "../ui/card";
+import { type CardQuote, ItemCard } from "../ui/card";
 import { PanelIcon } from "../ui/icons";
 import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useResize } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
@@ -184,7 +184,7 @@ function AgentLine({ text, streaming, steps }: { text: string; streaming: boolea
   );
 }
 
-function Thread({ lines, agent, after, mark, inPage = false, onResend }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; inPage?: boolean; onResend?: (key: string) => void }) {
+function Thread({ lines, agent, after, mark, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
   const { model, now, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
@@ -291,7 +291,7 @@ function Thread({ lines, agent, after, mark, inPage = false, onResend }: { lines
           if (part.kind === "card" && part.line.ref.kind === "item" && part.line.ref.id === docked) return null;
           if (part.kind !== "group") {
             const arrived = part.kind !== "asked" && fresh(part.line) ? " is-arrived" : "";
-            const body = part.kind === "asked" ? <AskedCard asked={part.asked} /> : part.kind === "draft" ? <DraftReportCard title={part.draft.title} line={part.draft.line} agent={part.line.agent ?? agent ?? undefined} /> : part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} /> : part.line.ref.kind === "view" ? <ViewCard id={part.line.ref.id} title={part.line.ref.title} line={part.line.text} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />;
+            const body = part.kind === "asked" ? <AskedCard asked={part.asked} /> : part.kind === "draft" ? <DraftReportCard title={part.draft.title} line={part.draft.line} agent={part.line.agent ?? agent ?? undefined} /> : part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} {...(quote ? { quote: quoteOf(quote, part.line.ref.id) } : {})} /> : part.line.ref.kind === "view" ? <ViewCard id={part.line.ref.id} title={part.line.ref.title} line={part.line.text} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />;
             return <li key={part.key} class={`talk-card${arrived}`}>{part.line.label ? <KindLabel text={part.line.label} /> : null}{body}</li>;
           }
           return (
@@ -760,6 +760,8 @@ function goalName(item: Item | undefined): string {
   return item ? (storedTitle(item.title) ?? item.title) : W.goal;
 }
 
+const quoteOf = (quote: { readonly goal: string | null; readonly toggle: (goal: string) => void }, id: string): CardQuote => ({ quoted: quote.goal === id, toggle: () => quote.toggle(id) });
+
 /** Under the person's message to one goal: that goal, which opens it. Its reply is read there. */
 function GoalPointer({ id }: { id: string }) {
   const { store } = useApp(), open = useOpen(), item = store.listed().find((row) => row.id === id) ?? store.get("item", id);
@@ -786,6 +788,11 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   // A message to one goal (lina#793): drawn here until the history holds it, its reply kept in the goal.
   const target = useTalkTarget(store, agent), goalSends = useRef<readonly GoalSend[]>([]);
   useEffect(() => () => setTalkTarget(store, agent, null), [agent, store]);
+  // Quoting a goal's card is the one way to point the next message at it (lina#800); quoting it again takes it back.
+  const quoteGoal = (goal: string) => {
+    setTalkTarget(store, agent, target?.id === goal ? null : { kind: "goal", id: goal });
+    window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea")?.focus());
+  };
   // A refused message comes back only into an empty field, judged by what the field holds when the core answers.
   const typed = useRef(text), held = useRef(attached);
   typed.current = text; held.current = attached;
@@ -913,7 +920,7 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
     <section class="agent-talk" aria-label={`${name} ${W.talk}`} data-testid="agent-talk">
       <div class="agent-talk-turns">
         {lines === null && <p class="empty" data-testid="talk-loading">{W.loading}</p>}
-        {shown.length ? <Thread lines={shown} agent={agent} mark={card} onResend={resend} /> : historyError ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p> : null}
+        {shown.length ? <Thread lines={shown} agent={agent} mark={card} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : historyError ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p> : null}
       </div>
       <TalkField agent={agent} className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => setAfterThis((on) => !on)} onSend={() => void send()} onStop={stop}>
         {/* Keep inside field bar: sticky phone bar covers siblings below it (lina-app#158). */}

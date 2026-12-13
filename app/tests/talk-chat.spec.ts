@@ -290,11 +290,12 @@ test.describe("turn controls, approvals and secret writes", () => {
   });
 });
 
-// A goal opened beside the chat takes the next message from the chat's one write field, once, and the chat keeps the
-// person's line with the goal's name, which opens the goal (lina#793).
-test("a message to one goal: pointed from its detail, sent once, kept as a line that opens the goal", async ({ page }, info) => {
-  await gotoSynthetic(page, "#/talk/ag-1/items/G1");
-  await page.getByRole("button", { name: "이 목표에 말하기" }).click();
+// Quoting a goal's card in the chat points the chat's one write field at that goal for one message, and the chat keeps
+// the person's line with the goal's name, which opens the goal (lina#800).
+test("a message to one goal: its card quoted, sent once, kept as a line that opens the goal", async ({ page }, info) => {
+  await gotoSynthetic(page, "#/talk/ag-1");
+  await page.getByRole("button", { name: "릴리스 노트 정리 인용" }).click();
+  await expect(page.getByRole("button", { name: "릴리스 노트 정리 인용" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("talk-target")).toContainText("릴리스 노트 정리");
   await expect(page.getByTestId("doing-line")).toHaveCount(0);
   const field = page.getByRole("textbox", { name: "메시지" });

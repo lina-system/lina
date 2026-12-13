@@ -32,7 +32,13 @@ export function CardMark({ card }: { card: Card }) {
   return <span class={`item-card-mark is-${mark.kind === "task" ? `task is-${mark.step}` : mark.kind}`} aria-hidden="true" />;
 }
 
-export function ItemCard({ id, docked = false }: { id: string; docked?: boolean }) {
+/**
+ * A goal's card in its agent's chat offers to be quoted (lina#800): pressed, the chat's next message goes to that goal,
+ * pressed again, it no longer does. Only the chat passes `quote`, so no other card, list or detail ever sets the target.
+ */
+export interface CardQuote { readonly quoted: boolean; readonly toggle: () => void }
+
+export function ItemCard({ id, docked = false, quote }: { id: string; docked?: boolean; quote?: CardQuote }) {
   const { model, store } = useApp(), actions = useActions(), openItem = useOpen();
   const rows = store.listed(), listed = rows.find((row) => row.id === id), read = Boolean(store.get("items") && store.final());
   useEffect(() => {
@@ -58,6 +64,9 @@ export function ItemCard({ id, docked = false }: { id: string; docked?: boolean 
             <span class="item-card-status"><AgentMark id={card.agent} /><span class={card.approval?.wraps ? undefined : "one-line"}>{card.status}</span></span>
           )}
         </span>
+        {quote && !docked && item.kind === "goal" && item.state !== "done" && item.state !== "dropped" ? (
+          <button type="button" class="item-card-quote" aria-pressed={quote.quoted} aria-label={W.quoteGoal(card.title)} data-testid="goal-quote" onClick={quote.toggle}>{W.quote}</button>
+        ) : null}
       </div>
       {card.options.length ? (
         <div class={`item-card-tiles${card.pictures ? " is-pictures" : ""}`} role="group" aria-label={card.title}>
