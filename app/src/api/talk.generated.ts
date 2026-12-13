@@ -213,6 +213,8 @@ export interface components {
                 /** @description On the owner's message only: what the person typed, masked, without the first line and without anything the core added to it. Absent on a message stored before the core kept it. */
                 text?: string;
                 timestamp: number | null;
+                /** @description On the person's message to one of the agent's goals only (lina#793): it is stored in that goal's conversation, so it opens no turn of the chat and ends no reply of one. */
+                to_goal?: boolean;
                 tools?: components["schemas"]["UsedTool"][];
                 words?: components["schemas"]["ApprovalWords"];
             }[];
