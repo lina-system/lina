@@ -16,8 +16,8 @@ use crate::goals::run::{Admission, queue_attempt};
 use crate::goals::session::{self, Goal};
 use crate::goals::verify;
 use crate::goals::{
-    self, GoalId, NewRun, NewTodo, OpenedBy, Reading, Seen, StartedBy, TaskId, TodoId, Unknown,
-    acts,
+    self, GoalId, NewRun, NewTodo, OpenedBy, Reading, RunId, Seen, StartedBy, TaskId, TodoId,
+    Unknown, acts, run_result,
 };
 use crate::memory::briefing::Briefing;
 use crate::model;
@@ -37,7 +37,7 @@ const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (
 const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
 /// Planned tasks whose last run was core-rejected (non-`lost`) within follow-up/attempt caps and with no open to-do.
-pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief
+pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief, r.run_id, r.state_at
     FROM goals.tasks t JOIN LATERAL (SELECT * FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     WHERE t.goal_id = $1 AND t.state = 'planned' AND r.state = 'rejected' AND r.verified_by = 'core' AND r.cause <> 'lost'
       AND (SELECT count(*) FROM goals.runs f WHERE f.task_id = t.task_id AND f.state = 'rejected' AND f.verified_by = 'core' AND f.cause <> 'lost'
@@ -124,6 +124,8 @@ pub(crate) const LIMITS: Limits = Limits {
 };
 
 pub(crate) struct Rejected<'a> {
+    pub run: RunId,
+    pub at: SystemTime,
     pub by_core: bool,
     pub cause: &'a str,
     pub result: Option<&'a str>,
@@ -490,6 +492,8 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             break;
         }
         let rej = Rejected {
+            run: RunId(r.get(6)),
+            at: r.get(7),
             by_core: true,
             cause: r.get(3),
             result: r.get(4),
@@ -618,21 +622,25 @@ pub(crate) async fn attempt(
         }
     }
     let mut text = brief(tx, task, new.brief, &skills).await?;
-    let mut instruction_len = text.len();
+    let mut instruction = None;
     if let Some(rej) = rejected {
+        if !rej.by_core {
+            instruction = Some(text.clone());
+        }
         let _ = write!(text, "{BRIEF_REJECTED}{}", rej.cause);
         if let Some(res) = rej.result {
-            let _ = write!(text, "\n\nIts result:\n{res}");
-        }
-        if rej.by_core {
-            instruction_len = text.len();
+            text.push_str("\n\nIts result:\n");
+            if rej.by_core {
+                instruction = Some(format!("{text}{res}"));
+            }
+            text.push_str(&run_result::quote(rej.run, rej.at, "previous run", res));
         }
     }
     let run = NewRun {
         brief: &text,
         ..new
     };
-    let admission = queue_attempt(tx, task, run, &text[..instruction_len]).await?;
+    let admission = queue_attempt(tx, task, run, instruction.as_deref().unwrap_or(&text)).await?;
     if let Admission::Unchanged(Some(todo)) = &admission
         && let Some(row) = talk::agent(tx, &goal.agent).await?
     {
