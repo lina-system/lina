@@ -79,6 +79,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 - [docs/core/mock.md](core/mock.md): `lina-mock-magpie` scripted gateway and `scripts/mock-core.sh`
 - [docs/core/voice.md](core/voice.md): `lina-core voice check` offline persona evaluation harness
 - [docs/core/grade.md](core/grade.md): `lina-core goals grade` real checks and blind review of hard goals
+- [docs/core/browser.md](core/browser.md): `tests/browser` fixture task suite and scorer for the browser host
 
 ## Operations and delivery
 
