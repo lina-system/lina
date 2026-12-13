@@ -49,7 +49,7 @@ use tokio_postgres::types::{FromSql, ToSql};
 use uuid::Uuid;
 
 use crate::events;
-use crate::store::{StoreError, Transaction};
+use crate::store::{AgentId, StoreError, Transaction};
 
 pub use acts::{
     AGAIN, Begun, NewAct, Outcome, Reported, Seen, Standing, Unknown, WAS_DONE, act_begin, act_end,
@@ -121,6 +121,23 @@ type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 
 const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', $1, $2)";
 const TOUCH: &str = "UPDATE goals.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
+
+pub(crate) async fn report_image_add(
+    tx: &Transaction<'_>,
+    report: &str,
+    agent: &AgentId,
+    position: i32,
+    media: &str,
+    bytes: &[u8],
+) -> Result<(), StoreError> {
+    const IMAGE: &str = "INSERT INTO goals.report_images (report_id, version, position, agent_id, media, bytes) VALUES ($1, 1, $2, $3, $4, $5)";
+    exec(
+        tx,
+        IMAGE,
+        &[&report, &position, &agent.as_str(), &media, &bytes],
+    )
+    .await
+}
 
 /// Writers queue here before any row write so they never deadlock on lock order and `seq` order is commit order.
 async fn lock(tx: &Transaction<'_>) -> Result<(), StoreError> {

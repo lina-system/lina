@@ -59,7 +59,7 @@ export interface Source {
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;
   signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>>;
   inviteNode(name: string): Promise<WriteResult<NodeInvite>>;
-  reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
+  reportImage(id: string, position: number, shownVersion: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   readonly deskVersions?: import("./desk-versions").VersionSource;
   goalSources(goal: string, instruction?: string, signal?: AbortSignal): Promise<ReadResult<GoalSources>>;

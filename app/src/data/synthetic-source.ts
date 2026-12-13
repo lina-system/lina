@@ -309,8 +309,8 @@ export class SyntheticSource implements Source {
     if (this.layoutDemo && lead) this.scene.rows.push(...layoutRows(lead, this.scene.agents.agents[1]?.id, this.scene.now));
   }
 
-  async reportImage(id: string, position: number): Promise<ReportImage> {
-    const report = this.scene.reports[id];
+  async reportImage(id: string, position: number, shownVersion: number): Promise<ReportImage> {
+    const found = this.scene.reports[id], report = found?.versions.some((e) => e.version === shownVersion) ? found : undefined;
     if (report && id === REPORT_IDS.slow && position === 0) await new Promise((r) => setTimeout(r, SLOW_IMAGE_MS));
     const url = report ? reportImageData(position, report.imageRevision ?? 0) : null;
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };

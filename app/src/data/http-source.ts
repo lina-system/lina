@@ -95,7 +95,7 @@ export class HttpSource implements Source {
     try { const url = URL.createObjectURL(await response.blob()); return { ok: true, url, release: () => URL.revokeObjectURL(url) }; } catch { return { ok: false, status: 0 }; }
   }
 
-  reportImage = (id: string, position: number, signal?: AbortSignal) => this.loadImage(reportImagePath(id, position), signal);
+  reportImage = (id: string, position: number, shownVersion: number, signal?: AbortSignal) => this.loadImage(reportImagePath(id, position, shownVersion), signal);
   talkImage = (agent: string, message: string, position: number, signal?: AbortSignal) => this.loadImage(talkImagePath(agent, message, position), signal);
   picture = (path: string, signal?: AbortSignal) => this.loadImage(path, signal);
   goalSources = (goal: string, instruction?: string, signal?: AbortSignal) => this.get<GoalSources>(`${ITEMS_PATH}/${encodeURIComponent(goal)}/sources${instruction ? `?${new URLSearchParams({ instruction })}` : ""}`, signal, false);
