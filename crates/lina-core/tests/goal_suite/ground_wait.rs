@@ -380,7 +380,7 @@ struct Reopen {
 async fn reopened(name: &str, later: Vec<(&'static str, Reply)>) -> Reopen {
     let (db, s) = store(name).await;
     let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
-    let (machine, _) = join_machine(&s, "m1", &["claude"], &[]).await;
+    let (machine, _) = join_machine(&s, "m1", &["lina-engine"], &[]).await;
     let plan = json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER)]});
     let mut replies = vec![
         ("goal", call("plan", plan)),
@@ -400,7 +400,7 @@ async fn reopened(name: &str, later: Vec<(&'static str, Reply)>) -> Reopen {
     answer_item(&core, todo, "Yes.").await;
     wait_runs(&s, order, 1).await;
     let first = runs(&s, order).await[0].id;
-    let tools = ["claude".to_owned()];
+    let tools = ["lina-engine".to_owned()];
     let lease = Duration::from_secs(90);
     let claimed = shared(&s, async |tx| {
         goals::run_claim(tx, machine, &tools, &[], lease).await
@@ -448,7 +448,7 @@ async fn lose_polling(s: &Store, task: TaskId) {
         &[&task.0],
     )
     .await;
-    let tools = ["claude".to_owned()];
+    let tools = ["lina-engine".to_owned()];
     let facts: Facts = serde_json::from_value(json!({
         "os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128_000, "slots": 1,
         "steady": true, "fast_link": true, "unconfined": []
@@ -634,7 +634,7 @@ async fn a_run_lost_while_the_second_answer_is_handled_goes_again_once_that_turn
 async fn a_queued_run_on_a_reopened_to_do_stays_unclaimed_until_the_answer_is_handled() {
     let (db, s) = store("ground_wait_reopen_claim").await;
     let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
-    let (machine, _) = join_machine(&s, "m1", &["claude"], &[]).await;
+    let (machine, _) = join_machine(&s, "m1", &["lina-engine"], &[]).await;
     let plan = json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER)]});
     let drop = json!({"drop": [{"task": 1, "why": REFUSED}]});
     let (dropping, gate) = held("plan", drop);
@@ -665,7 +665,7 @@ async fn a_queued_run_on_a_reopened_to_do_stays_unclaimed_until_the_answer_is_ha
     passes().await;
     let todo_state = "SELECT state FROM goals.todos WHERE todo_id = $1";
     assert_eq!(q1::<String>(&s, todo_state, &[&todo]).await, "done");
-    let tools = ["claude".to_owned()];
+    let tools = ["lina-engine".to_owned()];
     let lease = Duration::from_secs(90);
     let claimed = shared(&s, async |tx| {
         goals::run_claim(tx, machine, &tools, &[], lease).await

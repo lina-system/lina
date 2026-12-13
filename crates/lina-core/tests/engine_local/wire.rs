@@ -35,7 +35,7 @@ fn core_frame(kind: &str) -> ToEngine {
     match kind {
         "open" => ToEngine::Open {
             version: 1,
-            open: Open {
+            open: Box::new(Open {
                 system_prompt: "You are the build helper.".into(),
                 tools: vec![Tool {
                     name: "search".into(),
@@ -88,6 +88,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     "DEPLOY_TOKEN".into(),
                     "invented-token".into(),
                 )])),
+                write: None,
                 ended_lines: 12,
                 round_limit: None,
                 subagents: Subagents {
@@ -103,7 +104,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     prompt: "You check one claim.".into(),
                     route: None,
                 }],
-            },
+            }),
         },
         "say" => ToEngine::Say {
             text: "Is the build green?".into(),
@@ -217,7 +218,7 @@ fn open() -> Open {
     let ToEngine::Open { open, .. } = core_frame("open") else {
         unreachable!()
     };
-    open
+    *open
 }
 
 fn folder(name: &str) -> PathBuf {

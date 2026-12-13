@@ -232,7 +232,7 @@ impl Session {
             Phase::Starting { open, lines, said } if version == VERSION => {
                 let mut acts = vec![Act::Disarm];
                 acts.extend(lines.into_iter().map(|line| Act::Send(ToEngine::Line { line })));
-                acts.push(Act::Send(ToEngine::Open { version: VERSION, open: *open }));
+                acts.push(Act::Send(ToEngine::Open { version: VERSION, open }));
                 for frame in said { self.unsettled.says += 1; acts.push(Act::Send(frame)); }
                 acts
             }
@@ -349,7 +349,7 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), ended_lines: 0, round_limit: None, subagents: crate::talk::subagent::LIMITS, agents: vec![] } }
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), ended_lines: 0, write: None, round_limit: None, subagents: crate::talk::subagent::LIMITS, agents: vec![] } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION });

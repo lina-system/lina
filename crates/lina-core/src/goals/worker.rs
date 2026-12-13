@@ -4,7 +4,7 @@ use serde_json::json;
 use super::guidance::Task;
 use super::kit::{self, Kit};
 use super::run_skills::{Folder, GatherError, Skills};
-use crate::wire::frame::{Agent, Tool, ToolPackage};
+use crate::wire::frame::{Agent, Effort, Model, Subagents, Tool, ToolPackage};
 
 #[derive(Deserialize, Serialize)]
 pub struct Worker {
@@ -14,6 +14,19 @@ pub struct Worker {
     pub kit: Skills,
     #[serde(default)]
     pub agents: Vec<Agent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Engine {
+    pub models: Vec<Model>,
+    pub model: String,
+    pub effort: Effort,
+    pub subagents: Subagents,
+    /// Command timeout in seconds; 0 sets none.
+    pub tool_limit: u64,
+    /// The run goes on where an earlier claim left it, so its journal must be there.
+    #[serde(default)]
+    pub resume: bool,
 }
 
 pub(crate) fn kit(folder: &Folder, task: Task, requested: &[String]) -> Result<Kit, GatherError> {
@@ -90,6 +103,41 @@ impl Worker {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn an_engine_names_models_without_an_address_or_a_key() {
+        let model = |id: &str| Model {
+            id: id.to_owned(),
+            api: "openai-completions".to_owned(),
+            base_url: String::new(),
+            api_key: None,
+            context_window: 200_000,
+            max_output: 16_384,
+            reasoning: true,
+            images: true,
+        };
+        let engine = Engine {
+            models: vec![model("model-a")],
+            model: "model-a".into(),
+            effort: Effort::Medium,
+            subagents: Subagents {
+                models: Default::default(),
+                depth: 1,
+                at_once: 4,
+                answers: 30,
+                turn_requests: 120,
+            },
+            tool_limit: 600,
+            resume: false,
+        };
+        let wire = serde_json::to_value(&engine).unwrap();
+        for entry in wire["models"].as_array().unwrap() {
+            assert!(entry.get("base_url").is_none() && entry.get("api_key").is_none());
+        }
+        assert_eq!(wire["effort"], "medium");
+        let received: Engine = serde_json::from_value(wire).unwrap();
+        assert_eq!(received, engine);
+    }
 
     #[test]
     fn a_kit_agent_reaches_the_node_without_a_model_or_permissions() {

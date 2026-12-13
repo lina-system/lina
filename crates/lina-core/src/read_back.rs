@@ -202,6 +202,7 @@ async fn opened(
         tool_limit: 0,
         result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
+        write: None,
         ended_lines: 0,
         round_limit: None,
         subagents: lina_core::talk::subagent::LIMITS,

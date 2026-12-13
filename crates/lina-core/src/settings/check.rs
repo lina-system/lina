@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-const BUILT_IN_RUNNER: &str = "claude";
+use crate::settings::{BUILT_IN_RUNNER, PRIOR_RUNNER};
 const ACCESS: &[&str] = &["read-only", "workspace-write", "full"];
 const SECRETS: &[&str] = &["key", "token", "secret", "password"];
 
@@ -208,8 +208,11 @@ fn runners_named(settings: &Value, faults: &mut Vec<(String, String)>) {
     let runners = settings
         .pointer("/worker/runners")
         .and_then(Value::as_object);
-    let known =
-        |name: &str| name == BUILT_IN_RUNNER || runners.is_some_and(|r| r.contains_key(name));
+    let known = |name: &str| {
+        name == BUILT_IN_RUNNER
+            || name == PRIOR_RUNNER
+            || runners.is_some_and(|r| r.contains_key(name))
+    };
     let default = settings
         .pointer("/worker/default_runner")
         .map(|n| ("worker.default_runner".to_owned(), n));

@@ -167,6 +167,7 @@ read -r closing || exit 0
         round_limit: None,
         result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
+        write: None,
         ended_lines: 0,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: vec![],

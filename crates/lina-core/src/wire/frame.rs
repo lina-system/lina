@@ -76,10 +76,11 @@ pub struct Tool {
     pub load_mode: ToolLoadMode,
 }
 
-#[derive(Clone, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     pub id: String,
     pub api: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -101,7 +102,7 @@ impl fmt::Debug for Model {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[rustfmt::skip]
 pub enum Effort { None, Minimal, Low, Medium, High, Xhigh, Max }
@@ -184,6 +185,8 @@ pub struct Open {
     /// Skill variables passed on top of the cleared command environment.
     #[serde(skip_serializing_if = "CommandEnv::is_empty")]
     pub env: CommandEnv,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write: Option<String>,
     /// Prefix count of stored lines belonging to ended turns (deterministically truncated).
     #[serde(skip_serializing_if = "is_zero")]
     pub ended_lines: usize,
@@ -194,9 +197,9 @@ pub struct Open {
 }
 
 /// The engine holds each as a hard stop.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subagents {
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub models: BTreeMap<String, crate::settings::ModelChoice>,
     /// How deep subagents nest: a subagent at this depth starts no subagent.
     pub depth: u32,
@@ -304,7 +307,7 @@ pub enum Verdict { Allow, Block { reason: String } }
 #[rustfmt::skip]
 pub enum ToEngine {
     Line { line: String },
-    Open { version: u32, #[serde(flatten)] open: Open },
+    Open { version: u32, #[serde(flatten)] open: Box<Open> },
     Say {
         text: String,
         #[serde(skip_serializing_if = "Vec::is_empty")] images: Vec<String>,

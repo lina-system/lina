@@ -331,7 +331,8 @@ mod tests {
         }
         assert!(t0.path().join("transcribe/work/skills/lina-a/SKILL.md").is_file());
 
-        let (claude, codex) = (&TOOLS[0], &TOOLS[1]);
+        let named_tool = |n: &str| TOOLS.iter().find(|t| t.name == n).unwrap();
+        let (claude, codex) = (named_tool("claude"), named_tool("codex"));
         let (t1, t2, t3) = (TempDir::new("s1"), TempDir::new("s2"), TempDir::new("s3"));
         let (w1, w2, w3) = (t1.path().join("w"), t2.path().join("w"), t3.path().join("w"));
         let owned = w1.join(".claude/skills/lina-deploy/SKILL.md");

@@ -193,3 +193,14 @@ test.each(["", ".", "..", "../x", "a/b", "a\\b", "/etc", ".hidden", "a b", "a\u0
 		);
 	},
 );
+
+test("the path a person allowed is kept as an absolute path and is absent by default", () => {
+	expect((parseCoreFrame(open()) as OpenFrame).write).toBeUndefined();
+	expect((parseCoreFrame(open({ write: "/srv/out.txt" })) as OpenFrame).write).toBe("/srv/out.txt");
+});
+
+test.each(["out.txt", "", 1])("the path to write %j is malformed", write => {
+	expect(() => parseCoreFrame(open({ write }))).toThrow(
+		expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"write"') }),
+	);
+});

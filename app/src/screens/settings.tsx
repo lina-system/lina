@@ -5,7 +5,7 @@ import { KoreanInput } from "../korean-input";
 import {
   ACCESS, agentLine, BUILTIN_RUNNER, capField, capOf, CAP_MAX, CAP_MIN, connectionWord, defaultRunner, devicesOf, EFFORTS, effortOf, effortWord,
   findModel, historyLine, machineToolLine, modelGroups, modelLabel, modelName, modelValue, newRule, parseModel, pickModel,
-  quotaWord, RULE_SIZES, ruleLabel, rulesOf, runnerLine, runnerName, runnerOn, runnerTable, warningLines, type DeviceRow, type RuleSize,
+  quotaWord, RULE_SIZES, ruleLabel, rulesOf, runnerName, runnerOn, runnerTable, warningLines, workKinds, type DeviceRow, type RuleSize,
 } from "../model/settings";
 import { back, href, type Route } from "../router";
 import { clock, until } from "../time";
@@ -13,7 +13,7 @@ import { CheckIcon } from "../ui/icons";
 import { Disclosure, ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
 import { ROLLBACK_KEY, useSettingsEdits } from "../ui/settings-edits";
 import { APP_VERSION } from "../version";
-import { SEP, W } from "../words";
+import { KIND_TITLE, SEP, W } from "../words";
 import { NodeActions } from "./nodes";
 import { writeError } from "./write-error";
 
@@ -178,11 +178,7 @@ export function SettingsScreen() {
         <SettingRow to={pageHref("default-runner")} title={W.defaultRunner} value={runnerName(defaultRunner(settings), settings)} error={edits.error("default-runner")} locked={locked} />
         <SettingRow to={pageHref("fallback")} title={W.fallbackModel} value={fallback ? modelLabel(fallback, settings, models) : W.empty} error={edits.error("fallback")} locked={locked} />
       </Group>
-      <Group title={W.workModels} testid="settings-runners">
-        {runnerTable(settings).map(([name, runner]) => (
-          <SwitchRow key={name} to={pageHref(`runner/${name}`)} title={runnerName(name, settings)} label={`${runnerName(name, settings)} ${W.turnOn}`} sub={runnerLine(runner, settings, models)} on={runnerOn(runner)} disabled={locked} onChange={(on) => edits.change(`runner:${name}:on`, runnerPatch(settings, name, { on }))} error={edits.error(`runner:${name}:on`)} />
-        ))}
-      </Group>
+      <Group title={W.tabWork} testid="settings-work">{workKinds(settings).map(([kind, runner]) => <SettingRow key={kind} title={KIND_TITLE[kind]} value={runner === BUILTIN_RUNNER ? W.wordmark : runnerName(runner, settings)} />)}</Group>
       <Group title={W.agents} testid="settings-agents">{agents.length ? agents.map((a) => <SettingRow key={a.id} title={a.name} sub={agentLine(a, settings, models)} />) : <SettingRow title={W.empty} />}</Group>
       <RulesGroup /><DevicesGroup />
       <Group title={W.models} testid="settings-models"><SettingRow to={pageHref("models")} title={W.modelsOn(models.length)} /></Group>

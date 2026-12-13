@@ -319,7 +319,7 @@ export class Engine {
 					createTurnBudgetExtension(() => gate.spent, open.subagents.turn_requests),
 					createAskExtension(hostToolNames, verdicts, gate),
 					createDepthExtension(open.subagents.depth),
-					createScratchNoteExtension(),
+					createScratchNoteExtension(open.write),
 					createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
