@@ -119,7 +119,8 @@ pub(super) async fn queued(
 
 /// The brief of a run that waited for its usage limit and is now taken by another node. That node starts a new worker
 /// with none of the notes the earlier one read, so the brief is written again with the task's answers as they are now,
-/// and those count as in the brief: each answer reaches the new worker once, whatever its tool.
+/// and those count as in the brief: each answer reaches the new worker once, whatever its tool. The versions are
+/// recorded even when the text comes out the same, as when the person gave the same words again.
 pub(super) async fn elsewhere(
     tx: &Transaction<'_>,
     run: RunId,
@@ -129,8 +130,8 @@ pub(super) async fn elsewhere(
     let again = super::drive::rebrief(tx, run, task, &brief).await?;
     if again != brief {
         exec(tx, RUN_BRIEF, &[&run.0, &again]).await?;
-        exec(tx, BRIEF_AGAIN, &[&run.0, &task.0]).await?;
     }
+    exec(tx, BRIEF_AGAIN, &[&run.0, &task.0]).await?;
     Ok(again)
 }
 

@@ -265,6 +265,29 @@ async fn reading_an_answer_the_person_since_replaced_does_not_read_the_new_answe
     assert_eq!(g.runner.notes(&next).await, Vec::<Value>::new());
 }
 
+/// The worker reports the notes it read, then stops at its usage limit: the same run waits, pinned to its node.
+async fn waits_at_limit(g: &GoalBox, given: &Given, read: &[Uuid]) {
+    let until = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 1;
+    let limit = json!({"cause": "exit", "exit_code": 1, "result": null, "head": null, "limit_until": until, "read": read});
+    assert_eq!(g.runner.end(given, limit).await, StatusCode::NO_CONTENT);
+}
+
+/// The pin runs out and another node takes the run with a new worker.
+async fn taken_elsewhere(g: &GoalBox, run: RunId) -> (Runner, Given) {
+    let aged = "UPDATE goals.runs SET state_at = now() - interval '10 minutes',
+        limit_until = now() - interval '10 minutes', not_before = now() WHERE run_id = $1";
+    exec(&g.store, aged, &[&run.0]).await;
+    let (_, token) = invite_join(&g.store, "box2").await;
+    let other = Runner::new(&g.core, &token);
+    let resumed = other.take().await;
+    assert_eq!(resumed.run, run);
+    (other, resumed)
+}
+
 #[tokio::test]
 async fn a_run_resumed_on_another_node_after_its_usage_limit_gets_the_answer_its_first_worker_read()
 {
@@ -273,29 +296,13 @@ async fn a_run_resumed_on_another_node_after_its_usage_limit_gets_the_answer_its
     person_answers(&g).await;
     let handed = g.runner.notes(&first).await;
     assert_eq!(handed.len(), 1);
-
-    // The worker reads the note, then stops at its usage limit: the same run waits, pinned to this node.
-    let until = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 1;
-    let read = [receipt(&handed[0])];
-    let limit = json!({"cause": "exit", "exit_code": 1, "result": null, "head": null, "limit_until": until, "read": read});
-    assert_eq!(g.runner.end(&first, limit).await, StatusCode::NO_CONTENT);
+    waits_at_limit(&g, &first, &[receipt(&handed[0])]).await;
     assert_eq!(
         record(&g.store, first.run).await,
         [("note".to_owned(), true, true)]
     );
 
-    // The pin has run out, so another node takes the run with a new worker that never saw the note.
-    let aged = "UPDATE goals.runs SET state_at = now() - interval '10 minutes',
-        limit_until = now() - interval '10 minutes', not_before = now() WHERE run_id = $1";
-    exec(&g.store, aged, &[&first.run.0]).await;
-    let (_, token) = invite_join(&g.store, "box2").await;
-    let other = Runner::new(&g.core, &token);
-    let resumed = other.take().await;
-    assert_eq!(resumed.run, first.run);
+    let (other, resumed) = taken_elsewhere(&g, first.run).await;
     assert_contains_all(&resumed.brief, &[&answer_line()]);
     assert_eq!(
         resumed.brief.matches(ANSWER).count(),
@@ -303,6 +310,72 @@ async fn a_run_resumed_on_another_node_after_its_usage_limit_gets_the_answer_its
         "{}",
         resumed.brief
     );
+    assert_eq!(
+        record(&g.store, first.run).await,
+        [("brief".to_owned(), true, true)]
+    );
+    assert_eq!(other.notes(&resumed).await, Vec::<Value>::new());
+
+    ends_done(&other, &resumed, &[]).await;
+    reaches(&g.store, g.task, first.run, "proven").await;
+}
+
+#[tokio::test]
+async fn the_same_words_given_again_while_the_run_waits_count_as_in_the_brief_written_for_another_node()
+ {
+    // The answer comes before the driver starts, so the run is queued with it in its brief.
+    let (db, store) = store("answers_same_words_again").await;
+    let (_, token) = invite_join(&store, "box").await;
+    let (goal, conv, task) = one_task(&store).await;
+    let new = NewTodo {
+        task: Some(task),
+        ..new_todo(Some(goal), QUESTION)
+    };
+    let todo = open_todo(&store, "alpha", new).await;
+    let person = goals::EndedBy::Person;
+    let closed = shared(&store, async |tx| {
+        goals::todo_close(tx, todo, Some(ANSWER), person, None).await
+    })
+    .await;
+    assert!(closed);
+    let magpie = keyed(Vec::new());
+    let core = driver(&db, &magpie);
+    let runner = Runner::new(&core, &token);
+    let g = GoalBox {
+        db,
+        store,
+        token,
+        goal,
+        conv,
+        task,
+        magpie,
+        core,
+        runner,
+    };
+
+    let first = g.runner.take().await;
+    assert_eq!(first.brief.matches(ANSWER).count(), 1, "{}", first.brief);
+    waits_at_limit(&g, &first, &[]).await;
+
+    // While the run waits, the person reopens the to-do and gives the same words: a new version, the same text, so
+    // the brief written for the next node reads as it did.
+    let (reopened, closed) = shared(&g.store, async |tx| {
+        let reopened = goals::todo_reopen(tx, todo).await?;
+        let closed = goals::todo_close(tx, todo, Some(ANSWER), person, None).await?;
+        Ok((matches!(reopened, goals::Reopened::Open), closed))
+    })
+    .await;
+    assert!(reopened && closed);
+    let (other, resumed) = taken_elsewhere(&g, first.run).await;
+    assert_eq!(
+        resumed.brief.matches(ANSWER).count(),
+        1,
+        "{}",
+        resumed.brief
+    );
+    let current = "SELECT a.answered_at = w.state_at FROM goals.run_answers a JOIN goals.todos w USING (todo_id)
+        WHERE a.run_id = $1";
+    assert!(q1::<bool>(&g.store, current, &[&first.run.0]).await);
     assert_eq!(
         record(&g.store, first.run).await,
         [("brief".to_owned(), true, true)]
