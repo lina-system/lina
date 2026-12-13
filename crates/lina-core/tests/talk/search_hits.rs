@@ -22,12 +22,13 @@ async fn a_line_hit_carries_its_state_and_passages_and_hidden_lines_stay_out() {
         rs! { says("Noted."), rcall!("call_find", search {"query": "marmot"}), says("Found.") },
     );
     done(&say(&core, "Keep the marmot notes.").await);
-    let (turn, said): (uuid::Uuid, i64) = q2(
+    let said_row = qrow(
         &db,
         "SELECT turn_id, message_id FROM talk.messages WHERE speaker = 'owner'",
         &[],
     )
     .await;
+    let (turn, said): (uuid::Uuid, i64) = (said_row.get(0), said_row.get(1));
     db_exec(&db, "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person) VALUES ('person:owner', '*', 'person', 'owner', '', 'owner')", &[]).await;
 
     let current = line(&db, "agent", "The marmot colony lives on the east slope.").await;
