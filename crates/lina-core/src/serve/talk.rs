@@ -60,12 +60,16 @@ struct TalkRequest {
     #[serde(default)]
     after_this: bool,
     id: Option<Uuid>,
+    /// The client id of an earlier message of this conversation this one tries again (lina#827).
+    retry_of: Option<Uuid>,
 }
 
-/// How a message asks to be taken: behind the running turn or into it, under the id the client made or a new one.
+/// How a message asks to be taken: behind the running turn or into it, under the id the client made or a new one,
+/// and as a new try of an earlier message or not.
 struct Posting {
     after_this: bool,
     id: Option<Uuid>,
+    retry_of: Option<Uuid>,
 }
 
 type Waiting = (Turn, UnboundedSender<Frame>, broadcast::Receiver<AgentId>);
@@ -160,7 +164,6 @@ fn refusal(refused: Refused) -> Refusal {
             "the large-file store does not hold this file; ask POST /talk/files for an upload address, put the bytes there, \
              and send the message again",
         ),
-        Refused::LargeFilesOff => large_files::off(),
         Refused::SizeMismatch => large_files::size_mismatch(),
         Refused::StoreFailed => large_files::unreachable(),
     }
@@ -277,12 +280,13 @@ async fn said(
             duplicate(&agent, conversation, id)
         }
         None => {
-            let (input, pin) = Input::take(client, request.parts, &scope, app.large_files.as_ref())
+            let (input, pin) = Input::take(client, request.parts, &scope, &app.large_files)
                 .await
                 .map_err(refusal)?;
             let posting = Posting {
                 after_this: request.after_this,
                 id: request.id,
+                retry_of: request.retry_of,
             };
             enqueue(app, agent, target, input, pin, posting, stops).await?
         }
@@ -341,7 +345,9 @@ async fn enqueue(
         }
         let alive = waiting.contains_key(&conversation);
         // A message with a stored file is never steered: its row commits here, under the pin.
-        if !posting.after_this && alive && !input.holds_stored_file() {
+        // A new try of an earlier message is never steered: its admission checks what it names.
+        if !posting.after_this && alive && !input.holds_stored_file() && posting.retry_of.is_none()
+        {
             let steer = Steer {
                 agent: agent.clone(),
                 target,
@@ -358,13 +364,22 @@ async fn enqueue(
             app.services.steers.push(conversation, steer);
             return Ok((receiver, envelope));
         }
-        let admitted = talk::admit(&app.services.store, &agent, target, id, &input).await;
+        let admitted = talk::admit(
+            &app.services.store,
+            &agent,
+            target,
+            id,
+            &input,
+            posting.retry_of,
+        )
+        .await;
         let turn = match admitted.map_err(|error| match posting.id {
             Some(_) if clashes(&error) => id_in_use(),
             _ => Refusal::store(error),
         })? {
             Admission::Admitted(turn) => turn,
             Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
+            Admission::UnknownRetry => return Err(unknown_retry()),
         };
         talk::send(
             &frames,
@@ -426,6 +441,13 @@ async fn repeat(app: &App, agent: &AgentId, id: Uuid) -> Result<Seen, Refusal> {
             .await
             .map_err(Refusal::store),
     }
+}
+
+fn unknown_retry() -> Refusal {
+    Refusal::conflict(
+        "retry_of_unknown",
+        "retry_of names no message of yours in this conversation; send it without retry_of as a new message",
+    )
 }
 
 fn id_in_use() -> Refusal {
@@ -518,6 +540,12 @@ pub(super) async fn goals(app: Arc<App>) {
             continue;
         }
         passed = last;
+        if ticked && app.started.elapsed() >= app.lease {
+            drive::shared_or(store, async |tx| {
+                goals::runs_recover_quiet(tx, SystemTime::now(), app.hold).await
+            })
+            .await;
+        }
         let mut waiting = app.waiting.lock().await;
         let (turns, says) = drive::pass(store, app.services.forge.is_some()).await;
         for turn in turns {
@@ -635,11 +663,12 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
         steer.target,
         steer.id,
         &steer.input,
+        None,
     )
     .await;
     let failure = match admitted {
         Ok(Admission::Admitted(turn)) => return Some((turn, steer.frames, steer.stops)),
-        Ok(Admission::UnknownAgent) => {
+        Ok(Admission::UnknownAgent | Admission::UnknownRetry) => {
             let text = format!("no agent {}", steer.agent.as_str());
             eprintln!("lina-core: {text}");
             Failure {

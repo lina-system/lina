@@ -140,7 +140,7 @@ pub enum Purpose<'a> {
     Probe,
 }
 
-impl Purpose<'_> {
+impl<'a> Purpose<'a> {
     pub(crate) async fn summary_goal_turn(
         tx: &Transaction<'_>,
         conversation: Uuid,
@@ -179,8 +179,8 @@ impl Purpose<'_> {
         }
     }
 
-    pub fn agent(&self) -> Option<&AgentId> {
-        match self {
+    pub fn agent(&self) -> Option<&'a AgentId> {
+        match *self {
             Self::Turn { agent, .. }
             | Self::GoalTurn { agent, .. }
             | Self::Summary { agent, .. }
@@ -206,6 +206,8 @@ impl Purpose<'_> {
     }
 }
 
+/// One request of the core's own: a system text and one user text, with no tools and no earlier answer, so the
+/// gateway answers it in one reply. Work that needs tools or several turns runs on the engine (docs/core/engine.md).
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub purpose: Purpose<'a>,
@@ -215,7 +217,7 @@ pub struct Request<'a> {
     /// Sent as the `session-id` header.
     pub conversation: &'a str,
     pub system: &'a str,
-    pub messages: &'a [Message],
+    pub input: &'a str,
 }
 
 pub struct Completion {
