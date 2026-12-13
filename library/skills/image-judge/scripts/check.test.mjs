@@ -94,3 +94,43 @@ test('a run with no rental record or no vote fails the check', t => {
   assert.deepEqual(out.problems, ['rental.json is missing', 'vote.json is missing']);
   assert.equal(out.judged, null);
 });
+
+test('a vote.json that is not a tally fails the check, with or without votes.jsonl', t => {
+  const r = finishedRun(t);
+  const vote = readFileSync(r.at('vote.json'), 'utf8');
+  const votes = readFileSync(r.at('votes.jsonl'), 'utf8');
+  const notTallies = [null, false, 0, '', [], {}, { judges: ['judge-a'], quorum: 2, threshold: 6 }, { judges: ['judge-a', 'judge-b'], quorum: 'two', threshold: 6 }];
+  for (const bad of notTallies) {
+    for (const withVotes of [true, false]) {
+      writeFileSync(r.at('vote.json'), JSON.stringify(bad));
+      if (withVotes) writeFileSync(r.at('votes.jsonl'), votes);
+      else unlinkSync(r.at('votes.jsonl'));
+      const out = r.verify();
+      const label = `${JSON.stringify(bad)} ${withVotes ? 'with' : 'without'} votes.jsonl`;
+      assert.equal(out.status, 1, label);
+      assert.ok(out.problems.some(p => p.startsWith('vote.json is not a tally')), `${label}: ${out.problems}`);
+      assert.equal(out.judged, null, label);
+    }
+  }
+  writeFileSync(r.at('vote.json'), vote);
+  writeFileSync(r.at('votes.jsonl'), votes);
+  assert.equal(r.verify().status, 0);
+});
+
+test('a files.json or rental.json in the wrong shape fails the check instead of reading as empty', t => {
+  const r = finishedRun(t);
+  const wrong = [
+    ['files.json', null], ['files.json', []], ['files.json', { files: null }], ['files.json', { files: [null] }],
+    ['files.json', { files: [{ path: 'one.png', bytes: '17', sha256: 'x' }] }],
+    ['rental.json', null], ['rental.json', 'released'], ['rental.json', { leases: null }], ['rental.json', { leases: {} }], ['rental.json', { leases: [null] }],
+  ];
+  for (const [name, bad] of wrong) {
+    const original = readFileSync(r.at(name), 'utf8');
+    writeFileSync(r.at(name), JSON.stringify(bad));
+    const out = r.verify();
+    assert.equal(out.status, 1, `${name} ${JSON.stringify(bad)}`);
+    assert.ok(out.problems.some(p => p.startsWith(`${name} is not a list`)), `${name} ${JSON.stringify(bad)}: ${out.problems}`);
+    writeFileSync(r.at(name), original);
+  }
+  assert.equal(r.verify().status, 0);
+});

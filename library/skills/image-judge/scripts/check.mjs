@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readVotes, tally } from './vote.mjs';
+import { readJudging, readVotes, tally } from './vote.mjs';
 
 const usage = `Usage: node check.mjs files <run folder> <image...>   writes files.json with each image's size and hash
        node check.mjs [verify <run folder>]             rereads files.json, rental.json, votes.jsonl and vote.json
@@ -31,16 +31,35 @@ function recordFiles(run, images) {
   writeFileSync(join(run, 'files.json'), `${JSON.stringify({ files }, null, 2)}\n`);
 }
 
-function readJson(run, name, problems) {
-  try { return JSON.parse(readFileSync(join(run, name), 'utf8')); } catch (e) {
+const plain = value => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+// What each file of the run must hold before the check trusts it: null when it does, else what is wrong.
+const shapes = {
+  'files.json': value => (plain(value) && Array.isArray(value.files) && value.files.every(f => plain(f) && typeof f.bytes === 'number' && typeof f.sha256 === 'string')
+    ? null : 'is not a list of files with their sizes and hashes'),
+  'rental.json': value => (plain(value) && Array.isArray(value.leases) && value.leases.every(plain) ? null : 'is not a list of rentals'),
+  'vote.json': value => {
+    if (!plain(value)) return 'is not a tally';
+    try { readJudging({ judging: value }); return null; } catch (error) { return `is not a tally: ${error.message}`; }
+  },
+};
+
+// The file `name` of the run once its shape holds, or null after recording why it cannot be used.
+function readPart(run, name, problems) {
+  let value;
+  try { value = JSON.parse(readFileSync(join(run, name), 'utf8')); } catch (e) {
     problems.push(e.code === 'ENOENT' ? `${name} is missing` : `${name} is not valid JSON`);
     return null;
   }
+  const wrong = shapes[name](value);
+  if (wrong === null) return value;
+  problems.push(`${name} ${wrong}`);
+  return null;
 }
 
 function verify(run) {
   const problems = [];
-  const files = readJson(run, 'files.json', problems)?.files ?? [];
+  const files = readPart(run, 'files.json', problems)?.files ?? [];
   if (files.length === 0) problems.push('files.json lists no image');
   for (const f of files) {
     if (typeof f.path !== 'string' || isAbsolute(f.path) || outside(normalize(f.path))) problems.push(`${f.path} is not inside the run folder`);
@@ -51,15 +70,15 @@ function verify(run) {
     else if (sha256(join(run, f.path)) !== f.sha256) problems.push(`${f.path} does not match its sha256`);
   }
 
-  const leases = readJson(run, 'rental.json', problems)?.leases ?? [];
+  const leases = readPart(run, 'rental.json', problems)?.leases ?? [];
   for (const l of leases) {
     if (l.state === 'requested') problems.push(`a rental requested at ${l.requested_at} has no lease id and may still be billing`);
     else if (l.state !== 'released' && l.state !== 'not-rented') problems.push(`rental ${l.lease} is not released`);
   }
 
-  const vote = readJson(run, 'vote.json', problems);
+  const vote = readPart(run, 'vote.json', problems);
   let judged = null;
-  if (vote) {
+  if (vote !== null) {
     let recount = null;
     try {
       recount = tally(readVotes(readFileSync(join(run, 'votes.jsonl'), 'utf8')),
