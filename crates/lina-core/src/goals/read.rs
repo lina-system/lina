@@ -70,6 +70,30 @@ macro_rules! item_select {
                             'reserved', trim_scale(reserved / 1000000)::text,
                             'left', trim_scale((budget - used - reserved) / 1000000)::text,
                             'results', results) FROM goals.goal_spend WHERE goal_id = g.goal_id),
+                        -- What the core proved and what the goal's agent accepted are kept apart (lina#109): a done
+                        -- task is in the list of the one run that finished it; a task its sub-goal ended has no such run.
+                        -- The person's own end writes no line, so the line it keeps is a working one, not a result.
+                        'finish', CASE WHEN g.state = 'done' THEN json_build_object(
+                            'proven', coalesce((SELECT json_agg(json_build_object(
+                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
+                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done' AND EXISTS (
+                                    SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'proven')), '[]'),
+                            'not_proven', coalesce((SELECT json_agg(json_build_object(
+                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
+                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done' AND EXISTS (
+                                    SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'accepted')), '[]'),
+                            'expected', g.expected,
+                            'result', CASE WHEN g.state_why = 'person' THEN NULL ELSE g.line END,
+                            'decisions', coalesce((SELECT json_agg(json_build_object(
+                                        'decision', d.decision_id, 'sentence', ", super::drift::history_sentence!(), ",
+                                        'data', CASE WHEN d.data IS NOT NULL AND d.data -> 'area_correction' IS NULL
+                                            THEN jsonb_strip_nulls(jsonb_build_object(
+                                                'action', d.data -> 'action', 'title', d.data -> 'title',
+                                                'vault', d.data -> 'vault', 'fields', d.data -> 'fields',
+                                                'restorable', d.data -> 'restorable')) END,
+                                        'origin', d.origin)
+                                    ORDER BY d.decision_id)
+                                FROM goals.decisions d WHERE d.goal_id = g.goal_id AND d.origin <> 'person'), '[]')) END,
                         'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
                         'tasks_planned', CASE WHEN n.planned = 0 THEN NULL ELSE n.planned END,
                         'waits', i.waits,

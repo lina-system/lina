@@ -73,7 +73,7 @@ export function makeGoal(fields: Partial<Omit<GoalItem, "goal">> & { goal?: Part
     id, kind: "goal", title: "목표", state: "running", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: false,
     goal_id: null, task_id: null, conversation_id: `conv-${id}`, due: null,
     ...rest,
-    goal: { area: null, purpose: null, direction: "", expected: null, decided: [], decisions: [], tasks_verified: null, tasks_planned: null, waits: [], since: 0, nowLine: null, workers: [], flag: null, ...goal },
+    goal: { area: null, purpose: null, direction: "", expected: null, decided: [], decisions: [], finish: null, tasks_verified: null, tasks_planned: null, waits: [], since: 0, nowLine: null, workers: [], flag: null, ...goal },
   };
 }
 
