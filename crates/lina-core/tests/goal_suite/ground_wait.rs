@@ -413,6 +413,42 @@ async fn lose(s: &Store) {
     .await;
 }
 
+/// The worker's lease expired while its node kept polling. `run_take` marks the run rejected with cause `lost`, and
+/// the open `held_by` to-do refuses the replacement.
+async fn lose_polling(s: &Store, task: TaskId) {
+    let node = MachineId(
+        q1(
+            s,
+            "SELECT node_id FROM goals.runs WHERE task_id = $1 AND state = 'running'",
+            &[&task.0],
+        )
+        .await,
+    );
+    exec(
+        s,
+        "UPDATE goals.runs SET lease_until = now() - interval '2 hours' WHERE task_id = $1 AND state = 'running'",
+        &[&task.0],
+    )
+    .await;
+    let tools = ["claude".to_owned()];
+    let facts: Facts = serde_json::from_value(json!({
+        "os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128_000, "slots": 1,
+        "steady": true, "fast_link": true, "unconfined": []
+    }))
+    .unwrap();
+    let hold = Duration::from_secs(60);
+    let lease = Duration::from_secs(90);
+    let taken = shared(s, async |tx| {
+        nodes::machine_seen(tx, node, &tools, &facts).await?;
+        goals::run_take(tx, node, &tools, &[], hold, lease).await
+    })
+    .await;
+    assert!(
+        taken.is_none(),
+        "the reopened to-do refuses the replacement"
+    );
+}
+
 async fn states(s: &Store, task: TaskId) -> Vec<(String, String)> {
     runs(s, task)
         .await
@@ -423,6 +459,10 @@ async fn states(s: &Store, task: TaskId) -> Vec<(String, String)> {
 
 fn lost_only() -> Vec<(String, String)> {
     vec![("cancelled".to_owned(), "lost".to_owned())]
+}
+
+fn rejected_lost() -> Vec<(String, String)> {
+    vec![("rejected".to_owned(), "lost".to_owned())]
 }
 
 /// Waits until the core has woken the session for the person's `n`th answer; its turn is held open by a gated reply.
@@ -451,6 +491,42 @@ async fn a_lost_run_waiting_on_a_reopened_to_do_goes_again_once_the_answer_is_ha
         states(&r.s, r.order).await,
         lost_only(),
         "no run replaces it while the to-do is open"
+    );
+
+    answer_item(&r.core, r.todo, "Yes, go on.").await;
+    answer_turn(&r.m, 2).await;
+    passes().await;
+    assert_eq!(
+        runs(&r.s, r.order).await.len(),
+        1,
+        "the answer turn has not ended"
+    );
+
+    gate.send(()).unwrap();
+    wait_settled(&r.s, r.conv).await;
+    wait_runs(&r.s, r.order, 2).await;
+    let next = &runs(&r.s, r.order).await[1];
+    assert_eq!(
+        (next.state.as_str(), next.started_by.as_str()),
+        ("queued", "rule")
+    );
+}
+
+// The worker's lease expires while its node keeps polling, and the to-do is open again: `run_take` leaves the run
+// rejected with cause `lost` and queues no replacement. Once the person answers and that turn ends, the task goes
+// by itself.
+#[tokio::test]
+async fn a_rejected_lost_run_on_a_reopened_to_do_goes_again_once_the_answer_is_handled() {
+    let (handling, gate) = held("plan", json!({"line": "The person said yes again."}));
+    let mut later = vec![("answer", handling)];
+    later.extend((0..3).map(|_| ("answer", text("The order goes ahead again."))));
+    let r = reopened("ground_wait_rejected_lost", later).await;
+    lose_polling(&r.s, r.order).await;
+    passes().await;
+    assert_eq!(
+        states(&r.s, r.order).await,
+        rejected_lost(),
+        "no run replaces a rejected lost run while the to-do is open"
     );
 
     answer_item(&r.core, r.todo, "Yes, go on.").await;

@@ -71,15 +71,17 @@ const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
 /// Planned tasks whose run was lost and whose next run was held: for the person's words on its vault items
-/// (crate::goals::grounds), or on a to-do in its `held_by` the person reopened (its replacement was then refused and the
-/// lost run left cancelled). Queued again as the lost run would have been, once queue_attempt admits it.
+/// (crate::goals::grounds), or on a to-do in its `held_by` the person reopened or was still answering (its
+/// replacement was refused). The lost run is `cancelled` when the node went quiet, and `rejected` with cause `lost`
+/// when the node kept polling (`run_take`). Queued again as the lost run would have been, once queue_attempt admits it.
 const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r.brief
     FROM goals.tasks t JOIN LATERAL (SELECT * FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND t.branch_holder = 'run' AND r.cause = 'lost'
-      AND (r.state IN ('cancelled', 'rejected') AND EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = t.goal_id
+      AND r.state IN ('cancelled', 'rejected')
+      AND (EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = t.goal_id
               AND d.at >= r.state_at AND d.data #>> '{secret_grounds,task}' = t.n::text
               AND d.data #>> '{secret_grounds,verdict}' = 'held')
-        OR r.state = 'cancelled' AND t.held_by <> '{}')
+        OR t.held_by <> '{}')
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
