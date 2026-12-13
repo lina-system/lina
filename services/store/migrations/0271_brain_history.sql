@@ -6,6 +6,7 @@ CREATE TABLE memory.refinement_heads (
     page_id bigint PRIMARY KEY REFERENCES memory.pages(page_id) ON DELETE CASCADE,
     tracked bigint[] NOT NULL DEFAULT '{}',
     compiled boolean NOT NULL DEFAULT false,
+    initial_summary text NOT NULL DEFAULT '',
     generation bigint NOT NULL DEFAULT 1,
     saved bigint NOT NULL DEFAULT 0,
     digest text
@@ -17,6 +18,7 @@ CREATE TABLE memory.refinement_versions (
     lines bigint[] NOT NULL,
     contested_left bigint[] NOT NULL DEFAULT '{}',
     contested_right bigint[] NOT NULL DEFAULT '{}',
+    compiled boolean NOT NULL DEFAULT false,
     summary_chars integer NOT NULL,
     PRIMARY KEY (page_id, digest)
 );
@@ -40,21 +42,34 @@ $$;
 
 CREATE FUNCTION memory.track_refinement() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    target_page bigint;
 BEGIN
     IF TG_TABLE_NAME = 'pages' THEN
-        INSERT INTO memory.refinement_heads AS h (page_id, compiled) VALUES (NEW.page_id, true)
-        ON CONFLICT (page_id) DO UPDATE SET compiled = true, generation = h.generation + 1;
+        INSERT INTO memory.refinement_heads AS h (page_id, compiled, initial_summary)
+        VALUES (NEW.page_id, true, OLD.compiled_truth)
+        ON CONFLICT (page_id) DO UPDATE SET
+            compiled = true,
+            initial_summary = CASE WHEN h.compiled THEN h.initial_summary ELSE OLD.compiled_truth END,
+            generation = h.generation + 1;
     ELSIF TG_OP = 'INSERT' THEN
-        INSERT INTO memory.refinement_heads AS h (page_id, tracked)
-        SELECT p.page_id, ARRAY[NEW.line_id] FROM memory.pages p
-        WHERE p.slug = NEW.page_slug AND p.agent_id = '*'
-        ON CONFLICT (page_id) DO UPDATE SET tracked = h.tracked || excluded.tracked, generation = h.generation + 1;
+        SELECT p.page_id INTO target_page FROM memory.pages p
+        WHERE p.slug = NEW.page_slug AND p.agent_id = '*' FOR UPDATE;
+        IF FOUND THEN
+            INSERT INTO memory.refinement_heads AS h (page_id, tracked)
+            VALUES (target_page, ARRAY[NEW.line_id])
+            ON CONFLICT (page_id) DO UPDATE SET tracked = h.tracked || excluded.tracked, generation = h.generation + 1;
+        END IF;
     ELSE
-        UPDATE memory.refinement_heads h SET generation = h.generation + 1,
-            tracked = CASE WHEN TG_OP = 'DELETE' THEN array_remove(h.tracked, OLD.line_id) ELSE h.tracked END
-        FROM memory.pages p WHERE p.slug = OLD.page_slug AND p.page_id = h.page_id AND OLD.line_id = ANY(h.tracked);
-        IF FOUND AND (TG_OP = 'DELETE' OR (OLD.grade = 'external' AND OLD.confirmed AND NOT NEW.confirmed)) THEN
-            PERFORM memory.stale_compiled(OLD.page_slug);
+        SELECT p.page_id INTO target_page FROM memory.pages p
+        WHERE p.slug = OLD.page_slug AND p.agent_id = '*' FOR UPDATE;
+        IF FOUND THEN
+            UPDATE memory.refinement_heads h SET generation = h.generation + 1,
+                tracked = CASE WHEN TG_OP = 'DELETE' THEN array_remove(h.tracked, OLD.line_id) ELSE h.tracked END
+            WHERE h.page_id = target_page AND OLD.line_id = ANY(h.tracked);
+            IF FOUND AND (TG_OP = 'DELETE' OR (OLD.grade = 'external' AND OLD.confirmed AND NOT NEW.confirmed)) THEN
+                PERFORM memory.stale_compiled(OLD.page_slug);
+            END IF;
         END IF;
     END IF;
     RETURN NULL;
@@ -72,8 +87,8 @@ CREATE TRIGGER track_compilation AFTER UPDATE OF compiled_truth ON memory.pages 
 CREATE FUNCTION memory.prepare_refinement(page bigint, version text, ids bigint[], chars integer, revision bigint)
     RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    INSERT INTO memory.refinement_versions (page_id, revision, digest, lines, contested_left, contested_right, summary_chars)
-    SELECT page, revision, version, ids, coalesce(c.lefts, '{}'), coalesce(c.rights, '{}'), chars
+    INSERT INTO memory.refinement_versions (page_id, revision, digest, lines, contested_left, contested_right, compiled, summary_chars)
+    SELECT page, revision, version, ids, coalesce(c.lefts, '{}'), coalesce(c.rights, '{}'), h.compiled, chars
     FROM memory.refinement_heads h
     JOIN memory.pages p ON p.page_id = h.page_id AND p.agent_id = '*'
     LEFT JOIN LATERAL (
@@ -119,6 +134,7 @@ BEGIN
         target.lines := '{}';
         target.contested_left := '{}';
         target.contested_right := '{}';
+        target.compiled := false;
         target.summary_chars := 0;
     ELSE
         SELECT * INTO target FROM memory.refinement_versions WHERE page_id = page AND digest = version;
@@ -244,7 +260,10 @@ BEGIN
         RETURNING l.line_id
     ) INSERT INTO memory.line_events (line_id, kind) SELECT line_id, 'contested' FROM contested_restored;
     IF h.compiled AND memory.refinement_can_compile(page) THEN
-        PERFORM memory.set_compiled(page_key, coalesce(left(body, target.summary_chars), ''));
+        PERFORM memory.set_compiled(
+            page_key,
+            CASE WHEN target.compiled THEN left(body, target.summary_chars) ELSE h.initial_summary END
+        );
     END IF;
     UPDATE memory.refinement_heads SET digest = version,
         saved = CASE WHEN h.saved = h.generation THEN generation ELSE h.saved END WHERE page_id = page;

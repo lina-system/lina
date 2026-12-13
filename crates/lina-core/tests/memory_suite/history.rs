@@ -1080,3 +1080,59 @@ async fn reverting_a_contested_fact_replacement_restores_the_previous_contest() 
     assert_eq!(found_second, [format!("line:{second}")]);
     assert!(found_third.is_empty());
 }
+
+#[tokio::test]
+async fn reverting_the_first_publication_after_upgrade_restores_the_pre_upgrade_summary() {
+    let (db, c) = crate::migrate::store_below("0271").await;
+    batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
+        SELECT memory.person_page('owner', false);
+        SELECT memory.set_compiled('person:owner', 'Before upgrade');
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now());
+        INSERT INTO memory.lines (page_slug, at, grade, text) VALUES ('person:owner', current_date, 'agent', 'Existing knowledge');
+        INSERT INTO memory.line_sources (line_id, message_id) SELECT line_id, message_id FROM memory.lines CROSS JOIN talk.messages WHERE uid = 'a:source';");
+    db.migrate("lina");
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-upgrade-summary");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(forge.head(BRAIN).await.unwrap(), None);
+    ex!(
+        c,
+        "SELECT memory.set_compiled('person:owner', 'After upgrade')"
+    );
+    pages::sync(&s, &forge).await.unwrap();
+    let published = forge.head(BRAIN).await.unwrap().unwrap();
+    let files = forge.files(BRAIN, &published, ".md").await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(
+        std::str::from_utf8(&files[0].1)
+            .unwrap()
+            .contains("After upgrade")
+    );
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let undo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        let compiled: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert_eq!(compiled, "Before upgrade");
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let redo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        let compiled: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert_eq!(compiled, "After upgrade");
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&redo));
+    }
+}
