@@ -67,7 +67,7 @@ async fn a_new_conversation_names_each_other_served_agent_and_a_plan_hands_work_
         "plan",
         json!({"add": [{"title": "Deliver the boxes", "purpose": "Boxes at the new office", "done_when": "The boxes are there", "kind": "other", "brief": "Deliver the boxes.", "agent": "b"}]}),
     );
-    let r = rs! { ("app", open), ("app", says("Opened.")), ("a", hand), ("a", says("Handed to Beta.")), ("b", says("On it.")), ("b", says("On it.")) };
+    let r = rs! { ("app", open), ("app", says("Opened.")), ("a", hand), ("a", says("Handed to Beta.")) };
     let m = Magpie::keyed(session, r);
     let core = Core::start(&db, &m);
     done(&post(&core, "a", "Move the office, and have the boxes delivered.").await);
@@ -80,14 +80,17 @@ async fn a_new_conversation_names_each_other_served_agent_and_a_plan_hands_work_
     lacks! { &chat; "id a", "id c", "Gamma" };
     assert!(stored(&db, "app").await == chat);
 
-    let own = owner(&db).await;
-    let doer = until("a's plan to hand the part to b", || async {
-        let q = "SELECT doer FROM goals.tasks WHERE title = 'Deliver the boxes'";
-        own.query_opt(q, &[])
-            .await
-            .unwrap()
-            .map(|r| r.get::<_, String>(0))
-    })
+    // The goal driver is off in these tests, so the goal session's turn is asked for by hand.
+    let goal: String = db_one(
+        &db,
+        "SELECT goal_id::text FROM goals.goals WHERE agent = 'a'",
+    )
+    .await;
+    done(&reply_to(&core, &goal, "Have the boxes delivered.").await);
+    let doer: String = db_one(
+        &db,
+        "SELECT doer FROM goals.tasks WHERE title = 'Deliver the boxes'",
+    )
     .await;
     assert!(doer == "b");
     let goal = include_str!("../../src/goals/session.md").trim();
