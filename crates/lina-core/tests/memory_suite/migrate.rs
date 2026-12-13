@@ -441,11 +441,12 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
 
 /// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,
 /// the scheduler and the node registry are the shared core platform, not a domain.
-const PLATFORM_TABLES: [&str; 9] = [
+const PLATFORM_TABLES: [&str; 10] = [
     "events",
     "fires",
     "model_calls",
     "node_asks",
+    "node_probes",
     "nodes",
     "push_subscriptions",
     "pushes",

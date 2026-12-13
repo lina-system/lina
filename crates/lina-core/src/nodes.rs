@@ -1,7 +1,14 @@
 //! The node registry, part of the shared core platform (ARCHITECTURE.md, core domain rules): hashed invite codes and
 //! tokens, polls, reported tools and facts, failing tools, sign-in and restart asks, and the node list. It owns
-//! `public.nodes` and `public.node_asks`, and reaches a domain only through that domain's code. Which node a run goes
-//! to is goals' dispatch (`goals::run_claim`).
+//! `public.nodes`, `public.node_asks` and `public.node_probes`, and reaches a domain only through that domain's code.
+//! Which node a run goes to is goals' dispatch (`goals::run_claim`).
+
+mod probe;
+
+pub use probe::{
+    GivenProbe, PROBE_WAIT, ProbeError, ProbeId, ProbeOutcome, ProbeReport, probe, probe_ask,
+    probe_end, probe_give, probe_outcome,
+};
 
 use std::time::{Duration, SystemTime};
 
@@ -576,6 +583,9 @@ pub struct Machine {
     #[serde(rename = "userSetup")]
     pub user_setup: Vec<String>,
     pub gpus: Value,
+    /// When the node last passed a probe, cleared by a failed or timed-out one.
+    #[serde(rename = "provenAt")]
+    pub proven_at: Option<i64>,
 }
 
 /// The nodes the person has, each with how many runs are running on it and which GPUs they hold: `$1` and `$2`
@@ -612,7 +622,8 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
                                 WHERE r.node = m.node_id AND r.gpu = (g->>'index')::bigint))
                 ORDER BY (g->>'index')::bigint), '[]')
             FROM jsonb_array_elements(
-                CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
+                CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g),
+        floor(extract(epoch FROM m.proven_at))::bigint
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
 
 const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
@@ -653,6 +664,7 @@ pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> 
             unconfined: r.get(13),
             user_setup: r.get(14),
             gpus: r.get(15),
+            proven_at: r.get(16),
         })
         .collect())
 }
