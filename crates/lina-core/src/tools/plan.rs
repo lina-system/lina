@@ -13,6 +13,7 @@ use crate::goals::run_skills;
 use crate::goals::session;
 use crate::goals::{
     self, Content, Decision, GoalId, NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind,
+    TodoId,
 };
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::skills;
@@ -56,6 +57,9 @@ const KEPT: &str = "SELECT n, title, state FROM goals.tasks
     WHERE goal_id = $1 AND added_turn = ANY($2) AND lower(btrim(title)) = lower(btrim($3)) AND n <> ALL($4)
     ORDER BY n LIMIT 1";
 const KEPT_DECISION: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $1 AND turn_id = ANY($2) AND sentence = $3)";
+/// The open to-dos earlier attempts opened for a kept decision on the person's ground (lina#572).
+const KEPT_GROUND: &str = "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND state = 'open' AND what = $3
+    AND split_part(once_key, ':', 1) = 'ground' AND split_part(once_key, ':', 2) = ANY($2::uuid[]::text[])";
 const UNCITED: &str = "a decided entry by the person needs the message they said it in: give its id from the digest, or leave message out when it is their message of this turn; a choice they did not say is yours";
 
 #[derive(Deserialize)]
@@ -368,6 +372,15 @@ async fn change(
                 .get::<_, bool>(0);
         if held {
             kept_decided.push(d.said.as_str());
+            // This call's tasks wait on the to-do an earlier attempt opened for it, as on one this call would open.
+            if msg.is_none() && d.tier == 3 {
+                for r in tx
+                    .query(KEPT_GROUND, &[&goal.id.0, &tried, &d.said])
+                    .await?
+                {
+                    grounds.push(TodoId(r.get(0)));
+                }
+            }
             continue;
         }
         let origin = if msg.is_some() {

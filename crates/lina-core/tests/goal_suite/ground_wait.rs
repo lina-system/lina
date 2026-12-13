@@ -8,6 +8,9 @@ const SEND: &str = "Send the vendor the order.";
 const WHY: &str = "The vendor holds the chairs for a day.";
 const ORDER: &str = "Order the chairs";
 const SHIP: &str = "Ship the chairs";
+const REFUSED: &str = "The person said no to the deposit.";
+const ASK: &str = "Buy the chairs from the vendor.";
+const AGAIN: &str = "Please try that once more.";
 
 fn task(title: &str) -> Value {
     json!({"title": title, "purpose": title, "done_when": format!("{title}: RESULT.md names notes.md"),
@@ -16,6 +19,58 @@ fn task(title: &str) -> Value {
 
 fn texts(n: usize, words: &'static str) -> Vec<(&'static str, Reply)> {
     (0..n).map(|_| ("goal", text(words))).collect()
+}
+
+/// The message that opened the request's turn, which every request of the turn ends its user messages with.
+fn opened(req: &Request) -> String {
+    messages(req)
+        .into_iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .map(|m| content(&m))
+        .unwrap_or_default()
+}
+
+/// The goal session's requests keyed by the person's message that opened the turn (`[LINA app]`): a turn of the
+/// core's own reads "goal".
+fn by_words(req: &Request) -> &'static str {
+    let last = opened(req);
+    let person = last.contains("[LINA app]");
+    match session(req) {
+        "goal" if person && last.contains(AGAIN) => "again",
+        "goal" if person && last.contains(ASK) => "ask",
+        other => other,
+    }
+}
+
+/// The goal session's requests keyed by why the core woke it: the turn that handles an answer reads "answer", and
+/// the goal handed to beta "beta".
+fn by_wake(req: &Request) -> &'static str {
+    if content(&req.body["messages"][0]).contains("You are beta, a LINA agent.") {
+        return "beta";
+    }
+    let last = opened(req);
+    match session(req) {
+        "goal" if last.contains("Why you are woken: a to-do of this goal was answered") => "answer",
+        other => other,
+    }
+}
+
+/// The person's words on the goal, with the client's id and the id of the message they try again.
+async fn say(core: &Core, goal: GoalId, words: &str, id: Uuid, retry_of: Option<Uuid>) {
+    let mut body = json!({"parts": [{"type": "text", "text": words}], "id": id});
+    if let Some(earlier) = retry_of {
+        body["retry_of"] = json!(earlier);
+    }
+    let r = http()
+        .post(format!("{}/goals/items/{}/talk", api(core), goal.0))
+        .header("x-lina-token", TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    r.text().await.unwrap();
 }
 
 /// The person's message on the goal, recorded as their decision (what `plan` writes for `decided` by the person).
@@ -97,6 +152,107 @@ async fn two_plan_calls_of_one_turn_each_hold_their_own_tasks_on_their_own_to_do
 
     answer_item(&core, todos[1].0, "Yes.").await;
     wait_runs(&s, ship, 1).await;
+}
+
+// The driver's passes go on while the turn that handles the person's answer is queued or running, so the answer alone
+// does not let the call's tasks start: they wait until that turn ends, which drops them here.
+#[tokio::test]
+async fn a_refused_entry_keeps_its_tasks_and_handed_goal_waiting_until_the_session_handles_the_answer()
+ {
+    let (db, s) = store_agents("ground_wait_refused", &["alpha", "beta"]).await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let mut handed = task(SHIP);
+    handed["agent"] = json!("beta");
+    let plan =
+        json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER), handed]});
+    let drop = json!({"drop": [{"task": 1, "why": REFUSED}, {"task": 2, "why": REFUSED}]});
+    let (dropping, gate) = held("plan", drop);
+    let mut replies = vec![
+        ("goal", call("plan", plan)),
+        ("answer", dropping),
+        ("answer", text("Both tasks are dropped.")),
+    ];
+    replies.extend(texts(6, "The person decides the deposit."));
+    let m = Magpie::keyed(by_wake, replies);
+    let core = driver(&db, &m);
+    let open =
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND state = 'open'";
+    let todo = wait_id(&s, "the tier 3 entry opened no to-do", open, goal.0).await;
+    wait_settled(&s, conv).await;
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
+    let ship: Uuid = q1(&s, sql, &[&goal.0, &SHIP]).await;
+    let beta_turns = "SELECT count(*) FROM talk.turns t JOIN goals.goals g USING (conversation_id) WHERE g.task_id = $1";
+
+    answer_item(&core, todo, "No, drop it.").await;
+    // The turn that handles the answer is held open here while the passes go on.
+    until("the answer woke no turn", async || {
+        m.requests().iter().any(|r| by_wake(r) == "answer")
+    })
+    .await;
+    passes().await;
+    assert!(
+        runs(&s, order).await.is_empty(),
+        "the answer turn has not ended"
+    );
+    assert_eq!(
+        q1::<i64>(&s, beta_turns, &[&ship]).await,
+        0,
+        "the goal handed to beta is not driven"
+    );
+
+    gate.send(()).unwrap();
+    wait_settled(&s, conv).await;
+    passes().await;
+    assert!(runs(&s, order).await.is_empty(), "the session dropped it");
+    let state = "SELECT state FROM goals.tasks WHERE task_id = $1";
+    assert_eq!(q1::<String>(&s, state, &[&order.0]).await, "dropped");
+}
+
+// A turn that retries an instruction keeps the entry an earlier attempt saved and opens no second to-do for it; the
+// task it adds waits on the earlier attempt's to-do.
+#[tokio::test]
+async fn a_retry_that_repeats_a_saved_entry_holds_its_new_task_on_the_entry_s_open_to_do() {
+    let (db, s) = store("ground_wait_retry").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let first = json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER)]});
+    let again = json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER), task(SHIP)]});
+    // The asking turn has no reply after its plan call, so it fails past the change.
+    let mut replies = vec![
+        ("ask", call("plan", first)),
+        ("again", call("plan", again)),
+        ("again", text("The person decides the deposit.")),
+    ];
+    replies.extend(texts(8, "The person decides the deposit."));
+    let m = Magpie::keyed(by_words, replies);
+    let core = driver(&db, &m);
+    wait_asked(&m, "goal", 1).await;
+    wait_settled(&s, conv).await;
+    let asked = Uuid::new_v4();
+    say(&core, goal, ASK, asked, None).await;
+    wait_settled(&s, conv).await;
+    say(&core, goal, AGAIN, Uuid::new_v4(), Some(asked)).await;
+    wait_settled(&s, conv).await;
+
+    let open =
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND what = $2 AND state = 'open'";
+    let todos: Vec<Uuid> = col1(&s, open, &[&goal.0, &PAY]).await;
+    assert_eq!(todos.len(), 1, "the repeated entry opens no second to-do");
+    let decided = "SELECT count(*) FROM goals.decisions WHERE goal_id = $1 AND sentence = $2";
+    assert_eq!(q1::<i64>(&s, decided, &[&goal.0, &PAY]).await, 1);
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
+    let ship = TaskId(q1(&s, sql, &[&goal.0, &SHIP]).await);
+    passes().await;
+    assert!(runs(&s, order).await.is_empty());
+    assert!(
+        runs(&s, ship).await.is_empty(),
+        "the retry's new task waits on the earlier to-do"
+    );
+
+    answer_item(&core, todos[0], "Yes.").await;
+    wait_runs(&s, ship, 1).await;
+    wait_runs(&s, order, 1).await;
 }
 
 #[tokio::test]

@@ -27,16 +27,39 @@ use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::talk::point;
 use crate::talk::{self, Opener, Said, Turn};
 
-/// A goal opened for a task handed to its agent waits while that task waits for the person's answer (lina#572).
-const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals g WHERE state IN ('open', 'stopped')
-      AND NOT EXISTS (SELECT FROM goals.tasks t JOIN goals.todos w ON w.todo_id = ANY(t.held_by)
-                      WHERE t.task_id = g.task_id AND w.state = 'open')
-    ORDER BY created_at, goal_id";
+/// The open and stopped goals. A goal opened for a task handed to its agent also gives that task, when it waits on
+/// to-dos, and the session of the goal the task is in.
+const GOALS: &str =
+    "SELECT g.goal_id, g.agent, g.conversation_id, g.title, g.state, t.task_id, p.conversation_id
+    FROM goals.goals g LEFT JOIN goals.tasks t ON t.task_id = g.task_id AND t.held_by <> '{}'
+    LEFT JOIN goals.goals p ON p.goal_id = t.goal_id
+    WHERE g.state IN ('open', 'stopped') ORDER BY g.created_at, g.goal_id";
 const GOAL_STATE: &str = "SELECT state, wakes, title, limit_reason, final_turn, line FROM goals.goals WHERE goal_id = $1";
 const FINAL: &str = "UPDATE goals.goals SET limit_reason = $2, final_turn = $3 WHERE goal_id = $1";
-/// Whether the session has a turn on its way, and when its last turn began.
+/// Whether the session has a turn on its way, when its last turn began, when its last complete turn began, and when
+/// its last turn ended: as ANSWERED reads them, an answer of the person's after the third, or one the session gave
+/// after the fourth, is not handled yet.
 pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running')),
-    (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1)";
+    (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1),
+    (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1 AND state = 'complete'),
+    (SELECT max(coalesce(ended_at, created_at)) FROM talk.turns WHERE conversation_id = $1)";
+
+/// A task waits on each to-do in its `held_by` (lina#572) while it is open, and once it is answered until the goal
+/// session has had the turn that handles the answer, which may drop or change the task: $2 and $3 are PENDING's last
+/// two columns for that session.
+macro_rules! held {
+    () => {
+        "EXISTS (SELECT FROM goals.todos h WHERE h.todo_id = ANY(t.held_by) AND (h.state = 'open'
+            OR h.ended_by = 'person' AND h.state_at > coalesce($2::timestamptz, '-infinity')
+            OR h.ended_by = 'agent' AND h.state_at > coalesce($3::timestamptz, '-infinity')))"
+    };
+}
+/// A goal opened for a task handed to its agent waits while that task waits (lina#572).
+const HANDED_HELD: &str = concat!(
+    "SELECT ",
+    held!(),
+    " FROM goals.tasks t WHERE t.task_id = $1"
+);
 const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
 const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
@@ -50,12 +73,16 @@ pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause,
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
-const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
+const READY: &str = concat!(
+    "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
     WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
       AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id))
-      AND NOT EXISTS (SELECT FROM goals.todos h WHERE h.todo_id = ANY(t.held_by) AND h.state = 'open') ORDER BY t.n";
+      AND NOT ",
+    held!(),
+    " ORDER BY t.n"
+);
 
 /// Planned tasks whose run was lost and whose next run was held for the person's words on its vault items
 /// (crate::goals::grounds): queued again as the lost run would have been once the words are there.
@@ -393,12 +420,22 @@ pub async fn pass(services: &Services) -> (Vec<Turn>, Vec<Say>) {
     show_held(store, now).await;
     crate::memory::channel_notice::channel_notices(store, now).await;
     let goals = shared_or(store, async |tx| {
-        Ok(tx
-            .query(GOALS, &[])
-            .await?
-            .iter()
-            .map(session::from_row)
-            .collect::<Vec<_>>())
+        let mut goals = Vec::new();
+        for r in tx.query(GOALS, &[]).await? {
+            if let Some(task) = r.get::<_, Option<Uuid>>(5) {
+                let turns = tx.query_one(PENDING, &[&r.get::<_, Uuid>(6)]).await?;
+                let (complete, ended): (Option<SystemTime>, Option<SystemTime>) =
+                    (turns.get(2), turns.get(3));
+                let held = tx
+                    .query_one(HANDED_HELD, &[&task, &complete, &ended])
+                    .await?;
+                if held.get(0) {
+                    continue;
+                }
+            }
+            goals.push(session::from_row(&r));
+        }
+        Ok(goals)
     })
     .await;
     let (mut turns, mut says) = (went, Vec::new());
@@ -439,6 +476,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     };
     let turns = tx.query_one(PENDING, &[&goal.conversation]).await?;
     let (pending, last_turn): (bool, Option<SystemTime>) = (turns.get(0), turns.get(1));
+    let (complete, ended): (Option<SystemTime>, Option<SystemTime>) = (turns.get(2), turns.get(3));
     let mut slots = 0;
     if goal.state == "open" {
         let runs: i64 = tx.query_one(RUNS, &[&goal.id.0]).await?.get(0);
@@ -529,7 +567,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         let base = follow_base(r.get(1), r.get(3));
         live += i64::from(queue(tx, goal, &r, base, StartedBy::Rule, None, home).await?);
     }
-    for r in tx.query(READY, &[&goal.id.0]).await? {
+    for r in tx.query(READY, &[&goal.id.0, &complete, &ended]).await? {
         if live >= ceiling {
             break;
         }
