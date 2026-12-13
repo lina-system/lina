@@ -15,11 +15,7 @@ const host = values.host ?? process.env.BROWSER_HOST_ADDR ?? "127.0.0.1";
 const port = Number(values.port ?? process.env.BROWSER_HOST_PORT ?? "7300");
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("the port is a number from 0 to 65535");
 
-// The sandbox is on unless the operator turns it off by name, for a verification container that forbids user
-// namespaces. The Dockerfile never sets this.
-const sandbox = process.env.BROWSER_HOST_UNSAFE_NO_SANDBOX !== "1";
-if (!sandbox) console.error("warning: Chromium runs without its sandbox (BROWSER_HOST_UNSAFE_NO_SANDBOX=1)");
-const browser = await chromium.launch({ chromiumSandbox: sandbox });
+const browser = await chromium.launch({ chromiumSandbox: true });
 const runs = new Runs(browser);
 const server = createServer(runs);
 await new Promise<void>((resolve) => server.listen(port, host, resolve));
