@@ -1,6 +1,6 @@
 # 할 일 detail
 
-An opened item (a goal, a task or a to-do) shows its detail in the one detail frame: why it is, then what happened in time order.
+A goal opens with its current work, decisions and plan. The same detail frame shows the item's background and history.
 
 ## Platforms
 
@@ -28,9 +28,10 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 - A to-do's detail has no answer field, no answer buttons and no `대화` box (lina-app#386). Its head reads the agent that keeps it, `<agent> 챙김`, and one button `<agent>와 대화 ›` (`과` after a final consonant), which opens that agent's chat at the to-do's card (`#/talk/<agent>?card=<id>`; in the 할 일 view its panel, `#/todos?chat=<agent>&card=<id>`). Beside that agent's chat at desktop width the button is not drawn. The chat's `메시지` is the one text box for talking.
 - A to-do with choices is answered on its card's tiles (item-card.md); one with a question and no choices by the next message in the keeper's chat. A to-do with no choices that waits on a decision, the person's own included, draws no state line, never `결정 필요`. Once answered, `기록` holds the question with the answer.
 - The work-only build has no chat: there a to-do's detail keeps its answer place (choices or `답 달기` and `보내기`) and its `질문 · 답` box.
-- A goal's page has its `결정 필요` box while a decision is open (goals.md), then `내 말` (closed) and `작업`. It has its keeper `<agent> 챙김` and one way to the agent's chat `<agent>와 대화 ›` (`item-chat`), no talk box, field or history of its own; the way is not drawn in an agent's sidebar, where the agent's own window stays beside it or under it (lina-app#430, #514, talk.md).
+- A goal's page has its `결정 필요` box while a decision is open (goals.md), followed by the plan before dates and history. It has its keeper `<agent> 챙김` and one way to the agent's chat `<agent>와 대화 ›` (`item-chat`), no talk box, field or history of its own; the way is not drawn in an agent's sidebar, where the agent's own window stays beside it or under it (lina-app#430, #514, talk.md).
 - A goal's `결정` box lists its decisions in order: the person's as written, an agent's after that agent's mark, a default's after `기본값 · ` (lina-app#505). A refused rename of a goal reads one line by the core's code (`목표 이름이 비어 있음`, `찾을 수 없는 목표`, else `이름을 바꾸지 못함 · 다시 시도`), never the core's message; an empty title sends nothing.
-- A goal's `작업` lists its tasks. One the core marked done reads `완료`. One its plan dropped after it ran reads `중단됨`, never `완료`. One dropped before it ran is not listed (lina-app#440).
+- `계획` lists registered tasks in order, indented under their prerequisites. Folding the list keeps current work visible. A task marked done reads `완료`. A cancelled run or a task dropped after it ran reads `중단됨`. A task dropped before it ran is omitted. An empty plan reads `계획 없음`.
+- Open a task, its files under `근거` or a linked report by title in the same panel. The conversation stays selected.
 - Times read `방금` under a minute, `n분 전` under an hour, `n시간 전` from 60 minutes and `n일 전` from a day; a `기록` time reads `14:05`, `어제 14:05` or a date with its time.
 
 ## Sub-features
@@ -60,6 +61,7 @@ Preconditions:
 - **Detail frame.** Open a goal, task, card, run result, report, device and to-do. Check that one frame contains each detail, aligned to the right at 1280 px and to the bottom at 390 px. Check the list's goal and to-do links too. A history row must fit one line at both widths.
 - **Running task.** `#/items/k-101`: `왜` reads its purpose `릴리스 노트에 바뀐 점을 빠짐없이 실으려고`, not its done condition; `기록` reads three timed runs, each its state word and its line with no worker or machine, and no `등록`. The first run reads `검증 통과`, the second `검증 실패` and its line, the last `진행 중`.
 - **Status reading.** `#/items/k-107` (its only run queued) reads `대기열`; its goal `#/items/G10` reads `대기열`; `#/items/k-108` (its run checking) reads `검증 중`; `#/items/G3` (waiting on the person's to-do) reads `결정 필요`. None reads `진행 중`.
+- **Goal steps.** `#/items/G2` shows `진행 중`, `중단됨` and `대기` in plan order. Fold `계획` to see the running task, expand it and open the stopped task.
 - **Goal line.** `#/items/G1`: the goal's own line under its state, its keeper and `<agent>와 대화 ›`, and no talk box, message or field; after a reload the same.
 - **Unchecked run.** `#/items/k-104`: the one run, delivered with nothing checked, reads `검증 안 됨`, never `검증 중` (a run being checked, as `k-108`) and never `완료`.
 - **Stopped task.** `#/items/k-103`: head `중단됨 · 52분 전`; the last `기록` line reads its time and `중단됨` alone.

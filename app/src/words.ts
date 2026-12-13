@@ -38,6 +38,7 @@ export const W = {
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
   results: "결과",
   byDefault: "기본값", ownerWords: "내 말", todos: "할 일", cards: "작업", runs: "실행", todo: "할 일",
+  plan: "계획", noPlan: "계획 없음", evidence: "근거",
   preview: "미리보기", previewOpen: "미리보기 열기", previewClosed: "미리보기가 닫혀 있음",
   stoppedCount: (n: number) => `중단됨 ${n}`,
   spend: (spend: { budget: string; used: string; left: string }) => [`예산 ${spend.budget}`, `사용 ${spend.used}`, `남음 ${spend.left}`].join(SEP),

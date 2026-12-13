@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Answer, GoalItem, Item } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import { WORK_ONLY } from "../mode";
-import { chatHolding, goalCards, itemChoices, itemContext, itemLine, itemWords, ownTitle, storedTitle, type Model } from "../model";
+import { chatHolding, itemChoices, itemContext, itemLine, itemWords, ownTitle, storedTitle, type Model } from "../model";
 import { nowMayShow } from "../model/fold";
 import { endable, stopResult } from "../model/items";
 import { plainText } from "../model/plain";
@@ -15,9 +15,10 @@ import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
 import { GoalViews } from "../views/view-route";
-import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp, useDismiss } from "../ui/parts";
+import { agentName, Box, ErrorLine, itemTime, Link, useApp, useDismiss } from "../ui/parts";
 import { CRUMB, DETAIL_WORD, SEP, W } from "../words";
 import { SendButton } from "./comments";
+import { GoalPlan } from "./goal-plan";
 import { StoryBoxes } from "./item-detail";
 import { CardResults } from "./results";
 import { RunActions } from "./run-actions";
@@ -91,7 +92,7 @@ function ItemDecision({ item }: { item: Item }) {
   );
 }
 
-function DoneHead({ item }: { item: Item }) {
+function DoneHead({ item, children }: { item: Item; children?: ComponentChildren }) {
   const { model, now } = useApp(), cardFor = useCards(), actions = useActions(), line = itemLine(model, item);
   const stopped = item.kind === "task" && line.state === "stopped" && !line.reason, result = stopped ? stopResult(item) : null;
   const whyLine = item.kind === "todo" && goalAsk(item) ? null : item.line || null;
@@ -110,6 +111,7 @@ function DoneHead({ item }: { item: Item }) {
       {result ? <WholeReason text={result} /> : null}
       {current ? <span class="sub" data-testid="task-line">{current}</span> : null}
       {item.kind === "goal" && whyLine ? <span class="sub" data-testid="goal-line">{whyLine}</span> : null}
+      {children}
       {item.due ? <span class="sub item-due" data-testid="item-due">{`${W.due}${SEP}`}<span class={`due-date${item.due < model.today ? " is-overdue" : item.due === model.today ? " is-today" : ""}`}>{dayLabel(item.due)}</span></span> : null}
       {WORK_ONLY && item.agent && model.agents.some((e) => e.id === item.agent) ? <span class="sub" data-testid="assigned-bot">{W.assignedBot(agentName(model, item.agent))}</span> : null}
     </>
@@ -142,14 +144,13 @@ function TodoKeeper({ item }: { item: Item }) {
 }
 
 function GoalBody({ item }: { item: GoalItem }) {
-  const { model } = useApp(), actions = useActions(), { rows } = goalCards(model, item);
+  const { model } = useApp(), actions = useActions();
   return (
     <article class="detail" data-testid="screen-goal">
-      <Header title={<GoalTitle key={item.id} item={item} shown={itemHead(model, item)} />}><ErrorLine line={actions.error(titleKey(item.id))?.line} /><DoneHead item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}</Header>
+      <Header title={<GoalTitle key={item.id} item={item} shown={itemHead(model, item)} />}><ErrorLine line={actions.error(titleKey(item.id))?.line} /><DoneHead item={item}>{!WORK_ONLY && <GoalPlan key={item.id} item={item} />}</DoneHead>{WORK_ONLY ? null : <TodoKeeper item={item} />}</Header>
       <CardResults item={item} />
       <StoryBoxes id={item.id} />
       {WORK_ONLY ? null : <GoalViews goal={item.id} />}
-      {!WORK_ONLY && rows.length ? <Box title={W.cards}><ul class="rows" aria-label={W.cards}>{rows.map((card) => <CardRowView key={card.key} card={card} />)}</ul></Box> : null}
     </article>
   );
 }
