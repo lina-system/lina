@@ -24,7 +24,7 @@ use crate::goals::recovery::ReportCause as Cause;
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
 use crate::goals::run_skills::{Folder, Skills};
-use crate::goals::{self, AfterRow, Claim, Claimed, End, Handoff, RunId, guidance, verify};
+use crate::goals::{self, AfterRow, Claim, Claimed, End, Handoff, RunId, Wait, guidance, verify};
 use crate::large_files::Pointer;
 use crate::nodes::{self, MachineId};
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
@@ -183,6 +183,11 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
         .into_iter()
         .filter(|run| run.needs.skills.as_deref() != Some(folder.version.as_str()))
     {
+        if run.resumes {
+            let cause = "skills: the skills folder changed while the run waited at a usage limit";
+            goals::run_unjoined(tx, run.run, cause).await?;
+            continue;
+        }
         let role = agent_role(tx, run.run.0).await?;
         let joined = folder.requirements(&run.skills, &role, &run.needs.own, run.tool.as_deref());
         match joined {
@@ -344,10 +349,12 @@ async fn unread(
     let until = SystemTime::now() + SECRETS_WAIT;
     match error {
         SecretsError::Away(line) => {
-            goals::run_waits(tx, run, claim, until, &format!("secrets: {line}")).await?;
+            let cause = format!("secrets: {line}");
+            goals::run_waits(tx, run, claim, until, Wait::Unstarted(&cause)).await?;
         }
         error @ SecretsError::Off => {
-            goals::run_waits(tx, run, claim, until, &format!("secrets: {error}")).await?;
+            let cause = format!("secrets: {error}");
+            goals::run_waits(tx, run, claim, until, Wait::Unstarted(&cause)).await?;
         }
         SecretsError::Missing(title) => {
             goals::run_unstarted(
@@ -665,7 +672,7 @@ async fn end(
             }
             if let Some(until) = limit {
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
-                return goals::run_waits(tx, run, claim, until, "usage limit").await;
+                return goals::run_waits(tx, run, claim, until, Wait::Limit).await;
             }
             let kind = tx
                 .query_opt(KIND, &[&run.0])

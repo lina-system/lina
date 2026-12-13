@@ -84,7 +84,7 @@ pub use read::{
 };
 pub(crate) use run::run_round_limit;
 pub use run::{
-    Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel,
+    Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, Wait, WithSkills, run_cancel,
     run_cancel_silent, run_check, run_claim, run_claim_without_skills, run_end, run_lost,
     run_not_handed, run_note, run_notes_hand, run_queue, run_refused, run_renew, run_take,
     run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet, runs_running,

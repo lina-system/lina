@@ -543,7 +543,7 @@ components:
                 type: object
                 additionalProperties: false
                 required: [kind]
-                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, owner, todo] }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string } }
+                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, owner, todo] }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string }, until: { type: integer, description: "Scheduled usage limit reset in Unix seconds while the run waits." } }
             # The history behind the card reads these (lina#59); the card's face shows none of them. The item's own
             # `since` is the time of its last change; this one is when the goal was made.
             since: { type: integer, description: 'When the goal was made, in seconds since the epoch.' }
@@ -646,6 +646,7 @@ components:
         line: {type: string, nullable: true}
         node: {type: string, nullable: true}
         at: {type: integer}
+        limit_until: {type: integer, nullable: true, description: "Usage limit reset in Unix seconds during a wait or after the wait budget runs out."}
         pull_request: {type: string, nullable: true, pattern: '^/forge/pulls/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', description: 'A path under /api/lina to the run''s pull request on the forge; null when the run has none.'}
         branch: {$ref: '#/components/schemas/RunBranch'}
         artifacts: {type: array, items: {type: string}}

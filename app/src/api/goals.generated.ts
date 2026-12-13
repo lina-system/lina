@@ -818,6 +818,8 @@ export interface components {
                     node?: string;
                     task?: string;
                     todo?: string;
+                    /** @description Scheduled usage limit reset in Unix seconds while the run waits. */
+                    until?: number;
                 }[];
                 /** @description The run of each task that is running, or else the goal's last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run's chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is null while the record keeps no kit per run. */
                 workers: {
@@ -1001,6 +1003,8 @@ export interface components {
             at: number;
             attempt: number;
             branch: components["schemas"]["RunBranch"];
+            /** @description Usage limit reset in Unix seconds during a wait or after the wait budget runs out. */
+            limit_until?: number | null;
             line: string | null;
             no_node: boolean;
             node: string | null;

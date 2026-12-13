@@ -673,6 +673,198 @@ async fn a_usage_limit_leaves_the_goal_waiting_until_the_reset() {
     assert!(w.reading == Reading::Waiting && w.since > started.since && m.requests().is_empty());
 }
 
+fn epoch(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH).unwrap().as_secs()
+}
+fn at_limit(until: u64) -> Value {
+    json!({"cause": "exit", "exit_code": 1, "result": null, "head": null, "limit_until": until})
+}
+
+#[tokio::test]
+async fn a_goal_shows_the_run_that_waits_at_a_usage_limit_and_when_it_resumes() {
+    let (_db, s, goal, _, tasks, _m, core, r) =
+        open_office("goal_limit_shown", true, Vec::new()).await;
+    let titles = ["Chairs", "Desks", "Lamps"];
+    let limited = r.take().await;
+    let n = tasks.iter().position(|t| *t == limited.task).unwrap();
+    let until = epoch(SystemTime::now() + Duration::from_secs(3600));
+    assert_eq!(
+        r.end(&limited, at_limit(until)).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let at = chrono::DateTime::from_timestamp(i64::try_from(until).unwrap(), 0)
+        .unwrap()
+        .format("%Y-%m-%dT%H:%M:%SZ");
+    let mut wait: Vec<String> = titles.iter().map(|t| format!("queued: {t}")).collect();
+    wait[n] = format!("usage limit until {at}: {}", titles[n]);
+    wait.push("to start: Shelves".into());
+    let lines: Vec<&str> = wait.iter().map(String::as_str).collect();
+    reads(&s, goal, Reading::Waiting, &lines).await;
+    let shown = item(&core, goal.0).await["goal"]["waits"].clone();
+    assert_eq!(
+        shown[n],
+        json!({"kind": "queued", "task": titles[n], "until": until})
+    );
+    let others = shown.as_array().unwrap().iter().enumerate();
+    assert!(
+        others
+            .filter(|(i, _)| *i != n)
+            .all(|(_, w)| w.get("until").is_none()),
+        "{shown}"
+    );
+    let run = item(&core, limited.task.0).await["task"]["runs"][0].clone();
+    assert_eq!(
+        (&run["state"], &run["attempt"], &run["limit_until"]),
+        (&json!("queued"), &json!(1), &json!(until))
+    );
+
+    let passed = "UPDATE goals.runs SET limit_until = now() - interval '1 second', not_before = now() - interval '1 second' WHERE run_id = $1";
+    assert_eq!(exec(&s, passed, &[&limited.run.0]).await, 1);
+    wait[n] = format!("queued: {}", titles[n]);
+    let lines: Vec<&str> = wait.iter().map(String::as_str).collect();
+    reads(&s, goal, Reading::Waiting, &lines).await;
+    assert_eq!(
+        item(&core, goal.0).await["goal"]["waits"][n],
+        json!({"kind": "queued", "task": titles[n]})
+    );
+    let run = item(&core, limited.task.0).await["task"]["runs"][0].clone();
+    assert_eq!(
+        (&run["state"], &run["limit_until"]),
+        (&json!("queued"), &Value::Null)
+    );
+}
+
+const LIMIT_SPENT: &str =
+    "usage limit: its waits for the limit to reset would pass 24 hours in all";
+
+async fn stops_at_the_total_wait(name: &str, waits: &[u64]) {
+    let replies = vec![
+        (
+            "goal",
+            ver(1, "reject", "Its tool's limit resets too late."),
+        ),
+        ("goal", gset("stopped", "The tool is at its usage limit.")),
+        ("goal", text("I stopped the goal.")),
+    ];
+    let g = goal_box(name, replies).await;
+    reads(&g.store, g.goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
+    let mut given = g.runner.take().await;
+    let (run, brief) = (given.run, given.brief.clone());
+    let (last, held) = waits.split_last().unwrap();
+    for wait in held {
+        let until = epoch(SystemTime::now() + Duration::from_secs(*wait));
+        assert_eq!(
+            g.runner.end(&given, at_limit(until)).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            g.runner.end(&given, at_limit(until)).await,
+            StatusCode::CONFLICT,
+            "the same report again adds no wait"
+        );
+        let all = runs(&g.store, g.task).await;
+        assert_eq!(all.len(), 1, "the wait is the run's own: {all:?}");
+        assert_eq!(
+            (all[0].state.as_str(), all[0].attempt, all[0].claim),
+            ("queued", 1, None)
+        );
+        assert!(
+            g.runner.poll().await.is_none(),
+            "no node takes the run before the reset"
+        );
+        let due = "UPDATE goals.runs SET not_before = now(), limit_until = now() WHERE run_id = $1";
+        assert_eq!(exec(&g.store, due, &[&run.0]).await, 1);
+        given = g.runner.take().await;
+        assert_eq!((given.run, &given.brief), (run, &brief));
+    }
+    assert!(g.magpie.requests().is_empty(), "a wait wakes nobody");
+
+    let until = epoch(SystemTime::now() + Duration::from_secs(*last));
+    assert_eq!(
+        g.runner.end(&given, at_limit(until)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        g.runner.end(&given, at_limit(until)).await,
+        StatusCode::CONFLICT
+    );
+    let all = runs(&g.store, g.task).await;
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(
+        (all[0].state.as_str(), all[0].attempt, all[0].cause.as_str()),
+        ("unverified", 1, LIMIT_SPENT)
+    );
+    let spent = "SELECT limit_spent AND failure_kind = 'limit' AND limit_until = to_timestamp($2::float8) FROM goals.runs WHERE run_id = $1";
+    let resets = f64::from(u32::try_from(until).unwrap());
+    assert!(q1::<bool>(&g.store, spent, &[&run.0, &resets]).await);
+    let shown = item(&g.core, g.task.0).await["task"]["runs"][0].clone();
+    assert_eq!(
+        (&shown["state"], &shown["limit_until"]),
+        (&json!("unverified"), &json!(until))
+    );
+
+    wait_asked(&g.magpie, "goal", 3).await;
+    wait_settled(&g.store, g.conv).await;
+    let woken = wake_msg(&g.magpie, 0);
+    assert!(
+        woken.contains("Why you are woken: verify: Collect vendors"),
+        "{woken}"
+    );
+    let told = digest(&g.magpie, 0);
+    assert_eq!(told.matches(LIMIT_SPENT).count(), 1, "{told}");
+    assert_eq!(goal_state(&g.store, g.goal).await, "stopped");
+    let ended = runs(&g.store, g.task).await;
+    assert_eq!(ended.len(), 1, "no run is queued in its place: {ended:?}");
+    assert_eq!(
+        (ended[0].state.as_str(), ended[0].verified_by.as_deref()),
+        ("rejected", Some("alpha"))
+    );
+    assert_eq!(turn_states(&g.store, g.conv).await, ["complete"]);
+}
+
+#[tokio::test]
+async fn a_run_whose_waits_at_a_usage_limit_pass_the_total_stops_and_is_told_once() {
+    const HOUR: u64 = 3600;
+    stops_at_the_total_wait("goal_limit_total", &[12 * HOUR, 12 * HOUR - 60, 120]).await;
+}
+
+#[tokio::test]
+async fn a_usage_limit_that_resets_past_the_total_wait_stops_the_run_at_once() {
+    stops_at_the_total_wait("goal_limit_far", &[3 * 24 * 3600]).await;
+}
+
+#[tokio::test]
+async fn a_usage_limit_whose_reset_is_already_past_resumes_at_once_and_counts_as_a_wait() {
+    let g = goal_box("goal_limit_past", Vec::new()).await;
+    reads(&g.store, g.goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
+    let first = g.runner.take().await;
+    let past = epoch(SystemTime::now() - Duration::from_secs(3600));
+    assert_eq!(
+        g.runner.end(&first, at_limit(past)).await,
+        StatusCode::NO_CONTENT
+    );
+    reads(&g.store, g.goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
+
+    let again = g.runner.take().await;
+    assert_eq!((again.run, &again.brief), (first.run, &first.brief));
+    let all = runs(&g.store, g.task).await;
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!((all[0].state.as_str(), all[0].attempt), ("running", 1));
+    let waits = item(&g.core, g.goal.0).await["goal"]["waits"].clone();
+    assert_eq!(
+        waits,
+        json!([{"kind": "running", "task": "Collect vendors", "node": "box"}])
+    );
+    let run = item(&g.core, g.task.0).await["task"]["runs"][0].clone();
+    assert_eq!(
+        (&run["state"], &run["limit_until"]),
+        (&json!("running"), &Value::Null)
+    );
+    let counted = "SELECT limit_waited = interval '1 minute' AND limit_until IS NULL AND cause = '' FROM goals.runs WHERE run_id = $1";
+    assert!(q1::<bool>(&g.store, counted, &[&first.run.0]).await);
+}
+
 #[tokio::test]
 async fn a_retry_waits_for_room_under_the_live_limit() {
     let replies = vec![

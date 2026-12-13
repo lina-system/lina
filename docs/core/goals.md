@@ -230,6 +230,17 @@ The person works on the same code from their own Mac (lina#600). LINA runs nothi
 
 The host tool that lets a run declare an act, and the progress file, are tracked in #165 with #163 and #111.
 
+## Runs at a usage limit
+
+When a worker hits a quota or rate limit, the [node](nodes.md#current-worker-tools-confinement-leases-and-files) reports the reset time as `limit_until`. If the tool gives no reset time, the node uses one hour from the report. An authentication error takes precedence over a rate limit in the same message.
+
+- **Wait.** The core queues the same run until `not_before` reaches the reset time. It keeps the attempt number, brief and task requirements. The old claim expires, so a duplicate report receives `409 stale_claim` and adds no wait.
+- **Resume.** At the reset time the original node can reclaim the run and use its folder. After five minutes another suitable node can claim it. The core clears the reset time on claim. If the skills folder version changes, the run stops as `unverified` and reports the change.
+- **Stop.** Each wait counts for at least one minute, even if the reset time has passed. If a new wait would bring the total above 24 hours, the run stops as `unverified`. The goal session receives one request to review the result. The core keeps the reported reset time and schedules no automatic retry.
+- **Read.** A future reset appears in the goal detail in UTC and in `goal.waits[].until` and `task.runs[].limit_until` as Unix seconds. A regular queue or expired wait has no `until` and a null `limit_until`. A run stopped at the 24-hour limit retains `limit_until`.
+
+On upgrade, a queued run with cause `usage limit` keeps its existing reset time. Only the latest wait is available to count toward the total. Other queue delays do not count.
+
 ## Run verification (`RESULT.md`)
 
 `verify::drive` (`crates/lina-core/src/goals/verify.rs`) verifies `checking` runs at startup, on `POST /api/lina/node/runs/{run}/end`, and every 10s via guarded `run_check` transitions:
