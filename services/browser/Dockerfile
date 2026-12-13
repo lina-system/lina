@@ -1,0 +1,24 @@
+# The browser host: one Chromium per daemon, one browser context per run. Chromium runs with its own sandbox
+# (`chromiumSandbox: true`); the daemon refuses to start as root, and the image holds no secret.
+#
+# Run it with these hardening flags, which Chromium's sandbox needs and nothing else:
+#
+#   docker run --rm -p 127.0.0.1:7300:7300 \
+#     --user pwuser --cap-drop=ALL --cap-add=SYS_CHROOT \
+#     --security-opt seccomp=seccomp_profile.json \
+#     --read-only --tmpfs /tmp:rw,size=512m \
+#     --memory 2g --pids-limit 512 \
+#     lina-browser-host
+#
+# `seccomp_profile.json` is Playwright's profile (https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json).
+# Runs write under the `runDir` the caller names, so mount that folder writable if it is not under /tmp.
+FROM mcr.microsoft.com/playwright:v1.64.1-noble
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+COPY src ./src
+
+USER pwuser
+EXPOSE 7300
+CMD ["node", "src/main.ts", "--host", "0.0.0.0", "--port", "7300"]

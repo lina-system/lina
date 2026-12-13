@@ -76,3 +76,92 @@ export interface TaskRun {
   observations: Observation[] | null;
   error?: string;
 }
+
+/** A tool call the model got wrong or that failed. The host answers it with 422 and the text as `error`. */
+export class ToolError extends Error {}
+
+export const ACTIONS = [
+  "open", "goto", "tabs", "use", "close", "keep", "snapshot", "read_text", "wait_for_text", "click", "fill",
+  "select", "press", "upload", "screenshot", "click_at", "downloads", "request",
+] as const satisfies readonly Action[];
+
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+
+type Fields = Record<string, unknown>;
+
+function field<T>(o: Fields, key: string, type: "string" | "boolean" | "number", required: boolean): T | undefined {
+  const value = o[key];
+  if (value === undefined || value === null) {
+    if (required) throw new ToolError(`${String(o.action)} needs "${key}" (a ${type})`);
+    return undefined;
+  }
+  if (typeof value !== type || (type === "number" && !Number.isFinite(value))) throw new ToolError(`"${key}" must be a ${type}`);
+  return value as T;
+}
+const str = (o: Fields, k: string) => field<string>(o, k, "string", true)!;
+const optStr = (o: Fields, k: string) => field<string>(o, k, "string", false);
+const optBool = (o: Fields, k: string) => field<boolean>(o, k, "boolean", false);
+const num = (o: Fields, k: string) => field<number>(o, k, "number", true)!;
+const optNum = (o: Fields, k: string) => field<number>(o, k, "number", false);
+
+function target(o: Fields, required: boolean): Target | undefined {
+  const ref = optStr(o, "ref");
+  const role = optStr(o, "role");
+  const name = optStr(o, "name");
+  if (ref !== undefined && (role !== undefined || name !== undefined)) throw new ToolError('give a "ref" or a "role" with a "name", not both');
+  if (ref !== undefined) return { ref };
+  if (role !== undefined && name !== undefined) return { role, name };
+  if (role !== undefined || name !== undefined) throw new ToolError('"role" and "name" go together');
+  if (required) throw new ToolError(`${String(o.action)} needs a "ref", or a "role" with a "name"`);
+  return undefined;
+}
+
+/** Parses the JSON the model wrote into a `Call`, or throws a `ToolError` that says what is wrong. */
+export function parseCall(raw: unknown): Call {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new ToolError("a call is a JSON object with an action");
+  const o = raw as Fields;
+  switch (o.action) {
+    case "open": return { action: "open", url: str(o, "url"), background: optBool(o, "background") };
+    case "goto": return { action: "goto", url: str(o, "url") };
+    case "tabs": return { action: "tabs" };
+    case "use":
+    case "close":
+    case "keep": return { action: o.action, tab: str(o, "tab") };
+    case "snapshot":
+      return { action: "snapshot", tab: optStr(o, "tab"), scope: optStr(o, "scope"), interactive: optBool(o, "interactive"), diff: optBool(o, "diff") };
+    case "read_text": return { action: "read_text", ref: str(o, "ref") };
+    case "wait_for_text": return { action: "wait_for_text", text: str(o, "text"), timeout_ms: optNum(o, "timeout_ms") };
+    case "click": return { action: "click", ...target(o, true)! };
+    case "fill": return { action: "fill", value: str(o, "value"), ...target(o, true)! };
+    case "select": return { action: "select", value: str(o, "value"), ...target(o, true)! };
+    case "press": return { action: "press", key: str(o, "key"), ...target(o, false) };
+    case "upload": {
+      const files = o.files;
+      if (!Array.isArray(files) || files.length === 0 || !files.every((f) => typeof f === "string")) throw new ToolError('"files" must be a non-empty list of names');
+      return { action: "upload", files, ...target(o, true)! };
+    }
+    case "screenshot":
+      return { action: "screenshot", ref: optStr(o, "ref"), full_page: optBool(o, "full_page"), annotate: optBool(o, "annotate"), save: optStr(o, "save") };
+    case "click_at": return { action: "click_at", x: num(o, "x"), y: num(o, "y") };
+    case "downloads": return { action: "downloads" };
+    case "request": {
+      const method = optStr(o, "method") ?? "GET";
+      if (!(METHODS as readonly string[]).includes(method)) throw new ToolError(`"method" must be one of ${METHODS.join(", ")}`);
+      return { action: "request", url: str(o, "url"), method: method as (typeof METHODS)[number], body: o.body };
+    }
+    default:
+      throw new ToolError(`unknown action ${JSON.stringify(o.action)}; one of ${ACTIONS.join(", ")}`);
+  }
+}
+
+/** Parses the body of `POST /v1/runs`. */
+export function parseStart(raw: unknown): { id: string; start: Start } {
+  const o = raw as { id?: unknown; start?: Record<string, unknown> & { origins?: Record<string, unknown> } };
+  const s = o?.start;
+  const ok = typeof o?.id === "string" && o.id !== "" && typeof s?.url === "string" && typeof s.control === "string" && typeof s.runDir === "string" &&
+    typeof s.origins?.a === "string" && typeof s.origins.b === "string";
+  if (!ok) throw new Error('a run needs {"id", "start": {"url", "origins": {"a", "b"}, "control", "runDir"}}');
+  return { id: o.id as string, start: s as unknown as Start };
+}
+
+export const firstLineOf = (text: string) => text.split("\n")[0]!;
