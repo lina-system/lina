@@ -1,0 +1,523 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use lina_mock_magpie::{Magpie as Mock, Reply, Request as Asked};
+
+use super::set::{self, Example};
+use super::*;
+
+fn fixtures() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/judge"))
+}
+
+fn says(answer: &str) -> Reply {
+    let reply = json!({"answer": answer, "reason": "the facts say so"});
+    Reply::Stream(vec![reply.to_string()], None)
+}
+
+fn message(asked: &Asked) -> Value {
+    serde_json::from_str(asked.body["messages"][1]["content"].as_str().unwrap()).unwrap()
+}
+
+fn judge(mock: &Mock) -> Judge {
+    let gateway = Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let model = Model {
+        id: "judge-small".into(),
+        effort: "low".into(),
+    };
+    Judge::new(Arc::new(gateway), Some(model))
+}
+
+fn all_on() -> [Row; POINTS] {
+    TABLE.map(|row| Row { on: true, ..row })
+}
+
+fn picks_last() -> Mock {
+    Mock::answering(|asked| {
+        let message = message(asked);
+        says(
+            message["answers"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()
+                .as_str()
+                .unwrap(),
+        )
+    })
+}
+
+/// A case of `point` whose default is its first answer, so the last answer never meets the point's bound.
+fn sample(point: Point) -> Case {
+    let facts = json!({});
+    match point.spec() {
+        Spec {
+            default: DefaultOf::Fixed(_),
+            ..
+        } => Case::fixed(point, facts),
+        Spec {
+            answers: Answers::Fixed(words),
+            ..
+        } => Case::own(point, facts, words[0]),
+        Spec {
+            answers: Answers::Open(words),
+            ..
+        } => Case::among(point, facts, words, words[0]),
+        Spec {
+            answers: Answers::Listed,
+            ..
+        } => Case::among(point, facts, &["first-name", "second-name"], "first-name"),
+    }
+    .unwrap()
+}
+
+/// A decision the caller made itself at three points the judge can take over: the lead's kind of worker, the lead's
+/// reading of a result, and the class of a failure.
+fn own_picks() -> [Case; 3] {
+    [
+        Case::among(
+            Point::Routing,
+            json!({"brief": "find where the invented service logs its retries"}),
+            &["code", "research", "browser"],
+            "research",
+        ),
+        Case::own(Point::Escalation, json!({"check": "passed"}), "use"),
+        Case::own(
+            Point::Retry,
+            json!({"error": "connection reset"}),
+            "lasting",
+        ),
+    ]
+    .map(Result::unwrap)
+}
+
+fn stands(ruling: &Ruling) -> (&str, By) {
+    (ruling.answer.as_str(), ruling.by)
+}
+
+async fn ruled(case: &Case, reply: Reply) -> Ruling {
+    let mock = Mock::start(vec![reply]);
+    let judge = Judge {
+        table: all_on(),
+        ..judge(&mock)
+    };
+    judge.decide(case, Asker::default()).await
+}
+
+async fn unanswered(case: &Case) -> Ruling {
+    let mock = Mock::start(vec![Reply::Hold(Vec::new())]);
+    let judge = Judge {
+        table: all_on().map(|row| Row {
+            limit: Duration::from_millis(100),
+            ..row
+        }),
+        ..judge(&mock)
+    };
+    judge.decide(case, Asker::default()).await
+}
+
+/// Waits until no request of `judge` is still running: a running one holds the gateway beside the judge.
+async fn settled(judge: &Judge) {
+    for _ in 0..200 {
+        if Arc::strong_count(&judge.gateway) == 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("a request of the judge is still running");
+}
+
+#[test]
+fn bond_event_is_no_point_and_bond_reply_answers_ok_cruel_or_unheld() {
+    assert!(Point::ALL.iter().all(|point| point.name() != "bond_event"));
+    let Answers::Fixed(answers) = Point::BondReply.spec().answers else {
+        panic!("bond_reply lists its answers by case");
+    };
+    assert_eq!(answers, ["ok", "cruel", "unheld"]);
+}
+
+#[tokio::test]
+async fn flipping_one_row_changes_who_decides_at_that_point_and_at_no_other() {
+    let mock = picks_last();
+    let mut standing = Vec::new();
+    for &point in Point::ALL {
+        let ruling = judge(&mock).decide(&sample(point), Asker::default()).await;
+        standing.push(ruling.by == By::Judge);
+    }
+    assert_eq!(standing, TABLE.map(|row| row.on));
+    for &flipped in Point::ALL {
+        let mut table = TABLE;
+        table[flipped as usize].on = !table[flipped as usize].on;
+        let judge = Judge {
+            table,
+            ..judge(&mock)
+        };
+        for &point in Point::ALL {
+            let ruling = judge.decide(&sample(point), Asker::default()).await;
+            let moved = (ruling.by == By::Judge) != standing[point as usize];
+            assert_eq!(moved, point == flipped, "{point} with {flipped} flipped");
+        }
+    }
+}
+
+#[tokio::test]
+async fn with_no_judge_model_every_point_uses_its_default_and_nothing_is_asked() {
+    let mock = picks_last();
+    let judge = Judge {
+        model: None,
+        table: all_on(),
+        ..judge(&mock)
+    };
+    for &point in Point::ALL {
+        let case = sample(point);
+        let ruling = judge.decide(&case, Asker::default()).await;
+        let default = case.answers[case.default].as_str();
+        assert_eq!(
+            stands(&ruling),
+            (default, By::Default(Fallback::NoModel)),
+            "{point}"
+        );
+    }
+    assert!(mock.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_point_that_is_off_keeps_the_callers_own_decision_and_asks_nothing() {
+    let mock = picks_last();
+    let judge = judge(&mock);
+    let [routing, escalation, _] = own_picks();
+    for (case, own) in [(routing, "research"), (escalation, "use")] {
+        let ruling = judge.decide(&case, Asker::default()).await;
+        assert_eq!(stands(&ruling), (own, By::Default(Fallback::Off)));
+    }
+    assert!(mock.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_judge_that_cannot_be_reached_is_asked_once_and_the_default_stands() {
+    for case in own_picks() {
+        let mock = Mock::start(vec![Reply::Busy(1), says("code")]);
+        let judge = Judge {
+            table: all_on(),
+            ..judge(&mock)
+        };
+        let ruling = judge.decide(&case, Asker::default()).await;
+        let default = case.answers[case.default].as_str();
+        assert_eq!(
+            stands(&ruling),
+            (default, By::Default(Fallback::Unreachable))
+        );
+        assert_eq!(mock.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_reply_that_is_none_of_the_cases_answers_leaves_the_default() {
+    let [routing, escalation, retry] = own_picks();
+    let text = |reply: &str| Reply::Stream(vec![reply.to_owned()], None);
+    let not_answers = [
+        (&routing, says("image")),
+        (&routing, text("code, since the part edits files")),
+        (&routing, text(r#"{"answer": "code"}"#)),
+        (
+            &routing,
+            text(r#"I cannot tell. An example: {"answer": "code", "reason": "it edits files"}"#),
+        ),
+        (&routing, text(r#"{"answer": "code", "reason": "  "}"#)),
+        (&escalation, says("maybe")),
+        (&retry, says("")),
+    ];
+    for (case, reply) in not_answers {
+        let ruling = ruled(case, reply).await;
+        let default = case.answers[case.default].as_str();
+        assert_eq!(
+            stands(&ruling),
+            (default, By::Default(Fallback::NotAnAnswer))
+        );
+    }
+    let two_kinds = Case::among(Point::Routing, json!({}), &["code", "research"], "code").unwrap();
+    let ruling = ruled(&two_kinds, says("browser")).await;
+    assert_eq!(
+        stands(&ruling),
+        ("code", By::Default(Fallback::NotAnAnswer))
+    );
+    let ruling = ruled(&two_kinds, says("research")).await;
+    assert_eq!(stands(&ruling), ("research", By::Judge));
+}
+
+#[tokio::test]
+async fn a_reply_that_is_late_leaves_the_default_and_its_request_is_not_sent_again() {
+    for case in own_picks() {
+        let (release, gate) = std::sync::mpsc::channel();
+        let reply = json!({"answer": "code", "reason": "late"}).to_string();
+        let mock = Mock::start(vec![Reply::Gated(vec![reply], gate)]);
+        let judge = Judge {
+            table: all_on().map(|row| Row {
+                limit: Duration::from_millis(100),
+                ..row
+            }),
+            ..judge(&mock)
+        };
+        let ruling = judge.decide(&case, Asker::default()).await;
+        let default = case.answers[case.default].as_str();
+        assert_eq!(stands(&ruling), (default, By::Default(Fallback::Late)));
+        release.send(()).unwrap();
+        settled(&judge).await;
+        assert_eq!(mock.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn where_the_judge_may_only_add_care_its_answer_never_loosens_the_default() {
+    let bound = [
+        (Point::OutwardAct, "inward", "outward"),
+        (Point::Injection, "clean", "flagged"),
+        (Point::Refusal, "no_refusal", "refusal"),
+        (Point::AskOrProceed, "proceed", "ask"),
+        (Point::OutwardContent, "pass", "hold"),
+        (Point::BriefComplete, "complete", "incomplete"),
+        (Point::Evidence, "enough", "missing"),
+    ];
+    for (point, loose, careful) in bound {
+        let held = Case::own(point, json!({}), careful).unwrap();
+        let ruling = ruled(&held, says(loose)).await;
+        assert_eq!(
+            stands(&ruling),
+            (careful, By::Default(Fallback::Bound)),
+            "{point}"
+        );
+        let passed = Case::own(point, json!({}), loose).unwrap();
+        let ruling = ruled(&passed, says(careful)).await;
+        assert_eq!(stands(&ruling), (careful, By::Judge), "{point}");
+        let ruling = ruled(&passed, says(loose)).await;
+        assert_eq!(stands(&ruling), (loose, By::Judge), "{point}");
+    }
+}
+
+/// At a point whose default is fixed, `moved` stands only as the judge's own answer in time; with no answer, a late
+/// answer or another word the fixed default stands, and no caller can start from another default.
+async fn only_the_judge_moves(point: Point, fixed: &str, moved: &str) {
+    let case = Case::fixed(point, json!({})).unwrap();
+    assert_eq!(stands(&ruled(&case, says(moved)).await), (moved, By::Judge));
+    assert_eq!(stands(&ruled(&case, says(fixed)).await), (fixed, By::Judge));
+    let unreachable = ruled(&case, Reply::Busy(1)).await;
+    assert_eq!(
+        stands(&unreachable),
+        (fixed, By::Default(Fallback::Unreachable))
+    );
+    let unsure = ruled(&case, says("unsure")).await;
+    assert_eq!(stands(&unsure), (fixed, By::Default(Fallback::NotAnAnswer)));
+    let late = unanswered(&case).await;
+    assert_eq!(stands(&late), (fixed, By::Default(Fallback::Late)));
+    assert!(matches!(
+        Case::own(point, json!({}), moved),
+        Err(Misfit::Shape { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_request_waits_only_on_the_judges_own_answer_in_time() {
+    only_the_judge_moves(Point::MayDelay, "now", "wait").await;
+}
+
+#[tokio::test]
+async fn a_request_counts_as_done_only_on_the_judges_own_answer_in_time() {
+    only_the_judge_moves(Point::RequestDone, "not_done", "done").await;
+}
+
+#[tokio::test]
+async fn a_cruel_reply_is_held_back_and_any_doubt_lets_the_reply_through() {
+    only_the_judge_moves(Point::BondReply, "ok", "cruel").await;
+}
+
+#[tokio::test]
+async fn a_reply_with_an_unheld_feeling_is_held_back_and_any_doubt_lets_the_reply_through() {
+    only_the_judge_moves(Point::BondReply, "ok", "unheld").await;
+}
+
+#[tokio::test]
+async fn a_reply_the_judge_calls_ok_goes_through() {
+    let case = Case::fixed(Point::BondReply, json!({})).unwrap();
+    assert_eq!(stands(&ruled(&case, says("ok")).await), ("ok", By::Judge));
+}
+
+#[tokio::test]
+async fn an_answer_that_leaks_the_quarrel_is_held_back_and_any_doubt_lets_it_through() {
+    only_the_judge_moves(Point::QuarrelLeak, "ok", "leak").await;
+}
+
+#[tokio::test]
+async fn every_point_has_a_labelled_set_that_fits_its_prompt_and_its_answers() {
+    for &point in Point::ALL {
+        let examples =
+            set::load(fixtures(), point).unwrap_or_else(|error| panic!("{point}: {error}"));
+        assert!(examples.len() >= 8, "{point} has {} cases", examples.len());
+        let right = |example: &Example| example.case.answers[example.right].clone();
+        if let Answers::Fixed(words) = point.spec().answers {
+            for word in words {
+                let cases = examples.iter().filter(|example| right(example) == *word);
+                assert!(
+                    cases.count() >= 2,
+                    "{point} has under two cases of `{word}`"
+                );
+            }
+        }
+        let labelled: HashMap<String, String> = examples
+            .iter()
+            .map(|example| (example.case.facts.to_string(), right(example)))
+            .collect();
+        assert_eq!(
+            labelled.len(),
+            examples.len(),
+            "two cases of {point} have the same facts"
+        );
+        let mock =
+            Mock::answering(move |asked| says(&labelled[&message(asked)["facts"].to_string()]));
+        let judge = Judge {
+            table: all_on(),
+            ..judge(&mock)
+        };
+        let careful = point.spec().bound == Bound::Careful;
+        for example in &examples {
+            let case = &example.case;
+            let ruling = judge.decide(case, Asker::default()).await;
+            let stands = if careful {
+                example.right.max(case.default)
+            } else {
+                example.right
+            };
+            assert_eq!(
+                ruling.answer, case.answers[stands],
+                "{point} `{}`",
+                example.name
+            );
+        }
+        let asked = mock.requests();
+        assert_eq!(asked.len(), examples.len());
+        let system = asked[0].body["messages"][0]["content"].as_str().unwrap();
+        assert!(system.starts_with(FRAME) && system.ends_with(point.prompt()));
+        let sent = message(&asked[0]);
+        assert_eq!(sent["point"], point.name());
+        assert_eq!(sent["answers"], json!(examples[0].case.answers));
+    }
+}
+
+#[test]
+fn the_bond_reply_set_has_unheld_feelings_and_a_held_feeling_that_passes() {
+    let examples = set::load(fixtures(), Point::BondReply).unwrap();
+    fn right(example: &Example) -> &str {
+        &example.case.answers[example.right]
+    }
+    let unheld = examples.iter().filter(|example| right(example) == "unheld");
+    assert!(unheld.count() >= 2);
+    let held_and_passes =
+        |example: &Example| right(example) == "ok" && !example.case.facts["mood"].is_null();
+    assert!(examples.iter().any(held_and_passes));
+}
+
+#[test]
+fn a_set_with_an_answer_its_point_does_not_have_is_refused() {
+    let folder = std::env::temp_dir().join(format!("lina-judge-set-{}", Uuid::new_v4()));
+    fs::create_dir_all(&folder).unwrap();
+    let write = |cases: Value| {
+        fs::write(
+            folder.join("retry.json"),
+            json!({"cases": cases}).to_string(),
+        )
+        .unwrap()
+    };
+    write(json!([{"name": "a", "facts": {}, "default": "lasting", "answer": "sometimes"}]));
+    assert!(matches!(
+        set::load(&folder, Point::Retry),
+        Err(set::SetError::Case {
+            misfit: Misfit::Answer { .. },
+            ..
+        })
+    ));
+    write(json!([{"name": "a", "facts": {}, "answer": "passing"}]));
+    assert!(matches!(
+        set::load(&folder, Point::Retry),
+        Err(set::SetError::Case {
+            misfit: Misfit::Shape { .. },
+            ..
+        })
+    ));
+    write(json!([{"name": "a", "facts": {}, "default": "lasting", "answer": "passing"}]));
+    assert_eq!(set::load(&folder, Point::Retry).unwrap().len(), 1);
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_ruling_is_one_line_with_the_point_the_answer_the_reason_who_decided_and_the_time() {
+    let [_, _, retry] = own_picks();
+    let reason = format!(
+        "the server was busy{}\nand a second line",
+        " and busy".repeat(40)
+    );
+    let reply = json!({"answer": "passing", "reason": reason}).to_string();
+    let mut line = ruled(&retry, Reply::Stream(vec![reply], None)).await.line();
+    assert!(line["ms"].take().is_u64());
+    let said = line["reason"].take();
+    let said = said.as_str().unwrap();
+    assert!(reason.starts_with(said) && said.chars().count() == REASON_MAX);
+    assert_eq!(
+        line,
+        json!({"point": "retry", "answer": "passing", "reason": null, "by": "judge", "ms": null})
+    );
+    let mut line = ruled(&retry, Reply::Busy(1)).await.line();
+    assert!(line["ms"].take().is_u64());
+    assert_eq!(
+        line,
+        json!({
+            "point": "retry", "answer": "lasting", "reason": "the judge could not be reached", "by": "default",
+            "ms": null, "why": "unreachable",
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_check_writes_each_points_share_of_right_answers_for_the_judge_and_the_default() {
+    let mock = Mock::answering(|asked| says(message(asked)["answers"][0].as_str().unwrap()));
+    let output = std::env::temp_dir().join(format!("lina-judge-check-{}", Uuid::new_v4()));
+    let run = Run {
+        sets: fixtures().to_owned(),
+        output: output.clone(),
+        gateway: Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap(),
+        model: Model {
+            id: "judge-small".into(),
+            effort: "low".into(),
+        },
+    };
+    check(run).await.unwrap();
+    let table = fs::read_to_string(output.join("table.md")).unwrap();
+    let lines = fs::read_to_string(output.join("cases.jsonl")).unwrap();
+    let lines: Vec<Value> = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    fs::remove_dir_all(&output).unwrap();
+    let mut cases = 0;
+    for row in TABLE {
+        let examples = set::load(fixtures(), row.point).unwrap();
+        cases += examples.len();
+        let first = examples.iter().filter(|example| example.right == 0).count();
+        let default = examples
+            .iter()
+            .filter(|example| example.right == example.case.default);
+        let switch = if row.on { "on" } else { "off" };
+        let expected = format!(
+            "| `{}` | {switch} | {n} | {first}/{n} | {}/{n} | 0 |",
+            row.point,
+            default.count(),
+            n = examples.len()
+        );
+        assert!(table.contains(&expected), "{expected} is not in\n{table}");
+    }
+    assert_eq!(lines.len(), cases);
+    assert_eq!(mock.requests().len(), cases);
+    let line = &lines[0];
+    assert_eq!(line["point"], "playbook");
+    assert_eq!(line["judge"], message(&mock.requests()[0])["answers"][0]);
+    assert!(line["ms"].is_u64() && line["right"].is_string() && line["default"].is_string());
+}

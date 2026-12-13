@@ -128,6 +128,11 @@ pub enum Purpose<'a> {
     },
     /// The comparing model of an offline check (the voice check, the goals' grade), which belongs to no agent.
     Comparison,
+    /// The judge's reading of one decision point (lina#176), for whichever agent and turn asked, if any did.
+    Judge {
+        agent: Option<&'a AgentId>,
+        turn: Option<Uuid>,
+    },
     /// An embedding request for a batch of an agent's memory rows, made for no turn.
     Index {
         agent: &'a AgentId,
@@ -190,6 +195,7 @@ impl<'a> Purpose<'a> {
             Self::Person { .. } => "person",
             Self::Sentence { .. } => "sentence",
             Self::Comparison => "comparison",
+            Self::Judge { .. } => "judge",
             Self::Index { .. } => "index",
             Self::Search { .. } => "search",
             Self::Probe => "probe",
@@ -214,6 +220,7 @@ impl<'a> Purpose<'a> {
             | Self::Index { agent }
             | Self::Search { agent, .. }
             | Self::Worker { agent, .. } => Some(agent),
+            Self::Judge { agent, .. } => agent,
             Self::Comparison | Self::Probe => None,
         }
     }
@@ -224,6 +231,7 @@ impl<'a> Purpose<'a> {
                 Some(*turn)
             }
             Self::Summary { goal_turn, .. } => *goal_turn,
+            Self::Judge { turn, .. } => *turn,
             _ => None,
         }
     }

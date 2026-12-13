@@ -56,6 +56,8 @@ mod devices;
 mod goals;
 #[path = "goals_suite/home.rs"]
 mod home;
+#[path = "goals_suite/judge_calls.rs"]
+mod judge_calls;
 #[path = "goals_suite/node_failing.rs"]
 mod node_failing;
 #[path = "goals_suite/node_invite.rs"]

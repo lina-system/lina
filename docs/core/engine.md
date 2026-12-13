@@ -135,6 +135,10 @@ One tool result reaches the model whole or not at all: the gateway route swaps a
 - **The engine** writes the same block for every other result, errors included, a subagent's too, at the session's result boundary (`boundToolResult`, applied after redaction, so the file holds what the model would have seen). That boundary also takes the results the loop makes itself, which no extension sees: a validation error, which quotes the arguments the model sent, an unknown tool, an abort. The file goes under `<TMPDIR>/tool-results/<uuid>.txt` with mode `0600`. Images stay. `TMPDIR` is the conversation's scratch folder on app chats and the core's own on a goal's turn; the core's read rules judge a path in either as they judge any file outside `LINA_HOME`'s credential stores.
 - **Spills.** The engine keeps a result of its own tools near 24 KB (`tools.artifactSpillThreshold` 24, 10 KB of head and of tail) and saves the rest as `local://N.log`. The `ask` frame for a `read` of that URL carries the file's absolute path, so the core's read rules can judge it.
 
+## The judge's requests
+
+The judge of the decision points ([goals.md](goals.md#the-judge-and-its-switch-table)) is a model call of the core, not an engine session: one chat request to the gateway with the point's prompt and the case as JSON, recorded in `public.model_calls` with the purpose `judge`. At the `injection` point it can only add a flag to a tool's output or a page before a worker acts on it. It never clears what the result bound flagged, and the bound above holds with the judge off.
+
 ## Owner input
 
 Owner input normalization, masking, `@file:`/`@url:` references, forwarded text, client-made idempotency IDs, and steering rules live in [talk.md](talk.md#owner-input).
