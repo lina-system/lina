@@ -38,6 +38,9 @@ outputs:
   library:
     description: Run the library script tests (library/ changes).
     value: ${{ steps.classify.outputs.library }}
+  browser:
+    description: Run the browser task suite (tests/browser/ changes).
+    value: ${{ steps.classify.outputs.browser }}
 
 runs:
   using: composite
