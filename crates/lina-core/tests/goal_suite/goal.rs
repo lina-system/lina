@@ -366,6 +366,38 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
 }
 
 #[tokio::test]
+async fn a_new_verdict_note_alone_cannot_retry_a_failed_run_but_an_answer_can() {
+    let g = goal_box(
+        "goal_retry_same",
+        vec![
+            ("goal", ver(1, "retry", "Try the same list again.")),
+            ("goal", text("I need a different list.")),
+            ("goal", ver(1, "retry", "The person supplied another list.")),
+            ("goal", text("Reading the new list.")),
+        ],
+    )
+    .await;
+    let first = g.runner.take().await;
+    let report = json!({"cause": "authentication", "exit_code": 1, "result": null,
+        "head": null, "limit_until": 4102444800_i64, "line": "synthetic refusal 429"});
+    assert_eq!(g.runner.end(&first, report).await, StatusCode::NO_CONTENT);
+    let sql = "SELECT todo_id FROM goals.todos WHERE task_id = $1 AND state = 'open'";
+    let card = wait_id(&g.store, "missing retry question", sql, g.task.0).await;
+    wait_settled(&g.store, g.conv).await;
+    assert_eq!(pointing(&g.store, card).await, 1);
+    assert_eq!(runs(&g.store, g.task).await.len(), 1);
+    let goal = item(&g.core, g.goal.0).await;
+    let line = goal["line"].as_str().unwrap();
+    assert!(line.contains("authentication") && !line.contains("synthetic refusal"));
+    let answer = "Read the local list instead.";
+    answer_item(&g.core, card, answer).await;
+    wait_runs(&g.store, g.task, 2).await;
+    let next = g.runner.take().await;
+    assert_ne!(next.run, first.run);
+    assert!(next.brief.contains(answer));
+}
+
+#[tokio::test]
 async fn a_follow_up_keeps_the_brief_the_session_revised() {
     let revised = "Read shares/vendors-2024.csv and upload notes.md.";
     let v = json!({"task": 1, "verdict": "retry", "note": "The first list was the wrong year.", "brief": revised});

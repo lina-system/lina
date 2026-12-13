@@ -130,7 +130,12 @@ pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
                 head: r.get("head"),
             };
             let report = end.result.and_then(RunResult::parse);
-            let found = if let Some(rr) = report.as_ref().filter(|r| r.result == Outcome::Blocked) {
+            let found = if matches!(
+                end.cause,
+                "authentication" | "permission denied" | "executable not found"
+            ) {
+                Found::Unverified(end.cause.to_owned())
+            } else if let Some(rr) = report.as_ref().filter(|r| r.result == Outcome::Blocked) {
                 blocked(end.cause, &rr.needs)
             } else if r.get::<_, &str>("kind") == "code" {
                 return Ok(());
