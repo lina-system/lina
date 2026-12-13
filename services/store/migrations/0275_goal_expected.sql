@@ -1,6 +1,6 @@
--- NULL for a goal opened before lina#107 or a part handed to another agent.
+-- NULL for a goal opened before lina#1080 or a part handed to another agent.
 ALTER TABLE goals.goals ADD COLUMN expected text CHECK (expected <> '');
--- A line a goal leaves stays as its own row, so a corrected line does not erase the earlier one (lina#107).
+-- A line a goal leaves stays as its own row, so a corrected line does not erase the earlier one (lina#1080).
 CREATE TABLE goals.goal_expected (
     goal_id uuid NOT NULL REFERENCES goals.goals (goal_id),
     n int NOT NULL CHECK (n > 0),
