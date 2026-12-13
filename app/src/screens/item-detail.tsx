@@ -1,12 +1,14 @@
 import type { ComponentChildren } from "preact";
+import { useState } from "preact/hooks";
 import { conversationItems } from "../api/client";
 import { asWritten, wholeTitle } from "../model";
-import { story } from "../model/story";
+import { story, type Story } from "../model/story";
 import { href, plainClick } from "../router";
 import { clockAt } from "../time";
 import { useOpen } from "../ui/side-nav";
 import { AgentMark, agentName, Box, useApp } from "../ui/parts";
-import { SEP, W } from "../words";
+import { ItemCard } from "../ui/card";
+import { DETAIL_WORD, SEP, W } from "../words";
 
 function DetailLink({ id, children }: { id: string; children: ComponentChildren }) {
   const open = useOpen();
@@ -29,6 +31,23 @@ function whyBlocks(why: string | null, theirs: boolean): (string | string[])[] |
   return blocks;
 }
 
+function Decisions({ lines, agent }: { lines: Story["decided"]; agent: string }) {
+  const [opened, setOpened] = useState<string | null>(null);
+  const seen = new Set<string>();
+  return <ul class="box-text box-list">{lines.map(({ heldTodo, origin, text }, i) => {
+    const first = heldTodo && !seen.has(heldTodo);
+    if (heldTodo) seen.add(heldTodo);
+    if (heldTodo && opened !== heldTodo) return first ? (
+      <li key={heldTodo}><button type="button" class="text-button" data-testid="open-decision" onClick={() => setOpened(heldTodo)}>{DETAIL_WORD.openDecision}</button></li>
+    ) : null;
+    return <li key={i} class="decision-row" data-testid="decision-row" data-origin={origin}>
+      {origin === "agent" ? <AgentMark id={agent} /> : null}
+      <span class="decision-text">{origin === "default" ? [W.byDefault, text].join(SEP) : text}</span>
+      {first && heldTodo ? <ItemCard id={heldTodo} selected /> : null}
+    </li>;
+  })}</ul>;
+}
+
 export function StoryBoxes({ id }: { id: string }) {
   const { model, store, now } = useApp(), item = store.get("item", id);
   if (!item) return null;
@@ -40,9 +59,7 @@ export function StoryBoxes({ id }: { id: string }) {
       {why ? <Box title={W.why} testid="item-why">{why.map((b, i) => Array.isArray(b) ? <ul key={i} class="box-text box-list">{b.map((l, at) => <li key={at}>{l}</li>)}</ul> : <p key={i} class="box-text">{b}</p>)}</Box> : null}
       {decided.length ? (
         <Box title={W.decided} testid="item-decided">
-          <ul class="box-text box-list">
-            {decided.map((line, i) => <li key={i} class="decision-row" data-testid="decision-row" data-origin={line.origin}>{line.origin === "agent" ? <AgentMark id={item.agent} /> : null}<span class="decision-text">{line.origin === "default" ? [W.byDefault, line.text].join(SEP) : line.text}</span></li>)}
-          </ul>
+          <Decisions key={id} lines={decided} agent={item.agent} />
         </Box>
       ) : null}
       {follows ? <Box title={W.follows} testid="item-follows"><p class="box-text"><DetailLink id={follows.id}>{follows.title}</DetailLink></p></Box> : null}
@@ -50,7 +67,7 @@ export function StoryBoxes({ id }: { id: string }) {
       {history.length ? (
         <Box title={W.record} testid="item-history">
           <ul class="history-rows" aria-label={W.record}>
-            {history.map((line, i) => <li key={i} class="history-row one-line" data-testid="history-row" data-kind={line.kind}>{[line.at === null ? null : clockAt(line.at, now), line.text].filter(Boolean).join(SEP).replace(/(?<!\.)\.$/, "")}</li>)}
+            {history.map((line, i) => <li key={i} class="history-row" data-testid="history-row" data-kind={line.kind}>{clockAt(line.at, now)}{SEP}{line.text}</li>)}
           </ul>
         </Box>
       ) : null}

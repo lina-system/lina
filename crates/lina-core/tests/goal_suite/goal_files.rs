@@ -94,3 +94,66 @@ async fn a_digest_names_the_machine_each_run_worked_on() {
     let body = asked(&m, "goal")[0].body["messages"].to_string();
     assert!(body.contains("run 1: proven on box by "), "{body}");
 }
+
+#[tokio::test]
+async fn a_past_subagent_run_names_no_node_and_shares_only_its_outputs() {
+    let (db, s) = store("goal_past_subagent").await;
+    let home = temp_dir("goal-past-subagent");
+    let node_run = proven(&s, &home).await;
+    let goal = GoalId(
+        q1(
+            &s,
+            "SELECT goal_id FROM goals.tasks JOIN goals.runs USING (task_id) WHERE run_id = $1",
+            &[&node_run.0],
+        )
+        .await,
+    );
+    let task = NewTask {
+        done_when: "The palette is ready".into(),
+        tool: Some("subagent".into()),
+        ..new_task("Choose colours", other())
+    };
+    let id = shared(&s, async |tx| {
+        goals::plan_change(tx, goal, &[task], &[]).await
+    })
+    .await[0];
+    let run = Uuid::new_v4();
+    exec(
+        &s,
+        "UPDATE goals.tasks SET state = 'done' WHERE task_id = $1",
+        &[&id.0],
+    )
+    .await;
+    exec(&s, "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, state, verified_by)
+              VALUES ($1, $2, 1, 'choose colours', 'plan', 'subagent', 'proven', 'core')", &[&run, &id.0]).await;
+    exec(&s, "INSERT INTO goals.artifacts (run_id, name, sha256, bytes)
+              SELECT $1, name, '\\x00', 1 FROM unnest(ARRAY['RESULT.md','docs/RESULT.md','palette.md']) name", &[&run]).await;
+
+    let m = keyed(vec![
+        ("goal", done("The palette and notes are ready.")),
+        ("goal", text("The work is done.")),
+        ("app", text("The palette and notes are ready.")),
+    ]);
+    let core = driver_home(&db, &m, &home);
+    wait_asked(&m, "app", 1).await;
+    let item = item(&core, id.0).await;
+    let past = &item["task"]["runs"][0];
+    assert_eq!(past["node"], Value::Null);
+    assert_eq!(past["artifacts"], json!(["docs/RESULT.md", "palette.md"]));
+    for facts in [digest(&m, 0), joined(&asked(&m, "app")[0])] {
+        assert!(facts.contains("run 1: proven on box"), "{facts}");
+        assert!(
+            facts.contains("run 1: proven (subagent, no node)"),
+            "{facts}"
+        );
+        assert!(facts.contains(&format!("file:{run}/palette.md")), "{facts}");
+        assert!(
+            facts.contains(&format!("file:{run}/docs/RESULT.md")),
+            "{facts}"
+        );
+        assert!(
+            !facts.replace("docs/RESULT.md", "").contains("RESULT.md"),
+            "{facts}"
+        );
+    }
+}

@@ -518,7 +518,7 @@ pub async fn withdrawn(tx: &Transaction<'_>, turn: Uuid) -> Result<Option<String
     Ok(Some(note))
 }
 
-fn sorted(value: &Value) -> Value {
+pub(crate) fn sorted(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();

@@ -305,6 +305,7 @@ async fn serve_core(
         cors: None,
         engine: server::engine(),
         forge: None,
+        forge_sync: None,
         goal_driver: gd,
         hold: Duration::from_secs(1800),
         large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),
@@ -316,6 +317,7 @@ async fn serve_core(
         secrets,
         spool: None,
         store,
+        preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),
@@ -1496,6 +1498,49 @@ fn held<'a>(g: Option<GoalId>, what: &'a str, opts: &'a [String]) -> NewTodo<'a>
         ..new_todo(g, None, what, opts)
     }
 }
+
+#[tokio::test]
+async fn a_held_judgement_can_go_ahead_before_it_is_shown() {
+    let (_db, s) = store("todo_shown_after_default").await;
+    shared(&s, async |tx| {
+        push::push_subscribe(tx, "https://push.example/phone", &[4; 65], &[7; 16], None).await
+    })
+    .await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let options = ["Oak".to_owned(), "Pine".to_owned()];
+    let what = "Which wood?";
+    let mut question = held(Some(goal), what, &options);
+    question.recommend = "Oak";
+    let id = insert_todo(&s, question).await;
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, id, what, "Oak", true).await
+    })
+    .await;
+    for shown in [false, true] {
+        if shown {
+            assert!(shared(&s, async |tx| goals::todo_release(tx, id).await).await);
+        }
+        let single = shared(&s, async |tx| goals::item(tx, id.0, Duration::ZERO).await).await;
+        let item = serde_json::to_value(single.unwrap()).unwrap();
+        let parent = shared(&s, async |tx| goals::item(tx, goal.0, Duration::ZERO).await).await;
+        let row = serde_json::to_value(parent.unwrap()).unwrap();
+        let decision = &row["goal"]["decisions"][0];
+        assert_eq!(decision["origin"], "default");
+        if shown {
+            assert!(decision.get("held_todo").is_none());
+        } else {
+            assert_eq!(decision["held_todo"], id.0.to_string());
+        }
+        assert!(pushed(&s).await.is_empty());
+        assert_eq!(item["todo"]["shown"], shown);
+        assert_eq!(item["todo"]["went_ahead"], true);
+        assert_eq!(item["on_person"], false);
+        let list = shared(&s, async |tx| goals::items(tx, &Filter::default()).await).await;
+        let rows = serde_json::to_value(list).unwrap();
+        assert!(rows.as_array().unwrap().contains(&item));
+    }
+}
+
 async fn asked_count(s: &Store, count: i64) {
     until("the goal session did not ask", async || {
         let todos: i64 = scalar(s, "SELECT count(*) FROM goals.todos").await;
@@ -3413,5 +3458,80 @@ async fn the_persons_latest_words_that_say_not_to_use_the_item_hold_it_even_afte
         read_at(s).await,
         None,
         "the vault is not read for the held task"
+    );
+}
+
+async fn talk_history(url: String) -> Vec<Value> {
+    let r = authed_req(Method::GET, url, None).await;
+    assert!(r.status() == StatusCode::OK);
+    r.json::<Value>().await.unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// A message to one goal from the chat's write field (lina#793): the chat shows it as one line pointing at that goal,
+/// the goal's conversation holds it once, no turn of the chat starts, and it answers no question, the goal's own
+/// included, even in the words of one of its options.
+#[tokio::test]
+async fn a_message_to_a_goal_is_one_line_to_it_in_the_chat_and_answers_no_question() {
+    let (db, s) = store("goal_talk_line").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    // With the goal driver off the goal's question does not go ahead and wake the goal, so its one turn is the message.
+    let woods = ["Oak".to_owned(), "Pine".to_owned()];
+    let wood = NewTodo {
+        why: "The build waits on it.",
+        recommend: "Oak",
+        judgement: true,
+        ..new_todo(Some(goal), None, "Which wood?", &woods)
+    };
+    insert_todo(&s, wood).await;
+    let day =
+        json!({"question": "Which day?", "choices": ["Pine", "Friday"], "recommend": "Friday"});
+    let rep = vec![
+        ("app", call("call-day", "clarify", day)),
+        ("app", text("I asked.")),
+        says("Noted."),
+    ];
+    let m = Magpie::keyed(session, rep);
+    let c = Core::start(&db, &m);
+    asked_count(&s, 1).await;
+    post_app(&c, "Book the build.").await;
+    asked_count(&s, 2).await;
+    let chat_turns = asked(&m, "app").len();
+    post_goal(&c, goal, "Pine").await;
+    asked_count(&s, 2).await;
+
+    let sql = "SELECT state, answer, ended_by FROM goals.todos WHERE what = $1";
+    for what in ["Which wood?", "Which day?"] {
+        let row = shared(&s, async |tx| Ok(tx.query_one(sql, &[&what]).await?)).await;
+        let got: (String, Option<String>, Option<String>) = (row.get(0), row.get(1), row.get(2));
+        assert_eq!(got, ("open".to_owned(), None, None), "{what}");
+    }
+    assert_eq!(
+        asked(&m, "app").len(),
+        chat_turns,
+        "a message to a goal starts no turn of the chat"
+    );
+    let chat = talk_history(format!("{}/alpha/talk", c.agents)).await;
+    let lines: Vec<&Value> = chat.iter().filter(|m| m["text"] == "Pine").collect();
+    assert_eq!(lines.len(), 1, "{chat:?}");
+    assert_eq!(
+        (&lines[0]["role"], &lines[0]["ref"]),
+        (
+            &json!("user"),
+            &json!({"kind": "item", "id": goal.0.to_string()})
+        ),
+        "{chat:?}"
+    );
+    assert!(
+        chat.iter().all(|m| m["content"] != "Noted."),
+        "the goal's reply stays in the goal: {chat:?}"
+    );
+    let on_goal = talk_history(format!("{}/goals/items/{}/talk", api(&c), goal.0)).await;
+    assert_eq!(
+        on_goal.iter().filter(|m| m["text"] == "Pine").count(),
+        1,
+        "{on_goal:?}"
     );
 }

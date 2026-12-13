@@ -10,6 +10,7 @@ mod pairing;
 pub(crate) mod policy;
 pub mod redact;
 pub mod secrets;
+pub mod spend;
 pub mod words;
 
 pub use pairing::{
