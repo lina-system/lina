@@ -83,7 +83,9 @@ export function href(route: Route): string {
 }
 
 export const isList = (route: Route) => (LISTS as readonly string[]).includes(route.name);
-export const isFrame = (route: Route) => route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result" || route.name === "view";
+export const isFrame = (route: Route) =>
+  route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result" || route.name === "view" ||
+  (route.name === "todos" && route.panel?.kind === "detail") || (route.name === "setting" && route.page.startsWith("device/"));
 export function sideOfFrame(route: Route): SideItem | undefined {
   if (route.name === "goal" || route.name === "item") return { kind: "item", id: route.id };
   if (route.name === "report") return { kind: "report", id: route.id, ...(route.version ? { version: route.version } : {}) };

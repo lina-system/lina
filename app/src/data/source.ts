@@ -1,7 +1,11 @@
-import type { AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { components } from "../api/goals.generated";
+import type { Lookup } from "./desk-versions";
 
 import type { AccessCan, AccessRead, AccessWrite } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../views/view-model";
+
+export type DeskSearch = components["schemas"]["DeskSearch"];
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -31,6 +35,7 @@ export interface Source {
   rename(id: string, body: NewTitle): Promise<WriteResult<Item>>;
   markNoticeRead(id: string): Promise<WriteResult<Notice>>;
   markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>>;
+  openPreview(run: string): Promise<WriteResult<PreviewAddress>>;
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
   itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>>;
@@ -51,6 +56,9 @@ export interface Source {
   inviteNode(name: string): Promise<WriteResult<NodeInvite>>;
   reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
+  readonly deskVersions?: import("./desk-versions").VersionSource;
+  deskLookup(repo: string, path: string, signal?: AbortSignal): Promise<ReadResult<Lookup>>;
+  deskSearch(q: string, signal?: AbortSignal): Promise<ReadResult<DeskSearch>>;
   deskFile(repo: string, path: string): Promise<DeskFile>;
   views(): Promise<ViewList>;
   openView(id: string): Promise<ViewOpen>;
@@ -61,6 +69,9 @@ export interface Source {
   runFile(run: string, name: string): Promise<DeskFile>;
 }
 
-export type DeskFile = { readonly ok: true; readonly kind: "bytes"; readonly size: number; readonly blob: Blob } | { readonly ok: true; readonly kind: "large"; readonly size: number; readonly url: string | null } | { readonly ok: false; readonly status: number };
+export type DeskFile =
+  | { readonly ok: true; readonly etag?: string; readonly kind: "bytes"; readonly size: number; readonly blob: Blob }
+  | { readonly ok: true; readonly etag?: string; readonly kind: "large"; readonly size: number; readonly url: string | null }
+  | { readonly ok: false; readonly status: number };
 export type ReportImage = { readonly ok: true; readonly url: string; release(): void } | { readonly ok: false; readonly status: number };
 export const nowSeconds = () => Date.now() / 1000;

@@ -51,6 +51,20 @@ impl Levels {
         }
     }
 
+    pub(crate) fn check(&self, model: &str, effort: &str) -> Result<(), Fault> {
+        if self.unlisted(model) {
+            return Err(Fault::Unlisted(model.to_owned()));
+        }
+        if let Some(taken) = self.refusing(model, effort) {
+            return Err(Fault::Effort {
+                model: model.into(),
+                effort: effort.into(),
+                levels: taken.join(", "),
+            });
+        }
+        Ok(())
+    }
+
     fn refusing(&self, model: &str, effort: &str) -> Option<&[String]> {
         self.efforts
             .get(model)
@@ -62,6 +76,8 @@ impl Levels {
         self.listed.as_ref().is_some_and(|ids| !ids.contains(model))
     }
 }
+
+pub(crate) const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 #[derive(Default)]
 pub struct Settings<'a> {
@@ -191,12 +207,7 @@ pub async fn set(
     if s.display_name == Some("") {
         return Err(Fault::EmptyName.into());
     }
-    if s.reasoning_effort.is_some_and(|e| {
-        !matches!(
-            e,
-            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-        )
-    }) {
+    if s.reasoning_effort.is_some_and(|e| !EFFORTS.contains(&e)) {
         return Err(Fault::EffortWord.into());
     }
     if s.color.is_some_and(|c| {
@@ -259,17 +270,7 @@ pub async fn set(
         let row = tx.query_one(sql, &[&agent]).await?;
         let (model, effort): (Option<&str>, &str) = (row.get(0), row.get(1));
         if let Some(model) = model {
-            if levels.unlisted(model) {
-                return Err(Fault::Unlisted(model.to_owned()).into());
-            }
-            if let Some(taken) = levels.refusing(model, effort) {
-                return Err(Fault::Effort {
-                    model: model.into(),
-                    effort: effort.into(),
-                    levels: taken.join(", "),
-                }
-                .into());
-            }
+            levels.check(model, effort)?;
         }
     }
     if event {

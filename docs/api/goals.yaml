@@ -51,6 +51,17 @@ paths:
       operationId: cancelSilentRun
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /previews:
+    get:
+      operationId: listPreviews
+      description: 'The runs whose web result a node offers now (lina#601).'
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Previews'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /runs/{run}/preview:
+    post:
+      operationId: openRunPreview
+      description: 'Gives the one short-lived address of the run''s preview. An earlier address of the run closes. `404` when no node offers the run''s preview.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PreviewAddress'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /reports:
     servers: [{url: /api/lina}]
     get:
@@ -314,7 +325,7 @@ components:
         source: {type: string}
         current: {type: object, additionalProperties: false, required: [version, records], properties: {version: {type: string}, records: {type: array, items: {$ref: '#/components/schemas/ViewRecord'}}}}
         attempted: {$ref: '#/components/schemas/ViewChange'}
-    LargeFile: {type: object, additionalProperties: false, required: [sha256, size, url, expires_at], properties: {sha256: {type: string}, size: {type: integer}, url: {type: string}, expires_at: {type: integer}}}
+    LargeFile: {type: object, additionalProperties: false, required: [sha256, size, url, expires_at], properties: {sha256: {type: string}, size: {type: integer}, url: {type: string, description: 'GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file.'}, expires_at: {type: integer}}}
     CoreReportSummary:
       type: object
       additionalProperties: false
@@ -394,6 +405,7 @@ components:
                       fields: { type: array, items: { type: string } }
                       vault: { type: string }
                       restorable: { type: boolean }
+                  held_todo: { type: string, format: uuid, description: 'The original question has not been shown. Reveal this entry only when the person opens it.' }
                   origin: { type: string, enum: [person, agent, default] }
                   tier: { type: integer, nullable: true, enum: [1, 2, 3, null] }
             tasks_verified: { type: integer, nullable: true }
@@ -444,7 +456,26 @@ components:
         task_id: {type: string, format: uuid, nullable: true}
         conversation_id: {type: string, format: uuid, nullable: true}
         due: {type: string, format: date, nullable: true}
-        todo: {type: object, additionalProperties: false, required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, went_ahead, endable], properties: {options: {type: array, items: {type: string}}, recommend: {type: string}, reason: {type: string}, material: {type: string}, answer: {type: string, nullable: true}, note: {type: string, nullable: true}, answered_by: {type: string, nullable: true, enum: [person, agent, core, null]}, answer_source: {type: string, nullable: true, enum: [this_turn, earlier, evidence, null]}, opened_by: {type: string, enum: [person, agent]}, judgement: {type: boolean}, went_ahead: {type: boolean, description: 'It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal''s session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts.'}, endable: {type: boolean}, decision: {type: integer, format: int64}, approval: {type: object, additionalProperties: false, required: [target, words], properties: {target: {type: string}, code: {type: string}, data: {type: object, additionalProperties: true}, words: {$ref: '#/components/schemas/ApprovalWords'}}}}}
+        todo:
+          type: object
+          additionalProperties: false
+          required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, shown, went_ahead, endable]
+          properties:
+            options: {type: array, items: {type: string}}
+            recommend: {type: string}
+            reason: {type: string}
+            material: {type: string}
+            answer: {type: string, nullable: true}
+            note: {type: string, nullable: true}
+            answered_by: {type: string, nullable: true, enum: [person, agent, core, null]}
+            answer_source: {type: string, nullable: true, enum: [this_turn, earlier, evidence, null]}
+            opened_by: {type: string, enum: [person, agent]}
+            judgement: {type: boolean}
+            shown: {type: boolean, description: 'The core has shown this to-do to the person. A recommendation can take effect before this happens.'}
+            went_ahead: {type: boolean, description: 'It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal''s session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts.'}
+            endable: {type: boolean}
+            decision: {type: integer, format: int64}
+            approval: {type: object, additionalProperties: false, required: [target, words], properties: {target: {type: string}, code: {type: string}, data: {type: object, additionalProperties: true}, words: {$ref: '#/components/schemas/ApprovalWords'}}}
     # An approval in the owner's words (lina#323), made in one place in the core: the push, the item detail, the glasses,
     # the list of what waits on the owner and the chat show it alike. `text` is all of it on one line.
     ApprovalWords: {type: object, additionalProperties: false, required: [action, command, beside, text], properties: {action: {type: string}, about: {type: string}, command: {type: boolean}, beside: {type: array, items: {type: string}}, text: {type: string}}}
@@ -488,4 +519,9 @@ components:
     DeskTree: {type: object, additionalProperties: false, required: [areas, inbox], properties: {areas: {type: array, items: {$ref: '#/components/schemas/DeskArea'}}, inbox: {$ref: '#/components/schemas/DeskRepo'}, brain: {$ref: '#/components/schemas/DeskRepo'}}}
     DeskVersion: {type: object, additionalProperties: false, required: [commit, at, author, message], properties: {commit: {type: string}, at: {type: integer}, author: {$ref: '#/components/schemas/DeskAuthor'}, message: {type: string}}}
     LargeFileAsk: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
-    Upload: {type: object, additionalProperties: false, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Upload: {type: object, additionalProperties: false, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file.'}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Previews: {type: object, additionalProperties: false, required: [previews], properties: {previews: {type: array, items: {$ref: '#/components/schemas/Preview'}}}}
+    Preview: {type: object, additionalProperties: false, required: [run], properties: {run: {type: string, format: uuid}}}
+    # `address` is a path on the core's own origin, opened as it is; the cookie set beside it is the only secret. It answers for
+    # `expires_in` seconds, or until the run ends.
+    PreviewAddress: {type: object, additionalProperties: false, required: [address, expires_in], properties: {address: {type: string}, expires_in: {type: integer, minimum: 0}}}

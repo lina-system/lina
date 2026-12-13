@@ -485,11 +485,75 @@ async function turnControls(page, step, where) {
   });
 }
 
+export async function deskContext(page) {
+  const original = "inbox/G3/contract.pdf", search = page.getByTestId("desk-search");
+  const file = page.getByTestId("screen-file"), context = file.getByTestId("file-context");
+  const find = async (query) => {
+    const field = search.getByRole("textbox");
+    await field.fill(query);
+    await field.press("Enter");
+  };
+  const openContract = async () => {
+    await openApp(page, "#/desk");
+    await find("contract.pdf");
+    await search.getByRole("link", { name: "home/G3/contract.pdf", exact: true }).waitFor();
+    await search.getByRole("link", { name: original, exact: true }).click();
+    await file.locator("canvas").waitFor();
+    check(new URL(page.url()).hash === `#/desk/${original}`, "opened a different contract");
+  };
+  await openApp(page, "#/desk");
+  await find("Backup schedule");
+  await search.getByText("brain/client.md", { exact: true }).waitFor();
+  await openContract();
+  await file.getByText("최종본", { exact: true }).waitFor();
+  await context.getByRole("link", { name: "client.md", exact: true }).click();
+  await file.getByText(/Backup schedule/).waitFor();
+  for (const target of ["#/goals/G3", "#/items/G3-ask"]) {
+    await openContract();
+    const work = context.locator(`a[href="${target}"]`);
+    const run = await context.locator('a[href^="#/runs/"]').getAttribute("href");
+    await work.click();
+    const result = page.getByTestId("item-results").getByRole("link").nth(1);
+    check(await text(result) === "contract.pdf", "the second result is not the contract");
+    await result.click();
+    const source = file.getByRole("link", { name: original, exact: true });
+    await source.waitFor();
+    check(new URL(page.url()).hash === run, "opened a different run");
+    await source.click();
+    await work.waitFor();
+    await file.locator("canvas").waitFor();
+    check(new URL(page.url()).hash === `#/desk/${original}`, "the result led to a different original");
+  }
+  return original;
+}
+
 const drivers = {
   async "item-detail"(page, step) {
+    const wide = page.viewportSize().width >= 900;
+    const frame = page.getByTestId("detail-frame");
+    for (const [hash, content] of [
+      ["#/goals/G1", "screen-goal"], ["#/items/k-101", "screen-item"], ["#/cards/k-105", "screen-item"],
+      ["#/runs/00000000-0000-4000-8000-000000000009/백업 기록 요약", "screen-file"],
+      ["#/reports/rep_3a7c0e5f9b21", "report"], ["#/settings/device/모래톱", "setting-page"], ["#/items/T2", "screen-item"],
+      ["#/todos?detail=G1", "screen-goal"], ["#/todos?detail=T3", "screen-item"],
+    ]) {
+      await step(`open ${hash} in the shared detail frame`, async () => {
+        await openApp(page, hash, "&reports=demo");
+        await page.getByTestId(content).waitFor();
+        check(await frame.count() === 1 && await frame.getByTestId(content).isVisible(), `${hash} is outside the detail frame`);
+        await finishAnimations(frame);
+        const box = await frame.boundingBox(), { width, height } = page.viewportSize();
+        const form = await frame.getAttribute("data-frame");
+        check(wide ? form === "panel" && box.x > 0 && box.x + box.width === width : form === "sheet" && box.y > 0 && box.y + box.height === height, `${hash} opened in ${form} at ${JSON.stringify(box)}`);
+        if (content === "screen-file") await frame.getByTestId("head-line").waitFor();
+        return { form, box };
+      });
+    }
     const history = async () => {
       const rows = page.getByTestId("item-history").getByTestId("history-row");
       await rows.first().waitFor();
+      const wrapped = await rows.evaluateAll((lines) => lines.filter((line) => line.offsetHeight > Math.ceil(parseFloat(getComputedStyle(line).lineHeight))).map((line) => line.innerText));
+      check(!wrapped.length, "history wraps: " + JSON.stringify(wrapped));
       return (await rows.allInnerTexts()).map((line) => line.trim());
     };
     const clock = /^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · /;
@@ -505,6 +569,16 @@ const drivers = {
       check(lines[1].includes("검증 실패") && lines[1].includes("변경마다 한 줄 요약이 빠짐"), "the second run reads " + lines[1]);
       check(lines[2].includes("진행 중"), "the last run reads " + lines[2]);
       return lines.join(" | ");
+    });
+    await step("a long history entry stays on one line with enlarged text and its end remains reachable", async () => {
+      await page.addStyleTag({ content: "[data-testid=item-history] { --text-small: 48px; }" });
+      const lines = await history();
+      const end = await page.getByTestId("history-row").nth(1).evaluate((row) => {
+        row.scrollLeft = row.scrollWidth;
+        return { width: row.clientWidth, full: row.scrollWidth, offset: row.scrollLeft };
+      });
+      check(end.offset > 0 && end.width + end.offset >= end.full - 1, "cannot reach the end of " + lines[1]);
+      return end;
     });
     await step("the status line is the core's reading: a queued task reads 대기열, its waiting goal 대기열 (lina-app#411), a checking task 검증 중, a goal waiting on the person 결정 필요, never 진행 중 (lina-app#337)", async () => {
       const state = async (id) => {
@@ -539,11 +613,11 @@ const drivers = {
       check(JSON.stringify(after) === JSON.stringify(before), "after a reload it reads " + JSON.stringify(after));
       return before.line + " | " + before.way;
     });
-    await step("an unverified run reads 검증 중, never 완료", async () => {
+    await step("an unverified run reads 검증 안 됨, never 검증 중 or 완료", async () => {
       await openApp(page, "#/items/k-104");
       await history();
       const run = (await page.getByTestId("item-history").locator("[data-kind=run]").first().innerText()).trim();
-      check(Boolean(run && run.includes("검증 중") && !run.includes("완료")), "the item run reads " + run);
+      check(Boolean(run && run.includes("검증 안 됨") && !run.includes("검증 중") && !run.includes("완료")), "the item run reads " + run);
       return run ?? "";
     });
     await step("a stopped task: head 중단됨 · 52분 전, and its last run with no line reads 중단됨 alone (lina-app#411)", async () => {
@@ -642,6 +716,58 @@ const drivers = {
       const row = page.getByTestId("item-history").getByTestId("history-row").filter({ hasText: question + " · 친구까지" });
       await waitCheck(row.waitFor({ timeout: 15_000 }), "기록 has no question with the answer");
       return (await row.innerText()).trim();
+    });
+    await step("select the second file from a goal and a linked to-do, keeping each run distinct", async () => {
+      const documents = { earlier: "Earlier document", retry: "Retried document", later: "Verified document" };
+      const context = await touchContext(page, { serviceWorkers: "block", storageState: keptTokenAt(page) });
+      try {
+        const own = await context.newPage(), reads = [];
+        const { scene } = await serveScene(own, {}, (source) => {
+          const task = source.scene.rows.find((item) => item.id === "k-105").task;
+          const run = task.runs[0];
+          task.runs = [
+            { ...run, run: "earlier", state: "rejected", artifacts: ["archive/notes.md"] },
+            { ...run, run: "retry", attempt: 2, state: "rejected", artifacts: ["archive/notes.md"] },
+            { ...run, run: "later", attempt: 3, artifacts: ["summary.txt", "archive/notes.md"] },
+          ];
+        });
+        await own.route("**/goals/items?conversation=*", (route) => {
+          const id = new URL(route.request().url()).searchParams.get("conversation");
+          return route.fulfill({ json: { items: scene.rows.filter((row) => row.conversation_id === id) } });
+        });
+        await own.route("**/runs/*/artifacts/**", (route) => {
+          const address = new URL(route.request().url()).pathname;
+          reads.push(address);
+          return route.fulfill({ contentType: "application/octet-stream", body: documents[address.split("/")[4]] });
+        });
+        const title = scene.rows.find((row) => row.id === "k-105").title;
+        const headings = { later: "검증 통과", earlier: "검증 실패 · 실행 1", retry: "검증 실패 · 실행 2" };
+        for (const id of ["G3", "G3-ask"]) for (const parent of ["", "talk/ag-3/"]) {
+          for (const [run, status] of Object.entries(headings)) {
+            const before = reads.length;
+            await own.goto(`/app/#/${parent}items/${id}`);
+            const list = own.getByTestId("item-results"), group = list.getByRole("group", { name: `${title} · ${status}`, exact: true });
+            const link = group.getByRole("link", { name: "archive/notes.md" });
+            await link.waitFor();
+            check(await list.getByRole("link", { name: "archive/notes.md" }).count() === 3, "same-name result missing");
+            if (run === "later") check(await group.getByRole("link").nth(1).innerText() === "archive/notes.md", "the selected file was not second");
+            check(reads.length === before, "opened a file before selection");
+            const stem = path.join(evidenceRoot, "item-detail", `${id}-${parent ? "panel" : "direct"}-${page.viewportSize().width}`);
+            if (run === "later") await own.screenshot({ path: `${stem}-choices.png` });
+            await link.click();
+            await own.getByTestId("screen-file").getByText(documents[run], { exact: true }).waitFor();
+            check(reads.length === before + 1 && reads[before] === `/api/lina/runs/${run}/artifacts/archive/notes.md`, `unexpected result reads ${reads}`);
+            await own.screenshot({ path: `${stem}-${run}.png` });
+          }
+        }
+        await own.goto("/app/#/items/k-105");
+        const historyRuns = own.getByTestId("item-history").locator("[data-kind=run]");
+        await historyRuns.nth(2).waitFor();
+        const lines = await historyRuns.allInnerTexts();
+        check(lines.length === 3 && lines.every((line) => clock.test(line.trim())), "missing run time in history");
+        await own.screenshot({ path: path.join(evidenceRoot, "item-detail", `history-${page.viewportSize().width}.png`) });
+        return reads.join(", ");
+      } finally { await context.close(); }
     });
   },
 
@@ -897,6 +1023,33 @@ const drivers = {
     });
   },
 
+  async desk(page, step) {
+    const tree = page.getByTestId("screen-desk"), file = page.getByTestId("screen-file");
+    await step("open a PDF from the Desk inbox", async () => {
+      await openApp(page, "#/talk");
+      await page.getByTestId("nav-desk").getByRole("link").click();
+      await tree.getByRole("link", { name: "quote.pdf" }).click();
+      await file.locator("canvas").waitFor();
+      return new URL(page.url()).hash;
+    });
+    await step("follow a nested text link and close it to see its folder", async () => {
+      await openApp(page, "#/desk/studio/notes/mix/take-1.txt");
+      await file.getByText(/vocal -3 dB/).waitFor();
+      await page.getByTestId("frame-close").click();
+      await tree.getByRole("link", { name: "take-1.txt" }).waitFor();
+      return new URL(page.url()).hash;
+    });
+    await step("open a large file with no address and retry", async () => {
+      await tree.getByRole("button", { name: "media" }).click();
+      await tree.getByRole("link", { name: "session.wav" }).click();
+      await file.getByText(/파일 주소 없음/).waitFor();
+      await file.getByRole("button", { name: "다시 시도" }).click();
+      await file.getByText(/파일 주소 없음/).waitFor();
+      return text(file);
+    });
+    await step("search the Desk and follow the contract through its citing page and work", () => deskContext(page));
+  },
+
   async nodes(page, step) {
     const COMMAND = /^lina-node join http:\/\/127\.0\.0\.1:\d+ k7m2-p9x4$/;
     const rows = () => page.getByTestId("node-row");
@@ -910,9 +1063,12 @@ const drivers = {
     });
     await step("a row opens the node's own page", async () => {
       await rows().first().getByRole("link").click();
-      await page.getByTestId("setting-page").waitFor();
+      const frame = page.getByTestId("detail-frame");
+      await frame.getByTestId("setting-page").waitFor();
+      check(await page.getByTestId("screen-nodes").isVisible(), "the detail replaced the node list");
       check(new URL(page.url()).hash.startsWith("#/settings/device/"), "the address is " + new URL(page.url()).hash);
       await page.goBack();
+      await frame.waitFor({ state: "detached" });
       await page.getByTestId("screen-nodes").waitFor();
       return "back on #/nodes";
     });
@@ -995,7 +1151,7 @@ const drivers = {
       await step("the split view shows the sidebar, the 할 일 list and a goal's panel side by side", async () => {
         await openApp(page, "#/todos");
         await firstGoal().click();
-        await page.getByTestId("todo-panel").waitFor();
+        await page.getByTestId("detail-frame").getByTestId("todo-panel").waitFor();
         check(await page.getByRole("navigation", { name: "메뉴" }).isVisible(), "no sidebar");
         check((await page.getByTestId("screen-todos").isVisible()) && (await page.getByTestId("todo-panel").isVisible()), "the list and the panel do not show together");
         return new URL(page.url()).hash;
@@ -1023,7 +1179,9 @@ const drivers = {
       check(back === "대화", "back reads " + back);
       await firstGoal().click();
       await page.waitForFunction(() => location.hash.startsWith("#/todos?detail="));
-      await page.getByTestId("screen-goal").getByRole("link").first().click();
+      const goal = page.getByTestId("detail-frame").getByTestId("screen-goal");
+      await goal.getByRole("link").first().click();
+      await page.getByTestId("screen-item").waitFor();
       await page.getByTestId("detail-frame").waitFor();
       // The detail is the one frame, a sheet over the list (lina-app#142): the list keeps its title and its back.
       const frame = await page.getByTestId("detail-frame").getAttribute("data-frame");
@@ -1047,7 +1205,8 @@ const drivers = {
       await page.waitForFunction(() => location.hash.startsWith("#/todos?detail="), null, { timeout: 2000 }).catch(() => {});
       const hash = new URL(page.url()).hash;
       check(hash.startsWith("#/todos?detail="), "a tap at y " + y + " landed on " + JSON.stringify(hit) + " and left " + hash);
-      check((await page.getByTestId("detail-frame").count()) === 0, "the sheet is still drawn after the tap");
+      await frame.getByTestId("screen-goal").waitFor();
+      check((await page.getByTestId("screen-item").count()) === 0, "the item is still drawn after the tap");
       return "tap at y " + y + " (strip " + top + "-" + sheet.y + ") on " + JSON.stringify(hit) + " closed the sheet";
     });
     await step("the browser back button restores the screen and its scroll", async () => {
@@ -1599,8 +1758,8 @@ const drivers = {
         const question = of("c-ask-1").querySelector(".item-card-mark");
         const ring = (id) => {
           const svg = of(id).querySelector(".item-card-ring");
-          const fill = svg.querySelector(".item-card-ring-fill");
-          return { size: `${Math.round(box(svg).width)}x${Math.round(box(svg).height)}`, part: fill ? Number(fill.getAttribute("stroke-dasharray").split(" ")[0]) : 0, stroke: fill ? style(fill).strokeWidth : style(svg.querySelector(".item-card-ring-track")).strokeWidth, colour: fill ? style(fill).stroke : null };
+          const fill = svg.querySelector(".item-card-ring-fill"), track = svg.querySelector(".item-card-ring-track");
+          return { size: `${Math.round(box(svg).width)}x${Math.round(box(svg).height)}`, part: fill ? Number(fill.getAttribute("stroke-dasharray").split(" ")[0]) : 0, stroke: fill ? style(fill).strokeWidth : track ? style(track).strokeWidth : null, colour: fill ? style(fill).stroke : null, circle: Boolean(track), dash: Boolean(svg.querySelector(".item-card-ring-dash")), name: svg.getAttribute("role") === "img" ? svg.getAttribute("aria-label") : null };
         };
         const faces = [...document.querySelectorAll("[data-testid=agent-talk] .talk-card")].map((node) => node.innerText.replace(/\s+/g, " ").trim());
         return {
@@ -1617,7 +1776,8 @@ const drivers = {
       });
       check(marks.checkbox.tag === "BUTTON" && marks.checkbox.size === "26x26" && marks.checkbox.border === "2px solid" && marks.checkbox.radius === "50%", "the checkbox is " + JSON.stringify(marks.checkbox));
       check(marks.question.tag !== "BUTTON" && marks.question.size === "26x26" && marks.question.border === "2px dashed" && !marks.question.focusable, "the question's mark is " + JSON.stringify(marks.question));
-      check(marks.G6.size === "28x28" && marks.G6.part === 0 && marks.G6.stroke === "4px", "the goal before its plan has the ring " + JSON.stringify(marks.G6));
+      check(marks.G6.size === "28x28" && !marks.G6.circle && marks.G6.dash && marks.G6.name === "진행률 미상", "the goal before its plan, with no count, has a short dash and no circle " + JSON.stringify(marks.G6));
+      check(marks.G7.circle && !marks.G7.dash && marks.G7.name === "33%", "a counted goal's ring is a circle named by its part " + JSON.stringify(marks.G7));
       check(Math.abs(marks.G7.part - 1 / 3) < 0.01 && marks.G7.stroke === "4px" && marks.G7.colour === marks.agentColour, `the planned goal's ring is ${JSON.stringify(marks.G7)}, the agent's colour ${marks.agentColour}`);
       check(Math.abs(marks.G8.part - 1 / 3) < 0.01 && marks.G8status.startsWith("문제 생김 · "), `the stuck goal keeps its ring ${JSON.stringify(marks.G8)} and reads "${marks.G8status}"`);
       check(marks.G9.check && marks.G9.size === 26 && marks.G9.struck === "line-through" && marks.G9.file === "이사 체크리스트.pdf" && marks.G9.divider === "1px solid", "the done goal is " + JSON.stringify(marks.G9));
