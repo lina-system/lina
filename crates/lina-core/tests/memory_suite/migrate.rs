@@ -698,7 +698,7 @@ async fn the_limit_wait_migration_preserves_claims_and_only_marks_quota_waits() 
         INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
             SELECT gen_random_uuid(), agent_id, conversation_id, 'Chairs', 'Find offers' FROM talk.conversations;
         INSERT INTO goals.tasks (task_id, goal_id, n, title, purpose, done_when, kind, brief)
-            SELECT gen_random_uuid(), goal_id, n, title, title, 'Report ready', 'other', title
+            SELECT gen_random_uuid(), goal_id, n, task.title, task.title, 'Report ready', 'other', task.title
             FROM goals.goals CROSS JOIN (VALUES (1, 'List'), (2, 'Compare'), (3, 'Review')) AS task(n, title);
         INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, cause, not_before, node_id, claim, lease_until)
             SELECT gen_random_uuid(), task_id, 1, brief, 'plan', CASE WHEN n = 3 THEN 'running' ELSE 'queued' END,
