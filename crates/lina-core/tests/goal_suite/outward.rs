@@ -400,3 +400,32 @@ async fn an_act_is_recorded_only_when_its_approval_is_spent_and_a_failed_act_is_
     // The grant of an act's card under one claim is one row, written again by each approval and spent by each Go.
     assert_eq!(spent(&s).await, 2);
 }
+
+/// The card says in words what the act is, where it goes and what it sends, in the list and in its detail, and shows
+/// no secret the content holds.
+#[tokio::test]
+async fn the_card_shows_what_the_act_would_send_with_its_secrets_masked() {
+    let (_db, s) = store("outward_shown").await;
+    let (_, _, task) = one_task(&s).await;
+    let (_, run, claim) = running(&s, task, "Tell the vendor.").await;
+    let content = json!({"to": "the vendor's sales channel", "text": "We take the blue chairs.",
+        "auth": {"password": "hunter2"}});
+    let todo = card(ask(&s, run, claim, &content).await);
+
+    let sql = "SELECT approval, material FROM goals.todos WHERE todo_id = $1";
+    let row = &query(&s, sql, &[&todo]).await[0];
+    let (approval, material): (Value, String) = (row.get(0), row.get(1));
+    let words = lina_core::permissions::words::of_approval(&approval).unwrap();
+    assert_eq!(
+        (words.action.as_str(), words.about.as_deref(), words.command),
+        ("메시지 보내기", Some("the vendor's sales channel"), false)
+    );
+    for shown in [&words.text, &material] {
+        assert!(shown.contains("We take the blue chairs."), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+    }
+    assert!(
+        material.contains("to: the vendor's sales channel"),
+        "{material}"
+    );
+}

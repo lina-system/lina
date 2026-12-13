@@ -105,6 +105,15 @@ impl Card {
         }
     }
 
+    /// The draft as the card's detail shows it, one `name: value` line for each field.
+    pub fn material(&self) -> String {
+        let lines = shown(&self.draft).into_iter();
+        lines
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// What the card carries for the person: the act's kind and the draft it would send.
     pub fn approval(&self, run: Uuid, n: i32) -> Value {
         let data = json!({"run": run, "task": n, "draft": self.draft, "digest": self.digest});
@@ -143,6 +152,41 @@ pub fn draft(content: &Value) -> Value {
     // A field named like a secret (`"password": "hunter2"`) is masked by its name, which the text of the whole holds.
     let whole = redact::stored(&masked(content).to_string());
     serde_json::from_str(&whole).unwrap_or(Value::String(whole))
+}
+
+/// The fields of a draft the person reads, in its order: each text or number by its name, with the name of a nested
+/// field joined by `.` (`body.subject`). The draft is already masked.
+pub fn shown(draft: &Value) -> Vec<(String, String)> {
+    fn walk(at: &str, value: &Value, out: &mut Vec<(String, String)>) {
+        match value {
+            Value::String(text) if !text.is_empty() => out.push((at.to_owned(), text.clone())),
+            Value::Number(n) => out.push((at.to_owned(), n.to_string())),
+            Value::Bool(b) => out.push((at.to_owned(), b.to_string())),
+            Value::Array(items) => {
+                let texts: Vec<String> = items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(str::to_owned))
+                    .collect();
+                if !texts.is_empty() {
+                    out.push((at.to_owned(), texts.join(", ")));
+                }
+            }
+            Value::Object(map) => {
+                for (key, v) in map {
+                    let name = if at.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{at}.{key}")
+                    };
+                    walk(&name, v, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk("", draft, &mut out);
+    out
 }
 
 /// What a grant holds the approval to: the card's words and the draft it showed, by digest, so a changed draft finds

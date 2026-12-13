@@ -103,13 +103,15 @@ async fn decide(
         });
     }
     let options = [APPROVE.to_owned(), REJECT.to_owned()];
+    // What the act would send, masked, for the card's detail.
+    let material = card.material();
     let new = NewTodo {
         goal: Some(holder.goal),
         task: Some(holder.task),
         what: &card.what,
         why: outward::WHY,
         recommend: "",
-        material: "",
+        material: &material,
         once_key: Some(&card.once),
         options: &options,
         due: None,
