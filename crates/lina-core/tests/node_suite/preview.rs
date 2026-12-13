@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -374,6 +376,140 @@ async fn a_page_s_modules_come_inside_it_so_the_browser_asks_the_core_for_none()
     assert_eq!(file.status(), StatusCode::OK);
     assert!(file.text().await.unwrap().contains("from './greet.js'"));
     stop(&h, task, run).await;
+}
+
+/// Answers each request the core hands the node for `run` with `served by run <name>`, counting them, until aborted.
+fn answering(
+    node: &super::ScriptedRunner,
+    run: &str,
+    claim: &str,
+    name: &'static str,
+    asks: Arc<AtomicUsize>,
+) -> tokio::task::JoinHandle<()> {
+    let (client, base, token) = (node.client.clone(), node.base.clone(), node.token.clone());
+    let (run, claim) = (run.to_owned(), claim.to_owned());
+    tokio::spawn(async move {
+        loop {
+            let resp = client
+                .post(format!("{base}/runs/{run}/preview/next"))
+                .bearer_auth(&token)
+                .header("x-lina-claim", &claim)
+                .timeout(Duration::from_secs(40))
+                .send()
+                .await
+                .unwrap();
+            if resp.status() == StatusCode::NO_CONTENT {
+                continue;
+            }
+            assert_eq!(resp.status(), StatusCode::OK);
+            let ask: Value = resp.json().await.unwrap();
+            asks.fetch_add(1, Ordering::SeqCst);
+            let body = STANDARD.encode(format!("served by run {name}"));
+            let answered = client
+                .post(format!(
+                    "{base}/runs/{run}/preview/answers/{}",
+                    ask["ask"].as_str().unwrap()
+                ))
+                .bearer_auth(&token)
+                .header("x-lina-claim", &claim)
+                .json(&json!({"status": 200, "headers": [["content-type", "text/plain"]], "body": body}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answered.status(), StatusCode::NO_CONTENT);
+        }
+    })
+}
+
+#[tokio::test]
+async fn while_two_runs_serve_each_address_answers_only_its_own_cookie() {
+    // A lease long enough that both runs keep running on their claims for the whole test without renewal.
+    let h = Harness::with_args("preview_two", &["--lease", "120"]).await;
+    let owner = Owner::of(&h.core);
+    let (_, _, a) = task(&h, "true", true).await;
+    let (_, _, b) = task(&h, "true", true).await;
+    let (_, token) = h.join("scripted").await;
+    let node = h.scripted(&token);
+    let mut held: Vec<(String, String)> = Vec::new();
+    for _ in 0..2 {
+        let claims: Vec<(&str, &str)> =
+            held.iter().map(|(r, c)| (r.as_str(), c.as_str())).collect();
+        let given = node.poll(1, &claims).await["run"].clone();
+        assert_eq!(given["preview"], Value::Bool(true), "{given}");
+        held.push((
+            given["run"].as_str().unwrap().to_owned(),
+            given["claim"].as_str().unwrap().to_owned(),
+        ));
+    }
+    let claim_of = |run: RunId| {
+        let run = run.0.to_string();
+        held.iter().find(|(r, _)| *r == run).unwrap().1.clone()
+    };
+    let runs = [(a, "A"), (b, "B")];
+    let asks = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
+    let answerers: Vec<_> = runs
+        .iter()
+        .zip(&asks)
+        .map(|(&(run, name), count)| {
+            answering(
+                &node,
+                &run.0.to_string(),
+                &claim_of(run),
+                name,
+                Arc::clone(count),
+            )
+        })
+        .collect();
+    offered(&owner, a).await;
+    offered(&owner, b).await;
+    let mut opened = Vec::new();
+    for &(run, _) in &runs {
+        opened.push(owner.open(run, server::TOKEN).await);
+    }
+
+    let both_valid = async || {
+        let listed = owner.previews().await;
+        for &(run, name) in &runs {
+            assert!(listed.contains(&run.0.to_string()), "run {name} is offered");
+            assert_eq!(h.run_state(run).await, "running", "run {name}");
+        }
+    };
+    let own = async || {
+        for (i, &(_, name)) in runs.iter().enumerate() {
+            let (address, cookie) = &opened[i];
+            let page = owner.page(address, Some(cookie)).await;
+            assert_eq!(
+                page.status(),
+                StatusCode::OK,
+                "run {name}'s cookie on its address"
+            );
+            assert_eq!(page.text().await.unwrap(), format!("served by run {name}"));
+        }
+    };
+    both_valid().await;
+    own().await;
+    let before: Vec<usize> = asks.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+    for (cookie_of, address_of) in [(0, 1), (1, 0)] {
+        let status = owner
+            .page(&opened[address_of].0, Some(&opened[cookie_of].1))
+            .await
+            .status();
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "run {}'s cookie on run {}'s address",
+            runs[cookie_of].1,
+            runs[address_of].1
+        );
+    }
+    let after: Vec<usize> = asks.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+    assert_eq!(after, before, "a refused request reaches neither run");
+    // Still open and still running: the refusals were the cookies', not an end or an expiry.
+    own().await;
+    both_valid().await;
+    for answerer in answerers {
+        answerer.abort();
+    }
 }
 
 #[tokio::test]
