@@ -43,7 +43,7 @@ origin: {source: lina, commit: lina, approval: merge, sandbox: true}
 | --- | --- |
 | `kind` | The kind of work. It equals the folder name. |
 | `skills.entry` | Skills that are always on, through the worker prompt. At least one. |
-| `skills.listed` | Skills in the run's skill list: names, or `all` for every skill the core ships. |
+| `skills.listed` | Skills in the run's skill list: names, or `all` for every skill the core ships except the entry skills of the other kits. |
 | `skills.on_request` | Skills given only to a run whose task names them. |
 | `skills.never` | Skills no run of this kit is given, also when another skill calls them. |
 | `tools` | The tools the kit's skills use. |
@@ -79,14 +79,16 @@ The manifest is the ceiling, and the owner's config chooses inside it. A config 
 
 ## Which skills a run is given
 
-`Skills::gives(name, requested)` answers for one skill, where `requested` holds the skills the task names:
+`Skills::gives(name, requested, kits)` answers for one skill, where `requested` holds the skills the task names and `kits` are the kits shipped beside this one (`kits::bundled()`):
 
 1. A skill under `never` is not given.
-2. A skill under `on_request` is given only when the task names it.
-3. Any other skill is given when `listed` is `all`, or when `entry` or `listed` names it.
+2. A skill under `entry` is given.
+3. A skill under `on_request` is given only when the task names it.
+4. When `listed` is `all`, any other skill is given unless another kit names it under `entry`. A skill another kit only lists is still given.
+5. When `listed` holds names, any other skill is given only when `listed` names it.
 
 The same answer applies to a skill another skill calls.
 
 ## The check on this folder
 
-`crates/lina-core/tests/kits.rs` reads every kit folder here and fails when one lacks a part: a manifest that parses, a sample config that is a YAML mapping, a skill folder for each name in the four skill lists, and the file of each `rerun` script. It parses the example above too.
+`crates/lina-core/tests/kits.rs` reads every kit folder here and fails when one lacks a part: a manifest that parses, a sample config that is a YAML mapping, a skill folder for each name in the four skill lists, and the file of each `rerun` script. It parses the example above too. `kits::bundled()` holds the manifest of every kit folder here, and the same tests fail when a folder is missing from it, so a new kit adds its manifest there.
