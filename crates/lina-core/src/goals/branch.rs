@@ -26,7 +26,7 @@ const TAKE: &str = "UPDATE goals.tasks t SET branch_holder = 'owner', branch_n =
 /// not mark the task done under them.
 const LIVE: &str = "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state IN ('queued', 'running', 'checking', 'unverified')";
 /// A run still waiting for its check keeps the task's one live run, so the branch goes back only after it.
-const HANDABLE: &str = "SELECT t.brief, t.tool FROM goals.tasks t JOIN goals.goals g USING (goal_id)
+const HANDABLE: &str = "SELECT t.brief, t.tool, t.skills FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $1 AND t.branch_holder = 'owner' AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
       AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id
                       AND r.state IN ('queued', 'running', 'checking', 'unverified'))";
@@ -87,7 +87,8 @@ pub async fn branch_hand_back(
         return not_moved(tx, task).await;
     };
     tx.execute(HAND, &[&task.0, &head]).await?;
-    let brief = drive::brief(tx, task, row.get::<_, &str>(0), None).await?;
+    let skills: Vec<String> = row.get(2);
+    let brief = drive::brief(tx, task, row.get::<_, &str>(0), &skills).await?;
     let new = NewRun {
         brief: &brief,
         started_by: StartedBy::Person,
