@@ -116,6 +116,9 @@ impl Refiner for Vectors<'_> {
 
     async fn next(&self, tx: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
         let model = reembed::active(tx, self.0.model()).await?;
+        if self.0.is_stopped(&model) {
+            return Ok(None);
+        }
         Batch::load(tx, model, false).await
     }
 

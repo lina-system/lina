@@ -2,8 +2,8 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
-    Core, Database, Magpie, StandIn, TOKEN, WAIT, alpha, answer_frame, client, owner_client,
-    support,
+    Core, Database, Magpie, StandIn, TOKEN, WAIT, alpha, answer_frame, client, magpie::Embed,
+    owner_client, scalar, support, wait_until,
 };
 use serde_json::{Value, json};
 use tokio_postgres::Client;
@@ -99,16 +99,11 @@ fn launch(db: &Database, gateway: &Magpie, engine: &StandIn, model: &str) -> Cor
     )
 }
 
-async fn search(core: &Core, engine: &StandIn, id: &str) {
-    engine.next(&[
-        json!({"type":"tool_call", "id":id, "call":id, "tool":"search", "arguments":{"query":"orchard"}}),
-        json!({"type":"wait", "for":"tool_result"}),
-        answer_frame(&format!("answer-{id}"), None, "Found both entries."),
-    ]);
+async fn say(core: &Core, text: &str) {
     client()
         .post(format!("{}/alpha/talk", core.agents))
         .header("x-lina-token", TOKEN)
-        .json(&json!({"parts":[{"type":"text", "text":"Look that up"}]}))
+        .json(&json!({"parts":[{"type":"text", "text":text}]}))
         .timeout(WAIT)
         .send()
         .await
@@ -118,6 +113,15 @@ async fn search(core: &Core, engine: &StandIn, id: &str) {
         .text()
         .await
         .unwrap();
+}
+
+async fn search(core: &Core, engine: &StandIn, id: &str) {
+    engine.next(&[
+        json!({"type":"tool_call", "id":id, "call":id, "tool":"search", "arguments":{"query":"orchard"}}),
+        json!({"type":"wait", "for":"tool_result"}),
+        answer_frame(&format!("answer-{id}"), None, "Found both entries."),
+    ]);
+    say(core, "Look that up").await;
     let answer = engine.answer(id);
     let result: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
     assert!(result.get("vector_leg").is_none(), "{result}");
@@ -132,16 +136,64 @@ async fn search(core: &Core, engine: &StandIn, id: &str) {
     assert_eq!(refs, ["msg:fruit-1", "msg:fruit-2"]);
 }
 
-#[tokio::test]
-async fn search_stays_on_the_previous_model_until_the_last_indexed_row_switches() {
-    let db = support::database("search_transition");
-    alpha(&db);
-    let owner = owner_client(&db).await;
+async fn orchard(db: &Database) -> Client {
+    alpha(db);
+    let owner = owner_client(db).await;
     owner.batch_execute("INSERT INTO talk.messages (uid, source, agent_id, role, scope, speaker, content, content_sha256, ts)
         SELECT 'fruit-' || i, 'agent', 'alpha', 'user', 'agent', 'owner', 'apple ' || i, 'x', now() FROM generate_series(1,2) i;
         INSERT INTO memory.embeddings(kind, item_id, agent_id, model, dim, embedding)
         SELECT 'msg', message_id, agent_id, 'previous', 1024, ('[1' || repeat(',0',1023) || ']')::vector
         FROM talk.messages;").await.unwrap();
+    owner
+}
+
+#[tokio::test]
+async fn a_refused_model_does_not_stop_indexing_after_a_switch_without_restart() {
+    let db = support::database("resume_after_refusal");
+    let owner = orchard(&db).await;
+    let gateway = Magpie::start(vec![]);
+    gateway.embeddings_each(|_| Embed::Unknown);
+    let engine = StandIn::new("reembed", "refusal");
+    let core = launch(&db, &gateway, &engine, "next");
+    let refused = "SELECT EXISTS (SELECT FROM public.model_calls
+        WHERE purpose = 'probe' AND model = 'previous' AND failed)";
+    assert!(scalar::<bool>(&owner, refused, &[]).await);
+    gateway.embeddings(|_| Some(vec![1.0; 1024]));
+    let output = reembed(&db, &gateway);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(count(&owner, "next").await, 2);
+    let last: i64 = scalar(&owner, "SELECT max(call_id) FROM public.model_calls", &[]).await;
+    engine.next(&[answer_frame("answer", None, "Saved.")]);
+    let text = "Plant a pear tree";
+    say(&core, text).await;
+    let indexed = "SELECT EXISTS (SELECT FROM talk.messages m JOIN memory.embeddings e
+        ON e.kind = 'msg' AND e.item_id = m.message_id
+        WHERE m.role = 'user' AND strpos(m.content, $1) > 0 AND e.model = 'next')";
+    wait_until(
+        "new message missing its vector after the switch",
+        async || {
+            scalar::<bool>(&owner, indexed, &[&text])
+                .await
+                .then_some(())
+        },
+    )
+    .await;
+    let recorded = "SELECT EXISTS (SELECT FROM public.model_calls WHERE call_id > $1
+        AND purpose = 'index' AND model = 'next' AND NOT failed)";
+    assert!(scalar::<bool>(&owner, recorded, &[&last]).await);
+    let requests = gateway.embedding_requests();
+    assert_eq!(requests[0].body["model"], "previous");
+    assert!(requests[1..].iter().all(|r| r.body["model"] == "next"));
+}
+
+#[tokio::test]
+async fn search_stays_on_the_previous_model_until_the_last_indexed_row_switches() {
+    let db = support::database("search_transition");
+    let owner = orchard(&db).await;
     let gateway = Magpie::start(vec![]);
     gateway.embeddings(|text| {
         let mut vector = vec![0.0; 1024];
