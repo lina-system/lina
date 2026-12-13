@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use tokio_postgres::Row;
 
 use super::{Needs, Step, Tools, arg_str, store_err};
+use crate::memory::reembed;
 use crate::model::{self, Embed as _, EmbedFor, Embedding};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
@@ -124,51 +125,66 @@ async fn search(
     let limit = args["limit"]
         .as_i64()
         .map_or(DEFAULT_LIMIT, |n| n.clamp(1, MAX_LIMIT.into()) as i32);
-    let (vector, missing) = match embed
-        .embed(
-            &[query.to_owned()],
-            EmbedFor::Search {
-                agent: agent.clone(),
-                turn,
-            },
-        )
-        .await
-    {
-        Ok(vectors) => (Some(model::vector_text(&vectors[0])), None),
-        Err(error) => (None, Some(error.into_message())),
+    let (hits, lines, mut origins, missing) = loop {
+        let name = store
+            .shared(async |tx| reembed::active(tx, embed.model()).await)
+            .await
+            .map_err(store_err)?;
+        let embedding = embed.for_model(name);
+        let (vector, missing) = match embedding
+            .embed(
+                &[query.to_owned()],
+                EmbedFor::Search {
+                    agent: agent.clone(),
+                    turn,
+                },
+            )
+            .await
+        {
+            Ok(vectors) => (Some(model::vector_text(&vectors[0])), None),
+            Err(error) => (None, Some(error.into_message())),
+        };
+        let model = vector.is_some().then(|| embedding.model());
+        let found = store
+            .scoped(agent, async |tx| {
+                if vector.is_some()
+                    && reembed::active(tx, embed.model()).await? != embedding.model()
+                {
+                    return Ok(None);
+                }
+                let hits = tx.query(HITS, &[&terms, &vector, &model, &limit]).await?;
+                let ids: Vec<i64> = hits.iter().filter_map(line_id).collect();
+                let lines: HashMap<i64, Line> = if ids.is_empty() {
+                    HashMap::new()
+                } else {
+                    tx.query(LINES, &[&ids])
+                        .await?
+                        .iter()
+                        .map(|r| (r.get(0), Line::of(r)))
+                        .collect()
+                };
+                let uids: Vec<&str> = hits
+                    .iter()
+                    .filter(|r| quoted::external(r.get(1), r.get(3)))
+                    .filter_map(|r| r.get::<_, &str>(0).strip_prefix("msg:"))
+                    .collect();
+                let origins: HashMap<String, String> = if uids.is_empty() {
+                    HashMap::new()
+                } else {
+                    tx.query(ORIGINS, &[&uids])
+                        .await?
+                        .iter()
+                        .map(|r| (r.get(0), r.get(1)))
+                        .collect()
+                };
+                Ok(Some((hits, lines, origins)))
+            })
+            .await
+            .map_err(store_err)?;
+        if let Some((hits, lines, origins)) = found {
+            break (hits, lines, origins, missing);
+        }
     };
-    let model = vector.is_some().then(|| embed.model());
-    let (hits, lines, mut origins) = store
-        .scoped(agent, async |tx| {
-            let hits = tx.query(HITS, &[&terms, &vector, &model, &limit]).await?;
-            let ids: Vec<i64> = hits.iter().filter_map(line_id).collect();
-            let lines: HashMap<i64, Line> = if ids.is_empty() {
-                HashMap::new()
-            } else {
-                tx.query(LINES, &[&ids])
-                    .await?
-                    .iter()
-                    .map(|r| (r.get(0), Line::of(r)))
-                    .collect()
-            };
-            let uids: Vec<&str> = hits
-                .iter()
-                .filter(|r| quoted::external(r.get(1), r.get(3)))
-                .filter_map(|r| r.get::<_, &str>(0).strip_prefix("msg:"))
-                .collect();
-            let origins: HashMap<String, String> = if uids.is_empty() {
-                HashMap::new()
-            } else {
-                tx.query(ORIGINS, &[&uids])
-                    .await?
-                    .iter()
-                    .map(|r| (r.get(0), r.get(1)))
-                    .collect()
-            };
-            Ok((hits, lines, origins))
-        })
-        .await
-        .map_err(store_err)?;
     let (external, plain): (Vec<_>, Vec<_>) = hits
         .iter()
         .partition(|r| quoted::external(r.get(1), r.get(3)));

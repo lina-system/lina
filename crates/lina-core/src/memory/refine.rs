@@ -136,9 +136,7 @@ async fn pass(services: &Services) {
         drain(services, agent, &person::Person::LOOP).await;
         drain(services, agent, &extract::Extract).await;
         // Vectors run last so newly refined rows are embedded in the same pass.
-        if services.embed.asking() {
-            drain(services, agent, &embed::Vectors(&services.embed)).await;
-        }
+        drain(services, agent, &embed::Vectors(&services.embed)).await;
     }
 }
 
@@ -157,10 +155,8 @@ async fn batch(services: &Services) {
     for agent in &agents {
         drain(services, agent, &consolidate).await;
     }
-    if services.embed.asking() {
-        for agent in &agents {
-            drain(services, agent, &embed::Vectors(&services.embed)).await;
-        }
+    for agent in &agents {
+        drain(services, agent, &embed::Vectors(&services.embed)).await;
     }
     eprintln!(
         "lina-core: the nightly batch ended: promote {}; consolidate {}",

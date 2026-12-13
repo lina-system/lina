@@ -5,6 +5,7 @@ pub(crate) mod channel_notice;
 pub mod keep;
 pub mod pages;
 pub mod people;
+pub mod reembed;
 pub(crate) mod refine;
 pub(crate) mod sources;
 
