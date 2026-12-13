@@ -33,12 +33,25 @@ pub(super) fn clip(text: &str) -> String {
 struct Section {
     heading: &'static str,
     how: &'static str,
+    brief: &'static str,
     items: Vec<Item>,
 }
 
 impl Section {
+    fn omission(&self) -> String {
+        format!(
+            "{}{} omitted. {}\n",
+            self.heading,
+            self.items.len(),
+            self.brief
+        )
+    }
+
     fn render(&self, cap: usize) -> (String, Size) {
         let n = self.items.len();
+        if n == 0 {
+            return (String::new(), Size::default());
+        }
         let full: usize = self.items.iter().map(|(whole, _)| whole.len() + 1).sum();
         let notice = |lined, left_out| {
             format!(
@@ -78,9 +91,10 @@ impl Section {
             }
         }
         size.cut = full - (bytes - self.heading.len());
-        let mut out = String::new();
-        if n > 0 {
-            out.push_str(self.heading);
+        let out = if size.left_out == n {
+            self.omission()
+        } else {
+            let mut out = self.heading.to_owned();
             for line in &kept[size.left_out..] {
                 out.push_str(line);
                 out.push('\n');
@@ -88,10 +102,8 @@ impl Section {
             if size.cut > 0 {
                 out.push_str(&notice(size.lined, size.left_out));
             }
-            if out.len() > cap {
-                out.clear();
-            }
-        }
+            out
+        };
         size.bytes = out.len();
         (out, size)
     }
@@ -106,37 +118,43 @@ pub(super) fn digest(
     budget: usize,
 ) -> (String, Sizes) {
     const READ: &str = "Use plan with read set to the task number for its runs and results.";
+    const READ_TASK: &str = "plan read=<task>";
     let sections = [
         Section {
             heading: "Decided:\n",
             how: "Use open with decision:<id> or search for omitted decisions.",
+            brief: "Search.",
             items: decisions,
         },
         Section {
             heading: "Tasks:\n",
             how: READ,
+            brief: READ_TASK,
             items: tasks,
         },
         Section {
             heading: "Unverified results:\n",
             how: READ,
+            brief: READ_TASK,
             items: results,
         },
     ];
     let mut rendered =
         std::array::from_fn::<_, 3, _>(|i| sections[i].render([12, 16, 20][i] * 1024));
     let capped: usize = rendered.iter().map(|(_, s)| s.bytes).sum();
-    let mut room = budget.saturating_sub(start.len() + 1 + end.len());
+    let room = budget.saturating_sub(start.len() + 1 + end.len());
     if capped > room {
-        // Keep short sections intact and share the remaining space among the longer ones.
+        // An omitted section must still tell the session how to read it, even when the fixed text fills the budget.
         let mut order = [0, 1, 2];
-        order.sort_by_key(|&i| rendered[i].1.bytes);
+        let reserved = order.map(|i| rendered[i].1.bytes.min(sections[i].omission().len()));
+        let mut spare = room.saturating_sub(reserved.iter().sum());
+        order.sort_by_key(|&i| rendered[i].1.bytes - reserved[i]);
         for (rank, i) in order.into_iter().enumerate() {
-            let limit = room / (3 - rank);
+            let limit = reserved[i] + spare / (3 - rank);
             if rendered[i].1.bytes > limit {
                 rendered[i] = sections[i].render(limit);
             }
-            room -= rendered[i].1.bytes;
+            spare -= rendered[i].1.bytes - reserved[i];
         }
     }
     let [(d, decisions), (t, tasks), (r, results)] = rendered;
@@ -150,4 +168,68 @@ pub(super) fn digest(
         window_cut,
     };
     (text, sizes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(counts: [usize; 3], budget: usize) -> (String, Sizes) {
+        let [decisions, tasks, results] =
+            counts.map(|n| vec![("x".repeat(4096), "one line".into()); n]);
+        digest(
+            "Goal: X".into(),
+            "Limits: 0".into(),
+            decisions,
+            tasks,
+            results,
+            budget,
+        )
+    }
+
+    #[test]
+    fn a_130_byte_digest_tells_how_to_read_the_omitted_result() {
+        let (full, _) = render([0, 0, 1], usize::MAX);
+        let (text, sizes) = render([0, 0, 1], 130);
+        assert!(text.len() <= 130);
+        assert_eq!(sizes.results.left_out, 1);
+        let notice = text
+            .strip_prefix("Goal: X\n")
+            .unwrap()
+            .strip_suffix("Limits: 0")
+            .unwrap();
+        assert!(notice.contains("Unverified results:"));
+        assert!(notice.contains("1 omitted"));
+        assert!(notice.contains("plan read=<task>"));
+        assert_eq!(sizes.results.bytes, notice.len());
+        assert_eq!(sizes.results.cut, 4096 + 1);
+        assert_eq!(sizes.bytes, text.len());
+        assert_eq!(sizes.window_cut, full.len() - text.len());
+    }
+
+    #[test]
+    fn a_tight_window_keeps_a_notice_for_each_omitted_section() {
+        let (full, _) = render([2, 3, 4], usize::MAX);
+        let (text, sizes) = render([2, 3, 4], 130);
+        assert!(text.len() <= 130);
+        for (section, count, notice) in [
+            (sizes.decisions, 2, "Decided:\n2 omitted. Search.\n"),
+            (sizes.tasks, 3, "Tasks:\n3 omitted. plan read=<task>\n"),
+            (
+                sizes.results,
+                4,
+                "Unverified results:\n4 omitted. plan read=<task>\n",
+            ),
+        ] {
+            assert!(text.contains(notice), "{text}");
+            assert_eq!(
+                (section.whole, section.lined, section.left_out),
+                (0, 0, count)
+            );
+            assert_eq!(section.bytes, notice.len());
+            assert_eq!(section.cut, count * (4096 + 1));
+        }
+        assert_eq!(sizes.bytes, text.len());
+        assert_eq!(sizes.window_cut, full.len() - text.len());
+    }
 }
