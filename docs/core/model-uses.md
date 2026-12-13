@@ -1,5 +1,7 @@
 # Model choices for goal sessions
 
+> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains)
+
 An agent can use a different model and reasoning effort for goals. The goal override applies to all agents. Each agent keeps its own defaults for ordinary conversations and for notices that a goal has ended.
 
 ## Read the choices
