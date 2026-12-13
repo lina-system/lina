@@ -643,6 +643,58 @@ const drivers = {
       await waitCheck(row.waitFor({ timeout: 15_000 }), "기록 has no question with the answer");
       return (await row.innerText()).trim();
     });
+    await step("select the second file from a goal and a linked to-do, keeping each run distinct", async () => {
+      const documents = { earlier: "Earlier document", retry: "Retried document", later: "Verified document" };
+      const context = await touchContext(page, { serviceWorkers: "block", storageState: keptTokenAt(page) });
+      try {
+        const own = await context.newPage(), reads = [];
+        const { scene } = await serveScene(own, {}, (source) => {
+          const task = source.scene.rows.find((item) => item.id === "k-105").task;
+          const run = task.runs[0];
+          task.runs = [
+            { ...run, run: "earlier", state: "rejected", artifacts: ["archive/notes.md"] },
+            { ...run, run: "retry", attempt: 2, state: "rejected", artifacts: ["archive/notes.md"] },
+            { ...run, run: "later", attempt: 3, artifacts: ["summary.txt", "archive/notes.md"] },
+          ];
+        });
+        await own.route("**/goals/items?conversation=*", (route) => {
+          const id = new URL(route.request().url()).searchParams.get("conversation");
+          return route.fulfill({ json: { items: scene.rows.filter((row) => row.conversation_id === id) } });
+        });
+        await own.route("**/runs/*/artifacts/**", (route) => {
+          const address = new URL(route.request().url()).pathname;
+          reads.push(address);
+          return route.fulfill({ contentType: "application/octet-stream", body: documents[address.split("/")[4]] });
+        });
+        const title = scene.rows.find((row) => row.id === "k-105").title;
+        const headings = { later: "검증 통과", earlier: "검증 실패 · 실행 1", retry: "검증 실패 · 실행 2" };
+        for (const id of ["G3", "G3-ask"]) for (const parent of ["", "talk/ag-3/"]) {
+          for (const [run, status] of Object.entries(headings)) {
+            const before = reads.length;
+            await own.goto(`/app/#/${parent}items/${id}`);
+            const list = own.getByTestId("item-results"), group = list.getByRole("group", { name: `${title} · ${status}`, exact: true });
+            const link = group.getByRole("link", { name: "archive/notes.md" });
+            await link.waitFor();
+            check(await list.getByRole("link", { name: "archive/notes.md" }).count() === 3, "same-name result missing");
+            if (run === "later") check(await group.getByRole("link").nth(1).innerText() === "archive/notes.md", "the selected file was not second");
+            check(reads.length === before, "opened a file before selection");
+            const stem = path.join(evidenceRoot, "item-detail", `${id}-${parent ? "panel" : "direct"}-${page.viewportSize().width}`);
+            if (run === "later") await own.screenshot({ path: `${stem}-choices.png` });
+            await link.click();
+            await own.getByTestId("screen-file").getByText(documents[run], { exact: true }).waitFor();
+            check(reads.length === before + 1 && reads[before] === `/api/lina/runs/${run}/artifacts/archive/notes.md`, `unexpected result reads ${reads}`);
+            await own.screenshot({ path: `${stem}-${run}.png` });
+          }
+        }
+        await own.goto("/app/#/items/k-105");
+        const historyRuns = own.getByTestId("item-history").locator("[data-kind=run]");
+        await historyRuns.nth(2).waitFor();
+        const lines = await historyRuns.allInnerTexts();
+        check(lines.length === 3 && lines.every((line) => clock.test(line.trim())), "missing run time in history");
+        await own.screenshot({ path: path.join(evidenceRoot, "item-detail", `history-${page.viewportSize().width}.png`) });
+        return reads.join(", ");
+      } finally { await context.close(); }
+    });
   },
 
   // lina-app#514: the agent's sidebar, a stack of what the chat opened, beside the chat or as a sheet over it, and the
@@ -850,6 +902,32 @@ const drivers = {
       check(new URL(page.url()).hash === "#/nodes", "the address is " + new URL(page.url()).hash);
       if (wide) check((await page.getByTestId("nav-nodes").getAttribute("class")).includes("is-current"), "the nodes row is not current");
       return order.join(" ") + "; " + new URL(page.url()).hash;
+    });
+  },
+
+  async desk(page, step) {
+    const tree = page.getByTestId("screen-desk"), file = page.getByTestId("screen-file");
+    await step("open a PDF from the Desk inbox", async () => {
+      await openApp(page, "#/talk");
+      await page.getByTestId("nav-desk").getByRole("link").click();
+      await tree.getByRole("link", { name: "quote.pdf" }).click();
+      await file.locator("canvas").waitFor();
+      return new URL(page.url()).hash;
+    });
+    await step("follow a nested text link and close it to see its folder", async () => {
+      await openApp(page, "#/desk/studio/notes/mix/take-1.txt");
+      await file.getByText(/vocal -3 dB/).waitFor();
+      await page.getByTestId("frame-close").click();
+      await tree.getByRole("link", { name: "take-1.txt" }).waitFor();
+      return new URL(page.url()).hash;
+    });
+    await step("open a large file with no address and retry", async () => {
+      await tree.getByRole("button", { name: "media" }).click();
+      await tree.getByRole("link", { name: "session.wav" }).click();
+      await file.getByText(/파일 주소 없음/).waitFor();
+      await file.getByRole("button", { name: "다시 시도" }).click();
+      await file.getByText(/파일 주소 없음/).waitFor();
+      return text(file);
     });
   },
 
@@ -1698,7 +1776,10 @@ const drivers = {
       const [first, second, third] = [await row("c-ask-1"), await row("c-ask-2"), await row("c-ask-3")];
       check(first.todo.answer === "가족만" && second.todo.answer.startsWith("![바다](") && third.state === "waiting" && (await card("c-ask-3").getByRole("group").count()) === 1, `answers ${first.todo.answer}, ${second.todo.answer.slice(0, 12)}…, c-ask-3 ${third.state}`);
       check(one.folded && two.folded && two.text.endsWith(" · 바다"), `the cards read ${one.text} and ${two.text}`);
-      return `${one.text} / ${two.text}; c-ask-3 still open`;
+      const options = card("c-ask-3").getByRole("group").getByRole("button");
+      check(await options.count() === 2 && await options.first().isEnabled() && await options.last().isEnabled(), "the question without a recommendation lost its options");
+      check(await page.getByRole("button", { name: "나머지는 추천대로" }).count() === 0, "the bulk button remains after the answers");
+      return `${one.text} / ${two.text}. Both options on c-ask-3 stay enabled. No bulk button remains.`;
     });
   },
 
