@@ -778,3 +778,32 @@ async fn a_reclaimed_worker_replays_the_receipt_without_running_the_command_twic
     assert_eq!(rows.last().unwrap()["kind"], "end");
     assert_eq!(usage_totals(&rows, MODEL).last(), Some(&475));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_stopped_at_its_wall_time_records_the_request_it_broke_off() {
+    let steps = vec![at_once(Reply::Hold(vec!["Counting the lemons".into()]))];
+    let (h, _gate) = start("live_wall", steps).await;
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Count the lemons.",
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &["--wall", "20"]);
+    let owner = owner(&h).await;
+    wait("the request did not come", async || {
+        (asks(&h).len() == 1).then_some(())
+    })
+    .await;
+    assert!(calls_of(&owner, run).await.is_empty());
+    wait("the run did not end at its wall time", async || {
+        (!matches!(h.run_state(run).await.as_str(), "queued" | "running")).then_some(())
+    })
+    .await;
+    let rows = calls_of(&owner, run).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), (MODEL, "worker"));
+}

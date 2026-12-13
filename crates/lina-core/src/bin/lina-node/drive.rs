@@ -845,10 +845,21 @@ async fn watch(
                         session.stop().await;
                         note(&folder.log, format_args!("the worker ended: {error}"));
                         if matches!(error, engine::Failure::Stale) { return None; }
+                        if let Err(error) = session.flush(gate).await { note(&folder.log, format_args!("the worker's usage was not recorded: {error}")); }
                         return Some((failed(Cause::Exit), None));
                     }
                 },
             };
+            // The usage of a request the stop broke off is recorded before the run ends.
+            if let Err(error) = session.flush(gate).await {
+                note(
+                    &folder.log,
+                    format_args!("the worker's usage was not recorded: {error}"),
+                );
+                if matches!(error, engine::Failure::Stale) {
+                    return None;
+                }
+            }
             (result, Some(session.updates))
         }
     };

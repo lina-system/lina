@@ -86,11 +86,25 @@ fn request(content: &str) -> Value {
     })
 }
 
+/// The relay at the path docs/api/platform-node.yaml gives the operation nodeModelChat, so every test below asks the
+/// endpoint as documented, through the core's own router.
+fn documented_relay(run: &str) -> String {
+    let spec: Value =
+        serde_norway::from_str(include_str!("../../../../docs/api/platform-node.yaml")).unwrap();
+    let (path, _) = spec["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, item)| item["post"]["operationId"] == "nodeModelChat")
+        .expect("the node API documents the model relay");
+    path.replace("{run}", run)
+}
+
 async fn relay(t: &Taken, bearer: Option<&str>, run: &str, body: &Value) -> reqwest::Response {
     let mut sent = t
         .node
         .client
-        .post(format!("{}/runs/{run}/model/chat/completions", t.node.base))
+        .post(format!("{}{}", t.node.base, documented_relay(run)))
         .header("x-lina-probe", "machine-header")
         .json(body);
     if let Some(bearer) = bearer {

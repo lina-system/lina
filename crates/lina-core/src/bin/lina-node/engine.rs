@@ -159,9 +159,18 @@ impl Session {
             .and_then(Pid::from_raw)
     }
 
+    /// What the engine sends while it stops still counts: a request it breaks off reports its usage, which goes to
+    /// the activity here and to the journal in `Worker::next`, for [`Session::flush`] to post.
     pub async fn stop(&mut self) {
         self.worker.handle.stop();
-        while let Ok(Frame::Event(_)) = self.worker.next().await {}
+        while let Ok(Frame::Event(event)) = self.worker.next().await {
+            self.updates.reducer.event(&event, now());
+        }
+    }
+
+    /// Posts the usage receipts the journal still holds, while the claim holds the run.
+    pub async fn flush(&mut self, gate: Gate<'_>) -> Result<(), Failure> {
+        record(gate.core, gate.held, &mut self.worker.journal).await
     }
 
     async fn read(&self, gate: Gate<'_>, call: Call) -> Result<(), Failure> {

@@ -431,13 +431,6 @@ mod tests {
     }
 
     #[test]
-    fn the_relay_route_is_the_one_the_api_documents() {
-        let api = include_str!("../../../../../docs/api/platform-node.yaml");
-        assert!(api.contains(&format!("  {}:\n", Magpie::RELAY_ROUTE)));
-        assert!(Magpie::RELAY_ROUTE.starts_with("/runs/{run}/model/"));
-    }
-
-    #[test]
     fn a_run_has_a_most_of_open_requests_and_a_closed_one_frees_its_place() {
         let run = Uuid::new_v4();
         let first = Slot::take(run, 2).unwrap();
