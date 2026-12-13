@@ -46,7 +46,7 @@ const BRIEF: &str = concat!(
     SELECT $1, w.todo_id, w.state_at, 'brief' FROM goals.todos w WHERE w.task_id = $2 AND ",
     person_answer!()
 );
-/// The answers written again into the brief of a run taken by another node, before its claim marks them reached.
+/// The answers written again into the brief of a resumed run, before its claim marks them reached.
 const BRIEF_AGAIN: &str = concat!(
     "INSERT INTO goals.run_answers (run_id, todo_id, answered_at, via)
     SELECT $1, w.todo_id, w.state_at, 'brief' FROM goals.todos w WHERE w.task_id = $2 AND ",
@@ -117,11 +117,14 @@ pub(super) async fn queued(
     exec(tx, BRIEF, &[&run.0, &task.0]).await
 }
 
-/// The brief of a run that waited for its usage limit and is now taken by another node. That node starts a new worker
-/// with none of the notes the earlier one read, so the brief is written again with the task's answers as they are now,
-/// and those count as in the brief: each answer reaches the new worker once, whatever its tool. The versions are
-/// recorded even when the text comes out the same, as when the person gave the same words again.
-pub(super) async fn elsewhere(
+/// The brief of a run that waited for its usage limit and is claimed again. The node hands a tool its whole brief at
+/// every start, whether it starts a new session (another node, or a task folder emptied while the run waited) or
+/// continues the one before, so the brief is written again with the task's answers as they are now, and those count
+/// as in the brief: a new worker gets each answer once, and a continued one gets the answers given while it waited.
+/// The versions are recorded even when the text comes out the same, as when the person gave the same words again. The
+/// worker engine resumes from its journal without its brief, so its runs are not claimed here and an answer given
+/// while one waits stays unread.
+pub(super) async fn resumed(
     tx: &Transaction<'_>,
     run: RunId,
     task: TaskId,

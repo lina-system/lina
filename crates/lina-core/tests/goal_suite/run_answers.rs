@@ -11,6 +11,8 @@ use crate::common::*;
 const QUESTION: &str = "Which city should the vendors deliver to?";
 const ANSWER: &str = "Deliver to Berlin, not Paris.";
 const NEW_ANSWER: &str = "Deliver to Munich instead.";
+const LATER_QUESTION: &str = "Which day suits the delivery?";
+const LATER_ANSWER: &str = "Thursday morning.";
 const DONE: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: notes.md";
 const NOTES: &[u8] = b"five vendors\n";
 
@@ -383,5 +385,36 @@ async fn the_same_words_given_again_while_the_run_waits_count_as_in_the_brief_wr
     assert_eq!(other.notes(&resumed).await, Vec::<Value>::new());
 
     ends_done(&other, &resumed, &[]).await;
+    reaches(&g.store, g.task, first.run, "proven").await;
+}
+
+#[tokio::test]
+async fn a_run_claimed_again_on_its_own_node_after_its_usage_limit_gets_every_answer_in_its_brief()
+{
+    let g = goal_box("answers_resumed_here", Vec::new()).await;
+    let first = g.runner.take().await;
+    person_answers(&g).await;
+    let handed = g.runner.notes(&first).await;
+    assert_eq!(handed.len(), 1);
+    waits_at_limit(&g, &first, &[receipt(&handed[0])]).await;
+
+    // While the run waits, the person answers another question of the task. The node may continue the worker's
+    // session or, its task folder emptied, start a new one: either way the tool is given the brief again.
+    let new = NewTodo {
+        task: Some(g.task),
+        ..new_todo(Some(g.goal), LATER_QUESTION)
+    };
+    let later = open_todo(&g.store, "alpha", new).await;
+    answer_item(&g.core, later.0, LATER_ANSWER).await;
+    let resumed = g.runner.take().await;
+    assert_eq!(resumed.run, first.run);
+    for words in [ANSWER, LATER_ANSWER] {
+        assert_eq!(resumed.brief.matches(words).count(), 1, "{}", resumed.brief);
+    }
+    let brief = ("brief".to_owned(), true, true);
+    assert_eq!(record(&g.store, first.run).await, [brief.clone(), brief]);
+    assert_eq!(g.runner.notes(&resumed).await, Vec::<Value>::new());
+
+    ends_done(&g.runner, &resumed, &[]).await;
     reaches(&g.store, g.task, first.run, "proven").await;
 }

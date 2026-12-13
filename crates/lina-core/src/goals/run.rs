@@ -84,7 +84,7 @@ fn claim_sql() -> &'static str {
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
         task.skills, task.secrets, r.gpu, r.branch_n,
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
-        r.pin IS NOT NULL AND r.pin <> $1"
+        r.pin IS NOT NULL AND r.tool IS DISTINCT FROM 'lina-engine'"
         )
     });
     SQL.as_str()
@@ -757,9 +757,9 @@ async fn granted(
     let Some(row) = row else { return Ok(None) };
     let (run, task) = (RunId(row.get(0)), TaskId(row.get(2)));
     let write = write_grant::take(tx, task.0, run.0, machine.0).await?;
-    // A run that waited for its usage limit and is taken by another node starts a new worker (lina#1058).
+    // A run that waited for its usage limit is given its brief again, on whichever node (lina#1058).
     let brief = if row.get::<_, bool>(13) {
-        super::answers::elsewhere(tx, run, task, row.get(3)).await?
+        super::answers::resumed(tx, run, task, row.get(3)).await?
     } else {
         row.get(3)
     };
