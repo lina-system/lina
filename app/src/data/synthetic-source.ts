@@ -1,4 +1,4 @@
-import { type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import type { Lookup } from "./desk-versions";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
@@ -786,6 +786,26 @@ export class SyntheticSource implements Source {
     this.changed(work("machine", name));
     setTimeout(() => this.nodeJoins(name), NODE_JOIN_MS);
     return okData({ name, code: NODE_INVITE_CODE, expires_in: NODE_INVITE_S });
+  }
+  async updateNode(name: string, change: NodeUpdate): Promise<WriteResult<NodeDetails>> {
+    if (!this.scene.settings.writable) return fail(403, "this is written only from the owner's devices", "not_owner_device");
+    const nodes = this.scene.devices.nodes, node = nodes.find((e) => e.name === name), next = "name" in change ? change.name.trim() : undefined;
+    if (next !== undefined && (next.length < 1 || [...next].length > 64)) return fail(400, "name must be 1 to 64 characters", "invalid_name");
+    if (!node) return fail(404, "no node has this name", "node_not_found");
+    if (change.keeper !== undefined && !this.scene.agents.agents.some((e) => e.id === change.keeper)) return fail(400, "no agent has this keeper ID", "invalid_keeper");
+    if (next !== undefined && next !== name && nodes.some((e) => e.name === next)) return fail(409, "a node already has this name", "node_exists");
+    Object.assign(node, { name: next ?? node.name, keeper: change.keeper ?? node.keeper });
+    this.changed(work("machine", node.name));
+    return okData({ name: node.name, keeper: node.keeper });
+  }
+  async removeNode(name: string, renew: boolean): Promise<WriteResult<NodeChange>> {
+    if (!this.scene.settings.writable) return fail(403, "this is written only from the owner's devices", "not_owner_device");
+    const nodes = this.scene.devices.nodes, at = nodes.findIndex((e) => e.name === name);
+    if (at < 0) return fail(404, "no node has this name", "node_not_found");
+    const node = nodes[at], recovered_runs = node.running;
+    if (renew) { Object.assign(node, { joined: false, running: 0 }); setTimeout(() => this.nodeJoins(node.name), NODE_JOIN_MS); } else nodes.splice(at, 1);
+    this.changed(work("machine", name));
+    return okData(renew ? { action: "renewed", recovered_runs, invite: { name, code: NODE_INVITE_CODE, expires_in: NODE_INVITE_S } } : { action: "removed", recovered_runs });
   }
   nodeJoins(name: string): void {
     const node = this.scene.devices.nodes.find((e) => e.name === name);

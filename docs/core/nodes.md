@@ -103,7 +103,7 @@ Today `lina-node` runs external tools directly on the host. The node initiates e
      ```sh
      lina-core node invite <name> --keeper <agent> --core <url>
      ```
-   Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name that has joined is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
+   Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name in use by a joined node is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
 2. On the work machine, join and start the daemon:
    ```sh
    lina-node join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
@@ -117,6 +117,44 @@ Every `POST /api/lina/node/poll` reports:
 - `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` probed on macOS), `gpus` (`nvidia-smi` or Apple silicon index 0), `gpu_slots`, `unconfined`, `user_setup`, `hostname` (the name the machine gives itself). Changes update `public.nodes.facts` and emit a `machine` event.
 - `free_gpus`: GPU indexes with no active batch run or lingering process group.
 - `failing`: installed tools failing self-proof (`kind`, `exit_code`, `tail`, `since`). Missing binaries or exit `126`/`127` are omitted from both `tools` and `failing`.
+
+## Changing a node's name or keeper
+
+Run `lina-core node set <name> [--name <new-name>] [--keeper <agent>]` on the server. From the owner's device, send `PATCH /api/lina/nodes/{name}` with `{"name":"desk","keeper":"alpha"}`. Supply either field or both. Both interfaces return the final `name` and `keeper`. In the app, the node's page (`#/settings/device/<name>`, opened from the nodes screen) edits both and moves to the new name's address. The node keeps its ID, token and running work. Past runs refer to that same ID and show the new name.
+
+The core trims the new name and accepts 1 to 64 characters. The keeper must be an existing agent. The route returns `400 invalid_keeper` for an unknown agent, `403 not_owner_device` for other devices, `404 node_not_found` for an unknown or removed node and `409 node_exists` for a name another active node uses. A pending invite also reserves its name.
+
+## Removing a node or replacing its token
+
+Run `lina-core node remove <name>` on the server or send `POST /api/lina/nodes/{name}/remove` with `{}` from the owner's device. This clears the token and any unused join code. The node leaves `GET /nodes`. Its name stays on past runs. Both the command and the route return JSON with `action` set to `removed` and `recovered_runs` set to the number of active runs the core marked as lost.
+
+After removal, invite the same name again with `lina-core node invite <name> --keeper <agent> --core <url>` or `POST /api/lina/nodes/invites`. The new node gets a fresh `node_id`. Past runs and write grants stay with the removed node and its original name. The migration strips temporary `~removed-` suffixes from removed names with a nonempty prefix.
+
+To replace an exposed token, run `lina-core node renew <name>` or send `{"renew":true}` to the same route. The response has `action` set to `renewed`, `recovered_runs`, and an `invite` with `name`, `code`, and `expires_in` in seconds. The code works once for ten minutes. Run `lina-node join <url> <code>` on the work machine. Until then, `GET /nodes` shows `joined: false`. Rejoining sets `joined: true` on the same node and keeps its keeper, last poll time and run history.
+
+Both actions reject the old token on its next request with `401`. The core cancels each running claim with cause `lost` and queues one replacement under the same rules as for a silent node, without waiting for the lease to expire. It records a `node_revoked` decision for each replacement and publishes the `goals` change event of kind `machine`. The route returns `403 not_owner_device` for other devices and `404 node_not_found` for an unknown or removed node.
+
+In the app, the node's page offers both actions. Each asks for the node's name before it sends. A renewal shows the new join command in the join sheet.
+
+## Proving a node
+
+A probe shows that one joined node can take work, use its working folder and report back, without a goal, a conversation or a model ([Proof of a capability](machines.md#proof-of-a-capability)). Run `lina-core node probe <name>` on the server or send `POST /api/lina/nodes/{name}/probe` from the owner's device.
+
+1. The core opens one probe for the node and pins the tools the node last reported as working. Asking again while a probe is open waits for the same probe.
+2. On its next poll the node receives `probe` with the probe ID and the pinned tools. The core gives each probe once and to that node only. The probe takes no slot and does not touch runs.
+3. The node checks the version of each pinned tool. Then it writes a file under `probes/<probe>/` in its folder, reads the file back and removes the folder. It reports `passed`, a `reason` code when the probe failed and `elapsed_ms` to `POST /api/lina/node/probes/{probe}/end`.
+4. A pass sets the node's `provenAt` in `GET /nodes`. A failed or timed-out probe sets `provenAt` to null. Neither changes the node's runs or token.
+
+The command waits 90 seconds and the route waits one lease. Both return JSON with `result` set to `passed` (with `elapsed_ms` and `proven_at` in Unix seconds), `failed` (with `reason` and `elapsed_ms`) or `timed_out`. The command exits with an error unless the probe passed. A report after the deadline gets `409 stale_probe` and does not count. A probe nobody waits for still ends at its deadline: from then on `GET /nodes` shows `provenAt` as null, and the node's next poll records the probe as timed out.
+
+| Reason | Meaning |
+| --- | --- |
+| `missing:<tool>` | The node does not have a pinned tool configured. |
+| `version:<tool>` | The tool's version command failed. |
+| `scratch_write`, `scratch_read`, `scratch_cleanup` | The node could not write the file, read the same bytes back, or remove the folder. |
+| `timeout` | The node's checks did not finish within 30 seconds. |
+
+The route returns `403 not_owner_device` for other devices, `404 node_not_found` for an unknown or removed node and `409 node_not_joined` for a node that has not joined.
 
 ## Sending run activity
 
@@ -134,11 +172,21 @@ Mask sensitive values before sending rows. Omit raw frames. Send `null` for the 
 
 A tool that fails its proof (after a vendor update or any other change) moves from `tools` to `failing` on the poll that reports it. The node takes no new run on that tool, and the tool stays out of `tools` until a later proof passes. Runs already going on the tool end as they would, and runs that need other tools go on. The failure shows in `GET /nodes` under the node's `runners` (`state: failing`, with `kind`, `exitCode`, `tail` and `since`), which is what the nodes screen shows. It opens no to-do and no card, and the core asks the person nothing; the only word to the person is one line in the notices when a tool that worked stops working. The core does not roll the tool back: the vendor's updater owns the version.
 
+## Worker package
+
+For a `lina-engine` run, the poll reply includes `worker`. The core selects one version of the kit by task kind. The brief gives the purpose, completion conditions, evidence, permitted outward steps, repository and base. The worker chooses its method. The prompt asks it to name every check it skipped.
+
+For a non-code task the core adds `technical-writing` and `principle-prove-it-works` when installed. An explicitly requested skill must be present.
+
+The node places the kit next to `work/` under `skills-<version>/`. It keeps sibling links valid and refuses a skill that would conflict with `skills/<name>` in the checkout. The prompt lists full paths to `SKILL.md` and includes the working folder, UTC date and the checkout's root `AGENTS.md` when present. The machine user's home supplies no instructions or tools.
+
+`POST /runs/{run}/read` takes the claim, tool name and arguments. `lina_recall` searches records available to the goal's agent. `lina_open` reads a hit by reference. The lead and its subagents get these tools and the same skill list. The core checks the node and claim before and after each read. The node must stop the run on `409 stale_claim`.
+
 ## Placement, skills, and secrets
 
 - **Placement.** `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task needs (`goals.node_has`) and `free_gpus` (smallest fitting GPU for `gpu_memory` runs, requiring at least one free slot and deducting `gpu_slots`).
 - **Work-kit skills.** Missing skills or a changed `LINA_HOME/skills` digest re-sync on poll. Skills render into `.lina-node`-marked `lina-<name>` folders inside the tool's skills directory; conflicts with tracked directories abort setup.
-- **The code kit.** `goals::kit::code` gives a `code` run every skill in `LINA_HOME/skills` except the lists in `library/kits/code/manifest.yaml`, whatever the goal agent's role and whether or not a skill carries `disable-model-invocation`. `arena`, `swarm` and `interrogate` come only when the task names them; a skill meant for a machine's human user is refused even when named. The worker prompt carries `follow-playbook` and then the kit's adapter page (`library/kits/code/adapter.md`), which wins where they differ: a question ends the run as `blocked`, an outward step runs only when the brief allows it, and the run ends with the `RESULT.md` memo.
+- **The code kit.** `goals::kit::code` gives a `code` run every skill in `LINA_HOME/skills` except the lists in `library/kits/code/manifest.yaml` and the entry skills of the other kits in `library/kits`, whatever the goal agent's role and whether or not a skill carries `disable-model-invocation`. `arena`, `swarm` and `interrogate` come only when the task names them; a skill meant for a machine's human user is refused even when named. The worker prompt carries `follow-playbook` and then the kit's adapter page (`library/kits/code/adapter.md`), which wins where they differ: a question ends the run as `blocked`, an outward step runs only when the brief allows it, and the run ends with the `RESULT.md` memo.
 - **Upstream artifacts.** `after` task files mount read-only under `work/after/<task>/<name>`.
 - **Secrets and pre-egress scan.** Task `secrets` resolve at claim (20s timeout outside DB lock), write `permissions.secret_uses`, arrive base64-encoded in `Given.secrets`, and inject as env vars only: a task that asks for a value as a file does not start, and no value is written to a file ([secrets.md](secrets.md#worker-runs-and-current-limits)). `tasks/<id>/secrets/` folders left by older nodes are removed on startup. `lina-node` masks `log.txt` as `[secret <ENV>]` and scans outgoing `git rev-list` commits/trees/blobs (`core.hooksPath=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged uploads before transfer. Any match aborts the run as `unverified` (`cause: secrets: ...`) with zero data sent ([secrets.md](secrets.md#worker-runs-and-current-limits)).
 
@@ -172,3 +220,9 @@ The worker engine opens in the task's `work` folder. A run gets its own home and
 The run journal records session lines and replacements, with the same lifetime as the task folder. A line that contains a known secret fails before the write. The journal also keeps the request ID of each unacknowledged usage report. Delivery retries keep the same ID, even after a restart. Two separate calls with the same time and token counts get different IDs.
 
 When the node receives a stop, it sends a `stop` frame. It waits for the engine to settle or reach its deadline and reaps the process group before it reports the end.
+
+## Parts of a worker run, by kind of work
+
+A lead can assign a part to a worker by naming its kind in a task item. The code kit supplies the `code` agent. `goals::assign::agents` supplies `research` and `browser` from `library/workers/`. Given a set of routes, `assign::bind` adds each kind's model and optional fallback and appends the shared result format once. `assign::models` lists the model IDs the session must offer.
+
+The lead checks the result and proof against the task's acceptance criteria. A failed check or low confidence allows one more attempt on the lead's model. See [Parts](engine.md#parts) for the separate rule for an unavailable model. Connecting the model selection table, receiving activity in the core (#111), and adding code cell guidance (#163) remain part of #166.

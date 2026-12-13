@@ -1,14 +1,16 @@
 //! `lina-node`: polls the core, drives runs in task folders, renews leases, and reports outcomes.
 
+mod check;
 mod disk;
 mod drive;
 mod fetch;
 mod folder;
 mod preview;
+mod probe;
 pub mod protocol;
 mod seal;
 mod secrets;
-mod skills;
+pub mod skills;
 mod upkeep;
 
 use std::collections::HashMap;
@@ -33,7 +35,7 @@ use uuid::Uuid;
 use disk::Full;
 use drive::Limits;
 use fetch::FetchError;
-use protocol::{CallError, Core, Failing, Given, Held};
+use protocol::{CallError, Core, Failing, Given, Held, Probe};
 use upkeep::{Every, Kept, Note};
 
 const USAGE: &str = "\
@@ -55,6 +57,7 @@ const DEFAULT_EVERY: Every = Every {
 };
 const DEFAULT_ROOM: u32 = 2;
 pub(crate) const PAUSE: Duration = Duration::from_secs(5);
+const PROBE_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -302,7 +305,40 @@ impl Runner {
         if let Some(given) = answer.run {
             self.start(given);
         }
+        if let Some(given) = answer.probe {
+            self.run_probe(given);
+        }
         Duration::try_from_secs_f64(answer.lease / 3.0).unwrap_or(PAUSE)
+    }
+
+    /// Runs a probe beside the runs: it takes no slot and touches no `held`, so it never delays a run.
+    fn run_probe(&self, given: Probe) {
+        let pinned: Vec<(String, Option<PathBuf>)> = given
+            .tools
+            .into_iter()
+            .map(|name| {
+                let binary = self
+                    .tools
+                    .iter()
+                    .find(|k| k.tool.name == name)
+                    .map(|k| k.binary.clone());
+                (name, binary)
+            })
+            .collect();
+        let (folder, core, probe) = (self.folder.clone(), Arc::clone(&self.core), given.probe);
+        tokio::spawn(async move {
+            let report = probe::run(&folder, probe, &pinned).await;
+            for attempt in 1..=PROBE_ATTEMPTS {
+                match core.probe_end(probe, &report).await {
+                    Ok(()) => return,
+                    Err(e) => eprintln!("lina-node: probe {probe}: {e}"),
+                }
+                if attempt < PROBE_ATTEMPTS {
+                    tokio::time::sleep(PAUSE).await;
+                }
+            }
+        });
+        eprintln!("lina-node: took probe {}", given.probe);
     }
 
     fn start(&mut self, given: Given) {
@@ -340,6 +376,7 @@ impl Runner {
             }
             let ties = drive::Ties {
                 led: &led,
+                reported: &reported,
                 notes: noted,
             };
             let Some(report) =
@@ -352,8 +389,8 @@ impl Runner {
                 loop {
                     tokio::select! {
                         _ = &mut stopped => return,
-                        res = core.end(held, &report) => match res {
-                            Ok(()) => break,
+                        res = core.end(held, &report, false) => match res {
+                            Ok(_) => break,
                             Err(e) => eprintln!("lina-node: run {}: {e}", held.run),
                         },
                     }

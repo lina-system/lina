@@ -35,8 +35,29 @@ paths:
   /nodes/invites:
     post:
       operationId: inviteNode
+      description: Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists.
       requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 64}}}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}:
+    patch:
+      operationId: updateNode
+      description: Only the owner's device can change a node's name or keeper. The node keeps its ID, token and runs. An unknown keeper returns 400 invalid_keeper, a missing or removed node returns 404 node_not_found, and a name in use returns 409 node_exists.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NodeUpdate'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeDetails'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/remove:
+    post:
+      operationId: removeNode
+      description: Only the owner's device can revoke a node token. Set renew to true to issue a new single-use join code for the same node. Other devices receive 403 not_owner_device. An unknown or removed node returns 404 node_not_found.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, properties: {renew: {type: boolean, default: false}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeChange'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/probe:
+    post:
+      operationId: probeNode
+      description: Only the owner's device can probe a node. The node runs one pinned check on its next poll, with no conversation and no model, and the call waits up to one lease for its report. A pass sets the node's provenAt; a failed or timed-out probe clears it and leaves the node's runs and token as they were. Other devices receive 403 not_owner_device. An unknown or removed node returns 404 node_not_found, and a node that has not joined returns 409 node_not_joined.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeProbe'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /nodes/{name}/restart:
     post:
       operationId: restartDeviceService
@@ -175,7 +196,7 @@ components:
     RecordNode:
       type: object
       additionalProperties: false
-      required: [name, keeper, joined, seenAt, cap, running, tools, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus]
+      required: [name, keeper, joined, seenAt, cap, running, tools, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus, provenAt]
       properties:
         name: {type: string}
         keeper: {type: string}
@@ -193,7 +214,64 @@ components:
         unconfined: {type: array, items: {type: string}}
         userSetup: {type: array, items: {type: string}}
         gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, busy: {type: boolean}}}}
+        provenAt: {type: integer, nullable: true, description: 'Unix seconds of the last passing probe. A failed or timed-out probe sets it to null.'}
     NodeInvite: {type: object, additionalProperties: false, required: [name, code, expires_in], properties: {name: {type: string}, code: {type: string}, expires_in: {type: integer, minimum: 1}}}
+    NodeUpdate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [name]
+          properties:
+            name: {type: string, minLength: 1, maxLength: 64}
+            keeper: {type: string, minLength: 1}
+        - type: object
+          additionalProperties: false
+          required: [keeper]
+          properties:
+            keeper: {type: string, minLength: 1}
+    NodeDetails:
+      type: object
+      additionalProperties: false
+      required: [name, keeper]
+      properties:
+        name: {type: string}
+        keeper: {type: string}
+    NodeProbe:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [result, elapsed_ms, proven_at]
+          properties:
+            result: {type: string, enum: [passed]}
+            elapsed_ms: {type: integer, minimum: 0}
+            proven_at: {type: integer, nullable: true}
+        - type: object
+          additionalProperties: false
+          required: [result, reason, elapsed_ms]
+          properties:
+            result: {type: string, enum: [failed]}
+            reason: {type: string, description: 'missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout.'}
+            elapsed_ms: {type: integer, minimum: 0}
+        - type: object
+          additionalProperties: false
+          required: [result]
+          properties:
+            result: {type: string, enum: [timed_out]}
+    NodeChange:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [action, recovered_runs]
+          properties:
+            action: {type: string, enum: [removed]}
+            recovered_runs: {type: integer, minimum: 0}
+        - type: object
+          additionalProperties: false
+          required: [action, recovered_runs, invite]
+          properties:
+            action: {type: string, enum: [renewed]}
+            recovered_runs: {type: integer, minimum: 0}
+            invite: {$ref: '#/components/schemas/NodeInvite'}
     DeviceAsk: {type: object, additionalProperties: false, required: [ok, device, action, state], properties: {ok: {type: boolean}, device: {type: string}, action: {type: string, enum: [restart, sign-in]}, state: {type: string, enum: [started]}}}
     QuotaWindow: {type: object, required: [key, percent, left, resetAt, ratePerHour, warn], properties: {key: {type: string}, percent: {type: number}, left: {type: number}, resetAt: {type: number, nullable: true}, ratePerHour: {type: number, nullable: true}, warn: {type: boolean}}}
     QuotaAccount:

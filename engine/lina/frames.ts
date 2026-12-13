@@ -55,11 +55,16 @@ export interface SubagentLimits {
 	turn_requests: number;
 	models?: Partial<Record<"S" | "M" | "L", { model: string; reasoning_effort: Effort }>>;
 }
-/** An agent the core gives for `task` to offer: its prompt is the role text of the subagent's block. */
+export interface AgentRoute {
+	model: string;
+	fallback?: string;
+}
+/** The role text for an agent the core offers through task. */
 export interface AgentSpec {
 	name: string;
 	description: string;
 	prompt: string;
+	route?: AgentRoute;
 }
 
 export interface OpenFrame {
@@ -79,7 +84,9 @@ export interface OpenFrame {
 	subagents: SubagentLimits;
 	agents: AgentSpec[];
 	round_limit?: number;
+	worker_activity: boolean;
 }
+export type RetryReason = "unavailable" | "check_failed" | "low_confidence";
 
 export interface SayFrame {
 	type: "say";
@@ -199,6 +206,10 @@ export type EngineFrame =
 	| ReadFrame
 	/** What the model has written so far of the title and the line of the `report` call `call`, never its body: the first is blank, each later one follows a change. */
 	| { type: "report_card"; call: string; previous_call?: string; title: string; line: string }
+	/** A subagent at its start and at its end. `model` is the id the engine asks, never one a reply named. `tokens` is its input and output so far. */
+	| { type: "subagent"; id: string; agent: string; state: "start" | "end" | "failed"; model: string; tokens: number }
+	/** Sent before the first request to `to`. */
+	| { type: "retry"; id: string; from: string; to: string; reason: RetryReason }
 	| { type: "held" }
 	| ({ type: "settled"; says: number } & Ending)
 	| { type: "error"; name: ErrorName; message: string };
@@ -281,7 +292,20 @@ function parseSubagents(open: JsonObject, models: ModelSpec[]): SubagentLimits {
 	return result;
 }
 
-function parseAgents(open: JsonObject): AgentSpec[] {
+function parseRoute(agent: JsonObject, models: ReadonlySet<string>): AgentRoute | undefined {
+	const route = opt(agent, "route", isObject, "an object", 'in "agents", ');
+	if (route === undefined) return undefined;
+	const f = { ...route, type: "open" },
+		p = 'in the "route" of an agent, ';
+	const model = req(f, "model", isString, "a string", p),
+		fallback = opt(f, "fallback", isString, "a string", p);
+	for (const id of [model, fallback])
+		if (id !== undefined && (!id || !models.has(id))) throw malformed("open", `${p}"${id}" is not in "models"`);
+	if (fallback === model) throw malformed("open", `${p}"fallback" is its own "model"`);
+	return { model, ...(fallback !== undefined && { fallback }) };
+}
+
+function parseAgents(open: JsonObject, models: ReadonlySet<string>): AgentSpec[] {
 	const names = new Set<string>();
 	return req(open, "agents", isObjList, "a list of objects").map(entry => {
 		const f = { ...entry, type: "open" },
@@ -289,10 +313,12 @@ function parseAgents(open: JsonObject): AgentSpec[] {
 		const name = req(f, "name", isString, "a string", p);
 		if (names.has(name)) throw malformed("open", `two agents are named "${name}"`);
 		names.add(name);
+		const route = parseRoute(f, models);
 		return {
 			name,
 			description: req(f, "description", isString, "a string", p),
 			prompt: req(f, "prompt", isString, "a string", p),
+			...(route && { route }),
 		};
 	});
 }
@@ -393,7 +419,8 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		env: { ...opt(frame, "env", isStringMap, "an object of strings") },
 		ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
 		subagents: parseSubagents(frame, models),
-		agents: parseAgents(frame),
+		agents: parseAgents(frame, new Set(models.map(m => m.id))),
+		worker_activity: opt(frame, "worker_activity", isBool, "a boolean") ?? false,
 		...(round_limit !== undefined && { round_limit }),
 	};
 }

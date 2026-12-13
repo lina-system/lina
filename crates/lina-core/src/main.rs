@@ -60,9 +60,14 @@ const USAGE: &str = "usage: lina-core --version
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
        lina-core node invite <name> --keeper <agent> --core <url>
+       lina-core node set <name> [--name <new-name>] [--keeper <agent>]
+       lina-core node remove <name>
+       lina-core node renew <name>
+       lina-core node probe <name>
        lina-core secrets check --secrets <vault>
        lina-core goal receipt <goal-id>
        lina-core turn failure <turn-id>
+       lina-core reembed
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
@@ -97,6 +102,14 @@ enum Error {
     NoFailedTurn(String),
     #[error("a node named {0} has already joined")]
     NodeJoined(String),
+    #[error("no node named {0}")]
+    NodeNotFound(String),
+    #[error(transparent)]
+    NodeUpdate(#[from] nodes::UpdateError),
+    #[error(transparent)]
+    NodeProbe(#[from] nodes::ProbeError),
+    #[error("the probe of {0} did not pass")]
+    NodeUnproven(String),
     #[error("{0} must be set")]
     Unset(&'static str),
     #[error("{0}")]
@@ -416,6 +429,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         Store::connect(&dsn, 8).await?,
         OwnerStore::connect(owner_config()?, 2).await?,
     );
+    let model = {
+        let client = owner_store.client().await?;
+        lina_core::memory::reembed::serving(&client, model).await?
+    };
     // Probe before printing listening so tests and the embed refiner do not race the first request, and once the
     // store is open, which keeps the probe's row.
     model.probe_embedding(&store).await;
@@ -688,6 +705,47 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+async fn machine_set(name: &str, flags: &[&str]) -> Result<(), Error> {
+    if flags.is_empty() {
+        return Err(Error::Usage);
+    }
+    let (mut new_name, mut keeper) = (None, None);
+    parse_pairs(flags, |flag, value| {
+        match flag {
+            "--name" if new_name.is_none() => new_name = Some(value),
+            "--keeper" if keeper.is_none() => keeper = Some(AgentId::new(value)),
+            _ => return Err(Error::Usage),
+        }
+        Ok(())
+    })?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let updated = store
+        .shared(async |tx| nodes::machine_update(tx, name, new_name, keeper.as_ref()).await)
+        .await??;
+    println!("{}", serde_json::json!(updated));
+    Ok(())
+}
+
+async fn machine_remove(name: &str, renew: bool) -> Result<(), Error> {
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let change = store
+        .shared(async |tx| nodes::machine_remove(tx, name, renew).await)
+        .await?
+        .ok_or_else(|| Error::NodeNotFound(name.to_owned()))?;
+    println!("{}", serde_json::json!(change));
+    Ok(())
+}
+
+async fn machine_probe(name: &str) -> Result<(), Error> {
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let outcome = nodes::probe(&store, name, nodes::PROBE_WAIT).await??;
+    println!("{}", serde_json::json!(outcome));
+    if !matches!(outcome, nodes::ProbeOutcome::Passed { .. }) {
+        return Err(Error::NodeUnproven(name.to_owned()));
+    }
+    Ok(())
+}
+
 async fn routine_set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Error> {
     let mut change = RoutineChange::default();
     parse_pairs(flags, |flag, value| {
@@ -747,6 +805,10 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["data", "read-back", flags @ ..] => read_back::run(flags).await,
         ["data", "report", file, flags @ ..] => data_report::run(file, flags).await,
         ["node", "invite", name, flags @ ..] => machine_invite(name, flags).await,
+        ["node", "set", name, flags @ ..] => machine_set(name, flags).await,
+        ["node", "remove", name] => machine_remove(name, false).await,
+        ["node", "renew", name] => machine_remove(name, true).await,
+        ["node", "probe", name] => machine_probe(name).await,
         ["migrate"] => migrate_run(&mut owner_client().await?).await,
         ["agent", "list"] => Ok(agent::list(&owner_client().await?, &levels().await).await?),
         ["agent", "set", id, flags @ ..] => {
@@ -803,6 +865,13 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(people::answer(&mut owner_store().await?, pair, answer).await?)
         }
         ["roster", "split", c, a] => Ok(people::split(&mut owner_store().await?, c, a).await?),
+        ["reembed"] => {
+            let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+            let model = magpie()?.recording(store.clone());
+            lina_core::memory::reembed::run(&mut owner_client().await?, &store, &model.embedding())
+                .await
+                .map_err(|error| Error::Storage(error.to_string()))
+        }
         ["routine", "set", agent, name, flags @ ..] => routine_set(agent, name, flags).await,
         ["secrets", "check", flags @ ..] => secrets_check(flags).await,
         ["serve", flags @ ..] => serve(flags).await,

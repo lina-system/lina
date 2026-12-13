@@ -719,6 +719,58 @@ fn subagent(r: &Request) -> bool {
 }
 
 #[tokio::test]
+async fn parts_use_the_bound_model_and_return_to_the_lead_without_activity_frames() {
+    use lina_core::goals::assign::{self, Kind, Routes};
+    use lina_core::wire::frame::{Route, Verdict};
+
+    let task = json!({"context": "Check the build.", "tasks": [
+        {"name": "Notes", "agent": "research", "task": "Check the notes.", "solutionSpace": "one look"}
+    ]});
+    let magpie = Magpie::start(vec![
+        call_reply("call-task", "task", task),
+        stream_ok("done: checked\nproof: notes\nconfidence: high, checked the notes"),
+        stream_ok("Done."),
+    ]);
+    let mut lead = open(&magpie);
+    lead.models.push(Model {
+        id: "research-model".into(),
+        ..lead.models[0].clone()
+    });
+    lead.agents = assign::agents();
+    let routes =
+        Routes::default().with(Kind::Research, Route::new("research-model", None).unwrap());
+    assign::bind(&mut lead.agents, &routes);
+    let (handle, mut reports) = start(lead, vec![], launch("parts")).unwrap();
+    handle.say("Check the build.", When::Now, None);
+    loop {
+        match event(&mut reports).await {
+            Event::Ask(ask) => {
+                assert_eq!(ask.tool, "task");
+                handle.verdict(ask.id, Verdict::Allow, None);
+            }
+            Event::Settled { outcome, .. } => {
+                assert_eq!(outcome, Outcome::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let requests = magpie.requests();
+    let models: Vec<_> = requests
+        .iter()
+        .map(|r| r.body["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(models, ["scripted", "research-model", "scripted"]);
+    assert!(
+        tool_results(&requests[2])
+            .iter()
+            .any(|s| s.contains("proof: notes"))
+    );
+    drop(handle);
+    assert_eq!(finish(&mut reports).await.1, "closed");
+}
+
+#[tokio::test]
 async fn a_subagents_hardline_command_is_blocked_with_the_cores_reason() {
     let mkfs = json!({"command": "mkfs.linanone /no-such-device"});
     let m = Magpie::answering(move |req| {

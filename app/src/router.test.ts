@@ -59,6 +59,11 @@ describe("router parsing, work-only remapping, motion, base/chatSide and side st
     for (const s of hidden) { expect(parse(s, true)).toEqual({ name: "todos" }); expect(isHiddenInWork(parse(s, false).name)).toBe(true); }
     expect([parse("#/", true), parse("#/goals/G1", true), parse("#/items/T4", true)]).toEqual([{ name: "todos" }, { name: "goal", id: "G1" }, { name: "item", id: "T4" }]);
   });
+  test("a node's address keeps every slash of its name, leading, trailing and doubled", () => {
+    const names = ["node/", "/node", "a//b", "lab/desk"];
+    expect(names.map((n) => parse(href({ name: "setting", page: `device/${n}` })))).toEqual(names.map((n) => ({ name: "setting", page: `device/${n}` })));
+    expect(href({ name: "setting", page: "device/node/" })).toBe("#/settings/device/node%2F");
+  });
 
   test("directionOf, stack motion ordering, stale-swap cancellation, baseOf and chatSideOf", async () => {
     expect([directionOf(["#/"], ["#/", "#/running"]), directionOf(["#/", "#/running", "#/cards/k-101"], ["#/", "#/running"]), directionOf(["#/items/T4"], ["#/inbox"])]).toEqual(["push", "pop", "none"]);

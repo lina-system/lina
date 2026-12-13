@@ -139,3 +139,165 @@ async fn only_the_owners_device_presses_the_button_with_a_name_and_an_agent_to_k
     eq! { (status, &refused["error"]["code"]), (409, &json!("no_keeper")) };
     eq! { bare.nodes().await.len(), 0 };
 }
+
+#[tokio::test]
+async fn only_the_owner_can_revoke_a_node_or_replace_an_unused_code() {
+    let s = Served::start("node_revoke", true).await;
+    let change = async |from: Option<&str>, body: Value| {
+        api_json(
+            &s.core,
+            Method::POST,
+            "/nodes/box/remove",
+            from,
+            Some(&body),
+        )
+        .await
+    };
+    for (from, status, code) in [
+        (Some(OTHER_ADDRESS), 403, "not_owner_device"),
+        (None, 403, "not_owner_device"),
+        (Some(OWNER_ADDRESS), 404, "node_not_found"),
+    ] {
+        for renew in [false, true] {
+            let (got, body) = change(from, json!({"renew":renew})).await;
+            assert_eq!(got, status);
+            assert_eq!(body["error"]["code"], code);
+            assert!(body["error"]["message"].is_string());
+        }
+    }
+    let owner = Some(OWNER_ADDRESS);
+    let (_, first) = s.press(owner, &json!({"name":"box"})).await;
+    for bad in [
+        json!({"renew":"true"}),
+        json!({"renwe":true}),
+        json!([]),
+        json!(null),
+    ] {
+        assert_eq!(change(owner, bad).await.0, 400);
+    }
+    let (status, second) = change(owner, json!({"renew":true})).await;
+    assert_eq!(status, 200);
+    assert_eq!(second["recovered_runs"], 0);
+    assert_eq!(s.join(first["code"].as_str().unwrap()).await.0, 401);
+    let (status, removed) = change(owner, json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(removed["recovered_runs"], 0);
+    assert_eq!(
+        s.join(second["invite"]["code"].as_str().unwrap()).await.0,
+        401
+    );
+    assert_eq!(change(owner, json!({"renew":true})).await.0, 404);
+    assert!(s.nodes().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_removed_name_can_be_invited_again_without_reopening_the_old_node() {
+    let s = Served::start("node_invite_reuse", true).await;
+    let device = Some(OWNER_ADDRESS);
+    let invite = async || {
+        let (status, reply) = s.press(device, &json!({"name":"box"})).await;
+        assert_eq!(status, 200, "{reply}");
+        reply["code"].as_str().unwrap().to_owned()
+    };
+    let (status, old) = s.join(&invite().await).await;
+    assert_eq!(status, 200);
+    let removed = api_json(
+        &s.core,
+        Method::POST,
+        "/nodes/box/remove",
+        device,
+        Some(&json!({})),
+    )
+    .await;
+    assert_eq!(removed.0, 200);
+    let pending = invite().await;
+    let current = invite().await;
+    assert_eq!(s.join(&pending).await.0, 401);
+    let (status, new) = s.join(&current).await;
+    assert_eq!(status, 200);
+    assert_ne!(old["node"], new["node"]);
+    assert_eq!(s.nodes().await.len(), 1);
+    let (status, taken) = s.press(device, &json!({"name":"box"})).await;
+    assert_eq!(status, 409);
+    assert_eq!(taken["error"]["code"], "node_exists");
+}
+
+#[tokio::test]
+async fn only_the_owner_can_edit_a_node_and_invalid_edits_leave_it_unchanged() {
+    let s = Served::start("node_edit_errors", true).await;
+    let device = Some(OWNER_ADDRESS);
+    for name in ["box", "desk"] {
+        assert_eq!(s.press(device, &json!({"name":name})).await.0, 200);
+    }
+    let edit = async |from: Option<&str>, path: &str, body: Value| {
+        api_json(&s.core, Method::PATCH, path, from, Some(&body)).await
+    };
+    let before = s.nodes().await;
+    for from in [None, Some(OTHER_ADDRESS)] {
+        let (status, error) = edit(from, "/nodes/box", json!({"name":"other"})).await;
+        assert_eq!(status, 403);
+        assert_eq!(error["error"]["code"], "not_owner_device");
+    }
+    for (body, status, code) in [
+        (json!({}), 400, "invalid_request"),
+        (json!({"name":"new", "typo":"x"}), 400, "invalid_request"),
+        (json!({"name":null}), 400, "invalid_request"),
+        (json!({"keeper":true}), 400, "invalid_request"),
+        (json!({"name":"  "}), 400, "invalid_name"),
+        (json!({"name":"x".repeat(65)}), 400, "invalid_name"),
+        (
+            json!({"name":"new", "keeper":"absent"}),
+            400,
+            "invalid_keeper",
+        ),
+        (json!({"name":" desk "}), 409, "node_exists"),
+    ] {
+        let (got, error) = edit(device, "/nodes/box", body).await;
+        assert_eq!(got, status);
+        assert_eq!(error["error"]["code"], code);
+    }
+    assert_eq!(s.nodes().await, before);
+    let (status, changed) = edit(device, "/nodes/box", json!({"name":"invites"})).await;
+    assert_eq!(status, 200);
+    assert_eq!(changed, json!({"name":"invites", "keeper":"alpha"}));
+    let (status, error) = edit(device, "/nodes/box", json!({"keeper":"alpha"})).await;
+    assert_eq!(status, 404);
+    assert_eq!(error["error"]["code"], "node_not_found");
+    let (status, kept) = edit(device, "/nodes/invites", json!({"keeper":"alpha"})).await;
+    assert_eq!(status, 200);
+    assert_eq!(kept, changed);
+}
+
+#[tokio::test]
+async fn only_the_owner_can_probe_and_only_a_joined_node() {
+    let s = Served::start("node_probe_owner", true).await;
+    let probe = async |from: Option<&str>| {
+        api_json(&s.core, Method::POST, "/nodes/box/probe", from, None).await
+    };
+    for (from, status, code) in [
+        (Some(OTHER_ADDRESS), 403, "not_owner_device"),
+        (None, 403, "not_owner_device"),
+        (Some(OWNER_ADDRESS), 404, "node_not_found"),
+    ] {
+        let (got, body) = probe(from).await;
+        assert_eq!(got, status);
+        assert_eq!(body["error"]["code"], code);
+    }
+    let owner = Some(OWNER_ADDRESS);
+    assert_eq!(s.press(owner, &json!({"name": "box"})).await.0, 200);
+    let (status, body) = probe(owner).await;
+    assert_eq!(status, 409);
+    assert_eq!(body["error"]["code"], "node_not_joined");
+    let removed = api_json(
+        &s.core,
+        Method::POST,
+        "/nodes/box/remove",
+        owner,
+        Some(&json!({})),
+    )
+    .await;
+    assert_eq!(removed.0, 200);
+    let (status, body) = probe(owner).await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"]["code"], "node_not_found");
+}

@@ -441,11 +441,12 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
 
 /// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,
 /// the scheduler and the node registry are the shared core platform, not a domain.
-const PLATFORM_TABLES: [&str; 9] = [
+const PLATFORM_TABLES: [&str; 10] = [
     "events",
     "fires",
     "model_calls",
     "node_asks",
+    "node_probes",
     "nodes",
     "push_subscriptions",
     "pushes",
@@ -468,6 +469,71 @@ async fn a_store_migrated_from_empty_keeps_the_shared_platform_tables_in_public(
     eq! { placed, expected };
 }
 
+fn restore_dump(store: &support::Unmigrated) {
+    store.sh(r#"dump=$(mktemp) && pg_dump --format=custom --file "$dump" lina && dropdb --force lina && pg_restore --create --exit-on-error --dbname postgres "$dump" && rm "$dump""#);
+}
+
+/// Each row cut to the columns of `like`'s rows: a later migration may add a column, but never change a kept one.
+fn kept_columns(like: &[Value], rows: Vec<Value>) -> Vec<Value> {
+    let keys: Vec<&String> = like
+        .first()
+        .and_then(Value::as_object)
+        .map(|row| row.keys().collect())
+        .unwrap_or_default();
+    rows.into_iter()
+        .map(|mut row| {
+            if let Some(row) = row.as_object_mut() {
+                row.retain(|key, _| keys.contains(&key));
+            }
+            row
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn active_node_names_survive_migration_replay_and_dump_restore() {
+    let suffix = "_nodes_active_name.sql";
+    let (store, c) = store_below(&number_of(suffix)).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO public.nodes (node_id, name, keeper, removed_at) VALUES
+            (gen_random_uuid(), 'box', 'alpha', NULL),
+            (gen_random_uuid(), 'box~removed-202612140004', 'alpha', now()),
+            (gen_random_uuid(), 'desk', 'alpha', now()),
+            (gen_random_uuid(), '~removed-empty', 'alpha', now()),
+            (gen_random_uuid(), 'live~removed-label', 'alpha', NULL)" };
+    let nodes = "SELECT to_jsonb(n) FROM public.nodes n ORDER BY node_id";
+    let mut expected: Vec<Value> = rows! { c, nodes };
+    eq! { expected.len(), 5 };
+    for row in &mut expected {
+        if row["name"] == "box~removed-202612140004" {
+            row["name"] = Value::from("box");
+        }
+    }
+    let (_, sql) = migrations()
+        .into_iter()
+        .find(|(file, _)| file.ends_with(suffix))
+        .unwrap();
+    batch! { c, &sql };
+    store.migrate("lina");
+    let migrated: Vec<Value> = rows! { c, nodes };
+    eq! { kept_columns(&expected, migrated), expected };
+    let insert =
+        "INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), $1, 'alpha')";
+    eq! { ex!(c, insert, "desk"), 1 };
+    let before: Vec<Value> = rows! { c, nodes };
+    drop(c);
+    restore_dump(&store);
+    store.migrate("lina");
+    let restored = connect_pg(&store.owner_dsn("lina")).await;
+    let after: Vec<Value> = rows! { restored, nodes };
+    eq! { after, before };
+    for name in ["box", "desk"] {
+        let err = restored.execute(insert, &[&name]).await.unwrap_err();
+        eq! { err.code(), Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) };
+        eq! { err.as_db_error().unwrap().constraint(), Some("nodes_name_key") };
+    }
+}
+
 #[tokio::test]
 async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_loses_the_dropped_objects()
  {
@@ -477,8 +543,7 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
     migrate_as_alpha_1(&c).await;
     batch! { c, ROWS };
     drop(c);
-    // As a person restores a backup: into a database the dump itself creates, with its owners and grants.
-    store.sh(r#"dump=$(mktemp) && pg_dump --format=custom --file "$dump" lina && dropdb --force lina && pg_restore --create --exit-on-error --dbname postgres "$dump" && rm "$dump""#);
+    restore_dump(&store);
 
     let c = connect_pg(&store.owner_dsn("lina")).await;
     let before = counts(&c).await;
@@ -535,18 +600,24 @@ const PLATFORM_ROWS: &str = "
     INSERT INTO goals.fires (routine_id, slot, turn_id)
         SELECT routine_id, next_due, '00000000-0000-4000-8000-000000000005' FROM goals.routines WHERE name = 'tea';";
 
-/// Each scheduler and node table in `schema`: its rows, the digest of its rows, its constraints, indexes and grants.
-async fn platform_tables(c: &Client, schema: &str) -> Vec<String> {
+const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
+
+/// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
+/// per table, as the tables had them before the move; a later migration may add one), its constraints, indexes and
+/// grants.
+async fn platform_tables(c: &Client, schema: &str, columns: &[String]) -> Vec<String> {
     let mut tables = Vec::new();
-    for table in ["fires", "node_asks", "nodes", "routines"] {
+    for (table, columns) in MOVED.into_iter().zip(columns) {
         let shape: String = q1! { c, "SELECT concat_ws(' | ', c.relname,
-                (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname) FROM pg_constraint WHERE conrelid = c.oid),
+                (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname)
+                    FROM pg_constraint WHERE conrelid = c.oid
+                    AND NOT ($1::text = 'goals' AND c.relname = 'nodes' AND conname = 'nodes_name_key' AND contype = 'u')),
                 (SELECT string_agg(i.relname, ', ' ORDER BY i.relname) FROM pg_index AS x JOIN pg_class AS i ON i.oid = x.indexrelid
                     WHERE x.indrelid = c.oid),
                 c.relacl::text, 'row security ' || c.relrowsecurity)
             FROM pg_class AS c WHERE c.relnamespace = $1::text::regnamespace AND c.relname = $2", schema, table };
         let rows: String = q1! { c, &format!("SELECT count(*) || ' rows ' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '')
-        FROM {schema}.{table} AS t") };
+        FROM (SELECT {columns} FROM {schema}.{table}) AS t") };
         tables.push(format!("{shape} | {rows}"));
     }
     tables
@@ -561,7 +632,14 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
     migrate_below(&c, "0220").await;
     // Where `lina-core migrate` keeps its ledger since 0206, so the binary below runs only what follows 0219.
     batch! { c, &format!("ALTER TABLE memory.schema_migrations SET SCHEMA public; {PLATFORM_ROWS}") };
-    let before = platform_tables(&c, "goals").await;
+    let old_key: String = q1! { c, "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+    WHERE conrelid = 'goals.nodes'::regclass AND conname = 'nodes_name_key' AND contype = 'u'" };
+    eq! { old_key, "UNIQUE (name)" };
+    let columns: Vec<String> = rows! { c, "SELECT string_agg(column_name::text, ', ' ORDER BY ordinal_position)
+    FROM information_schema.columns WHERE table_schema = 'goals' AND table_name = ANY ($1) GROUP BY table_name
+    ORDER BY table_name", MOVED.map(str::to_owned).to_vec() };
+    eq! { columns.len(), MOVED.len() };
+    let before = platform_tables(&c, "goals", &columns).await;
     let reports = Path::new(env!("CARGO_TARGET_TMPDIR")).join("platform_migration");
     fs::create_dir_all(&reports).unwrap();
     let (taken, compared) = (reports.join("before.json"), reports.join("after.json"));
@@ -576,7 +654,11 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
 
     store.migrate("lina");
 
-    eq! { platform_tables(&c, "public").await, before };
+    let predicate: String = q1! { c, "SELECT pg_get_expr(indpred, indrelid) FROM pg_index
+        WHERE indrelid = 'public.nodes'::regclass AND indexrelid = 'public.nodes_name_key'::regclass
+          AND indisunique AND indisvalid AND indnkeyatts = 1 AND pg_get_indexdef(indexrelid, 1, false) = 'name'" };
+    eq! { predicate, "(removed_at IS NULL)" };
+    eq! { platform_tables(&c, "public", &columns).await, before };
     let left: i64 = q1! { c, "SELECT count(*) FROM pg_class WHERE relnamespace = 'goals'::regnamespace
     AND relname IN ('nodes', 'node_asks', 'routines', 'fires')" };
     eq! { left, 0 };

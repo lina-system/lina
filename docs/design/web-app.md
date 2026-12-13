@@ -28,6 +28,34 @@ Three values in `light` replace measured colors that fail contrast on white. The
 
 If a token conflicts with an established interaction, accessibility requirement, or screen contract, preserve that contract. Record the difference with a measured example and resolve it in the component review before extending it to other screens.
 
+### App adoption
+
+`app/scripts/design-tokens.mjs` writes the adopted values into a marked block of the [app stylesheet](../../app/src/design/tokens.css). Its `ROLES` table names each app property and the JSON value it takes. To change an adopted value, edit `tokens.json` and run `npm run tokens` in `app/`. `npm run check:design` fails when the stylesheet and the JSON differ.
+
+| App property | JSON value | Used for |
+|---|---|---|
+| `--label`, `--bg`, `--bg-2` | `light.text`, `light.surface`, `light.canvas` | Text, panels, and the page in light |
+| `--accent`, `--accent-fill`, `--on-accent` | `light.accent`, `light.on-accent` | Links, text buttons, filled controls, and the words on them |
+| `--separator` | `light.divider` | Decorative lines only |
+| `--field-line`, `--field-line-width` | `light.field-line`, `shape.divider-width` | Edges of text fields |
+| `--placeholder` | `light.placeholder` | Placeholder text |
+| `--ring`, `--ring-width`, `--ring-offset`, `--focus-inner` | `light.ring`, `interaction.*` | Keyboard focus, and its edge inside a filled row |
+| `--error-text` | `light.error-text` | Field and save errors |
+| `--touch-min` | `interaction.touch-min` | `--hit` on phones |
+| `--motion-duration` | `interaction.duration` | `--motion`, which reduced motion sets to 0 ms |
+
+The app keeps its own value in these places:
+
+- **Dark.** `tokens.json` has no dark colors. Dark keeps the app's palette. Each role that the JSON adds in light gets a dark value with the same contrast minimum.
+- **`--label-2`.** `light.muted` reaches 4.31:1 on a chip fill over the sidebar, below 4.5:1. The app's secondary gray stays.
+- **State words.** The state red and orange fail 4.5:1 as text on white (3.55:1 and 2.2:1). Words use `--red-text` and `--orange-text`, darker shades with the same hue. Marks and fills keep `--red` and `--orange`.
+- **Focus offset.** Rows in clipped lists draw the ring inside their edge, because an outer ring would be cut off. Cards and standalone toggles use `--ring-offset`.
+- **Type, spacing, radii, and fills.** The app keeps its font stack with Korean fallbacks, 1.35 body leading, 15 px and 17 px reading sizes, row and control radii, and `--fill` for hover and chips. The chat layout tests measure these values. `referenceLayout` and `layoutTrial` describe comparison pages and do not set app values.
+
+`app/scripts/check-design-values.mjs` fails on a color or font family written outside `tokens.css`, and on a `var()` reference that nothing defines. Each remaining literal is listed in [value exceptions](../../app/src/design/value-exceptions.json) with its reason and count: media viewers, glass highlights, and fallbacks that are never painted. With `--inventory`, the script prints each file's token references and literal colors, pixel sizes, and radii.
+
+`app/scripts/design-tokens.test.ts` checks the token pairs in light and dark (4.5:1 for text, 3:1 for field edges and focus). It also proves that each check fails after a deliberate change to one value.
+
 ## One item in the center
 
 For the [screen review](https://github.com/lina-system/lina/issues/887), inventory and verify every supported screen and overlay on the live app, including its entry points, main action, target, and return path. On desktop, use the selected 248 px navigation sidebar with a clear two-line agent name and preview hierarchy, a single-row bottom bar for Nodes and Settings, an active selection kept visible in short windows, and matching dark-mode contrast. The selected conversation, list, document, or tool gets the main area. Open a related item only on request, a direct link, or restoration of a previous selection. Reuse [one detail frame](https://github.com/lina-system/lina/issues/68). Keep the bell and device controls reachable. Preserve the [work-only build](../../app/README.md#work-only-install) and its limited destinations.

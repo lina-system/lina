@@ -26,13 +26,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
-use crate::PAUSE;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
 use crate::preview;
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Report,
 };
 use crate::secrets::{self, Search};
+use crate::{PAUSE, check};
 
 const GRACE: Duration = Duration::from_secs(5);
 const PIPE: usize = 64 * 1024;
@@ -819,6 +819,7 @@ async fn watch(
 
 pub struct Ties<'a> {
     pub led: &'a OnceLock<Pid>,
+    pub reported: &'a mpsc::UnboundedSender<uuid::Uuid>,
     pub notes: mpsc::UnboundedReceiver<String>,
 }
 
@@ -853,11 +854,16 @@ pub async fn drive(
         });
     }
     // The port is given back when this drive returns, after the tool's group is gone and the report is made.
-    let port = preview::grant(given.preview, &mut given.brief, || {
+    let brief = given
+        .worker
+        .as_mut()
+        .map_or(&mut given.brief, |worker| &mut worker.brief);
+    let port = preview::grant(given.preview, brief, || {
         preview::Port::reserve()
             .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
     });
     let led = ties.led;
+    let reported = ties.reported;
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.
@@ -917,7 +923,36 @@ pub async fn drive(
             ),
         );
     }
-    Some(report)
+    if report.cause != Cause::Exit
+        || report.exit_code != Some(0)
+        || report.limit_until.is_some()
+        || report.result.is_none()
+        || report.leak.is_some()
+    {
+        return Some(report);
+    }
+    let mut last_attempt = false;
+    loop {
+        match core.end(held, &report, true).await {
+            Ok(request) => {
+                // Poll drops the old claim on entry to checking. Only the check deadline applies now.
+                if let Some(request) = request {
+                    check::finish(core, held.run, &folder, request).await;
+                }
+                let _ = reported.send(held.run);
+                return None;
+            }
+            Err(error) => note(&folder.log, error),
+        }
+        if last_attempt {
+            return None;
+        }
+        // A lost end response can race a stop for the released claim. Ask once for the pending request.
+        tokio::select! {
+            _ = &mut *stop => last_attempt = true,
+            () = time::sleep(PAUSE) => {}
+        }
+    }
 }
 
 #[cfg(test)]

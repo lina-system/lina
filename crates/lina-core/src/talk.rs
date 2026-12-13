@@ -144,6 +144,17 @@ impl Turn {
     }
 }
 
+/// The turn of message `{message}` in `{conversation}` has completed. `{message}` is a SQL expression for the
+/// message id, and `{conversation}` is a bound parameter or expression for the conversation.
+pub(crate) fn turn_of_message_complete(message: &str, conversation: &str) -> String {
+    format!(
+        "EXISTS (SELECT FROM talk.messages m
+            JOIN talk.turns c ON c.turn_id = m.turn_id
+            WHERE m.message_id = {message}
+              AND c.conversation_id = {conversation} AND c.state = 'complete')"
+    )
+}
+
 pub(crate) fn uid(agent: &AgentId) -> String {
     opening(agent, Uuid::new_v4())
 }

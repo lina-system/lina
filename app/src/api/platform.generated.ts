@@ -116,6 +116,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** @description Only the owner's device can change a node's name or keeper. The node keeps its ID, token and runs. An unknown keeper returns 400 invalid_keeper, a missing or removed node returns 404 node_not_found, and a name in use returns 409 node_exists. */
+        patch: operations["updateNode"];
+        trace?: never;
+    };
+    "/nodes/{name}/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Only the owner's device can probe a node. The node runs one pinned check on its next poll, with no conversation and no model, and the call waits up to one lease for its report. A pass sets the node's provenAt; a failed or timed-out probe clears it and leaves the node's runs and token as they were. Other devices receive 403 not_owner_device. An unknown or removed node returns 404 node_not_found, and a node that has not joined returns 409 node_not_joined. */
+        post: operations["probeNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{name}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Only the owner's device can revoke a node token. Set renew to true to issue a new single-use join code for the same node. Other devices receive 403 not_owner_device. An unknown or removed node returns 404 node_not_found. */
+        post: operations["removeNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{name}/restart": {
         parameters: {
             query?: never;
@@ -157,6 +208,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists. */
         post: operations["inviteNode"];
         delete?: never;
         options?: never;
@@ -614,16 +666,51 @@ export interface components {
             version: number;
             writable: boolean;
         };
+        NodeChange: {
+            /** @enum {string} */
+            action: "removed";
+            recovered_runs: number;
+        } | {
+            /** @enum {string} */
+            action: "renewed";
+            invite: components["schemas"]["NodeInvite"];
+            recovered_runs: number;
+        };
+        NodeDetails: {
+            keeper: string;
+            name: string;
+        };
         NodeInvite: {
             code: string;
             expires_in: number;
             name: string;
+        };
+        NodeProbe: {
+            elapsed_ms: number;
+            proven_at: number | null;
+            /** @enum {string} */
+            result: "passed";
+        } | {
+            elapsed_ms: number;
+            /** @description missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout. */
+            reason: string;
+            /** @enum {string} */
+            result: "failed";
+        } | {
+            /** @enum {string} */
+            result: "timed_out";
         };
         NodesView: {
             at: number;
             nodes: components["schemas"]["RecordNode"][];
             /** @enum {integer} */
             version: 1;
+        };
+        NodeUpdate: {
+            keeper?: string;
+            name: string;
+        } | {
+            keeper: string;
         };
         PathError: {
             message: string;
@@ -690,6 +777,8 @@ export interface components {
             name: string;
             /** @enum {string|null} */
             os: "linux" | "macos" | null;
+            /** @description Unix seconds of the last passing probe. A failed or timed-out probe sets it to null. */
+            provenAt: number | null;
             running: number;
             seenAt: number | null;
             steady: boolean | null;
@@ -1194,6 +1283,96 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    updateNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeDetails"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    probeNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeProbe"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    removeNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @default false */
+                    renew?: boolean;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeChange"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

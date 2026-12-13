@@ -1,0 +1,380 @@
+use lina_core::goals::{self, GoalId, Proof, ProofKind, RunId, verify};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::{Core, Harness, ScriptedRunner, Store, TaskOpts, queue_one, run_state, shared};
+
+const COMMAND: &str =
+    r#"{"command": {"argv": ["make", "test"], "timeout_secs": 30, "stdout": "ok"}}"#;
+const RESULT: &str = "result: done\nstands: The report is ready.\nnext: Review it.\n";
+const MATCHING: &str = "proof 1: passed 3, failed 0, by make test\n";
+
+async fn command_run(store: &Store) -> (GoalId, RunId) {
+    let (goal, _, run) = queue_one(
+        store,
+        "Check the report",
+        TaskOpts {
+            done_when: COMMAND,
+            proof: vec![Proof {
+                kind: ProofKind::Test,
+                what: "The report tests pass".into(),
+            }],
+            ..TaskOpts::default()
+        },
+    )
+    .await;
+    (goal, run)
+}
+
+async fn report(node: &ScriptedRunner, run: RunId, proof: &str) -> Value {
+    let poll = node.poll(1, &[]).await;
+    assert_eq!(poll["run"]["run"], json!(run.0), "{poll}");
+    json!({"claim": poll["run"]["claim"], "cause": "exit", "exit_code": 0,
+        "result": format!("{RESULT}{proof}"), "head": null, "checks": true})
+}
+
+fn conforms(path: &str, response: bool, body: &Value) {
+    static SPEC: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    let spec = SPEC.get_or_init(|| {
+        serde_norway::from_str(include_str!("../../../../docs/api/platform-node.yaml")).unwrap()
+    });
+    let op = &spec["paths"][format!("/runs/{{run}}/{path}")]["post"];
+    let message = if response {
+        &op["responses"]["200"]
+    } else {
+        &op["requestBody"]
+    };
+    let reference = message["content"]["application/json"]["schema"]["$ref"]
+        .as_str()
+        .unwrap();
+    let mut schema = spec
+        .pointer(reference.strip_prefix('#').unwrap())
+        .unwrap()
+        .clone();
+    fn nullable(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(nullable),
+            Value::Object(fields) => {
+                if fields.remove("nullable") == Some(Value::Bool(true)) {
+                    let kind = fields.remove("type").unwrap();
+                    fields.insert("type".into(), json!([kind, "null"]));
+                }
+                fields.values_mut().for_each(nullable);
+            }
+            _ => {}
+        }
+    }
+    nullable(&mut schema);
+    jsonschema::draft7::new(&schema)
+        .unwrap()
+        .validate(body)
+        .unwrap();
+}
+
+async fn post(
+    node: &ScriptedRunner,
+    run: RunId,
+    path: &str,
+    body: &Value,
+    expected: StatusCode,
+) -> reqwest::Response {
+    if expected.is_success() {
+        conforms(path, false, body);
+    }
+    let response = node
+        .client
+        .post(format!("{}/runs/{}/{path}", node.base, run.0))
+        .bearer_auth(&node.token)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), expected, "{path} for {}: {body}", run.0);
+    response
+}
+
+async fn request(node: &ScriptedRunner, run: RunId, end: &Value, spec: &str) -> Value {
+    let check: Value = post(node, run, "end", end, StatusCode::OK)
+        .await
+        .json()
+        .await
+        .unwrap();
+    conforms("end", true, &check);
+    assert_eq!(check["spec"], spec);
+    assert_eq!(
+        check["fingerprint"],
+        format!("{:x}", Sha256::digest(spec.as_bytes()))
+    );
+    assert_eq!(check.get("head"), Some(&end["head"]));
+    check
+}
+
+fn reply(check: &Value, observation: Value) -> Value {
+    json!({"check_id": check["check_id"], "fingerprint": check["fingerprint"],
+        "head": check["head"], "observation": observation})
+}
+
+fn passed() -> Value {
+    json!({"kind": "command", "exit_code": 0, "stdout_matches": true})
+}
+
+async fn missing(h: &Harness, run: RunId) -> Vec<String> {
+    h.shared(async |tx| goals::proof_missing(tx, run).await)
+        .await
+}
+
+#[tokio::test]
+async fn only_the_assigned_node_can_supply_the_requested_proof_once() {
+    let h = Harness::new("run_check_binding").await;
+    let (machine, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let (_, other_token) = h.join("other").await;
+    let other = h.scripted(&other_token);
+    let (_, run) = command_run(&h.store).await;
+    let mut end = report(&node, run, MATCHING).await;
+    end["head"] = json!("b".repeat(40));
+    let check = request(&node, run, &end, COMMAND).await;
+    assert_eq!(request(&node, run, &end, COMMAND).await, check);
+    let mut stale = end.clone();
+    stale["claim"] = json!(Uuid::new_v4());
+    post(&node, run, "end", &stale, StatusCode::CONFLICT).await;
+    post(&other, run, "end", &end, StatusCode::CONFLICT).await;
+
+    let answer = reply(&check, passed());
+    post(&other, run, "check", &answer, StatusCode::CONFLICT).await;
+    post(
+        &node,
+        RunId(Uuid::new_v4()),
+        "check",
+        &answer,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    for (key, wrong) in [
+        ("check_id", json!(Uuid::new_v4())),
+        ("fingerprint", json!("0".repeat(64))),
+        ("head", json!("a".repeat(40))),
+        ("head", Value::Null),
+        (
+            "observation",
+            json!({"kind": "get", "status": 200, "body_matches": true}),
+        ),
+    ] {
+        let mut invalid = answer.clone();
+        invalid[key] = wrong;
+        post(&node, run, "check", &invalid, StatusCode::CONFLICT).await;
+    }
+    let row = h.shared(async |tx| {
+        let sql = "SELECT node_id, check_id, kind, head, floor(extract(epoch FROM deadline))::bigint AS deadline,
+            deadline > now() AS live, observation IS NULL AS pending FROM goals.run_checks WHERE run_id = $1";
+        Ok(tx.query_one(sql, &[&run.0]).await?)
+    }).await;
+    assert_eq!(row.get::<_, Uuid>("node_id"), machine.0);
+    assert_eq!(json!(row.get::<_, Uuid>("check_id")), check["check_id"]);
+    assert_eq!(row.get::<_, &str>("kind"), "command");
+    assert_eq!(check["head"], row.get::<_, &str>("head"));
+    assert_eq!(
+        row.get::<_, i64>("deadline"),
+        check["deadline"].as_i64().unwrap()
+    );
+    assert!(row.get::<_, bool>("live"));
+    assert!(row.get::<_, bool>("pending"));
+    assert_eq!(h.run_state(run).await, "checking");
+    assert!(!missing(&h, run).await.is_empty());
+
+    post(&node, run, "check", &answer, StatusCode::NO_CONTENT).await;
+    h.reaches(run, "proven").await;
+    post(&node, run, "check", &answer, StatusCode::NO_CONTENT).await;
+    post(&other, run, "check", &answer, StatusCode::CONFLICT).await;
+    let mut changed = answer;
+    changed["observation"]["exit_code"] = json!(1);
+    post(&node, run, "check", &changed, StatusCode::CONFLICT).await;
+    let stored: Value = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT observation FROM goals.run_checks WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await;
+    assert_eq!(stored, passed());
+    assert!(missing(&h, run).await.is_empty());
+    assert_eq!(h.run_state(run).await, "proven");
+}
+
+#[tokio::test]
+async fn the_observed_command_and_the_report_must_both_pass_and_name_the_same_test() {
+    let h = Harness::new("run_check_command").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    for (proof, observation, state) in [
+        (
+            "proof 1: passed 3, failed 0, by make lint\n",
+            passed(),
+            "unverified",
+        ),
+        ("proof 1: passed 3, failed 0\n", passed(), "unverified"),
+        ("", passed(), "unverified"),
+        (
+            MATCHING,
+            json!({"kind": "command", "exit_code": 1, "stdout_matches": true}),
+            "rejected",
+        ),
+        (
+            MATCHING,
+            json!({"kind": "command", "exit_code": 0, "stdout_matches": false}),
+            "rejected",
+        ),
+        (
+            MATCHING,
+            json!({"kind": "unavailable", "reason": "make was not installed"}),
+            "unverified",
+        ),
+    ] {
+        let (goal, run) = command_run(&h.store).await;
+        let end = report(&node, run, proof).await;
+        let check = request(&node, run, &end, COMMAND).await;
+        let answer = reply(&check, observation);
+        post(&node, run, "check", &answer, StatusCode::NO_CONTENT).await;
+        h.reaches(run, state).await;
+        if state == "rejected" {
+            h.shared(async |tx| goals::goal_stop(tx, goal, "case complete").await)
+                .await;
+        }
+        assert!(!missing(&h, run).await.is_empty(), "{proof} {answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_node_without_checks_cannot_prove_a_run_with_reported_counts() {
+    let h = Harness::new("run_check_legacy").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let (_, run) = command_run(&h.store).await;
+    let taken = node.poll(1, &[]).await;
+    assert_eq!(taken["run"]["run"], json!(run.0));
+    let claim = taken["run"]["claim"].as_str().unwrap();
+    assert_eq!(
+        node.end(&run.0.to_string(), claim, &format!("{RESULT}{MATCHING}"))
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    h.reaches(run, "unverified").await;
+    assert!(!missing(&h, run).await.is_empty());
+    let pending = h
+        .shared(async |tx| {
+            tx.query_opt(
+                "SELECT check_id FROM goals.run_checks WHERE run_id = $1",
+                &[&run.0],
+            )
+            .await
+            .map_err(Into::into)
+        })
+        .await;
+    assert!(pending.is_none());
+}
+
+#[tokio::test]
+async fn a_pending_check_survives_restart_and_expires_without_accepting_late_proof() {
+    let (db, store, model) = super::env("run_check_restart").await;
+    let mut core = Core::start(&db, &model);
+    let (_, token) = super::join_machine(&store, "worker").await;
+    let node = ScriptedRunner::of(&core, &token);
+    let (_, run) = command_run(&store).await;
+    let end = report(&node, run, MATCHING).await;
+    let check = request(&node, run, &end, COMMAND).await;
+    core.terminate();
+    core = Core::start(&db, &model);
+    let node = ScriptedRunner::of(&core, &token);
+    verify::one(&store, run, None).await.unwrap();
+    assert_eq!(run_state(&store, run).await, "checking");
+    assert_eq!(request(&node, run, &end, COMMAND).await, check);
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let expire =
+        "UPDATE goals.run_checks SET deadline = now() - interval '1 second' WHERE run_id = $1";
+    assert_eq!(owner.execute(expire, &[&run.0]).await.unwrap(), 1);
+    let late = reply(&check, passed());
+    post(&node, run, "check", &late, StatusCode::CONFLICT).await;
+    verify::one(&store, run, None).await.unwrap();
+    assert_eq!(run_state(&store, run).await, "unverified");
+    post(&node, run, "check", &late, StatusCode::CONFLICT).await;
+    assert!(
+        !shared(&store, async |tx| goals::proof_missing(tx, run).await)
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn file_and_get_observations_must_meet_every_condition() {
+    const FILE: &str = r#"{"file":{"path":"report.json","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","json":{"field":"ready","value":true}}}"#;
+    const URL: &str = r#"{"url":{"url":"https://example.org/report","status":200,"body":"ready"}}"#;
+    let h = Harness::new("run_check_observations").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let file = |hash: &str, matches: bool| json!({"kind": "file", "sha256": hash.repeat(64), "json_matches": matches});
+    let get = |status: u16, matches: bool| json!({"kind": "get", "status": status, "body_matches": matches});
+    for (done_when, observation, state) in [
+        (FILE, file("a", true), "proven"),
+        (FILE, file("b", true), "rejected"),
+        (FILE, file("a", false), "rejected"),
+        (URL, get(200, true), "proven"),
+        (URL, get(404, true), "rejected"),
+        (URL, get(200, false), "rejected"),
+    ] {
+        let (goal, _, run) = h
+            .queue_one(
+                "Check the report",
+                TaskOpts {
+                    done_when,
+                    ..TaskOpts::default()
+                },
+            )
+            .await;
+        let end = report(&node, run, "").await;
+        let check = request(&node, run, &end, done_when).await;
+        let answer = reply(&check, observation);
+        post(&node, run, "check", &answer, StatusCode::NO_CONTENT).await;
+        h.reaches(run, state).await;
+        if state == "rejected" {
+            h.shared(async |tx| goals::goal_stop(tx, goal, "case complete").await)
+                .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_node_checks_the_file_in_the_workers_folder_without_uploading_it() {
+    let h = Harness::new("node_checks_work").await;
+    let (_, token) = h.join("worker").await;
+    let (_, _, run) = h.queue_one("Check the generated file", TaskOpts {
+        done_when: r#"{"file":{"path":"private.json","json":{"field":"ready","value":null}}}"#,
+        brief: r#"echo '{"ready":null,"note":"local only"}' > private.json
+printf 'result: done\nstands: File written.\nnext: Review it.\n' > RESULT.md
+"#,
+        ..TaskOpts::default()
+    }).await;
+    let _runner = h.runner("machine", &token, 1, &[]);
+    h.reaches(run, "proven").await;
+    let observation: Value = h
+        .shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT observation FROM goals.run_checks WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?;
+            Ok(row.get(0))
+        })
+        .await;
+    assert_eq!(observation["json_matches"], true);
+    assert!(!observation.to_string().contains("local only"));
+}

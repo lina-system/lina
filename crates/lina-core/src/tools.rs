@@ -239,6 +239,52 @@ impl Ctx {
     }
 }
 
+pub(crate) async fn worker_read(
+    services: &Services,
+    agent: &AgentId,
+    run: Uuid,
+    name: &str,
+    args: &Value,
+) -> Option<Value> {
+    let fields = args.as_object()?;
+    let answer = match name {
+        "lina_recall"
+            if fields
+                .keys()
+                .all(|k| matches!(k.as_str(), "query" | "limit")) =>
+        {
+            if args["query"].as_str()?.trim().is_empty()
+                || fields
+                    .get("limit")
+                    .is_some_and(|v| !matches!(v.as_u64(), Some(1..=50)))
+            {
+                return None;
+            }
+            search::search(
+                &services.store,
+                &services.embed,
+                agent,
+                crate::model::SearchSource::Run(run),
+                args,
+                &crate::memory::recall::Session::default(),
+            )
+            .await
+        }
+        "lina_open" if fields.keys().all(|k| matches!(k.as_str(), "ref" | "at")) => {
+            let reference = args["ref"].as_str()?.trim();
+            if reference.is_empty()
+                || reference.starts_with("file:")
+                || fields.get("at").is_some_and(|v| v.as_u64().is_none())
+            {
+                return None;
+            }
+            open::open(&services.store, agent, None, args).await
+        }
+        _ => return None,
+    };
+    Some(answer.unwrap_or_else(|e| e))
+}
+
 pub struct Needs<'a> {
     pub agent: &'a AgentId,
     pub conversation: Uuid,

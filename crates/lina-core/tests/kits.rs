@@ -135,7 +135,7 @@ fn a_run_is_given_the_kit_s_skills_and_the_ones_its_task_names() {
         ("desk-only", &asked[..], false),
         ("elsewhere", &asked[..], false),
     ] {
-        assert_eq!(named.gives(skill, requested), given, "{skill}");
+        assert_eq!(named.gives(skill, requested, &[]), given, "{skill}");
     }
 
     let all = parse(&with(&["skills"], "listed", "all")).unwrap().skills;
@@ -146,8 +146,53 @@ fn a_run_is_given_the_kit_s_skills_and_the_ones_its_task_names() {
         ("panel", &asked[..], true),
         ("desk-only", &asked[..], false),
     ] {
-        assert_eq!(all.gives(skill, requested), given, "{skill}");
+        assert_eq!(all.gives(skill, requested, &[]), given, "{skill}");
     }
+}
+
+#[test]
+fn listed_all_stops_at_the_skills_another_kit_enters_through() {
+    let none: &[String] = &[];
+    let asked = ["panel", "desk-only", "theirs"].map(str::to_owned);
+    let beside = [kits::parse(
+        "other",
+        &edited(|manifest| {
+            manifest.insert("kind".into(), "other".into());
+            manifest.insert(
+                "skills".into(),
+                serde_norway::from_str(
+                    "{entry: [theirs, start, panel, desk-only], listed: [shared], on_request: [], never: []}",
+                )
+                .unwrap(),
+            );
+            part(manifest, &["checks"])
+                .insert("proof".into(), serde_norway::from_str("[artifacts]").unwrap());
+        }),
+    )
+    .unwrap()];
+
+    let all = parse(&with(&["skills"], "listed", "all")).unwrap().skills;
+    for (skill, requested, given) in [
+        ("theirs", none, false),
+        ("theirs", &asked[..], false),
+        ("start", none, true),
+        ("shared", none, true),
+        ("elsewhere", none, true),
+        ("panel", none, false),
+        ("panel", &asked[..], true),
+        ("desk-only", &asked[..], false),
+    ] {
+        assert_eq!(all.gives(skill, requested, &beside), given, "{skill}");
+    }
+    assert!(all.gives("theirs", none, &[]));
+
+    let named = parse(sample()).unwrap().skills;
+    assert!(named.gives("measure", none, &beside));
+    assert!(!named.gives("theirs", none, &beside));
+    let names_theirs = parse(&with(&["skills"], "listed", "[measure, theirs]"))
+        .unwrap()
+        .skills;
+    assert!(names_theirs.gives("theirs", none, &beside));
 }
 
 #[test]
@@ -553,15 +598,59 @@ fn a_kit_folder_missing_a_part_fails_and_the_failure_names_the_part() {
     assert!(failure.contains("the kind sample"), "{failure}");
 }
 
-#[test]
-fn every_kit_in_the_library_has_its_four_parts_and_is_lina_s_own() {
+fn library_kits() -> Vec<Manifest> {
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
+    let mut found = Vec::new();
     for entry in fs::read_dir(library.join("kits")).unwrap() {
         let kit = entry.unwrap().path();
         if kit.is_dir() {
-            let manifest = four_parts(&kit, &library.join("skills"))
-                .unwrap_or_else(|failure| panic!("{failure}"));
-            assert_eq!(manifest.origin, Origin::Bundled, "{}", kit.display());
+            found.push(
+                four_parts(&kit, &library.join("skills"))
+                    .unwrap_or_else(|failure| panic!("{failure}")),
+            );
+        }
+    }
+    found.sort_by(|a, b| a.kind.as_str().cmp(b.kind.as_str()));
+    found
+}
+
+#[test]
+fn every_kit_in_the_library_has_its_four_parts_and_is_lina_s_own() {
+    for kit in library_kits() {
+        assert_eq!(kit.origin, Origin::Bundled, "{}", kit.kind.as_str());
+    }
+}
+
+#[test]
+fn the_bundled_kits_are_the_kit_folders_of_the_library() {
+    let folders = library_kits();
+    let kinds = |all: &[Manifest]| -> Vec<String> {
+        all.iter().map(|kit| kit.kind.as_str().to_owned()).collect()
+    };
+    assert_eq!(
+        kinds(kits::bundled()),
+        kinds(&folders),
+        "kits::bundled names each folder of library/kits once, in order of kind"
+    );
+    assert_eq!(kits::bundled(), folders);
+}
+
+#[test]
+fn a_bundled_kit_gives_the_skill_of_its_rerun_check_beside_the_other_kits() {
+    for kit in kits::bundled() {
+        let asked: Vec<String> = texts(&kit.skills.on_request)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for proof in &kit.checks.proof {
+            if let Proof::Rerun(script) = proof {
+                assert!(
+                    kit.skills.gives(script.skill(), &asked, kits::bundled()),
+                    "{}: {}",
+                    kit.kind.as_str(),
+                    script.as_str()
+                );
+            }
         }
     }
 }

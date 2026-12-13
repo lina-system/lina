@@ -9,6 +9,7 @@
 | [`base/`](base/) | Base rules prepended to conversation and goal sessions. Overrides any conflicting scenario, playbook, or work kit. |
 | [`skills/`](skills/) | Flat skill folders (`SKILL.md`, `scripts/`, `references/`) currently packaging both playbooks and work kits; sibling links use `../<name>/SKILL.md`. |
 | [`kits/`](kits/) | One folder per kind of work, holding the kit's manifest and sample config ([format](kits/README.md)). A kit's skills and code stay in `skills/`. |
+| [`workers/`](workers/) | The rules of a lead that gives parts to workers, the shape of a worker's result, and the `research` and `browser` worker definitions. |
 | [`NOTICES.md`](NOTICES.md) | Pinned upstream commits and full MIT notices (mirrored in `LICENSES/`). |
 
 ## Scenario review
@@ -59,10 +60,12 @@ Before requesting approval to book, verify that the integration permits reservat
 
 ## How assets load today
 
-- **Base rules.** Prepended by `lina-core` to the fixed leading prompt of conversation and goal sessions. Worker runs do not receive them today: the node builds the worker brief from the task, its guidance and the work kit (#163 moves workers onto a `lina-engine` bundle).
+- **Base rules.** Prepended by `lina-core` to the fixed leading prompt of conversation and goal sessions. The core supplies a separate short prompt and brief for a LINA Worker.
 - **Playbooks.** Today the core lists skills by agent role for conversations and supplies the library index to goal sessions. The [routing design](../docs/core/talk.md#two-axis-request-routing-and-kind-labels) uses the same playbook parts for all agents. On routed conversation turns only, `talk` combines the work target with the execution method and attaches the matching parts to the turn. The fixed prompt stays unchanged.
 - **Task handoff.** A run's brief opens with the task's handoff contract: the kind of work, what to reach, the done-when, the proof to bring, the outward steps allowed, and the repository and base ([docs/core/goals.md](../docs/core/goals.md#task-handoff-and-proof)). It names no playbook: the worker picks its own from its work kit.
 - **Work kits (worker runs).** A work kit is assigned to a worker run from `library/skills/` by task kind (#538). No agent role rule applies to it, and `disable-model-invocation` is ignored on work-kit skills. A kit declares what it needs and may do in `kits/<kind>/manifest.yaml`, which the core parses from the text its build holds ([kits/README.md](kits/README.md)).
+- **[Worker package](../docs/core/nodes.md#worker-package).** The node writes the kit outside the checkout. The lead and its subagents can read the listed paths and use the two record tools under the same run claim.
+- **Workers by kind of work.** `lina-core` compiles `workers/` in (`crates/lina-core/src/goals/assign.rs`, lina#166). `lead.md` is for the lead's prompt. `research.md` and `browser.md` are agent definitions in the form of a kit's agent page: `name` and `description` in the front matter, the prompt as the body. `result.md` is added once to the prompt of each kind's agent. One prompt serves every model. No model has an addition today: one is written only for a named failure of that model, and its first line says the failure and the run that showed it. No text in `workers/` comes from a public source.
 - **Scenarios.** Official scenario definitions belong to the fourth built-in library layer and are looked up by stable ID when a user selects one or a conversation request matches it, resolving referenced playbook parts and work kits without adding a separate execution path. Personal scenarios live in owner storage alongside custom skills.
 - **Tools.** Ask the owner with `clarify` in conversation; in a worker run, blocking questions or unapproved approval-floor actions stop with `result: blocked`. A conversation agent opens a sibling skill with `skill_view`, and a worker run reads it at its path with `read`. Track steps with `todo`, and search records with `search`/`open` (`lina_recall`/`lina_open` in a worker run).
 - **Subagents.** Subagent findings are data only; `lina-core` enforces limits and judges completion.

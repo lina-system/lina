@@ -36,7 +36,7 @@ impl<T: Into<String>> From<T> for Words {
 }
 
 /// Whether a tool's schema is in every model request (`Essential`) or the model finds it by search first (`Discoverable`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[rustfmt::skip]
 pub enum ToolLoadMode { Essential, Discoverable }
@@ -68,7 +68,7 @@ impl ToolPackage {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub name: String,
     pub description: String,
@@ -209,11 +209,68 @@ pub struct Subagents {
 }
 
 /// An agent `task` offers by name; its prompt is the role text of the subagent's block.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub name: String,
     pub description: String,
     pub prompt: String,
+    /// Without a route, the usual size and session defaults apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Route>,
+}
+
+/// The model an agent's subagents ask, and the one a subagent starts over on when the first is not served
+/// (lina#166). Both are ids of `Open::models`; the engine refuses an `open` that names another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawRoute")]
+pub struct Route {
+    model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fallback: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawRoute {
+    model: String,
+    #[serde(default)]
+    fallback: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RouteError {
+    #[error("a route names no model")]
+    NoModel,
+    #[error("the fallback of a route is its own model, {0}")]
+    SameFallback(String),
+}
+
+impl Route {
+    pub fn new(model: impl Into<String>, fallback: Option<String>) -> Result<Self, RouteError> {
+        let model = model.into();
+        if model.is_empty() || fallback.as_deref() == Some("") {
+            return Err(RouteError::NoModel);
+        }
+        if fallback.as_deref() == Some(model.as_str()) {
+            return Err(RouteError::SameFallback(model));
+        }
+        Ok(Self { model, fallback })
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn fallback(&self) -> Option<&str> {
+        self.fallback.as_deref()
+    }
+}
+
+impl TryFrom<RawRoute> for Route {
+    type Error = RouteError;
+
+    fn try_from(raw: RawRoute) -> Result<Self, Self::Error> {
+        Self::new(raw.model, raw.fallback)
+    }
 }
 
 fn is_zero(count: &usize) -> bool {
