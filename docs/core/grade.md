@@ -43,7 +43,7 @@ Every check reads the run's files and record, never what a model says of them. `
 | `result` | RESULT.md parses and says `result: done` |
 | `proof <n>` | RESULT.md's header, above its first blank line, has exactly one line `proof <n>: <evidence>` and it is not `not run`. A `picture` or `file` proof names a file the run uploaded, by its exact name, that is not empty. A `source` proof reads `read <YYYY-MM-DD>, at <source> [<source> ...]`: a day of the calendar, then one or more sources split by spaces, each an `http` or `https` address with a host, which needs no upload, or the exact name of a file the run uploaded that is not empty. This checks the form only. |
 | each proof line names a proof of the task | no `proof <n>` line has a number outside the task's proofs |
-| the new tests fail without the change | the files the change adds or changes under `test_paths` (renames read as new files), copied onto the base, make `test` exit with an error there |
+| the new tests fail without the change | `test` passes on the untouched base, and the files the change adds or changes under `test_paths` (renames read as new files), copied onto the base, make it exit with an error there; a base whose own tests already fail is a fault |
 | the new tests pass with the change | `test` passes on the head |
 | the repository's own checks pass | each of `checks` passes on the head; every one runs, and one that also fails on the base is a fault |
 | each source opens | each web address of a `source` proof answers with success, and each file it names reads |

@@ -322,6 +322,32 @@ fn a_feature_check_that_fails_on_its_base_too_is_the_scenarios_fault() {
     assert_eq!(outcomes(run)["the repository's own checks pass"], "fault");
 }
 
+#[test]
+fn a_base_whose_own_tests_fail_cannot_prove_the_new_tests() {
+    let env = Env::new("broken-base");
+    // The base's `add` subtracts, so its own addition test fails. The change fixes `add` and adds a test named for
+    // subtraction that only checks addition: the base failing says nothing of that test.
+    let broken = "add() { echo $(($1 - $2)); }\n";
+    let hollow = ". ./tally.sh\n[ \"$(add 1 1)\" = 2 ]\n";
+    feature_run(
+        &env,
+        "hollow",
+        lina("off", "follow"),
+        &[("tally.sh", broken)],
+        &[("tally.sh", SUBTRACTS), ("tests/sub.sh", hollow)],
+        "Subtraction added.",
+    );
+    let graded = env.graded(&reviewer(Arc::default()));
+    let run = run_of(&graded, "feature", "hollow");
+    assert_eq!(
+        outcomes(run)["the new tests fail without the change"],
+        "fault",
+        "{run}"
+    );
+    assert_eq!(outcomes(run)["the new tests pass with the change"], "pass");
+    assert_eq!(run["verdict"], "scenario_fault");
+}
+
 /// Serves `pages` by path on a local port and answers 404 to any other path.
 fn site(pages: &'static [(&'static str, &'static str)]) -> String {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

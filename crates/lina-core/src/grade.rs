@@ -881,23 +881,7 @@ async fn change_checks_in(
             "the change adds or changes no file under the test paths",
         ));
     } else {
-        let copied = changed.iter().try_for_each(|name| {
-            let to = before.join(name);
-            fs::create_dir_all(to.parent().unwrap_or(&before))?;
-            fs::copy(after.join(name), to).map(drop)
-        });
-        out.push(match copied {
-            Err(e) => checked(CHANGE_FAILS_BEFORE, Outcome::Fault, e.to_string()),
-            Ok(()) => match run(&suite.test, &before).await {
-                Ran::Broke(why) => checked(CHANGE_FAILS_BEFORE, Outcome::Fault, why),
-                Ran::Passed => checked(
-                    CHANGE_FAILS_BEFORE,
-                    Outcome::Fail,
-                    "the new tests pass without the change",
-                ),
-                Ran::Failed(_) => checked(CHANGE_FAILS_BEFORE, Outcome::Pass, ""),
-            },
-        });
+        out.push(new_tests_fail_before(suite, &before, &after, &changed).await);
     }
     out.push(match run(&suite.test, &after).await {
         Ran::Broke(why) => checked(CHANGE_PASSES, Outcome::Fault, why),
@@ -906,6 +890,44 @@ async fn change_checks_in(
     });
     out.push(own_checks(scratch, suite, repo, change, &after).await);
     out
+}
+
+/// The base's own tests must pass before the change's tests are copied onto it, so that a failure after the copy is
+/// theirs. A base whose tests already fail is the scenario's fault, as in `own_checks`.
+async fn new_tests_fail_before(
+    suite: &Suite,
+    before: &Path,
+    after: &Path,
+    changed: &[&str],
+) -> Checked {
+    match run(&suite.test, before).await {
+        Ran::Passed => {}
+        Ran::Failed(why) => {
+            return checked(
+                CHANGE_FAILS_BEFORE,
+                Outcome::Fault,
+                format!("the base's own tests fail before the change's tests are added: {why}"),
+            );
+        }
+        Ran::Broke(why) => return checked(CHANGE_FAILS_BEFORE, Outcome::Fault, why),
+    }
+    let copied = changed.iter().try_for_each(|name| {
+        let to = before.join(name);
+        fs::create_dir_all(to.parent().unwrap_or(before))?;
+        fs::copy(after.join(name), to).map(drop)
+    });
+    match copied {
+        Err(e) => checked(CHANGE_FAILS_BEFORE, Outcome::Fault, e.to_string()),
+        Ok(()) => match run(&suite.test, before).await {
+            Ran::Broke(why) => checked(CHANGE_FAILS_BEFORE, Outcome::Fault, why),
+            Ran::Passed => checked(
+                CHANGE_FAILS_BEFORE,
+                Outcome::Fail,
+                "the new tests pass without the change",
+            ),
+            Ran::Failed(_) => checked(CHANGE_FAILS_BEFORE, Outcome::Pass, ""),
+        },
+    }
 }
 
 /// A check that fails on the change and on its base too is the scenario's fault: the base was not sound. Every check
