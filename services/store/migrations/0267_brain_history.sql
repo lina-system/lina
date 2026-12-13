@@ -94,9 +94,7 @@ BEGIN
                         AND (l.in_file OR l.grade = 'owner' OR (l.grade = 'external' AND NOT l.confirmed)))
         AND NOT EXISTS (SELECT FROM unnest(ids) AS id WHERE memory.shared_line_forgotten(id))
     ON CONFLICT (page_id, digest) DO UPDATE SET
-        revision = excluded.revision,
-        contested_left = excluded.contested_left,
-        contested_right = excluded.contested_right;
+        revision = excluded.revision;
     RETURN FOUND;
 END $$;
 
@@ -182,7 +180,7 @@ BEGIN
             AND NOT line_id = ANY(target.lines)
             AND NOT line_id = ANY(target.contested_left)
             AND NOT line_id = ANY(target.contested_right)
-            AND ((state = 'current' AND line_id = ANY(prior))
+            AND ((state IN ('current', 'contested') AND line_id = ANY(prior))
                 OR (state = 'contested' AND contested_with = ANY(target.lines)))
         RETURNING line_id
     ) INSERT INTO memory.line_events (line_id, kind, reason) SELECT line_id, 'ended', 'forge_revert' FROM ended;
@@ -190,7 +188,9 @@ BEGIN
     WHERE page_slug = page_key AND state = 'contested'
         AND ((contested_with = ANY(target.lines) AND NOT line_id = ANY(target.lines))
             OR (contested_with = ANY(target.contested_left || target.contested_right)
-                AND NOT line_id = ANY(target.contested_left || target.contested_right)));
+                AND NOT line_id = ANY(target.contested_left || target.contested_right))
+            OR EXISTS (SELECT FROM memory.lines partner
+                WHERE partner.line_id = memory.lines.contested_with AND partner.state <> 'contested'));
     WITH restored AS (
         UPDATE memory.lines SET state = 'current', ended_at = NULL, end_reason = NULL, replaced_by = NULL,
             contested_with = NULL

@@ -15,13 +15,25 @@ const PENDING: &str = "SELECT h.page_id, h.generation, h.digest, p.title,
     coalesce(array_agg(l.line_id ORDER BY l.line_id) FILTER (WHERE l.line_id IS NOT NULL), '{}'),
     coalesce(array_agg(concat(l.at, ' | ', l.grade, ' | line:', l.line_id, ' | ') ORDER BY l.line_id)
         FILTER (WHERE l.line_id IS NOT NULL), '{}'),
-    coalesce(array_agg(l.text ORDER BY l.line_id) FILTER (WHERE l.line_id IS NOT NULL), '{}')
+    coalesce(array_agg(l.text ORDER BY l.line_id) FILTER (WHERE l.line_id IS NOT NULL), '{}'),
+    coalesce(c.pairs, '{}')
     FROM memory.refinement_heads h JOIN memory.pages p USING (page_id)
+    LEFT JOIN LATERAL (
+        SELECT array_agg(concat('line:', a.line_id, '<>line:', b.line_id) ORDER BY a.line_id, b.line_id) AS pairs
+        FROM memory.lines a
+        JOIN memory.lines b ON b.line_id = a.contested_with
+        WHERE a.page_slug = p.slug AND b.page_slug = p.slug
+            AND a.state = 'contested' AND b.state = 'contested'
+            AND a.contested_with = b.line_id AND b.contested_with = a.line_id
+            AND a.line_id < b.line_id
+            AND ((a.agent_id = '*' AND NOT a.in_file AND a.grade <> 'owner')
+                OR (b.agent_id = '*' AND NOT b.in_file AND b.grade <> 'owner'))
+    ) c ON true
     LEFT JOIN memory.lines l ON l.page_slug = p.slug AND l.line_id = ANY(h.tracked)
         AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner' AND l.state = 'current'
         AND (l.grade <> 'external' OR l.confirmed) AND NOT memory.shared_line_forgotten(l.line_id)
     WHERE h.saved <> h.generation AND p.agent_id = '*'
-    GROUP BY h.page_id, p.slug";
+    GROUP BY h.page_id, p.slug, c.pairs";
 const ACCEPT: &str = "SELECT memory.accept_refinement($1, $2)";
 
 fn path(page: i64) -> String {
@@ -105,8 +117,9 @@ pub(super) async fn publish(
         let generation = row.get::<_, i64>(1);
         let before: Option<&str> = row.get(2);
         let ids: Vec<i64> = row.get(5);
+        let contested: Vec<String> = row.get(8);
         let mut body = redact::stored(row.get(4));
-        if before.is_none() && ids.is_empty() && body.is_empty() {
+        if before.is_none() && ids.is_empty() && body.is_empty() && contested.is_empty() {
             continue;
         }
         let name = path(page);
@@ -126,6 +139,9 @@ pub(super) async fn publish(
         for (label, text) in labels.iter().zip(texts) {
             let text = redact::stored(&text).replace('\n', "\n  ");
             writeln!(body, "- {label}{text}").unwrap();
+        }
+        if !contested.is_empty() {
+            writeln!(body, "<!-- contested: {} -->", contested.join(", ")).unwrap();
         }
         let version = digest(body.as_bytes());
         // A restart between the Git write and its acknowledgement must recognize the file.

@@ -843,3 +843,128 @@ async fn a_marked_owner_file_keeps_control_of_the_summary_on_restore() {
     );
     assert_eq!(forge.read(BRAIN, None, "Profile.md").await.unwrap(), note);
 }
+
+#[tokio::test]
+async fn reverting_past_a_later_empty_file_keeps_an_earlier_contested_snapshot() {
+    let db = db_init("brain_contested_empty", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-contested-empty");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+        ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Initial choice', 'x', now()),
+        ('a:update', 'agent', 'a', 'user', 'owner', 'agent', 'Doubt', 'y', now())");
+    let first = refine(&s, "Apricots in May", "").await;
+    let second = refine(&s, "Chestnuts in October", "").await;
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.contest_lines($1, $2, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:update'))", &[&first, &second]).await?;
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let contested_head = forge.head(BRAIN).await.unwrap().unwrap();
+    let contested_files = forge.files(BRAIN, &contested_head, ".md").await.unwrap();
+    assert_eq!(contested_files.len(), 1);
+    let contested_body = std::str::from_utf8(&contested_files[0].1).unwrap();
+    assert!(contested_body.contains(&format!("<!-- contested: line:{first}<>line:{second} -->")));
+    sc! { &s, "a", |tx| {
+        let ended: bool = tx.query_one("SELECT memory.end_line($1, 'outdated', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:update'))", &[&first]).await?.get(0);
+        assert!(ended);
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    sc! { &s, "a", |tx| {
+        let ended: bool = tx.query_one("SELECT memory.end_line($1, 'outdated', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:update'))", &[&second]).await?.get(0);
+        assert!(ended);
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let empty_head = forge.head(BRAIN).await.unwrap().unwrap();
+    let empty_files = forge.files(BRAIN, &empty_head, ".md").await.unwrap();
+    assert_eq!(empty_files.len(), 1);
+    let empty_body = std::str::from_utf8(&empty_files[0].1).unwrap();
+    assert!(!empty_body.contains("<!-- contested:"));
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD", "HEAD~1"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let restored = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        let pairs: Vec<(i64, i64)> = rows!(
+            c,
+            "SELECT line_id, contested_with FROM memory.lines WHERE page_slug = 'person:owner'
+                AND state = 'contested' ORDER BY line_id"
+            => |r| (r.get(0), r.get(1))
+        );
+        assert_eq!(
+            pairs,
+            [(first, second), (second, first)],
+            "a later empty file must not overwrite the earlier contested snapshot"
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&restored));
+    }
+    let found_first: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Apricots'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    let found_second: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Chestnuts'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert_eq!(found_first, [format!("line:{first}")]);
+    assert_eq!(found_second, [format!("line:{second}")]);
+}
+
+#[tokio::test]
+async fn reverting_a_published_fact_after_it_becomes_contested_removes_it_from_search() {
+    let db = db_init("brain_revert_contested_prior", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-revert-contested-prior");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+        ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Initial choice', 'x', now()),
+        ('a:update', 'agent', 'a', 'user', 'owner', 'agent', 'Rival choice', 'y', now())");
+    let published = refine(&s, "Apricots in May", "").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let rival = refine(&s, "Chestnuts in October", "").await;
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.contest_lines($1, $2, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:update'))", &[&published, &rival]).await?;
+        Ok(())
+    } };
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE line_id = $1 AND state = 'ended' AND end_reason = 'forge_revert' AND contested_with IS NULL",
+            published
+        ),
+        1
+    );
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE line_id = $1 AND state = 'current' AND contested_with IS NULL",
+            rival
+        ),
+        1
+    );
+    let found_published: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Apricots'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    let found_rival: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Chestnuts'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert!(found_published.is_empty());
+    assert_eq!(found_rival, [format!("line:{rival}")]);
+}
