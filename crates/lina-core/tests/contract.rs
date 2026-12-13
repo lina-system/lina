@@ -593,7 +593,7 @@ async fn a_done_goal_item_carries_its_finish_in_the_declared_shape() {
         finish["proven"] => json!([{"task": tasks[0].0, "n": 1, "title": "Book the train", "done_when": "Book the train is done"}]);
         finish["not_proven"] => json!([]);
         finish["result"] => "Both are booked";
-        finish["decisions"][0]["data"] => json!({"action": "add", "title": "Rail pass", "vault": "Travel", "fields": ["number"]});
+        finish["decisions"][0]["data"] => json!({"kind": "vault_write", "action": "add", "title": "Rail pass", "vault": "Travel", "fields": ["number"]});
     } }
 }
 

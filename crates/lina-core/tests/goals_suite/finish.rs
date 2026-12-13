@@ -10,7 +10,7 @@ use lina_core::nodes::{self, MachineId};
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
-use crate::{db_init, new_task, open_goal, plan, queue, store};
+use crate::{db_init, new_task, open_goal, plan, queue, queue_with_brief, store};
 
 const LEASE: Duration = Duration::from_secs(600);
 const END: End<'static> = End {
@@ -27,9 +27,10 @@ async fn machine(s: &Store) -> MachineId {
     sh! { s, |tx| Ok(nodes::machine_invite(tx, "box", &agent, "box", LEASE).await?.unwrap()) }
 }
 
-/// Runs the task's next attempt to its end on `m`; the run then waits in `checking`.
-async fn ended(s: &Store, m: MachineId, task: TaskId) -> RunId {
-    let run = queue(s, task, None)
+/// Runs the task's next attempt to its end on `m`; the run then waits in `checking`. A retry after a rejected
+/// run is queued only on changed conditions, so each attempt carries its own brief.
+async fn ended(s: &Store, m: MachineId, task: TaskId, brief: &str) -> RunId {
+    let run = queue_with_brief(s, task, None, brief)
         .await
         .expect("a planned task takes a run");
     let claimed = sh! { s, |tx| goals::run_claim(tx, m, &["codex".to_owned()], &[], LEASE).await }
@@ -97,13 +98,13 @@ async fn a_done_goal_s_finish_separates_what_the_core_proved_from_what_its_agent
     let (quotes, note, call) = (ts[0], ts[1], ts[2]);
 
     // Each task has a rejected attempt first: the run that finished the task decides its list, once.
-    let first = ended(&s, m, quotes).await;
+    let first = ended(&s, m, quotes, "collect three quotes").await;
     check(&s, first, Check::Rejected("no csv")).await;
-    let second = ended(&s, m, quotes).await;
+    let second = ended(&s, m, quotes, "collect three quotes as a csv").await;
     check(&s, second, Check::Proven).await;
-    let first = ended(&s, m, note).await;
+    let first = ended(&s, m, note, "draft the note").await;
     check(&s, first, Check::Rejected("empty note")).await;
-    let second = ended(&s, m, note).await;
+    let second = ended(&s, m, note, "draft the note with the three prices").await;
     accept(&s, second).await;
     eq! { queue(&s, note, None).await, None, "a done task takes no further attempt" };
 
@@ -134,6 +135,11 @@ async fn a_done_goal_s_finish_separates_what_the_core_proved_from_what_its_agent
     // reasoning, tier or source message is.
     let data = json!({"action": "add", "title": "Supplier B portal", "vault": "Work", "fields": ["username"], "item": "internal-id"});
     let kept = decide(&s, goal, Content::Data(&data), Origin::Agent).await;
+    // The rows the core writes itself, in the shapes goals/grounds.rs and goals/run.rs give them.
+    let grounds = json!({"secret_grounds": {"task": 1, "item": "portal", "verdict": "allowed", "why": "named", "words": [7]}});
+    let grounded = decide(&s, goal, Content::Data(&grounds), Origin::Agent).await;
+    let lost = json!({"choice": "requeue", "kind": "node_quiet", "quiet_seconds": 90, "node_id": "n", "task_id": quotes.0, "run_id": "r", "next_run_id": "r2"});
+    let requeued = decide(&s, goal, Content::Data(&lost), Origin::Default).await;
 
     eq! { finish(&s, goal).await, Value::Null, "an open goal has no finish" };
 
@@ -149,7 +155,9 @@ async fn a_done_goal_s_finish_separates_what_the_core_proved_from_what_its_agent
             "decisions": [
                 {"decision": must, "sentence": "Delivery within two weeks is a must", "data": null, "origin": "agent"},
                 {"decision": went, "sentence": "Use the quotes as sent", "data": null, "origin": "default"},
-                {"decision": kept, "sentence": null, "data": {"action": "add", "title": "Supplier B portal", "vault": "Work", "fields": ["username"]}, "origin": "agent"},
+                {"decision": kept, "sentence": null, "data": {"kind": "vault_write", "action": "add", "title": "Supplier B portal", "vault": "Work", "fields": ["username"]}, "origin": "agent"},
+                {"decision": grounded, "sentence": null, "data": {"kind": "secret_grounds", "n": 1, "item": "portal", "verdict": "allowed"}, "origin": "agent"},
+                {"decision": requeued, "sentence": null, "data": {"kind": "node_quiet", "task": quotes.0, "quiet_seconds": 90}, "origin": "default"},
             ],
         })
     };

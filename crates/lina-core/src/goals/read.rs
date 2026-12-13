@@ -86,11 +86,20 @@ macro_rules! item_select {
                             'result', CASE WHEN g.state_why = 'person' THEN NULL ELSE g.line END,
                             'decisions', coalesce((SELECT json_agg(json_build_object(
                                         'decision', d.decision_id, 'sentence', ", super::drift::history_sentence!(), ",
-                                        'data', CASE WHEN d.data IS NOT NULL AND d.data -> 'area_correction' IS NULL
-                                            THEN jsonb_strip_nulls(jsonb_build_object(
-                                                'action', d.data -> 'action', 'title', d.data -> 'title',
+                                        -- Each kind of data row the core writes, read back without ids or reasoning; an
+                                        -- area correction has no data here, its sentence is the line it applied.
+                                        'data', CASE
+                                            WHEN d.data ? 'action' THEN jsonb_strip_nulls(jsonb_build_object(
+                                                'kind', 'vault_write', 'action', d.data -> 'action', 'title', d.data -> 'title',
                                                 'vault', d.data -> 'vault', 'fields', d.data -> 'fields',
-                                                'restorable', d.data -> 'restorable')) END,
+                                                'restorable', d.data -> 'restorable'))
+                                            WHEN d.data ? 'secret_grounds' THEN jsonb_build_object(
+                                                'kind', 'secret_grounds', 'n', d.data #> '{secret_grounds,task}',
+                                                'item', d.data #> '{secret_grounds,item}',
+                                                'verdict', d.data #> '{secret_grounds,verdict}')
+                                            WHEN d.data ->> 'kind' IN ('node_quiet', 'node_revoked') THEN jsonb_strip_nulls(jsonb_build_object(
+                                                'kind', d.data -> 'kind', 'task', d.data -> 'task_id',
+                                                'quiet_seconds', d.data -> 'quiet_seconds')) END,
                                         'origin', d.origin)
                                     ORDER BY d.decision_id)
                                 FROM goals.decisions d WHERE d.goal_id = g.goal_id AND d.origin <> 'person'), '[]')) END,
