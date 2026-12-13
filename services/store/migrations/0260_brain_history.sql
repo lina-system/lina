@@ -100,15 +100,28 @@ BEGIN
     END IF;
     IF h.digest IS NOT DISTINCT FROM version THEN RETURN; END IF;
     SELECT lines INTO prior FROM memory.refinement_versions WHERE page_id = page AND digest = h.digest;
-    IF EXISTS (SELECT FROM unnest(target.lines) AS id WHERE NOT EXISTS (
-        SELECT FROM memory.lines l WHERE l.line_id = id AND l.page_slug = page_key
-            AND l.agent_id = '*' AND l.grade <> 'owner' AND NOT l.in_file
-            AND (l.grade <> 'external' OR l.confirmed)
-            AND (l.state = 'current' OR l.end_reason = 'forge_revert' OR l.state = 'replaced' AND l.replaced_by = ANY(prior))
-            AND NOT EXISTS (SELECT FROM memory.line_sources s JOIN talk.messages m USING (message_id)
-                            WHERE s.line_id = id AND m.forgotten_at IS NOT NULL)
-            AND (EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = id)
-                OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = id)))) THEN
+    IF EXISTS (
+        WITH RECURSIVE chain(line_id, visited) AS (
+            SELECT id, ARRAY[id] FROM unnest(coalesce(prior, '{}'::bigint[])) AS id
+            UNION ALL
+            SELECT prev.line_id, chain.visited || prev.line_id
+            FROM chain JOIN memory.lines prev ON prev.replaced_by = chain.line_id
+            WHERE prev.page_slug = page_key AND prev.agent_id = '*' AND prev.state = 'replaced'
+                AND NOT (prev.line_id = ANY(chain.visited))
+        )
+        SELECT FROM unnest(target.lines) AS id WHERE NOT EXISTS (
+            SELECT FROM memory.lines l WHERE l.line_id = id AND l.page_slug = page_key
+                AND l.agent_id = '*' AND l.grade <> 'owner' AND NOT l.in_file
+                AND (l.grade <> 'external' OR l.confirmed)
+                AND (l.state = 'current' OR l.end_reason = 'forge_revert'
+                    OR (l.state = 'replaced' AND EXISTS (
+                        SELECT FROM chain WHERE chain.line_id = l.line_id AND cardinality(chain.visited) > 1)))
+                AND NOT EXISTS (SELECT FROM memory.line_sources s JOIN talk.messages m USING (message_id)
+                                WHERE s.line_id = id AND m.forgotten_at IS NOT NULL)
+                AND (EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = id)
+                    OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = id))
+        )
+    ) THEN
         RETURN;
     END IF;
     WITH ended AS (

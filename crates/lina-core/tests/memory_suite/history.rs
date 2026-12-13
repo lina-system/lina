@@ -21,6 +21,122 @@ async fn refine(s: &Store, text: &str, summary: &str) -> i64 {
     } }
 }
 
+async fn replace(s: &Store, prior: i64, text: &str) -> i64 {
+    sc! { s, "a", |tx| {
+        let row = tx.query_one(
+            "SELECT outcome, line_id FROM memory.remember_line('person:owner', current_date, $1,
+                (SELECT message_id FROM talk.messages WHERE uid = 'a:update'), $2, NULL)",
+            &[&text, &prior],
+        ).await?;
+        assert_eq!(row.get::<_, &str>(0), "added");
+        Ok(row.get(1))
+    } }
+}
+
+#[tokio::test]
+async fn reverting_two_replacements_in_one_commit_restores_the_first_fact() {
+    let db = db_init("brain_chain", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-chain");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+        ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Initial choice', 'x', now()),
+        ('a:update', 'agent', 'a', 'user', 'owner', 'agent', 'New choices', 'y', now())");
+    let first = refine(&s, "Apricots in May", "Spring").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let one = forge.head(BRAIN).await.unwrap().unwrap();
+    let middle = replace(&s, first, "Blueberries in June").await;
+    let last = replace(&s, middle, "Chestnuts in October").await;
+    ex!(c, "SELECT memory.set_compiled('person:owner', 'Autumn')");
+    pages::sync(&s, &forge).await.unwrap();
+    let two = forge.head(BRAIN).await.unwrap().unwrap();
+    let files = forge.files(BRAIN, &two, ".md").await.unwrap();
+    assert_eq!(files.len(), 1);
+    let body = std::str::from_utf8(&files[0].1).unwrap();
+    assert!(body.contains("Chestnuts in October"));
+    assert!(!body.contains("Apricots") && !body.contains("Blueberries"));
+    git(&["clone", "brain.git", "work"]);
+    assert_eq!(git(&["-C", "work", "rev-parse", "HEAD^"]), one);
+    let revert = || {
+        git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+        git(&["-C", "work", "push", "origin", "main"]);
+        git(&["-C", "work", "rev-parse", "HEAD"])
+    };
+    let current =
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'person:owner' AND state = 'current'";
+    let summary = "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'";
+    let mark = "SELECT mark FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*'";
+    let undo = revert();
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        let visible: i64 = q1!(c, current);
+        assert_eq!(
+            visible, first,
+            "restore the first fact across both replacements"
+        );
+        let compiled: String = q1!(c, summary);
+        assert_eq!(compiled, "Spring");
+        let indexed_head: String = q1!(c, mark);
+        assert_eq!(indexed_head, undo);
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE line_id = $1 AND state = 'replaced' AND replaced_by = $2",
+            middle,
+            last
+        ),
+        1
+    );
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE line_id = $1 AND state = 'ended' AND end_reason = 'forge_revert'",
+            last
+        ),
+        1
+    );
+    let events: Vec<String> = rows!(
+        c,
+        "SELECT kind FROM memory.line_events WHERE line_id = $1 ORDER BY event_id",
+        first
+    );
+    assert_eq!(events, ["added", "replaced", "added"]);
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.line_events WHERE line_id = $1 AND kind = 'ended' AND reason = 'forge_revert'",
+            last
+        ),
+        1
+    );
+
+    let redo = revert();
+    pages::sync(&s, &forge).await.unwrap();
+    let visible: i64 = q1!(c, current);
+    assert_eq!(visible, last);
+    let compiled: String = q1!(c, summary);
+    assert_eq!(compiled, "Autumn");
+    let indexed_head: String = q1!(c, mark);
+    assert_eq!(indexed_head, redo);
+
+    ex!(
+        c,
+        "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'a:source'"
+    );
+    let blocked = revert();
+    pages::sync(&s, &forge).await.unwrap();
+    let indexed_head: String = q1!(c, mark);
+    assert_eq!(indexed_head, blocked);
+    let visible: i64 = q1!(c, current);
+    assert_eq!(visible, last);
+    let compiled: String = q1!(c, summary);
+    assert_eq!(compiled, "Autumn");
+}
+
 #[tokio::test]
 async fn reverting_a_refinement_restores_search_and_compiled_truth_without_touching_owner_text() {
     let db = db_init("brain_history", &["a"]);
