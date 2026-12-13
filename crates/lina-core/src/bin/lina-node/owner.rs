@@ -392,7 +392,9 @@ impl ObjectSpec {
                         reason: "container name is empty".to_owned(),
                     });
                 }
-                reject_reserved_labels(args)?;
+                let options = container_options_slice(args);
+                reject_reserved_labels(options)?;
+                reject_implicit_volumes(options)?;
                 let mut argv = vec![op.as_str().to_owned(), "--name".to_owned(), name.clone()];
                 argv.extend(owner.label_args());
                 argv.extend(args.iter().cloned());
@@ -929,13 +931,9 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
             })
         }
         "build" | "buildx_build" => {
-            if has_help_flag(tail, true) {
-                return None;
-            }
-            let (tag, without_tag) = extract_flag_value(tail, &["-t", "--tag"]);
+            let (tag, context, cleaned) = parse_build_args(tail)?;
             let tag = tag
                 .unwrap_or_else(|| format!("lina-img-{}:{}", owner.run, Uuid::new_v4().simple()));
-            let (context, cleaned) = extract_build_context(&without_tag);
             let context = PathBuf::from(context.unwrap_or_else(|| ".".to_owned()));
             let mut prefix_args = prefix;
             if cmd == "buildx_build" {
@@ -954,16 +952,112 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
     }
 }
 
-fn has_help_flag(args: &[String], allow_short_h: bool) -> bool {
-    for arg in args {
-        if arg == "--" {
-            break;
+fn container_options_slice(args: &[String]) -> &[String] {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" || !arg.starts_with('-') || arg == "-" {
+            return &args[..i];
         }
-        if arg == "--help" || (allow_short_h && arg == "-h") {
-            return true;
+        if container_flag_takes_value(arg) && i + 1 < args.len() {
+            i += 2;
+        } else {
+            i += 1;
         }
     }
-    false
+    args
+}
+
+fn reject_implicit_volumes(options: &[String]) -> Result<(), OwnerError> {
+    let mut i = 0;
+    while i < options.len() {
+        let arg = &options[i];
+        if let Some(spec) = volume_flag_spec(options, i) {
+            check_volume_spec(spec)?;
+            if matches!(arg.as_str(), "-v" | "--volume") {
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(spec) = mount_flag_spec(options, i) {
+            check_mount_spec(spec)?;
+            if arg == "--mount" {
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if container_flag_takes_value(arg) && i + 1 < options.len() {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+fn volume_flag_spec(options: &[String], i: usize) -> Option<&str> {
+    let arg = options[i].as_str();
+    if matches!(arg, "-v" | "--volume") {
+        return options.get(i + 1).map(String::as_str);
+    }
+    if let Some(val) = arg.strip_prefix("--volume=") {
+        return Some(val);
+    }
+    if let Some(val) = arg.strip_prefix("-v=") {
+        return Some(val);
+    }
+    if let Some(val) = arg.strip_prefix("-v")
+        && !val.is_empty()
+    {
+        return Some(val);
+    }
+    None
+}
+
+fn mount_flag_spec(options: &[String], i: usize) -> Option<&str> {
+    let arg = options[i].as_str();
+    if arg == "--mount" {
+        return options.get(i + 1).map(String::as_str);
+    }
+    arg.strip_prefix("--mount=")
+}
+
+fn check_volume_spec(spec: &str) -> Result<(), OwnerError> {
+    let parts: Vec<&str> = spec.split(':').collect();
+    if parts.len() == 1 || !parts[1].starts_with('/') || parts[0].trim().is_empty() {
+        return Err(OwnerError::Unlabelled {
+            reason: format!(
+                "anonymous container volume {spec:?} cannot be labelled; create a labelled volume first"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn check_mount_spec(spec: &str) -> Result<(), OwnerError> {
+    let mut mount_type: Option<&str> = None;
+    let mut source: Option<&str> = None;
+    for part in spec.split(',') {
+        if let Some((key, val)) = part.split_once('=') {
+            match key {
+                "type" => mount_type = Some(val),
+                "source" | "src" => source = Some(val),
+                _ => {}
+            }
+        }
+    }
+    if matches!(mount_type, None | Some("volume")) && source.is_none_or(|s| s.trim().is_empty()) {
+        return Err(OwnerError::Unlabelled {
+            reason: format!(
+                "anonymous --mount volume {spec:?} cannot be labelled; create a labelled volume first"
+            ),
+        });
+    }
+    Ok(())
 }
 
 fn parse_container_args(args: &[String]) -> Option<(Option<String>, Vec<String>)> {
@@ -1039,34 +1133,79 @@ fn container_flag_takes_value(flag: &str) -> bool {
         )
 }
 
-fn extract_flag_value(args: &[String], names: &[&str]) -> (Option<String>, Vec<String>) {
-    let mut found = None;
+fn parse_build_args(args: &[String]) -> Option<(Option<String>, Option<String>, Vec<String>)> {
+    let mut tag = None;
+    let mut context = None;
     let mut out = Vec::with_capacity(args.len());
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
         if arg == "--" {
-            out.extend_from_slice(&args[i..]);
+            if context.is_none() && i + 2 == args.len() {
+                context = Some(args[i + 1].clone());
+            } else {
+                out.extend_from_slice(&args[i..]);
+            }
             break;
         }
-        if found.is_none() && names.contains(&arg.as_str()) && i + 1 < args.len() {
-            found = Some(args[i + 1].clone());
+        if arg == "--help" || arg == "-h" {
+            return None;
+        }
+        if tag.is_none() && matches!(arg.as_str(), "-t" | "--tag") && i + 1 < args.len() {
+            tag = Some(args[i + 1].clone());
             i += 2;
             continue;
         }
-        if found.is_none()
-            && let Some(val) = names
-                .iter()
-                .find_map(|n| arg.strip_prefix(&format!("{n}=")))
+        if tag.is_none()
+            && let Some(val) = arg
+                .strip_prefix("--tag=")
+                .or_else(|| arg.strip_prefix("-t="))
         {
-            found = Some(val.to_owned());
+            tag = Some(val.to_owned());
             i += 1;
             continue;
         }
-        out.push(arg.clone());
+        if arg.starts_with('-') && arg != "-" {
+            out.push(arg.clone());
+            if build_flag_takes_value(arg) && i + 1 < args.len() {
+                out.push(args[i + 1].clone());
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if context.is_none() {
+            context = Some(arg.clone());
+        } else {
+            out.push(arg.clone());
+        }
         i += 1;
     }
-    (found, out)
+    Some((tag, context, out))
+}
+
+fn build_flag_takes_value(flag: &str) -> bool {
+    if flag.contains('=') {
+        return false;
+    }
+    if let Some(long) = flag.strip_prefix("--") {
+        return !matches!(
+            long,
+            "check"
+                | "compress"
+                | "debug"
+                | "force-rm"
+                | "load"
+                | "no-cache"
+                | "pull"
+                | "push"
+                | "quiet"
+                | "rm"
+                | "squash"
+        );
+    }
+    matches!(flag, "-c" | "-f" | "-m" | "-o" | "-t")
 }
 
 fn parse_volume_create_args(args: &[String]) -> Option<(Option<String>, Vec<String>)> {
@@ -1159,15 +1298,6 @@ fn network_flag_takes_value(flag: &str) -> bool {
         );
     }
     matches!(flag, "-d" | "-o" | "-l")
-}
-
-fn extract_build_context(args: &[String]) -> (Option<String>, Vec<String>) {
-    if let Some(last) = args.last()
-        && (!last.starts_with('-') || last == "-")
-    {
-        return (Some(last.clone()), args[..args.len() - 1].to_vec());
-    }
-    (None, args.to_vec())
 }
 
 fn status_code(status: std::process::ExitStatus) -> u8 {
@@ -1349,6 +1479,119 @@ mod tests {
         assert!(
             argv.ends_with(&strs(&["--driver", "bridge", &id])),
             "unexpected argv: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn container_rejects_anonymous_volumes_and_allows_bind_mounts() {
+        let owner = test_owner();
+
+        for cmd in [
+            &["run", "-v", "/data", "alpine", "true"][..],
+            &["run", "-v", "/data:ro", "alpine", "true"][..],
+            &[
+                "run",
+                "--mount",
+                "type=volume,target=/data",
+                "alpine",
+                "true",
+            ][..],
+            &["run", "--mount", "dst=/data", "alpine", "true"][..],
+        ] {
+            let parsed = parse_oci_create(&strs(cmd), &owner).expect("command must parse");
+            let err = parsed
+                .spec
+                .build_args(&owner)
+                .expect_err("anonymous volume must be refused");
+            assert!(
+                matches!(err, OwnerError::Unlabelled { .. }),
+                "expected OwnerError::Unlabelled for {cmd:?}, got {err:?}"
+            );
+        }
+
+        let bind = parse_oci_create(
+            &strs(&["run", "-v", "/host/dir:/data", "alpine", "true"]),
+            &owner,
+        )
+        .expect("bind mount must parse");
+        let (kind, _, argv) = bind.spec.build_args(&owner).unwrap();
+        assert_eq!(kind, ObjectKind::Container);
+        assert!(
+            argv.ends_with(&strs(&["-v", "/host/dir:/data", "alpine", "true"])),
+            "unexpected argv: {argv:?}"
+        );
+
+        let bind_mount = parse_oci_create(
+            &strs(&[
+                "run",
+                "--mount",
+                "type=bind,source=/host/dir,target=/data",
+                "alpine",
+                "true",
+            ]),
+            &owner,
+        )
+        .expect("--mount type=bind must parse");
+        assert!(bind_mount.spec.build_args(&owner).is_ok());
+    }
+
+    #[test]
+    fn build_parses_context_regardless_of_option_order() {
+        let owner = test_owner();
+
+        let buildx = parse_oci_create(&strs(&["buildx", "build", ".", "--no-cache"]), &owner)
+            .expect("docker buildx build . --no-cache must parse");
+        assert_eq!(buildx.prefix_args, strs(&["buildx"]));
+        let (kind, _, argv) = buildx.spec.build_args(&owner).unwrap();
+        assert_eq!(kind, ObjectKind::Image);
+        assert!(
+            argv.ends_with(&strs(&["--no-cache", "."])),
+            "unexpected argv: {argv:?}"
+        );
+        assert_eq!(
+            argv.iter().filter(|a| a.as_str() == ".").count(),
+            1,
+            "context must not be duplicated: {argv:?}"
+        );
+
+        let trailing_tag = parse_oci_create(&strs(&["build", ".", "-t", "demo"]), &owner)
+            .expect("docker build . -t demo must parse");
+        let (kind, id, argv) = trailing_tag.spec.build_args(&owner).unwrap();
+        assert_eq!((kind, id.as_str()), (ObjectKind::Image, "demo"));
+        assert!(
+            argv.ends_with(&strs(&["-t", "demo", "."])),
+            "unexpected argv: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn reserved_label_check_applies_only_to_container_options() {
+        let owner = test_owner();
+
+        let app_arg = parse_oci_create(
+            &strs(&["run", "alpine", "echo", "--label", "lina.goal=example"]),
+            &owner,
+        )
+        .expect("app argument --label after image must parse");
+        let (kind, _, argv) = app_arg.spec.build_args(&owner).unwrap();
+        assert_eq!(kind, ObjectKind::Container);
+        assert!(
+            argv.ends_with(&strs(&["alpine", "echo", "--label", "lina.goal=example"])),
+            "unexpected argv: {argv:?}"
+        );
+
+        let container_opt = parse_oci_create(
+            &strs(&["run", "--label", "lina.goal=example", "alpine", "true"]),
+            &owner,
+        )
+        .expect("container option --label must parse");
+        let err = container_opt
+            .spec
+            .build_args(&owner)
+            .expect_err("reserved container label must be refused");
+        assert!(
+            matches!(err, OwnerError::Unlabelled { .. }),
+            "expected OwnerError::Unlabelled, got {err:?}"
         );
     }
 }
