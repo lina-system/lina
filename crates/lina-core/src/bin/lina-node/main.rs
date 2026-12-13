@@ -8,7 +8,7 @@ mod preview;
 pub mod protocol;
 mod seal;
 mod secrets;
-mod skills;
+pub mod skills;
 mod upkeep;
 
 use std::collections::HashMap;

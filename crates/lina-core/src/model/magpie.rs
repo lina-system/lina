@@ -11,7 +11,9 @@ use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{Completion, Embed, EmbedFor, MAX_TEXT, ModelError, Purpose, Request, WIDTH, stream};
+use super::{
+    Completion, Embed, EmbedFor, MAX_TEXT, ModelError, Purpose, Request, RunKey, WIDTH, stream,
+};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::failure::Cause;
 use crate::wire::frame::{TokenField, Usage};
@@ -75,7 +77,7 @@ pub struct Magpie {
     key: String,
     authorization: HeaderValue,
     embedding_model: String,
-    embed_stopped: Arc<AtomicBool>,
+    embed_stopped: Arc<Mutex<HashSet<String>>>,
     /// Models that refused image parts in this process; later requests carry only text summaries.
     refused: Mutex<HashSet<String>>,
     store: Option<Store>,
@@ -86,7 +88,7 @@ struct Row<'a> {
     agent: Option<&'a AgentId>,
     purpose: &'static str,
     turn: Option<Uuid>,
-    key: Option<(Uuid, Uuid)>,
+    key: Option<RunKey>,
     model: &'a str,
     choice: Option<(&'a str, &'a str)>,
     digest: Option<&'a Value>,
@@ -130,7 +132,7 @@ struct Unended {
     agent: Option<AgentId>,
     purpose: &'static str,
     turn: Option<Uuid>,
-    key: Option<(Uuid, Uuid)>,
+    key: Option<RunKey>,
     model: String,
     started: SystemTime,
     began: Instant,
@@ -244,7 +246,7 @@ impl Magpie {
             key: api_key.to_owned(),
             authorization,
             embedding_model: EMBEDDING_MODEL.to_owned(),
-            embed_stopped: Arc::new(AtomicBool::new(false)),
+            embed_stopped: Arc::default(),
             refused: Mutex::default(),
             store: None,
         })
@@ -523,7 +525,8 @@ async fn insert(
     row: &Row<'_>,
     course: &Course,
 ) -> Result<Recorded, StoreError> {
-    let (run, request) = row.key.unzip();
+    let run = row.key.map(|key| key.run);
+    let request = row.key.and_then(|key| key.request);
     let (effort, selection) = row.choice.unzip();
     let params: [&(dyn tokio_postgres::types::ToSql + Sync); 15] = [
         &row.agent.map(AgentId::as_str),
@@ -619,17 +622,29 @@ pub struct Embedding {
     key: String,
     authorization: HeaderValue,
     model: String,
-    stopped: Arc<AtomicBool>,
+    stopped: Arc<Mutex<HashSet<String>>>,
     /// Where each request's row goes; none for a client that records nothing.
     store: Option<Store>,
 }
 
 impl Embedding {
-    pub(crate) fn asking(&self) -> bool {
-        !self.stopped.load(Ordering::Relaxed)
+    pub(crate) fn for_model(&self, model: String) -> Self {
+        Self {
+            model,
+            ..self.clone()
+        }
     }
+
+    fn stopped_models(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn is_stopped(&self, model: &str) -> bool {
+        self.stopped_models().contains(model)
+    }
+
     pub(crate) fn stop(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
+        self.stopped_models().insert(self.model.clone());
     }
 
     /// Sends one request and writes its row.
