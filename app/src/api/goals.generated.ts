@@ -298,6 +298,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/items/{id}/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description An owner device can request one spending card. Only an explicit answer on that card grants a budget. Amounts use millionths of the owner's currency. */
+        post: operations["proposeBudget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items/{id}/done": {
         parameters: {
             query?: never;
@@ -695,8 +712,34 @@ export interface components {
                 /** @description The line the goal's agent wrote, while the goal is running, waiting or stuck; null when it wrote none or the goal is not under way. The core writes no words of its own. */
                 nowLine: string | null;
                 purpose: string | null;
+                /** @description Model calls on goal reads. Missing entries name a run ID or a goal turn ID. A null total means no call reported that measure. */
+                receipt?: {
+                    /** @description The reported cost is a lower bound because a price or session is missing. */
+                    at_least: boolean;
+                    cost: number | null;
+                    /** Format: int64 */
+                    failed_calls: number;
+                    missing_price: string[];
+                    missing_sessions: string[];
+                    /** @description Runs or turns with incomplete token counts on a successful request. */
+                    missing_tokens: string[];
+                    /** Format: int64 */
+                    tokens: number | null;
+                };
                 /** @description When the goal was made, in seconds since the epoch. */
                 since: number;
+                /** @description The goal's approved budget, present once one exists. Amounts are decimal strings in display units; reserved counts unsettled calls and left is what remains after the reservation. */
+                spend?: {
+                    budget: string;
+                    left: string;
+                    reserved: string;
+                    results: {
+                        label: string;
+                        /** Format: uri */
+                        url: string;
+                    }[];
+                    used: string;
+                } | null;
                 tasks_planned: number | null;
                 tasks_verified: number | null;
                 waits: {
@@ -1826,6 +1869,7 @@ export interface operations {
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
@@ -1843,6 +1887,62 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["NewArea"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    proposeBudget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: int64
+                     * @default 50000000
+                     */
+                    budget?: number;
+                    /** Format: int64 */
+                    estimate: number;
+                    /** @enum {string} */
+                    kind: "goal";
+                } | {
+                    /** @enum {string} */
+                    kind: "standing";
+                    /** Format: int64 */
+                    monthly: number;
+                    service: string;
+                } | {
+                    /** Format: int64 */
+                    day: number;
+                    /** @enum {string} */
+                    kind: "caps";
+                    /** Format: int32 */
+                    margin_percent: number;
+                    /** Format: int64 */
+                    month: number;
+                };
             };
         };
         responses: {

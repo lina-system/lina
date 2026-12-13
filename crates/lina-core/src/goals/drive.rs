@@ -13,7 +13,10 @@ use crate::events;
 use crate::goals::end;
 use crate::goals::session::{self, Goal};
 use crate::goals::verify;
-use crate::goals::{self, GoalId, NewRun, NewTodo, OpenedBy, Reading, StartedBy, TaskId, TodoId};
+use crate::goals::{
+    self, GoalId, NewRun, NewTodo, OpenedBy, Reading, Seen, StartedBy, TaskId, TodoId, Unknown,
+    acts,
+};
 use crate::memory::briefing::Briefing;
 use crate::model;
 use crate::permissions::ask::todo::Key;
@@ -323,9 +326,46 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
     .await;
 }
 
+/// Settles the outward acts whose outcome is unknown (lina#165). Each is read once with `read`, outside every
+/// transaction, and proof either way sets its row. One the reading leaves unknown stays so and no run does it again:
+/// on the approval floor it opens one to-do for the person, and off the floor the person is asked nothing.
+pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
+    for act in shared_or(store, async |tx| acts::unsettled(tx).await).await {
+        if act.unread {
+            let seen = read(&act.unknown).await;
+            match store
+                .shared(async |tx| acts::decide(tx, &act, seen).await)
+                .await
+            {
+                Ok(acts::Decided::StillUnknown) => {}
+                Ok(acts::Decided::Settled) => continue,
+                Err(error) => {
+                    store::report(&error);
+                    continue;
+                }
+            }
+        }
+        if act.floor {
+            scoped_ok(store, &act.agent, async |tx| {
+                let Some(row) = talk::agent(tx, &act.agent).await? else {
+                    return Ok(());
+                };
+                if let Some(todo) = acts::ask(tx, &act).await? {
+                    let chat = talk::app_conversation(tx, &act.agent, &row).await?;
+                    point::card(tx, chat, todo.0).await?;
+                }
+                Ok(())
+            })
+            .await;
+        }
+    }
+}
+
 /// `desk`: the core commits the files of runs to a forge, so a goal's end waits for them (`end::admit`).
 pub async fn pass(store: &Store, desk: bool) -> (Vec<Turn>, Vec<Say>) {
     verify::drive(store).await;
+    // The core reads no pull request or comment yet: its forge client speaks git alone (lina#165).
+    acts_settle(store, async |_| Seen::Unavailable).await;
     let now = SystemTime::now().into();
     let went = go_ahead(store, now).await;
     show_held(store, now).await;

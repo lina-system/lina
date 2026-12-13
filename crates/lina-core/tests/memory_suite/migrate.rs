@@ -609,3 +609,26 @@ fn clusters_started_together_in_one_process_get_no_shared_folder() {
     let distinct: std::collections::BTreeSet<_> = names.iter().collect();
     eq! { distinct.len(), names.len(), "two clusters were given one folder" };
 }
+
+const DECISION_ROWS: &str = "
+    INSERT INTO permissions.decisions (agent_id, kind, what, choice, evidence, undo) VALUES
+        ('ada', 'kept', 'rm -r build', 'ran it after keeping a snapshot of what it may change', '{\"rules\": [\"recursive_delete\"]}', '{\"id\": \"h1\"}'),
+        ('ada', 'refused', 'rm engine.db', 'it would change the engine''s state', '{}', NULL);";
+
+#[tokio::test]
+async fn the_acts_migration_keeps_every_decision_row_and_takes_the_new_kind() {
+    let (store, c) = store_below("0234").await;
+    batch! { c, &format!("ALTER TABLE memory.schema_migrations SET SCHEMA public; {DECISION_ROWS}") };
+    let rows =
+        "SELECT string_agg(d::text, '|' ORDER BY decision_id) FROM permissions.decisions AS d";
+    let before: String = q1! { c, rows };
+
+    store.migrate("lina");
+
+    let after: String = q1! { c, rows };
+    eq! { after, before };
+    eq! { cnt! { c, "goals.acts" }, 0 };
+    let add = "INSERT INTO permissions.decisions (agent_id, kind, what, choice) VALUES ('ada', $1, 'Mail the vendors', 'left unknown, so no run does it again')";
+    eq! { c.execute(add, &[&"act"]).await.unwrap(), 1 };
+    ok! { c.execute(add, &[&"guess"]).await.is_err(), "a kind the constraint does not name was written" };
+}
