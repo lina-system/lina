@@ -1,5 +1,7 @@
 # The lab notebook
 
+> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains)
+
 An agent uses `notebook` to record a prediction before it tests an idea. Each entry belongs to one agent. The agent can search by part of the idea. Opening the same idea again returns its entry. Case, Unicode normalization and repeated spaces do not distinguish ideas. The prediction stays fixed.
 
 A try records the method, turn and time. The agent supplies one measured line from a source it read in that turn after opening the entry. The notebook finds the whole line and keeps a span of the source. For example, a prediction of `Missing dates: 1` does not match `Missing dates: 10`.
