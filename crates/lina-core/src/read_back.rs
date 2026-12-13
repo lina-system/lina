@@ -192,7 +192,6 @@ async fn opened(
         images: false,
     };
     let open = Open {
-        worker_activity: false,
         system_prompt: String::new(),
         tools: Vec::new(),
         models: vec![model],

@@ -562,7 +562,7 @@ mod tests {
         let launch = Launch::worker(script, work.clone(), home.clone(), tmp.clone());
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
-            worker_activity: true, effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
+            effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), ended_lines: 0,
             subagents: crate::talk::subagent::LIMITS, agents: vec![],
         };
@@ -590,7 +590,7 @@ mod tests {
         ];
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
-            worker_activity: false, effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
+            effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), ended_lines: 0,
             subagents: crate::talk::subagent::LIMITS, agents: vec![],
         };

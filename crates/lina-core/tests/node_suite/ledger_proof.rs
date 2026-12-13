@@ -156,7 +156,6 @@ read -r closing || exit 0
 "#,
     );
     let spec = Open {
-        worker_activity: false,
         system_prompt: "Check".into(),
         tools: vec![],
         models: vec![],

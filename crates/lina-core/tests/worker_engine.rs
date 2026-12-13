@@ -39,7 +39,6 @@ impl Drop for Task {
 
 fn open() -> Open {
     Open {
-        worker_activity: true,
         system_prompt: "Check the report.".into(),
         tools: vec![],
         models: vec![],

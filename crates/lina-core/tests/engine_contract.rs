@@ -51,7 +51,6 @@ fn launch(name: &str) -> Launch {
 fn open(magpie: &Magpie) -> Open {
     let p = json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]});
     Open {
-        worker_activity: false,
         system_prompt: PROMPT.into(),
         tools: vec![Tool {
             name: "search".into(),

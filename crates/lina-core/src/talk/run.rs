@@ -740,7 +740,6 @@ async fn launch(
         }
     }
     let open = Open {
-        worker_activity: false,
         system_prompt: setup.prompt.clone(),
         tools: tools.engine_tools(setup.kind),
         models,
