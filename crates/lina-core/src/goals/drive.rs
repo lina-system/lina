@@ -167,7 +167,7 @@ pub(crate) async fn scoped_ok(
     or_report(store.scoped(agent, work).await);
 }
 
-async fn brief(
+pub(super) async fn brief(
     tx: &Transaction<'_>,
     task: TaskId,
     base: &str,

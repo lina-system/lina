@@ -153,7 +153,7 @@ async fn retry(
         }
         goals::Admission::Unavailable => {
             return super::refuse(format!(
-                "task {n} has a run on its way, is handed to an agent or is no longer planned"
+                "task {n} has a run on its way, is handed to an agent, is held by the person on their own Mac or is no longer planned"
             ));
         }
     }

@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{GoalId, TodoId, query_col, query_map, query_opt_col};
+use super::{GoalId, TodoId, branch, query_col, query_map, query_opt_col};
 use crate::goals::run_result::RunResult;
 use crate::permissions::words;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -79,6 +79,8 @@ macro_rules! item_select {
                         FROM goals.tasks WHERE goal_id = g.goal_id) n
                     WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
+                    'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
+                    'branch_pushing', t.branch_pushing,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', r.line,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name,
@@ -88,7 +90,7 @@ macro_rules! item_select {
             ")
                                     THEN floor(extract(epoch FROM m.seen_at))::bigint END,
                                 'at', floor(extract(epoch FROM r.state_at))::bigint,
-                                'pull_request', r.pull_request,
+                                'pull_request', r.pull_request, 'branch_n', r.branch_n, 'head', r.head,
                                 'artifacts', ",
             super::artifact::output_names!($desk),
             ") ORDER BY r.attempt)
@@ -334,6 +336,13 @@ impl Item {
                 node.and_then(|n| names.get(&n)).cloned().into(),
             );
         }
+        let id = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok());
+        if let (Some(task), Some(id)) = (row.get_mut("task"), id) {
+            Self::branches(task, id);
+        }
         for run in row
             .pointer_mut("/task/runs")
             .and_then(Value::as_array_mut)
@@ -391,6 +400,56 @@ async fn read_rows(tx: &Transaction<'_>, rows: Vec<Value>) -> Result<Vec<Item>, 
         .into_iter()
         .map(|row| Item::read(row, &names))
         .collect())
+}
+
+impl Item {
+    /// Each run keeps the branch of the generation it was queued with; `owner_branch` is the person's while they hold
+    /// it (lina#600).
+    fn branches(task: &mut Value, id: Uuid) {
+        let repo = take_str(task, "repo");
+        let (start, unconfirmed) = (
+            take_str(task, "branch_start"),
+            take_str(task, "branch_pushing"),
+        );
+        let n = take_n(task, "branch_n");
+        for run in task
+            .get_mut("runs")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let (run_n, head) = (take_n(run, "branch_n"), take_str(run, "head"));
+            run["branch"] = branch::of(id, run_n, repo.as_deref(), head.as_deref()).into();
+        }
+        let held = task.get("branch_holder").and_then(Value::as_str) == Some("owner");
+        task["owner_branch"] = held
+            .then(|| {
+                branch::owner(
+                    id,
+                    n,
+                    repo.as_deref(),
+                    start.as_deref(),
+                    unconfirmed.as_deref(),
+                )
+            })
+            .into();
+    }
+}
+
+fn take_n(object: &mut Value, key: &str) -> i32 {
+    object
+        .as_object_mut()
+        .and_then(|o| o.remove(key))
+        .and_then(|v| v.as_i64())
+        .and_then(|n| i32::try_from(n).ok())
+        .unwrap_or(1)
+}
+
+fn take_str(object: &mut Value, key: &str) -> Option<String> {
+    match object.as_object_mut()?.remove(key)? {
+        Value::String(s) => Some(s),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

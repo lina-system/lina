@@ -1,17 +1,18 @@
 //! Pull requests (lina#649): the branch a code run pushed to its repository, kept with the core's own checks of each
 //! run's head. A pull request is a repository's branch, so a task that pushes under a new branch name opens another
-//! and the earlier one stays as it was.
+//! and the earlier one stays as it was: a run after the person took the branch over pushes `lina/<task id>-<n>`
+//! (lina#600).
 
 use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::verify::code;
-use super::{Check, RunId, TaskId, lock, query_map, run_check};
+use super::{Check, RunId, TaskId, branch, lock, query_map, run_check};
 use crate::store::{StoreError, Transaction};
 
 /// Only a full commit id counts as a pushed head: anything else is no commit the checks could be kept with.
 const CODE_CHECKING: &str =
-    "SELECT r.run_id, t.task_id, t.repo, t.base, r.head, r.cause, r.exit_code, r.result
+    "SELECT r.run_id, t.task_id, t.repo, t.base, r.head, r.cause, r.exit_code, r.result, r.branch_n
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.state = 'checking' AND t.kind = 'code' AND r.head ~ $1
     ORDER BY r.state_at";
@@ -47,15 +48,12 @@ pub fn pull_request_link(id: Uuid) -> String {
     format!("/forge/pulls/{id}")
 }
 
-/// The one place that names the branch a run's work is pushed to: the name `lina-node` pushes.
-pub fn run_branch(task: TaskId) -> String {
-    format!("lina/{}", task.0)
-}
-
 /// A run of a code task that ended and waits for its check, with what the node reported of it.
 pub struct CodeRun {
     pub run: RunId,
     pub task: TaskId,
+    /// The branch the run pushed: the name of the generation it was queued with.
+    pub branch: String,
     pub repo: String,
     pub base: Option<String>,
     pub head: String,
@@ -68,6 +66,7 @@ pub async fn code_checking(tx: &Transaction<'_>) -> Result<Vec<CodeRun>, StoreEr
     query_map(tx, CODE_CHECKING, &[&code::FULL_HEAD], |r| CodeRun {
         run: RunId(r.get(0)),
         task: TaskId(r.get(1)),
+        branch: branch::name(r.get(1), r.get(8)),
         repo: r.get(2),
         base: r.get(3),
         head: r.get(4),
