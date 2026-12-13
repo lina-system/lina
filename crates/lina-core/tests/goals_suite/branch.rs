@@ -256,7 +256,7 @@ async fn each_take_over_gives_the_person_a_new_branch_that_no_earlier_run_can_re
     eq! { take(&s, task).await, goals::Moved::Moved };
     let proven = sh! { &s, |tx| goals::run_check(tx, first.run, goals::Check::Proven).await };
     let held = item(&s, task).await;
-    eq! { (proven, &held["state"], &held["task"]["runs"][0]["state"]), (false, &json!("running"), &json!("cancelled")) };
+    eq! { (proven, &held["state"], &held["task"]["runs"][0]["state"]), (false, &json!("waiting"), &json!("cancelled")) };
     eq! { (&held["task"]["owner_branch"]["name"], &held["task"]["owner_branch"]["start"], &held["task"]["runs"][0]["branch"]["name"]), (&json!(name(2)), &json!(HEAD), &json!(name(1))) };
 
     // Handed back, found, and taken again before its run pushed: the person starts where they handed the branch back.
@@ -323,7 +323,7 @@ async fn the_run_of_a_hand_back_gets_no_verdict_until_the_core_recorded_its_find
     let quiet = claim(&s, m).await;
     ok! { sh! { &s, |tx| goals::run_end(tx, quiet.run, quiet.claim, done()).await } };
     let kept = item(&s, task).await;
-    eq! { (&kept["state"], &kept["task"]["branch_holder"], &kept["task"]["runs"][1]["state"]), (&json!("running"), &json!("owner"), &json!("cancelled")) };
+    eq! { (&kept["state"], &kept["task"]["branch_holder"], &kept["task"]["runs"][1]["state"]), (&json!("waiting"), &json!("owner"), &json!("cancelled")) };
     ok! { !sh! { &s, |tx| goals::run_check(tx, quiet.run, goals::Check::Proven).await } };
     // A find that comes after it ended, as from a late retry, takes nothing back.
     ok! { !may_push(&s, &quiet, Some(MINE), None).await };
