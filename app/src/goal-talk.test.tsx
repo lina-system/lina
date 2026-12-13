@@ -32,8 +32,8 @@ async function attachPicture(talk: ReturnType<typeof within>) {
   await waitFor(() => expect(talk.queryAllByTestId("attach-picture").length).toBeGreaterThan(0));
 }
 // The person's lines that show what they attached and name the goal they went to.
-const attachedToGoal = (talk: ReturnType<typeof within>) => talk.queryAllByTestId("talk-mine").filter((each) => within(each).queryByTestId("talk-sent") && within(each).queryByTestId("talk-to-goal"));
-const goalCards = (talk: ReturnType<typeof within>, id: string) => talk.queryAllByTestId("item-card").filter((each) => each.getAttribute("data-item") === id);
+const attachedToGoal = (talk: ReturnType<typeof within>) => talk.queryAllByTestId("talk-mine").filter((each: HTMLElement) => within(each).queryByTestId("talk-sent") && within(each).queryByTestId("talk-to-goal"));
+const goalCards = (talk: ReturnType<typeof within>, id: string) => talk.queryAllByTestId("item-card").filter((each: HTMLElement) => each.getAttribute("data-item") === id);
 
 function send(talk: ReturnType<typeof within>, text: string) {
   typeText(field(talk), text);
