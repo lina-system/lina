@@ -1,16 +1,21 @@
 //! Checking runs stay `checking` until verified so a crash leaves work for the next pass.
 
+pub(crate) mod code;
+
 use std::collections::HashMap;
 
 use serde::Deserialize;
 use tokio_postgres::types::Json;
 
+use crate::forge::Git;
 use crate::goals::drive::{or_report, shared_or};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::goals::{self, Check, End, RunId};
 use crate::store::{Store, StoreError};
 
-const RUN: &str = "SELECT t.kind, t.done_when, r.cause, r.exit_code, r.result, r.head,
+const RUN: &str = "SELECT t.kind, t.repo, t.done_when, r.cause, r.exit_code, r.result,
+        r.head, coalesce(r.head ~ $2, false) AS pushed,
+        floor(extract(epoch FROM statement_timestamp() - r.state_at))::bigint AS waited,
         (SELECT coalesce(json_object_agg(a.name, a.bytes), '{}') FROM goals.artifacts a WHERE a.run_id = r.run_id) AS uploaded
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1 AND r.state = 'checking'";
 const CHECKING: &str = "SELECT run_id FROM goals.runs WHERE state = 'checking' ORDER BY state_at";
@@ -46,13 +51,15 @@ fn blocked(cause: &str, needs: &str) -> Found {
     })
 }
 
-/// What a run's end must show before its work is looked at, whatever the task: a readable RESULT.md that does not say
-/// blocked, a clean exit, and exit code 0. Otherwise what the run is found to be without looking further.
-pub fn settled(
-    ended: &str,
-    exit_code: Option<i32>,
-    report: Option<RunResult>,
-) -> Result<RunResult, Found> {
+fn worker_failure(cause: &str) -> Option<Found> {
+    matches!(
+        cause,
+        "authentication" | "permission denied" | "executable not found"
+    )
+    .then(|| Found::Unverified(cause.to_owned()))
+}
+
+fn reported(ended: &str, report: Option<RunResult>) -> Result<RunResult, Found> {
     let Some(rr) = report else {
         return Err(Found::Unverified(format!(
             "{ended}: RESULT.md is missing or does not parse"
@@ -61,20 +68,7 @@ pub fn settled(
     if rr.result == Outcome::Blocked {
         return Err(blocked(ended, &rr.needs));
     }
-    if ended != "exit" && !ended.starts_with("exit ") {
-        return Err(Found::Unverified(format!(
-            "{ended}: the run did not exit cleanly"
-        )));
-    }
-    match exit_code {
-        Some(0) => Ok(rr),
-        Some(c) => Err(Found::Unverified(format!(
-            "{ended}: the run exited with code {c}"
-        ))),
-        None => Err(Found::Unverified(format!(
-            "{ended}: the run has no exit code"
-        ))),
-    }
+    Ok(rr)
 }
 
 fn check(
@@ -84,10 +78,18 @@ fn check(
     done_when: &str,
     uploaded: &HashMap<String, i64>,
 ) -> Found {
-    let rr = match settled(ended, exit_code, report) {
+    let rr = match reported(ended, report) {
         Ok(rr) => rr,
         Err(found) => return found,
     };
+    if ended != "exit" && !ended.starts_with("exit ") {
+        return Found::Unverified(format!("{ended}: the run did not exit cleanly"));
+    }
+    match exit_code {
+        Some(0) => {}
+        Some(c) => return Found::Unverified(format!("{ended}: the run exited with code {c}")),
+        None => return Found::Unverified(format!("{ended}: the run has no exit code")),
+    }
     if rr.artifacts.is_empty() {
         return Found::Unverified(format!("{ended}: RESULT.md names no files"));
     }
@@ -117,10 +119,10 @@ fn check(
     Found::Proven
 }
 
-pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
+pub async fn one(store: &Store, run: RunId, forge: Option<&Git>) -> Result<(), StoreError> {
     store
         .shared(async |tx| {
-            let Some(r) = tx.query_opt(RUN, &[&run.0]).await? else {
+            let Some(r) = tx.query_opt(RUN, &[&run.0, &code::FULL_HEAD]).await? else {
                 return Ok(());
             };
             let end = End {
@@ -129,22 +131,27 @@ pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
                 result: r.get("result"),
                 head: r.get("head"),
             };
-            let report = end.result.and_then(RunResult::parse);
-            let found = if matches!(
-                end.cause,
-                "authentication" | "permission denied" | "executable not found"
-            ) {
-                Found::Unverified(end.cause.to_owned())
-            } else if let Some(rr) = report.as_ref().filter(|r| r.result == Outcome::Blocked) {
-                blocked(end.cause, &rr.needs)
-            } else if r.get::<_, &str>("kind") == "code" {
-                return Ok(());
+            let found = if r.get::<_, &str>("kind") == "code" {
+                let pushed = r.get("pushed");
+                if let Some(timeout) = code::expired(r.get("waited")) {
+                    timeout
+                } else if pushed
+                    && let Some(repo) = forge.and_then(|git| git.repo_named(r.get("repo")))
+                    && goals::area_repos(tx).await?.contains(&repo)
+                {
+                    // The Forge records the checks, pull request and decision in one transaction.
+                    return Ok(());
+                } else {
+                    code::check(end, pushed)
+                }
+            } else if let Some(failure) = worker_failure(end.cause) {
+                failure
             } else {
                 let Json(uploaded) = r.get("uploaded");
                 check(
                     end.cause,
                     end.exit_code,
-                    report,
+                    end.result.and_then(RunResult::parse),
                     r.get("done_when"),
                     &uploaded,
                 )
@@ -155,7 +162,7 @@ pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
         .await
 }
 
-pub async fn drive(store: &Store) {
+pub async fn drive(store: &Store, forge: Option<&Git>) {
     for run in shared_or(store, async |tx| {
         Ok(tx
             .query(CHECKING, &[])
@@ -166,6 +173,6 @@ pub async fn drive(store: &Store) {
     })
     .await
     {
-        or_report(one(store, run).await);
+        or_report(one(store, run, forge).await);
     }
 }

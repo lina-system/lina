@@ -6,6 +6,7 @@
 use tokio_postgres::Row;
 use uuid::Uuid;
 
+use super::verify::code;
 use super::{Check, RunId, TaskId, branch, lock, query_map, run_check};
 use crate::store::{StoreError, Transaction};
 
@@ -13,11 +14,12 @@ use crate::store::{StoreError, Transaction};
 const CODE_CHECKING: &str =
     "SELECT r.run_id, t.task_id, t.repo, t.base, r.head, r.cause, r.exit_code, r.result, r.branch_n
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
-    WHERE r.state = 'checking' AND t.kind = 'code' AND r.head ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
+    WHERE r.state = 'checking' AND t.kind = 'code' AND r.head ~ $1
     ORDER BY r.state_at";
 /// The run must still be waiting for this verdict on this head: a verdict worked out before the run was stopped, taken
 /// over or ended again never lands.
-const STILL_CHECKING: &str = "SELECT task_id FROM goals.runs
+const STILL_CHECKING: &str = "SELECT task_id,
+        floor(extract(epoch FROM statement_timestamp() - state_at))::bigint AS waited FROM goals.runs
     WHERE run_id = $1 AND state = 'checking' AND head = $2 FOR UPDATE";
 const OPEN: &str = "INSERT INTO goals.pull_requests (pull_request_id, task_id, repo, branch, base, head)
     VALUES ($1, $2, $3, $4, $5, $6)
@@ -61,7 +63,7 @@ pub struct CodeRun {
 }
 
 pub async fn code_checking(tx: &Transaction<'_>) -> Result<Vec<CodeRun>, StoreError> {
-    query_map(tx, CODE_CHECKING, &[], |r| CodeRun {
+    query_map(tx, CODE_CHECKING, &[&code::FULL_HEAD], |r| CodeRun {
         run: RunId(r.get(0)),
         task: TaskId(r.get(1)),
         branch: branch::name(r.get(1), r.get(8)),
@@ -104,6 +106,10 @@ pub async fn pull_request_record(
     let Some(row) = tx.query_opt(STILL_CHECKING, &[&run.0, &head]).await? else {
         return Ok(false);
     };
+    if let Some(timeout) = code::expired(row.get("waited")) {
+        run_check(tx, run, timeout.as_check()).await?;
+        return Ok(false);
+    }
     let task: Uuid = row.get(0);
     let opened = tx
         .query_one(

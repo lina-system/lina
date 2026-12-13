@@ -37,7 +37,7 @@ async fn proven(s: &Store, home: &Path) -> RunId {
             .unwrap()
     );
     assert!(end_run(s, run, claim, Some(RUN_RESULT)).await);
-    verify::one(s, run).await.unwrap();
+    verify::one(s, run, None).await.unwrap();
     run
 }
 
