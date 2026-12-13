@@ -38,7 +38,7 @@ use disk::Full;
 use drive::Limits;
 use fetch::FetchError;
 use protocol::{CallError, Core, Failing, Given, Held, Noted, Probe};
-use upkeep::{Every, Kept, Note};
+use upkeep::{AssignedGpu, Every, Kept, Note, ProbedGpu};
 
 const USAGE: &str = "\
 usage: lina-node --version
@@ -180,6 +180,22 @@ fn free_gpus(
         .collect()
 }
 
+fn resolve_assigned_gpu(probed: &[ProbedGpu], index: u32) -> AssignedGpu {
+    probed
+        .iter()
+        .find(|p| p.gpu.index == index)
+        .map(|p| AssignedGpu {
+            index: p.gpu.index,
+            device_index: p.device_index,
+            vendor: p.gpu.vendor,
+        })
+        .unwrap_or(AssignedGpu {
+            index,
+            device_index: index,
+            vendor: None,
+        })
+}
+
 struct Holding {
     claim: Uuid,
     stop: oneshot::Sender<()>,
@@ -192,6 +208,7 @@ struct Runner {
     folder: PathBuf,
     core: Arc<Core>,
     facts: Facts,
+    probed_gpus: Vec<ProbedGpu>,
     offered: Option<Vec<u32>>,
     limits: Limits,
     every: Every,
@@ -227,7 +244,7 @@ impl Runner {
 
     fn free_gpus(&mut self) -> Vec<u32> {
         let held = self.held.values().filter_map(|h| h.gpu);
-        let proofs = self.tools.iter().filter_map(|k| k.gpu);
+        let proofs = self.tools.iter().filter_map(|k| k.gpu.map(|g| g.index));
         free_gpus(&self.facts.gpus, held.chain(proofs), &mut self.batches)
     }
 
@@ -371,6 +388,7 @@ impl Runner {
         let before = self.drives.remove(&task);
         self.drives.retain(|_, d| !d.is_finished());
         let (gpu, group) = (given.gpu, Arc::new(OnceLock::new()));
+        let assigned_gpu = gpu.map(|index| resolve_assigned_gpu(&self.probed_gpus, index));
         let led = Arc::clone(&group);
         let drive = tokio::spawn(async move {
             if let Some(before) = before {
@@ -380,6 +398,7 @@ impl Runner {
                 led: &led,
                 reported: &reported,
                 notes: noted,
+                gpu: assigned_gpu,
             };
             let Some(report) =
                 drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await
@@ -421,7 +440,8 @@ impl Runner {
         mut notes: mpsc::UnboundedReceiver<(usize, Note)>,
     ) {
         loop {
-            self.facts.gpus = upkeep::read_gpus(self.offered.as_deref(), self.facts.memory).await;
+            self.probed_gpus = upkeep::read_gpus(self.offered.as_deref(), self.facts.memory).await;
+            self.facts.gpus = self.probed_gpus.iter().map(|p| p.gpu).collect();
             let free = self.free_gpus();
             let busy: Vec<&str> = self
                 .held
@@ -432,7 +452,7 @@ impl Runner {
                 &mut self.tools,
                 &busy,
                 upkeep::Gpus {
-                    offered: &self.facts.gpus,
+                    offered: &self.probed_gpus,
                     free,
                 },
                 &self.folder,
@@ -637,6 +657,7 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
         folder: folder.to_owned(),
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: read_facts(state.room, state.gpu_slots, state.steady, state.fast_link),
+        probed_gpus: Vec::new(),
         offered: state.gpus,
         limits,
         every,
@@ -762,7 +783,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stopped_runs_gpu_is_free_only_when_its_process_group_is_gone() {
-        let offered = [0, 1].map(|index| Gpu { index, memory: 24564 });
+        let offered = [0, 1].map(|index| Gpu { index, memory: 24564, vendor: Some(lina_core::nodes::GpuVendor::Nvidia) });
         let mut tool = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
         let group = Pid::from_raw(i32::try_from(tool.id()).unwrap()).unwrap();
         let drive = tokio::spawn(async {});
@@ -773,5 +794,24 @@ mod tests {
         tool.wait().unwrap();
         assert_eq!(while_alive, [1]);
         assert_eq!(free_gpus(&offered, iter::empty(), &mut batches), [0, 1]);
+    }
+
+    #[test]
+    fn mixed_vendor_gpu_slots_and_device_indexes_do_not_collide() {
+        use lina_core::nodes::GpuVendor;
+        let probed = [
+            ProbedGpu { gpu: Gpu { index: 0, memory: 24564, vendor: Some(GpuVendor::Nvidia) }, device_index: 0 },
+            ProbedGpu { gpu: Gpu { index: 1, memory: 16384, vendor: Some(GpuVendor::Amd) }, device_index: 0 },
+        ];
+        let offered: Vec<Gpu> = probed.iter().map(|p| p.gpu).collect();
+        let mut batches = Vec::new();
+        assert_eq!(free_gpus(&offered, iter::once(0), &mut batches), [1]);
+        assert_eq!(free_gpus(&offered, iter::once(1), &mut batches), [0]);
+        assert_eq!(free_gpus(&offered, [0, 1].into_iter(), &mut batches), Vec::<u32>::new());
+
+        let nv = resolve_assigned_gpu(&probed, 0);
+        assert_eq!(nv.env_vars(), vec![("CUDA_DEVICE_ORDER", "PCI_BUS_ID".to_owned()), ("CUDA_VISIBLE_DEVICES", "0".to_owned())]);
+        let amd = resolve_assigned_gpu(&probed, 1);
+        assert_eq!(amd.env_vars(), vec![("ROCR_VISIBLE_DEVICES", "0".to_owned()), ("HIP_VISIBLE_DEVICES", "0".to_owned())]);
     }
 }

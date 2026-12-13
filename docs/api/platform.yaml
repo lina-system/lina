@@ -213,7 +213,7 @@ components:
         fastLink: {type: boolean, nullable: true}
         unconfined: {type: array, items: {type: string}}
         userSetup: {type: array, items: {type: string}}
-        gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, busy: {type: boolean}}}}
+        gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, vendor: {type: string, enum: [nvidia, amd, apple]}, busy: {type: boolean}}}}
         provenAt: {type: integer, nullable: true, description: 'Unix seconds of the last passing probe. A failed or timed-out probe sets it to null.'}
     NodeInvite: {type: object, additionalProperties: false, required: [name, code, expires_in], properties: {name: {type: string}, code: {type: string}, expires_in: {type: integer, minimum: 1}}}
     NodeUpdate:

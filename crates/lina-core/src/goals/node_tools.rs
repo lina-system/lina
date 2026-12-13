@@ -125,6 +125,7 @@ const fn gpu(
             os: None,
             memory: None,
             gpu_memory: Some(8000),
+            gpu_vendor: None,
             permissions: Vec::new(),
             steady: true,
             fast_link: false,

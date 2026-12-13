@@ -20,6 +20,7 @@ use crate::activity::{Ended, Outbox, Reducer, Stamp};
 use crate::folder::Prepared;
 use crate::preview;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Leak, Posted, Report};
+use crate::upkeep::AssignedGpu;
 use crate::{secrets, skills};
 
 fn verdict(server: Option<&str>) -> Verdict {
@@ -77,6 +78,7 @@ impl Session {
         core: &Core,
         dirs: RunDirs<'_>,
         given: &mut Given,
+        gpu: Option<AssignedGpu>,
         program: &Path,
         prepared: &Prepared,
         port: Option<&preview::Port>,
@@ -155,9 +157,8 @@ impl Session {
             variables.push(("TEMP", tmp.to_owned()));
             variables.push(("TMP", tmp.to_owned()));
         }
-        if let Some(gpu) = given.gpu {
-            variables.push(("CUDA_DEVICE_ORDER", "PCI_BUS_ID".into()));
-            variables.push(("CUDA_VISIBLE_DEVICES", gpu.to_string()));
+        if let Some(gpu) = gpu {
+            variables.extend(gpu.env_vars());
         }
         let worker = Worker::start_with_env(
             program,

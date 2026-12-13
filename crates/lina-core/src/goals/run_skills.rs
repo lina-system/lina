@@ -213,14 +213,9 @@ pub fn join(own: &Needs, tool: Option<&str>, skills: &Skills) -> Result<TaskNeed
         if !front["needs"].is_null() {
             let needs = serde_norway::from_value::<Needs>(front["needs"].clone())
                 .map_err(|e| format!("the needs of the skill {}: {e}", skill.name))?;
-            joined = joined.with(&needs).map_err(|(held, os)| {
-                format!(
-                    "the skill {} needs os {}, and the task already needs os {}",
-                    skill.name,
-                    os.as_str(),
-                    held.as_str()
-                )
-            })?;
+            joined = joined
+                .with(&needs)
+                .map_err(|conflict| conflict.describe(&format!("the skill {}", skill.name)))?;
         }
     }
     Ok(TaskNeeds {

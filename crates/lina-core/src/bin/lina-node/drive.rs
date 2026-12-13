@@ -37,6 +37,7 @@ use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Report,
 };
 use crate::secrets::{self, Search};
+use crate::upkeep::AssignedGpu;
 use crate::{PAUSE, check};
 
 const GRACE: Duration = Duration::from_secs(5);
@@ -692,7 +693,8 @@ async fn start(
         handed(core, held, at, &folder.log).await?;
     }
     if tool.name == ENGINE {
-        let session = engine::Session::start(core, dirs, given, &binary, &prepared, port).await?;
+        let session =
+            engine::Session::start(core, dirs, given, ties.gpu, &binary, &prepared, port).await?;
         if let Some(group) = session.group() {
             let _ = ties.led.set(group);
         }
@@ -740,11 +742,8 @@ async fn start(
         .env("TMP", &run_temp.tmp)
         .process_group(0)
         .stdin(stdin);
-    if let Some(gpu) = given.gpu {
-        // Index is nvidia-smi's PCI bus order, which can differ from CUDA's default order.
-        command
-            .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
-            .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
+    if let Some(gpu) = ties.gpu {
+        command.envs(gpu.env_vars());
     }
     command.envs(preview::variables(port, given.run));
     let writer_log = folder.log.try_clone()?;
@@ -922,6 +921,7 @@ pub struct Ties<'a> {
     pub led: &'a OnceLock<Pid>,
     pub reported: &'a mpsc::UnboundedSender<Uuid>,
     pub notes: mpsc::UnboundedReceiver<Noted>,
+    pub gpu: Option<AssignedGpu>,
 }
 
 pub async fn drive(
