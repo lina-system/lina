@@ -488,7 +488,8 @@ pub(super) async fn cancel_taken(tx: &Transaction<'_>, run: RunId) -> Result<(),
 }
 
 /// Queues a run of a planned task. `None` when the task is not planned, has a run on its way, is handed to an agent,
-/// or waits for the person's words on the vault items it names (crate::goals::grounds).
+/// waits for the person's answer on a to-do opened with it, or waits for the person's words on the vault items it
+/// names (crate::goals::grounds).
 pub async fn run_queue(
     tx: &Transaction<'_>,
     task: TaskId,
@@ -498,6 +499,7 @@ pub async fn run_queue(
         Admission::Queued(run) => Some(run),
         Admission::Unchanged(_)
         | Admission::SkillsUnavailable
+        | Admission::Awaiting
         | Admission::Held
         | Admission::Unavailable => None,
     })
@@ -507,6 +509,9 @@ pub(crate) enum Admission {
     Queued(RunId),
     Unchanged(Option<TodoId>),
     SkillsUnavailable,
+    /// Waits for the person's answer on a to-do opened in the plan call that added it, and for the goal session's
+    /// turn that handles the answer (crate::goals::drive::task_held).
+    Awaiting,
     /// Waits for the person's words on a vault item it names (crate::goals::grounds).
     Held,
     Unavailable,
@@ -519,6 +524,9 @@ pub(crate) async fn queue_attempt(
     instruction: &str,
 ) -> Result<Admission, StoreError> {
     lock(tx).await?;
+    if super::drive::task_held(tx, task).await? {
+        return Ok(Admission::Awaiting);
+    }
     // A task that names vault items is queued only on the person's own words for them (lina#572).
     if !super::grounds::clear(tx, task).await? {
         return Ok(Admission::Held);
