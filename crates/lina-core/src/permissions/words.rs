@@ -247,6 +247,41 @@ mod tests {
     }
 
     #[test]
+    fn an_order_shows_every_line_and_quantity_with_its_secrets_masked() {
+        let content = json!({"to": "vendor", "tags": ["office", "urgent"], "items": [
+            {"product": "blue chair", "quantity": 20},
+            {"product": "desk", "quantity": 3, "options": [true, 2]},
+        ], "payment": [{"card": "visa", "password": "hunter2"}]});
+        let kind = KINDS.iter().find(|k| k.as_str() == "order_place").unwrap();
+        let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
+        let material = card.material();
+        let lines = [
+            "to: vendor",
+            "tags: office, urgent",
+            "items[0].product: blue chair",
+            "items[0].quantity: 20",
+            "items[1].product: desk",
+            "items[1].quantity: 3",
+            "items[1].options[0]: true",
+            "items[1].options[1]: 2",
+            "payment[0].card: visa",
+        ];
+        for line in lines {
+            assert!(material.lines().any(|l| l == line), "{line} in {material}");
+        }
+        let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
+        assert_eq!(w.about.as_deref(), Some("vendor"));
+        for value in ["blue chair", "20", "desk", "3", "office, urgent", "visa"] {
+            assert!(
+                w.beside.iter().any(|b| b.contains(value)),
+                "{value} in {:?}",
+                w.beside
+            );
+        }
+        assert!(!material.contains("hunter2") && !w.text.contains("hunter2"));
+    }
+
+    #[test]
     fn the_app_fixtures_say_what_the_core_says() {
         let fixtures: serde_json::Value =
             serde_json::from_str(include_str!("../../../../app/src/fixtures/approvals.json"))

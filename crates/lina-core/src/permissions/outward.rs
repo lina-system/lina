@@ -155,7 +155,8 @@ pub fn draft(content: &Value) -> Value {
 }
 
 /// The fields of a draft the person reads, in its order: each text or number by its name, with the name of a nested
-/// field joined by `.` (`body.subject`). The draft is already masked.
+/// field joined by `.` (`body.subject`). A list of texts reads as one line; any other list names each element by its
+/// place (`items[0].quantity`), so an order shows every line of it. The draft is already masked.
 pub fn shown(draft: &Value) -> Vec<(String, String)> {
     fn walk(at: &str, value: &Value, out: &mut Vec<(String, String)>) {
         match value {
@@ -163,12 +164,17 @@ pub fn shown(draft: &Value) -> Vec<(String, String)> {
             Value::Number(n) => out.push((at.to_owned(), n.to_string())),
             Value::Bool(b) => out.push((at.to_owned(), b.to_string())),
             Value::Array(items) => {
-                let texts: Vec<String> = items
-                    .iter()
-                    .filter_map(|i| i.as_str().map(str::to_owned))
-                    .collect();
-                if !texts.is_empty() {
-                    out.push((at.to_owned(), texts.join(", ")));
+                let texts: Option<Vec<&str>> = items.iter().map(Value::as_str).collect();
+                match texts {
+                    Some(texts) if texts.iter().any(|t| !t.is_empty()) => {
+                        out.push((at.to_owned(), texts.join(", ")));
+                    }
+                    Some(_) => {}
+                    None => {
+                        for (i, item) in items.iter().enumerate() {
+                            walk(&format!("{at}[{i}]"), item, out);
+                        }
+                    }
                 }
             }
             Value::Object(map) => {

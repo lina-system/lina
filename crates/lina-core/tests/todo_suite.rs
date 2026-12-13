@@ -1136,12 +1136,21 @@ async fn secret_queued(s: &Store, secrets: Vec<secrets::Entry>) -> RunId {
 }
 /// The person's message on the goal, recorded as their decision (what `plan` writes for `decided` by the person).
 async fn person_said(s: &Store, goal: GoalId, words: &str) -> i64 {
-    let said = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256)
-        VALUES (gen_random_uuid()::text, 'agent', 'alpha', 'agent', 'user', 'owner', $1, 'synthetic') RETURNING message_id";
-    let message: i64 = scoped(s, async |tx| {
-        Ok(tx.query_one(said, &[&words]).await?.get(0))
+    let message = owner_said(s, words, 0.0).await;
+    decided_on(s, goal, words, message).await
+}
+/// The person's message, said `minutes_ago`.
+async fn owner_said(s: &Store, words: &str, minutes_ago: f64) -> i64 {
+    let said = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256, ts)
+        VALUES (gen_random_uuid()::text, 'agent', 'alpha', 'agent', 'user', 'owner', $1, 'synthetic',
+        now() - make_interval(secs => $2::float8 * 60)) RETURNING message_id";
+    scoped(s, async |tx| {
+        Ok(tx.query_one(said, &[&words, &minutes_ago]).await?.get(0))
     })
-    .await;
+    .await
+}
+/// The person's decision recorded now on `message`.
+async fn decided_on(s: &Store, goal: GoalId, words: &str, message: i64) -> i64 {
     let decided = "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, message_id)
         VALUES ($1, 'alpha', $2, 'person', $3) RETURNING decision_id";
     q1(s, decided, &[&goal.0, &words, &message]).await
@@ -3459,6 +3468,48 @@ async fn the_persons_latest_words_that_say_not_to_use_the_item_hold_it_even_afte
         None,
         "the vault is not read for the held task"
     );
+}
+
+#[tokio::test]
+async fn the_newest_message_decides_whichever_decision_was_recorded_last() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_order", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (no, yes) = ("Don't use the mail account.", "Use the mail account.");
+
+    let (allowed, _, sign_in, _) = mail_and_plain(s, "Order chairs").await;
+    let (older, newer) = (owner_said(s, no, 60.0).await, owner_said(s, yes, 1.0).await);
+    let words = decided_on(s, allowed, yes, newer).await;
+    decided_on(s, allowed, no, older).await;
+    let run = queued_now(s, sign_in)
+        .await
+        .expect("the newer message allows the item");
+    let want = verdict(1, "allowed", secrets::ALLOWED, Some(words));
+    assert_eq!(grounds(s, allowed).await, [want]);
+    assert_eq!(env.poll().await["run"], json!(run.0));
+
+    let (refused, _, sign_in, _) = mail_and_plain(s, "Order desks").await;
+    let (older, newer) = (owner_said(s, yes, 60.0).await, owner_said(s, no, 1.0).await);
+    let words = decided_on(s, refused, no, newer).await;
+    decided_on(s, refused, yes, older).await;
+    assert!(
+        queued_now(s, sign_in).await.is_none(),
+        "the newer message refuses the item"
+    );
+    let want = verdict(1, "held", secrets::REFUSED, Some(words));
+    assert_eq!(grounds(s, refused).await, [want]);
+
+    let (withdrawn, conv, sign_in, _) = mail_and_plain(s, "Order lamps").await;
+    let older = owner_said(s, yes, 60.0).await;
+    archived_in_lina(s, conv).await;
+    let words = decided_on(s, withdrawn, yes, older).await;
+    assert!(
+        queued_now(s, sign_in).await.is_none(),
+        "words said before the archive are withdrawn, however late they are recorded"
+    );
+    let want = verdict(1, "held", secrets::WITHDRAWN, Some(words));
+    assert_eq!(grounds(s, withdrawn).await, [want]);
+    assert_eq!(env.poll().await, Value::Null);
 }
 
 async fn talk_history(url: String) -> Vec<Value> {

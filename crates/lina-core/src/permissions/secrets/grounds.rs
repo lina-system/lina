@@ -1,9 +1,9 @@
 //! Whether a goal's task may take the vault items it names, decided before its run is queued (lina#572).
 //!
-//! The ground is the person's own words on that goal: their latest decision whose message names the item as a word
-//! of its own, not inside another word like `email` for `mail`. Words that say not to use it (`don't use mail`,
+//! The ground is the person's own words on that goal: their decision on the newest message, by when it was said,
+//! that names the item as a word of its own, not inside another word like `email` for `mail`. Words that say not to use it (`don't use mail`,
 //! `mail 쓰지 마`) hold the task, however it was allowed before. An earlier use of the item, by this goal or any
-//! other, is not a ground. Archiving or deleting the item after those words withdraws them. Without a ground only
+//! other, is not a ground. Archiving or deleting the item after those words were said withdraws them. Without a ground only
 //! that task waits: nothing is read from the vault, no card opens, and the goal's other tasks go on. Goals reads the
 //! words and records each verdict (crate::goals::run_queue); this says what they come to.
 
@@ -20,7 +20,7 @@ pub const NO_WORDS: &str =
 pub const WITHDRAWN: &str = "held before it runs: this vault item was archived or deleted after the person's words named it";
 pub const REFUSED: &str = "held before it runs: the person's latest words on this goal that name this vault item say not to use it";
 
-/// A decision of the person on the goal and the text of the message they said it in.
+/// A decision of the person on the goal, and the text of the message they said it in and when they said it.
 #[derive(Clone, Copy, Debug)]
 pub struct Words<'a> {
     pub decision: i64,
