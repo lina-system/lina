@@ -42,6 +42,10 @@ test("each broken rule fails the case that holds it, and only that case", () => 
     "drops files from the transcript": ['run "$@" || exit; edit "/three\\.wav/,\\$d"', ["batch"]],
     "gets the words wrong": ['run "$@" || exit; edit s/Friday/Monday/', ["batch"]],
     "writes no RESULT.md": ['run "$@"; s=$?; rm -f RESULT.md; exit $s', ["proof", "batch"]],
+    "keeps an earlier run's outputs when it fails": [
+      'cp transcript.txt t.keep 2>/dev/null; cp RESULT.md r.keep 2>/dev/null; run "$@"; s=$?; if [ $s -ne 0 ]; then mv t.keep transcript.txt 2>/dev/null; mv r.keep RESULT.md 2>/dev/null; fi; rm -f t.keep r.keep; exit $s',
+      ["bad-file"],
+    ],
   };
   for (const [name, [script, expected]] of Object.entries(cases)) {
     assert.deepEqual(Object.keys(failing(check(broken(script), { timeout: 60 }))), expected, name);
@@ -60,6 +64,19 @@ test("a folder of recordings and their words replaces the built-in cases", () =>
   const batch = failing(check(STAND_IN, { cases: readCases(dir), timeout: 60 })).batch;
   assert.match(batch.join(), /b\.wav: word error rate 0\.500 over 0/);
   assert.deepEqual(failing(check(STAND_IN, { cases: readCases(dir), maxWer: 0.5, timeout: 60 })), {});
+});
+
+test("one or two recordings still reach the linked large files, so a program that skips them fails", () => {
+  for (const texts of [["First recording."], ["First recording.", "Second recording."]]) {
+    const dir = tmp("transcribe-few-");
+    texts.forEach((text, i) => {
+      fs.writeFileSync(path.join(dir, `r${i}.wav`), encode(text));
+      fs.writeFileSync(path.join(dir, `r${i}.txt`), `${text}\n`);
+    });
+    assert.deepEqual(failing(check(STAND_IN, { cases: readCases(dir), timeout: 60 })), {}, `${texts.length}`);
+    const skipsLinks = broken('run "$@" || exit; edit "/^## large\\//,/^$/d"');
+    assert.deepEqual(Object.keys(failing(check(skipsLinks, { cases: readCases(dir), timeout: 60 }))), ["batch"], `${texts.length}`);
+  }
 });
 
 test("a word error rate counts substitutions, insertions and deletions over the expected words", () => {

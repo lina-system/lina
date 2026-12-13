@@ -16,6 +16,7 @@ if (process.argv[2] === "--version") {
 }
 
 fs.readFileSync(0);
+for (const output of ["transcript.txt", "RESULT.md"]) fs.rmSync(output, { force: true });
 if (!process.env.CUDA_VISIBLE_DEVICES) stop("no GPU given: CUDA_VISIBLE_DEVICES is empty");
 
 const inputs = audio(".", new Set());

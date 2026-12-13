@@ -117,8 +117,12 @@ export function check(program, { cases = synthetic(), maxWer = 0, gpu = "0", tim
     problems.push(...leftovers(folder));
   });
 
+  // The bad file arrives after a run that succeeded in the same folder, so stale outputs count as leftovers.
   kase("bad-file", (root, problems) => {
     const { folder } = batch(root, cases);
+    const first = run(folder, [], BATCH_BRIEF, true);
+    if (first.problem) return void problems.push(`the run before the bad file: ${first.problem}`);
+    if (first.status !== 0) return void problems.push(`the run before the bad file: exit ${first.status}: ${first.stderr.trim()}`);
     fs.writeFileSync(path.join(folder, "after/plan/broken.wav"), "RIFF\0\0\0\0not audio at all");
     const r = run(folder, [], BATCH_BRIEF, true);
     if (r.problem) return void problems.push(r.problem);
@@ -131,7 +135,8 @@ export function check(program, { cases = synthetic(), maxWer = 0, gpu = "0", tim
 }
 
 // The run folder as the node lays it out: an upstream task's files under after/, large files as
-// read-only links under large/, and a file that is not audio.
+// read-only links under large/, and a file that is not audio. Each place gets a recording however few
+// the cases are.
 function batch(root, cases) {
   const folder = path.join(root, "run");
   const files = path.join(root, "files");
@@ -139,7 +144,8 @@ function batch(root, cases) {
   fs.mkdirSync(path.join(folder, "large"));
   fs.mkdirSync(files);
   fs.writeFileSync(path.join(folder, "after/plan/notes.txt"), "Not audio.\n");
-  const expected = cases.map(({ name, audio, text }, i) => {
+  const placed = Array.from({ length: Math.max(cases.length, SLOTS.length) }, (_, i) => cases[i % cases.length]);
+  const expected = placed.map(({ name, audio, text }, i) => {
     const rel = SLOTS[i % SLOTS.length] + name;
     if (rel.startsWith("large/")) {
       const stored = path.join(files, name);
