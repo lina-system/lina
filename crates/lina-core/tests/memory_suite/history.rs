@@ -172,6 +172,121 @@ async fn a_forgotten_source_leaves_its_line_out_and_later_facts_still_publish() 
 }
 
 #[tokio::test]
+async fn reverting_a_published_removal_restores_a_fact_an_agent_ended() {
+    let db = db_init("brain_ended", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-ended");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    ex!(
+        c,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Initial choice', 'x', now())"
+    );
+    let fact = refine(&s, "Apricots in May", "Spring").await;
+    pages::sync(&s, &forge).await.unwrap();
+    sc! { &s, "a", |tx| {
+        let ended: bool = tx.query_one("SELECT memory.end_line($1, 'outdated', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:source'))", &[&fact]).await?.get(0);
+        assert!(ended);
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let head = forge.head(BRAIN).await.unwrap().unwrap();
+    let files = forge.files(BRAIN, &head, ".md").await.unwrap();
+    assert!(
+        !std::str::from_utf8(&files[0].1)
+            .unwrap()
+            .contains("Apricots")
+    );
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let undo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current' AND end_reason IS NULL",
+                fact
+            ),
+            1
+        );
+        let compiled: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert_eq!(compiled, "Spring");
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+}
+
+#[tokio::test]
+async fn an_owner_file_that_beats_the_first_publication_is_indexed_as_the_owners() {
+    use lina_core::forge::ForgeError;
+    use lina_core::memory::pages::IndexError;
+    use std::time::Duration;
+
+    let db = db_init("brain_first", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let forge = repository(&tmp_dir("brain-first"));
+    ex!(
+        c,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now())"
+    );
+    refine(&s, "Apricots in May", "Spring").await;
+    let page: i64 = q1!(
+        c,
+        "SELECT page_id FROM memory.pages WHERE slug = 'person:owner'"
+    );
+    let path = format!("Refinements/{page}.md");
+    let note = b"Owner notes.\n---\n## Timeline\n- Kiwis in August\n";
+    let held = forge.lock().await;
+    let save = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while cnt!(c, "memory.refinement_versions") < 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let saved = forge
+            .commit_held(
+                &held,
+                BRAIN,
+                Change::Write(&[(path.clone(), note.to_vec())]),
+                &Author {
+                    name: "Owner".into(),
+                    email: "owner@example.invalid".into(),
+                },
+                "Notes",
+            )
+            .await
+            .unwrap();
+        drop(held);
+        saved
+    };
+    let (attempt, saved) = tokio::join!(pages::sync(&s, &forge), save);
+    assert!(matches!(
+        attempt,
+        Err(IndexError::Forge(ForgeError::Stale(_)))
+    ));
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&saved));
+        assert_eq!(forge.read(BRAIN, None, &path).await.unwrap(), note);
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE grade = 'owner' AND in_file AND text = 'Kiwis in August' AND state = 'current'"
+            ),
+            1
+        );
+    }
+}
+
+#[tokio::test]
 async fn reverting_a_refinement_restores_search_and_compiled_truth_without_touching_owner_text() {
     let db = db_init("brain_history", &["a"]);
     let c = owner(&db).await;

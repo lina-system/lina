@@ -19,9 +19,7 @@ const PENDING: &str = "SELECT h.page_id, h.generation, h.digest, p.title,
     FROM memory.refinement_heads h JOIN memory.pages p USING (page_id)
     LEFT JOIN memory.lines l ON l.page_slug = p.slug AND l.line_id = ANY(h.tracked)
         AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner' AND l.state = 'current'
-        AND (l.grade <> 'external' OR l.confirmed)
-        AND NOT EXISTS (SELECT FROM memory.line_sources s JOIN talk.messages m USING (message_id)
-                        WHERE s.line_id = l.line_id AND m.forgotten_at IS NOT NULL)
+        AND (l.grade <> 'external' OR l.confirmed) AND NOT memory.shared_line_forgotten(l.line_id)
     WHERE h.saved <> h.generation AND p.agent_id = '*'
     GROUP BY h.page_id, p.slug";
 const ACCEPT: &str = "SELECT memory.accept_refinement($1, $2)";
@@ -39,7 +37,8 @@ pub(super) struct Revision {
     body: Option<String>,
 }
 
-/// Separate recorded versions before assigning slugs. A file the owner already has at the same path stays a page.
+/// Separate recorded versions before assigning slugs. Until a version is acknowledged, a file at its path is ours
+/// only when it holds a recorded version: a failed first write leaves a prepared row beside the owner's own file.
 pub(super) async fn split(
     tx: &Transaction<'_>,
     files: &mut Vec<(String, Vec<u8>)>,
@@ -47,21 +46,26 @@ pub(super) async fn split(
     let mut recorded = HashMap::new();
     for row in tx
         .query(
-            "SELECT DISTINCT v.page_id, h.digest FROM memory.refinement_versions v
-             LEFT JOIN memory.refinement_heads h USING (page_id)",
+            "SELECT page_id, h.digest, array_agg(v.digest) FROM memory.refinement_versions v
+             LEFT JOIN memory.refinement_heads h USING (page_id) GROUP BY page_id, h.digest",
             &[],
         )
         .await?
     {
         let id = row.get(0);
-        recorded.insert(path(id), (id, row.get::<_, Option<String>>(1)));
+        let known: Vec<String> = row.get(2);
+        recorded.insert(path(id), (id, row.get::<_, Option<String>>(1), known));
     }
     let mut versions = Vec::new();
     files.retain(|(name, bytes)| {
-        let Some((page, current)) = recorded.remove(name) else {
+        let Some((page, current, known)) = recorded.remove(name) else {
             return true;
         };
-        if current.as_deref() != Some(digest(bytes).as_str())
+        let version = digest(bytes);
+        if current.is_none() && !known.contains(&version) {
+            return true;
+        }
+        if current.as_deref() != Some(version.as_str())
             && let Ok(body) = std::str::from_utf8(bytes)
             && redact::stored(body) == body
         {
@@ -75,7 +79,7 @@ pub(super) async fn split(
     versions.extend(
         recorded
             .into_values()
-            .filter_map(|(page, current)| current.map(|_| Revision { page, body: None })),
+            .filter_map(|(page, current, _)| current.map(|_| Revision { page, body: None })),
     );
     Ok(versions)
 }

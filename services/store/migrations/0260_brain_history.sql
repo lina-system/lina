@@ -1,6 +1,7 @@
 -- Keep only references and digests here. Source text and its access rules stay with the original rows.
 -- Rollback: remove the tracking triggers, track_refinement, accept_refinement, prepare_refinement,
--- refinement_can_compile, refinement_versions and refinement_heads. Existing pages need no conversion.
+-- refinement_can_compile, shared_line_forgotten, refinement_versions and refinement_heads.
+-- Existing pages need no conversion.
 CREATE TABLE memory.refinement_heads (
     page_id bigint PRIMARY KEY REFERENCES memory.pages(page_id) ON DELETE CASCADE,
     tracked bigint[] NOT NULL DEFAULT '{}',
@@ -25,6 +26,14 @@ CREATE FUNCTION memory.refinement_can_compile(page bigint) RETURNS boolean
     SELECT EXISTS (SELECT FROM memory.pages p
         WHERE p.page_id = $1 AND p.agent_id = '*' AND p.path IS NULL
           AND NOT EXISTS (SELECT FROM memory.pages f WHERE f.path IS NOT NULL AND f.marked_person = p.person))
+$$;
+
+-- Row security hides an agent's messages from the shared caller, so only a definer sees that a source was forgotten.
+CREATE FUNCTION memory.shared_line_forgotten(line bigint) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM memory.lines l JOIN memory.line_sources s USING (line_id)
+        JOIN talk.messages m USING (message_id)
+        WHERE l.line_id = $1 AND l.agent_id = '*' AND m.forgotten_at IS NOT NULL)
 $$;
 
 CREATE FUNCTION memory.track_refinement() RETURNS trigger
@@ -67,8 +76,7 @@ BEGIN
         AND (chars = 0 OR memory.refinement_can_compile(page))
         AND NOT EXISTS (SELECT FROM memory.lines l WHERE l.line_id = ANY(ids)
                         AND (l.in_file OR l.grade = 'owner' OR (l.grade = 'external' AND NOT l.confirmed)))
-        AND NOT EXISTS (SELECT FROM memory.line_sources s JOIN talk.messages m USING (message_id)
-                        WHERE s.line_id = ANY(ids) AND m.forgotten_at IS NOT NULL)
+        AND NOT EXISTS (SELECT FROM unnest(ids) AS id WHERE memory.shared_line_forgotten(id))
     ON CONFLICT (page_id, digest) DO UPDATE SET revision = excluded.revision;
     RETURN FOUND;
 END $$;
@@ -113,11 +121,10 @@ BEGIN
             SELECT FROM memory.lines l WHERE l.line_id = id AND l.page_slug = page_key
                 AND l.agent_id = '*' AND l.grade <> 'owner' AND NOT l.in_file
                 AND (l.grade <> 'external' OR l.confirmed)
-                AND (l.state = 'current' OR l.end_reason = 'forge_revert'
+                AND (l.state IN ('current', 'ended')
                     OR (l.state = 'replaced' AND EXISTS (
                         SELECT FROM chain WHERE chain.line_id = l.line_id AND cardinality(chain.visited) > 1)))
-                AND NOT EXISTS (SELECT FROM memory.line_sources s JOIN talk.messages m USING (message_id)
-                                WHERE s.line_id = id AND m.forgotten_at IS NOT NULL)
+                AND NOT memory.shared_line_forgotten(id)
                 AND (EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = id)
                     OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = id))
         )
@@ -142,7 +149,7 @@ BEGIN
     UPDATE memory.refinement_heads SET digest = version,
         saved = CASE WHEN h.saved = h.generation THEN generation ELSE h.saved END WHERE page_id = page;
 END $$;
-REVOKE ALL ON FUNCTION memory.refinement_can_compile(bigint), memory.track_refinement(), memory.prepare_refinement(bigint, text, bigint[], integer, bigint),
-    memory.accept_refinement(bigint, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION memory.refinement_can_compile(bigint), memory.prepare_refinement(bigint, text, bigint[], integer, bigint),
-    memory.accept_refinement(bigint, text) TO lina_app;
+REVOKE ALL ON FUNCTION memory.refinement_can_compile(bigint), memory.shared_line_forgotten(bigint), memory.track_refinement(),
+    memory.prepare_refinement(bigint, text, bigint[], integer, bigint), memory.accept_refinement(bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.refinement_can_compile(bigint), memory.shared_line_forgotten(bigint),
+    memory.prepare_refinement(bigint, text, bigint[], integer, bigint), memory.accept_refinement(bigint, text) TO lina_app;
