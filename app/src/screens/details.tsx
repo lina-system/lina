@@ -45,7 +45,7 @@ function closeFrame() {
 
 export function FrameClose() {
   const { wide } = useApp(), route = parse(window.location.hash || "#/"), shown = wide && isFrame(route);
-  useDismiss(shown, closeFrame, { skip: () => Boolean(document.querySelector(".popover")) });
+  useDismiss(shown, closeFrame, { skip: () => Boolean(document.querySelector(".popover, .settings-sheet")) });
   return shown && route.name !== "todos" ? <button type="button" class="text-button frame-close" onClick={closeFrame} data-testid="frame-close">{W.close}</button> : null;
 }
 

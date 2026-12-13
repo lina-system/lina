@@ -113,6 +113,7 @@ export const W = {
   nodeValid: (time: string) => `${time} 동안 유효`, toolFailed: (tool: string, why: string) => `${tool} ${why}`,
   osWord: { linux: "리눅스", macos: "macOS" } as Readonly<Record<string, string>>, cpuCount: (n: number) => `프로세서 ${n}개`, memoryGb: (n: number) => `메모리 ${n} GB`, gpuCount: (n: number) => `GPU ${n}개`,
   errNodeName: "이름이 올바르지 않음", errNodeExists: "이미 참여한 이름", errNoKeeper: "맡을 에이전트 없음",
+  nodeKeeper: "맡은 에이전트", nodeRenew: "토큰 교체", nodeRemove: "노드 제거", errNameTaken: "이미 있는 이름", errNoAgent: "없는 에이전트",
   connected: "연결됨", statusOnly: "상태만 봅니다", concurrency: "동시 작업",
   fewer: (what: string) => `${what} 줄이기`, moreOf: (what: string) => `${what} 늘리기`,
   repoWork: "저장소 작업", fastMachine: "빠른 머신", models: "모델", modelsOn: (n: number) => `켜진 모델 ${n}개`,

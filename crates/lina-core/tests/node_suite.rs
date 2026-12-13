@@ -32,6 +32,8 @@ mod node;
 mod preview;
 #[path = "node_suite/routing.rs"]
 mod routing;
+#[path = "node_suite/run_checks.rs"]
+mod run_checks;
 #[path = "node_suite/secrets.rs"]
 mod secrets;
 #[path = "node_suite/skills.rs"]
@@ -127,6 +129,7 @@ struct TaskOpts<'a> {
     after: Vec<i32>,
     needs: Needs,
     secrets: Vec<SecretEntry>,
+    proof: Vec<goals::Proof>,
 }
 
 impl Default for TaskOpts<'_> {
@@ -142,6 +145,7 @@ impl Default for TaskOpts<'_> {
             after: Vec::new(),
             needs: Needs::default(),
             secrets: Vec::new(),
+            proof: Vec::new(),
         }
     }
 }
@@ -161,7 +165,7 @@ async fn queue_one(store: &Store, goal_title: &str, o: TaskOpts<'_>) -> (GoalId,
             after: o.after,
             needs: TaskNeeds::own(o.needs),
             secrets: o.secrets,
-            proof: Vec::new(),
+            proof: o.proof,
             outward: Vec::new(),
         };
         let items: Vec<String> = nt.secrets.iter().map(|e| e.item.clone()).collect();

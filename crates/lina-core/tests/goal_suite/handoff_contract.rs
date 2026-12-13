@@ -90,7 +90,15 @@ async fn a_planned_task_keeps_its_proof_and_outward_steps_and_its_run_is_handed_
 #[tokio::test]
 async fn a_task_with_no_proof_or_no_done_when_a_check_can_decide_is_refused_and_plans_nothing() {
     let no_check = "holds nothing a check can decide";
+    let mut mixed = add("Check the prices", file_proof());
+    let mut invalid = add(r#"{"unknown_check":["prices"]}"#, file_proof());
+    invalid["add"][0]["title"] = json!("Check stock");
+    mixed["add"]
+        .as_array_mut()
+        .unwrap()
+        .push(invalid["add"][0].take());
     let refused = [
+        (mixed, "invalid done_when for 'Check stock'"),
         (
             add("vendors.md lists five vendors", json!({})),
             "add/0/proof: is required",
@@ -262,4 +270,91 @@ async fn accept_is_refused_until_the_runs_result_holds_the_proof_its_task_named(
         ]
     );
     assert_eq!(task_state(&s, tasks[0]).await, "done");
+}
+
+#[tokio::test]
+async fn accepting_a_branch_requires_observed_test_proof_from_that_run() {
+    let (db, s) = store("accept_test_proof").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let mut spec = new_task(
+        "Check totals",
+        TaskKind::Code {
+            repo: "example/chairs".into(),
+            base: None,
+        },
+    );
+    spec.done_when = r#"{"command":{"argv":["make","test"],"timeout_secs":30}}"#.into();
+    spec.proof.push(Proof {
+        kind: ProofKind::Test,
+        what: "The totals tests pass".into(),
+    });
+    let (goal, conv, tasks) =
+        open_goal(&s, "alpha", "Check the totals", "Check the tests", &[spec]).await;
+    let replies = keyed(vec![
+        (
+            "goal",
+            ver(1, "accept", "The report says the tests passed."),
+        ),
+        (
+            "goal",
+            call(
+                "verify",
+                json!({"task":1,"verdict":"retry","note":"The test result was missing.","brief":"Run the totals tests and report the counts."}),
+            ),
+        ),
+        ("goal", text("I asked for the test result.")),
+        (
+            "goal",
+            ver(1, "accept", "The checked command passed on the branch."),
+        ),
+        ("goal", done("The totals tests passed.")),
+        ("goal", text("The goal is done.")),
+    ]);
+    let core = driver(&db, &replies);
+    let runner = Runner::new(&core, &token);
+    let first = runner.take().await;
+    let mut report = json!({"cause":"exit","exit_code":0,"head":"a".repeat(40),
+        "result":"result: done\nstands: Tests passed.\nnext: Review the branch.\nproof 1: passed 3, failed 0, by make test\n"});
+    assert_eq!(
+        runner.end(&first, report.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+    wait_asked(&replies, "goal", 2).await;
+    let refusal = content(&tool_refusal(&asked(&replies, "goal")[1]));
+    assert!(refusal.contains("no matching command"), "{refusal}");
+    let second = runner.take().await;
+    report["claim"] = json!(second.claim);
+    report["checks"] = json!(true);
+    let post = |path: &str| {
+        http()
+            .post(format!("{}/node/runs/{}/{path}", api(&core), second.run.0))
+            .bearer_auth(&token)
+    };
+    let request: Value = post("end")
+        .json(&report)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let evidence = json!({"check_id": request["check_id"], "head": request["head"], "fingerprint": request["fingerprint"],
+        "observation": {"kind":"command", "exit_code":0, "stdout_matches":true}});
+    assert_eq!(
+        post("check").json(&evidence).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    until("the branch was not accepted", async || {
+        goal_state(&s, goal).await == "done"
+    })
+    .await;
+    wait_settled(&s, conv).await;
+    let states: Vec<_> = runs(&s, tasks[0])
+        .await
+        .into_iter()
+        .map(|run| run.state)
+        .collect();
+    assert_eq!(states, ["rejected", "accepted"]);
 }
