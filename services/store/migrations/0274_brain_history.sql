@@ -157,7 +157,7 @@ BEGIN
         page_id, revision, digest, lines, contested_left, contested_right, hidden, compiled, summary_chars
     )
     SELECT page, revision, version, ids, coalesce(c.lefts, '{}'), coalesce(c.rights, '{}'),
-        coalesce(hd.ids, '{}'), h.compiled, chars
+        coalesce(hd.hidden_ids, '{}'), h.compiled, chars
     FROM memory.refinement_heads h
     JOIN memory.pages p ON p.page_id = h.page_id AND p.agent_id = '*'
     LEFT JOIN LATERAL (
@@ -173,7 +173,7 @@ BEGIN
                 OR (b.agent_id = '*' AND NOT b.in_file AND b.grade <> 'owner'))
     ) c ON true
     LEFT JOIN LATERAL (
-        SELECT array_agg(l.line_id ORDER BY l.line_id) AS ids
+        SELECT array_agg(l.line_id ORDER BY l.line_id) AS hidden_ids
         FROM memory.lines l
         WHERE l.page_slug = p.slug AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner'
             AND l.line_id = ANY(h.initial_lines || h.initial_contested_left || h.initial_contested_right)
