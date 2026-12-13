@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { SyntheticSource } from "./data/synthetic-source";
 import { navigate } from "./router";
-import { openApp, typeText } from "./test/helpers";
+import type { AgentTalkResult } from "./data/source";
+import { openApp, openGate, typeText } from "./test/helpers";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -182,6 +183,25 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(item.mock.calls[1][1].id).toBe(item.mock.calls[0][1].id);
     await waitFor(() => expect(back.queryByTestId("talk-unsent")).toBeNull());
     expect(back.getAllByTestId("talk-mine").filter((each) => each.textContent?.includes(words))).toHaveLength(1);
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  test("a goal send refused after the chat was left comes back to the empty field with its goal when the chat opens again, and never goes to the agent", async () => {
+    const source = new SyntheticSource({ todoList: true }), gate = openGate(), refused: AgentTalkResult = { ok: false, status: 429, code: null };
+    const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk").mockImplementationOnce(async () => { await gate.promise; return refused; });
+    const { talk } = await chat(source);
+    const words = "목차는 그대로 두세요";
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, words);
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+
+    await act(async () => navigate({ name: "talk", id: "ag-2" }));
+    await act(async () => gate.open());
+    await act(async () => navigate({ name: "talk", id: "ag-1" }));
+    const back = within(await waitFor(() => screen.getByTestId("agent-talk")));
+    await waitFor(() => expect((back.getByRole("textbox", { name: "메시지" }) as HTMLTextAreaElement).value).toBe(words));
+    expect(back.getByTestId("talk-target").textContent).toContain("릴리스 노트 정리");
+    expect(item).toHaveBeenCalledTimes(1);
     expect(agent).not.toHaveBeenCalled();
   });
 

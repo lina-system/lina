@@ -496,8 +496,8 @@ export interface Sent {
   /** The body this message posts, with the id made once for it. A send again posts it unchanged; only a refused id is replaced. */
   request?: TalkRequest;
 }
-interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(error: string, message: string, attached: Attached): void; }
-interface Outbox { readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: { readonly line: string; readonly message: string; readonly attached: Attached } | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
+interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(error: string, message: string, attached: Attached, goal?: string): void; }
+interface Outbox { readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: { readonly line: string; readonly message: string; readonly attached: Attached; readonly goal?: string } | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
@@ -836,9 +836,9 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
 
   useEffect(() => {
     const boxNow = outbox(store.source, agent);
-    const open: TalkWindow = { redraw: () => redraw((c) => c + 1), failed: (line) => setError(line ?? W.talkFailed), reread: () => read(boxNow.applied === 0), refused: (line, msg, kept) => { setError(line); if (!typed.current.trim() && !hasAttached(held.current)) { setText(msg); setAttached(kept); } } };
+    const open: TalkWindow = { redraw: () => redraw((c) => c + 1), failed: (line) => setError(line ?? W.talkFailed), reread: () => read(boxNow.applied === 0), refused: (line, msg, kept, goal) => { setError(line); if (!typed.current.trim() && !hasAttached(held.current)) { setText(msg); setAttached(kept); if (goal) setTalkTarget(store, agent, { kind: "goal", id: goal }); } } };
     boxNow.window = open; tellRows(); opened.current += 1;
-    if (boxNow.refusal) { open.refused(boxNow.refusal.line, boxNow.refusal.message, boxNow.refusal.attached); boxNow.refusal = null; }
+    if (boxNow.refusal) { open.refused(boxNow.refusal.line, boxNow.refusal.message, boxNow.refusal.attached, boxNow.refusal.goal); boxNow.refusal = null; }
     if (boxNow.turns.some((t) => t.state === "failed" && !t.told)) {
       for (const t of boxNow.turns) if (t.state === "failed") t.told = true;
       open.failed(boxNow.turns.find((t) => t.state === "failed" && t.error)?.error);
@@ -865,10 +865,12 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
     if (!result.ok && result.code === "id_in_use") result = await store.source.talk(sent.goal, (sent.request = { ...sent.request, id: newMessageId() }));
     if (!result.ok) {
       if (result.status === 0) { sent.state = "unsent"; redrawGoals(); return; }
-      // Refused, nothing reached the goal: the words and their target come back to an empty field, never to the agent.
-      goalBox.goalSends = goalBox.goalSends.filter((each) => each !== sent);
-      setError(talkError(result));
-      if (!typed.current.trim() && !hasAttached(held.current)) { setText(sent.message); setAttached(sent.attached); setTalkTarget(store, agent, { kind: "goal", id: sent.goal }); }
+      // Refused, nothing reached the goal: the words and their target come back to an empty field, never to the agent,
+      // through the chat open now, or kept in the outbox for the next one when the chat was left meanwhile.
+      const outboxNow = outbox(store.source, agent), line = talkError(result);
+      outboxNow.goalSends = outboxNow.goalSends.filter((each) => each !== sent);
+      if (outboxNow.window) outboxNow.window.refused(line, sent.message, sent.attached, sent.goal);
+      else outboxNow.refusal = { line, message: sent.message, attached: sent.attached, goal: sent.goal };
       redrawGoals(); return;
     }
     sent.state = "sent"; redrawGoals();
