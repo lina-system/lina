@@ -27,11 +27,44 @@ function validDate(text) {
   return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
 }
 
+// Numbers are exact fractions { num, den } of BigInts, den > 0 and the two reduced, so no digit a source states is
+// lost before the comparison. A fraction past MOST_BITS is refused: it can only come from arithmetic no report needs,
+// and reducing it would make the check slow.
+const MOST_BITS = 4096;
+const bits = (n) => (n < 0n ? -n : n).toString(2).length;
+const gcd = (a, b) => {
+  for (a = a < 0n ? -a : a; b; ) [a, b] = [b, a % b];
+  return a;
+};
+function fraction(num, den) {
+  if (den === 0n) throw new Error('divides by zero');
+  if (den < 0n) [num, den] = [-num, -den];
+  const g = gcd(num, den);
+  const out = { num: num / g, den: den / g };
+  if (bits(out.num) > MOST_BITS || bits(out.den) > MOST_BITS) throw new Error('grows past what the check computes');
+  return out;
+}
+
+function parseDecimal(plain) {
+  const [whole, part = ''] = plain.replace(/^\+/, '').split('.');
+  return fraction(BigInt(whole + part), 10n ** BigInt(part.length));
+}
+
+// The nearest float, scaled by powers of two so a large numerator or denominator never turns into Infinity / Infinity.
+function toNumber({ num, den }) {
+  const shift = bits(den) - bits(num) + 64;
+  return shift >= 0 ? Number((num << BigInt(shift)) / den) * 2 ** -shift : Number(num / (den << BigInt(-shift))) * 2 ** -shift;
+}
+
 function numberOf(value) {
   const plain = value.replace(/[,\s]/g, '').replace(/\u2212/g, '-').replace(/%$/, '');
   if (!NUMBER.test(plain)) return null;
-  const n = Number(plain);
-  return Number.isFinite(n) ? n : null;
+  try {
+    const n = parseDecimal(plain);
+    return Number.isFinite(toNumber(n)) ? n : null;
+  } catch {
+    return null;
+  }
 }
 
 // Parse the sources file into the shape check() trusts. Returns { input } or { problems }.
@@ -114,7 +147,7 @@ function parse(raw) {
       } catch (err) {
         fail(where, `"calc.expr": ${err.message}`);
       }
-      if (computed !== null && !Number.isFinite(computed)) fail(where, '"calc.expr" gives no finite number, such as a division by zero');
+      if (computed !== null && !Number.isFinite(toNumber(computed))) fail(where, '"calc.expr" gives a number too large to state');
       calc = { computed, digits, claimed };
     }
     claims.push({ id: c.id, evidence: items, calc });
@@ -147,7 +180,7 @@ function parseExpression(text, names) {
       if (take() !== ')') throw new Error('a parenthesis is not closed');
       return node;
     }
-    if (NUMBER.test(t)) return { num: Number(t) };
+    if (NUMBER.test(t)) return { value: parseDecimal(t) };
     if (NAME.test(t)) {
       if (!names.has(t)) throw new Error(`"${t}" names no evidence of this claim`);
       return { name: t };
@@ -160,25 +193,73 @@ function parseExpression(text, names) {
 }
 
 function evaluate(node, vars) {
-  if ('num' in node) return node.num;
+  if ('value' in node) return node.value;
   if ('name' in node) return vars.get(node.name);
   const a = evaluate(node.a, vars);
-  if (node.op === 'neg') return -a;
+  if (node.op === 'neg') return fraction(-a.num, a.den);
   const b = evaluate(node.b, vars);
-  return node.op === '+' ? a + b : node.op === '-' ? a - b : node.op === '*' ? a * b : a / b;
+  if (node.op === '+') return fraction(a.num * b.den + b.num * a.den, a.den * b.den);
+  if (node.op === '-') return fraction(a.num * b.den - b.num * a.den, a.den * b.den);
+  if (node.op === '*') return fraction(a.num * b.num, a.den * b.den);
+  return fraction(a.num * b.den, a.den * b.num);
 }
 
-// A script, style, comment or tag left open at the end of the page runs to the end, as a browser reads it.
+// The page text, read left to right once, as a browser shows it. A comment or CDATA section is skipped to its end, a
+// tag to its closing > outside quotes, and the inside of a script or style to its end tag. Each runs to the end of the
+// page when its end is missing. A < that starts no tag is text. Entities are decoded last, so they never form a tag.
+const RAW = { script: /<\/script\s*>/gi, style: /<\/style\s*>/gi };
 function decode(html) {
-  return html
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
-    .replace(/<[^>]*(?:>|$)/g, ' ')
-    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, ref) => {
-      if (ref[0] !== '#') return ENTITIES[ref.toLowerCase()] ?? whole;
-      const code = ref[1] === 'x' || ref[1] === 'X' ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
-    });
+  // Positions are taken on `html` itself: lowercasing can change a string's length (U+0130 becomes two characters).
+  const past = (end, from) => {
+    const i = html.indexOf(end, from);
+    return i < 0 ? html.length : i + end.length;
+  };
+  let text = '';
+  let at = 0;
+  while (at < html.length) {
+    const lt = html.indexOf('<', at);
+    if (lt < 0) {
+      text += html.slice(at);
+      break;
+    }
+    text += html.slice(at, lt);
+    if (html.startsWith('<!--', lt)) {
+      text += ' ';
+      at = past('-->', lt + 4);
+      continue;
+    }
+    if (html.slice(lt, lt + 9).toUpperCase() === '<![CDATA[') {
+      text += ' ';
+      at = past(']]>', lt + 9);
+      continue;
+    }
+    if (!/[A-Za-z/?!]/.test(html[lt + 1] ?? '')) {
+      text += '<';
+      at = lt + 1;
+      continue;
+    }
+    let end = lt + 1;
+    for (let quote = null; end < html.length; end++) {
+      const ch = html[end];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '>') break;
+    }
+    text += ' ';
+    at = end + 1;
+    const raw = RAW[/^[a-z][a-z0-9-]*/i.exec(html.slice(lt + 1, lt + 16))?.[0].toLowerCase()];
+    if (raw && end < html.length) {
+      raw.lastIndex = at;
+      const close = raw.exec(html);
+      at = close ? close.index + close[0].length : html.length;
+    }
+  }
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, ref) => {
+    if (ref[0] !== '#') return ENTITIES[ref.toLowerCase()] ?? whole;
+    const code = ref[1] === 'x' || ref[1] === 'X' ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
 }
 
 // The permission side judges the first address and each redirect on its own and returns the final
@@ -218,11 +299,11 @@ async function check(input, read) {
     const out = { id: c.id, verdict: 'verified', evidence };
     if (c.calc) {
       const { claimed, computed, digits } = c.calc;
-      // Stated to `digits` places, the value stands for half a unit of the last place either way. The float
-      // allowance only covers representation error and stays far below that half unit at every precision.
-      const half = 0.5 * 10 ** -digits;
-      const eps = Math.min(half * 1e-2, 64 * Number.EPSILON * Math.max(1, Math.abs(computed), Math.abs(claimed)));
-      out.calc = { claimed, computed, matches: Math.abs(computed - claimed) <= half + eps };
+      // Stated to `digits` places, the value stands for half a unit of the last place either way:
+      // |computed - claimed| <= 1 / (2 * 10^digits), compared exactly.
+      const diff = computed.num * claimed.den - claimed.num * computed.den;
+      const matches = 2n * (diff < 0n ? -diff : diff) * 10n ** BigInt(digits) <= computed.den * claimed.den;
+      out.calc = { claimed: toNumber(claimed), computed: toNumber(computed), matches };
     }
     if (!evidence.length) out.verdict = 'unverified';
     else if (evidence.some((e) => !e.found) || out.calc?.matches === false) out.verdict = 'failed';

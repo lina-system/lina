@@ -158,6 +158,31 @@ test('text left in an unclosed script, style, comment or tag at the end of a pag
   assert.equal((await run(only('report', '/report.html'), page(closed))).code, 0);
 });
 
+test('the page is the text a browser shows: quoted attributes, comments and CDATA are not, and a plain < is', async () => {
+  const page = (body) => async () => ({ outcome: 'read', type: 'text/html', body });
+  const found = async (body, quote, value) => {
+    const { out } = await run({ sources: [source('report', '/report.html')], claims: [{ id: 'c', evidence: [{ source: 'report', quote, value }] }] }, page(body));
+    return out.claims[0].evidence[0].found;
+  };
+  const markup = {
+    'a > in a double-quoted attribute': '<p>Visible report</p><a title="old > Rainfall in 2024 was 1,240 mm">Details</a>',
+    "a > in a single-quoted attribute": "<p>Visible report</p><a title='old > Rainfall in 2024 was 1,240 mm'>Details</a>",
+    'a > in a closed comment': '<p>Visible report</p><!-- old > Rainfall in 2024 was 1,240 mm --><p>after</p>',
+    'a > in a CDATA section': '<p>Visible report</p><![CDATA[ old > Rainfall in 2024 was 1,240 mm ]]><p>after</p>',
+  };
+  for (const [name, body] of Object.entries(markup)) {
+    assert.equal(await found(body, 'Rainfall in 2024 was 1,240 mm', '1,240 mm'), false, name);
+    assert.equal(await found(body, body.includes('Details') ? 'Details' : 'after', body.includes('Details') ? 'Details' : 'after'), true, name);
+  }
+  assert.equal(await found('<!-- <script> --><p>Rainfall in 2024 was 1,240 mm</p>', 'Rainfall in 2024 was 1,240 mm', '1,240 mm'), true);
+  // A character whose lowercase is longer must not shift where a comment is found.
+  assert.equal(await found('<p>\u0130stanbul</p><!-- old > Rainfall in 2024 was 1,240 mm -->', 'Rainfall in 2024 was 1,240 mm', '1,240 mm'), false);
+  assert.equal(await found('<P>Visible</P><SCRIPT>Rainfall in 2024 was 1,240 mm</SCRIPT><![cdata[ x > Rainfall in 2024 was 1,240 mm ]]>', 'Rainfall in 2024 was 1,240 mm', '1,240 mm'), false);
+  assert.equal(await found('<p>Cost < 50 million, and 3<4</p>', 'Cost < 50 million, and 3<4', '50 million'), true);
+  // An escaped tag is text the page shows, so it is decoded after the scan, never read as markup.
+  assert.equal(await found('<p>Write &lt;b&gt;bold&lt;/b&gt; here</p>', 'Write <b>bold</b> here', 'bold'), true);
+});
+
 test('a source that does not open fails the claims resting on it', async () => {
   PAGES[`${SITE}/down`] = { status: 'down' };
   const { code, out } = await run({
@@ -200,6 +225,29 @@ test('a computed value is compared at the decimal places it is stated to, at any
     ],
   });
   assert.deepEqual(out.claims.map((c) => c.calc.matches), [false, false, false, true, true, true]);
+});
+
+test('values are compared exactly, past the integers a float holds and at every stated place', async () => {
+  const page = (body) => async () => ({ outcome: 'read', type: 'text/plain', body });
+  const at = (a, expr, value, digits) => ({
+    sources: [source('report', '/report.html')],
+    claims: [{ id: 'c', value, calc: { expr, digits }, evidence: [{ source: 'report', quote: `figure ${a} end`, value: a, name: 'a' }] }],
+  });
+  const matches = async (a, expr, value, digits) => (await run(at(a, expr, value, digits), page(`figure ${a} end`))).out.claims[0].calc.matches;
+  assert.equal(await matches('9007199254740992', 'a', '9007199254740993', 0), false);
+  assert.equal(await matches('10000000000.000001', 'a', '10000000000.000000', 6), false);
+  assert.equal(await matches('10000000000.0000006', 'a', '10000000000.000001', 6), true);
+  assert.equal(await matches('999999999999999', 'a * 100 + 1', '99999999999999901', 0), true);
+  assert.equal(await matches('999999999999999', 'a * 100 + 1', '99999999999999902', 0), false);
+});
+
+test('arithmetic that grows past what the check computes is refused, and does not hang', async () => {
+  const { code, out } = await run({
+    sources: [source('report', '/report.html')],
+    claims: [{ id: 'c', value: '0', calc: { expr: 'now' + ' / 3'.repeat(3000), digits: 0 }, evidence: RISE }],
+  });
+  assert.equal(code, 2);
+  assert.match(out.problems[0], /grows past/);
 });
 
 test('a claim with no evidence is unverified and the report does not pass', async () => {
