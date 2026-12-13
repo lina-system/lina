@@ -587,7 +587,9 @@ async fn platform_tables(c: &Client, schema: &str) -> Vec<String> {
     let mut tables = Vec::new();
     for table in ["fires", "node_asks", "nodes", "routines"] {
         let shape: String = q1! { c, "SELECT concat_ws(' | ', c.relname,
-                (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname) FROM pg_constraint WHERE conrelid = c.oid),
+                (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname)
+                    FROM pg_constraint WHERE conrelid = c.oid
+                    AND NOT ($1::text = 'goals' AND c.relname = 'nodes' AND conname = 'nodes_name_key' AND contype = 'u')),
                 (SELECT string_agg(i.relname, ', ' ORDER BY i.relname) FROM pg_index AS x JOIN pg_class AS i ON i.oid = x.indexrelid
                     WHERE x.indrelid = c.oid),
                 c.relacl::text, 'row security ' || c.relrowsecurity)
@@ -608,6 +610,9 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
     migrate_below(&c, "0220").await;
     // Where `lina-core migrate` keeps its ledger since 0206, so the binary below runs only what follows 0219.
     batch! { c, &format!("ALTER TABLE memory.schema_migrations SET SCHEMA public; {PLATFORM_ROWS}") };
+    let old_key: String = q1! { c, "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+    WHERE conrelid = 'goals.nodes'::regclass AND conname = 'nodes_name_key' AND contype = 'u'" };
+    eq! { old_key, "UNIQUE (name)" };
     let before = platform_tables(&c, "goals").await;
     let reports = Path::new(env!("CARGO_TARGET_TMPDIR")).join("platform_migration");
     fs::create_dir_all(&reports).unwrap();
@@ -623,6 +628,10 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
 
     store.migrate("lina");
 
+    let predicate: String = q1! { c, "SELECT pg_get_expr(indpred, indrelid) FROM pg_index
+        WHERE indrelid = 'public.nodes'::regclass AND indexrelid = 'public.nodes_name_key'::regclass
+          AND indisunique AND indisvalid AND indnkeyatts = 1 AND pg_get_indexdef(indexrelid, 1, false) = 'name'" };
+    eq! { predicate, "(removed_at IS NULL)" };
     eq! { platform_tables(&c, "public").await, before };
     let left: i64 = q1! { c, "SELECT count(*) FROM pg_class WHERE relnamespace = 'goals'::regnamespace
     AND relname IN ('nodes', 'node_asks', 'routines', 'fires')" };
