@@ -5,7 +5,7 @@ paths:
   /goals/items:
     get:
       operationId: listItems
-      parameters: [{name: on_person, in: query, required: false, schema: {type: boolean}}, {name: agent, in: query, required: false, schema: {type: string}}, {name: conversation, in: query, required: false, schema: {type: string, format: uuid}}, {name: final, in: query, required: false, schema: {type: boolean}}, {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, default: 50}}, {$ref: '#/components/parameters/IfNoneMatch'}]
+      parameters: [{name: on_person, in: query, required: false, schema: {type: boolean}}, {name: agent, in: query, required: false, schema: {type: string}}, {name: conversation, in: query, required: false, schema: {type: string, format: uuid}}, {name: final, in: query, required: false, schema: {type: boolean}}, {name: kind, in: query, required: false, schema: {type: string, enum: [goal, task, todo]}}, {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, default: 50}}, {$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '304': {}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
     post:
       operationId: addItem

@@ -146,7 +146,8 @@ macro_rules! item_filter {
     () => {
         " WHERE ($1::boolean = false OR i.on_person)
             AND ($2::text IS NULL OR (NOT i.on_person AND coalesce(i.doer, i.agent) = $2::text))
-            AND ($3::uuid IS NULL OR i.conversation_id = $3::uuid)"
+            AND ($3::uuid IS NULL OR i.conversation_id = $3::uuid)
+            AND ($4::text IS NULL OR i.kind = $4::text)"
     };
 }
 
@@ -210,7 +211,7 @@ fn filled(sql: &str) -> String {
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$4", "$5"),
+        item_select!("$5", "$6"),
         item_filter!(),
         " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
@@ -220,7 +221,7 @@ static FINISHED: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
         item_select!("$5", "$6"),
         item_filter!(),
-        " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $4"
+        " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $7"
     ))
 });
 static ITEM: LazyLock<String> =
@@ -458,6 +459,7 @@ pub struct Filter<'a> {
     pub desk: bool,
     pub agent: Option<&'a AgentId>,
     pub conversation: Option<Uuid>,
+    pub kind: Option<&'a str>,
     pub finished: Option<i64>,
     pub hold: Duration,
 }
@@ -537,9 +539,10 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
                     &filter.on_person,
                     &agent,
                     &filter.conversation,
-                    &limit,
+                    &filter.kind,
                     &hold,
                     &filter.desk,
+                    &limit,
                 ],
             )
             .await?
@@ -551,6 +554,7 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
                     &filter.on_person,
                     &agent,
                     &filter.conversation,
+                    &filter.kind,
                     &hold,
                     &filter.desk,
                 ],

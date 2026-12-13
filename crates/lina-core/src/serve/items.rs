@@ -232,7 +232,15 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         .transpose()
         .map_err(|_| invalid_filter())?
         .map_or(FINISHED, |l| i64::from(l.get()));
+    let kind = query(&uri, "kind");
+    if !matches!(kind.as_deref(), None | Some("goal" | "task" | "todo")) {
+        return Err(Refusal::bad_request(
+            "invalid_filter",
+            "Use goal, task or todo for the kind of item to list.",
+        ));
+    }
     let filter = Filter {
+        kind: kind.as_deref(),
         on_person: query(&uri, "on_person").as_deref() == Some("true"),
         agent: agent.as_ref(),
         conversation,

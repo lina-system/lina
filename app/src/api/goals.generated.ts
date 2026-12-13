@@ -1848,6 +1848,7 @@ export interface operations {
                 agent?: string;
                 conversation?: string;
                 final?: boolean;
+                kind?: "goal" | "task" | "todo";
                 limit?: number;
                 on_person?: boolean;
             };
