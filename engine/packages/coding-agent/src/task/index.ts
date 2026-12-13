@@ -1950,7 +1950,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				invocationKind: "task",
 				assignment: planned?.assignment ?? assignment,
 				context,
-				steps: params.steps,
+				steps: planned?.assignment !== undefined ? undefined : params.steps,
 				size: planned?.model === undefined ? params.size : undefined,
 				agent: planned?.agent ?? params.agent,
 				...(planned?.model !== undefined ? { model: planned.model } : {}),

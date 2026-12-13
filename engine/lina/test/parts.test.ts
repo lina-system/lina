@@ -265,6 +265,27 @@ describe("a part is given again once, on the session's own model", () => {
 		expect(lastResult()).toContain("12 passed");
 	}, 120_000);
 
+	test("a retry with steps gives the worker the original task, first result and all reasons together", async () => {
+		const engine = await opened();
+		const steps = ["The proof names no test run.", "The build status is missing."];
+		play(
+			[
+				() => parts(["code", "A"]),
+				body =>
+					call("task", {
+						context: "Check the build.",
+						tasks: [{ again: runs(body)[0]!, steps, solutionSpace: "one look" }],
+					}),
+			],
+			better,
+		);
+		await turn(engine);
+		const requests = workerBodies();
+		expect(requests.map(body => body.model)).toEqual(["code-model", "lead-model"]);
+		const retry = assignment(requests[1]!);
+		for (const given of ["Look A.", LOW, ...steps]) expect(retry).toContain(given);
+	}, 120_000);
+
 	test("a result that failed the lead's check is given again as a failed check", async () => {
 		const engine = await opened();
 		play(
