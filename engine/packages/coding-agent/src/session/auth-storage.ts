@@ -1,5 +1,5 @@
 /**
- * Re-exports from @oh-my-pi/pi-ai.
+ * Re-exports from @lina-engine/ai.
  * All credential storage types and the AuthStorage class now live in the ai package.
  */
 
@@ -19,5 +19,5 @@ export type {
 	ResetCreditRedeemOutcome,
 	ResetCreditTarget,
 	StoredAuthCredential,
-} from "@oh-my-pi/pi-ai";
-export { AuthStorage, REMOTE_REFRESH_SENTINEL, SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai";
+} from "@lina-engine/ai";
+export { AuthStorage, REMOTE_REFRESH_SENTINEL, SqliteAuthCredentialStore } from "@lina-engine/ai";

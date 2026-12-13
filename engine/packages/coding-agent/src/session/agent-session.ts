@@ -51,7 +51,7 @@ import {
 	type ThinkingLevel,
 	type ToolChoiceDirective,
 	wireToolsFingerprint,
-} from "@oh-my-pi/pi-agent-core";
+} from "@lina-engine/agent-core";
 import {
 	type CompactionPreparation,
 	type CompactionResult,
@@ -61,7 +61,7 @@ import {
 	getMessageFromEntry,
 	type ShakeConfig,
 	messageEstimateVersion,
-} from "@oh-my-pi/pi-agent-core/compaction";
+} from "@lina-engine/agent-core/compaction";
 import type {
 	AnthropicFallbackCreditHandle,
 	AssistantMessage,
@@ -88,22 +88,22 @@ import type {
 	ToolResultMessage,
 	UsageReport,
 	UserMessage,
-} from "@oh-my-pi/pi-ai";
-import { type Effort, SERVICE_TIER_UNAVAILABLE_FEATURE, serviceTierFamily, streamSimple } from "@oh-my-pi/pi-ai";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { getOAuthCredentialProvider } from "@oh-my-pi/pi-ai/oauth";
-import { clearAnthropicFastModeFallback } from "@oh-my-pi/pi-ai/providers/anthropic-state";
-import { noteClaudeCacheActivity } from "@oh-my-pi/pi-ai/providers/anthropic-cache-keepalive";
-import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import { markPerCallContextMessage } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { presentNarrationAsAnswer } from "@oh-my-pi/pi-ai/utils/narration";
-import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import { supportsOutputTokenLimit } from "@oh-my-pi/pi-catalog/compat/output-limits";
-import { requiresNativeTools, requiresToolFreeHistoryForToolOptOut } from "@oh-my-pi/pi-catalog/compat/tools";
-import { modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
-import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
-import { EditStore } from "@oh-my-pi/pi-natives";
+} from "@lina-engine/ai";
+import { type Effort, SERVICE_TIER_UNAVAILABLE_FEATURE, serviceTierFamily, streamSimple } from "@lina-engine/ai";
+import * as AIError from "@lina-engine/ai/error";
+import { getOAuthCredentialProvider } from "@lina-engine/ai/oauth";
+import { clearAnthropicFastModeFallback } from "@lina-engine/ai/providers/anthropic-state";
+import { noteClaudeCacheActivity } from "@lina-engine/ai/providers/anthropic-cache-keepalive";
+import { withCredentialRedaction } from "@lina-engine/ai/providers/transform-messages";
+import { markPerCallContextMessage } from "@lina-engine/ai/utils/block-symbols";
+import { presentNarrationAsAnswer } from "@lina-engine/ai/utils/narration";
+import { toolWireSchema } from "@lina-engine/ai/utils/schema";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import { supportsOutputTokenLimit } from "@lina-engine/catalog/compat/output-limits";
+import { requiresNativeTools, requiresToolFreeHistoryForToolOptOut } from "@lina-engine/catalog/compat/tools";
+import { modelsAreEqual, routedModelsAreEqual } from "@lina-engine/catalog/models";
+import type { CatalogPolicyInputs } from "@lina-engine/catalog/types";
+import { EditStore } from "@lina-engine/natives";
 import {
 	$env,
 	escapeXmlText,
@@ -123,9 +123,9 @@ import {
 	withTimeout,
 	spillUrl,
 	withFileLock,
-} from "@oh-my-pi/pi-utils";
-import { writeArchive } from "@oh-my-pi/pi-utils/ar";
-import { flattenRichText, type RichText, type RichTextPart } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/utils";
+import { writeArchive } from "@lina-engine/utils/ar";
+import { flattenRichText, type RichText, type RichTextPart } from "@lina-engine/wire";
 import { readerIncludesThinking } from "./messages";
 import {
 	expandUnwrappedPastes,

@@ -1,4 +1,4 @@
-import { XMLParser } from "@oh-my-pi/pi-utils/xml";
+import { XMLParser } from "@lina-engine/utils/xml";
 
 /**
  * XML parser for the zip-based converters (EPUB, PPTX, XLSX): attributes under `@_`, text under

@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { anthropicModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@oh-my-pi/pi-catalog/types";
+import { anthropicModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-engine/catalog/types";
 
 it("discovers /v1/models from a bare host and merges vision for bundled and unbundled Claude", async () => {
 	const baseUrl = "https://api.anthropic.com";

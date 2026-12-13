@@ -1,9 +1,9 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { TaskTool } from "@oh-my-pi/pi-coding-agent/task";
-import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { cfgAsyncEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { TaskTool } from "@lina-engine/coding-agent/task";
+import * as discoveryModule from "@lina-engine/coding-agent/task/discovery";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { cfgAsyncEnabled } from "@lina-engine/coding-agent/tools/settings";
 
 afterEach(() => vi.restoreAllMocks());
 

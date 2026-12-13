@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { completeSimple } from "@oh-my-pi/pi-ai";
-import { resolveOpenAIRequestSetup } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { completeSimple } from "@lina-engine/ai";
+import { resolveOpenAIRequestSetup } from "@lina-engine/ai/providers/openai-shared";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { withEnv } from "./helpers";
 import { chatSse, recordingFetch } from "./helpers/tai12";
 import { userMessage } from "./helpers/uai7";

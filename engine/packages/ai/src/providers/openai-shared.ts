@@ -1,8 +1,8 @@
-import { toClinePassWireModelId } from "@oh-my-pi/pi-catalog/cline-pass-model-id";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { toFirepassWireModelId, toFireworksWireModelId } from "@oh-my-pi/pi-catalog/fireworks-model-id";
-import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
-import { calculateCost } from "@oh-my-pi/pi-catalog/models";
+import { toClinePassWireModelId } from "@lina-engine/catalog/cline-pass-model-id";
+import type { Effort } from "@lina-engine/catalog/effort";
+import { toFirepassWireModelId, toFireworksWireModelId } from "@lina-engine/catalog/fireworks-model-id";
+import { getSupportedEfforts } from "@lina-engine/catalog/model-thinking";
+import { calculateCost } from "@lina-engine/catalog/models";
 import type {
 	CatalogPolicyInputs,
 	OpenAICompat,
@@ -13,19 +13,19 @@ import type {
 	ResolvedOpenAIResponsesCompat,
 	ResolvedOpenAISharedCompat,
 	VercelGatewayRouting,
-} from "@oh-my-pi/pi-catalog/types";
-import { parseAlibabaTokenPlanCredential } from "@oh-my-pi/pi-catalog/wire/alibaba-token-plan";
-import { parseOtariCredential } from "@oh-my-pi/pi-catalog/wire/otari";
+} from "@lina-engine/catalog/types";
+import { parseAlibabaTokenPlanCredential } from "@lina-engine/catalog/wire/alibaba-token-plan";
+import { parseOtariCredential } from "@lina-engine/catalog/wire/otari";
 import { resolveXiaomiRequestBaseUrl } from "../registry/oauth/xiaomi";
 import {
 	COREWEAVE_PROJECT_HEADER,
 	coreWeaveProjectHeaders,
 	hasCoreWeaveProjectHeader,
 	removeBlankCoreWeaveProjectHeaders,
-} from "@oh-my-pi/pi-catalog/wire/coreweave";
-import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@oh-my-pi/pi-catalog/wire/github-copilot";
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import { resolveOpenAISamplingParameters } from "@oh-my-pi/pi-catalog/compat/resolve";
+} from "@lina-engine/catalog/wire/coreweave";
+import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@lina-engine/catalog/wire/github-copilot";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import { resolveOpenAISamplingParameters } from "@lina-engine/catalog/compat/resolve";
 import {
 	$env,
 	classifyJsonPrefix,
@@ -37,7 +37,7 @@ import {
 	type ServerSentEvent,
 	stringifyJson,
 	USER_AGENT,
-} from "@oh-my-pi/pi-utils";
+} from "@lina-engine/utils";
 import { NO_AUTH_SENTINEL } from "../auth-retry";
 import * as AIError from "../error";
 import { parseToolCallArguments, replayableToolCallArguments } from "../utils/tool-call-arguments";

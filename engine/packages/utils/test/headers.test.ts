@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { HeaderGenerator, type BrowserName, type OperatingSystem } from "@oh-my-pi/pi-utils/headers";
+import { HeaderGenerator, type BrowserName, type OperatingSystem } from "@lina-engine/utils/headers";
 
 // Captured from header-generator 2.1.82 for desktop navigation requests. Client hints
 // are the three additional fields emitted for Chromium profiles.

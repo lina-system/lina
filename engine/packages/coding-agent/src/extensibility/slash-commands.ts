@@ -1,4 +1,4 @@
-import { parseFrontmatter } from "@oh-my-pi/pi-utils";
+import { parseFrontmatter } from "@lina-engine/utils";
 import { slashCommandCapability } from "../capability/slash-command";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import { renderArgTemplate, templateDescription } from "../config/prompt-templates";

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { applyOpenAIResponsesServiceTierCost } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import type { AssistantMessage } from "@lina-engine/ai";
+import { applyOpenAIResponsesServiceTierCost } from "@lina-engine/ai/providers/openai-shared";
+import { buildModel } from "@lina-engine/catalog/build";
 
 function usage(): AssistantMessage["usage"] {
 	return {
