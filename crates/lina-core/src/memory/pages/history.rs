@@ -17,16 +17,8 @@ const PENDING: &str = "SELECT h.page_id, h.generation, h.digest, p.title,
         FILTER (WHERE l.line_id IS NOT NULL), '{}'),
     coalesce(array_agg(l.text ORDER BY l.line_id) FILTER (WHERE l.line_id IS NOT NULL), '{}'),
     coalesce(c.pairs, '{}'),
-    (
-        (h.compiled AND h.initial_summary <> '' AND p.compiled_truth = '' AND memory.refinement_can_compile(p.page_id))
-        OR EXISTS (
-            SELECT FROM memory.lines b
-            WHERE b.page_slug = p.slug AND b.agent_id = '*' AND NOT b.in_file AND b.grade <> 'owner'
-                AND b.line_id = ANY(h.initial_lines || h.initial_contested_left || h.initial_contested_right)
-                AND b.state IN ('replaced', 'ended')
-                AND NOT memory.shared_line_forgotten(b.line_id)
-        )
-    )
+    coalesce(hd.hidden_ids, '{}'),
+    (h.compiled AND h.initial_summary <> '' AND p.compiled_truth = '' AND memory.refinement_can_compile(p.page_id))
     FROM memory.refinement_heads h JOIN memory.pages p USING (page_id)
     LEFT JOIN LATERAL (
         SELECT array_agg(concat('line:', a.line_id, '<>line:', b.line_id) ORDER BY a.line_id, b.line_id) AS pairs
@@ -39,11 +31,19 @@ const PENDING: &str = "SELECT h.page_id, h.generation, h.digest, p.title,
             AND ((a.agent_id = '*' AND NOT a.in_file AND a.grade <> 'owner')
                 OR (b.agent_id = '*' AND NOT b.in_file AND b.grade <> 'owner'))
     ) c ON true
+    LEFT JOIN LATERAL (
+        SELECT array_agg(concat('line:', b.line_id) ORDER BY b.line_id) AS hidden_ids
+        FROM memory.lines b
+        WHERE b.page_slug = p.slug AND b.agent_id = '*' AND NOT b.in_file AND b.grade <> 'owner'
+            AND b.line_id = ANY(h.initial_lines || h.initial_contested_left || h.initial_contested_right)
+            AND b.state IN ('replaced', 'ended')
+            AND NOT memory.shared_line_forgotten(b.line_id)
+    ) hd ON true
     LEFT JOIN memory.lines l ON l.page_slug = p.slug AND l.line_id = ANY(h.tracked)
         AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner' AND l.state = 'current'
         AND (l.grade <> 'external' OR l.confirmed) AND NOT memory.shared_line_forgotten(l.line_id)
     WHERE h.saved <> h.generation AND p.agent_id = '*'
-    GROUP BY h.page_id, p.slug, c.pairs";
+    GROUP BY h.page_id, p.slug, c.pairs, hd.hidden_ids";
 const ACCEPT: &str = "SELECT memory.accept_refinement($1, $2)";
 
 fn path(page: i64) -> String {
@@ -128,13 +128,15 @@ pub(super) async fn publish(
         let before: Option<&str> = row.get(2);
         let ids: Vec<i64> = row.get(5);
         let contested: Vec<String> = row.get(8);
-        let baseline_changed: bool = row.get(9);
+        let hidden: Vec<String> = row.get(9);
+        let summary_cleared: bool = row.get(10);
         let mut body = redact::stored(row.get(4));
         if before.is_none()
             && ids.is_empty()
             && body.is_empty()
             && contested.is_empty()
-            && !baseline_changed
+            && hidden.is_empty()
+            && !summary_cleared
         {
             continue;
         }
@@ -158,6 +160,9 @@ pub(super) async fn publish(
         }
         if !contested.is_empty() {
             writeln!(body, "<!-- contested: {} -->", contested.join(", ")).unwrap();
+        }
+        if !hidden.is_empty() {
+            writeln!(body, "<!-- withdrawn: {} -->", hidden.join(", ")).unwrap();
         }
         let version = digest(body.as_bytes());
         // A restart between the Git write and its acknowledgement must recognize the file.

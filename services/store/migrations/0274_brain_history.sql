@@ -182,6 +182,7 @@ BEGIN
         WHERE l.page_slug = p.slug AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner'
             AND l.line_id = ANY(h.initial_lines || h.initial_contested_left || h.initial_contested_right)
             AND l.state IN ('replaced', 'ended')
+            AND NOT memory.shared_line_forgotten(l.line_id)
     ) hd ON true
     WHERE h.page_id = page AND h.generation = revision AND ids <@ h.tracked
         AND (chars = 0 OR memory.refinement_can_compile(page))
@@ -189,8 +190,7 @@ BEGIN
                         AND (l.in_file OR l.grade = 'owner' OR (l.grade = 'external' AND NOT l.confirmed)))
         AND NOT EXISTS (SELECT FROM unnest(ids) AS id WHERE memory.shared_line_forgotten(id))
     ON CONFLICT (page_id, digest) DO UPDATE SET
-        revision = excluded.revision,
-        hidden = excluded.hidden;
+        revision = excluded.revision;
     RETURN FOUND;
 END $$;
 
@@ -236,7 +236,7 @@ BEGIN
     SELECT coalesce(array_agg(l.line_id ORDER BY l.line_id), '{}') INTO baseline_lines
     FROM memory.lines l
     WHERE l.line_id = ANY(h.initial_lines)
-        AND l.line_id = ANY(prior_hidden)
+        AND (l.line_id = ANY(prior_hidden) OR l.line_id = ANY(prior))
         AND NOT l.line_id = ANY(target.hidden)
         AND NOT l.line_id = ANY(target.lines)
         AND NOT l.line_id = ANY(target.contested_left)
