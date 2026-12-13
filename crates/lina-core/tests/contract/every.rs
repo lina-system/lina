@@ -136,6 +136,7 @@ async fn run_row(core: &Core, row: &Row, answers: &mut Vec<Answer>) {
         seq! {
             ans.conforms(row.file, row.operation);
             let range = if ok { 200..300 } else { 400..500 }; assert!(range.contains(&ans.status), "{} {}: {} {}", row.operation, call.path, ans.status, ans.body);
+            if row.operation == "GET /agents/{agent}/notebook/{id}" && !ok { super::assert_err(&ans, 404, "unknown_notebook_entry"); }
             if row.operation == "GET /goals/items" && ok { let ks: BTreeSet<_> = mapv(arr(&ans.json()["items"]), |i| i["kind"].as_str().unwrap().to_owned()).into_iter().collect(); assert_eq!(ks, BTreeSet::from(["goal", "task", "todo"].map(String::from))); }
             answers.push(ans);
         }
