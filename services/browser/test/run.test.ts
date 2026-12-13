@@ -14,6 +14,8 @@ const PAGES: Record<string, string> = {
     const render = (ids) => { l.replaceChildren(); for (const id of ids) { const li = document.createElement("li"); const b = document.createElement("button"); b.textContent = "Archive " + id; b.onclick = () => document.title = "archived " + id; li.append(b); l.append(li); } };
     render(["INV-1", "INV-2"]); shuffle.onclick = () => render(["INV-2", "INV-1"]);</script>`,
   "/twin": `<button onclick="document.title='first'">Save</button><button onclick="document.title='second'">Save</button>`,
+  "/swap": `<button onclick="document.title='wiped'">Wipe</button><button>Keep</button>`,
+  "/rows": `<div id="a"><button onclick="document.title='first'">Archive</button></div><div><button onclick="document.title='second'">Archive</button></div><button onclick="a.remove()">Remove first</button>`,
   "/other": `<h1>Other</h1>`,
   "/confirm": `<button onclick="document.title = confirm('Delete everything?') ? 'deleted' : 'kept'">Delete</button>`,
 };
@@ -62,6 +64,38 @@ describe("a run", () => {
     await assert.rejects(run.call({ action: "click", ref: refOf(snapshot.text, /button "Save"/) }), /take a new snapshot/);
     const fresh = await run.call({ action: "snapshot" });
     await run.call({ action: "click", ref: refOf(fresh.text, /button "Save"/) });
+    await run.release();
+  });
+
+  it("keeps a ref printed before a navigation refused after a fresh snapshot mints refs in the new document", async () => {
+    run = await Run.create("generation", start(), browser);
+    await run.call({ action: "open", url: `${base}/twin` });
+    const old = refOf((await run.call({ action: "snapshot" })).text, /button "Save"/);
+    await run.call({ action: "goto", url: `${base}/swap` });
+    const fresh = refOf((await run.call({ action: "snapshot" })).text, /button "Wipe"/);
+    assert.notEqual(fresh, old);
+    await assert.rejects(run.call({ action: "click", ref: old }), /from before the page changed/);
+    await run.release();
+  });
+
+  it("refuses a ref of one tab on another and names the tab it belongs to", async () => {
+    run = await Run.create("tabs", start(), browser);
+    const first = (await run.call({ action: "open", url: `${base}/twin` })).text;
+    const ref = refOf((await run.call({ action: "snapshot" })).text, /button "Save"/);
+    await run.call({ action: "open", url: `${base}/twin` });
+    const other = refOf((await run.call({ action: "snapshot" })).text, /button "Save"/);
+    assert.notEqual(other, ref);
+    await assert.rejects(run.call({ action: "click", ref }), new RegExp(`belongs to tab ${first}`));
+    await run.release();
+  });
+
+  it("does not recover a ref whose role and name were not unique when it was printed", async () => {
+    run = await Run.create("twin-recover", start(), browser);
+    await run.call({ action: "open", url: `${base}/rows` });
+    const ref = refOf((await run.call({ action: "snapshot" })).text, /button "Archive"/);
+    await run.call({ action: "click", role: "button", name: "Remove first" });
+    await assert.rejects(run.call({ action: "click", ref }), /no longer resolves/);
+    assert.match((await run.call({ action: "tabs" })).text, /"title":"t"/);
     await run.release();
   });
 

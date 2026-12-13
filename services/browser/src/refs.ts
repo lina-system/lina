@@ -1,24 +1,74 @@
-// What the host remembers about the refs it printed, so a ref is never acted on when it may name another element
-// than the one the model saw. A ref is minted by a snapshot in one generation of a tab's document. A main-frame
-// navigation or a replaced frame starts a new generation, and every ref of an earlier one is refused.
+// The refs a run prints are the host's own. Playwright's raw refs restart in every new document and repeat across
+// tabs, so an old `e5` could name a new element, or an element of another tab. The host rewrites each raw ref to a
+// ref `e<n>` that is unique within the run and never reused: one (tab, document generation, raw ref) always gets
+// the same host ref, and a host ref resolves only on its own tab, in the generation that minted it.
+import { ToolError } from "./protocol.ts";
 
 export interface MintedRef {
+  tab: string;
   generation: number;
+  raw: string;
   role: string;
   name: string;
+  /** The role and name named exactly one element in the snapshot that minted the ref. */
+  unique: boolean;
 }
 
-const LINE = /^\s*- ([a-z]+)(?: "((?:[^"\\]|\\.)*)")?.*\[ref=([a-z0-9]+)\]/;
+const REF = /\[ref=([a-z0-9]+)\]/;
+const NAMED = /^\s*- ([a-z]+)(?: "((?:[^"\\]|\\.)*)")?/;
+const unescape = (name: string) => name.replace(/\\(.)/g, "$1");
 
-export class TabRefs {
-  generation = 0;
-  readonly minted = new Map<string, MintedRef>();
+export class Refs {
+  #next = 1;
+  readonly #byRaw = new Map<string, string>();
+  readonly #minted = new Map<string, MintedRef>();
+  readonly #generations = new Map<string, number>();
 
-  /** Records the role and name of every ref a snapshot printed, in the current generation. */
-  mint(lines: string[]): void {
+  generation(tab: string): number {
+    return this.#generations.get(tab) ?? 0;
+  }
+
+  /** A new document or frame replaced the old one: every ref the tab minted so far is refused from now on. */
+  advance(tab: string): void {
+    this.#generations.set(tab, this.generation(tab) + 1);
+  }
+
+  forget(tab: string): void {
+    this.#generations.delete(tab);
+  }
+
+  /** The snapshot lines with every raw ref replaced by its host ref. Each is remembered with its role and name,
+   * and whether that pair was unique among the lines. */
+  mint(tab: string, lines: string[]): string[] {
+    const generation = this.generation(tab);
+    const seen = new Map<string, number>();
     for (const line of lines) {
-      const m = LINE.exec(line);
-      if (m) this.minted.set(m[3]!, { generation: this.generation, role: m[1]!, name: (m[2] ?? "").replace(/\\(.)/g, "$1") });
+      const m = NAMED.exec(line);
+      if (m) seen.set(`${m[1]}|${m[2] ?? ""}`, (seen.get(`${m[1]}|${m[2] ?? ""}`) ?? 0) + 1);
     }
+    return lines.map((line) => {
+      const raw = REF.exec(line)?.[1];
+      if (raw === undefined) return line;
+      const key = `${tab}|${generation}|${raw}`;
+      let ref = this.#byRaw.get(key);
+      if (ref === undefined) {
+        ref = `e${this.#next++}`;
+        this.#byRaw.set(key, ref);
+      }
+      const m = NAMED.exec(line);
+      const role = m?.[1] ?? "";
+      const name = unescape(m?.[2] ?? "");
+      this.#minted.set(ref, { tab, generation, raw, role, name, unique: seen.get(`${role}|${m?.[2] ?? ""}`) === 1 });
+      return line.replace(REF, `[ref=${ref}]`);
+    });
+  }
+
+  /** What a host ref names on `tab`, or the reason it must not be acted on. */
+  resolve(tab: string, ref: string): MintedRef {
+    const minted = this.#minted.get(ref);
+    if (!minted) throw new ToolError(`ref ${ref} is not one this run printed; take a new snapshot`);
+    if (minted.tab !== tab) throw new ToolError(`ref ${ref} belongs to tab ${minted.tab}, not ${tab}; use that tab or take a new snapshot`);
+    if (minted.generation < this.generation(tab)) throw new ToolError(`ref ${ref} is from before the page changed; take a new snapshot`);
+    return minted;
   }
 }

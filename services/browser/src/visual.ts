@@ -49,8 +49,8 @@ export interface ShotOptions {
   save?: string;
   runDir: string;
   browser: Browser;
-  /** Receives the snapshot lines the annotation read, so their refs are remembered. */
-  onSnapshot: (lines: string[]) => void;
+  /** Takes the snapshot lines the annotation read and returns them with the host's refs. */
+  onSnapshot: (lines: string[]) => string[];
 }
 
 export async function screenshot(page: Page, options: ShotOptions): Promise<Shot> {
@@ -76,10 +76,9 @@ export async function screenshot(page: Page, options: ShotOptions): Promise<Shot
   return shot;
 }
 
-async function legendOf(page: Page, onSnapshot: (lines: string[]) => void): Promise<LegendEntry[]> {
+async function legendOf(page: Page, onSnapshot: (lines: string[]) => string[]): Promise<LegendEntry[]> {
   const viewport = page.viewportSize();
-  const lines = (await page.ariaSnapshot({ mode: "ai", boxes: true })).split("\n");
-  onSnapshot(lines);
+  const lines = onSnapshot((await page.ariaSnapshot({ mode: "ai", boxes: true })).split("\n"));
   const legend: LegendEntry[] = [];
   for (const line of lines) {
     const m = LINE.exec(line);

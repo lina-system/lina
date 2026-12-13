@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { type Download, downloadsDir, listDownloads, resolveUploads, safeName, uploadsDir } from "./files.ts";
 import { request } from "./http.ts";
 import { type Call, firstLineOf, type Observation, parseCall, type Result, type Start, type Target, ToolError } from "./protocol.ts";
-import { TabRefs } from "./refs.ts";
+import { Refs } from "./refs.ts";
 import { settle } from "./settle.ts";
 import { cutLongText, diffLines, interactiveOnly, isRef } from "./text.ts";
 import { checkPoint, describe, screenshot } from "./visual.ts";
@@ -51,7 +51,7 @@ export class Run {
   /** Values the model must never read. Every result text, value and error has them replaced with `[secret]`. */
   readonly #secrets = new Set<string>();
   readonly #tabs = new Map<string, Tab>();
-  readonly #refs = new Map<string, TabRefs>();
+  readonly #refs = new Refs();
   readonly #snapshots = new Map<string, string[]>();
   readonly #saving: Promise<Error | null>[] = [];
   /** Dialogs the pages showed since the last call ended. Each was dismissed. */
@@ -141,9 +141,7 @@ export class Run {
 
   #adopt(page: Page, origin: Tab["origin"], profile: string): Tab {
     const tab: Tab = { id: `t${this.#nextTab++}`, page, origin, keep: false, profile };
-    const refs = new TabRefs();
     this.#tabs.set(tab.id, tab);
-    this.#refs.set(tab.id, refs);
     page.on("download", (download) => {
       const file = path.join(downloadsDir(this.start.runDir), safeName(download.suggestedFilename()));
       this.#saving.push(download.saveAs(file).then(() => null, (error: Error) => error));
@@ -153,18 +151,26 @@ export class Run {
       // The page can close while the dialog is open, which makes dismiss fail; nothing is left to dismiss then.
       dialog.dismiss().catch(() => {});
     });
-    page.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame()) refs.generation++;
-    });
-    page.on("framedetached", () => refs.generation++);
+    page.on("framenavigated", () => this.#newDocument(tab.id));
+    page.on("framedetached", () => this.#newDocument(tab.id));
     page.on("popup", (popup) => this.#adopt(popup, "popup", profile));
     page.on("close", () => {
       this.#tabs.delete(tab.id);
-      this.#refs.delete(tab.id);
-      for (const key of this.#snapshots.keys()) if (key.startsWith(`${tab.id}|`)) this.#snapshots.delete(key);
+      this.#refs.forget(tab.id);
+      this.#dropBaselines(tab.id);
       if (this.#active === tab.id) this.#active = [...this.#tabs.keys()].at(-1) ?? null;
     });
     return tab;
+  }
+
+  /** A document or frame of the tab was replaced: its refs are refused from now on and no diff compares across it. */
+  #newDocument(tab: string): void {
+    this.#refs.advance(tab);
+    this.#dropBaselines(tab);
+  }
+
+  #dropBaselines(tab: string): void {
+    for (const key of this.#snapshots.keys()) if (key.startsWith(`${tab}|`)) this.#snapshots.delete(key);
   }
 
   /** The element a target names on a tab. A ref minted before the document changed is refused. A ref that no
@@ -178,13 +184,10 @@ export class Run {
       if (count !== 1) throw new ToolError(`${count} elements match role ${target.role} named "${target.name}"; use a ref`);
       return { locator, label: `${target.role} "${target.name}"`, verb };
     }
-    const refs = this.#refs.get(tab.id)!;
-    const minted = refs.minted.get(target.ref);
-    if (!minted) throw new ToolError(`ref ${target.ref} is not one this tab printed; take a new snapshot`);
-    if (minted.generation < refs.generation) throw new ToolError(`ref ${target.ref} is from before the page changed; take a new snapshot`);
-    const byRef = page.getByRef(target.ref);
+    const minted = this.#refs.resolve(tab.id, target.ref);
+    const byRef = page.getByRef(minted.raw);
     if ((await byRef.count()) === 1) return { locator: byRef, label: target.ref, verb };
-    if (recover && minted.name !== "") {
+    if (recover && minted.unique && minted.name !== "") {
       const byName = page.getByRole(minted.role as Parameters<Page["getByRole"]>[0], { name: minted.name, exact: true });
       if ((await byName.count()) === 1) {
         return { locator: byName, label: `${minted.role} "${minted.name}"`, verb: `ref ${target.ref} was stale; ${verb} the only` };
@@ -323,12 +326,10 @@ export class Run {
 
   async #snapshot(call: Extract<Call, { action: "snapshot" }>): Promise<Result> {
     const tab = this.#tab(call.tab);
-    const refs = this.#refs.get(tab.id)!;
     let scoped: Locator | Page = tab.page;
     if (call.scope) scoped = isRef(call.scope) ? (await this.#locate(tab, { ref: call.scope }, "", false)).locator : tab.page.locator(call.scope);
     const raw = (await scoped.ariaSnapshot({ mode: "ai" })).split("\n");
-    refs.mint(raw);
-    let lines = cutLongText(raw);
+    let lines = cutLongText(this.#refs.mint(tab.id, raw));
     if (call.interactive) lines = interactiveOnly(lines);
     const key = `${tab.id}|${call.scope ?? ""}|${call.interactive ? "i" : ""}`;
     const previous = this.#snapshots.get(key);
@@ -348,7 +349,7 @@ export class Run {
       save: call.save,
       runDir: this.start.runDir,
       browser: this.#browser,
-      onSnapshot: (lines) => this.#refs.get(tab.id)!.mint(lines),
+      onSnapshot: (lines) => this.#refs.mint(tab.id, lines),
     });
     const value = { width: shot.width, height: shot.height, legend: shot.legend, ...(shot.saved ? { saved: shot.saved } : {}) };
     return {
