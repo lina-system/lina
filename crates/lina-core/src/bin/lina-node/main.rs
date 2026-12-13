@@ -234,12 +234,15 @@ async fn run_sweep(
     container: Option<slot::ContainerConfig>,
     active_runs: Arc<Mutex<HashSet<Uuid>>>,
 ) {
+    let Some(container) = container else {
+        return;
+    };
     let active = active_runs
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     let _ = tokio::task::spawn_blocking(move || {
-        let runtime = container.as_ref().and_then(|c| c.resolve_runtime().ok());
+        let runtime = container.resolve_runtime().ok();
         let report = slot::sweep_once(&folder, runtime.as_ref(), &active, slot::unix_now());
         for err in report.errors {
             eprintln!("lina-node: sweep: {err}");
