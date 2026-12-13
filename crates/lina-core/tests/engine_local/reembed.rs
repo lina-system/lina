@@ -1,7 +1,10 @@
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Core, Database, Magpie, StandIn, TOKEN, WAIT, alpha, client, owner_client, support};
+use super::{
+    Core, Database, Magpie, StandIn, TOKEN, WAIT, alpha, answer_frame, client, owner_client,
+    support,
+};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 
@@ -97,7 +100,11 @@ fn launch(db: &Database, gateway: &Magpie, engine: &StandIn, model: &str) -> Cor
 }
 
 async fn search(core: &Core, engine: &StandIn, id: &str) {
-    engine.next(&[json!({"type":"tool_call", "id":id, "call":id, "tool":"search", "arguments":{"query":"orchard"}})]);
+    engine.next(&[
+        json!({"type":"tool_call", "id":id, "call":id, "tool":"search", "arguments":{"query":"orchard"}}),
+        json!({"type":"wait", "for":"tool_result"}),
+        answer_frame(&format!("answer-{id}"), None, "Found both entries."),
+    ]);
     client()
         .post(format!("{}/alpha/talk", core.agents))
         .header("x-lina-token", TOKEN)
@@ -179,17 +186,28 @@ async fn search_stays_on_the_previous_model_until_the_last_indexed_row_switches(
         .map(|r| r.body["model"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(models, ["previous", "previous", "next"]);
-    let recorded: Vec<String> = owner
+    let turns = owner
         .query(
-            "SELECT model FROM public.model_calls WHERE purpose = 'search' ORDER BY call_id",
+            "SELECT turn_id FROM talk.turns WHERE agent_id = 'alpha' ORDER BY seq",
             &[],
         )
         .await
-        .unwrap()
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
-    assert_eq!(recorded, models);
+        .unwrap();
+    let recorded = owner
+        .query(
+            "SELECT turn_id, model, texts, failed FROM public.model_calls WHERE purpose = 'search' ORDER BY call_id",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(turns.len(), models.len());
+    assert_eq!(recorded.len(), models.len());
+    for ((turn, call), model) in turns.iter().zip(&recorded).zip(models) {
+        assert_eq!(call.get::<_, uuid::Uuid>(0), turn.get::<_, uuid::Uuid>(0));
+        assert_eq!(call.get::<_, String>(1), model);
+        assert_eq!(call.get::<_, i32>(2), 1);
+        assert!(!call.get::<_, bool>(3));
+    }
 }
 
 #[tokio::test]
