@@ -1146,6 +1146,7 @@ async fn prepare_driver(
         secrets: None,
         spool: None,
         store: cs,
+        preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),

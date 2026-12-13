@@ -346,6 +346,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The runs whose web result a node offers now (lina#601). */
+        get: operations["listPreviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/reports": {
         parameters: {
             query?: never;
@@ -404,6 +421,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["cancelSilentRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{run}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Gives the one short-lived address of the run's preview. An earlier address of the run closes. `404` when no node offers the run's preview. */
+        post: operations["openRunPreview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -709,6 +743,17 @@ export interface components {
         };
         NewTitle: {
             title: string;
+        };
+        Preview: {
+            /** Format: uuid */
+            run: string;
+        };
+        PreviewAddress: {
+            address: string;
+            expires_in: number;
+        };
+        Previews: {
+            previews: components["schemas"]["Preview"][];
         };
         /** @description The head is the newest head the pull request has had. Judge one run only by the checks and reviews whose run is that run: they name the head the run pushed. */
         PullRequest: {
@@ -1864,6 +1909,27 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    listPreviews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Previews"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     listReports: {
         parameters: {
             query?: {
@@ -1962,6 +2028,30 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    openRunPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewAddress"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };
