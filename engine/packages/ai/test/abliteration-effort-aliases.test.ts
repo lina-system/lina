@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { buildParams } from "@oh-my-pi/pi-ai/providers/openai-responses";
-import type { Context, Model } from "@oh-my-pi/pi-ai/types";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { buildParams } from "@lina-engine/ai/providers/openai-responses";
+import type { Context, Model } from "@lina-engine/ai/types";
+import { Effort } from "@lina-engine/catalog/effort";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { userContext } from "./helpers/uai9";
 
 const context: Context = userContext("hello");

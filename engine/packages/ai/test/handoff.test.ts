@@ -1,8 +1,8 @@
 import { expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { complete } from "@oh-my-pi/pi-ai/stream";
-import type { AssistantMessage, Message, Tool } from "@oh-my-pi/pi-ai/types";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { type } from "@lina-engine/schema";
+import { complete } from "@lina-engine/ai/stream";
+import type { AssistantMessage, Message, Tool } from "@lina-engine/ai/types";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { assistantMessage, gpt4oMini, toolResult } from "./helpers/tai8";
 import { e2eApiKey } from "./oauth";
 

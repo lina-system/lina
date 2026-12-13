@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { AnthropicApiRequest, AnthropicMessages } from "@oh-my-pi/pi-ai/providers/anthropic-client";
-import type { Context, ProviderSessionState } from "@oh-my-pi/pi-ai/types";
-import { logger } from "@oh-my-pi/pi-utils";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import { AnthropicApiRequest, AnthropicMessages } from "@lina-engine/ai/providers/anthropic-client";
+import type { Context, ProviderSessionState } from "@lina-engine/ai/types";
+import { logger } from "@lina-engine/utils";
 import { messageEnd, messageStart, textBlock } from "./helpers/tai10-anthropic";
 import { testModel, userMessage } from "./helpers/uai7";
 import { assistantTurn } from "./helpers/uai8";

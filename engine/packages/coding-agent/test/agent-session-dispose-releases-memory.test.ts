@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { type AgentMessage, AppendOnlyContextManager } from "@oh-my-pi/pi-agent-core";
-import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
+import { type AgentMessage, AppendOnlyContextManager } from "@lina-engine/agent-core";
+import { AsyncJobManager } from "@lina-engine/coding-agent/async";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { FileSessionStorage } from "@lina-engine/coding-agent/session/session-storage";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 import {
 	createExtensionSession,

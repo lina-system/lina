@@ -7,8 +7,8 @@ import {
 	type OAuthCredential,
 	SqliteAuthCredentialStore,
 	type StoredAuthCredential,
-} from "@oh-my-pi/pi-ai/auth-storage";
-import { TempDir } from "@oh-my-pi/pi-utils/temp";
+} from "@lina-engine/ai/auth-storage";
+import { TempDir } from "@lina-engine/utils/temp";
 
 interface DiskAuthFixture {
 	dbPath: string;

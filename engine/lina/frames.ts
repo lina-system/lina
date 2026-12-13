@@ -1,9 +1,11 @@
 /** Wire protocol framing between core and engine (docs/core/engine.md). */
 import * as fs from "node:fs";
-import type { ToolTier } from "@oh-my-pi/pi-agent-core";
-import type { ImageContent } from "@oh-my-pi/pi-ai";
+import type { ToolLoadMode, ToolTier } from "@lina-engine/agent-core";
+import type { ImageContent } from "@lina-engine/ai";
+import type { TokenField } from "@lina-engine/catalog/types";
 
 export const PROTOCOL_VERSION = 1;
+export const TOOL_SEARCH = "tool_search";
 export type ErrorName = "version" | "malformed" | "unknown_frame" | "failed";
 
 export class FrameError extends Error {
@@ -12,19 +14,22 @@ export class FrameError extends Error {
 	}
 }
 
-export interface HostToolSpec { name: string; description: string; parameters: Record<string, unknown> }
+export interface HostToolSpec { name: string; description: string; parameters: Record<string, unknown>; load_mode: ToolLoadMode }
 export interface ModelSpec { id: string; api: string; base_url: string; api_key?: string; context_window: number; max_output: number; reasoning: boolean; images: boolean }
 
 export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
-export type McpServerSpec = { name: string; timeout_ms?: number } & (
+export type McpServerSpec = { name: string; timeout_ms?: number; load_mode: ToolLoadMode; tool_modes?: Record<string, ToolLoadMode> } & (
 	| { command: string; args?: string[]; env?: Record<string, string> }
 	| { url: string; headers?: Record<string, string> }
 );
 
 /** The core's limits on the subagents of one turn: how deep they nest, how many run at once, and how many model requests one and all may make. */
-export interface SubagentLimits { depth: number; at_once: number; answers: number; turn_requests: number }
+export interface SubagentLimits {
+	depth: number; at_once: number; answers: number; turn_requests: number;
+	models?: Partial<Record<"S" | "M" | "L", { model: string; reasoning_effort: Effort }>>;
+}
 /** An agent the core gives for `task` to offer: its prompt is the role text of the subagent's block. */
 export interface AgentSpec { name: string; description: string; prompt: string }
 
@@ -66,8 +71,10 @@ export type EngineFrame =
 	| { type: "unasked"; call: string; tool: string; arguments: unknown; subagent?: true; id?: string }
 	| { type: "mask"; id: string; texts: string[]; quote?: MaskQuote; files?: string[] }
 	| { type: "piece"; answer: string; text: string }
-	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true }
+	| { type: "usage"; model: string; provided: TokenField[]; measured: boolean; prompt_tokens?: number; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true; reasoning_effort?: string; selection?: string }
 	| ReadFrame
+	/** What the model has written so far of the title and the line of the `report` call `call`, never its body: the first is blank, each later one follows a change. */
+	| { type: "report_card"; call: string; previous_call?: string; title: string; line: string }
 	| { type: "held" }
 	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }
 	| { type: "error"; name: ErrorName; message: string };
@@ -111,14 +118,27 @@ function resultMax(open: JsonObject): number {
 	return value;
 }
 
-function parseSubagents(open: JsonObject): SubagentLimits {
+function parseSubagents(open: JsonObject, models: ModelSpec[]): SubagentLimits {
 	const limits = req(open, "subagents", isObject, "an object");
 	const count = (key: keyof SubagentLimits): number => {
 		const value = limits[key];
 		if (!isNumber(value) || !Number.isInteger(value) || value < 1) throw malformed("open", `in "subagents", "${key}" must be a whole number above 0`);
 		return value;
 	};
-	return { depth: count("depth"), at_once: count("at_once"), answers: count("answers"), turn_requests: count("turn_requests") };
+	const result: SubagentLimits = { depth: count("depth"), at_once: count("at_once"), answers: count("answers"), turn_requests: count("turn_requests") };
+	if (limits.models === undefined) return result;
+	if (!isObject(limits.models)) throw malformed("open", "subagents.models must be an object");
+	result.models = {};
+	for (const [size, choice] of Object.entries(limits.models)) {
+		if (size !== "S" && size !== "M" && size !== "L") throw malformed("open", "subagent size must be S, M or L");
+		if (!isObject(choice)) throw malformed("open", "each subagent choice must be an object");
+		const { model, reasoning_effort } = choice;
+		if (!isString(model) || !models.some(m => m.id === model)) throw malformed("open", "subagent model is missing from models");
+		const effort = EFFORTS.find(level => level === reasoning_effort);
+		if (!effort) throw malformed("open", "invalid subagent reasoning_effort");
+		result.models[size] = { model, reasoning_effort: effort };
+	}
+	return result;
 }
 
 function parseAgents(open: JsonObject): AgentSpec[] {
@@ -142,6 +162,10 @@ function imagesField(frame: JsonObject): ImageContent[] | undefined {
 	});
 }
 
+const isLoadMode = (v: unknown): v is ToolLoadMode => v === "essential" || v === "discoverable";
+const isToolModes = (v: unknown): v is Record<string, ToolLoadMode> => isObject(v) && Object.values(v).every(isLoadMode);
+const loadMode = (entry: JsonObject) => req(entry, "load_mode", isLoadMode, '"essential" or "discoverable"');
+
 function parseMcpServers(open: JsonObject): McpServerSpec[] {
 	const names = new Set<string>();
 	const p = 'in "mcp_servers", ';
@@ -153,8 +177,10 @@ function parseMcpServers(open: JsonObject): McpServerSpec[] {
 		if ((entry.command === undefined) === (entry.url === undefined)) throw malformed("open", `an MCP server has exactly one of "command" and "url"`);
 		// 0 would allow a hanging server to stall session open indefinitely.
 		const timeout_ms = opt(f, "timeout_ms", isDuration, "a positive number", p);
-		if (entry.url !== undefined) return { name, url: req(f, "url", isString, "a string", p), headers: opt(f, "headers", isStringMap, "an object of strings", p), timeout_ms };
-		return { name, command: req(f, "command", isString, "a string", p), args: opt(f, "args", isStringList, "a list of strings", p), env: opt(f, "env", isStringMap, "an object of strings", p), timeout_ms };
+		const transport = entry.url !== undefined
+			? { url: req(f, "url", isString, "a string", p), headers: opt(f, "headers", isStringMap, "an object of strings", p) }
+			: { command: req(f, "command", isString, "a string", p), args: opt(f, "args", isStringList, "a list of strings", p), env: opt(f, "env", isStringMap, "an object of strings", p) };
+		return { name, ...transport, timeout_ms, load_mode: loadMode(f), tool_modes: opt(f, "tool_modes", isToolModes, "an object of load modes", p) };
 	});
 }
 
@@ -164,7 +190,9 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	const tools = req(frame, "tools", isObjList, "a list of objects").map(t => {
 		if (!isObject(t.parameters)) throw malformed("open", `tool "parameters" must be an object`);
 		const f = { ...t, type: "open" };
-		return { name: str(f, "name"), description: str(f, "description"), parameters: t.parameters };
+		const name = str(f, "name");
+		if (name === TOOL_SEARCH) throw malformed("open", `${TOOL_SEARCH} is reserved for the session catalog`);
+		return { name, description: str(f, "description"), parameters: t.parameters, load_mode: loadMode(f) };
 	});
 	const models = req(frame, "models", isObjList, "a list of objects").map(m => {
 		const f = { ...m, type: "open" };
@@ -180,7 +208,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		model: str(frame, "model"), effort: effort as Effort, session: req(frame, "session", isFolderName, "a name of letters, digits and hyphens that starts with a letter or digit"),
 		mcp_servers: parseMcpServers(frame), tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"), result_max: resultMax(frame),
 		env: { ...opt(frame, "env", isStringMap, "an object of strings") }, ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
-		subagents: parseSubagents(frame), agents: parseAgents(frame),
+		subagents: parseSubagents(frame, models), agents: parseAgents(frame),
 	};
 }
 

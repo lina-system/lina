@@ -1,6 +1,6 @@
-import type { Context, FetchImpl } from "@oh-my-pi/pi-ai/types";
-import type { UsageFetchContext, UsageReport } from "@oh-my-pi/pi-ai/usage";
-import { claudeUsageProvider } from "@oh-my-pi/pi-ai/usage/claude";
+import type { Context, FetchImpl } from "@lina-engine/ai/types";
+import type { UsageFetchContext, UsageReport } from "@lina-engine/ai/usage";
+import { claudeUsageProvider } from "@lina-engine/ai/usage/claude";
 
 export const CANONICAL_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 

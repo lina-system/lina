@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import type { ModelSpec } from "@lina-engine/catalog/types";
 import { buildGeneratedModel } from "../scripts/generate-models";
 import { modelSpec } from "./helpers/tcatalog2";
 

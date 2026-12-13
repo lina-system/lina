@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type } from "@oh-my-pi/omptype/ark";
+import { scope, type } from "@lina-engine/schema/ark";
 
 it("Partial parsed and chained", () => {
 	const types = scope({ user: { name: "string", "age?": "number" }, actual: "Partial<user>" }).export();

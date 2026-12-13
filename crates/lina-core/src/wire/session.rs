@@ -8,8 +8,8 @@ use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
 
 use super::frame::{
-    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Unasked, Usage,
-    VERSION, Verdict, When, Words,
+    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, ReportCard, Settled, ToEngine,
+    Unasked, Usage, VERSION, Verdict, When, Words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub enum Timer { Start, Stop }
 #[rustfmt::skip]
 pub enum Event {
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
+    ReportCard(ReportCard),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
     /// Placed by `wire::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
@@ -121,6 +122,15 @@ fn masked(given: &[String], held: &redact::Held, text: &str) -> String {
     redact::file_content(&held.mask(&blocks), false)
 }
 
+fn draft_text(given: &[String], text: &str) -> String {
+    let mut secrets = redact::Exact::new(given.iter().map(String::as_str));
+    let visible = secrets.push(text.replace('\0', "").as_bytes());
+    redact::file_content(
+        &redact::cut_key_blocks(&String::from_utf8_lossy(&visible)),
+        true,
+    )
+}
+
 const COLUMN_CUT: &str = "\u{2026}";
 
 /// Mask prefixes of `given` truncated at the engine's column cap (ellipsis `…`), longest prefix first.
@@ -176,6 +186,11 @@ impl Session {
             FromEngine::Line { line } => emit(Event::Line(line)),
             FromEngine::Rewrite { from, lines, size } => emit(Event::Rewrite { from, lines, size }),
             FromEngine::Piece { answer, text } => emit(Event::Piece { answer, text }),
+            FromEngine::ReportCard(mut card) => {
+                card.title = draft_text(&self.given, &card.title);
+                card.line = draft_text(&self.given, &card.line);
+                emit(Event::ReportCard(card))
+            }
             FromEngine::Usage(usage) => emit(Event::Usage(usage)),
             FromEngine::Held => emit(Event::Held),
             FromEngine::Read(mut read) => {
@@ -399,6 +414,15 @@ mod tests {
         assert!(s.stop().is_empty());
         assert!(s.frame(settled(1, Outcome::Stopped)).contains(&Act::Arm(Timer::Stop)));
         assert_eq!(s.expired(Timer::Stop), vec![Act::End(End::Unsettled)]);
+    }
+
+    #[test]
+    fn report_cards_withhold_a_secret_even_while_it_is_incomplete() {
+        let mut s = started(CommandEnv([("DEPLOY_TOKEN".into(), "invented-token-77".into())].into()));
+        let card = ReportCard { call: "c1_dup1".into(), previous_call: Some("c1".into()), title: "Plan invented-to".into(), line: "Check invented-token-77 today".into() };
+        assert_eq!(s.frame(FromEngine::ReportCard(card)), vec![Act::Emit(Event::ReportCard(ReportCard {
+            call: "c1_dup1".into(), previous_call: Some("c1".into()), title: "Plan ".into(), line: format!("Check {} today", redact::SECRET),
+        }))]);
     }
 
     #[test]

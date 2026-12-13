@@ -4,14 +4,14 @@
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import type { ShellCommandRequest } from "@oh-my-pi/pi-natives";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { MCPManagerApi, MCPMountOptions, MCPServerSummary } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import * as oauthReauth from "@oh-my-pi/pi-coding-agent/mcp/oauth-reauth";
-import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import type { MCPServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
-import { runO2ctlCommand } from "@oh-my-pi/pi-coding-agent/o2ctl/index";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import type { ShellCommandRequest } from "@lina-engine/natives";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { MCPManagerApi, MCPMountOptions, MCPServerSummary } from "@lina-engine/coding-agent/mcp/manager";
+import * as oauthReauth from "@lina-engine/coding-agent/mcp/oauth-reauth";
+import type { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import type { MCPServerConfig } from "@lina-engine/coding-agent/mcp/types";
+import { runO2ctlCommand } from "@lina-engine/coding-agent/o2ctl/index";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
 
 const SHELL_CWD = path.resolve("/work/project");
 const BOTH = { services: true, mcp: true };

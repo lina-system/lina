@@ -18,7 +18,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use tokio_postgres::Row;
 
-use crate::model::{Magpie, Message, ModelError, Purpose, Request};
+use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::quoted::{self, Quoted};
 use crate::services::Services;
 use crate::store::{self, AgentId, StoreError, Transaction};
@@ -243,17 +243,13 @@ pub async fn ask(
     system: &str,
     input: &str,
 ) -> Result<String, ModelError> {
-    let messages = [Message::User {
-        content: input.to_owned(),
-        parts: Vec::new(),
-    }];
     let request = Request {
         purpose,
         model: name,
         effort,
         conversation,
         system,
-        messages: &messages,
+        input,
     };
     model.complete(request).await.map(|done| done.text)
 }

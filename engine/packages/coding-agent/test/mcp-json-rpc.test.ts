@@ -1,8 +1,8 @@
 import type { BodyInit } from "bun";
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { FetchImpl } from "@oh-my-pi/pi-ai";
-import { fetchExaTools } from "@oh-my-pi/pi-coding-agent/exa/mcp-client";
-import { callMCP } from "@oh-my-pi/pi-coding-agent/mcp/json-rpc";
+import type { FetchImpl } from "@lina-engine/ai";
+import { fetchExaTools } from "@lina-engine/coding-agent/exa/mcp-client";
+import { callMCP } from "@lina-engine/coding-agent/mcp/json-rpc";
 import { asGlobalFetch } from "./helpers/fetch-mock";
 
 interface PostedJsonRpcRequest {
