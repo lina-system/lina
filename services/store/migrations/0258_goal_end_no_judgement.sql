@@ -2,7 +2,7 @@
 -- (lina#615): the decisions stay in goals.decisions. The to-dos it opened before carry the once_key `decision:<id>` and
 -- no wait, so they stay open until answered. The ceiling that keeps a new goal not started no longer counts them; they
 -- stay answerable as before.
--- Rollback: recreate goals.goal_stand as in 0213_todo_default.sql, joining public.nodes since 0220.
+-- Rollback: recreate goals.goal_stand as in 0242_branch_holder.sql.
 
 CREATE OR REPLACE VIEW goals.goal_stand WITH (security_invoker = true) AS
 WITH ceiling AS (
@@ -14,7 +14,7 @@ WITH ceiling AS (
 ), ready AS (
     SELECT t.goal_id, t.n, t.title
     FROM goals.tasks t
-    WHERE t.state = 'planned' AND t.doer IS NULL
+    WHERE t.state = 'planned' AND t.doer IS NULL AND t.branch_holder = 'run'
       AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
       AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
@@ -41,6 +41,12 @@ WITH ceiling AS (
            'handed', t.title, NULL::text, NULL::text, t.doer
     FROM goals.tasks t JOIN goals.goals l ON l.task_id = t.task_id AND l.state = 'open'
     WHERE t.state = 'planned'
+    UNION ALL
+    SELECT t.goal_id, t.n, NULL::timestamptz, 'the person holds the branch: ' || t.title,
+           'owner', t.title, NULL::text, NULL::text, NULL::text
+    FROM goals.tasks t
+    WHERE t.state = 'planned' AND t.branch_holder = 'owner'
+      AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking'))
     UNION ALL
     SELECT goal_id, NULL::int, created_at, what,
            'todo', NULL::text, what, NULL::text, NULL::text
