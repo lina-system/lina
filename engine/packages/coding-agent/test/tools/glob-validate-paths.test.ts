@@ -2,14 +2,14 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test"
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { InternalUrlFilesystem } from "@oh-my-pi/pi-coding-agent/internal-urls/url-filesystem";
+import { InternalUrlFilesystem } from "@lina-engine/coding-agent/internal-urls/url-filesystem";
 import {
 	expandDelimitedPathEntries,
 	parseFindPattern,
 	resolveToolSearchScope,
 	splitDelimitedPathEntry,
-} from "@oh-my-pi/pi-coding-agent/tools/path-utils";
-import { removeWithRetries } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/tools/path-utils";
+import { removeWithRetries } from "@lina-engine/utils";
 
 describe("delimited path expansion", () => {
 	let tempDir: string;

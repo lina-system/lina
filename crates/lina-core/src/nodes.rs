@@ -3,7 +3,7 @@
 //! `public.nodes` and `public.node_asks`, and reaches a domain only through that domain's code. Which node a run goes
 //! to is goals' dispatch (`goals::run_claim`).
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -283,6 +283,18 @@ pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> 
         .collect())
 }
 
+pub(crate) async fn last_polls(
+    tx: &Transaction<'_>,
+) -> Result<(Vec<Uuid>, Vec<Option<SystemTime>>), StoreError> {
+    let sql = "SELECT node_id, seen_at FROM public.nodes";
+    Ok(tx
+        .query(sql, &[])
+        .await?
+        .iter()
+        .map(|r| (r.get::<_, Uuid>(0), r.get::<_, Option<SystemTime>>(1)))
+        .unzip())
+}
+
 pub async fn machine_seen(
     tx: &Transaction<'_>,
     machine: MachineId,
@@ -487,6 +499,21 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
             FROM jsonb_array_elements(
                 CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
+
+const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
+
+/// The names of nodes, a removed one's too, so that a run's record still says where it went.
+pub async fn names(
+    tx: &Transaction<'_>,
+    nodes: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, String>, StoreError> {
+    Ok(tx
+        .query(NAMES, &[&nodes])
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
 
 pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
     let (nodes, gpus): (Vec<Uuid>, Vec<Option<i64>>) =

@@ -3,7 +3,7 @@ import {
 	type RejectInfo,
 	type ResolveInfo,
 	ToolChoiceQueue,
-} from "@oh-my-pi/pi-coding-agent/session/tool-choice-queue";
+} from "@lina-engine/coding-agent/session/tool-choice-queue";
 
 const forced = { type: "tool", name: "write" } as const;
 const read = { type: "tool", name: "read" } as const;

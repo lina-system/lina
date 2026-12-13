@@ -4,8 +4,8 @@
  * gives the agent the original path for `read` frame selectors.
  */
 import { expect, it } from "bun:test";
-import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { createVideoPreviewImage, videoPreviewSource } from "@oh-my-pi/pi-coding-agent/utils/video-preview";
+import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
+import { createVideoPreviewImage, videoPreviewSource } from "@lina-engine/coding-agent/utils/video-preview";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC";

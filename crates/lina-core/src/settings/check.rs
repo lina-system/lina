@@ -74,7 +74,18 @@ const WORKER: Object = obj!(true, [], [
 const DEVICES: Object =
     obj!(true, [], ["nodes" => Shape::Names(&Shape::Fields(&DEVICE), Some(128))]);
 const TODOS: Object = obj!(true, [], ["ceiling" => Shape::Whole(Some(1)), "times" => Shape::List(&Shape::Clock, Some(24))]);
+const CHOICE: Object = obj!(true, ["model", "reasoning_effort"], [
+    "model" => Shape::Filled,
+    "reasoning_effort" => Shape::Word(crate::world::agent::EFFORTS),
+]);
+const SUBAGENT: Object = obj!(true, [], [
+    "S" => Shape::Fields(&CHOICE), "M" => Shape::Fields(&CHOICE), "L" => Shape::Fields(&CHOICE),
+]);
+const MODEL_USES: Object = obj!(true, [], [
+    "goal" => Shape::Fields(&CHOICE), "subagent" => Shape::Fields(&SUBAGENT),
+]);
 const SETTINGS: Object = obj!(true, [], [
+    "model_uses" => Shape::Fields(&MODEL_USES),
     "channels" => Shape::Names(&Shape::Bool, None), "devices" => Shape::Fields(&DEVICES),
     "todos" => Shape::Fields(&TODOS), "worker" => Shape::Fields(&WORKER),
 ]);

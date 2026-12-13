@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{
     Ctx, Needs, Step, ToolErr, Tools, arg_str, err, goal_chat, goal_task, parse_args, refuse,
-    store_err,
+    refuse_unserved, store_err,
 };
 use crate::goals::drive;
 use crate::goals::session;
@@ -17,7 +17,7 @@ use crate::goals::{self, AskedIn, GoalId, NewTodo, OpenedBy, Same, TodoId};
 use crate::nodes;
 use crate::permissions::ask::todo::{APPROVE, REJECT};
 use crate::permissions::write_grant;
-use crate::store::Transaction;
+use crate::store::{AgentId, Transaction};
 use crate::talk::point::{self, Pointer, PointerKind};
 use crate::talk::{self, Kind};
 
@@ -53,6 +53,7 @@ struct Arguments {
     #[serde(default)]
     own: bool,
     goal: Option<String>,
+    assigned_agent: Option<String>,
     write: Option<WriteArg>,
 }
 
@@ -72,7 +73,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "material": {"type": "string", "description": "What the person needs at hand to answer: the facts, links, drafts"},
         "judgement": {"type": "boolean", "description": "True for a decision on the person's ground: money, people outside, anything that cannot be undone, what a thing is"},
         "same_as": {"type": "string", "description": "The id of an open to-do you already keep that is this same decision, when the call told you of it"},
-        "different": {"type": "boolean", "description": "True when you already keep an open to-do with these choices and this one is another decision"}
+        "different": {"type": "boolean", "description": "True when you already keep an open to-do with these choices and this one is another decision"},
+        "assigned_agent": {"type": "string", "description": "The id of the agent that prepares this to-do before the person acts"}
     }, "what");
     let with_person = needs.kind != Kind::Goal;
     let goal_turn = (!with_person).then_some(needs.turn.id);
@@ -103,7 +105,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let mut res = ctx.tx(async |tx| open(tx, &ctx, &arguments, due, hold.as_ref()).await).await;
             if let Some(Value::String(card)) = res.as_object_mut().and_then(|m| m.remove("card")) {
                 let id = res["todo"].as_str().unwrap_or_default().to_owned();
-                talk::pointed(&ctx.frames, card, Pointer { kind: PointerKind::Item, id }, "", None);
+                talk::pointed(&ctx.frames, card, Pointer::to(PointerKind::Item, id), "", None);
             }
             Ok(res)
         },
@@ -160,6 +162,16 @@ async fn open(
 ) -> Result<Value, ToolErr> {
     let (agent, conversation) = (&ctx.agent, ctx.conv);
     let chat = goal_chat(tx, agent).await?;
+    let assigned = match args.assigned_agent.as_deref() {
+        Some(id) => {
+            let assigned = AgentId::new(id.trim());
+            if !goals::agent_served(tx, &assigned).await? {
+                return refuse_unserved(tx, &assigned).await;
+            }
+            Some(assigned)
+        }
+        None => None,
+    };
     let mut new = NewTodo {
         goal: None,
         task: None,
@@ -178,6 +190,9 @@ async fn open(
         let todo = goals::todo_open(tx, agent, new)
             .await?
             .expect("a to-do with no once key always opens");
+        if let Some(assigned) = &assigned {
+            goals::todo_assign(tx, todo, assigned).await?;
+        }
         return card_res(tx, chat, conversation, todo, None).await;
     }
     let conv_goal = session::of_conversation(tx, conversation).await?;
@@ -277,6 +292,9 @@ async fn open(
             }
         }
     };
+    if let Some(assigned) = &assigned {
+        goals::todo_assign(tx, todo, assigned).await?;
+    }
     if goal.is_none() {
         goals::todo_asked_in(tx, todo, conversation, !again).await?;
     }

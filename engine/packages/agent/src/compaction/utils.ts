@@ -2,11 +2,11 @@
  * Shared utilities for compaction and branch summarization.
  */
 
-import type { Message, TextContent, ToolCall } from "@oh-my-pi/pi-ai";
-import { type Dialect, getDialectDefinition } from "@oh-my-pi/pi-ai/dialect";
-import { escapeHarmonyControlTokens } from "@oh-my-pi/pi-ai/utils/harmony-leak";
-import { joinTextContent } from "@oh-my-pi/pi-ai/utils/text-content";
-import { formatGroupedPaths, prompt, stringifyJson } from "@oh-my-pi/pi-utils";
+import type { Message, TextContent, ToolCall } from "@lina-engine/ai";
+import { type Dialect, getDialectDefinition } from "@lina-engine/ai/dialect";
+import { escapeHarmonyControlTokens } from "@lina-engine/ai/utils/harmony-leak";
+import { joinTextContent } from "@lina-engine/ai/utils/text-content";
+import { formatGroupedPaths, prompt, stringifyJson } from "@lina-engine/utils";
 import type { AgentMessage } from "../types";
 import summarizationSystemPrompt from "./prompts/summarization-system.md" with { type: "text" };
 

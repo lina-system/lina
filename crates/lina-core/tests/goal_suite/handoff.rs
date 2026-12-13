@@ -25,7 +25,7 @@ fn asked_of(m: &Magpie, of: &str) -> Vec<Request> {
         .collect()
 }
 fn handing(agent: &str) -> Value {
-    json!({"add": [{"title": PART, "purpose": "Find five chair vendors", "done_when": "vendors.md lists five vendors", "kind": "other", "brief": "Find five chair vendors.", "agent": agent}]})
+    json!({"add": [{"title": PART, "purpose": "Find five chair vendors", "done_when": "vendors.md lists five vendors", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Find five chair vendors.", "agent": agent}]})
 }
 async fn settled_agent(s: &Store, agent: &str) -> bool {
     let q = "SELECT NOT EXISTS (SELECT FROM talk.turns WHERE state IN ('queued', 'running'))";
@@ -55,7 +55,7 @@ async fn start_handoff(
 
 #[tokio::test]
 async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() {
-    let own = json!({"add": [{"title": "Read the vendor sites", "purpose": "Read what the vendors publish", "done_when": "RESULT.md names vendors.md", "kind": "other", "brief": "Write vendors.md.", "tool": "claude"}]});
+    let own = json!({"add": [{"title": "Read the vendor sites", "purpose": "Read what the vendors publish", "done_when": r#"{"nonempty_files":["vendors.md"]}"#, "proof": [{"kind": "file", "what": "vendors.md"}], "kind": "other", "brief": "Write vendors.md.", "tool": "claude"}]});
     let (beta_plan, gate) = held("plan", own);
     let line = "Five vendors are in vendors.md.";
     let res = "result: done\nstands: Five vendors are listed.\nnext: Pick one.\nartifacts: vendors.md\n\nSee the file.";
@@ -104,6 +104,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     let exp_b = [
         "Direction: Find five chair vendors.\nStand: running",
         "Decided:\n- vendors.md lists five vendors",
+        "- The result brings as proof: file: the file the result names",
     ];
     assert_contains_all(&d_beta, &exp_b);
     assert_eq!(cards(&core, linked).await, 1);
@@ -219,7 +220,7 @@ async fn a_linked_goal_that_stops_gives_the_first_goal_the_move_with_its_why() {
 
 #[tokio::test]
 async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
-    let own = json!({"title": "Call the vendors", "purpose": "Ask the vendors for prices", "done_when": "RESULT.md has their prices", "kind": "other", "brief": "Ask each vendor for a price."});
+    let own = json!({"title": "Call the vendors", "purpose": "Ask the vendors for prices", "done_when": "RESULT.md has their prices", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Ask each vendor for a price."});
     let mut both = handing("alpha");
     both["add"].as_array_mut().unwrap().insert(0, own);
     let (beta_plan, gate) = held("plan", both);

@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
-import { convertAnthropicMessages } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { transformMessages } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import type { AssistantMessage, UserMessage } from "@oh-my-pi/pi-ai/types";
+import { convertAnthropicMessages } from "@lina-engine/ai/providers/anthropic";
+import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
+import type { AssistantMessage, UserMessage } from "@lina-engine/ai/types";
 import { assistant } from "./helpers/tai7";
 import { testModel } from "./helpers/uai2";
 

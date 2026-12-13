@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { clearCache } from "@oh-my-pi/pi-coding-agent/capability/fs";
-import { loadFilesFromDir } from "@oh-my-pi/pi-coding-agent/discovery/helpers";
-import { parseFrontmatter, TempDir } from "@oh-my-pi/pi-utils";
+import { clearCache } from "@lina-engine/coding-agent/capability/fs";
+import { loadFilesFromDir } from "@lina-engine/coding-agent/discovery/helpers";
+import { parseFrontmatter, TempDir } from "@lina-engine/utils";
 import { writeFiles } from "../helpers/tcodingagen30-discovery-context";
 
 describe("parseFrontmatter", () => {

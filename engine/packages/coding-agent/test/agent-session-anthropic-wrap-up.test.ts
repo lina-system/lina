@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "bun:test";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { anthropicSlowModeLanes } from "@oh-my-pi/pi-coding-agent/session/anthropic-slow-mode";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { anthropicSlowModeLanes } from "@lina-engine/coding-agent/session/anthropic-slow-mode";
 import { stubTool, useSessionHarness } from "./helpers/agent-session-9";
 
 const LANE = "cred:wrap-up-session-test";

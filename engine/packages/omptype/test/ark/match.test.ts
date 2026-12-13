@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { match, scope, type } from "@oh-my-pi/omptype/ark";
+import { match, scope, type } from "@lina-engine/schema/ark";
 
 it("single object", () => {
 	const sizeOf = type.match({ "string|Array": v => v.length, number: v => v, bigint: v => v, default: "assert" });
