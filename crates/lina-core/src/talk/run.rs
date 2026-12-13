@@ -1347,6 +1347,7 @@ impl<'a> Conversing<'a, '_> {
         };
         let (agent, turn) = (&self.turn.agent, self.turn.id);
         let purpose = match self.setup.kind {
+            _ if usage.subagent => Purpose::Subagent { agent, turn },
             Kind::App => Purpose::Turn { agent, turn },
             Kind::Goal => Purpose::GoalTurn { agent, turn },
         };

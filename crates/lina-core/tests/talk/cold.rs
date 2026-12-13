@@ -21,13 +21,54 @@ fn file(name: &str) -> String {
 }
 
 async fn conversation(name: &str, args: &[&str], replies: Vec<Reply>) -> (Database, Magpie, Core) {
+    conversation_with(name, args, Magpie::start(replies)).await
+}
+
+async fn conversation_with(name: &str, args: &[&str], m: Magpie) -> (Database, Magpie, Core) {
     let db = alpha_db(name);
     let wd = workdir(&db, name);
     fs::write(wd.join("long.txt"), file("long")).unwrap();
     fs::write(wd.join("other.txt"), file("other")).unwrap();
-    let m = Magpie::start(replies);
     let core = Core::start_with_args(&db, &m, args);
     (db, m, core)
+}
+
+/// The `total_tokens` of a subagent's request in [`with_subagents`], which no request of the lead has.
+const SUBAGENT_TOKENS: &str = "8";
+
+/// A gateway whose lead answers `plan` in order and whose subagents answer at once.
+fn with_subagents(plan: Vec<Reply>) -> Magpie {
+    let mut plan = plan.into_iter();
+    Magpie::answering(move |req| {
+        if subagent(req) {
+            Reply::Stream(vec!["Looked.".into()], Some(usage(7, 1)))
+        } else {
+            plan.next().expect("a planned reply for the lead")
+        }
+    })
+}
+
+/// The lead starts one subagent through `task`.
+fn look() -> Reply {
+    call1(
+        "call_task",
+        "task",
+        json!({"context": "Check the build.", "tasks": [{"task": "Look.", "solutionSpace": "one look", "name": "Looker"}]}),
+    )
+}
+
+/// The read as the lead first got it, and as the lead's last request carried it.
+fn lead_reads(m: &Magpie) -> (String, String) {
+    let lead: Vec<Request> = m.requests().into_iter().filter(|r| !subagent(r)).collect();
+    let read = |r: &Request| {
+        results(&r.body)
+            .into_iter()
+            .find(|(c, _)| c == "call_read")
+            .map(|(_, t)| t)
+    };
+    let whole = lead.iter().find_map(read).expect("the lead got the read");
+    let now = read(lead.last().unwrap()).expect("the last request carries the read");
+    (whole, now)
 }
 
 fn carried(msgs: &[Value]) -> Vec<String> {
@@ -142,7 +183,7 @@ async fn the_cut_waits_for_a_set_life_and_a_proven_last_request() {
     const BACK: &str =
         "UPDATE public.model_calls SET started_at = now() - interval '2 hours', duration_ms = 0;";
     let other = ["--cache-life", "other-model=60"];
-    let cases: [(&str, &[&str], String, bool); 10] = [
+    let cases: [(&str, &[&str], String, bool); 9] = [
         ("talk_cold_under", &LIFE, "UPDATE public.model_calls SET started_at = now() - interval '59 minutes', duration_ms = 0".into(), false),
         ("talk_cold_past", &LIFE, "UPDATE public.model_calls SET started_at = now() - interval '61 minutes', duration_ms = 0".into(), true),
         // Sent three hours ago, read whole thirty minutes ago: the life runs from the end.
@@ -152,9 +193,6 @@ async fn the_cut_waits_for_a_set_life_and_a_proven_last_request() {
         ("talk_cold_no_record", &LIFE, "DELETE FROM public.model_calls".into(), false),
         // A turn that ended after the last record without completing may have sent a request it never reported.
         ("talk_cold_unfinished", &LIFE, format!("{BACK} UPDATE talk.turns SET state = 'interrupted'"), false),
-        // A subagent's request carries another prefix: it keeps nothing of the session warm.
-        ("talk_cold_subagent", &LIFE, format!("{BACK} INSERT INTO public.model_calls (agent_id, purpose, turn_id, model, started_at, duration_ms, failed)
-            SELECT 'alpha', 'subagent', turn_id, 'test-model', now(), 10, false FROM talk.turns"), true),
         // Two rows with the result's call and text: no one row names it, so it stays whole.
         ("talk_cold_two_rows", &LIFE, format!("{BACK} INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                 role, scope, content, content_sha256, ts, tool_call_id, tool_name)
@@ -168,6 +206,82 @@ async fn the_cut_waits_for_a_set_life_and_a_proven_last_request() {
             "{name}"
         );
     }
+}
+
+/// A subagent's request carries a prefix of its own, so a recent one keeps nothing of the session warm: with the lead's
+/// requests past the life, the next turn shortens the read.
+#[tokio::test]
+async fn a_subagents_recent_request_does_not_keep_the_session_warm() {
+    let plan = rs! {
+        rcall!("call_read", read {"path": "long.txt"}), look(), says("Read and looked."), says("Again.")
+    };
+    let (db, m, core) =
+        conversation_with("talk_cold_subagent_recent", &LIFE, with_subagents(plan)).await;
+    done(&say(&core, "Read long.txt and have a helper look.").await);
+    db_exec(
+        &db,
+        "UPDATE public.model_calls SET started_at = now() - interval '2 hours', duration_ms = 0
+         WHERE usage ->> 'total_tokens' IS DISTINCT FROM $1",
+        &[&SUBAGENT_TOKENS],
+    )
+    .await;
+    done(&say(&core, "Back.").await);
+    let (whole, now) = lead_reads(&m);
+    assert!(now == short(&whole, &uid_of(&db, "call_read").await));
+    let purposes: Vec<String> = db_col(
+        &db,
+        "SELECT purpose FROM public.model_calls WHERE turn_id = (SELECT turn_id FROM talk.turns ORDER BY seq LIMIT 1)
+         ORDER BY purpose",
+    )
+    .await;
+    assert!(
+        purposes == ["subagent", "turn", "turn", "turn"],
+        "{purposes:?}"
+    );
+}
+
+/// A turn whose own request rows are missing and whose subagent's row is there proves no request of the session, so
+/// the cut waits.
+#[tokio::test]
+async fn a_turn_with_only_its_subagents_rows_holds_the_cut_back() {
+    let plan = rs! {
+        rcall!("call_read", read {"path": "long.txt"}), says("Read it."), look(), says("Looked too."), says("Again.")
+    };
+    let (db, m, core) =
+        conversation_with("talk_cold_subagent_only", &LIFE, with_subagents(plan)).await;
+    done(&say(&core, "Read long.txt.").await);
+    done(&say(&core, "Have a helper look.").await);
+    let looked: uuid::Uuid = db_one(
+        &db,
+        "SELECT turn_id FROM talk.turns ORDER BY seq DESC LIMIT 1",
+    )
+    .await;
+    db_exec(
+        &db,
+        "UPDATE public.model_calls SET started_at = now() - interval '2 hours', duration_ms = 0",
+        &[],
+    )
+    .await;
+    // As if the lead's rows of that turn had failed to write: only its subagent's row is left.
+    db_exec(
+        &db,
+        "DELETE FROM public.model_calls WHERE turn_id = $1 AND usage ->> 'total_tokens' IS DISTINCT FROM $2",
+        &[&looked, &SUBAGENT_TOKENS],
+    )
+    .await;
+    let left: Vec<String> = qrows(
+        &db,
+        "SELECT purpose FROM public.model_calls WHERE turn_id = $1",
+        &[&looked],
+    )
+    .await
+    .iter()
+    .map(|r| r.get(0))
+    .collect();
+    done(&say(&core, "Back.").await);
+    let (whole, now) = lead_reads(&m);
+    assert!(now == whole);
+    assert!(left == ["subagent"], "{left:?}");
 }
 
 #[tokio::test]
