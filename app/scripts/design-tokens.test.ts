@@ -51,6 +51,17 @@ describe("colour and font literals stay in tokens.css", () => {
       "src/a.css: var(--bgg) is defined nowhere",
     ]);
   });
+
+  test("a colour or font hidden in a custom property outside tokens.css fails", () => {
+    const sources = new Map([
+      ["src/design/tokens.css", ":root { --bg: #ffffff; --font-mono: ui-monospace, monospace; }"],
+      ["src/a.css", ".a { --local-color: #123456; --local-font: Menlo, monospace; --gap-local: 8px; color: var(--local-color); font-family: var(--local-font); background: var(--bg); }"],
+    ]);
+    expect(findings(sources, [])).toEqual([
+      "src/a.css #123456: a literal outside src/design/tokens.css; use a token or name it in src/design/value-exceptions.json with its reason",
+      "src/a.css Menlo, monospace: a literal outside src/design/tokens.css; use a token or name it in src/design/value-exceptions.json with its reason",
+    ]);
+  });
 });
 
 // The pairs the app draws, read from tokens.css as the browser resolves them: dark overrides light, and a translucent

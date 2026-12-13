@@ -13,6 +13,8 @@ const SKIP = /(^|\/)(api|fixtures)\/|\.test\.tsx?$|\.d\.ts$|^src\/test-setup\.ts
 
 const COLOUR = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)|(?<![-\w])(?:white|black|gray|grey)\b/gi;
 
+const FAMILY = /\b(?:sans-serif|serif|monospace|system-ui|ui-monospace|ui-sans-serif|ui-serif)\b/i;
+
 function walk(dir) {
   return readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((entry) => {
     const rel = `${dir}/${entry.name}`;
@@ -44,7 +46,8 @@ export function literals(file, text) {
     const body = cssBody(text);
     const values = [...body.matchAll(/([a-z-]+)\s*:\s*([^;{}]+)/gi)];
     return values.flatMap(([, property, value]) => {
-      if (property.startsWith("--")) return [];
+      // A custom property outside tokens.css is a literal too: `--local: #123456` would otherwise hide a colour or a font.
+      if (property.startsWith("--") && FAMILY.test(value)) return [value.trim()];
       if (property === "font-family") return /^(var\(|inherit$)/.test(value.trim()) ? [] : [value.trim()];
       return [...value.matchAll(COLOUR)].map((m) => m[0]);
     });
