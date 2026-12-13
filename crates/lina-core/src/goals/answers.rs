@@ -159,10 +159,9 @@ pub(super) async fn hand(tx: &Transaction<'_>, runs: &[Uuid]) -> Result<Vec<Hand
         run: RunId(r.get(0)),
         receipt: r.get(1),
         words: format!(
-            "{}- {} -> {}",
+            "{}{}",
             super::drive::BRIEF_ANSWERS.trim_start(),
-            r.get::<_, &str>(2),
-            r.get::<_, &str>(3)
+            super::drive::answer_line(r.get(2), r.get(3))
         ),
     })
     .await

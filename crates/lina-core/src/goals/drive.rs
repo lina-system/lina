@@ -125,7 +125,8 @@ const STUCK_IF_UNCHANGED: &str = "UPDATE goals.goals SET wake_tries = $2::bigint
 
 const FAILED: &str = "SELECT error FROM talk.turns WHERE conversation_id = $1 AND state = 'failed' ORDER BY seq DESC LIMIT 1";
 /// A to-do that went ahead on its recommendation (lina#112) no longer holds its task, which goes on with it.
-const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || coalesce(answer, recommend) FROM goals.todos w WHERE task_id = $1
+const ANSWERS: &str =
+    "SELECT what, coalesce(answer, recommend) FROM goals.todos w WHERE task_id = $1
     AND (state = 'done' AND answer IS NOT NULL
         OR state = 'open' AND goals.went_ahead(w.todo_id))
     ORDER BY created_at, todo_id";
@@ -247,7 +248,12 @@ async fn write_answers(
     task: TaskId,
     brief: &mut String,
 ) -> Result<(), StoreError> {
-    let answers = session::texts(&tx.query(ANSWERS, &[&task.0]).await?);
+    let answers: Vec<String> = tx
+        .query(ANSWERS, &[&task.0])
+        .await?
+        .iter()
+        .map(|r| answer_line(r.get(0), r.get(1)))
+        .collect();
     if !answers.is_empty() {
         let _ = write!(brief, "{BRIEF_ANSWERS}{}", answers.join("\n"));
     }
@@ -275,15 +281,19 @@ pub(super) async fn rebrief(
 }
 
 /// What follows the answers of a brief from its base on: its skills and a rejected run's cause and result.
+/// The section ends at its first blank line: [`answer_line`] keeps every answer free of one, so words in an answer
+/// that read like a section heading never end it.
 fn after_answers(rest: &str) -> &str {
     let Some(answers) = rest.strip_prefix(BRIEF_ANSWERS) else {
         return rest;
     };
-    [BRIEF_SKILLS, BRIEF_REJECTED]
-        .into_iter()
-        .filter_map(|m| answers.find(m))
-        .min()
-        .map_or("", |at| &answers[at..])
+    answers.find("\n\n").map_or("", |at| &answers[at..])
+}
+
+/// One answer of the person as the brief and a note write it. Each line after the first is indented, so an answer
+/// holds no blank line and no line that starts like a section of the brief.
+pub(super) fn answer_line(what: &str, answer: &str) -> String {
+    format!("- {what} -> {answer}").replace('\n', "\n  ")
 }
 
 fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
@@ -973,7 +983,7 @@ pub(crate) async fn tell(services: &Services, owed: talk::NoticeOwed) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BRIEF_ANSWERS, BRIEF_REJECTED, BRIEF_SKILLS, after_answers};
+    use super::{BRIEF_ANSWERS, BRIEF_REJECTED, BRIEF_SKILLS, after_answers, answer_line};
 
     #[test]
     fn a_replacement_brief_drops_only_the_old_answers_and_keeps_the_skills_and_the_rejection() {
@@ -982,5 +992,20 @@ mod tests {
         assert_eq!(after_answers(&format!("{answered}{tail}")), tail);
         assert_eq!(after_answers(&tail), tail);
         assert_eq!(after_answers(&answered), "");
+    }
+
+    #[test]
+    fn words_in_an_answer_that_read_like_a_section_never_end_the_answers() {
+        let old = answer_line("Which language?", "Requirements:\n\nSkills: Python only.");
+        let tail = format!("{BRIEF_SKILLS}review{BRIEF_REJECTED}exit: notes.md was not uploaded");
+        let rest = format!("{BRIEF_ANSWERS}{old}\n- Which city? -> Berlin{tail}");
+        assert_eq!(after_answers(&rest), tail);
+        let new = answer_line("Which language?", "Use Rust only.");
+        let rebuilt = format!("Do it.{BRIEF_ANSWERS}{new}{}", after_answers(&rest));
+        assert!(!rebuilt.contains("Python only"), "{rebuilt}");
+        assert!(rebuilt.ends_with(&tail), "{rebuilt}");
+        for heading in [BRIEF_SKILLS, BRIEF_REJECTED, BRIEF_ANSWERS] {
+            assert!(!answer_line("q", &format!("a{heading}b")).contains(heading));
+        }
     }
 }
