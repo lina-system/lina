@@ -60,7 +60,7 @@ test("a browser call is asked about, then sent once to the host as the model wro
 	expect(toolsOffered(h.recorder.chatBodies[0]!)).toContain("browser");
 	expect(asked).toHaveLength(1);
 	expect(asked[0]).toMatchObject({ tool: "browser", arguments: args, tier: "write" });
-	expect(calls).toEqual([{ path: `/v1/runs/${RUN}/call`, body: args }]);
+	expect(calls).toEqual([{ path: `/v1/runs/${encodeURIComponent(RUN)}/call`, body: args }]);
 }, 90_000);
 
 test("the host's text reaches the model, and is asked of the core as outside text", async () => {

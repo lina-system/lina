@@ -98,7 +98,8 @@ function timeoutFor(params: Record<string, unknown>): number {
 
 /** The `browser` tool of a session: each call is sent to the host as the JSON the model wrote. */
 export function createBrowserTool(host: BrowserHost): CustomTool {
-	const endpoint = `${host.url.replace(/\/+$/, "")}/v1/runs/${host.run}/call`;
+	// A run id may hold "/", so it travels as one encoded path segment.
+	const endpoint = `${host.url.replace(/\/+$/, "")}/v1/runs/${encodeURIComponent(host.run)}/call`;
 	return {
 		name: "browser",
 		label: "browser",
