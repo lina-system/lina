@@ -40,6 +40,7 @@ export const W = {
   byDefault: "기본값", ownerWords: "내 말", todos: "할 일", cards: "작업", runs: "실행", todo: "할 일",
   preview: "미리보기", previewOpen: "미리보기 열기", previewClosed: "미리보기가 닫혀 있음",
   stoppedCount: (n: number) => `중단됨 ${n}`,
+  spend: (spend: { budget: string; used: string; left: string }) => [`예산 ${spend.budget}`, `사용 ${spend.used}`, `남음 ${spend.left}`].join(SEP),
   fresh: (seconds: number) => `갱신 ${seconds < 5 ? JUST_NOW : `${seconds}초 전`}`,
   connecting: "연결 중", stale: "갱신 지연", offline: "연결 끊김",
   unsupportedPreview: "미리보기를 지원하지 않는 형식", missingFileUrl: "파일 주소 없음",
