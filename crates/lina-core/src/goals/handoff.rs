@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Json;
 use url::Url;
 
+use super::check::record::{self, Evidence};
+use super::check::{Condition, Observation, Outcome, evaluate, parse_condition};
 use super::{RunId, TaskId, TaskKind};
 use crate::goals::run_result::RunResult;
 use crate::store::{StoreError, Transaction};
@@ -16,7 +18,7 @@ use crate::store::{StoreError, Transaction};
 const TASK: &str = "SELECT kind, repo, base, purpose, done_when, proof, outward FROM goals.tasks WHERE task_id = $1";
 const HELD: &str = "SELECT t.proof, r.result,
         ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name),
-        ARRAY(SELECT a.bytes FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name)
+        ARRAY(SELECT a.bytes FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), t.done_when
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
 const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
@@ -154,15 +156,40 @@ pub async fn proof_missing(tx: &Transaction<'_>, run: RunId) -> Result<Vec<Strin
         .zip(bytes)
         .map(|(name, bytes)| Upload { name, bytes })
         .collect();
-    Ok(missing(&named, result.as_ref(), &uploaded))
+    let spec: &str = row.get(4);
+    if named.iter().any(|p| p.kind == ProofKind::Test)
+        && let Ok(Some(condition @ Condition::Command { .. })) = parse_condition(spec)
+        && let Evidence::Ready(reading) = record::read(tx, run, spec).await?
+    {
+        return Ok(missing(
+            &named,
+            result.as_ref(),
+            &uploaded,
+            Some((&condition, &Observation::Node(&reading))),
+        ));
+    }
+    Ok(missing(&named, result.as_ref(), &uploaded, None))
 }
 
-fn missing(named: &[Proof], result: Option<&RunResult>, uploaded: &[Upload]) -> Vec<String> {
+fn missing(
+    named: &[Proof],
+    result: Option<&RunResult>,
+    uploaded: &[Upload],
+    checked: Option<(&Condition, &Observation<'_>)>,
+) -> Vec<String> {
     if named.is_empty() {
         return Vec::new();
     }
     let Some(result) = result else {
         return vec!["the run left no RESULT.md that reads, so none of the proof is there".into()];
+    };
+    let passed = match checked {
+        Some((condition @ Condition::Command { argv, .. }, observation))
+            if evaluate(condition, observation) == Outcome::Passed =>
+        {
+            Some(argv.as_slice())
+        }
+        _ => None,
     };
     let mut missing = Vec::new();
     let mut given: Vec<Vec<&str>> = vec![Vec::new(); named.len()];
@@ -180,7 +207,7 @@ fn missing(named: &[Proof], result: Option<&RunResult>, uploaded: &[Upload]) -> 
         match given.as_slice() {
             [] => missing.push(format!("{item} is not in the result")),
             [evidence] => {
-                if let Err(why) = holds(proof.kind, evidence, uploaded) {
+                if let Err(why) = holds(proof.kind, evidence, uploaded, passed) {
                     missing.push(format!("{item} {why}"));
                 }
             }
@@ -193,9 +220,14 @@ fn missing(named: &[Proof], result: Option<&RunResult>, uploaded: &[Upload]) -> 
     missing
 }
 
-fn holds(kind: ProofKind, evidence: &str, uploaded: &[Upload]) -> Result<(), String> {
+fn holds(
+    kind: ProofKind,
+    evidence: &str,
+    uploaded: &[Upload],
+    passed: Option<&[String]>,
+) -> Result<(), String> {
     match kind {
-        ProofKind::Test => test(evidence),
+        ProofKind::Test => test(evidence, passed),
         ProofKind::Source => source(evidence, uploaded),
         ProofKind::Picture => {
             let ext = Path::new(evidence).extension().and_then(|e| e.to_str());
@@ -210,20 +242,33 @@ fn holds(kind: ProofKind, evidence: &str, uploaded: &[Upload]) -> Result<(), Str
     }
 }
 
-fn test(evidence: &str) -> Result<(), String> {
+fn test(evidence: &str, passed: Option<&[String]>) -> Result<(), String> {
     let counts = evidence.strip_prefix("passed ").and_then(|rest| {
         let (passed, rest) = rest.split_once(", failed ")?;
         let (failed, by) = rest.split_once(", by ")?;
         let (passed, failed) = (passed.parse::<u64>().ok()?, failed.parse::<u64>().ok()?);
         let by = by.trim();
         let unfilled = by.starts_with('<') && by.ends_with('>');
-        (!by.is_empty() && !unfilled).then_some((passed, failed))
+        (!by.is_empty() && !unfilled).then_some((passed, failed, by))
     });
     match counts {
         None => Err("does not read `passed <count>, failed <count>, by <command>`".into()),
-        Some((0, _)) => Err("says no test passed".into()),
-        Some((_, 0)) => Ok(()),
-        Some((_, failed)) => Err(format!("says {failed} failed")),
+        Some((0, _, _)) => Err("says no test passed".into()),
+        Some((_, 0, by)) => {
+            let matches = passed.is_some_and(|argv| {
+                if by.starts_with('[') {
+                    serde_json::from_str::<Vec<String>>(by).is_ok_and(|args| args == argv)
+                } else {
+                    by.split_whitespace().eq(argv.iter().map(String::as_str))
+                }
+            });
+            if matches {
+                Ok(())
+            } else {
+                Err("has no matching command that passed at verification".into())
+            }
+        }
+        Some((_, failed, _)) => Err(format!("says {failed} failed")),
     }
 }
 
@@ -310,11 +355,31 @@ mod tests {
         RunResult::parse(&text).unwrap()
     }
 
+    fn checked_missing(lines: &[(&str, &str)]) -> Vec<String> {
+        let condition = crate::goals::check::parse_condition(
+            r#"{"command":{"argv":["cargo","test","-p","parser"],"timeout_secs":60}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        let argv = ["cargo", "test", "-p", "parser"].map(String::from);
+        let observed = Observation::Command {
+            argv: &argv,
+            exit_code: Some(0),
+            stdout: "",
+        };
+        missing(
+            &named(),
+            Some(&result(lines)),
+            &uploaded(),
+            Some((&condition, &observed)),
+        )
+    }
+
     fn with(at: usize, evidence: &str) -> Vec<String> {
         let mut lines: Vec<(String, &str)> = (1..=4).map(|n| n.to_string()).zip(HELD).collect();
         lines[at - 1].1 = evidence;
         let lines: Vec<(&str, &str)> = lines.iter().map(|(n, e)| (n.as_str(), *e)).collect();
-        missing(&named(), Some(&result(&lines)), &uploaded())
+        checked_missing(&lines)
     }
 
     #[test]
@@ -369,22 +434,35 @@ mod tests {
     fn a_result_that_brings_every_named_proof_misses_nothing() {
         let lines: Vec<(String, &str)> = (1..=4).map(|n| n.to_string()).zip(HELD).collect();
         let lines: Vec<(&str, &str)> = lines.iter().map(|(n, e)| (n.as_str(), *e)).collect();
+        assert_eq!(checked_missing(&lines), [""; 0]);
+        assert_eq!(missing(&[], None, &[], None), [""; 0]);
+    }
+
+    #[test]
+    fn counts_alone_and_a_different_command_cannot_prove_a_test() {
+        let report = result(&[("1", HELD[0])]);
+        let alone = missing(&named()[..1], Some(&report), &[], None);
+        assert_eq!(alone.len(), 1);
+        assert!(alone[0].contains("no matching command"));
         assert_eq!(
-            missing(&named(), Some(&result(&lines)), &uploaded()),
-            [""; 0]
+            with(1, "passed 14, failed 0, by cargo test -p other"),
+            alone
         );
-        assert_eq!(missing(&[], None, &[]), [""; 0]);
+        assert_eq!(
+            with(1, r#"passed 14, failed 0, by ["cargo","test","-p parser"]"#),
+            alone
+        );
     }
 
     #[test]
     fn a_result_names_what_it_does_not_bring() {
-        let none = missing(&named(), None, &uploaded());
+        let none = missing(&named(), None, &uploaded(), None);
         assert_eq!(
             none,
             ["the run left no RESULT.md that reads, so none of the proof is there"]
         );
 
-        let bare = missing(&named(), Some(&result(&[("1", HELD[0])])), &uploaded());
+        let bare = checked_missing(&[("1", HELD[0])]);
         assert_eq!(
             bare,
             [
@@ -402,7 +480,7 @@ mod tests {
             ("4", HELD[3]),
         ];
         assert_eq!(
-            missing(&named(), Some(&result(&twice)), &uploaded()),
+            checked_missing(&twice),
             ["proof 1 (test: the parser's tests pass) is given 2 times; give it once"]
         );
 
@@ -415,7 +493,7 @@ mod tests {
                 (number, "out/prices.csv"),
             ];
             assert_eq!(
-                missing(&named(), Some(&result(&outside)), &uploaded()),
+                checked_missing(&outside),
                 [format!(
                     "the result gives `proof {number}`, and the task names proof 1 to 4"
                 )],

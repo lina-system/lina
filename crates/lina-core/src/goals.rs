@@ -18,6 +18,7 @@ mod acts;
 mod artifact;
 pub(crate) mod attempts;
 pub(crate) mod branch;
+pub mod check;
 pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
