@@ -431,6 +431,9 @@ async fn while_the_person_holds_the_branch_no_attempt_asks_what_changed_and_each
     let second = claim(&s, m).await;
     eq! { (second.branch, started_by(&s, second.run).await), (Some(format!("lina/{}-3", task.0)), "person".to_owned()) };
 
+    // Found on origin, the branch is the runs' again, so the person can take it over once more.
+    ok! { may_push(&s, &second, Some(OTHER), None).await };
+
     // With no model for the goal's agent the queue takes nothing, so a hand-back is refused and the branch stays theirs.
     eq! { take(&s, task).await, goals::Moved::Moved };
     db.sh("psql --dbname branch_retry_conditions --command \"UPDATE world.agents SET model = NULL WHERE agent_id = 'alpha'\"");
