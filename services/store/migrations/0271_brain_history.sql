@@ -129,7 +129,8 @@ BEGIN
         RETURN;
     END IF;
     IF h.digest IS NOT DISTINCT FROM version THEN RETURN; END IF;
-    SELECT lines INTO prior FROM memory.refinement_versions WHERE page_id = page AND digest = h.digest;
+    SELECT lines || contested_left || contested_right INTO prior
+    FROM memory.refinement_versions WHERE page_id = page AND digest = h.digest;
     IF EXISTS (
         WITH RECURSIVE successor(origin, line_id, visited) AS (
             SELECT l.line_id, l.replaced_by, ARRAY[l.line_id]
@@ -148,8 +149,9 @@ BEGIN
                     OR (l.state = 'replaced' AND EXISTS (
                         SELECT FROM successor JOIN memory.lines tail ON tail.line_id = successor.line_id
                         WHERE successor.origin = l.line_id AND tail.page_slug = page_key AND tail.agent_id = '*'
-                            AND (tail.state = 'ended' OR (tail.state = 'current'
-                                AND tail.line_id = ANY(prior) AND NOT tail.line_id = ANY(target.lines))))))
+                            AND (tail.state = 'ended' OR (tail.state IN ('current', 'contested')
+                                AND tail.line_id = ANY(prior)
+                                AND NOT tail.line_id = ANY(target.lines || target.contested_left || target.contested_right))))))
                 AND NOT memory.shared_line_forgotten(id)
                 AND (EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = id)
                     OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = id))
@@ -158,11 +160,37 @@ BEGIN
         RETURN;
     END IF;
     IF EXISTS (
+        WITH RECURSIVE successor(origin, line_id, visited) AS (
+            SELECT l.line_id, l.replaced_by, ARRAY[l.line_id]
+            FROM memory.lines l
+            WHERE l.line_id = ANY(target.contested_left || target.contested_right)
+                AND l.state = 'replaced' AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner'
+            UNION ALL
+            SELECT successor.origin, step.replaced_by, successor.visited || step.line_id
+            FROM successor JOIN memory.lines step ON step.line_id = successor.line_id
+            WHERE step.page_slug = page_key AND step.agent_id = '*' AND step.state = 'replaced'
+                AND NOT (step.line_id = ANY(successor.visited))
+        )
         SELECT FROM unnest(target.contested_left, target.contested_right) AS pair(left_id, right_id)
         WHERE NOT EXISTS (
             SELECT FROM memory.lines a JOIN memory.lines b ON b.line_id = pair.right_id
             WHERE a.line_id = pair.left_id AND a.page_slug = page_key AND b.page_slug = page_key
-                AND a.state IN ('current', 'ended', 'contested') AND b.state IN ('current', 'ended', 'contested')
+                AND (a.state IN ('current', 'ended', 'contested')
+                    OR (a.state = 'replaced' AND a.agent_id = '*' AND NOT a.in_file AND a.grade <> 'owner'
+                        AND EXISTS (
+                            SELECT FROM successor JOIN memory.lines tail ON tail.line_id = successor.line_id
+                            WHERE successor.origin = a.line_id AND tail.page_slug = page_key AND tail.agent_id = '*'
+                                AND (tail.state = 'ended' OR (tail.state IN ('current', 'contested')
+                                    AND tail.line_id = ANY(prior)
+                                    AND NOT tail.line_id = ANY(target.lines || target.contested_left || target.contested_right))))))
+                AND (b.state IN ('current', 'ended', 'contested')
+                    OR (b.state = 'replaced' AND b.agent_id = '*' AND NOT b.in_file AND b.grade <> 'owner'
+                        AND EXISTS (
+                            SELECT FROM successor JOIN memory.lines tail ON tail.line_id = successor.line_id
+                            WHERE successor.origin = b.line_id AND tail.page_slug = page_key AND tail.agent_id = '*'
+                                AND (tail.state = 'ended' OR (tail.state IN ('current', 'contested')
+                                    AND tail.line_id = ANY(prior)
+                                    AND NOT tail.line_id = ANY(target.lines || target.contested_left || target.contested_right))))))
                 AND (NOT (a.in_file OR a.grade = 'owner') OR a.state IN ('current', 'contested'))
                 AND (NOT (b.in_file OR b.grade = 'owner') OR b.state IN ('current', 'contested'))
                 AND NOT memory.shared_line_forgotten(a.line_id) AND NOT memory.shared_line_forgotten(b.line_id)

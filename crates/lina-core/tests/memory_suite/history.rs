@@ -968,3 +968,115 @@ async fn reverting_a_published_fact_after_it_becomes_contested_removes_it_from_s
     assert!(found_published.is_empty());
     assert_eq!(found_rival, [format!("line:{rival}")]);
 }
+
+#[tokio::test]
+async fn reverting_the_first_publication_of_a_contest_only_snapshot_removes_both_facts() {
+    let db = db_init("brain_revert_contest_only", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-revert-contest-only");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+        ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Initial choice', 'x', now()),
+        ('a:update', 'agent', 'a', 'user', 'owner', 'agent', 'Rival choice', 'y', now())");
+    let first = refine(&s, "Apricots in May", "").await;
+    let second = refine(&s, "Chestnuts in October", "").await;
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.contest_lines($1, $2, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:update'))", &[&first, &second]).await?;
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let undo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id IN ($1, $2) AND state = 'ended' AND end_reason = 'forge_revert' AND contested_with IS NULL",
+                first,
+                second
+            ),
+            2
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+    let found_first: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Apricots'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    let found_second: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Chestnuts'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert!(found_first.is_empty());
+    assert!(found_second.is_empty());
+}
+
+#[tokio::test]
+async fn reverting_a_contested_fact_replacement_restores_the_previous_contest() {
+    let db = db_init("brain_revert_contested_replace", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-revert-contested-replace");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+        ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Initial choice', 'x', now()),
+        ('a:update', 'agent', 'a', 'user', 'owner', 'agent', 'Update choice', 'y', now())");
+    let first = refine(&s, "Apricots in May", "").await;
+    let second = refine(&s, "Chestnuts in October", "").await;
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.contest_lines($1, $2, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:update'))", &[&first, &second]).await?;
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let third = replace(&s, first, "Blueberries in June").await;
+    pages::sync(&s, &forge).await.unwrap();
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let restored = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        let pairs: Vec<(i64, i64)> = rows!(
+            c,
+            "SELECT line_id, contested_with FROM memory.lines WHERE page_slug = 'person:owner'
+                AND state = 'contested' AND replaced_by IS NULL ORDER BY line_id"
+            => |r| (r.get(0), r.get(1))
+        );
+        assert_eq!(pairs, [(first, second), (second, first)]);
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'ended' AND end_reason = 'forge_revert' AND contested_with IS NULL",
+                third
+            ),
+            1
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&restored));
+    }
+    let found_first: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Apricots'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    let found_second: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Chestnuts'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    let found_third: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Blueberries'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert_eq!(found_first, [format!("line:{first}")]);
+    assert_eq!(found_second, [format!("line:{second}")]);
+    assert!(found_third.is_empty());
+}
