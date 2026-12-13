@@ -173,12 +173,14 @@ pub async fn probe(
     }
 }
 
-/// Hands the node its asked probe, once: a later poll gets nothing until the owner asks again.
+/// Hands the node its asked probe, once: a later poll gets nothing until the owner asks again. A probe whose deadline
+/// passed with no one waiting ends here, so the poll keeps the store's proof true after a restart.
 pub async fn probe_give(
     tx: &Transaction<'_>,
     machine: MachineId,
 ) -> Result<Option<GivenProbe>, StoreError> {
     lock(tx).await?;
+    expire(tx, machine.0).await?;
     Ok(tx
         .query_opt(GIVE, &[&machine.0])
         .await?

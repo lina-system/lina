@@ -623,7 +623,10 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
                 ORDER BY (g->>'index')::bigint), '[]')
             FROM jsonb_array_elements(
                 CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g),
-        floor(extract(epoch FROM m.proven_at))::bigint
+        -- A probe past its deadline has failed even when nobody waited for it to end.
+        CASE WHEN EXISTS (SELECT 1 FROM public.node_probes p
+                          WHERE p.node_id = m.node_id AND p.ended_at IS NULL AND p.deadline_at <= now())
+            THEN NULL ELSE floor(extract(epoch FROM m.proven_at))::bigint END
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
 
 const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";

@@ -1,6 +1,8 @@
 //! A node's probe end to end (lina#1032): the owner asks, the named node takes the pinned check on its poll, and its
 //! report dates or clears the node's proof without touching its runs, its token or the goals.
 
+use std::time::{Duration, SystemTime};
+
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -191,4 +193,46 @@ async fn a_probe_the_node_never_reports_times_out_and_a_late_report_proves_nothi
             .await,
         Some(id)
     );
+}
+
+#[tokio::test]
+async fn a_probe_no_one_waits_for_clears_the_proof_once_its_deadline_passes() {
+    let (h, _gate) = gated("probe_abandoned", &[]).await;
+    let (_, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    let reported = async || {
+        let probe = given_probe(&node, None).await;
+        let probe_id = probe["probe"].as_str().unwrap().to_owned();
+        let body = json!({"passed": true, "reason": null, "elapsed_ms": 3});
+        assert_eq!(
+            report(&node, &probe_id, body).await.0,
+            StatusCode::NO_CONTENT
+        );
+    };
+    let ((status, outcome), ()) =
+        tokio::join!(api(&h, Method::POST, "/nodes/box/probe", None), reported());
+    assert_eq!(status, StatusCode::OK, "{outcome}");
+    assert_eq!(outcome["result"], "passed", "{outcome}");
+
+    // Asked as a command or a route would, then the waiter is gone (a killed command, a restarted core).
+    let wait = Duration::from_secs(2);
+    h.shared(async |tx| Ok(nodes::probe_ask(tx, "box", wait).await?.unwrap()))
+        .await;
+    assert!(listed(&h, "box").await.unwrap()["provenAt"].is_i64());
+    tokio::time::sleep(wait + Duration::from_millis(500)).await;
+    assert!(listed(&h, "box").await.unwrap()["provenAt"].is_null());
+
+    let poll = node.poll(0, &[]).await;
+    assert!(poll.get("probe").is_none(), "{poll}");
+    let (state, proven): (String, Option<SystemTime>) = h
+        .shared(async |tx| {
+            let sql = "SELECT p.state, n.proven_at FROM public.node_probes p JOIN public.nodes n USING (node_id)
+                ORDER BY p.asked_at DESC LIMIT 1";
+            let row = tx.query_one(sql, &[]).await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await;
+    assert_eq!(state, "timed_out");
+    assert_eq!(proven, None);
+    assert!(listed(&h, "box").await.unwrap()["provenAt"].is_null());
 }
