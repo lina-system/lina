@@ -44,6 +44,7 @@ for arg in "$@"; do
   fi
 done
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  printf 'sha256:test-image\n'
   exit 0
 fi
 printf '%s\n' "$*" >> "{log}"
@@ -572,6 +573,7 @@ for arg in "$@"; do
   fi
 done
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  printf 'sha256:test-image\n'
   exit 0
 fi
 if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "inspect" ]; then
@@ -830,6 +832,7 @@ for arg in "$@"; do
   fi
 done
 if [ "${1:-}" = "image" ] && [ "${2:-}" = "inspect" ]; then
+  printf 'sha256:test-image\n'
   exit 0
 fi
 if [ "${1:-}" = "volume" ] && [ "${2:-}" = "inspect" ]; then
@@ -963,6 +966,7 @@ for arg in "$@"; do
   fi
 done
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  printf 'sha256:test-image\n'
   exit 0
 fi
 if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "inspect" ]; then

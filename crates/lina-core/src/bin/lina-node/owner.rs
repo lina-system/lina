@@ -392,6 +392,13 @@ impl ObjectSpec {
         }
     }
 
+    fn container_pull_policy(&self) -> Option<&str> {
+        match self {
+            Self::Container { args, .. } => pull_policy(container_options_slice(args)),
+            _ => None,
+        }
+    }
+
     pub fn build_args(
         &self,
         owner: &Owner,
@@ -530,16 +537,23 @@ impl Runtime {
         spec: &ObjectSpec,
         after_ledger: impl FnOnce(&LedgerEntry) -> Result<(), OwnerError>,
     ) -> Result<LedgerEntry, OwnerError> {
-        let (kind, id, argv) = spec.build_args(owner)?;
+        let (kind, id, mut argv) = spec.build_args(owner)?;
         let mounts = spec.container_mounts()?;
         self.supports_labels(kind, spec.container_op())?;
         if kind == ObjectKind::Container {
+            for vol in &mounts.named_volumes {
+                verify_volume_owner(&self.binary, &[], vol, owner)?;
+            }
             let image = spec
                 .container_image()
                 .ok_or_else(|| OwnerError::Unlabelled {
                     reason: "container command has no image name".to_owned(),
                 })?;
-            verify_image_volumes(&self.binary, &[], image, &mounts.targets)?;
+            if spec.container_pull_policy() == Some("always") {
+                pull_image(&self.binary, &[], image)?;
+            }
+            let image_id = verify_image_volumes(&self.binary, &[], image, &mounts.targets)?;
+            argv = pin_container_argv(argv, &image_id);
         }
 
         let entry = ledger.record(kind, id.clone(), owner)?;
@@ -913,7 +927,7 @@ fn verify_volume_owner(
         ])
         .stdin(Stdio::null());
     let output = cmd.output().map_err(|e| OwnerError::Unlabelled {
-        reason: format!("could not inspect volume {vol_name:?} after creation: {e}"),
+        reason: format!("could not inspect volume {vol_name:?} for ownership: {e}"),
     })?;
     if !output.status.success() {
         return Err(OwnerError::Unlabelled {
@@ -928,8 +942,32 @@ fn verify_volume_owner(
     if observed != expected {
         return Err(OwnerError::Unlabelled {
             reason: format!(
-                "volume {vol_name:?} does not carry {RUN_LABEL}={expected} after creation (got {observed:?})"
+                "volume {vol_name:?} does not carry {RUN_LABEL}={expected} (got {observed:?})"
             ),
+        });
+    }
+    Ok(())
+}
+
+fn pull_image(real_bin: &Path, prefix_args: &[String], image: &str) -> Result<(), OwnerError> {
+    let mut cmd = Command::new(real_bin);
+    cmd.args(prefix_args)
+        .args(["pull", image])
+        .stdin(Stdio::null());
+    let output = cmd.output().map_err(|e| OwnerError::Unlabelled {
+        reason: format!("could not pull image {image:?} before inspection: {e}"),
+    })?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(OwnerError::Unlabelled {
+            reason: if detail.is_empty() {
+                format!(
+                    "could not pull image {image:?} before inspection (status {})",
+                    output.status
+                )
+            } else {
+                format!("could not pull image {image:?} before inspection: {detail}")
+            },
         });
     }
     Ok(())
@@ -940,14 +978,14 @@ fn verify_image_volumes(
     prefix_args: &[String],
     image: &str,
     covered_targets: &HashSet<String>,
-) -> Result<(), OwnerError> {
+) -> Result<String, OwnerError> {
     let mut cmd = Command::new(real_bin);
     cmd.args(prefix_args)
         .args([
             "image",
             "inspect",
             "--format",
-            r#"{{range $k, $_ := .Config.Volumes}}{{$k}}{{"\n"}}{{end}}"#,
+            r#"{{.Id}}{{"\n"}}{{range $k, $_ := .Config.Volumes}}{{$k}}{{"\n"}}{{end}}"#,
             image,
         ])
         .stdin(Stdio::null());
@@ -962,7 +1000,15 @@ fn verify_image_volumes(
             ),
         });
     }
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let image_id = lines.next().map(str::trim).unwrap_or_default();
+    if image_id.is_empty() || image_id == "<no value>" {
+        return Err(OwnerError::Unlabelled {
+            reason: format!("image inspect returned no immutable ID for {image:?}"),
+        });
+    }
+    for line in lines {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed == "<no value>" {
             continue;
@@ -976,7 +1022,73 @@ fn verify_image_volumes(
             });
         }
     }
-    Ok(())
+    Ok(image_id.to_owned())
+}
+
+fn pull_policy(options: &[String]) -> Option<&str> {
+    let mut policy = None;
+    let mut i = 0;
+    while i < options.len() {
+        let arg = options[i].as_str();
+        if arg == "--pull" && i + 1 < options.len() {
+            policy = Some(options[i + 1].as_str());
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--pull=") {
+            policy = Some(val);
+            i += 1;
+            continue;
+        }
+        if container_flag_takes_value(arg) && i + 1 < options.len() {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    policy
+}
+
+fn pin_container_argv(argv: Vec<String>, image_id: &str) -> Vec<String> {
+    if argv.is_empty() {
+        return argv;
+    }
+    let mut out = Vec::with_capacity(argv.len() + 1);
+    out.push(argv[0].clone());
+    let rest = &argv[1..];
+    let opt_len = container_options_slice(rest).len();
+    let mut i = 0;
+    while i < opt_len {
+        let arg = rest[i].as_str();
+        if arg == "--pull" && i + 1 < opt_len {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("--pull=") {
+            i += 1;
+            continue;
+        }
+        out.push(rest[i].clone());
+        if container_flag_takes_value(arg) && i + 1 < opt_len {
+            out.push(rest[i + 1].clone());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    out.push("--pull=never".to_owned());
+    let tail = &rest[opt_len..];
+    if tail.first().map(String::as_str) == Some("--") {
+        out.push("--".to_owned());
+        if tail.len() > 1 {
+            out.push(image_id.to_owned());
+            out.extend_from_slice(&tail[2..]);
+        }
+    } else if !tail.is_empty() {
+        out.push(image_id.to_owned());
+        out.extend_from_slice(&tail[1..]);
+    }
+    out
 }
 
 #[derive(Debug)]
@@ -1010,18 +1122,25 @@ pub fn exec_oci_wrap(
         return Ok(status_code(status));
     };
 
-    let (kind, id, argv) = parsed.spec.build_args(&owner)?;
+    let (kind, id, mut argv) = parsed.spec.build_args(&owner)?;
     let mounts = parsed.spec.container_mounts()?;
     let runtime = Runtime::new(real_bin);
     runtime.supports_labels(kind, parsed.spec.container_op())?;
     if kind == ObjectKind::Container {
+        for vol in &mounts.named_volumes {
+            verify_volume_owner(real_bin, &parsed.prefix_args, vol, &owner)?;
+        }
         let image = parsed
             .spec
             .container_image()
             .ok_or_else(|| OwnerError::Unlabelled {
                 reason: "container command has no image name".to_owned(),
             })?;
-        verify_image_volumes(real_bin, &parsed.prefix_args, image, &mounts.targets)?;
+        if parsed.spec.container_pull_policy() == Some("always") {
+            pull_image(real_bin, &parsed.prefix_args, image)?;
+        }
+        let image_id = verify_image_volumes(real_bin, &parsed.prefix_args, image, &mounts.targets)?;
+        argv = pin_container_argv(argv, &image_id);
     }
 
     record_via_ipc(
@@ -2225,9 +2344,9 @@ if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
   last=""
   for a in "$@"; do last="$a"; done
   case "$last" in
-    vol-img) printf '/data\n'; exit 0 ;;
+    vol-img) printf 'sha256:vol-img-id\n/data\n'; exit 0 ;;
     missing-img) echo "No such image: $last" >&2; exit 1 ;;
-    *) exit 0 ;;
+    *) printf 'sha256:test-image\n'; exit 0 ;;
   esac
 fi
 if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "inspect" ]; then
@@ -2366,6 +2485,266 @@ printf '%s\n' "$*" >> "{log}"
                 .iter()
                 .all(|e| e.id != "c-uncovered" && e.id != "c-missing-img"),
             "refused containers must not write ledger entries: {entries:?}"
+        );
+
+        drop(server);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn oci_wrap_revalidates_removed_volume_before_container_mount() {
+        let owner = test_owner();
+        let dir = env::temp_dir().join(format!("lina-owner-rmvol-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let run_temp = prepare_run_temp(&dir, &owner).unwrap();
+        let server = LedgerServer::start(dir.clone(), owner.clone())
+            .await
+            .unwrap();
+        let endpoint = server.endpoint();
+        let token = server.token().to_owned();
+
+        let state_dir = dir.join("fake-vols");
+        fs::create_dir_all(&state_dir).unwrap();
+        let log_file = dir.join("fake-docker.log");
+        let fake_docker = dir.join("docker");
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+  if [ "$arg" = "--help" ]; then
+    echo "Usage: docker [OPTIONS]"
+    echo "  --label list   Set metadata labels"
+    exit 0
+  fi
+done
+if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  printf 'sha256:alpine-id\n'
+  exit 0
+fi
+if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "inspect" ]; then
+  last=""
+  for a in "$@"; do last="$a"; done
+  if [ ! -f "{state}/$last" ]; then
+    echo "No such volume: $last" >&2
+    exit 1
+  fi
+  cat "{state}/$last"
+  exit 0
+fi
+if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "rm" ]; then
+  last=""
+  for a in "$@"; do last="$a"; done
+  rm -f "{state}/$last"
+  exit 0
+fi
+if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "create" ]; then
+  run_label=""
+  prev=""
+  last=""
+  for a in "$@"; do
+    if [ "$prev" = "--label" ]; then
+      case "$a" in
+        lina.run=*) run_label="${{a#lina.run=}}" ;;
+      esac
+    fi
+    prev="$a"
+    last="$a"
+  done
+  printf '%s\n' "$run_label" > "{state}/$last"
+fi
+printf '%s\n' "$*" >> "{log}"
+"#,
+            state = state_dir.display(),
+            log = log_file.display(),
+        );
+        fs::write(&fake_docker, script).unwrap();
+        fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let run_wrap = |cmd: &[&str]| {
+            let ep = endpoint.clone();
+            let tok = token.clone();
+            let root = run_temp.root.clone();
+            let bin = fake_docker.clone();
+            let args = strs(cmd);
+            tokio::task::spawn_blocking(move || exec_oci_wrap(&ep, &tok, &root, &bin, &args))
+        };
+
+        let rc = run_wrap(&["volume", "create", "scratch"])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rc, 0);
+
+        let rc = run_wrap(&["volume", "rm", "scratch"])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rc, 0);
+
+        let err = run_wrap(&[
+            "run",
+            "--name",
+            "c-after-rm",
+            "-v",
+            "scratch:/data",
+            "alpine",
+            "true",
+        ])
+        .await
+        .unwrap()
+        .expect_err("mounting a removed volume must be refused");
+        assert!(matches!(err, OwnerError::Unlabelled { .. }), "{err:?}");
+
+        let log = fs::read_to_string(&log_file).unwrap();
+        assert!(
+            !log.contains("c-after-rm"),
+            "refused container must not invoke docker:\n{log}"
+        );
+        let entries = Ledger::in_folder(&dir).read_all().unwrap();
+        assert!(
+            entries.iter().all(|e| e.id != "c-after-rm"),
+            "refused container must not write ledger entry: {entries:?}"
+        );
+
+        drop(server);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn oci_wrap_pulls_and_pins_immutable_image_id_with_pull_never() {
+        let owner = test_owner();
+        let dir = env::temp_dir().join(format!("lina-owner-pull-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let run_temp = prepare_run_temp(&dir, &owner).unwrap();
+        let server = LedgerServer::start(dir.clone(), owner.clone())
+            .await
+            .unwrap();
+        let endpoint = server.endpoint();
+        let token = server.token().to_owned();
+
+        let state_dir = dir.join("fake-imgs");
+        fs::create_dir_all(&state_dir).unwrap();
+        // Seed stale cached image without VOLUME; pulling upgrades it.
+        fs::write(state_dir.join("upgraded-vol:latest"), "sha256:old-cached\n").unwrap();
+        fs::write(state_dir.join("example:latest"), "sha256:old-example\n").unwrap();
+
+        let log_file = dir.join("fake-docker.log");
+        let fake_docker = dir.join("docker");
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+  if [ "$arg" = "--help" ]; then
+    echo "Usage: docker [OPTIONS]"
+    echo "  --label list   Set metadata labels"
+    exit 0
+  fi
+done
+if [ "${{1:-}}" = "pull" ]; then
+  img="${{2:-}}"
+  printf 'pull %s\n' "$img" >> "{log}"
+  case "$img" in
+    upgraded-vol:latest) printf 'sha256:pulled-with-vol\n/data\n' > "{state}/$img"; exit 0 ;;
+    example:latest) printf 'sha256:pulled-clean\n' > "{state}/$img"; exit 0 ;;
+    *) exit 1 ;;
+  esac
+fi
+if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  last=""
+  for a in "$@"; do last="$a"; done
+  if [ ! -f "{state}/$last" ]; then
+    echo "No such image: $last" >&2
+    exit 1
+  fi
+  cat "{state}/$last"
+  exit 0
+fi
+printf '%s\n' "$*" >> "{log}"
+"#,
+            state = state_dir.display(),
+            log = log_file.display(),
+        );
+        fs::write(&fake_docker, script).unwrap();
+        fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let run_wrap = |cmd: &[&str]| {
+            let ep = endpoint.clone();
+            let tok = token.clone();
+            let root = run_temp.root.clone();
+            let bin = fake_docker.clone();
+            let args = strs(cmd);
+            tokio::task::spawn_blocking(move || exec_oci_wrap(&ep, &tok, &root, &bin, &args))
+        };
+
+        // (a) --pull=always pulls a new version that declares VOLUME /data -> refused.
+        let err = run_wrap(&[
+            "run",
+            "--name",
+            "c-pulled-vol",
+            "--pull=always",
+            "upgraded-vol:latest",
+            "true",
+        ])
+        .await
+        .unwrap()
+        .expect_err("newly pulled image with uncovered VOLUME /data must be refused");
+        assert!(matches!(err, OwnerError::Unlabelled { .. }), "{err:?}");
+
+        // (b) --pull=always pulls clean image -> executes with --pull=never and immutable ID.
+        let rc = run_wrap(&[
+            "run",
+            "--name",
+            "c-pulled-clean",
+            "--pull=always",
+            "example:latest",
+            "true",
+        ])
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(rc, 0);
+
+        let log = fs::read_to_string(&log_file).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "expected pull(upgraded-vol), pull(example), and pinned run, got:\n{log}"
+        );
+        assert_eq!(lines[0], "pull upgraded-vol:latest");
+        assert_eq!(lines[1], "pull example:latest");
+        let run_line = lines[2];
+        assert!(
+            run_line.contains("--pull=never"),
+            "missing --pull=never in: {run_line}"
+        );
+        assert!(
+            !run_line.contains("--pull=always"),
+            "stale --pull=always remained in: {run_line}"
+        );
+        assert!(
+            run_line.contains("sha256:pulled-clean"),
+            "missing pinned immutable image ID in: {run_line}"
+        );
+        assert!(
+            !run_line.contains("example:latest"),
+            "mutable tag remained in: {run_line}"
+        );
+        assert!(
+            !log.contains("c-pulled-vol"),
+            "refused container must not invoke docker run:\n{log}"
+        );
+
+        let entries = Ledger::in_folder(&dir).read_all().unwrap();
+        assert!(
+            entries.iter().all(|e| e.id != "c-pulled-vol"),
+            "refused container must not write ledger entry: {entries:?}"
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.kind == ObjectKind::Container && e.id == "c-pulled-clean"),
+            "allowed container missing from ledger: {entries:?}"
         );
 
         drop(server);
