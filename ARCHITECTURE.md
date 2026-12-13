@@ -243,8 +243,6 @@ flowchart LR
 
 ## Nodes and workers
 
-The current design fixes the number of slots per tier on each container-slot node. The core picks the smallest free slot that fits each task. When the server hardware is upgraded, review whether the core should allocate a slot of the required tier on demand. The core would use only unreserved resources within the limits the owner approved for that node.
-
 ```mermaid
 flowchart LR
   subgraph own["Owner device · not a node"]
@@ -253,11 +251,11 @@ flowchart LR
     h3["Helper · lina-helper"]
   end
 
-  core["Core · lina-core<br/>picks smallest fitting free slot<br/>pins versions per run"]
+  core["Core · lina-core<br/>matches node and allocates slot<br/>pins versions per run"]
 
-  subgraph slot["Container-slot node · fixed-size container isolation"]
+  subgraph slot["Container-slot node · on-demand isolated containers"]
     direction LR
-    r1["lina-node"] --> s1["small slot"] & l1["large slot"] & g1["GPU slot"]
+    r1["lina-node"] -- "on demand" --> s1["small slot"] & l1["large slot"] & g1["GPU slot"]
   end
   subgraph host["Whole-device node · native host environment (Mac · Linux)"]
     direction LR
@@ -266,15 +264,15 @@ flowchart LR
 
   app -- "core API" --> core
   h3 -- "screen control<br/>via permissions domain" --- core
-  core <-- "free slots · dispatch" --> r1
+  core <-- "unreserved capacity · dispatch" --> r1
   core <-- "available capacity · dispatch" --> r2
 ```
 
-- **Nodes connect outbound from work machines to the core.** One `lina-node` runs per work machine to report available resources and pull work. The node always initiates the connection to the core; the core never connects into a node. When a new machine joins, the node measures hardware resources and proposes an allocation mode and layout, which becomes fixed once the owner confirms it.
+- **Nodes connect outbound from work machines to the core.** One `lina-node` runs per work machine to report available resources and pull work. The node always initiates the connection to the core; the core never connects into a node. When a new machine joins, the node measures hardware resources and proposes an allocation mode and resource limits (including concurrent slot caps), which apply once the owner confirms them.
 - **Nodes come in two allocation modes independent of OS.** Allocation mode is chosen by workload rather than hardcoded to OS (macOS uses whole-device mode for its native environment, while Linux machines may run in either mode).
-  - **Container-slot node.** Partitions the machine into fixed-size isolated container workspaces called slots. Slot tiers are standardized across all nodes, with host OS headroom reserved first. Nodes with GPUs expose dedicated GPU slots alongside standard CPU and memory tiers. Each slot enforces hard resource caps so an overrun terminates only that run.
-  - **Whole-device node.** Uses the host OS environment directly without container partitioning. Intended for workloads requiring native builds, GUI apps, or dedicated hardware; heavy and screen-control runs claim the machine exclusively, while light tasks run sequentially or at bounded concurrency within load limits.
-- **The core owns placement and failure recovery.** The core computes each task's required profile (node mode, slot size, OS, GPU, permissions) and places it in the smallest fitting free slot (best-fit) or routes it to a matching whole-device node queue. Active nodes renew leases periodically; if a node stays silent past its hold grace period, the core marks the run lost and reassigns it to another eligible node while rejecting late uploads from the stale claim.
+  - **Container-slot node.** Runs each task in an isolated container workspace called a slot without pre-partitioning the machine into fixed slots. Standard slot tiers (CPU, memory, and dedicated GPU tiers) are identical across all nodes. The node reserves host OS headroom first and never exceeds the resource and concurrent-slot limits the owner approved for it. When work arrives, the core launches a slot of the required tier from unreserved resources and reclaims it when the run ends. A fixed per-tier slot count is only a node whose owner-approved limits are set that way, not a separate design. Each slot enforces hard resource caps so an overrun terminates only that run.
+  - **Whole-device node.** Uses the host OS environment directly without container isolation. Intended for workloads requiring native builds, GUI apps, or dedicated hardware; heavy and screen-control runs claim the machine exclusively, while light tasks run sequentially or at bounded concurrency within load limits.
+- **The core owns placement and failure recovery.** The core computes each task's required profile (node mode, slot tier, OS, GPU, permissions) and filters eligible nodes that have enough unreserved resources and concurrent-slot headroom within owner-approved limits. Among eligible container-slot nodes, it spares GPU-capable nodes when the task needs no GPU and picks the smallest fitting GPU when it does. It then chooses the node whose remaining headroom best preserves capacity for larger tasks, while preventing queued larger tasks from waiting indefinitely behind newer smaller ones. The core reserves the slot's resources at dispatch and releases them on completion, cancellation, or loss; whole-device work goes to a matching whole-device node queue. Active nodes renew leases periodically; if a node stays silent past its hold grace period, the core marks the run lost, reclaims its reservation, and reassigns it to another eligible node while rejecting late uploads from the stale claim.
 - **Worker outbound traffic passes through a single node gate with pre-egress secret scanning.** Inbound reads such as search, web pages, code repositories, packages, and input materials are open by default. Outbound writes open only to the core, the model gateway, and destinations declared in advance in that task's work kit. Attempts to send data to undeclared destinations are blocked by the gate and routed to `permissions` for judgment. Before commits, logs, completion reports, or artifacts leave a node, pre-egress scanning checks for leaked secrets and aborts the run as unverified if any match is found.
 - **The core enforces version pinning and zero-interruption upgrades.** Nodes prefetch engines and base tools, while work kits travel as data in the session bundle. The core records exact engine, work-kit, and node versions per run, and any started run finishes on those pinned versions. On server upgrade, nodes prefetch the new release and only upgraded nodes accept new work; busy nodes finish active runs cleanly before switching over.
 
