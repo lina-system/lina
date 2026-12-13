@@ -117,7 +117,7 @@ The formula was checked on such a machine (16 CPUs, 30.2 GiB, 2026-12-14) with o
 | 3 | 315 s | 34.3 | 22.1 GiB | 80% | all passed |
 | 4 | 433 s | 33.3 | 19.8 GiB | 88% | 2 of 857 tests failed on timing |
 
-Throughput stopped rising at 2, where the formula put it. Memory never bound: CPU did. Past the CPU limit each run only waited longer, and at 4 tests began to fail on timing. The heavy class has not been checked this way.
+Throughput stopped rising at 2, where the formula put it. Memory never bound: CPU did. Past the CPU limit each run only waited longer, and at 4 tests began to fail on timing. The heavy class was not part of this run.
 
 ### The main core
 
@@ -274,25 +274,25 @@ Each row of the build order lands with its own test, named in its issue. A row i
 
 ## Build order
 
-Rows marked *proven* were tried in the transition tools on real build machines on 2026-12-14. The note above gives the numbers. *Partly* means some of the issue's checks were tried.
+The measurements in this note came from the transition tools on real build machines on 2026-12-14. Each issue records which of its checks those runs covered.
 
-| Name | Deliverable | Transition proof | Prerequisites |
-| --- | --- | --- | --- |
-| Remove | One owner command and route remove a node or replace its token. [#1019](https://github.com/lina-system/lina/issues/1019) | not yet | none |
-| Roster | One roster of machines with roles, add-ons, identity and data. [#1020](https://github.com/lina-system/lina/issues/1020) | not yet | none |
-| Baseline | One declarative baseline per role, and the lint. [#1021](https://github.com/lina-system/lina/issues/1021) | not yet | Roster |
-| Conformance | `lina-node conform` and the upkeep pass run the role's checks. [#1022](https://github.com/lina-system/lina/issues/1022) | partly | Baseline |
-| Converge | Safe differences converge. Others wait for one approval of the plan. [#1023](https://github.com/lina-system/lina/issues/1023) | not yet | Conformance |
-| Identity | Rendered places, and rename and reinstall from one roster edit. [#1024](https://github.com/lina-system/lina/issues/1024) | not yet | Converge, Remove |
-| Backups | Originals need an off-machine copy, history and a recent restore. [#1025](https://github.com/lina-system/lina/issues/1025) | not yet | Conformance |
-| Proofs | Capability levels that drop on change. [#1026](https://github.com/lina-system/lina/issues/1026) | not yet | Roster |
-| Lessons | Corrections become roster edits. A repeated difference asks for a check. [#1027](https://github.com/lina-system/lina/issues/1027) | not yet | Converge |
-| Owner labels | Every object a run creates carries an owner label, written first. [#1035](https://github.com/lina-system/lina/issues/1035) | not yet | none |
-| Reclaim | The node reclaims what an ended run left, however it ended. [#1036](https://github.com/lina-system/lina/issues/1036) | partly | Owner labels |
-| Caches | Declared caches with caps, oldest first. [#1037](https://github.com/lina-system/lina/issues/1037) | proven on a planted cache | Baseline |
-| Allowlist drift | Unlisted services stop, unlisted files are reported. [#1038](https://github.com/lina-system/lina/issues/1038) | proven on planted items | Owner labels, Baseline |
-| Contained runs | Worker runs and their preview servers live in container slots. [#1039](https://github.com/lina-system/lina/issues/1039) | not yet | Owner labels |
-| Presets | Slots computed from measured hardware and runs. [#1040](https://github.com/lina-system/lina/issues/1040) | partly | none |
-| Stacking | Roles reserve in order; the core's build share follows pressure. [#1041](https://github.com/lina-system/lina/issues/1041) | partly, emulated | Presets |
-| Install path | Install file and role manual rendered from the baseline. [#1042](https://github.com/lina-system/lina/issues/1042) | not yet | Baseline, Conformance |
-| Lifecycle | Prepare, conform, join, drain and retire, one command each. [#1043](https://github.com/lina-system/lina/issues/1043) | partly | Remove, Roster |
+| Name | Deliverable | Prerequisites |
+| --- | --- | --- |
+| Remove | One owner command and route remove a node or replace its token. [#1019](https://github.com/lina-system/lina/issues/1019) | none |
+| Roster | One roster of machines with roles, add-ons, identity and data. [#1020](https://github.com/lina-system/lina/issues/1020) | none |
+| Baseline | One declarative baseline per role, and the lint. [#1021](https://github.com/lina-system/lina/issues/1021) | Roster |
+| Conformance | `lina-node conform` and the upkeep pass run the role's checks. [#1022](https://github.com/lina-system/lina/issues/1022) | Baseline |
+| Converge | Safe differences converge. Others wait for one approval of the plan. [#1023](https://github.com/lina-system/lina/issues/1023) | Conformance |
+| Identity | Rendered places, and rename and reinstall from one roster edit. [#1024](https://github.com/lina-system/lina/issues/1024) | Converge, Remove |
+| Backups | Originals need an off-machine copy, history and a recent restore. [#1025](https://github.com/lina-system/lina/issues/1025) | Conformance |
+| Proofs | Capability levels that drop on change. [#1026](https://github.com/lina-system/lina/issues/1026) | Roster |
+| Lessons | Corrections become roster edits. A repeated difference asks for a check. [#1027](https://github.com/lina-system/lina/issues/1027) | Converge |
+| Owner labels | Every object a run creates carries an owner label, written first. [#1035](https://github.com/lina-system/lina/issues/1035) | none |
+| Reclaim | The node reclaims what an ended run left, however it ended. [#1036](https://github.com/lina-system/lina/issues/1036) | Owner labels |
+| Caches | Declared caches with caps, oldest first. [#1037](https://github.com/lina-system/lina/issues/1037) | Baseline |
+| Allowlist drift | Unlisted services stop, unlisted files are reported. [#1038](https://github.com/lina-system/lina/issues/1038) | Owner labels, Baseline |
+| Contained runs | Worker runs and their preview servers live in container slots. [#1039](https://github.com/lina-system/lina/issues/1039) | Owner labels |
+| Presets | Slots computed from measured hardware and runs. [#1040](https://github.com/lina-system/lina/issues/1040) | none |
+| Stacking | Roles reserve in order; the core's build share follows pressure. [#1041](https://github.com/lina-system/lina/issues/1041) | Presets |
+| Install path | Install file and role manual rendered from the baseline. [#1042](https://github.com/lina-system/lina/issues/1042) | Baseline, Conformance |
+| Lifecycle | Prepare, conform, join, drain and retire, one command each. [#1043](https://github.com/lina-system/lina/issues/1043) | Remove, Roster |
