@@ -255,6 +255,91 @@ async fn a_retry_that_repeats_a_saved_entry_holds_its_new_task_on_the_entry_s_op
     wait_runs(&s, order, 1).await;
 }
 
+// A run that started on the person's answer is lost after they reopened the to-do: its next run waits on the to-do, and
+// goes by itself once they answer again and the turn that handles the answer has ended.
+#[tokio::test]
+async fn a_lost_run_waiting_on_a_reopened_to_do_goes_again_once_the_answer_is_handled() {
+    let (db, s) = store("ground_wait_reopened").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let (machine, _) = join_machine(&s, "m1", &["claude"], &[]).await;
+    let plan = json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER)]});
+    let (handling, gate) = held("plan", json!({"line": "The person said yes again."}));
+    let mut replies = vec![
+        ("goal", call("plan", plan)),
+        ("answer", text("The order goes ahead.")),
+        ("answer", handling),
+    ];
+    replies.extend((0..3).map(|_| ("answer", text("The order goes ahead again."))));
+    replies.extend(texts(6, "The person decides the deposit."));
+    let m = Magpie::keyed(by_wake, replies);
+    let core = driver(&db, &m);
+    let open =
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND state = 'open'";
+    let todo = wait_id(&s, "the tier 3 entry opened no to-do", open, goal.0).await;
+    wait_settled(&s, conv).await;
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
+
+    answer_item(&core, todo, "Yes.").await;
+    wait_runs(&s, order, 1).await;
+    let first = runs(&s, order).await[0].id;
+    let tools = ["claude".to_owned()];
+    let lease = Duration::from_secs(90);
+    let claimed = shared(&s, async |tx| {
+        goals::run_claim(tx, machine, &tools, &[], lease).await
+    })
+    .await
+    .expect("the queued run is claimed");
+    assert_eq!(claimed.run, first);
+
+    // The person reopens the to-do while the run is out, and then its node falls silent.
+    let reopened = shared(&s, async |tx| goals::todo_reopen(tx, TodoId(todo)).await).await;
+    assert_eq!(reopened, goals::Reopened::Open);
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    let hold = Duration::from_secs(1);
+    shared(&s, async |tx| {
+        goals::runs_recover_quiet(tx, later, hold).await
+    })
+    .await;
+    passes().await;
+    let lost: Vec<(String, String)> = runs(&s, order)
+        .await
+        .into_iter()
+        .map(|r| (r.state, r.cause))
+        .collect();
+    assert_eq!(
+        lost,
+        [("cancelled".to_owned(), "lost".to_owned())],
+        "no run replaces it while the to-do is open"
+    );
+
+    answer_item(&core, todo, "Yes, go on.").await;
+    // The turn that handles the second answer is held open here while the passes go on.
+    until("the second answer woke no turn", async || {
+        m.requests()
+            .iter()
+            .filter(|r| by_wake(r) == "answer")
+            .count()
+            >= 2
+    })
+    .await;
+    passes().await;
+    assert_eq!(
+        runs(&s, order).await.len(),
+        1,
+        "the answer turn has not ended"
+    );
+
+    gate.send(()).unwrap();
+    wait_settled(&s, conv).await;
+    wait_runs(&s, order, 2).await;
+    let next = &runs(&s, order).await[1];
+    assert_eq!(
+        (next.state.as_str(), next.started_by.as_str()),
+        ("queued", "rule")
+    );
+}
+
 #[tokio::test]
 async fn a_lost_run_held_on_its_vault_item_goes_again_by_itself_once_the_person_names_it() {
     let (db, s) = store("ground_held_again").await;

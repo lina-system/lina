@@ -54,7 +54,8 @@ macro_rules! held {
             OR h.ended_by = 'agent' AND h.state_at > coalesce($3::timestamptz, '-infinity')))"
     };
 }
-/// A goal opened for a task handed to its agent waits while that task waits (lina#572).
+/// Whether a task waits on its `held_by` to-dos: a goal opened for it on another agent, and a follow-up run of it, wait
+/// while it does (lina#572).
 const HANDED_HELD: &str = concat!(
     "SELECT ",
     held!(),
@@ -85,14 +86,21 @@ const READY: &str = concat!(
 );
 
 /// Planned tasks whose run was lost and whose next run was held for the person's words on its vault items
-/// (crate::goals::grounds): queued again as the lost run would have been once the words are there.
-const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r.brief
+/// (crate::goals::grounds), or waited on a to-do in its `held_by` the person reopened and has answered since: queued
+/// again as the lost run would have been once the words are there or the answer is handled.
+const HELD_AGAIN: &str = concat!(
+    "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r.brief
     FROM goals.tasks t JOIN LATERAL (SELECT * FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND r.cause = 'lost' AND r.state IN ('cancelled', 'rejected')
-      AND EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = t.goal_id AND d.at >= r.state_at
+      AND (EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = t.goal_id AND d.at >= r.state_at
           AND d.data #>> '{secret_grounds,task}' = t.n::text AND d.data #>> '{secret_grounds,verdict}' = 'held')
+        OR EXISTS (SELECT FROM goals.todos h WHERE h.todo_id = ANY(t.held_by) AND h.state = 'done' AND h.state_at >= r.state_at))
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
-          AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
+          AND NOT goals.went_ahead(w.todo_id))
+      AND NOT ",
+    held!(),
+    " ORDER BY t.n"
+);
 
 const ANSWERED: &str = "SELECT w.state_at, (SELECT count(*) FROM talk.turns
         WHERE conversation_id = $2 AND created_at >= w.state_at AND state IN ('failed', 'interrupted')) AS tries
@@ -542,6 +550,14 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         if live >= ceiling {
             break;
         }
+        let task: Uuid = r.get(0);
+        if tx
+            .query_one(HANDED_HELD, &[&task, &complete, &ended])
+            .await?
+            .get(0)
+        {
+            continue;
+        }
         let rej = Rejected {
             by_core: true,
             cause: r.get(3),
@@ -560,7 +576,10 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             .await?,
         );
     }
-    for r in tx.query(HELD_AGAIN, &[&goal.id.0]).await? {
+    for r in tx
+        .query(HELD_AGAIN, &[&goal.id.0, &complete, &ended])
+        .await?
+    {
         if live >= ceiling {
             break;
         }
