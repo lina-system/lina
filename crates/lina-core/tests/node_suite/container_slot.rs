@@ -226,9 +226,15 @@ async fn container_slot_enforces_labels_limits_and_reclaims_after_normal_exit_an
         create_line.contains(&format!("--label {EXPIRES_LABEL}=")),
         "{create_line}"
     );
+    let container_opts = create_line
+        .split("sha256:fake-slot-image")
+        .next()
+        .unwrap_or(create_line);
     assert!(
-        !create_line.contains(" -p ") && !create_line.contains("--publish"),
-        "container slot must not publish host ports: {create_line}"
+        !container_opts.contains(" -p ")
+            && !container_opts.contains("--publish")
+            && !container_opts.contains(" -P "),
+        "container slot must not publish host ports: {container_opts}"
     );
 
     // 2. Stop interruption: stopping the goal removes the container and temp dir in one sweep.
