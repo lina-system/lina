@@ -4,6 +4,15 @@ use lina_core::store::Store;
 
 use crate::{db_init, git_cfg, owner, store, tmp_dir};
 
+fn repository(root: &std::path::Path) -> Git {
+    git_cfg(
+        root,
+        &[],
+        &["init", "--bare", "--initial-branch=main", "brain.git"],
+    );
+    Git::new(&format!("file://{}/{{repo}}.git", root.display()), root)
+}
+
 async fn refine(s: &Store, text: &str, summary: &str) -> i64 {
     sc! { s, "a", |tx| {
         let id = tx.query_one("SELECT memory.add_line(memory.person_page('owner', false), NULL, current_date, $1, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:source'))", &[&text]).await?.get(0);
@@ -19,8 +28,7 @@ async fn reverting_a_refinement_restores_search_and_compiled_truth_without_touch
     let s = store(&db, 1).await;
     let root = tmp_dir("brain-history");
     let git = |args: &[&str]| git_cfg(&root, &[], args);
-    git(&["init", "--bare", "--initial-branch=main", "brain.git"]);
-    let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), &root);
+    let forge = repository(&root);
     let original = b"Handwritten.\r\n---\r\n## Timeline\r\n- Original fact\r\n";
     let base = forge
         .commit(
@@ -143,18 +151,12 @@ async fn an_owner_edit_between_read_and_publish_wins_the_race() {
     let db = db_init("brain_race", &["a"]);
     let c = owner(&db).await;
     let s = store(&db, 1).await;
-    let root = tmp_dir("brain-race");
-    git_cfg(
-        &root,
-        &[],
-        &["init", "--bare", "--initial-branch=main", "brain.git"],
-    );
-    let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), &root);
+    let forge = repository(&tmp_dir("brain-race"));
     ex!(
         c,
         "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now())"
     );
-    refine(&s, "Contract 500, password=sampleonly", "New plan").await;
+    refine(&s, "Contract 500, password: sampleonly", "New plan").await;
     pages::sync(&s, &forge).await.unwrap();
     let head = forge.head(BRAIN).await.unwrap().unwrap();
     let (path, initial) = forge
@@ -182,7 +184,10 @@ async fn an_owner_edit_between_read_and_publish_wins_the_race() {
                 &held,
                 BRAIN,
                 Change::Write(&[(path.clone(), edited.to_vec())]),
-                &Author::core(),
+                &Author {
+                    name: "Owner".into(),
+                    email: "owner@example.invalid".into(),
+                },
                 "Annotate",
             )
             .await
@@ -202,7 +207,7 @@ async fn an_owner_edit_between_read_and_publish_wins_the_race() {
 
 #[tokio::test]
 async fn upgrading_does_not_publish_existing_knowledge_or_change_its_sources() {
-    let (db, c) = crate::migrate::store_below("0244").await;
+    let (db, c) = crate::migrate::store_below("0272").await;
     batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
         SELECT memory.person_page('owner', false);
         INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now());
@@ -221,13 +226,7 @@ async fn withdrawing_one_line_keeps_its_source_and_the_other_line_on_replay() {
     let db = db_init("brain_one_line", &["a"]);
     let c = owner(&db).await;
     let s = store(&db, 1).await;
-    let root = tmp_dir("brain-one-line");
-    git_cfg(
-        &root,
-        &[],
-        &["init", "--bare", "--initial-branch=main", "brain.git"],
-    );
-    let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), &root);
+    let forge = repository(&tmp_dir("brain-one-line"));
     let conversation = crate::open_conv(&c, "a", "app").await;
     ex!(
         c,
@@ -292,4 +291,112 @@ async fn withdrawing_one_line_keeps_its_source_and_the_other_line_on_replay() {
         let hits: Vec<String> = srows! { &s, "a", "SELECT ref FROM memory.search(ARRAY['blueberries','orchards'], NULL, NULL, 20) WHERE kind='line'" };
         assert_eq!(hits, [format!("line:{kept}")]);
     }
+}
+
+#[tokio::test]
+async fn losing_channel_confirmation_blocks_an_old_version_of_the_fact() {
+    let db = db_init("brain_channel", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let forge = repository(&tmp_dir("brain-channel"));
+    batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
+    let line: i64 = sc! { &s, "a", |tx| {
+        let page: String = tx.query_one("SELECT memory.person_page('owner', false)", &[]).await?.get(0);
+        let id = tx.query_one("SELECT memory.add_channel_line($1, NULL, current_date, 'Nine AM sailing', 1)", &[&page]).await?.get(0);
+        tx.execute("SELECT memory.add_channel_line($1, NULL, current_date, 'Morning departure at nine', 3)", &[&page]).await?;
+        Ok(id)
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(forge.head(BRAIN).await.unwrap(), None);
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.confirm_line($1, 3, true)", &[&line]).await?;
+        tx.execute("SELECT memory.set_compiled('person:owner', 'First sailing')", &[]).await?;
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let head = forge.head(BRAIN).await.unwrap().unwrap();
+    let files = forge.files(BRAIN, &head, ".md").await.unwrap();
+    let published = std::str::from_utf8(&files[0].1).unwrap();
+    assert!(published.contains("Nine AM sailing"));
+    assert!(!published.contains("Morning departure at nine"));
+    ex!(c, "DELETE FROM memory.channel_messages WHERE key='3'");
+    pages::sync(&s, &forge).await.unwrap();
+    let now = forge.read(BRAIN, None, &files[0].0).await.unwrap();
+    assert!(!String::from_utf8(now).unwrap().contains("sailing"));
+    forge
+        .commit(BRAIN, Change::Write(&files), &Author::core(), "Restore")
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE line_id=$1 AND NOT confirmed AND state='current'",
+            line
+        ),
+        1
+    );
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE slug='person:owner' AND compiled_truth=''"
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_marked_owner_file_keeps_control_of_the_summary_on_restore() {
+    let db = db_init("brain_marked", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let forge = repository(&tmp_dir("brain-marked"));
+    ex!(
+        c,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now())"
+    );
+    refine(&s, "Apricots in May", "Earlier summary").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let head = forge.head(BRAIN).await.unwrap().unwrap();
+    let old = forge.files(BRAIN, &head, ".md").await.unwrap();
+    let note = b"---\ntype: person\nperson: owner\n---\nOwner profile.\n";
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("Profile.md".into(), note.to_vec())]),
+            &Author::core(),
+            "Profile",
+        )
+        .await
+        .unwrap();
+    refine(&s, "Pears in July", "Pending summary").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let bytes = forge.read(BRAIN, None, &old[0].0).await.unwrap();
+    assert!(
+        !String::from_utf8(bytes)
+            .unwrap()
+            .contains("Pending summary")
+    );
+    ex!(c, "SELECT memory.set_compiled('person:owner', '')");
+    pages::sync(&s, &forge).await.unwrap();
+    forge
+        .commit(BRAIN, Change::Write(&old), &Author::core(), "Restore")
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE slug='person:owner' AND compiled_truth=''"
+        ),
+        1
+    );
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE marked_person='owner' AND compiled_truth='Owner profile.' || chr(10)"
+        ),
+        1
+    );
+    assert_eq!(forge.read(BRAIN, None, "Profile.md").await.unwrap(), note);
 }

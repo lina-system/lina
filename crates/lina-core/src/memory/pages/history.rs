@@ -11,13 +11,15 @@ use crate::permissions::redact;
 use crate::store::{Store, StoreError, Transaction};
 
 const PENDING: &str = "SELECT h.page_id, h.generation, h.digest, p.title,
-    CASE WHEN h.compiled AND p.path IS NULL THEN p.compiled_truth ELSE '' END,
-    array_agg(l.line_id ORDER BY l.line_id) FILTER (WHERE l.line_id IS NOT NULL),
-    array_agg(concat(l.at, ' | ', l.grade, ' | line:', l.line_id, ' | ', l.text) ORDER BY l.line_id)
-        FILTER (WHERE l.line_id IS NOT NULL)
+    CASE WHEN h.compiled AND memory.refinement_can_compile(p.page_id) THEN p.compiled_truth ELSE '' END,
+    coalesce(array_agg(l.line_id ORDER BY l.line_id) FILTER (WHERE l.line_id IS NOT NULL), '{}'),
+    coalesce(array_agg(concat(l.at, ' | ', l.grade, ' | line:', l.line_id, ' | ') ORDER BY l.line_id)
+        FILTER (WHERE l.line_id IS NOT NULL), '{}'),
+    coalesce(array_agg(l.text ORDER BY l.line_id) FILTER (WHERE l.line_id IS NOT NULL), '{}')
     FROM memory.refinement_heads h JOIN memory.pages p USING (page_id)
     LEFT JOIN memory.lines l ON l.page_slug = p.slug AND l.line_id = ANY(h.tracked)
         AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner' AND l.state = 'current'
+        AND (l.grade <> 'external' OR l.confirmed)
     WHERE h.saved <> h.generation AND p.agent_id = '*'
     GROUP BY h.page_id, p.slug";
 const ACCEPT: &str = "SELECT memory.accept_refinement($1, $2)";
@@ -96,7 +98,7 @@ pub(super) async fn publish(
         let page = row.get::<_, i64>(0);
         let generation = row.get::<_, i64>(1);
         let before: Option<&str> = row.get(2);
-        let ids = row.get::<_, Option<Vec<i64>>>(5).unwrap_or_default();
+        let ids: Vec<i64> = row.get(5);
         let mut body = redact::stored(row.get(4));
         if before.is_none() && ids.is_empty() && body.is_empty() {
             continue;
@@ -113,11 +115,14 @@ pub(super) async fn publish(
         };
         let chars = body.chars().count() as i32;
         write!(body, "\n\n---\n\n## {}\n", redact::stored(row.get(3))).unwrap();
-        for line in row.get::<_, Option<Vec<String>>>(6).unwrap_or_default() {
-            writeln!(body, "- {}", redact::stored(&line).replace('\n', "\n  ")).unwrap();
+        let labels: Vec<String> = row.get(6);
+        let texts: Vec<String> = row.get(7);
+        for (label, text) in labels.iter().zip(texts) {
+            let text = redact::stored(&text).replace('\n', "\n  ");
+            writeln!(body, "- {label}{text}").unwrap();
         }
         let version = digest(body.as_bytes());
-        // Save the receipt before pushing so a restart after a successful push can recognize the file.
+        // A restart between the Git write and its acknowledgement must recognize the file.
         let ready = store
             .shared(async |tx| {
                 Ok(tx

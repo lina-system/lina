@@ -17,9 +17,11 @@ The `memory` domain stores two layers ([ARCHITECTURE.md](../../ARCHITECTURE.md#w
 
 The owner controls the entire source file, including its front matter, prose, and timeline. `memory.index` treats untagged timeline bullets as `owner` facts. The core keeps the IDs and sources of unchanged lines. Agents never edit these files or export `owner` lines, private pages, or the messages behind a fact.
 
-Each shared page has a separate file for agent changes at `Refinements/<page_id>.md`. The core writes the compiled text and current refined lines with their dates, grades, and `line:` references. The database keeps the source links. Upgrading alone publishes no existing rows. The core checks the file version before each write. If the owner edits that file, automatic writes to it stop until the owner restores a recorded version.
+The core records new shared refinements in `Refinements/<page_id>.md`. The file holds current facts with their dates, grades, and `line:` references. An external fact needs confirmation from a conversation or a channel before it can appear. The database keeps the source links. If an owner file is marked for a person, it controls that person's summary. The core omits the generated summary on write and skips it on restore.
 
-Revert the change in the `brain` repository to restore the previous version. On the next pass the core checks the file digest against `memory.refinement_versions` and reconciles the original lines in the same transaction as `memory.index`. A reverted addition leaves current search results. Reverting the first addition removes the generated file. The index cannot recreate a line whose source is gone. `memory.refine_marks` records the indexed commit so another pass leaves the restored state in place.
+Upgrading alone publishes no existing rows. The core checks the file version before each write. A concurrent owner edit wins. If the owner edits the generated file, automatic writes to it stop until the owner restores a recorded version.
+
+Revert the change in the `brain` repository to restore the previous version. On the next pass the core checks the file digest against `memory.refinement_versions` and reconciles the original lines in the same transaction as `memory.index`. Search stops returning a reverted addition. Reverting the first addition removes the generated file. The index cannot recreate a line whose source is gone. `memory.refine_marks` records the indexed commit so another pass leaves the restored state in place.
 
 ## Source dates
 
