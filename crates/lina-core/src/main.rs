@@ -12,6 +12,7 @@ use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
+use lina_core::grade::{self, GradeError};
 use lina_core::large_files::{self, Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
@@ -41,6 +42,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core data lines
        lina-core data read-back --engine <lina-engine>
        lina-core data report <file> [--before <report>]
+       lina-core goals grade <set folder> <runs folder> <output folder>
        lina-core keep <spool file>
        lina-core keep channels <export file>
        lina-core keep channels leave-out <channel> <account> <room>
@@ -114,6 +116,8 @@ enum Error {
     Routine(#[from] RoutineError),
     #[error(transparent)]
     Secrets(#[from] SecretsError),
+    #[error(transparent)]
+    Grade(#[from] GradeError),
     #[error(transparent)]
     Voice(#[from] VoiceError),
     #[error(transparent)]
@@ -722,6 +726,13 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["keep", "channels", "leave-out", c, a, r] => {
             Ok(keep::channels::leave_out(&mut owner_client().await?, c, a, r).await?)
         }
+        ["goals", "grade", set, runs, output] => Ok(grade::grade(grade::Grade {
+            set: PathBuf::from(set),
+            runs: PathBuf::from(runs),
+            output: PathBuf::from(output),
+            model: magpie()?,
+        })
+        .await?),
         ["keep", "channels", export] => {
             let mut owner = owner_store().await?;
             keep::channels::keep(&mut owner, export).await?;
