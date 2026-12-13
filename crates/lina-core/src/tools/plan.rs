@@ -19,14 +19,16 @@ use crate::talk::attempts;
 use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
-const DUPLICATE_TITLE: &str = "WITH incoming AS (
-        SELECT lower(btrim(title)) AS title FROM unnest($1::text[]) AS title
-    )
-    SELECT title FROM incoming GROUP BY title
-    HAVING count(*) > 1 OR title IN (
-        SELECT lower(btrim(title)) FROM goals.tasks
-        WHERE goal_id = $2 AND state = 'planned' AND task_id <> ALL($3::uuid[])
-    ) LIMIT 1";
+const DUPLICATE_TITLE: &str = "SELECT lower(btrim(title)) FROM unnest($1::text[]) AS title
+    GROUP BY 1 HAVING count(*) > 1
+    UNION ALL
+    SELECT lower(btrim(title)) FROM goals.tasks
+    WHERE goal_id = $2 AND state = 'planned' AND task_id <> ALL($3::uuid[])
+      AND lower(btrim(title)) IN (SELECT lower(btrim(name)) FROM unnest($4::text[]) AS name)
+      AND (added_turn = $5 OR $6 OR NOT EXISTS (
+          SELECT FROM talk.messages WHERE role = 'user' AND speaker = 'owner'
+              AND (turn_id = $5 OR native ->> 'told' = $5::text)))
+    LIMIT 1";
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
@@ -272,12 +274,17 @@ async fn change(
     }
     let add = fresh.as_slice();
     let takers = takers(tx, &goal.agent, add).await?;
-    if !add.is_empty() {
+    if !args.add.is_empty() {
         tx.execute(events::LOCK, &[]).await?;
-        let titles: Vec<_> = add.iter().map(|t| t.title.as_str()).collect();
+        let requested: Vec<_> = args.add.iter().map(|t| t.title.as_str()).collect();
         let removed: Vec<_> = dropped.iter().map(|(id, _)| id.0).collect();
+        let titles: Vec<_> = add.iter().map(|t| t.title.as_str()).collect();
+        let retry = !tried.is_empty();
         if let Some(row) = tx
-            .query_opt(DUPLICATE_TITLE, &[&titles, &goal.id.0, &removed])
+            .query_opt(
+                DUPLICATE_TITLE,
+                &[&requested, &goal.id.0, &removed, &titles, &ctx.turn, &retry],
+            )
             .await?
         {
             let title: &str = row.get(0);
