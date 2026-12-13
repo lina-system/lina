@@ -8,7 +8,7 @@ const NEAR: &str = "('[1' || repeat(',0', 1023) || ']')::vector";
 const FAR: &str = "('[1,1' || repeat(',0', 1022) || ']')::vector";
 
 async fn said(o: &Client, uid: &str) -> i64 {
-    q1! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ($1, 'agent', 'a', 'user', 'agent', 'about the canoe', 'x', now()) RETURNING message_id", uid }
+    q1! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ($1, 'agent', 'a', 'user', 'agent', 'about the trip', 'x', now()) RETURNING message_id", uid }
 }
 
 async fn line(o: &Client, text: &str, sources: &[i64]) -> i64 {
@@ -28,7 +28,7 @@ async fn a_line_with_a_forgotten_source_is_found_by_neither_leg_and_one_with_onl
     let live = line(&o, "the canoe is on the trailer", &[kept]).await;
     line(&o, "the canoe was moored at the lake", &[gone]).await;
     line(&o, "the canoe paddle is red", &[kept, gone]).await;
-    // Nearer in meaning than the live line and more than the leg's 50: they must not take its place.
+    // More than either leg's 50, newer than the live line and nearer in meaning: they must not take its place.
     batch! { o, &format!("INSERT INTO memory.lines (agent_id, who, at, grade, text) SELECT 'a', 'mina', current_date, 'agent', 'the canoe was at mooring ' || n FROM generate_series(1, 50) AS n;
     INSERT INTO memory.line_sources (line_id, message_id, agent_id) SELECT line_id, {gone}, 'a' FROM memory.lines WHERE text LIKE 'the canoe was at mooring %'") };
     let s = store(&db, 1).await;
@@ -36,15 +36,17 @@ async fn a_line_with_a_forgotten_source_is_found_by_neither_leg_and_one_with_onl
         tx.batch_execute(&format!("SELECT memory.put_vector('line', l.line_id, 'm', CASE WHEN l.line_id = {live} THEN {FAR} ELSE {NEAR} END, md5(l.text)) FROM memory.lines AS l")).await?;
         Ok(())
     } };
-    let lines = async || {
-        let lexical = srows! { &s, "a", "SELECT ref FROM memory.search(ARRAY['canoe'], NULL, NULL, 50) WHERE kind = 'line'" => |r| r.get::<_, String>(0) };
+    let legs = async || {
+        let lexical = srows! { &s, "a", "SELECT ref FROM memory.search(ARRAY['canoe'], NULL, NULL, 50)" => |r| r.get::<_, String>(0) };
         let vector = srows! { &s, "a", &format!("SELECT ref FROM memory.search(ARRAY['nothing'], {NEAR}, 'm', 50)") => |r| r.get::<_, String>(0) };
-        (lexical.len(), vector.len())
+        (lexical, vector)
     };
-    // Before anything is forgotten, both legs see every line.
-    eq! { lines().await, (53, 50) };
+    let live = format!("line:{live}");
+    // Before anything is forgotten, the 50 newer and nearer lines fill both legs.
+    let (lexical, vector) = legs().await;
+    for leg in [lexical, vector] {
+        ok! { leg.len() == 50 && !leg.contains(&live), "{leg:?}" };
+    }
     ex! { o, "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1", gone };
-    let want = vec![format!("line:{live}")];
-    eq! { srows! { &s, "a", "SELECT ref FROM memory.search(ARRAY['canoe'], NULL, NULL, 50) WHERE kind = 'line'" => |r| r.get::<_, String>(0) }, want };
-    eq! { srows! { &s, "a", &format!("SELECT ref FROM memory.search(ARRAY['nothing'], {NEAR}, 'm', 50)") => |r| r.get::<_, String>(0) }, want };
+    eq! { legs().await, (vec![live.clone()], vec![live]) };
 }
