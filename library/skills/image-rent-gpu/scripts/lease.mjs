@@ -9,7 +9,8 @@ import { parseArgs } from 'node:util';
 const usage = `Usage: node lease.mjs --config <config.json> --record <rental.json> -- <command...>
        node lease.mjs --config <config.json> --record <rental.json> --release-only
 Exit codes: 0 done, the command's own code when it fails, 2 the spend gate did not start the call,
-3 a rental is not confirmed released, 124 over the approved minutes, 143 stopped, 1 usage or rental error.`;
+3 a rental is not confirmed released or a requested rental has no lease id, 124 over the approved minutes,
+143 stopped, 1 usage or rental error.`;
 
 const GRACE_MS = 10_000;
 const RELEASE_TRIES = 3;
@@ -67,14 +68,34 @@ async function release(config, entry) {
   return false;
 }
 
-// A rental a previous run left active (the run was killed) is released before anything else.
+// Tells the gate the real cost of a released rental under its call id. Only the gate's `Settled` marks it done, so a
+// settlement that failed or never ran is sent again by the next sweep.
+async function settle(config, recordPath, record, entry) {
+  const seconds = (Date.parse(entry.released_at) - Date.parse(entry.rented_at)) / 1000;
+  const answer = parsed(await call(config.gate, {
+    phase: 'settle', tool: config.tool, call: entry.call,
+    units: Math.max(1, Math.ceil(seconds / 60)), cost_micros: entry.cost_micros ?? null,
+  }));
+  if (answer?.status === 'Settled') entry.settle = 'Settled';
+  else console.error(`lease: the spend gate did not settle rental ${entry.lease} (${answer ? answer.status : 'no answer'}); the next run sends it again`);
+  writeRecord(recordPath, record);
+}
+
+// Before anything else: release what a killed run left active, settle every released rental the gate has not
+// settled, and refuse to go on while a requested rental has no lease id, since the service may still bill it.
 async function sweep(config, recordPath, record) {
   let ok = true;
   for (const entry of record.leases) {
-    if (entry.state !== 'active') continue;
-    entry.end ??= 'recovered';
-    if (!(await release(config, entry))) ok = false;
-    writeRecord(recordPath, record);
+    if (entry.state === 'active') {
+      entry.end ??= 'recovered';
+      if (!(await release(config, entry))) ok = false;
+      writeRecord(recordPath, record);
+    }
+    if (entry.state === 'released' && entry.call !== null && entry.settle !== 'Settled') await settle(config, recordPath, record, entry);
+    if (entry.state === 'requested') {
+      console.error(`lease: a rental requested at ${entry.requested_at} has no lease id and may still be billing; release it at the rental service before renting again`);
+      ok = false;
+    }
   }
   return ok;
 }
@@ -157,13 +178,7 @@ async function main(argv) {
   entry.exit_code = code;
   const released = await release(config, entry);
   writeRecord(recordPath, record);
-  const seconds = entry.released_at ? (Date.parse(entry.released_at) - Date.parse(entry.rented_at)) / 1000 : null;
-  const settled = parsed(await call(config.gate, {
-    phase: 'settle', tool: config.tool, call: entry.call,
-    units: seconds === null ? units : Math.max(1, Math.ceil(seconds / 60)), cost_micros: entry.cost_micros ?? null,
-  }));
-  entry.settle = settled?.status ?? null;
-  writeRecord(recordPath, record);
+  if (released && entry.call !== null) await settle(config, recordPath, record, entry);
   return released ? code : 3;
 }
 

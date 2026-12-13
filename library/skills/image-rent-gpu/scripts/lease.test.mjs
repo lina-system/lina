@@ -36,7 +36,7 @@ function setup(t, { maxMinutes = 5, env = {} } = {}) {
     if (childPid() > 0) try { process.kill(childPid(), 'SIGKILL'); } catch { /* already gone */ }
     rmSync(dir, { recursive: true, force: true });
   });
-  return { files, run, ledger, record, gateLog, childPid };
+  return { files, run, ledger, record, gateLog, childPid, env: childEnv };
 }
 
 const active = ledger => Object.values(ledger).filter(l => l.state !== 'released');
@@ -164,4 +164,53 @@ test('a refused rental is recorded as not rented, and a rental with no lease id 
   assert.deepEqual(refused.record().leases.map(l => [l.lease, l.state]), [[null, 'not-rented']]);
   assert.deepEqual(garbled.record().leases.map(l => [l.lease, l.state]), [[null, 'requested']]);
   assert.equal(active(garbled.ledger()).length, 1);
+});
+
+// A run killed while its command runs leaves one active rental, as the service and the record both show.
+async function killedRun(s) {
+  const proc = s.run('--', process.execPath, ...SLEEP);
+  await until(() => s.childPid() > 0);
+  proc.kill('SIGKILL');
+  await proc.done;
+  assert.deepEqual(s.record().leases.map(l => l.state), ['active']);
+}
+
+const settles = s => s.gateLog().filter(r => r.phase === 'settle');
+
+test('a requested rental with no lease id blocks recovery and renting, after active rentals are released and settled', async t => {
+  const s = setup(t);
+  await killedRun(s);
+  const record = s.record();
+  record.leases.push({ lease: null, state: 'requested', requested_at: '2026-01-01T00:00:00.000Z', call: 'call-2' });
+  writeFileSync(s.files.record, JSON.stringify(record));
+
+  assert.equal(await s.run('--release-only').done, 3);
+  assert.deepEqual(active(s.ledger()), []);
+  assert.deepEqual(s.record().leases.map(l => [l.state, l.settle]), [['released', 'Settled'], ['requested', undefined]]);
+  assert.equal(await s.run('--', process.execPath, '-e', '').done, 3);
+  assert.equal(Object.keys(s.ledger()).length, 1);
+  assert.deepEqual(s.gateLog().map(r => r.phase), ['ask', 'settle']);
+});
+
+test('a rental released by recovery is settled with the spend gate under its call id, its unreported cost kept apart from zero', async t => {
+  for (const [cost, expected] of [['1500000', 1500000], ['none', null]]) {
+    const s = setup(t, { env: { MOCK_COST: cost } });
+    await killedRun(s);
+    assert.equal(await s.run('--release-only').done, 0);
+    assert.deepEqual(settles(s).map(r => [r.call, r.cost_micros]), [['call-1', expected]]);
+    assert.equal(s.record().leases[0].settle, 'Settled');
+  }
+});
+
+test('a settlement that fails is not marked done and the next run settles the same call once', async t => {
+  const s = setup(t);
+  await killedRun(s);
+  s.env.MOCK_GATE_SETTLE = 'fail';
+  assert.equal(await s.run('--release-only').done, 0);
+  assert.deepEqual([s.record().leases[0].state, s.record().leases[0].settle], ['released', undefined]);
+  delete s.env.MOCK_GATE_SETTLE;
+  assert.equal(await s.run('--release-only').done, 0);
+  assert.equal(await s.run('--release-only').done, 0);
+  assert.deepEqual(settles(s).map(r => r.call), ['call-1', 'call-1']);
+  assert.equal(s.record().leases[0].settle, 'Settled');
 });
