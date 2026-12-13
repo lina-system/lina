@@ -619,6 +619,66 @@ async fn a_run_lost_while_the_second_answer_is_handled_goes_again_once_that_turn
     );
 }
 
+// The run is already queued when the person reopens its to-do. The second answer closes that to-do while the turn
+// that handles it is still going, and the queued run stays unclaimed. The turn then drops the task, so the run never
+// starts.
+#[tokio::test]
+async fn a_queued_run_on_a_reopened_to_do_stays_unclaimed_until_the_answer_is_handled() {
+    let (db, s) = store("ground_wait_reopen_claim").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let (machine, _) = join_machine(&s, "m1", &["claude"], &[]).await;
+    let plan = json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER)]});
+    let drop = json!({"drop": [{"task": 1, "why": REFUSED}]});
+    let (dropping, gate) = held("plan", drop);
+    let mut replies = vec![
+        ("goal", call("plan", plan)),
+        ("answer", text("The order goes ahead.")),
+        ("answer", dropping),
+    ];
+    replies.extend((0..3).map(|_| ("answer", text("The order is dropped."))));
+    replies.extend(texts(6, "The person decides the deposit."));
+    let m = Magpie::keyed(by_wake, replies);
+    let core = driver(&db, &m);
+    let open =
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND state = 'open'";
+    let todo = wait_id(&s, "the tier 3 entry opened no to-do", open, goal.0).await;
+    wait_settled(&s, conv).await;
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
+
+    answer_item(&core, todo, "Yes.").await;
+    wait_runs(&s, order, 1).await;
+    assert_eq!(runs(&s, order).await[0].state, "queued");
+    let back = shared(&s, async |tx| goals::todo_reopen(tx, TodoId(todo)).await).await;
+    assert_eq!(back, goals::Reopened::Open);
+
+    answer_item(&core, todo, "No, drop it.").await;
+    answer_turn(&m, 2).await;
+    passes().await;
+    let todo_state = "SELECT state FROM goals.todos WHERE todo_id = $1";
+    assert_eq!(q1::<String>(&s, todo_state, &[&todo]).await, "done");
+    let tools = ["claude".to_owned()];
+    let lease = Duration::from_secs(90);
+    let claimed = shared(&s, async |tx| {
+        goals::run_claim(tx, machine, &tools, &[], lease).await
+    })
+    .await;
+    assert!(claimed.is_none(), "the answer turn has not ended");
+    assert_eq!(runs(&s, order).await[0].state, "queued");
+
+    gate.send(()).unwrap();
+    wait_settled(&s, conv).await;
+    passes().await;
+    assert_eq!(runs(&s, order).await[0].state, "cancelled");
+    let again = shared(&s, async |tx| {
+        goals::run_claim(tx, machine, &tools, &[], lease).await
+    })
+    .await;
+    assert!(again.is_none(), "the dropped task does not run");
+    let state = "SELECT state FROM goals.tasks WHERE task_id = $1";
+    assert_eq!(q1::<String>(&s, state, &[&order.0]).await, "dropped");
+}
+
 // Every path that queues a run asks the same question: a run queued directly also waits for the turn that handles
 // the person's answer.
 #[tokio::test]
