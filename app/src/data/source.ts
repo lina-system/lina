@@ -1,4 +1,4 @@
-import type { AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 
@@ -41,6 +41,7 @@ export interface Source {
   markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>>;
   openPreview(run: string): Promise<WriteResult<PreviewAddress>>;
   addItem(body: NewItem): Promise<WriteResult<Item>>;
+  changeAutomation(agent: string, id: string, action: AutomationAction): Promise<WriteResult<Automation>>;
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
   itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>>;
   agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;

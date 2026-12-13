@@ -7,6 +7,7 @@ import {
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
   type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
 } from "../api/client";
+import { automationPath, type Automation, type AutomationAction } from "../api/client";
 import { pointerSize } from "../model/desk";
 import type { DeskViewConflictBody, DeskViewSavedBody } from "../api/client";
 import type { AccessCan, AccessRead, AccessRefusal, AccessWrite, Allowed } from "../views/access-model";
@@ -183,6 +184,7 @@ export class HttpSource implements Source {
   reopen = (id: string) => this.post<Item>(reopenPath(id), {});
   takeOver = (id: string) => this.post<Item>(takeOverPath(id), {});
   handBack = (id: string, head: string) => this.post<Item>(handBackPath(id), { head });
+  changeAutomation = (agent: string, id: string, action: AutomationAction) => this.post<Automation>(automationPath(agent, id, action), undefined);
   rename = (id: string, body: NewTitle) => this.post<Item>(titlePath(id), body, { client: true });
   markNoticeRead = (id: string) => this.post<Notice>(noticeReadPath(id), undefined);
   markNoticesRead = (through: string) => this.post<NoticeUnread>(NOTICES_READ_PATH, { through });

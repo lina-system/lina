@@ -13,6 +13,8 @@ import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "./synthetic-vi
 import { layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
 import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
 
+import { agentFinalOf, FINAL_LIMIT, newMessageId, type Automation, type AutomationAction } from "../api/client";
+
 export const SYNTHETIC_CORE_VERSION = "0.0.1-alpha.1+dev.0.synthetic", SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
 export const TALK_FRAME_MS = 400, AGENT_REPLY_DELTAS = ["네, 보고 있어요. ", "지금 하는 일을 ", "정리해서 바로 ", "알려 드릴게요."] as const, APP_FIRST_LINE = "[LINA app]";
 export const NODE_INVITE_CODE = "k7m2-p9x4", NODE_INVITE_S = 600, NODE_JOIN_MS = 2_500;
@@ -34,8 +36,25 @@ const TALK_REFUSED: Record<TalkRefusal, { status: number; code: string | null }>
 const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/];
 const closedItem = (row: Item) => row.state === "done" || row.state === "dropped";
 
+const AUTOMATION_AGENT = "ag-1", AUTOMATION_ID = "00000000-0000-4000-8000-0000000a0001", AUTOMATION_FIRES = 10, DAY_S = 86_400, SEOUL_MORNING_S = 23 * 3_600;
+const automationsOf = new WeakMap<Scene, Map<string, Automation[]>>();
+const nextMorning = (after: number) => (Math.floor((after - SEOUL_MORNING_S) / DAY_S) + 1) * DAY_S + SEOUL_MORNING_S;
+
+function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
+  if (!scene.agents.agents.some((e) => e.id === agent)) return undefined;
+  const lists = sceneMap(automationsOf, scene);
+  let list = lists.get(agent);
+  if (!list) {
+    const next = nextMorning(scene.now), fired = (slot: number, n: number) => ({ at: slot, missed: 0, slot, turn: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
+    lists.set(agent, (list = agent === AUTOMATION_AGENT ? [{ id: AUTOMATION_ID, kind: "routine", name: "아침 요약", when: "0 8 * * * Asia/Seoul", state: "on", next_run: next, fires: [fired(next - DAY_S, 2), fired(next - 2 * DAY_S, 1)] }] : []));
+  }
+  return list;
+}
+
 function itemsBody(rows: readonly Item[], id?: string): Routes["items"] {
   if (id === undefined) return { items: rows.filter((r) => !closedItem(r)) };
+  const scoped = agentFinalOf(id);
+  if (scoped) return { items: rows.filter((r) => closedItem(r) && !r.on_person && (r.doer ?? r.agent) === scoped).sort((a, b) => b.since - a.since).slice(0, FINAL_LIMIT) };
   if (id.startsWith("conversation:")) return { items: rows.filter((r) => r.conversation_id === id.slice("conversation:".length)) };
   return { items: rows.filter(closedItem).sort((a, b) => b.since - a.since).slice(0, Number(id.split(":")[1])) };
 }
@@ -63,6 +82,7 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     case "reports": return { reports: Object.values(scene.reports).filter((r) => r.summary.item_id === id).map(summaryOf) };
     case "desk": return DESK;
     case "notices": return noticePage(scene.notices, id);
+    case "automations": { const list = automationsFor(scene, id ?? ""); return list && { automations: list }; }
     case "previews": return { previews: offeredRuns(scene).map((run) => ({ run })) };
   }
 }
@@ -435,6 +455,19 @@ export class SyntheticSource implements Source {
     };
     this.scene.rows.push(row); this.changed(work("created", id));
     return okData(row);
+  }
+
+  async changeAutomation(agent: string, id: string, action: AutomationAction): Promise<WriteResult<Automation>> {
+    const list = automationsFor(this.scene, agent);
+    if (!list) return fail(404, `no agent ${agent}`);
+    const routine = list.find((e) => e.id === id);
+    if (!routine) return fail(404, `no routine ${id}`);
+    const now = Math.floor(nowSeconds());
+    if (action === "pause") Object.assign(routine, { state: "off", next_run: null });
+    else if (action === "resume") Object.assign(routine, { state: "on", next_run: nextMorning(now) });
+    else routine.fires = [{ at: now, missed: 0, slot: now, turn: newMessageId() }, ...routine.fires].slice(0, AUTOMATION_FIRES);
+    this.changed(work("routine", id));
+    return okData(routine);
   }
 
   async talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
