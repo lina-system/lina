@@ -346,8 +346,9 @@ async fn ask_write(
         args.options.is_empty()
             && args.recommend.is_none()
             && args.same_as.is_none()
-            && !args.different,
-        "a write is asked with approve and reject only: leave out options, recommend, same_as and different"
+            && !args.different
+            && args.assigned_agent.is_none(),
+        "a write is asked with approve and reject only: leave out options, recommend, same_as, different and assigned_agent"
     );
     let task = goal_task(tx, goal, n).await?;
     let target = write_grant::target(&asked.target).ok_or_else(|| {
@@ -394,7 +395,8 @@ async fn ask_write(
     let todo = goals::todo_open(tx, &ctx.agent, new)
         .await?
         .expect("a to-do with no once key always opens");
-    goals::todo_approval(tx, todo, &json!({"target": shown})).await?;
+    let approval = json!({"target": shown, "data": {"write": {"target": write.target, "node": asked.node.trim(), "task": n}}});
+    goals::todo_approval(tx, todo, &approval).await?;
     write_grant::ask(tx, &ctx.agent, todo.0, task.0, &write).await?;
     card_res(tx, chat, ctx.conv, todo, None).await
 }
