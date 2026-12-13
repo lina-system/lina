@@ -36,6 +36,28 @@ paths:
         '409': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '422': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '500': {$ref: '#/components/responses/StoreError'}
+  /runs/{run}/model/chat/completions:
+    post:
+      operationId: nodeModelChat
+      description: |
+        The engine's chat requests, relayed to the gateway while the claim holds the running `lina-engine` run. Send the run's claim as `Authorization: Bearer <claim>`; send no node token. The core checks the claim before it reads the body, and again every 10 seconds of a long answer, which it breaks off when the claim stops holding the run.
+        The engine sets each `Given.engine.models[]` entry's `base_url` to `<core>/api/lina/node/runs/<run>/model` and its `api_key` to the claim. The core adds its own gateway address, key and session id: it forwards no header, address or key of the request, and the gateway's key is never sent to a node.
+        The core relays only streamed requests of a model that `Given.engine.models` names, with the fields of the engine's chat requests (a field it does not know answers 422); it adds `stream_options.include_usage`. It does not record usage: the node reports each request on `/runs/{run}/usage`. A run has at most `engine.subagents.at_once + 2` requests open.
+        The gateway's 429 stays 429 with its `Retry-After`; its 400, 413 and 422 stay as they are with its message; everything else, its 401 and 403 included, answers 502.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      security: [{runClaim: []}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [model, messages, stream], properties: {model: {type: string}, messages: {type: array, minItems: 1, items: {type: object}}, stream: {type: boolean, enum: [true]}, tools: {type: array, items: {type: object}}, reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}, max_tokens: {type: integer, minimum: 0}, max_completion_tokens: {type: integer, minimum: 0}}, additionalProperties: true}}}}
+      responses:
+        '200': {description: 'The gateway''s event stream, byte for byte.', content: {text/event-stream: {schema: {type: string}}}}
+        '400': {description: 'Code invalid_model_request: the body is not a JSON object. Also the gateway''s 400.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {description: 'Code unauthorized: no bearer claim, or not a claim.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '403': {description: 'Code model_not_allowed: the model is not one of Given.engine.models.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '409': {description: 'Code stale_claim: the claim does not hold the running run; stop the run. Code model_unavailable: the goal''s agent has no model now.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '413': {description: 'The request is over 64 MiB (a plain-text answer), or the gateway took it as too long (code model_refused).', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {description: 'Code invalid_model_request: a field is not relayed, the stream is off, messages are empty, reasoning_effort is not an effort, or max_tokens is over the model''s max_output.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '429': {description: 'Code too_many_requests: the run has its most requests open. Code model_limit: the gateway''s limit, with its Retry-After.', headers: {Retry-After: {schema: {type: integer}}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {description: 'Code model_unavailable: the gateway did not answer, or refused the core.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /runs/{run}/end:
     post:
       operationId: nodeEnd
@@ -118,6 +140,8 @@ paths:
       parameters: [{name: sha256, in: path, required: true, schema: {type: string}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}}
 components:
+  securitySchemes:
+    runClaim: {type: http, scheme: bearer, description: 'The claim of the run the node holds, as the engine''s api_key. It works for this run only, and only while the claim holds the running run.'}
   responses:
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
@@ -186,6 +210,7 @@ components:
         tool: {type: string}
         brief: {type: string}
         worker: {$ref: '#/components/schemas/Worker'}
+        engine: {$ref: '#/components/schemas/Engine'}
         repo: {type: string, nullable: true}
         base: {type: string, nullable: true}
         gpu: {type: integer, nullable: true, minimum: 0}
@@ -226,6 +251,39 @@ components:
               name: {type: string}
               description: {type: string}
               prompt: {type: string}
+    Engine:
+      type: object
+      description: 'Only on a run of the tool lina-engine. Chosen by the core: the goal agent''s model and effort, the subagent models of the settings, and the subagent limits. The core hands out no address and no key; see the relay at /runs/{run}/model/chat/completions. A goal agent with no model ends the run unstarted with cause model: ...'
+      required: [models, model, effort, subagents, tool_limit]
+      properties:
+        models: {type: array, minItems: 1, items: {$ref: '#/components/schemas/EngineModel'}}
+        model: {type: string, description: 'The id of the one of models the run starts on, for example model-a.'}
+        effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}
+        subagents: {$ref: '#/components/schemas/Subagents'}
+        tool_limit: {type: integer, minimum: 0, description: 'Command timeout in seconds; 0 sets none.'}
+        resume: {type: boolean, default: false, description: 'The run goes on where an earlier claim left it (a limit wait), so its journal must be on the node; the node must not start it fresh.'}
+    EngineModel:
+      type: object
+      description: The core leaves out base_url and api_key. The node sets base_url to the relay and api_key to the claim.
+      required: [id, api, context_window, max_output, reasoning, images]
+      properties:
+        id: {type: string, description: 'For example model-a or model-b.'}
+        api: {type: string, enum: [openai-completions]}
+        base_url: {type: string}
+        api_key: {type: string}
+        context_window: {type: integer, minimum: 0}
+        max_output: {type: integer, minimum: 0}
+        reasoning: {type: boolean}
+        images: {type: boolean}
+    Subagents:
+      type: object
+      required: [depth, at_once, answers, turn_requests]
+      properties:
+        models: {type: object, default: {}, description: 'Keyed by subagent size (S, M, L).', additionalProperties: {type: object, required: [model, reasoning_effort], properties: {model: {type: string}, reasoning_effort: {type: string}}}}
+        depth: {type: integer, minimum: 0}
+        at_once: {type: integer, minimum: 0}
+        answers: {type: integer, minimum: 0}
+        turn_requests: {type: integer, minimum: 0}
     WorkerRead:
       type: object
       additionalProperties: false

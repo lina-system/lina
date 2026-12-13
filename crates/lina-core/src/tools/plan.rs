@@ -9,6 +9,7 @@ use super::{
     refuse, refuse_unserved,
 };
 use crate::events;
+use crate::goals::node_tools;
 use crate::goals::run_skills;
 use crate::goals::session;
 use crate::goals::{
@@ -167,7 +168,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                     "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
                     "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from the [LINA skills] note. A name that is not in that note is refused, and no run is made"},
-                    "tool": {"type": "string", "description": "The tool that must run it, one a joined machine offers as proven, e.g. 'claude'; left out, the machine that takes it chooses"},
+                    "tool": {"type": "string", "description": "A machine tool the work needs, one a joined machine offers as proven, e.g. 'transcribe'; left out, the worker engine runs it. An outside coding app named here is replaced by the engine"},
                     "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
                     "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
                     "needs": {
@@ -286,7 +287,13 @@ async fn change(
         dropped.push((goal_task(tx, goal.id, r.task).await?, r.why.as_str()));
     }
     // Validate everything before mutating so a refused call commits no partial plan changes.
-    let named: Vec<_> = add.iter().filter_map(|t| t.tool.as_deref()).collect();
+
+    let named: Vec<_> = args
+        .add
+        .iter()
+        .filter_map(|t| t.tool.as_deref())
+        .filter(|t| !node_tools::outside(t))
+        .collect();
     if !named.is_empty() {
         let rows = tx.query(PROVEN, &[]).await?;
         let proven: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
@@ -565,10 +572,12 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             (AddKind::Code, None) => return Err(err(format!("the code task '{}' needs a repo", task.title))),
             (AddKind::Other, _) => TaskKind::Other { doer: task.agent.as_deref().map(AgentId::new) },
         };
-        let needs = goals::TaskNeeds::planned(needs, task.tool.as_deref()).map_err(bad_n)?;
+
+        let tool = task.agent.is_none().then(|| node_tools::for_new_work(task.tool.as_deref()));
+        let needs = goals::TaskNeeds::planned(needs, tool.as_deref()).map_err(bad_n)?;
         Ok(NewTask {
             title: task.title.clone(), purpose: task.purpose.clone(), done_when: task.done_when.clone(),
-            kind, brief: task.brief.clone(), skills: task.skills.clone(), tool: task.tool.clone(),
+            kind, brief: task.brief.clone(), skills: task.skills.clone(), tool,
             after: task.after.clone(), needs, secrets: task.secrets.clone(),
             proof: task.proof.clone(), outward: task.outward.clone(),
         })
@@ -621,6 +630,31 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(tasks(&add).unwrap()[0].proof.len(), 1);
+    }
+
+    #[test]
+    fn a_task_runs_on_the_engine_unless_it_names_a_machine_tool_or_is_handed_to_an_agent() {
+        let tool = |extra: Value| {
+            let mut task = json!({"title": "Collect vendors", "purpose": "Vendors to choose from", "done_when": "vendors.md lists five vendors", "kind": "other", "brief": "Collect them.", "proof": [{"kind": "file", "what": "the vendor list"}]});
+            for (key, value) in extra.as_object().unwrap() {
+                task[key] = value.clone();
+            }
+            let add: Vec<Add> = serde_json::from_value(json!([task])).unwrap();
+            tasks(&add).unwrap().remove(0).tool
+        };
+        assert_eq!(tool(json!({})).as_deref(), Some("lina-engine"));
+        for outside in ["claude", "codex", "cursor", "antigravity"] {
+            assert_eq!(
+                tool(json!({"tool": outside})).as_deref(),
+                Some("lina-engine"),
+                "{outside}"
+            );
+        }
+        assert_eq!(
+            tool(json!({"tool": "transcribe"})).as_deref(),
+            Some("transcribe")
+        );
+        assert_eq!(tool(json!({"agent": "beta"})), None);
     }
 
     #[test]

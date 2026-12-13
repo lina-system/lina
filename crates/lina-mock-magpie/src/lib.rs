@@ -107,8 +107,18 @@ impl Magpie {
     }
 
     pub fn answering(answer: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
+        Self::answering_with_background(|_| None, answer)
+    }
+
+    /// Requests answered by `background` stay out of `answer` and the request log.
+    pub fn answering_with_background(
+        background: fn(&Request) -> Option<Reply>,
+        answer: impl FnMut(&Request) -> Reply + Send + 'static,
+    ) -> Self {
         let answer = Mutex::new(answer);
-        Self::listen(None, false, None, move |req| answer.lock().unwrap()(req))
+        Self::listen(None, false, Some(background), move |req| {
+            answer.lock().unwrap()(req)
+        })
     }
 
     pub fn keyed(key: fn(&Request) -> &'static str, replies: Vec<(&'static str, Reply)>) -> Self {

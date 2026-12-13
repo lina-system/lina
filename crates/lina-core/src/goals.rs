@@ -13,7 +13,7 @@ macro_rules! str_enum {
     };
 }
 
-pub(crate) mod activity;
+pub mod activity;
 mod acts;
 mod answers;
 mod artifact;

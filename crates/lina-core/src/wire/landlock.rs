@@ -57,7 +57,10 @@ mod linux {
         *ABI > 0
     }
 
-    pub struct Ruleset(OwnedFd);
+    pub struct Ruleset {
+        fd: OwnedFd,
+        handled: u64,
+    }
 
     fn changes() -> u64 {
         CHANGES | if *ABI >= 2 { REFER } else { 0 } | if *ABI >= 3 { TRUNCATE } else { 0 }
@@ -76,7 +79,10 @@ mod linux {
                 0,
             )
         };
-        Ok(Ruleset(owned(fd)?))
+        Ok(Ruleset {
+            fd: owned(fd)?,
+            handled,
+        })
     }
 
     pub fn ruleset(folders: &[&Path]) -> io::Result<Option<Ruleset>> {
@@ -124,11 +130,7 @@ mod linux {
 
     impl Ruleset {
         fn allow(&self, path: &Path, access: u64) -> io::Result<()> {
-            let path = CString::new(path.as_os_str().as_bytes())?;
-            // SAFETY: path is a NUL-ended string that outlives the call.
-            let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-            let parent = owned(fd.into())?;
-            self.add(&parent, access)
+            self.add(&open_path(path, 0)?, access)
         }
 
         fn add(&self, parent: &OwnedFd, access: u64) -> io::Result<()> {
@@ -140,7 +142,7 @@ mod linux {
             let added = unsafe {
                 libc::syscall(
                     libc::SYS_landlock_add_rule,
-                    self.0.as_raw_fd(),
+                    self.fd.as_raw_fd(),
                     RULE_PATH_BENEATH,
                     &raw const attr,
                     0,
@@ -149,9 +151,40 @@ mod linux {
             checked(added)
         }
 
+        /// Allow writes to the one existing path the person allowed this run (lina#403): a file takes only the rights
+        /// a file has, a folder takes all. `path` must be canonical. The rule is made on the descriptor opened here,
+        /// never on a link: the last part may not be one, and the descriptor must still be at `path`.
+        pub fn allow_target(&self, path: &Path) -> io::Result<()> {
+            let target = open_path(path, libc::O_NOFOLLOW)?;
+            let at = std::fs::read_link(format!("/proc/self/fd/{}", target.as_raw_fd()))?;
+            if at != path {
+                return Err(io::Error::other(format!(
+                    "the allowed path {} is not where it was checked",
+                    path.display()
+                )));
+            }
+            // SAFETY: fstat fills the zeroed struct it is given.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            checked(unsafe { libc::fstat(target.as_raw_fd(), &raw mut st) }.into())?;
+            let access = match st.st_mode & libc::S_IFMT {
+                libc::S_IFDIR => self.handled,
+                libc::S_IFREG => self.handled & (WRITE_FILE | TRUNCATE),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "the allowed path {} is not a file or a folder",
+                            path.display()
+                        ),
+                    ));
+                }
+            };
+            self.add(&target, access)
+        }
+
         /// Child fd and `pre_exec` closure clearing `CLOEXEC` (kernel returns ruleset descriptors closed on exec).
         pub fn inherited(&self) -> (i32, impl FnMut() -> io::Result<()> + Send + Sync + 'static) {
-            let fd = self.0.as_raw_fd();
+            let fd = self.fd.as_raw_fd();
             // SAFETY: one fcntl on an integer, which may run after fork.
             (fd, move || {
                 checked(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }.into())
@@ -163,7 +196,7 @@ mod linux {
             // SAFETY: plain syscalls on integers; Landlock needs no_new_privs without CAP_SYS_ADMIN.
             checked(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) }.into())?;
             checked(unsafe {
-                libc::syscall(libc::SYS_landlock_restrict_self, self.0.as_raw_fd(), 0)
+                libc::syscall(libc::SYS_landlock_restrict_self, self.fd.as_raw_fd(), 0)
             })
         }
 
@@ -175,6 +208,13 @@ mod linux {
             self.add(&owned(fd.into())?, READ)?;
             self.restrict()
         }
+    }
+
+    fn open_path(path: &Path, flags: libc::c_int) -> io::Result<OwnedFd> {
+        let path = CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: path is a NUL-ended string that outlives the call.
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC | flags) };
+        owned(fd.into())
     }
 
     fn owned(fd: libc::c_long) -> io::Result<OwnedFd> {
@@ -207,6 +247,7 @@ mod other {
         pub fn restrict(&self) -> io::Result<()> { match *self {} }
         pub fn restrict_with_own_proc(&self) -> io::Result<()> { match *self {} }
         pub fn inherited(&self) -> (i32, fn() -> io::Result<()>) { match *self {} }
+        pub fn allow_target(&self, _: &Path) -> io::Result<()> { match *self {} }
     }
     pub fn ruleset(_: &[&Path]) -> io::Result<Option<Ruleset>> { Ok(None) }
     pub fn sealed(_: &[&Path], _: &[&Path]) -> io::Result<Option<Ruleset>> { Ok(None) }

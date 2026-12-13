@@ -348,15 +348,21 @@ async fn secret_masking_in_outputs_files_and_subagents() {
             rs! { says("Hi."), bash("call_write", &cmd), says("Written.") },
         )));
         let q = Arc::clone(&script);
-        let m = Magpie::answering(move |_| q.lock().unwrap().pop_front().expect("reply"));
+        let m = Magpie::answering_with_background(source_facts, move |_| {
+            q.lock().unwrap().pop_front().expect("reply")
+        });
         let core = answered_with(&db, &m, 3, SECRET).await;
         let file = written(&core.home, "token.txt").await;
         let rd = rcall!("call_read", read {"path": file.display().to_string()});
         script.lock().unwrap().extend([rd, says("Read.")]);
         say(&core, "Read the token file.").await;
         settled(&db, &m, 5).await;
+        until("the read file extracted as a source", || async {
+            let jobs = "memory.extraction_jobs WHERE kind = 'source' AND outcome = 'done'";
+            (db_cnt(&db, jobs).await > 0).then_some(())
+        })
+        .await;
         has! { &result(&m, "call_read"); MASK };
-        assert!(db_cnt(&db, "memory.sources").await > 0);
         fs::remove_file(&file).unwrap();
         held_nowhere(&db, &m, &core).await;
     }

@@ -26,25 +26,31 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(
+    pub fn start(program: &Path, root: &Path, open: Open, start: Start<'_>) -> io::Result<Self> {
+        Self::start_with_env(program, root, open, start, Vec::new(), None)
+    }
+
+    pub fn start_with_env(
         program: &Path,
         root: &Path,
         mut open: Open,
         start: Start<'_>,
+        variables: Vec<(&'static str, String)>,
+        tmp: Option<&Path>,
     ) -> io::Result<Self> {
         let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
         let dir = root.join(run.to_string());
         if matches!(start, Start::First(_)) {
             fs::DirBuilder::new().mode(0o700).create(&dir)?;
             fs::create_dir(dir.join("home"))?;
-            fs::create_dir(dir.join("tmp"))?;
+            if tmp.is_none() {
+                fs::create_dir(dir.join("tmp"))?;
+            }
         }
-        let launch = Launch::worker(
-            program.into(),
-            root.join("work"),
-            dir.join("home"),
-            dir.join("tmp"),
-        );
+        let tmp_dir = tmp.map_or_else(|| dir.join("tmp"), Path::to_path_buf);
+        let mut launch =
+            Launch::worker(program.into(), root.join("work"), dir.join("home"), tmp_dir);
+        launch.variables = variables;
         let hidden = open
             .env
             .0

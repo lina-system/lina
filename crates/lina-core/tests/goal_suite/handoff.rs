@@ -26,8 +26,17 @@ fn asked_of(m: &Magpie, of: &str) -> Vec<Request> {
         .filter(|r| session(r) == of)
         .collect()
 }
+fn part() -> Value {
+    json!({"title": PART, "purpose": "Find five chair vendors", "done_when": "vendors.md lists five vendors", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Find five chair vendors."})
+}
 fn handing(agent: &str) -> Value {
-    json!({"add": [{"title": PART, "purpose": "Find five chair vendors", "done_when": "vendors.md lists five vendors", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Find five chair vendors.", "agent": agent}]})
+    let mut part = part();
+    part["agent"] = json!(agent);
+    json!({"add": [part]})
+}
+/// The last agent of a chain plans the part itself: a goal with no task reads running, and the core wakes it again.
+fn doing_it() -> Reply {
+    call("plan", json!({"add": [part()]}))
 }
 async fn settled_agent(s: &Store, agent: &str) -> bool {
     let q = "SELECT NOT EXISTS (SELECT FROM talk.turns WHERE state IN ('queued', 'running'))";
@@ -64,7 +73,7 @@ async fn start_chain(
 
 #[tokio::test]
 async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() {
-    let own = json!({"add": [{"title": "Read the vendor sites", "purpose": "Read what the vendors publish", "done_when": r#"{"nonempty_files":["vendors.md"]}"#, "proof": [{"kind": "file", "what": "vendors.md"}], "kind": "other", "brief": "Write vendors.md.", "tool": "claude"}]});
+    let own = json!({"add": [{"title": "Read the vendor sites", "purpose": "Read what the vendors publish", "done_when": r#"{"nonempty_files":["vendors.md"]}"#, "proof": [{"kind": "file", "what": "vendors.md"}], "kind": "other", "brief": "Write vendors.md."}]});
     let (beta_plan, gate) = held("plan", own);
     let line = "Five vendors are in vendors.md.";
     let res = "result: done\nstands: Five vendors are listed.\nnext: Pick one.\nartifacts: vendors.md\n\nSee the file.";
@@ -80,7 +89,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     ];
     let (_db, s, m, core) = start_handoff("handoff_done", replies).await;
     let (_, token) = invite_join(&s, "box").await;
-    let runner = Runner::new(&core, &token);
+    let runner = Runner::engine(&core, &token);
     assert!(runner.poll().await.is_none());
 
     let woken = async || {
@@ -144,7 +153,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     let rsql = "SELECT concat_ws(' ', r.tool, r.state, r.verified_by) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.agent = 'beta'";
     assert_eq!(
         scol1::<String>(&s, "beta", rsql, &[]).await,
-        ["claude proven core"]
+        ["lina-engine proven core"]
     );
     let d_alpha = content(&asked_of(&m, "alpha")[2].body["messages"][1]);
     let w0 = format!("[done] done when: vendors.md lists five vendors; handed to beta: {line}");
@@ -270,6 +279,13 @@ async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
     assert_eq!(scol1::<String>(&s, "beta", rsql, &[]).await, ["cancelled"]);
 }
 
+/// No agent of the chain is woken again once every scripted turn has ended.
+async fn rests(m: &Magpie, scripted: usize) {
+    passes().await;
+    let asked = m.requests().iter().filter(|r| session(r) != "app").count();
+    assert_eq!(asked, scripted, "an agent of the chain was woken again");
+}
+
 const COUNT_GOALS: &str = "SELECT count(*) FROM goals.goals";
 const COUNT_TASKS: &str = "SELECT count(*) FROM goals.tasks";
 
@@ -282,12 +298,14 @@ async fn a_part_cannot_go_back_up_the_chain_it_came_down() {
         ("beta", text("I handed it on to gamma.")),
         ("gamma", call("plan", handing("beta"))),
         ("gamma", call("plan", handing("alpha"))),
+        ("gamma", doing_it()),
         ("gamma", text("I will do it myself.")),
     ];
     let agents = ["alpha", "beta", "gamma"];
+    let scripted = replies.len();
     let (_db, s, m, _core) = start_chain("handoff_back_up", &agents, replies).await;
 
-    let ended = async || asked_of(&m, "gamma").len() == 3 && settled_agent(&s, "gamma").await;
+    let ended = async || asked_of(&m, "gamma").len() == 4 && settled_agent(&s, "gamma").await;
     until("gamma's plan turns did not end", ended).await;
     let results = tool_results(&asked_of(&m, "gamma")[2]);
     let back = |a: &str| {
@@ -298,7 +316,8 @@ async fn a_part_cannot_go_back_up_the_chain_it_came_down() {
     let exp = ["beta", "alpha"].map(|a| json!({"error": back(a)}));
     assert_eq!(results, exp);
     assert_eq!(sq1::<i64>(&s, "alpha", COUNT_GOALS, &[]).await, 3);
-    assert_eq!(sq1::<i64>(&s, "alpha", COUNT_TASKS, &[]).await, 2);
+    assert_eq!(sq1::<i64>(&s, "alpha", COUNT_TASKS, &[]).await, 3);
+    rests(&m, scripted).await;
 }
 
 #[tokio::test]
@@ -311,12 +330,14 @@ async fn a_chain_goes_three_hand_offs_deep_and_no_further() {
         ("gamma", call("plan", handing("delta"))),
         ("gamma", text("I handed it on to delta.")),
         ("delta", call("plan", handing("epsilon"))),
+        ("delta", doing_it()),
         ("delta", text("I will do it myself.")),
     ];
     let agents = ["alpha", "beta", "gamma", "delta", "epsilon"];
+    let scripted = replies.len();
     let (_db, s, m, _core) = start_chain("handoff_deep", &agents, replies).await;
 
-    let ended = async || asked_of(&m, "delta").len() == 2 && settled_agent(&s, "delta").await;
+    let ended = async || asked_of(&m, "delta").len() == 3 && settled_agent(&s, "delta").await;
     until("delta's plan turn did not end", ended).await;
     let exp = json!({"error": "this goal is already 3 hand-offs down from the first goal, and a chain goes at most 3: plan the part with no agent"});
     assert_eq!(tool_results(&asked_of(&m, "delta")[1]), [exp]);
@@ -325,7 +346,8 @@ async fn a_chain_goes_three_hand_offs_deep_and_no_further() {
         assert_eq!(results[0]["tasks"][0]["n"], 1, "{hand}: {results:?}");
     }
     assert_eq!(sq1::<i64>(&s, "alpha", COUNT_GOALS, &[]).await, 4);
-    assert_eq!(sq1::<i64>(&s, "alpha", COUNT_TASKS, &[]).await, 3);
+    assert_eq!(sq1::<i64>(&s, "alpha", COUNT_TASKS, &[]).await, 4);
     let e_sql = "SELECT count(*) FROM goals.goals WHERE agent = 'epsilon'";
     assert_eq!(sq1::<i64>(&s, "alpha", e_sql, &[]).await, 0);
+    rests(&m, scripted).await;
 }

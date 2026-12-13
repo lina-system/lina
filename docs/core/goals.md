@@ -280,7 +280,9 @@ The host tool that lets a run declare an act, and the progress file, are tracked
 
 ## Runs at a usage limit
 
-When a worker hits a quota or rate limit, the [node](nodes.md#current-worker-tools-confinement-leases-and-files) reports the reset time as `limit_until`. If the tool gives no reset time, the node uses one hour from the report. An authentication error takes precedence over a rate limit in the same message.
+New plan tasks for code, research, reports and browser work use [the worker engine](nodes.md#worker-engine-protocol). Explicit machine tools such as `transcribe` keep their own requirements. A worker waits for a node that proved the engine and meets the task's requirements. A previous task queued on a specific coding app keeps that choice.
+
+When a worker hits a quota or rate limit, the [node](nodes.md#current-worker-tools-confinement-leases-and-files) reports the reset time as `limit_until`. If the tool gives no reset time, the node uses one hour from the report. An authentication error takes precedence over a rate limit in the same message. On reclaim the engine needs the saved work folder and journal. It replays the session lines and retries the unfinished request. If the journal is missing, the node refuses to start the task from scratch.
 
 - **Wait.** The core queues the same run until `not_before` reaches the reset time. It keeps the attempt number, brief and task requirements. The old claim expires, so a duplicate report receives `409 stale_claim` and adds no wait.
 - **Resume.** At the reset time the original node can reclaim the run and use its folder. After five minutes another suitable node can claim it. Either node gets the brief written again with the person's current answers ([The person's answers and the runs they reach](#the-persons-answers-and-the-runs-they-reach)). The core clears the reset time on claim. If the skills folder version changes, the run stops as `unverified` and reports the change.

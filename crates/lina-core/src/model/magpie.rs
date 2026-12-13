@@ -70,6 +70,12 @@ pub(crate) const TOO_LONG: [&str; 5] = [
     "too many tokens",
 ];
 
+pub struct Refused {
+    pub status: u16,
+    pub retry_after: Option<HeaderValue>,
+    pub message: String,
+}
+
 /// Magpie's OpenAI-compatible chat completions client, streamed.
 pub struct Magpie {
     http: Client,
@@ -259,15 +265,66 @@ impl Magpie {
         reasoning: bool,
     ) -> crate::wire::frame::Model {
         crate::wire::frame::Model {
-            id: model.to_owned(),
-            api: "openai-completions".to_owned(),
             base_url: self.below("").to_string(),
             api_key: Some(self.key.clone()),
+            ..self.worker_model(model, context_window, reasoning)
+        }
+    }
+
+    /// The route below a node's API where the core relays a run's chat requests (docs/api/platform-node.yaml). The node sets
+    /// each model's `base_url` to this route's prefix, `/runs/{run}/model`.
+    pub const RELAY_ROUTE: &'static str = "/runs/{run}/model/chat/completions";
+
+    /// A model as a node's engine takes it, with no address and no key: the node points it at the core's relay.
+    pub fn worker_model(
+        &self,
+        model: &str,
+        context_window: u64,
+        reasoning: bool,
+    ) -> crate::wire::frame::Model {
+        crate::wire::frame::Model {
+            id: model.to_owned(),
+            api: "openai-completions".to_owned(),
+            base_url: String::new(),
+            api_key: None,
             context_window,
             max_output: ENGINE_MAX_OUTPUT,
             reasoning,
             images: !self.refused().contains(model),
         }
+    }
+
+    pub async fn relay(&self, body: Vec<u8>, session: &str) -> Result<Response, Refused> {
+        let session = session_header(session).map_err(|_| Refused {
+            status: 500,
+            retry_after: None,
+            message: "the session id is not a valid header value".to_owned(),
+        })?;
+        let mut response = self
+            .http
+            .post(self.endpoint.clone())
+            .header(AUTHORIZATION, self.authorization.clone())
+            .header("session-id", session)
+            .header(CONTENT_TYPE, "application/json")
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .body(body)
+            .send()
+            .await
+            .map_err(|error| Refused {
+                status: 502,
+                retry_after: None,
+                message: transport(&error, &self.key),
+            })?;
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        let retry_after = response.headers().get(RETRY_AFTER).cloned();
+        let (status, _, message) = http_error(&mut response, &self.key).await;
+        Err(Refused {
+            status,
+            retry_after,
+            message,
+        })
     }
 
     pub(crate) fn refuse(&self, model: &str) {

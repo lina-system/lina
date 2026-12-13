@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 
 use axum::Router;
 use axum::http::{StatusCode, header};
@@ -20,10 +20,19 @@ async fn check_kept(work: &Path, kept: &[PathBuf], spec: Value) -> Reading {
     observe(work, kept, &condition).await
 }
 
+// A writable fd opened in this multi-threaded process can be inherited by another
+// test's fork, and Linux then rejects execve of this script with ETXTBSY.
 fn script(dir: &Path, name: &str, body: &str) {
     let path = dir.join(name);
-    write(&path, body);
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+        .arg(&path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), body.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
 }
 
 fn unsealed() -> bool {
@@ -97,12 +106,11 @@ async fn checks_refuse_a_linked_work_folder_and_cannot_write_outside_work() {
 async fn a_child_holding_stdout_is_killed_on_timeout_and_excess_output() {
     let work = TempDir::new("check-group");
     for (last, seconds) in [("exit 0", 1), ("exec yes", 30)] {
-        let script = work.path().join("probe");
-        write(
-            &script,
-            format!("#!/bin/sh\nsleep 30 &\necho $! > child\n{last}\n"),
+        script(
+            work.path(),
+            "probe",
+            &format!("#!/bin/sh\nsleep 30 &\necho $! > child\n{last}\n"),
         );
-        fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
         let spec = json!({"command": {"argv": ["./probe"], "timeout_secs": seconds}});
         let reading = timeout(Duration::from_secs(5), check(work.path(), spec))
             .await

@@ -32,7 +32,38 @@ use crate::process::kill_trees;
 const DRAIN: Duration = Duration::from_secs(1);
 /// Strip store URLs, vault creds, and API keys from the engine's environment.
 const INHERITED: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
-const WORKER_PATH: &str = "/usr/bin:/bin";
+fn confine_engine(cmd: &mut Command, launch: &Launch, grant: Option<&Path>) -> io::Result<()> {
+    let folders: Vec<&Path> = [&launch.dir, &launch.home]
+        .into_iter()
+        .chain(&launch.tmp)
+        .map(PathBuf::as_path)
+        .collect();
+    if let Some(outer) = landlock::ruleset(&folders)? {
+        if let Some(target) = grant {
+            outer.allow_target(target)?;
+        }
+        // SAFETY: restrict uses only allocation-free syscalls between fork and exec.
+        unsafe { cmd.pre_exec(move || outer.restrict()) };
+    } else if !cfg!(target_os = "macos") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this machine cannot confine a worker run",
+        ));
+    }
+    Ok(())
+}
+
+pub const HELLO_LIMIT: Duration = Duration::from_secs(60);
+
+pub fn isolate(cmd: &mut Command, home: &Path) {
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("LINA_ENGINE_HOME", home)
+        .env("LINA_ENGINE_NATIVES_DIR", home.join("natives"))
+        .env("PATH", WORKER_PATH);
+}
+
+pub const WORKER_PATH: &str = "/usr/bin:/bin";
 const TAIL: usize = 4 << 10;
 
 #[derive(Default)]
@@ -72,7 +103,9 @@ pub struct Launch {
     pub home: PathBuf,
     pub tmp: Option<PathBuf>,
     worker: bool,
-    /// Confine engine commands to `tmp` and `/dev/null` via Landlock; engine writes remain unrestricted.
+    pub(super) variables: Vec<(&'static str, String)>,
+    /// Confine engine commands to `tmp` and `/dev/null` via Landlock. A worker's commands are held to its work
+    /// folder, and the worker engine itself to its work, home and scratch folders (see [`start`]).
     pub held: bool,
     pub start_time: Duration,
     pub stop_time: Duration,
@@ -87,8 +120,9 @@ impl Launch {
             home,
             tmp: None,
             worker: false,
+            variables: Vec::new(),
             held: false,
-            start_time: Duration::from_secs(60),
+            start_time: HELLO_LIMIT,
             stop_time: Duration::from_secs(5),
         }
     }
@@ -181,26 +215,31 @@ pub fn start(
     lines: Vec<String>,
     launch: Launch,
 ) -> io::Result<(Handle, mpsc::UnboundedReceiver<Report>)> {
-    let mut cmd = Command::new(&launch.program);
+    let grant = open
+        .write
+        .as_deref()
+        .map(|path| granted(path, &launch))
+        .transpose()?;
+    let mut cmd = command(&launch, grant.as_deref())?;
     cmd.args(&launch.args)
         .current_dir(&launch.dir)
-        .env_clear()
-        .env("LINA_ENGINE_HOME", &launch.home)
-        // Engine unpacks its native add-on into $HOME unless LINA_ENGINE_NATIVES_DIR is set.
-        .env("LINA_ENGINE_NATIVES_DIR", launch.home.join("natives"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
     if launch.worker {
-        cmd.env("HOME", &launch.home).env("PATH", WORKER_PATH);
+        isolate(&mut cmd, &launch.home);
+        cmd.envs(launch.variables.iter().map(|(key, value)| (*key, value)));
     } else {
-        cmd.envs(
-            INHERITED
-                .iter()
-                .filter_map(|k| Some((k, std::env::var_os(k)?))),
-        );
+        cmd.env_clear()
+            .env("LINA_ENGINE_HOME", &launch.home)
+            .env("LINA_ENGINE_NATIVES_DIR", launch.home.join("natives"))
+            .envs(
+                INHERITED
+                    .iter()
+                    .filter_map(|k| Some((k, std::env::var_os(k)?))),
+            );
     }
     if let Some(tmp) = &launch.tmp {
         cmd.env("TMPDIR", tmp);
@@ -211,7 +250,16 @@ pub fn start(
     {
         let root = if launch.worker { &launch.dir } else { tmp };
         let rs = landlock::ruleset(&[root.as_path()])?;
+        if rs.is_none() && launch.worker && !cfg!(target_os = "macos") {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this machine cannot confine a worker run",
+            ));
+        }
         if let Some(r) = &rs {
+            if let Some(target) = &grant {
+                r.allow_target(target)?;
+            }
             let (fd, inherit) = r.inherited();
             cmd.env("LINA_LANDLOCK_FD", fd.to_string())
                 .env("LINA_WRITE_ROOT", root);
@@ -222,6 +270,9 @@ pub fn start(
     } else {
         None
     };
+    if launch.worker {
+        confine_engine(&mut cmd, &launch, grant.as_deref())?;
+    }
     // Spawn under RUNNING lock so shutdown kills this engine or rejects the start.
     let (mut child, group) = {
         let mut r = running();
@@ -264,6 +315,99 @@ pub fn start(
         },
         heard,
     ))
+}
+
+/// The one path the person allowed this run to write (lina#403, `open.write`), from the core only: never from the
+/// environment, and no engine frame widens it. It must be an absolute, normal path below the root, and only a worker,
+/// which is held, takes one. Whether it exists as the same path is checked where it is applied: Landlock's rule, or
+/// [`sandboxed`], whose profile needs the real paths.
+fn granted(path: &str, launch: &Launch) -> io::Result<PathBuf> {
+    // Raw segments, not `components()`: that drops an inner `.`, so "/srv/./out" would read as "/srv/out".
+    let plain =
+        path.len() > 1 && path.starts_with('/') && !path.split('/').any(|s| s == "." || s == "..");
+    let path = PathBuf::from(path);
+    if !plain || !launch.worker || !launch.held || launch.tmp.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a path to write is for a held worker run, and must be absolute and have no . or .. part",
+        ));
+    }
+    Ok(path)
+}
+
+#[cfg(target_os = "macos")]
+fn command(launch: &Launch, grant: Option<&Path>) -> io::Result<Command> {
+    if launch.worker {
+        sandboxed(launch, grant)
+    } else {
+        Ok(Command::new(&launch.program))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn command(launch: &Launch, _: Option<&Path>) -> io::Result<Command> {
+    Ok(Command::new(&launch.program))
+}
+
+/// Where macOS has no Landlock, every worker engine runs under `sandbox-exec`, which lets it and its commands write
+/// only in its home, its scratch folder, its work folder, the terminals and the one granted path, if any. It fails
+/// closed: a worker that cannot be put under it does not start.
+#[cfg(target_os = "macos")]
+fn sandboxed(launch: &Launch, target: Option<&Path>) -> io::Result<Command> {
+    let real = |path: &Path| std::fs::canonicalize(path);
+    let tmp = launch
+        .tmp
+        .as_deref()
+        .ok_or_else(|| io::Error::other("no scratch folder"))?;
+    let folders = [real(&launch.home)?, real(tmp)?, real(&launch.dir)?];
+    let granted = match target {
+        Some(target) if real(target)? == target => Some((target, target.is_dir())),
+        Some(target) => {
+            return Err(io::Error::other(format!(
+                "the allowed path {} is not where it was checked",
+                target.display()
+            )));
+        }
+        None => None,
+    };
+    let sandbox = Path::new("/usr/bin/sandbox-exec");
+    if !sandbox.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this machine has no sandbox-exec to hold the run",
+        ));
+    }
+    let mut cmd = Command::new(sandbox);
+    cmd.arg("-p")
+        .arg(profile(&folders, granted))
+        .arg(&launch.program);
+    Ok(cmd)
+}
+
+/// A `sandbox-exec` profile denying every write but those to `folders`, to `granted` (a path and whether it is a
+/// folder, or else one file) and to the terminals.
+#[cfg(any(target_os = "macos", test))]
+fn profile(folders: &[PathBuf], granted: Option<(&Path, bool)>) -> String {
+    let quoted = |p: &str| format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""));
+    let mut kept: Vec<String> = folders
+        .iter()
+        .map(|d| format!("(require-not (subpath {}))", quoted(&d.to_string_lossy())))
+        .collect();
+    if let Some((path, is_dir)) = granted {
+        let kind = if is_dir { "subpath" } else { "literal" };
+        kept.push(format!(
+            "(require-not ({kind} {}))",
+            quoted(&path.to_string_lossy())
+        ));
+    }
+    for dev in ["/dev/null", "/dev/tty", "/dev/ptmx"] {
+        kept.push(format!("(require-not (literal {}))", quoted(dev)));
+    }
+    kept.push(r##"(require-not (regex #"^/dev/ttys[0-9]+$"))"##.to_owned());
+    format!(
+        "(version 1)\n(allow default)\n(deny file-write* (require-all {}))\n",
+        kept.join(" ")
+    )
 }
 
 fn redacted_tail(tail: &[u8]) -> String {
@@ -513,6 +657,29 @@ mod tests {
         assert!(!lines.next().await.unwrap());
     }
 
+    #[test]
+    fn a_granted_path_is_plain_and_only_a_held_worker_takes_one() {
+        let worker = Launch::worker("e".into(), "/w".into(), "/h".into(), "/t".into());
+        let plain = Launch::new("e".into(), "/w".into(), "/h".into());
+        assert_eq!(granted("/srv/out.txt", &worker).unwrap(), Path::new("/srv/out.txt"));
+        for bad in ["", "/", "out.txt", "/srv/../etc", "/srv/./out", "./out"] {
+            assert!(granted(bad, &worker).is_err(), "{bad}");
+        }
+        assert!(granted("/srv/out.txt", &plain).is_err());
+    }
+
+    #[test]
+    fn the_sandbox_profile_names_the_folders_the_grant_and_the_terminals() {
+        let folders = [PathBuf::from("/h"), PathBuf::from("/t"), PathBuf::from("/w")];
+        let file = profile(&folders, Some((Path::new("/srv/a\"b.txt"), false)));
+        assert!(file.starts_with("(version 1)\n(allow default)\n(deny file-write* (require-all "));
+        for rule in ["(subpath \"/h\")", "(subpath \"/t\")", "(subpath \"/w\")", "(literal \"/srv/a\\\"b.txt\")", "(literal \"/dev/null\")"] {
+            assert!(file.contains(rule), "{rule}");
+        }
+        assert!(profile(&folders, Some((Path::new("/srv/d"), true))).contains("(require-not (subpath \"/srv/d\"))"));
+        assert!(!profile(&folders, None).contains("/srv"));
+    }
+
     struct Cleanup { dir: PathBuf, pids: Vec<i32> }
 
     impl Drop for Cleanup {
@@ -564,7 +731,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), ended_lines: 0, round_limit: None,
-            subagents: crate::talk::subagent::LIMITS, agents: vec![],
+            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
@@ -592,7 +759,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), ended_lines: 0, round_limit: None,
-            subagents: crate::talk::subagent::LIMITS, agents: vec![],
+            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();

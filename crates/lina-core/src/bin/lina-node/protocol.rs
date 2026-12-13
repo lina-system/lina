@@ -9,6 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
+use lina_core::goals::activity::Line;
 use lina_core::goals::check::{Request, Submission};
 use lina_core::large_files::{POINTER_LIMIT, Sha256, transfer_address};
 use lina_core::nodes::{Facts, Failure};
@@ -79,6 +80,12 @@ pub struct Noted {
 
 #[derive(Deserialize)]
 pub struct Given {
+    /// The last activity sequence number the core has for the run; the next row is one more.
+    #[serde(default)]
+    pub activity_after: i64,
+    #[serde(default)]
+    pub activity_usage: BTreeMap<String, u64>,
+    pub engine: Option<lina_core::goals::worker::Engine>,
     pub run: Uuid,
     pub claim: Uuid,
     pub task: Uuid,
@@ -202,6 +209,14 @@ pub enum CallError {
     Address(#[from] url::ParseError),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Posted {
+    /// 204: the core has the rows (a resent row it already has counts).
+    Taken,
+    /// 409 `stale_claim`: the run is no longer this node's.
+    Stale,
+}
+
 impl CallError {
     pub fn away(&self) -> bool {
         match self {
@@ -322,6 +337,23 @@ impl Core {
             .timeout(POLL_TIMEOUT)
             .json(&body);
         Ok(check_status(req, false).await?.json().await?)
+    }
+
+    /// Posts activity rows, oldest first. The same rows may be posted again until the core takes them.
+    pub async fn activity(&self, held: Held, lines: &[Line]) -> Result<Posted, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/activity", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim": held.claim, "lines": lines}));
+        match req.send().await?.status() {
+            StatusCode::NO_CONTENT => Ok(Posted::Taken),
+            StatusCode::CONFLICT => Ok(Posted::Stale),
+            status => Err(CallError::Status(status)),
+        }
+    }
+
+    pub fn model_url(&self, run: Uuid) -> String {
+        format!("{}/runs/{run}/model", self.base)
     }
 
     pub async fn worker_read(
