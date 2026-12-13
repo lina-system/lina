@@ -40,7 +40,7 @@ One installation cleaned up its machines by hand over one day ([#1018](https://g
 
 | Role | What it is for | What LINA runs there | Node mode | Must not be there |
 | --- | --- | --- | --- | --- |
-| **User computer** | The computer the person works on | The owner client, the helper, local model access. Worker runs only while the person is away, if the person allows it. | Whole device, idle only | Services other machines depend on |
+| **User computer** | The computer the person works on | The owner client, the helper, local model access. No worker runs: a daily device never runs `lina-node` ([ARCHITECTURE.md](../../ARCHITECTURE.md#device-and-execution-boundaries)). | Not a node | Services other machines depend on, `lina-node` |
 | **Linux build server** | Development, builds and tests | LINA Worker runs: agents, builds, tests, each in a slot | Container slots | State outside slots: databases, services or files left by finished runs |
 | **Mac build machine** | Work that needs Apple platforms: building, signing, simulators | LINA Worker runs on the host | Whole device | The same, and the person's personal accounts |
 | **GPU server** | Accelerator work, and build work if it has room | GPU runs in GPU slots, plus Linux build runs | Container slots | The same as a Linux build server |
@@ -54,13 +54,13 @@ Precedence, highest first: **main core**, **user computer**, **GPU server**, **L
 
 1. Reserve the operating system and the node daemon.
 2. Main core: reserve what the services use (see [The main core](#the-main-core)).
-3. User computer: the person's use comes first. Worker runs wait while the person is active and drain when the person returns.
+3. User computer: the person's use comes first. It combines only with the main core. There, the node colocated with the server takes build runs from the core's share, and they wait while the person is active.
 4. GPU server: reserve each GPU slot's host share (see [GPU and build on one machine](#gpu-and-build-on-one-machine)).
 5. Build roles: slots from what is left.
 
-Where two roles' items conflict, the higher role wins. A Mac that is both the user computer and a Mac build machine keeps the person's accounts, and its runs keep away from them.
+Where two roles' items conflict, the higher role wins. The user computer role does not combine with a build role or the GPU server role, because a daily device never runs `lina-node`.
 
-A laptop that holds the main core and the user computer roles runs the core and serves its person. It takes worker runs only while the person is away, and only from what the core leaves.
+A laptop that holds the main core and the user computer roles runs the core and serves its person. Its build runs come from the node colocated with the server, only from what the core leaves, and only while the person is away.
 
 ### Add-ons
 
@@ -151,7 +151,7 @@ Each role's baseline is a declarative list. Each item has an `id`, a `why`, a st
 
 | Role | Required | Forbidden |
 | --- | --- | --- |
-| Common | Supported OS, time sync, outbound reach to the core, `lina-node` polling (except a user computer that takes no runs), inbound ports closed unless declared, free disk above the floor | Secrets readable by runs (slots start with an empty home) |
+| Common | Supported OS, time sync, outbound reach to the core, `lina-node` polling, checked after join (not on a user computer, which is not a node), inbound ports closed unless declared, free disk above the floor | Secrets readable by runs (slots start with an empty home) |
 | User computer | Owner client, helper with its OS permissions, local model access | Services other machines depend on |
 | Linux build server | Container runtime, slot images built from the repository's slot definitions, a work volume separate from the OS disk for caches and build folders | Databases, services or files left by finished runs, outside slots; toolchains installed on the host for runs |
 | Mac build machine | Pinned Xcode and command line tools, simulator runtimes, a signing identity usable without a dialog, no sleep while plugged in, a package list file applied | The person's personal accounts, state left by finished runs |
@@ -160,7 +160,7 @@ Each role's baseline is a declarative list. Each item has an `id`, a `why`, a st
 
 ### Three outputs from one list
 
-- **Install path.** For Linux, `lina-core machine prepare` renders an unattended install file (autoinstall or cloud-init user data) from the role's baseline: packages, user, disk layout with the work volume, and a first boot that runs `lina-node conform` and then `lina-node join` with a single-use code. For a Mac, it renders a package list file and a setup script that applies it.
+- **Install path.** For Linux, `lina-core machine prepare` renders an unattended install file (autoinstall or cloud-init user data) from the role's baseline: packages, user, disk layout with the work volume, and a first boot that runs `lina-node conform --before-join` (every check that needs no joined node), then `lina-node join` with a single-use code, then the full `lina-node conform`. For a Mac, it renders a package list file and a setup script that applies it.
 - **Conformance check list.** Every `check` of the role, run by `lina-node conform`. It prints one line per item, pass or fail, and exits non-zero on any failure, in the manner of goss or InSpec. The upkeep pass runs the same list.
 - **Manual.** The page for a role is generated from the list and the install path. Nobody edits it by hand.
 
@@ -199,7 +199,7 @@ LINA Worker runs have a larger gap. `lina-node` starts the coding tool on the ho
 | Step | Command | Done when |
 | --- | --- | --- |
 | Prepare | `lina-core machine prepare <name> --role <role>...` | The install file or package list exists, and the roster has the machine as `preparing`. |
-| Conform | `lina-node conform` on the machine | Every check of its roles passes. |
+| Conform | `lina-node conform --before-join` on the machine | Every check that needs no joined node passes. The full `lina-node conform` runs after Join. |
 | Join | `lina-node join <url> <code>` | The node polls, the preset is computed, and the owner confirmed it. |
 | Drain | `lina-core node drain <name>` | No run is placed there, and running work finished or moved. |
 | Retire | `lina-core node remove <name>` | The node and its token are gone ([#1019](https://github.com/lina-system/lina/issues/1019)), the machine is out of every rendered place, and its data is kept as the backup rule says. |
@@ -217,7 +217,7 @@ Each roster fact that another system needs has a renderer and a checker. The che
 ## The upkeep pass
 
 1. Read the roster and each machine's role baselines.
-2. Run each machine's conformance list. A machine without a build role joins as a node that takes no runs. A device that cannot run `lina-node` is read by a declared read-only check from another machine.
+2. Run each machine's conformance list. A main core without build runs joins as a node that takes no runs. A user computer reports through its helper. A device that cannot run either is read by a declared read-only check from another machine.
 3. Sort each failure into a class and act on it.
 
 | Difference | Class | What happens |
@@ -264,8 +264,8 @@ Only `proven` shows as working. A change to anything the capability depends on d
 
 | Setup | Machines |
 | --- | --- |
-| One laptop | Laptop: main core + user computer. The core's services reserve first, the person comes next, and worker runs take what is left while the person is away. Originals need a copy elsewhere, for example an external disk recorded as a backup target. |
-| A Mac and a Linux box | Mac: user computer + Mac build machine. Linux box: main core + Linux build server. Build runs on the box take what the core leaves. Apple platform runs go to the Mac while the person is away. |
+| One laptop | Laptop: main core + user computer. The core's services reserve first, the person comes next, and the node colocated with the server takes build runs from what is left while the person is away. Originals need a copy elsewhere, for example an external disk recorded as a backup target. |
+| A Mac and a Linux box | Mac: user computer. Linux box: main core + Linux build server. Build runs on the box take what the core leaves. Apple platform runs need a Mac build machine, which the daily Mac cannot be, so they wait for one to join. |
 | A core-and-build server and a GPU server | Server: main core + Linux build server. GPU server: GPU server + Linux build server, with each GPU slot's host share reserved first. |
 
 ## Proof
