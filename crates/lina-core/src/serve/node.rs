@@ -1,11 +1,13 @@
 //! The node protocol (docs/api/platform-node.yaml): a node joins with its join code, polls for a run (renewing
 //! its leases), and reports each run's end under its claim. A silent node's run is held for it.
 
+mod usage;
+
 use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{DefaultBodyLimit, FromRef, FromRequestParts, Path, State};
+use axum::extract::{FromRef, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{post, put};
@@ -505,15 +507,13 @@ pub(super) fn invalid_name() -> Refusal {
     )
 }
 
-pub(super) fn routes(artifact_limit: usize) -> Router<Arc<App>> {
+pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
         .route("/runs/{run}/end", post(end))
-        .route(
-            "/runs/{run}/artifacts/{*name}",
-            put(upload).layer(DefaultBodyLimit::max(artifact_limit)),
-        )
+        .route("/runs/{run}/usage", post(usage::record))
+        .route("/runs/{run}/artifacts/{*name}", put(upload))
 }
 
 /// Authenticated via `FromRequestParts` so unauthenticated requests are rejected before reading any body.
@@ -743,7 +743,7 @@ mod tests {
     use crate::permissions::secrets::StandIn;
     use axum::Extension;
     use axum::body::Bytes;
-    use axum::extract::{FromRequest, Request};
+    use axum::extract::{DefaultBodyLimit, FromRequest, Request};
     use serde_json::Value;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

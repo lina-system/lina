@@ -249,3 +249,6 @@ async fn the_command_the_app_composes_joins_a_node_that_starts_the_waiting_run()
         (&json!(true), false, &json!(1))
     );
 }
+
+#[path = "ledger_proof.rs"]
+mod ledger_proof;

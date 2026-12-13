@@ -1,0 +1,171 @@
+use std::time::{Duration, UNIX_EPOCH};
+
+use axum::Json;
+use axum::extract::{Path, State, rejection::JsonRejection};
+use axum::http::StatusCode;
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::{AGENT, Machine, stale_claim};
+use crate::events;
+use crate::model::{self, Course, Purpose, Recorded, WorkerCall};
+use crate::serve::{AppState, Refusal, Res};
+use crate::store::AgentId;
+use crate::wire::frame::{TokenField, Usage};
+
+const HELD: &str = "SELECT EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    JOIN goals.goals g USING (goal_id)
+    WHERE r.run_id = $1 AND r.node_id = $2 AND r.claim = $3 AND g.agent = $4
+    AND r.state = 'running' AND r.lease_until > clock_timestamp() AND r.tool = 'lina-engine'
+    FOR UPDATE OF r)";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Payload {
+    claim: Uuid,
+    request_id: Uuid,
+    model: String,
+    prompt_tokens: Option<u64>,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    started_at: u64,
+    duration_ms: u64,
+    first_token_ms: Option<u64>,
+    failed: bool,
+    #[serde(default)]
+    subagent: bool,
+    #[serde(default)]
+    compaction: bool,
+    measured: bool,
+    provided: Vec<TokenField>,
+    cost: Option<f64>,
+}
+
+fn invalid() -> Refusal {
+    Refusal::unprocessable("invalid_usage", "invalid model usage report")
+}
+
+impl Payload {
+    fn check(&self) -> Result<Course, Refusal> {
+        if !(1..=128).contains(&self.model.len())
+            || !self
+                .model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
+            || self.request_id.is_nil()
+            || self.prompt_tokens.is_some() != self.provided.contains(&TokenField::Input)
+            || self.prompt_tokens.is_some_and(|n| n > (1 << 53) - 1)
+            || self.measured == self.provided.is_empty()
+            || self
+                .provided
+                .iter()
+                .enumerate()
+                .any(|(i, k)| self.provided[..i].contains(k))
+            || self.started_at > 253_402_300_799_999
+            || self.duration_ms > i32::MAX as u64
+            || self.first_token_ms.is_some_and(|ms| ms > i32::MAX as u64)
+            || self
+                .cost
+                .is_some_and(|cost| !cost.is_finite() || cost < 0.0)
+        {
+            return Err(invalid());
+        }
+        let counts = [
+            (TokenField::Input, self.input),
+            (TokenField::Output, self.output),
+            (TokenField::CacheRead, self.cache_read),
+            (TokenField::CacheWrite, self.cache_write),
+        ];
+        if counts
+            .iter()
+            .any(|(field, n)| *n > (1 << 53) - 1 || *n != 0 && !self.provided.contains(field))
+        {
+            return Err(invalid());
+        }
+        let usage = Usage {
+            prompt_tokens: self.prompt_tokens,
+            model: self.model.clone(),
+            measured: self.measured,
+            provided: self.provided.clone(),
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+            started_at: self.started_at,
+            duration_ms: self.duration_ms,
+            first_token_ms: self.first_token_ms,
+            failed: self.failed,
+            subagent: self.subagent,
+            cost: self.cost,
+        };
+        Ok(Course {
+            started: UNIX_EPOCH + Duration::from_millis(self.started_at),
+            duration: Duration::from_millis(self.duration_ms),
+            first_token: self.first_token_ms.map(Duration::from_millis),
+            failed: self.failed,
+            usage: model::usage_object(&usage),
+            texts: None,
+        })
+    }
+}
+
+pub(super) async fn record(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(run): Path<Uuid>,
+    payload: Result<Json<Payload>, JsonRejection>,
+) -> Res<StatusCode> {
+    let Json(call) = payload.map_err(|_| invalid())?;
+    let kind = match (call.subagent, call.compaction) {
+        (false, false) => WorkerCall::Own,
+        (false, true) => WorkerCall::Summary,
+        (true, false) => WorkerCall::Subagent,
+        (true, true) => {
+            return Err(Refusal::conflict(
+                "usage_conflict",
+                "a subagent cannot report a summary",
+            ));
+        }
+    };
+    let course = call.check()?;
+    let owner = app
+        .shared(async |tx| {
+            Ok(tx
+                .query_opt(AGENT, &[&run])
+                .await?
+                .map(|row| AgentId::new(row.get::<_, String>(0))))
+        })
+        .await?
+        .ok_or_else(stale_claim)?;
+    let recorded = app
+        .scoped(&owner, async |tx| {
+            tx.execute(events::LOCK, &[]).await?;
+            if !tx
+                .query_one(HELD, &[&run, &machine.0, &call.claim, &owner.as_str()])
+                .await?
+                .get::<_, bool>(0)
+            {
+                return Ok(None);
+            }
+            let purpose = Purpose::Worker {
+                agent: &owner,
+                run,
+                request: call.request_id,
+                call: kind,
+            };
+            model::record(tx, purpose, &call.model, &course)
+                .await
+                .map(Some)
+        })
+        .await?;
+    match recorded {
+        Some(Recorded::Written | Recorded::Same) => Ok(StatusCode::NO_CONTENT),
+        Some(Recorded::Differs) => Err(Refusal::conflict(
+            "usage_conflict",
+            "the request already has a different usage record",
+        )),
+        None => Err(stale_claim()),
+    }
+}

@@ -20,6 +20,8 @@ use harness::*;
 mod act_grant;
 #[path = "talk/agent_first.rs"]
 mod agent_first;
+#[path = "talk/approval_retry.rs"]
+mod approval_retry;
 #[path = "talk/asked_again.rs"]
 mod asked_again;
 #[path = "talk/awaiting.rs"]
@@ -34,6 +36,8 @@ mod channels;
 mod compact;
 #[path = "talk/compress.rs"]
 mod compress;
+#[path = "talk/core_calls.rs"]
+mod core_calls;
 #[path = "talk/embed_calls.rs"]
 mod embed_calls;
 #[path = "talk/engine_masks.rs"]

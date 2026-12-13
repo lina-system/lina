@@ -12,6 +12,18 @@ paths:
       operationId: nodePoll
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/usage:
+    post:
+      operationId: nodeUsage
+      description: Record one model request while the node holds the run. Retry a delivery with the same request ID and values. A changed report or a stale claim returns a conflict.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/UsageReport'}}}}
+      responses:
+        '204': {}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/StoreError'}
   /runs/{run}/end:
     post:
       operationId: nodeEnd
@@ -38,18 +50,16 @@ paths:
         '422': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/StoreError'}
         '502': {$ref: '#/components/responses/LargeFilesError'}
-        '503': {$ref: '#/components/responses/LargeFilesOff'}
   /large-files/{sha256}:
     get:
       operationId: nodeLargeFile
       parameters: [{name: sha256, in: path, required: true, schema: {type: string}}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '503': {$ref: '#/components/responses/LargeFilesOff'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}}
 components:
   responses:
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     LargeFilesError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    LargeFilesOff: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
     JoinRequest: {type: object, required: [code], properties: {code: {type: string}}}
     JoinAnswer: {type: object, required: [node, token], properties: {node: {type: string, format: uuid}, token: {type: string}}}
@@ -104,6 +114,32 @@ components:
       type: object
       required: [version, skills]
       properties: {version: {type: string}, skills: {type: array, items: {type: object, required: [name, files], properties: {name: {type: string}, files: {type: array, items: {type: object, required: [path, content, executable], properties: {path: {type: string}, content: {type: string, format: byte}, executable: {type: boolean}}}}}}}}
+    UsageReport:
+      type: object
+      additionalProperties: false
+      required: [claim, request_id, model, measured, provided, input, output, cache_read, cache_write, started_at, duration_ms, failed]
+      properties:
+        claim: {type: string, format: uuid}
+        request_id: {type: string, format: uuid}
+        model: {type: string, minLength: 1, maxLength: 128, pattern: '^[a-zA-Z0-9._:/@+\-]+$'}
+        measured: {type: boolean, description: True when the response included at least one token count in provided.}
+        provided:
+          type: array
+          uniqueItems: true
+          description: A zero counts only when its field is listed. A cost or a total alone supplies no count.
+          items: {type: string, enum: [input, output, cache_read, cache_write]}
+        prompt_tokens: {type: integer, minimum: 0, description: Original prompt total including cached tokens. Required only when input is listed.}
+        input: {type: integer, minimum: 0}
+        output: {type: integer, minimum: 0}
+        cache_read: {type: integer, minimum: 0}
+        cache_write: {type: integer, minimum: 0}
+        cost: {type: number, nullable: true, minimum: 0}
+        started_at: {type: integer, minimum: 0, description: Milliseconds since the Unix epoch.}
+        duration_ms: {type: integer, minimum: 0, maximum: 2147483647}
+        first_token_ms: {type: integer, nullable: true, minimum: 0, maximum: 2147483647}
+        subagent: {type: boolean, default: false}
+        compaction: {type: boolean, default: false, description: A summary cannot also be a subagent call.}
+        failed: {type: boolean}
     EndReport:
       type: object
       required: [claim, cause, exit_code, result, head]
@@ -117,6 +153,6 @@ components:
         limit_until: {type: integer, nullable: true}
         leak: {type: object, nullable: true, required: [item, file], properties: {item: {type: string}, file: {type: string}}}
     LargeFile: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
-    Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
-    Download: {type: object, required: [url, expires_at], properties: {url: {type: string}, expires_at: {type: integer}}}
+    Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. Send no node token to either.'}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Download: {type: object, required: [url, expires_at], properties: {url: {type: string, description: 'GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file. Send no node token to either.'}, expires_at: {type: integer}}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

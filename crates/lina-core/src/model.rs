@@ -4,7 +4,8 @@ mod stream;
 
 use std::time::Duration;
 
-pub(crate) use magpie::{Course, TOO_LONG, record};
+pub use magpie::usage_object;
+pub(crate) use magpie::{Course, Recorded, TOO_LONG, record};
 pub use magpie::{Embedding, Magpie};
 pub use parts::{Image, Part, summary, text, with_images};
 
@@ -137,9 +138,25 @@ pub enum Purpose<'a> {
     },
     /// The embedding request that checks the model at startup, which belongs to no agent.
     Probe,
+    /// One request of a worker run on a node, which the node sends under its own fixed id: sent again, it is the
+    /// same request, and its row is written once.
+    Worker {
+        agent: &'a AgentId,
+        run: Uuid,
+        request: Uuid,
+        call: WorkerCall,
+    },
 }
 
-impl Purpose<'_> {
+/// Who in a worker run made a request: the run itself, one of its subagents, or its compaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerCall {
+    Own,
+    Subagent,
+    Summary,
+}
+
+impl<'a> Purpose<'a> {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Turn { .. } => "turn",
@@ -154,11 +171,16 @@ impl Purpose<'_> {
             Self::Index { .. } => "index",
             Self::Search { .. } => "search",
             Self::Probe => "probe",
+            Self::Worker { call, .. } => match call {
+                WorkerCall::Own => "worker",
+                WorkerCall::Subagent => "subagent",
+                WorkerCall::Summary => "summary",
+            },
         }
     }
 
-    pub fn agent(&self) -> Option<&AgentId> {
-        match self {
+    pub fn agent(&self) -> Option<&'a AgentId> {
+        match *self {
             Self::Turn { agent, .. }
             | Self::GoalTurn { agent, .. }
             | Self::Summary { agent }
@@ -168,7 +190,8 @@ impl Purpose<'_> {
             | Self::Person { agent }
             | Self::Sentence { agent }
             | Self::Index { agent }
-            | Self::Search { agent, .. } => Some(agent),
+            | Self::Search { agent, .. }
+            | Self::Worker { agent, .. } => Some(agent),
             Self::Comparison | Self::Probe => None,
         }
     }
@@ -181,8 +204,18 @@ impl Purpose<'_> {
             _ => None,
         }
     }
+
+    /// The worker run and the node's id of the request.
+    pub fn key(&self) -> Option<(Uuid, Uuid)> {
+        match *self {
+            Self::Worker { run, request, .. } => Some((run, request)),
+            _ => None,
+        }
+    }
 }
 
+/// One request of the core's own: a system text and one user text, with no tools and no earlier answer, so the
+/// gateway answers it in one reply. Work that needs tools or several turns runs on the engine (docs/core/engine.md).
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub purpose: Purpose<'a>,
@@ -192,7 +225,7 @@ pub struct Request<'a> {
     /// Sent as the `session-id` header.
     pub conversation: &'a str,
     pub system: &'a str,
-    pub messages: &'a [Message],
+    pub input: &'a str,
 }
 
 pub struct Completion {

@@ -33,6 +33,7 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 ## Sub-features
 
 - `item-head` shows the title, state and time
+- `item-results` lists the files produced by a goal's tasks or by the task linked to a to-do. Each link identifies the run and full file path. When several runs have files, their headings show the task title and verification state. Add the run number only when the same title, state and file path appear more than once.
 - `item-why` says why the item is
 - `item-follows` links the earlier item
 - `item-check` links the to-do to check
@@ -62,6 +63,8 @@ Preconditions:
 - **Keeper, no box.** `#/items/T2` (choices), `#/items/T12` (a question with none), `#/items/T3` (the person's own): each reads `<agent> 챙김` and `<agent>와 대화 ›`, holds no text field, no `대화` box and no answer place; `T3` shows its due day and no `결정 필요`; `T2`'s `왜` reads `금요일 오후가 사용량이 가장 적어요.`.
 - **To the chat.** `<agent>와 대화 ›` on `#/items/T2` opens `#/talk/ag-1?card=T2`, whose one text box is `메시지`; on `#/todos?detail=T3` it opens `#/todos?chat=ag-1&card=T3`.
 - **Answer from the chat.** `&cards=demo#/talk/ag-1`: tap the title `가족 앨범을 누구까지 볼 수 있게 할까요?`. The detail in the sidebar has no way to the chat and the screen one text box, at 1280 and at 390. Tap the tile `친구까지`, open the card's title again: `기록` holds the question with `친구까지`.
+
+- **Choose a result.** Open `G3` and `G3-ask` in the main view and conversation panel at both widths. Choose the second file of the verified run and the same path on two rejected runs with the same timestamp. Only the rejected runs need numbers. Check that the list shows no times or internal IDs and that the task history retains its times. Each selection reads only the chosen file once and displays its own text.
 
 ## Gotchas
 

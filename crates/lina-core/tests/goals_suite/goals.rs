@@ -733,7 +733,7 @@ async fn a_late_stop_reaches_only_the_replacement_named_in_the_recovery_decision
         let data = json!({"kind":"node_quiet", "choice":"requeue", "node_id":node.0, "task_id":task.0, "run_id":run.0, "next_run_id":next.0, "quiet_seconds":90});
         sh! { &r.s, |tx| goals::decision_add(tx, goal, goals::Decision {
             origin: goals::Origin::Default, content: goals::Content::Data(&data),
-            tier: None, todo: None, message: None, why: None,
+            tier: None, todo: None, message: None, why: None, turn: None,
         }).await };
         if running {
             assert_eq!(r.c(node, "lina-engine").await.run, next);
