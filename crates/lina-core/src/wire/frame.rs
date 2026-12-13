@@ -307,7 +307,7 @@ pub enum Verdict { Allow, Block { reason: String } }
 #[rustfmt::skip]
 pub enum ToEngine {
     Line { line: String },
-    Open { version: u32, #[serde(flatten)] open: Open },
+    Open { version: u32, #[serde(flatten)] open: Box<Open> },
     Say {
         text: String,
         #[serde(skip_serializing_if = "Vec::is_empty")] images: Vec<String>,

@@ -7,7 +7,7 @@ use std::fs::OpenOptions;
 use std::future;
 use std::io::{self, Read as _};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -322,12 +322,10 @@ pub fn start(
 /// which is held, takes one. Whether it exists as the same path is checked where it is applied: Landlock's rule, or
 /// [`sandboxed`], whose profile needs the real paths.
 fn granted(path: &str, launch: &Launch) -> io::Result<PathBuf> {
+    // Raw segments, not `components()`: that drops an inner `.`, so "/srv/./out" would read as "/srv/out".
+    let plain =
+        path.len() > 1 && path.starts_with('/') && !path.split('/').any(|s| s == "." || s == "..");
     let path = PathBuf::from(path);
-    let plain = path.is_absolute()
-        && path.parent().is_some()
-        && path
-            .components()
-            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
     if !plain || !launch.worker || !launch.held || launch.tmp.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

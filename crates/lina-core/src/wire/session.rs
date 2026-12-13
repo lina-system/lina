@@ -232,7 +232,7 @@ impl Session {
             Phase::Starting { open, lines, said } if version == VERSION => {
                 let mut acts = vec![Act::Disarm];
                 acts.extend(lines.into_iter().map(|line| Act::Send(ToEngine::Line { line })));
-                acts.push(Act::Send(ToEngine::Open { version: VERSION, open: *open }));
+                acts.push(Act::Send(ToEngine::Open { version: VERSION, open }));
                 for frame in said { self.unsettled.says += 1; acts.push(Act::Send(frame)); }
                 acts
             }
