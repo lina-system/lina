@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { Context } from "@oh-my-pi/pi-ai";
+import type { Context } from "@lina-engine/ai";
 import { clearDialectPerTest, okReply, okTool, recordingAgent, toLlm } from "./helpers/uagent2";
 
 const declared = (names: string[], active: string[], deferred: string[] = []) => ({

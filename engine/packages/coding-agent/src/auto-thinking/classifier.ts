@@ -14,9 +14,9 @@
  * Throws on any failure (no judge, no key, unparseable output, abort/timeout);
  * the caller falls back to a concrete level and continues the turn.
  */
-import type { AgentTelemetryConfig } from "@oh-my-pi/pi-agent-core";
-import { type ChoiceQuestion, Effort, judgeQuestions, type Model, renderQuestion } from "@oh-my-pi/pi-ai";
-import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import type { AgentTelemetryConfig } from "@lina-engine/agent-core";
+import { type ChoiceQuestion, Effort, judgeQuestions, type Model, renderQuestion } from "@lina-engine/ai";
+import { getSupportedEfforts } from "@lina-engine/catalog/model-thinking";
 import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
 import questionFile from "../prompts/judge/auto-thinking.json" with { type: "json" };

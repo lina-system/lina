@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { isReadOnlyAgent, TaskTool } from "@oh-my-pi/pi-coding-agent/task";
-import { loadBundledAgents } from "@oh-my-pi/pi-coding-agent/task/agents";
-import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
-import { repairDoubleEncodedJsonString, repairTaskParams } from "@oh-my-pi/pi-coding-agent/task/repair-args";
-import { parseFindingDetails } from "@oh-my-pi/pi-coding-agent/task/task-details";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { isReadOnlyAgent, TaskTool } from "@lina-engine/coding-agent/task";
+import { loadBundledAgents } from "@lina-engine/coding-agent/task/agents";
+import * as discoveryModule from "@lina-engine/coding-agent/task/discovery";
+import { repairDoubleEncodedJsonString, repairTaskParams } from "@lina-engine/coding-agent/task/repair-args";
+import { parseFindingDetails } from "@lina-engine/coding-agent/task/task-details";
 import { toolSession } from "../helpers/tcodingagen12";
 
 const ENC = "one\\ntwo\\nthree";

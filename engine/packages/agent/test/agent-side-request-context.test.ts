@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import type { Context, Model } from "@oh-my-pi/pi-ai";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { type } from "@lina-engine/schema";
+import type { Context, Model } from "@lina-engine/ai";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { buildModel } from "@lina-engine/catalog/build";
 import { Agent, type AgentOptions } from "../src/agent";
 import type { AgentTool } from "../src/types";
 import { textReply } from "./helpers/tagent2";

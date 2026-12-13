@@ -10,18 +10,18 @@ import {
 	type FetchImpl,
 	getCustomApi,
 	type Model,
-} from "@oh-my-pi/pi-ai";
-import { getOAuthProviders, unregisterOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
+} from "@lina-engine/ai";
+import { getOAuthProviders, unregisterOAuthProviders } from "@lina-engine/ai/oauth";
 import {
 	ModelRegistry,
 	type ModelRegistryMirrorBatch,
 	type ProviderConfigInput,
-} from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { resolveCliModel } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { cfgExtendedContext } from "@oh-my-pi/pi-coding-agent/session/context-settings";
-import { logger, removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/config/model-registry";
+import { resolveCliModel } from "@lina-engine/coding-agent/config/model-resolver";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { cfgExtendedContext } from "@lina-engine/coding-agent/session/context-settings";
+import { logger, removeSyncWithRetries, Snowflake } from "@lina-engine/utils";
 
 type ModelSpec = NonNullable<ProviderConfigInput["models"]>[number];
 type ModifyModels = NonNullable<NonNullable<ProviderConfigInput["oauth"]>["modifyModels"]>;

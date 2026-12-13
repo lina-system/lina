@@ -2,7 +2,7 @@ import { afterAll, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger } from "@lina-engine/utils";
 
 // Regression: `setTransports({ file: false, console: false })` left the shared singleton with zero transports but not
 // silent, so every later emit — in any later test file of the process — `console.error`'d "[winston] Attempt to write

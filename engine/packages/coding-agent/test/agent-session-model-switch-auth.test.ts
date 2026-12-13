@@ -1,5 +1,5 @@
 import { afterEach, expect, it, spyOn, vi } from "bun:test";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { sonnet, useSessionHarness } from "./helpers/agent-session-9";
 
 // Switching the active model must be synchronous: it may only use the "is a credential

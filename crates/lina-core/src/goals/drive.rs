@@ -2,6 +2,7 @@
 //! and admits session turns and post-commit sentence requests (`phrase`, `tell`).
 
 use std::fmt::Write;
+use std::path::Path;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -11,9 +12,13 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::goals::end;
+use crate::goals::run::{Admission, queue_attempt};
 use crate::goals::session::{self, Goal};
 use crate::goals::verify;
-use crate::goals::{self, GoalId, NewRun, NewTodo, OpenedBy, Reading, StartedBy, TaskId, TodoId};
+use crate::goals::{
+    self, GoalId, NewRun, NewTodo, OpenedBy, Reading, Seen, StartedBy, TaskId, TodoId, Unknown,
+    acts,
+};
 use crate::memory::briefing::Briefing;
 use crate::model;
 use crate::permissions::ask::todo::Key;
@@ -29,7 +34,7 @@ const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (
 const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
 /// Planned tasks whose last run was core-rejected (non-`lost`) within follow-up/attempt caps and with no open to-do.
-const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief
+pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief
     FROM goals.tasks t JOIN LATERAL (SELECT * FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     WHERE t.goal_id = $1 AND t.state = 'planned' AND r.state = 'rejected' AND r.verified_by = 'core' AND r.cause <> 'lost'
       AND (SELECT count(*) FROM goals.runs f WHERE f.task_id = t.task_id AND f.state = 'rejected' AND f.verified_by = 'core' AND f.cause <> 'lost'
@@ -44,12 +49,19 @@ const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
-/// Person answers after last admitted turn (missed by its digest) or agent answers after last turn ended; core ends ignored.
-const ANSWERED: &str = "SELECT EXISTS (SELECT FROM goals.todos w,
-        (SELECT coalesce(max(created_at), '-infinity') AS admitted, coalesce(max(coalesce(ended_at, created_at)), '-infinity') AS ended
-         FROM talk.turns WHERE conversation_id = $2) t
+const ANSWERED: &str = "SELECT w.state_at, (SELECT count(*) FROM talk.turns
+        WHERE conversation_id = $2 AND created_at >= w.state_at AND state IN ('failed', 'interrupted')) AS tries
+    FROM goals.todos w, (SELECT
+        coalesce(max(created_at) FILTER (WHERE state = 'complete'), '-infinity') AS last_complete_start,
+        coalesce(max(coalesce(ended_at, created_at)), '-infinity') AS last_turn_end
+        FROM talk.turns WHERE conversation_id = $2) t
     WHERE w.goal_id = $1 AND w.state = 'done'
-      AND (w.ended_by = 'person' AND w.state_at > t.admitted OR w.ended_by = 'agent' AND w.state_at > t.ended))";
+      AND (w.ended_by = 'person' AND w.state_at > t.last_complete_start
+        OR w.ended_by = 'agent' AND w.state_at > t.last_turn_end)
+    ORDER BY w.state_at DESC LIMIT 1";
+
+const STUCK_IF_UNCHANGED: &str = "UPDATE goals.goals SET wake_tries = $2::bigint
+    WHERE goal_id = $1 AND wake_tries < $2::bigint AND changed_at <= $3";
 
 const FAILED: &str = "SELECT error FROM talk.turns WHERE conversation_id = $1 AND state = 'failed' ORDER BY seq DESC LIMIT 1";
 /// A to-do that went ahead on its recommendation (lina#112) no longer holds its task, which goes on with it.
@@ -57,7 +69,8 @@ const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || coalesce(answer, recomme
     AND (state = 'done' AND answer IS NOT NULL
         OR state = 'open' AND goals.went_ahead(w.todo_id))
     ORDER BY created_at, todo_id";
-const SKILLS: &str = "SELECT skills FROM goals.tasks WHERE task_id = $1";
+const SKILLS: &str = "SELECT skills, needs FROM goals.tasks t WHERE task_id = $1
+    AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking','unverified'))";
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
 
@@ -101,6 +114,7 @@ pub(crate) const LIMITS: Limits = Limits {
 };
 
 pub(crate) struct Rejected<'a> {
+    pub by_core: bool,
     pub cause: &'a str,
     pub result: Option<&'a str>,
 }
@@ -144,26 +158,19 @@ pub(crate) async fn scoped_ok(
     or_report(store.scoped(agent, work).await);
 }
 
-pub(crate) async fn brief(
+pub(super) async fn brief(
     tx: &Transaction<'_>,
     task: TaskId,
     base: &str,
-    rejected: Option<Rejected<'_>>,
+    skills: &[String],
 ) -> Result<String, StoreError> {
     let mut brief = base.to_owned();
     let answers = session::texts(&tx.query(ANSWERS, &[&task.0]).await?);
     if !answers.is_empty() {
         let _ = write!(brief, "{BRIEF_ANSWERS}{}", answers.join("\n"));
     }
-    let skills: Vec<String> = tx.query_one(SKILLS, &[&task.0]).await?.get(0);
     if !skills.is_empty() {
         let _ = write!(brief, "{BRIEF_SKILLS}{}", skills.join(", "));
-    }
-    if let Some(rej) = rejected {
-        let _ = write!(brief, "{BRIEF_REJECTED}{}", rej.cause);
-        if let Some(res) = rej.result {
-            let _ = write!(brief, "\n\nIts result:\n{res}");
-        }
     }
     Ok(brief)
 }
@@ -316,9 +323,46 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
     .await;
 }
 
-/// `desk`: the core commits the files of runs to a forge, so a goal's end waits for them (`end::admit`).
-pub async fn pass(store: &Store, desk: bool) -> (Vec<Turn>, Vec<Say>) {
-    verify::drive(store).await;
+/// Settles the outward acts whose outcome is unknown (lina#165). Each is read once with `read`, outside every
+/// transaction, and proof either way sets its row. One the reading leaves unknown stays so and no run does it again:
+/// on the approval floor it opens one to-do for the person, and off the floor the person is asked nothing.
+pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
+    for act in shared_or(store, async |tx| acts::unsettled(tx).await).await {
+        if act.unread {
+            let seen = read(&act.unknown).await;
+            match store
+                .shared(async |tx| acts::decide(tx, &act, seen).await)
+                .await
+            {
+                Ok(acts::Decided::StillUnknown) => {}
+                Ok(acts::Decided::Settled) => continue,
+                Err(error) => {
+                    store::report(&error);
+                    continue;
+                }
+            }
+        }
+        if act.floor {
+            scoped_ok(store, &act.agent, async |tx| {
+                let Some(row) = talk::agent(tx, &act.agent).await? else {
+                    return Ok(());
+                };
+                if let Some(todo) = acts::ask(tx, &act).await? {
+                    let chat = talk::app_conversation(tx, &act.agent, &row).await?;
+                    point::card(tx, chat, todo.0).await?;
+                }
+                Ok(())
+            })
+            .await;
+        }
+    }
+}
+
+pub async fn pass(services: &Services) -> (Vec<Turn>, Vec<Say>) {
+    let store = &services.store;
+    verify::drive(store, services.forge.as_deref()).await;
+    // The core reads no pull request or comment yet: its forge client speaks git alone (lina#165).
+    acts_settle(store, async |_| Seen::Unavailable).await;
     let now = SystemTime::now().into();
     let went = go_ahead(store, now).await;
     show_held(store, now).await;
@@ -334,17 +378,21 @@ pub async fn pass(store: &Store, desk: bool) -> (Vec<Turn>, Vec<Say>) {
     .await;
     let (mut turns, mut says) = (went, Vec::new());
     for goal in &goals {
-        match scoped_or(store, &goal.agent, async |tx| drive(tx, goal).await).await {
+        match scoped_or(store, &goal.agent, async |tx| {
+            drive(tx, goal, &services.home).await
+        })
+        .await
+        {
             Driven::Turn(t) => turns.push(t),
             Driven::Say(s) => says.push(s),
             Driven::None => {}
         }
     }
-    turns.extend(end::admit(store, desk).await);
+    turns.extend(end::admit(store, services.forge.is_some()).await);
     (turns, says)
 }
 
-async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> {
+async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven, StoreError> {
     // Take events::LOCK before any read so concurrent core rejections/resumes cannot race this pass.
     tx.execute(events::LOCK, &[]).await?;
     let Some(row) = talk::agent(tx, &goal.agent).await? else {
@@ -368,18 +416,8 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
     if !pending {
         let wake = if session::untold(tx, goal).await? {
             Some(SAID)
-        } else if tx
-            .query_one(ANSWERED, &[&goal.id.0, &goal.conversation])
-            .await?
-            .get::<_, bool>(0)
-        {
-            Some(if goal.state == "open" {
-                ANSWERED_OPEN
-            } else {
-                ANSWER
-            })
         } else {
-            None
+            answer_wake(tx, goal).await?
         };
         if let Some(why) = wake {
             return Ok(Driven::Turn(
@@ -405,16 +443,19 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
             break;
         }
         let rej = Rejected {
+            by_core: true,
             cause: r.get(3),
             result: r.get(4),
         };
         live += i64::from(
             queue(
                 tx,
+                goal,
                 &r,
                 follow_base(r.get(1), r.get(5)),
                 StartedBy::Rule,
                 Some(rej),
+                home,
             )
             .await?,
         );
@@ -423,7 +464,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
         if live >= LIMITS.live {
             break;
         }
-        live += i64::from(queue(tx, &r, r.get(1), StartedBy::Plan, None).await?);
+        live += i64::from(queue(tx, goal, &r, r.get(1), StartedBy::Plan, None, home).await?);
     }
     let stand = goals::stand(tx, goal.id)
         .await?
@@ -438,6 +479,37 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
             .map_or(Driven::None, Driven::Say)),
         _ => Ok(Driven::None),
     }
+}
+
+async fn answer_wake(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+) -> Result<Option<&'static str>, StoreError> {
+    let Some(answer) = tx
+        .query_opt(ANSWERED, &[&goal.id.0, &goal.conversation])
+        .await?
+    else {
+        return Ok(None);
+    };
+    if answer.get::<_, i64>("tries") < LIMITS.tries {
+        return Ok(Some(if goal.state == "open" {
+            ANSWERED_OPEN
+        } else {
+            ANSWER
+        }));
+    }
+    if goal.state == "open" {
+        let at: SystemTime = answer.get("state_at");
+        goals::lock_exec_event(
+            tx,
+            STUCK_IF_UNCHANGED,
+            &[&goal.id.0, &LIMITS.tries, &at],
+            goals::Kind::Goal,
+            goal.id.0,
+        )
+        .await?;
+    }
+    Ok(None)
 }
 
 async fn limited(
@@ -477,24 +549,74 @@ async fn stuck(tx: &Transaction<'_>, goal: &Goal, row: &Row) -> Result<Option<Sa
 
 async fn queue(
     tx: &Transaction<'_>,
+    goal: &Goal,
     task: &Row,
     base: &str,
     started_by: StartedBy,
     rejected: Option<Rejected<'_>>,
+    home: &Path,
 ) -> Result<bool, StoreError> {
     let id = TaskId(task.get(0));
-    let brief = brief(tx, id, base, rejected).await?;
-    Ok(goals::run_queue(
-        tx,
-        id,
-        NewRun {
-            brief: &brief,
-            started_by,
-            tool: task.get(2),
-        },
-    )
-    .await?
-    .is_some())
+    let new = NewRun {
+        brief: base,
+        started_by,
+        tool: task.get(2),
+    };
+    Ok(matches!(
+        attempt(tx, goal, id, new, rejected, home).await?,
+        Admission::Queued(_)
+    ))
+}
+
+pub(crate) async fn attempt(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    task: TaskId,
+    new: NewRun<'_>,
+    rejected: Option<Rejected<'_>>,
+    home: &Path,
+) -> Result<Admission, StoreError> {
+    let Some(row) = tx.query_opt(SKILLS, &[&task.0]).await? else {
+        return Ok(Admission::Unavailable);
+    };
+    let skills: Vec<String> = row.get(0);
+    if !skills.is_empty() {
+        let old = row
+            .get::<_, tokio_postgres::types::Json<goals::TaskNeeds>>(1)
+            .0;
+        let role = crate::world::agent::current_role(tx).await?;
+        let current = goals::run_skills::Folder::read(&home.join("skills"))
+            .map_err(|e| e.to_string())
+            .and_then(|folder| folder.requirements(&skills, &role, &old.own, new.tool));
+        match current {
+            Ok(needs) if needs != old => goals::task_needs_set(tx, task, &needs).await?,
+            Err(_) if new.started_by != StartedBy::Plan => return Ok(Admission::SkillsUnavailable),
+            _ => {}
+        }
+    }
+    let mut text = brief(tx, task, new.brief, &skills).await?;
+    let mut instruction_len = text.len();
+    if let Some(rej) = rejected {
+        let _ = write!(text, "{BRIEF_REJECTED}{}", rej.cause);
+        if let Some(res) = rej.result {
+            let _ = write!(text, "\n\nIts result:\n{res}");
+        }
+        if rej.by_core {
+            instruction_len = text.len();
+        }
+    }
+    let run = NewRun {
+        brief: &text,
+        ..new
+    };
+    let admission = queue_attempt(tx, task, run, &text[..instruction_len]).await?;
+    if let Admission::Unchanged(Some(todo)) = &admission
+        && let Some(row) = talk::agent(tx, &goal.agent).await?
+    {
+        let chat = talk::app_conversation(tx, &goal.agent, &row).await?;
+        point::card(tx, chat, todo.0).await?;
+    }
+    Ok(admission)
 }
 
 async fn ask(
@@ -567,10 +689,6 @@ impl Sentence<'_> {
             ),
             None => self.instruction.to_owned(),
         };
-        let messages = [model::Message::User {
-            content: self.content,
-            parts: Vec::new(),
-        }];
         let conv = self.id.to_string();
         let req = model::Request {
             purpose: model::Purpose::Sentence { agent: self.agent },
@@ -578,7 +696,7 @@ impl Sentence<'_> {
             effort: &effort,
             conversation: &conv,
             system: &system,
-            messages: &messages,
+            input: &self.content,
         };
         let text = services
             .model

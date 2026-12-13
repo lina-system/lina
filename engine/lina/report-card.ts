@@ -1,6 +1,6 @@
-import type { AssistantMessage, AssistantMessageEvent } from "@oh-my-pi/pi-ai";
-import { getStreamingPartialJson } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { parseStreamingJson, STREAMING_JSON_PARSE_MIN_GROWTH } from "@oh-my-pi/pi-utils/json-parse";
+import type { AssistantMessage, AssistantMessageEvent } from "@lina-engine/ai";
+import { getStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
+import { parseStreamingJson, STREAMING_JSON_PARSE_MIN_GROWTH } from "@lina-engine/utils/json-parse";
 import type { EngineFrame } from "./frames";
 
 type Draft = Extract<EngineFrame, { type: "report_card" }>;
@@ -10,7 +10,9 @@ export class ReportCards {
 	readonly #draftsByContentIndex = new Map<number, Draft>();
 	#answer: number | undefined;
 
-	constructor(send: (frame: Draft) => void) { this.#send = send; }
+	constructor(send: (frame: Draft) => void) {
+		this.#send = send;
+	}
 
 	stream(event: AssistantMessageEvent): void {
 		if (event.type !== "toolcall_start" && event.type !== "toolcall_delta" && event.type !== "toolcall_end") return;
@@ -21,7 +23,8 @@ export class ReportCards {
 		const call = event.type === "toolcall_end" ? event.toolCall : event.partial.content[event.contentIndex];
 		if (call?.type !== "toolCall" || call.name !== "report" || !call.id.trim()) return;
 		const partial = event.type === "toolcall_delta" && getStreamingPartialJson(call);
-		const args = partial && partial.length <= STREAMING_JSON_PARSE_MIN_GROWTH ? parseStreamingJson(partial) : call.arguments;
+		const args =
+			partial && partial.length <= STREAMING_JSON_PARSE_MIN_GROWTH ? parseStreamingJson(partial) : call.arguments;
 		this.#update(event.contentIndex, call.id, args);
 	}
 

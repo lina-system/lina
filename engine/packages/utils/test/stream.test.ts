@@ -8,7 +8,7 @@ import {
 	readSseJson,
 	readSseJsonOrText,
 	type ServerSentEvent,
-} from "@oh-my-pi/pi-utils/stream";
+} from "@lina-engine/utils/stream";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

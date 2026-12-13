@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { inferCopilotInitiator } from "@oh-my-pi/pi-ai/providers/github-copilot-headers";
-import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import type { PromptOptions } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
+import { inferCopilotInitiator } from "@lina-engine/ai/providers/github-copilot-headers";
+import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions";
+import type { PromptOptions } from "@lina-engine/coding-agent/session/agent-session";
+import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 const INJECTED = "before-agent-start injected message";

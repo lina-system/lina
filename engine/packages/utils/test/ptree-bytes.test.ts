@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { spawn } from "@oh-my-pi/pi-utils/ptree";
+import { spawn } from "@lina-engine/utils/ptree";
 
 // Regression for #3712: `Response(stream).bytes()` returns a raw `ArrayBuffer` once the body arrives in more than one
 // chunk (subprocess stdout past ~128 KB), and callers relying on `Uint8Array` methods (`.indexOf`, `.subarray`)

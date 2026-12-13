@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype/ark";
+import { type } from "@lina-engine/schema/ark";
 
 const arities = Array.from({ length: 17 }, (_, i) => i + 1);
 const letters = "abcdefghijklmnopq".split("");
