@@ -63,6 +63,7 @@ fn claim_sql() -> &'static str {
             "t.needs->'joined'",
         );
         let pin = pin_allows_claim("q", "$1");
+        let where_queued = queued_match(&fit, &pin);
         format!(
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
@@ -72,13 +73,7 @@ fn claim_sql() -> &'static str {
     FROM goals.tasks task, public.nodes m
     WHERE r.run_id = (
         SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), public.nodes f
-        WHERE f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
-          AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
-          AND {fit}
-          AND {pin}
-          AND ($4::uuid IS NULL OR q.run_id = $4)
-          AND ($5 OR cardinality(t.skills) = 0)
-          AND (t.needs->'joined'->>'gpu_memory' IS NULL OR goals.gpu_for(f.facts, t.needs->'joined', $6) IS NOT NULL)
+        WHERE {where_queued}
         ORDER BY q.state_at FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id AND m.node_id = $1
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
@@ -87,6 +82,30 @@ fn claim_sql() -> &'static str {
         )
     });
     SQL.as_str()
+}
+
+/// Queued runs, oldest first. The claim statement checks the machine; `task_held` decides which one starts, so a
+/// held task does not hide a later run.
+fn claim_candidates_sql() -> &'static str {
+    "SELECT q.run_id, t.task_id
+        FROM goals.runs q JOIN goals.tasks t USING (task_id)
+        WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+          AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
+          AND ($1::uuid IS NULL OR q.run_id = $1)
+          AND ($2 OR cardinality(t.skills) = 0)
+        ORDER BY q.state_at"
+}
+
+fn queued_match(fit: &str, pin: &str) -> String {
+    format!(
+        "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+          AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
+          AND {fit}
+          AND {pin}
+          AND ($4::uuid IS NULL OR q.run_id = $4)
+          AND ($5 OR cardinality(t.skills) = 0)
+          AND (t.needs->'joined'->>'gpu_memory' IS NULL OR goals.gpu_for(f.facts, t.needs->'joined', $6) IS NOT NULL)"
+    )
 }
 
 pub(crate) fn pin_allows_claim(run: &str, node: &str) -> String {
@@ -492,7 +511,8 @@ pub(super) async fn cancel_taken(tx: &Transaction<'_>, run: RunId) -> Result<(),
 }
 
 /// Queues a run of a planned task. `None` when the task is not planned, has a run on its way, is handed to an agent,
-/// or waits for the person's words on the vault items it names (crate::goals::grounds).
+/// waits for the person's answer on a to-do opened with it, or waits for the person's words on the vault items it
+/// names (crate::goals::grounds).
 pub async fn run_queue(
     tx: &Transaction<'_>,
     task: TaskId,
@@ -502,6 +522,7 @@ pub async fn run_queue(
         Admission::Queued(run) => Some(run),
         Admission::Unchanged(_)
         | Admission::SkillsUnavailable
+        | Admission::Awaiting
         | Admission::Held
         | Admission::Unavailable => None,
     })
@@ -511,6 +532,9 @@ pub(crate) enum Admission {
     Queued(RunId),
     Unchanged(Option<TodoId>),
     SkillsUnavailable,
+    /// Waits for the person's answer on a to-do opened in the plan call that added it, and for the goal session's
+    /// turn that handles the answer (crate::goals::drive::task_held).
+    Awaiting,
     /// Waits for the person's words on a vault item it names (crate::goals::grounds).
     Held,
     Unavailable,
@@ -523,6 +547,9 @@ pub(crate) async fn queue_attempt(
     instruction: &str,
 ) -> Result<Admission, StoreError> {
     lock(tx).await?;
+    if super::drive::task_held(tx, task).await? {
+        return Ok(Admission::Awaiting);
+    }
     // A task that names vault items is queued only on the person's own words for them (lina#572).
     if !super::grounds::clear(tx, task).await? {
         return Ok(Admission::Held);
@@ -673,21 +700,26 @@ async fn claim_queued(
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let (only, free) = (only.map(|r| r.0), indexes(free_gpus));
-    let row = tx
-        .query_opt(
-            claim_sql(),
-            &[
-                &machine.0,
-                &tools,
-                &lease.as_secs_f64(),
-                &only,
-                &skills,
-                &free,
-                &node_tools::default_of(tools),
-            ],
-        )
-        .await?;
-    granted(tx, row, machine).await
+    let tool = node_tools::default_of(tools);
+    let secs = lease.as_secs_f64();
+    let candidates = tx.query(claim_candidates_sql(), &[&only, &skills]).await?;
+    for candidate in candidates {
+        let run: Uuid = candidate.get(0);
+        let task = TaskId(candidate.get(1));
+        if super::drive::task_held(tx, task).await? {
+            continue;
+        }
+        let row = tx
+            .query_opt(
+                claim_sql(),
+                &[&machine.0, &tools, &secs, &Some(run), &skills, &free, &tool],
+            )
+            .await?;
+        if row.is_some() {
+            return granted(tx, row, machine).await;
+        }
+    }
+    Ok(None)
 }
 
 fn indexes(gpus: &[u32]) -> Vec<i64> {
