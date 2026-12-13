@@ -77,7 +77,7 @@ pub struct Magpie {
     key: String,
     authorization: HeaderValue,
     embedding_model: String,
-    embed_stopped: Arc<AtomicBool>,
+    embed_stopped: Arc<Mutex<HashSet<String>>>,
     /// Models that refused image parts in this process; later requests carry only text summaries.
     refused: Mutex<HashSet<String>>,
     store: Option<Store>,
@@ -246,7 +246,7 @@ impl Magpie {
             key: api_key.to_owned(),
             authorization,
             embedding_model: EMBEDDING_MODEL.to_owned(),
-            embed_stopped: Arc::new(AtomicBool::new(false)),
+            embed_stopped: Arc::default(),
             refused: Mutex::default(),
             store: None,
         })
@@ -622,17 +622,29 @@ pub struct Embedding {
     key: String,
     authorization: HeaderValue,
     model: String,
-    stopped: Arc<AtomicBool>,
+    stopped: Arc<Mutex<HashSet<String>>>,
     /// Where each request's row goes; none for a client that records nothing.
     store: Option<Store>,
 }
 
 impl Embedding {
-    pub(crate) fn asking(&self) -> bool {
-        !self.stopped.load(Ordering::Relaxed)
+    pub(crate) fn for_model(&self, model: String) -> Self {
+        Self {
+            model,
+            ..self.clone()
+        }
     }
+
+    fn stopped_models(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn is_stopped(&self, model: &str) -> bool {
+        self.stopped_models().contains(model)
+    }
+
     pub(crate) fn stop(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
+        self.stopped_models().insert(self.model.clone());
     }
 
     /// Sends one request and writes its row.

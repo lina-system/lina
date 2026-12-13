@@ -67,6 +67,17 @@ RUN set -eu; \
     bun --version; node --version; rg --version | head -n 1; cargo nextest --version | head -n 1; \
     pg_config --sharedir; test -f "$(pg_config --sharedir)/extension/vector.control"
 
+# The app's browser tests (app/playwright.config.ts) run in Chromium and WebKit. Playwright installs both browsers and
+# the system libraries they load, as CI does with `npx playwright install --with-deps`. The version is the app's
+# @playwright/test in app/package.json. The browser folder stays writable, so a run whose app pins a newer Playwright
+# can add its browsers with `npx playwright install chromium webkit` (without --with-deps: the slot has no root).
+ARG PLAYWRIGHT_VERSION=1.64.1
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN cd /tmp \
+    && npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium webkit \
+    && rm -rf /var/lib/apt/lists/* /root/.npm \
+    && chmod -R a+w /opt/ms-playwright
+
 # A run under any user id gets a passwd entry (initdb and git look the user up) and a writable home and cargo home.
 RUN chmod a+w /etc/passwd
 COPY services/slot/entry.sh /usr/local/bin/slot-entry

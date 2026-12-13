@@ -63,6 +63,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core secrets check --secrets <vault>
        lina-core goal receipt <goal-id>
        lina-core turn failure <turn-id>
+       lina-core reembed
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
@@ -416,6 +417,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         Store::connect(&dsn, 8).await?,
         OwnerStore::connect(owner_config()?, 2).await?,
     );
+    let model = {
+        let client = owner_store.client().await?;
+        lina_core::memory::reembed::serving(&client, model).await?
+    };
     // Probe before printing listening so tests and the embed refiner do not race the first request, and once the
     // store is open, which keeps the probe's row.
     model.probe_embedding(&store).await;
@@ -803,6 +808,13 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(people::answer(&mut owner_store().await?, pair, answer).await?)
         }
         ["roster", "split", c, a] => Ok(people::split(&mut owner_store().await?, c, a).await?),
+        ["reembed"] => {
+            let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+            let model = magpie()?.recording(store.clone());
+            lina_core::memory::reembed::run(&mut owner_client().await?, &store, &model.embedding())
+                .await
+                .map_err(|error| Error::Storage(error.to_string()))
+        }
         ["routine", "set", agent, name, flags @ ..] => routine_set(agent, name, flags).await,
         ["secrets", "check", flags @ ..] => secrets_check(flags).await,
         ["serve", flags @ ..] => serve(flags).await,
