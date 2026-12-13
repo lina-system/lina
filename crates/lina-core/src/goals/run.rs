@@ -15,11 +15,17 @@ use super::{
 use crate::goals::recovery::Cause;
 use crate::goals::{self, EndedBy, NewTodo, OpenedBy, TodoId, node_tools};
 use crate::nodes::{self, MachineId};
-use crate::permissions::secrets;
+use crate::permissions::{secrets, write_grant};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::world::agent::requested_model;
 
 pub(super) const CORE: &str = "core";
+
+const LIMIT: &str = "usage limit";
+const PIN_HOLD: &str = "interval '5 minutes'";
+const LIMIT_WAIT_FLOOR: Duration = Duration::from_secs(60);
+// Allow four five-hour reset windows, but stop before a multi-day wait.
+const LIMIT_WAIT_TOTAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 const CONDITIONS: &str = "SELECT g.goal_id, g.agent, t.n,
         jsonb_build_object('kit', t.kind, 'skills', t.skills, 'version', t.needs->>'skills',
@@ -46,6 +52,9 @@ const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, st
     FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $2 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
       AND (t.branch_holder = 'run' OR ($4 = 'person' AND t.handed_head IS NOT NULL))
+      AND g.limit_reason IS NULL AND g.wakes < $7
+      AND (SELECT count(*) FROM goals.runs r JOIN goals.tasks part USING (task_id)
+           WHERE part.goal_id = g.goal_id AND r.state_at >= g.state_at) < $8
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
     RETURNING (SELECT goal_id FROM goals.tasks WHERE task_id = $2)";
 
@@ -57,16 +66,19 @@ fn claim_sql() -> &'static str {
             "q.tool",
             "t.needs->'joined'",
         );
+        let pin = pin_allows_claim("q", "$1");
         format!(
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
-        gpu = goals.gpu_for(m.facts, task.needs->'joined', $6)
+        gpu = goals.gpu_for(m.facts, task.needs->'joined', $6),
+        cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END, limit_until = NULL
     FROM goals.tasks task, public.nodes m
     WHERE r.run_id = (
         SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), public.nodes f
         WHERE f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+          AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
           AND {fit}
-          AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
+          AND {pin}
           AND ($4::uuid IS NULL OR q.run_id = $4)
           AND ($5 OR cardinality(t.skills) = 0)
           AND (t.needs->'joined'->>'gpu_memory' IS NULL OR goals.gpu_for(f.facts, t.needs->'joined', $6) IS NOT NULL)
@@ -80,7 +92,15 @@ fn claim_sql() -> &'static str {
     SQL.as_str()
 }
 
-const WITH_SKILLS: &str = "SELECT r.run_id, t.task_id, t.skills, t.needs, t.tool
+pub(crate) fn pin_allows_claim(run: &str, node: &str) -> String {
+    format!(
+        "({run}.pin IS NULL OR {run}.pin = {node}
+            OR greatest({run}.state_at, {run}.limit_until) <= now() - {PIN_HOLD})"
+    )
+}
+
+const WITH_SKILLS: &str = "SELECT r.run_id, t.task_id, t.skills, t.needs, t.tool,
+        r.limit_waited > interval '0'
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.state = 'queued' AND cardinality(t.skills) > 0";
 const NEEDS_SET: &str = "UPDATE goals.tasks t SET needs = $2
     FROM (SELECT needs FROM goals.tasks WHERE task_id = $1) AS was
@@ -203,10 +223,19 @@ const MOVE: &str = "UPDATE goals.runs r SET state = $3, state_at = now(), claim 
     RETURNING t.task_id, t.goal_id";
 const WAITS: &str =
     "UPDATE goals.runs r SET state = 'queued', claim = NULL, lease_until = NULL, tool = t.tool,
-        node_id = NULL, gpu = NULL, not_before = $3, cause = $4, state_at = now()
+        node_id = NULL, gpu = NULL, not_before = $3, cause = $4, state_at = now(),
+        pin = CASE WHEN $5 THEN r.node_id ELSE r.pin END,
+        limit_until = CASE WHEN $5 THEN $3::timestamptz END,
+        limit_waited = r.limit_waited
+            + CASE WHEN $5 THEN greatest($3::timestamptz - now(), make_interval(secs => $6)) ELSE interval '0' END
     FROM goals.tasks t
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND t.task_id = r.task_id
+      AND (NOT $5 OR r.limit_waited + greatest($3::timestamptz - now(), make_interval(secs => $6))
+                     <= make_interval(secs => $7))
     RETURNING t.goal_id";
+const LIMIT_SPENT: &str = "UPDATE goals.runs SET limit_until = $3, limit_spent = true,
+        limit_waited = limit_waited + greatest($3::timestamptz - now(), make_interval(secs => $4))
+    WHERE run_id = $1 AND claim = $2 AND state = 'running'";
 const TASK_DONE: &str = "UPDATE goals.tasks SET state = 'done', state_at = now() WHERE task_id = $1 AND state = 'planned' RETURNING goal_id";
 const NOTE_RUNNING: &str = "SELECT tool FROM goals.runs WHERE run_id = $1 AND state = 'running'";
 const NOTE_LEAVE: &str =
@@ -250,6 +279,8 @@ pub struct Claimed {
     pub branch_pushed: bool,
     /// The commit the person handed their branch back at: the run starts only when origin's branch is there.
     pub branch_at: Option<String>,
+    /// The one path outside its folder the person allowed this run to write on this node (lina#403).
+    pub write: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -259,6 +290,13 @@ pub struct WithSkills {
     pub skills: Vec<String>,
     pub needs: TaskNeeds,
     pub tool: Option<String>,
+    /// A resumed run must keep the skills it started with.
+    pub resumes: bool,
+}
+
+pub enum Wait<'a> {
+    Limit,
+    Unstarted(&'a str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -364,6 +402,7 @@ async fn move_run(
             Some("authentication") => Some(Cause::Authentication),
             Some("permission denied") => Some(Cause::Permission),
             Some("executable not found") => Some(Cause::MissingBinary),
+            Some(reason) if reason.starts_with(LIMIT) => Some(Cause::Limit),
             Some(reason) if reason.starts_with("timeout") => Some(Cause::Stalled),
             _ => None,
         },
@@ -527,6 +566,8 @@ pub(crate) async fn queue_attempt(
             &new.started_by.as_str(),
             &new.tool,
             &Json(fingerprint),
+            &super::drive::LIMITS.wakes,
+            &super::drive::LIMITS.runs,
         ],
     )
     .await?
@@ -659,19 +700,25 @@ async fn claim_queued(
             ],
         )
         .await?;
-    granted(tx, row).await
+    granted(tx, row, machine).await
 }
 
 fn indexes(gpus: &[u32]) -> Vec<i64> {
     gpus.iter().map(|&g| i64::from(g)).collect()
 }
 
-async fn granted(tx: &Transaction<'_>, row: Option<Row>) -> Result<Option<Claimed>, StoreError> {
+async fn granted(
+    tx: &Transaction<'_>,
+    row: Option<Row>,
+    machine: MachineId,
+) -> Result<Option<Claimed>, StoreError> {
     let Some(row) = row else { return Ok(None) };
+    let (run, task) = (RunId(row.get(0)), TaskId(row.get(2)));
+    let write = write_grant::take(tx, task.0, run.0, machine.0).await?;
     let mut claimed = Claimed {
-        run: RunId(row.get(0)),
+        run,
         claim: Claim(row.get(1)),
-        task: TaskId(row.get(2)),
+        task,
         brief: row.get(3),
         tool: row.get(4),
         repo: row.get(6),
@@ -684,6 +731,7 @@ async fn granted(tx: &Transaction<'_>, row: Option<Row>) -> Result<Option<Claime
         branch: None,
         branch_pushed: false,
         branch_at: row.get(12),
+        write,
     };
     let n: i32 = row.get(11);
     if claimed.repo.is_some() {
@@ -740,6 +788,24 @@ pub async fn run_end(
     move_locked(tx, run, m).await
 }
 
+pub(crate) async fn run_round_limit(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let stopped = Move::to(&[State::Running], State::Cancelled)
+        .cause(Some("round_limit"))
+        .claim(claim);
+    let Some(task) = move_run(tx, run, stopped).await? else {
+        return Ok(false);
+    };
+    let sql = "UPDATE goals.goals g SET limit_reason = 'rounds' FROM goals.tasks t
+        WHERE t.task_id = $1 AND g.goal_id = t.goal_id AND g.state = 'open' AND g.limit_reason IS NULL";
+    tx.execute(sql, &[&task.0]).await?;
+    Ok(true)
+}
+
 /// Ends the run of a hand-back whose node did not find the person's branch on origin at the commit they handed it back
 /// at (lina#600): the branch stays theirs, and they hand it back again.
 pub async fn run_not_handed(
@@ -762,15 +828,53 @@ pub async fn run_waits(
     run: RunId,
     claim: Claim,
     until: SystemTime,
-    cause: &str,
+    wait: Wait<'_>,
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
-    let Some(goal) = query_opt_col(tx, WAITS, &[&run.0, &claim.0, &until, &cause]).await? else {
-        return Ok(false);
+    let (cause, limit) = match wait {
+        Wait::Limit => (LIMIT, true),
+        Wait::Unstarted(cause) => (cause, false),
+    };
+    let (floor, total) = (
+        LIMIT_WAIT_FLOOR.as_secs_f64(),
+        LIMIT_WAIT_TOTAL.as_secs_f64(),
+    );
+    let Some(goal) = query_opt_col(
+        tx,
+        WAITS,
+        &[&run.0, &claim.0, &until, &cause, &limit, &floor, &total],
+    )
+    .await?
+    else {
+        return if limit {
+            end_past_limit_total(tx, run, claim, until).await
+        } else {
+            Ok(false)
+        };
     };
     acts::started_to_unknown(tx, run).await?;
     emit(tx, Kind::Run, run.0, Some(goal)).await?;
     Ok(true)
+}
+
+async fn end_past_limit_total(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    until: SystemTime,
+) -> Result<bool, StoreError> {
+    let floor = LIMIT_WAIT_FLOOR.as_secs_f64();
+    if !exec_hit(tx, LIMIT_SPENT, &[&run.0, &claim.0, &until, &floor]).await? {
+        return Ok(false);
+    }
+    let cause = format!(
+        "{LIMIT}: its waits for the limit to reset would pass {} hours in all",
+        LIMIT_WAIT_TOTAL.as_secs() / 3600
+    );
+    let spent = Move::to(&[State::Running], State::Unverified)
+        .cause(Some(cause.as_str()))
+        .claim(claim);
+    Ok(move_run(tx, run, spent).await?.is_some())
 }
 
 pub async fn run_unstarted(
@@ -797,6 +901,7 @@ pub async fn runs_with_skills(tx: &Transaction<'_>) -> Result<Vec<WithSkills>, S
         skills: row.get(2),
         needs: row.get::<_, Json<TaskNeeds>>(3).0,
         tool: row.get(4),
+        resumes: row.get(5),
     })
     .await
 }

@@ -59,6 +59,8 @@ impl Worker {
             Start::Resume => journal.replay()?,
         };
         open.ended_lines = 0;
+        let limit = crate::goals::ROUND_LIMIT;
+        open.round_limit = Some(open.round_limit.map_or(limit, |n| n.min(limit)));
         let (handle, reports) = pump::start(open, lines, launch)?;
         match start {
             Start::First(brief) => handle.say(brief, When::Now, None),
@@ -221,7 +223,7 @@ impl Journal {
                 size: *size,
             },
             Event::Settled {
-                outcome: Outcome::Completed,
+                outcome: Outcome::Completed | Outcome::RoundLimit,
                 ..
             } => Change::Completed,
             _ => return Ok(()),

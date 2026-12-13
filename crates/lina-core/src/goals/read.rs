@@ -22,6 +22,7 @@ pub(crate) fn no_node() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         let fit =
             super::run::machine_can_take("able.tools", "able.facts", "r.tool", "t.needs->'joined'");
+        let pin = super::run::pin_allows_claim("r", "able.node_id");
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (
@@ -32,8 +33,7 @@ pub(crate) fn no_node() -> &'static str {
                       SELECT count(*) FROM goals.runs taken
                       WHERE taken.node_id = able.node_id AND taken.state = 'running')
                   AND {fit}
-                  AND (r.pin IS NULL OR r.pin = able.node_id
-                       OR r.state_at < now() - interval '5 minutes'))"
+                  AND {pin})"
         )
     });
     SQL.as_str()
@@ -90,6 +90,8 @@ macro_rules! item_select {
             ")
                                     THEN floor(extract(epoch FROM m.seen_at))::bigint END,
                                 'at', floor(extract(epoch FROM r.state_at))::bigint,
+                                'limit_until', CASE WHEN r.limit_spent OR (r.state = 'queued' AND r.limit_until > now())
+                                    THEN floor(extract(epoch FROM r.limit_until))::bigint END,
                                 'pull_request', r.pull_request, 'branch_n', r.branch_n, 'head', r.head,
                                 'artifacts', ",
             super::artifact::output_names!($desk),
@@ -146,7 +148,8 @@ macro_rules! item_filter {
     () => {
         " WHERE ($1::boolean = false OR i.on_person)
             AND ($2::text IS NULL OR (NOT i.on_person AND coalesce(i.doer, i.agent) = $2::text))
-            AND ($3::uuid IS NULL OR i.conversation_id = $3::uuid)"
+            AND ($3::uuid IS NULL OR i.conversation_id = $3::uuid)
+            AND ($4::text IS NULL OR i.kind = $4::text)"
     };
 }
 
@@ -210,7 +213,7 @@ fn filled(sql: &str) -> String {
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$4", "$5"),
+        item_select!("$5", "$6"),
         item_filter!(),
         " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
@@ -220,7 +223,7 @@ static FINISHED: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
         item_select!("$5", "$6"),
         item_filter!(),
-        " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $4"
+        " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $7"
     ))
 });
 static ITEM: LazyLock<String> =
@@ -458,6 +461,7 @@ pub struct Filter<'a> {
     pub desk: bool,
     pub agent: Option<&'a AgentId>,
     pub conversation: Option<Uuid>,
+    pub kind: Option<&'a str>,
     pub finished: Option<i64>,
     pub hold: Duration,
 }
@@ -537,9 +541,10 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
                     &filter.on_person,
                     &agent,
                     &filter.conversation,
-                    &limit,
+                    &filter.kind,
                     &hold,
                     &filter.desk,
+                    &limit,
                 ],
             )
             .await?
@@ -551,6 +556,7 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
                     &filter.on_person,
                     &agent,
                     &filter.conversation,
+                    &filter.kind,
                     &hold,
                     &filter.desk,
                 ],

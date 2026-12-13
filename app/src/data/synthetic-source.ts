@@ -54,7 +54,7 @@ function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
 function itemsBody(rows: readonly Item[], id?: string): Routes["items"] {
   if (id === undefined) return { items: rows.filter((r) => !closedItem(r)) };
   const scoped = agentFinalOf(id);
-  if (scoped) return { items: rows.filter((r) => closedItem(r) && !r.on_person && (r.doer ?? r.agent) === scoped).sort((a, b) => b.since - a.since).slice(0, FINAL_LIMIT) };
+  if (scoped) return { items: rows.filter((r) => r.kind === "goal" && closedItem(r) && !r.on_person && (r.doer ?? r.agent) === scoped).sort((a, b) => b.since - a.since).slice(0, FINAL_LIMIT) };
   if (id.startsWith("conversation:")) return { items: rows.filter((r) => r.conversation_id === id.slice("conversation:".length)) };
   return { items: rows.filter(closedItem).sort((a, b) => b.since - a.since).slice(0, Number(id.split(":")[1])) };
 }
@@ -309,8 +309,8 @@ export class SyntheticSource implements Source {
     if (this.layoutDemo && lead) this.scene.rows.push(...layoutRows(lead, this.scene.agents.agents[1]?.id, this.scene.now));
   }
 
-  async reportImage(id: string, position: number): Promise<ReportImage> {
-    const report = this.scene.reports[id];
+  async reportImage(id: string, position: number, shownVersion: number): Promise<ReportImage> {
+    const found = this.scene.reports[id], report = found?.versions.some((e) => e.version === shownVersion) ? found : undefined;
     if (report && id === REPORT_IDS.slow && position === 0) await new Promise((r) => setTimeout(r, SLOW_IMAGE_MS));
     const url = report ? reportImageData(position, report.imageRevision ?? 0) : null;
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };

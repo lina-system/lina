@@ -500,7 +500,7 @@ async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<Exit
         Brief::After(_) => Stdio::null(),
     };
     let output = File::create(folder.join("output.log"))?;
-    let mut cmd = held_command(&job.binary, job.tool, mode, &[folder])?;
+    let mut cmd = held_command(&job.binary, job.tool, mode, &[folder], None)?;
     cmd.args(job.tool.args(mode, brief, false))
         .current_dir(folder)
         .process_group(0)

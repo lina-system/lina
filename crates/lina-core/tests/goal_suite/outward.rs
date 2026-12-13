@@ -156,7 +156,11 @@ async fn an_approval_holds_for_its_draft_key_and_claim_alone() {
     let until = SystemTime::now();
     assert!(
         shared(&s, async |tx| goals::run_waits(
-            tx, run, first, until, "limit"
+            tx,
+            run,
+            first,
+            until,
+            goals::Wait::Limit
         )
         .await)
         .await
@@ -245,7 +249,11 @@ async fn late_card(s: &Store, ended: Ended) -> (Uuid, RunId, Claim, RunId) {
             let until = SystemTime::now();
             assert!(
                 shared(s, async |tx| goals::run_waits(
-                    tx, first, asked, until, "limit"
+                    tx,
+                    first,
+                    asked,
+                    until,
+                    goals::Wait::Limit
                 )
                 .await)
                 .await

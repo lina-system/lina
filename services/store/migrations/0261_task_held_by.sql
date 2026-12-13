@@ -1,10 +1,10 @@
 -- A decision the goal session records on the person's ground (tier 3: money, people outside, what a backup cannot
 -- undo, what a thing is) opens a judgement to-do on the person, and the tasks added in the same plan call wait for
 -- every such to-do of theirs to be answered (lina#572). goals.tasks.held_by names those to-dos; a task holds none
--- unless such a call added it. goals.goal_stand and goals.items are rebuilt from 0246_goal_end_no_judgement.sql and
+-- unless such a call added it. goals.goal_stand is rebuilt from 0252_run_limit_wait.sql and goals.items from
 -- 0235_task_run_state.sql with only that wait added: a held task is not ready, and it reads waiting on the to-dos.
--- Rollback: recreate goals.goal_stand as in 0246_goal_end_no_judgement.sql and goals.items as in
--- 0235_task_run_state.sql, then drop goals.tasks.held_by.
+-- Rollback: recreate goals.goal_stand as in 0252_run_limit_wait.sql and goals.items as in 0235_task_run_state.sql,
+-- then drop goals.tasks.held_by.
 
 ALTER TABLE goals.tasks ADD COLUMN held_by uuid[] NOT NULL DEFAULT '{}';
 
@@ -26,35 +26,40 @@ WITH ceiling AS (
       AND NOT EXISTS (SELECT FROM goals.todos h WHERE h.todo_id = ANY(t.held_by) AND h.state = 'open')
 ), pending AS (
     SELECT t.goal_id, t.n, NULL::timestamptz AS at,
-           CASE r.state WHEN 'running' THEN coalesce('run on ' || m.name, 'running') || ': '
-                        WHEN 'queued' THEN 'queued: '
-                        ELSE 'checks: ' END || t.title AS line,
+           CASE WHEN r.state = 'running' THEN coalesce('run on ' || m.name, 'running') || ': '
+                WHEN r.state = 'queued' AND r.limit_until > now()
+                    THEN 'usage limit until '
+                        || to_char(r.limit_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') || ': '
+                WHEN r.state = 'queued' THEN 'queued: '
+                ELSE 'checks: ' END || t.title AS line,
            CASE r.state WHEN 'running' THEN 'running'
                         WHEN 'queued' THEN 'queued'
                         ELSE 'checks' END AS kind,
            t.title AS task, NULL::text AS todo,
            CASE WHEN r.state = 'running' THEN m.name END AS node,
-           NULL::text AS doer
+           NULL::text AS doer,
+           CASE WHEN r.state = 'queued' AND r.limit_until > now()
+                THEN floor(extract(epoch FROM r.limit_until))::bigint END AS until
     FROM goals.runs r JOIN goals.tasks t USING (task_id) LEFT JOIN public.nodes m USING (node_id)
     WHERE r.state IN ('queued','running','checking')
     UNION ALL
     SELECT goal_id, n, NULL::timestamptz, 'to start: ' || title,
-           'to_start', title, NULL::text, NULL::text, NULL::text
+           'to_start', title, NULL::text, NULL::text, NULL::text, NULL::bigint
     FROM ready
     UNION ALL
     SELECT t.goal_id, t.n, NULL::timestamptz, t.doer || ': ' || t.title,
-           'handed', t.title, NULL::text, NULL::text, t.doer
+           'handed', t.title, NULL::text, NULL::text, t.doer, NULL::bigint
     FROM goals.tasks t JOIN goals.goals l ON l.task_id = t.task_id AND l.state = 'open'
     WHERE t.state = 'planned'
     UNION ALL
     SELECT t.goal_id, t.n, NULL::timestamptz, 'the person holds the branch: ' || t.title,
-           'owner', t.title, NULL::text, NULL::text, NULL::text
+           'owner', t.title, NULL::text, NULL::text, NULL::text, NULL::bigint
     FROM goals.tasks t
     WHERE t.state = 'planned' AND t.branch_holder = 'owner'
       AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking'))
     UNION ALL
     SELECT goal_id, NULL::int, created_at, what,
-           'todo', NULL::text, what, NULL::text, NULL::text
+           'todo', NULL::text, what, NULL::text, NULL::text, NULL::bigint
     FROM goals.todos
     WHERE state = 'open' AND goal_id IS NOT NULL AND NOT goals.went_ahead(todo_id)
 ), lines AS (
@@ -86,7 +91,7 @@ SELECT goal_id, agent,
        changed_at AS since,
        (SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
                    'kind', p.kind, 'task', p.task, 'todo', p.todo,
-                   'node', p.node, 'doer', p.doer))
+                   'node', p.node, 'doer', p.doer, 'until', p.until))
                ORDER BY p.n NULLS LAST, p.at), '[]'::jsonb)
         FROM pending p WHERE p.goal_id = moves.goal_id) AS waits
 FROM moves;

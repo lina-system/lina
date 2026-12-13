@@ -84,6 +84,9 @@ pub struct Given {
     /// The task asked for a preview of its web result (docs/core/preview.md).
     #[serde(default)]
     pub preview: bool,
+    /// The one path outside its folders the person allowed this run to write (lina#403).
+    #[serde(default)]
+    pub write: Option<String>,
 }
 
 /// Vault secret handed to a run. No Debug, Clone, or Serialize so values never leak via formatting.
