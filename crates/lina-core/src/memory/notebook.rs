@@ -71,15 +71,18 @@ const VERDICT: &str =
         SELECT FROM memory.notebook_evidence AS e WHERE e.entry_id = n.id AND e.matches))";
 
 const RECORD_EXACT_LINE: &str = r"WITH held AS (
-        SELECT s.source_id, strpos(E'\n' || s.body || E'\n', E'\n' || $3::text || E'\n') - 1 AS pos
+        SELECT s.source_id, coalesce(s.reread_at, s.read_at) AS observed_at,
+               coalesce(n.dropped_at, n.opened_at) AS since,
+               strpos(E'\n' || s.body || E'\n', E'\n' || $3::text || E'\n') - 1 AS pos
         FROM memory.sources AS s JOIN memory.notebook AS n ON n.agent_id = s.agent_id
-        WHERE n.id = $1 AND s.turn_id = $2 AND s.read_at > coalesce(n.dropped_at, n.opened_at)
+        WHERE n.id = $1 AND s.turn_id = $2
           AND s.body IS NOT NULL AND encode(sha256(convert_to(s.body, 'UTF8')), 'hex') = s.sha256
     )
-    INSERT INTO memory.notebook_tries (entry_id, agent_id, turn_id, method, changed, span_id)
-    SELECT $1, public.lina_current_agent(), $2, $4, $5,
+    INSERT INTO memory.notebook_tries (entry_id, agent_id, turn_id, method, changed, observed_at, span_id)
+    SELECT $1, public.lina_current_agent(), $2, $4, $5, observed_at,
         memory.add_span(source_id, pos, pos + char_length($3::text))
-    FROM held WHERE pos >= 0 ORDER BY source_id DESC LIMIT 1 ON CONFLICT DO NOTHING";
+    FROM held WHERE observed_at > since AND pos >= 0
+    ORDER BY observed_at DESC, source_id DESC LIMIT 1 ON CONFLICT DO NOTHING";
 
 async fn entry(tx: &Transaction<'_>, id: Uuid) -> Result<Value, StoreError> {
     let sql = "SELECT to_jsonb(n) FROM memory.notebook_entries n WHERE id = $1";

@@ -3,13 +3,7 @@ use super::*;
 const IDEA: &str = "Sort receipts by date";
 const EXPECTED: &str = "Unsorted receipts: 1";
 
-async fn call(
-    c: &TurnCtx,
-    name: &str,
-    request: &str,
-    args: Value,
-    observed: Option<&str>,
-) -> Value {
+fn step(name: &str, args: Value, observed: Option<&str>) -> Vec<Value> {
     let mut frames = Vec::new();
     if let Some(text) = observed {
         let read = format!("read-{name}");
@@ -23,11 +17,26 @@ async fn call(
     }
     frames.push(tool_call(name, "notebook", args));
     frames.push(json!({"type":"wait", "for":"tool_result"}));
+    frames
+}
+
+fn result(c: &TurnCtx, name: &str) -> Value {
+    let reply = c.answer(name);
+    serde_json::from_str(reply["text"].as_str().unwrap()).unwrap()
+}
+
+async fn call(
+    c: &TurnCtx,
+    name: &str,
+    request: &str,
+    args: Value,
+    observed: Option<&str>,
+) -> Value {
+    let mut frames = step(name, args, observed);
     frames.push(answer_frame(&format!("end-{name}"), None, "Checked."));
     c.stand_in.next(&frames);
     c.post(request).await;
-    let reply = c.answer(name);
-    serde_json::from_str(reply["text"].as_str().unwrap()).unwrap()
+    result(c, name)
 }
 
 async fn open(c: &TurnCtx) -> String {
@@ -48,6 +57,52 @@ async fn read(c: &TurnCtx, suffix: &str) -> Value {
         exchange(client().get(format!("{}/alpha/notebook{suffix}", c.core.agents))).await;
     assert_eq!(status, 200, "{body}");
     body
+}
+
+#[tokio::test]
+async fn notebook_accepts_an_unchanged_source_only_after_a_same_turn_reread() {
+    let c = TurnCtx::new("notebook_reread").await;
+    let id = open(&c).await;
+    let mut attempt = json!({"action":"try", "id":id, "method":"Count", "measured":EXPECTED});
+    let mut frames = step("first", attempt.clone(), Some(EXPECTED));
+    frames.extend(step("drop", json!({"action":"drop", "id":id}), None));
+    frames.extend(step("reopen", json!({"action":"reopen", "id":id}), None));
+    attempt["changed"] = json!("Use the revised parser");
+    frames.extend(step("stale", attempt.clone(), None));
+    frames.extend(step("reread", attempt.clone(), Some(EXPECTED)));
+    frames.extend(step("duplicate", attempt, None));
+    frames.extend(step("keep", json!({"action":"keep", "id":id}), None));
+    frames.push(answer_frame("end", None, "Checked."));
+    c.stand_in.next(&frames);
+    c.post("Drop the first result and repeat the count.").await;
+
+    assert_eq!(result(&c, "first")["verdict"], "open");
+    assert_eq!(result(&c, "drop")["verdict"], "dropped");
+    assert_eq!(result(&c, "reopen")["verdict"], "open");
+    assert!(result(&c, "stale")["error"].is_string());
+    assert_eq!(result(&c, "reread")["verdict"], "open");
+    assert!(result(&c, "duplicate")["error"].is_string());
+    assert_eq!(result(&c, "keep")["verdict"], "kept");
+    let detail = read(&c, &format!("/{id}")).await;
+    let tries = detail["tries"].as_array().unwrap();
+    assert_eq!(tries.len(), 2);
+    assert_eq!(tries[0]["turn_id"], tries[1]["turn_id"]);
+    assert_eq!(tries[0]["source_id"], tries[1]["source_id"]);
+    assert_eq!(tries[0]["span_id"], tries[1]["span_id"]);
+    assert_eq!(tries[1]["measured"], EXPECTED);
+    assert_eq!(tries[1]["changed"], "Use the revised parser");
+
+    let source: i64 = tries[0]["source_id"].as_str().unwrap().parse().unwrap();
+    c.owner
+        .execute(
+            "DELETE FROM memory.sources WHERE source_id = $1",
+            &[&source],
+        )
+        .await
+        .unwrap();
+    let after = read(&c, &format!("/{id}")).await;
+    assert_eq!(after["tries"], json!([]));
+    assert_eq!(after["entry"]["verdict"], "open");
 }
 
 #[tokio::test]
@@ -255,8 +310,8 @@ async fn notebook_review_inputs_keep_distinct_sessions_and_only_live_matching_sp
                 octet_length($2::text), $2 FROM message RETURNING source_id";
         let source: i64 = c.scalar(seed, &[&idea, &expected]).await;
         let insert =
-            "INSERT INTO memory.notebook_tries (entry_id, agent_id, turn_id, method, span_id)
-            SELECT $1, agent_id, turn_id, 'Count', memory.add_span(source_id, 0, char_length(body))
+            "INSERT INTO memory.notebook_tries (entry_id, agent_id, turn_id, method, observed_at, span_id)
+            SELECT $1, agent_id, turn_id, 'Count', read_at, memory.add_span(source_id, 0, char_length(body))
             FROM memory.sources WHERE source_id = $2";
         store
             .scoped(&alpha, async |tx| {

@@ -1,4 +1,7 @@
--- Rollback: remove the notebook tables, their views and the withdrawal function together.
+-- Rollback: remove the notebook views, tables, withdrawal function and memory.sources.reread_at.
+ALTER TABLE memory.sources ADD COLUMN reread_at timestamptz;
+GRANT UPDATE (reread_at) ON memory.sources TO lina_app;
+
 CREATE TABLE memory.notebook (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     agent_id text NOT NULL,
@@ -18,12 +21,13 @@ CREATE TABLE memory.notebook_tries (
     entry_id uuid NOT NULL,
     agent_id text NOT NULL,
     turn_id uuid NOT NULL,
+    observed_at timestamptz NOT NULL,
     tried_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     method text,
     changed text,
     span_id bigint REFERENCES memory.spans (span_id) ON DELETE SET NULL,
     FOREIGN KEY (entry_id, agent_id) REFERENCES memory.notebook (id, agent_id),
-    UNIQUE (entry_id, span_id),
+    UNIQUE (entry_id, span_id, observed_at),
     CHECK ((span_id IS NULL) = (method IS NULL))
 );
 CREATE INDEX notebook_span ON memory.notebook_tries (span_id);
@@ -33,7 +37,7 @@ GRANT SELECT, INSERT ON memory.notebook_tries TO lina_app;
 CREATE VIEW memory.notebook_evidence WITH (security_invoker = true) AS
     SELECT t.entry_id, t.turn_id, t.tried_at, t.method, t.changed, p.span_id, s.source_id,
            s.kind AS source_kind, r.text AS measured,
-           r.text = n.expected AND t.tried_at > coalesce(n.dropped_at, n.opened_at) AS matches
+           r.text = n.expected AND t.observed_at > coalesce(n.dropped_at, n.opened_at) AS matches
     FROM memory.notebook_tries AS t
     JOIN memory.notebook AS n ON n.id = t.entry_id
     JOIN memory.spans AS p ON p.span_id = t.span_id AND p.agent_id = t.agent_id

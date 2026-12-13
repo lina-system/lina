@@ -269,7 +269,7 @@ impl Tools {
 
     pub fn host(needs: &Needs<'_>) -> Self {
         let mut t = Self::new(needs.services.home.clone(), needs.services.tool_limit);
-        reg!(t, needs; notebook, open, search, todo_open);
+        reg!(t, needs; open, search, todo_open);
         if needs.kind == Kind::Goal
             || needs.services.app_tools == AppTools::All
             || needs.services.secrets.is_some()
@@ -278,13 +278,13 @@ impl Tools {
         }
         match (needs.kind, needs.services.app_tools) {
             (Kind::Goal, _) => {
-                reg!(t, needs; goal_set, notice, plan, report, run_note, todo_close, todo_prepare, verify, work_list)
+                reg!(t, needs; goal_set, notebook, notice, plan, report, run_note, todo_close, todo_prepare, verify, work_list)
             }
             (Kind::App, app) => {
                 clarify::register(&mut t);
                 reg!(t, needs; goal_open, remember);
                 if app == AppTools::All {
-                    reg!(t, needs; goal_tell, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
+                    reg!(t, needs; goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }
             }
         }

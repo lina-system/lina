@@ -10,11 +10,12 @@ use crate::store::{StoreError, Transaction};
 use crate::talk::Turn;
 
 /// DB computes sha256/bytes so stored body never disagrees with its metadata; sources_once deduplicates repeats.
-const KEEP_WHOLE: &str = "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body,
+const KEEP_WHOLE: &str = "INSERT INTO memory.sources AS s (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body,
         published_on, period_start, period_end)
     VALUES ($1, $2, $3, $4, $5, encode(sha256(convert_to($6::text, 'UTF8')), 'hex'), octet_length($6::text), $6::text,
         $7::text::date, $8::text::date, $9::text::date)
-    ON CONFLICT DO NOTHING";
+    ON CONFLICT (turn_id, kind, sha256, md5(origin)) DO UPDATE SET reread_at = EXCLUDED.read_at
+    WHERE s.origin = EXCLUDED.origin AND s.message_id <> EXCLUDED.message_id";
 const KEEP_REFERENCE: &str =
     "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes)
     VALUES ($1, $2, $3, $4, $5, $6, $7)
