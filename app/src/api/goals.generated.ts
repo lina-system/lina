@@ -852,6 +852,26 @@ export interface components {
         NewTitle: {
             title: string;
         };
+        Prepared: {
+            at: number;
+            by: string;
+            line: string;
+            needs: string | null;
+            results: (components["schemas"]["PreparedArtifact"] | components["schemas"]["PreparedDesk"] | null) | null;
+        };
+        PreparedArtifact: {
+            /** @enum {string} */
+            kind: "artifact";
+            name: string;
+            /** Format: uuid */
+            run: string;
+        };
+        PreparedDesk: {
+            /** @enum {string} */
+            kind: "desk";
+            path: string;
+            repo: string;
+        };
         Preview: {
             /** Format: uuid */
             run: string;
@@ -1005,6 +1025,7 @@ export interface components {
                     target: string;
                     words: components["schemas"]["ApprovalWords"];
                 };
+                assignedAgent: string | null;
                 /** Format: int64 */
                 decision?: number;
                 endable: boolean;
@@ -1014,6 +1035,7 @@ export interface components {
                 /** @enum {string} */
                 opened_by: "person" | "agent";
                 options: string[];
+                prepared: (components["schemas"]["Prepared"] | null) | null;
                 reason: string;
                 recommend?: string;
                 /** @description The core has shown this to-do to the person. A recommendation can take effect before this happens. */
