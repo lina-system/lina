@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import { carriesReasoning } from "@oh-my-pi/pi-catalog/compat/reasoning-carry";
-import { classifyModel } from "@oh-my-pi/pi-catalog/compat/taxonomy";
-import { preferredDialect } from "@oh-my-pi/pi-catalog/identity";
-import type { CatalogPolicyInputs, ResolvedOpenAICompat } from "@oh-my-pi/pi-catalog/types";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import { carriesReasoning } from "@lina-engine/catalog/compat/reasoning-carry";
+import { classifyModel } from "@lina-engine/catalog/compat/taxonomy";
+import { preferredDialect } from "@lina-engine/catalog/identity";
+import type { CatalogPolicyInputs, ResolvedOpenAICompat } from "@lina-engine/catalog/types";
 import { renderDemotedThinking } from "../dialect/demotion";
 import { ThinkingInbandScanner } from "../dialect/thinking";
 import type {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
+import { type } from "@lina-engine/schema";
 import {
 	Agent,
 	AgentBusyError,
@@ -10,9 +10,9 @@ import {
 	ThinkingLevel,
 	TOOL_RESULT_ADDITIONAL_CONTEXT,
 	type ToolResultWithAdditionalContext,
-} from "@oh-my-pi/pi-agent-core";
-import { agentLoop } from "@oh-my-pi/pi-agent-core/agent-loop";
-import type { AgentMessage, AgentState, StreamFn } from "@oh-my-pi/pi-agent-core/types";
+} from "@lina-engine/agent-core";
+import { agentLoop } from "@lina-engine/agent-core/agent-loop";
+import type { AgentMessage, AgentState, StreamFn } from "@lina-engine/agent-core/types";
 import {
 	type AssistantMessage,
 	type Context,
@@ -23,12 +23,12 @@ import {
 	streamSimple,
 	type ToolCall,
 	type ToolResultMessage,
-} from "@oh-my-pi/pi-ai";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { createMockModel, type MockHandler } from "@oh-my-pi/pi-ai/providers/mock";
-import { kCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+} from "@lina-engine/ai";
+import * as AIError from "@lina-engine/ai/error";
+import { createMockModel, type MockHandler } from "@lina-engine/ai/providers/mock";
+import { kCursorExecResolved } from "@lina-engine/ai/utils/block-symbols";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { createAssistantMessage, createUserMessage, earlierSettledOf, withToolCall } from "./helpers";
 
 const baseModel = createMockModel({ responses: [] }).model;

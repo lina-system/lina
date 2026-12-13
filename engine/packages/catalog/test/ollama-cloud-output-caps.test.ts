@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ollamaCloudModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/ollama";
+import { ollamaCloudModelManagerOptions } from "@lina-engine/catalog/provider-models/ollama";
 import { ollamaHost } from "./helpers/tcatalog2";
 
 test.each([

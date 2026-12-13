@@ -1,11 +1,11 @@
 import { expect, test, vi } from "bun:test";
-import type { CustomToolContext } from "@oh-my-pi/pi-coding-agent/extensibility/custom-tools/types";
-import { HostLink } from "@oh-my-pi/pi-coding-agent/mcp/link";
-import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import { MCPTool } from "@oh-my-pi/pi-coding-agent/mcp/tool-bridge";
-import type { MCPServerConnection, MCPToolDefinition } from "@oh-my-pi/pi-coding-agent/mcp/types";
-import { createMCPProxyTools } from "@oh-my-pi/pi-coding-agent/task/executor";
-import { ToolAbortError } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
+import type { CustomToolContext } from "@lina-engine/coding-agent/extensibility/custom-tools/types";
+import { HostLink } from "@lina-engine/coding-agent/mcp/link";
+import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
+import { MCPTool } from "@lina-engine/coding-agent/mcp/tool-bridge";
+import type { MCPServerConnection, MCPToolDefinition } from "@lina-engine/coding-agent/mcp/types";
+import { createMCPProxyTools } from "@lina-engine/coding-agent/task/executor";
+import { ToolAbortError } from "@lina-engine/coding-agent/tools/tool-errors";
 import { FakeHost, REMOTE_SPEC } from "./mcp-host/link-fake-host";
 
 import { createMockConnection, createMockTransport } from "./mcp-test-utils";

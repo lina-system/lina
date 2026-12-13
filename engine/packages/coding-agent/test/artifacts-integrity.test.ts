@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as fsPromises from "node:fs/promises";
-import { ArtifactManager, writeArtifact } from "@oh-my-pi/pi-coding-agent/session/artifacts";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { ArtifactManager, writeArtifact } from "@lina-engine/coding-agent/session/artifacts";
+import { TempDir } from "@lina-engine/utils";
 
 afterEach(() => vi.restoreAllMocks());
 

@@ -169,7 +169,7 @@ async fn a_plan_that_is_refused_leaves_the_expected_line_and_its_history_as_they
     let drop = json!([{"task": 9, "why": "there is no such task"}]);
     let missing = json!({"drop": drop, "expected": CORRECTED});
     let blank = json!({"expected": "   ", "line": LINE});
-    let task = json!({"title": "Ask vendors", "purpose": "prices", "done_when": "RESULT.md lists five", "kind": "other", "brief": "Ask five vendors.", "tool": "no-such-tool"});
+    let task = json!({"title": "Ask vendors", "purpose": "prices", "done_when": "RESULT.md lists five", "kind": "other", "brief": "Ask five vendors.", "proof": [{"kind": "file", "what": "the file the result names"}], "tool": "no-such-tool"});
     let unproven = json!({"add": [task], "expected": CORRECTED});
     let replies = vec![
         call_id("call_missing", "plan", missing),

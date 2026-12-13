@@ -1,5 +1,5 @@
-import type { RepeatedToolCallDetection } from "@oh-my-pi/pi-ai/utils/tool-call-loop-guard";
-import { prompt } from "@oh-my-pi/pi-utils";
+import type { RepeatedToolCallDetection } from "@lina-engine/ai/utils/tool-call-loop-guard";
+import { prompt } from "@lina-engine/utils";
 import toolCallLoopRedirectTemplate from "../prompts/system/tool-call-loop-redirect.md" with { type: "text" };
 import unresolvedToolCallLoopRedirectTemplate from "../prompts/system/unresolved-tool-call-loop-redirect.md" with { type: "text" };
 

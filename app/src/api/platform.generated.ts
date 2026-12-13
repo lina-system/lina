@@ -116,6 +116,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** @description Only the owner's device can change a node's name or keeper. The node keeps its ID, token and runs. An unknown keeper returns 400 invalid_keeper, a missing or removed node returns 404 node_not_found, and a name in use returns 409 node_exists. */
+        patch: operations["updateNode"];
+        trace?: never;
+    };
+    "/nodes/{name}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Only the owner's device can revoke a node token. Set renew to true to issue a new single-use join code for the same node. Other devices receive 403 not_owner_device. An unknown or removed node returns 404 node_not_found. */
+        post: operations["removeNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{name}/restart": {
         parameters: {
             query?: never;
@@ -157,6 +191,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists. */
         post: operations["inviteNode"];
         delete?: never;
         options?: never;
@@ -290,6 +325,24 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/settings/models/uses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read goal and subagent choices and the current embedding model. The ETag identifies the settings revision for writes. */
+        get: operations["getModelUses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** @description An owner device can edit goal and subagent choices together. Send null for a choice to restore inheritance. An invalid entry rejects the whole edit. */
+        patch: operations["patchModelUses"];
         trace?: never;
     };
     "/settings/rollback": {
@@ -554,6 +607,12 @@ export interface components {
             usable: boolean;
             warning: string | null;
         };
+        /** @description A null goal follows the agent defaults. A null subagent size follows the active session. */
+        ModelChoice: {
+            model: string;
+            /** @enum {string} */
+            reasoning_effort: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+        } | null;
         /** @enum {string} */
         ModelState: "ok" | "off" | "out_of_quota" | "no_account" | "unknown";
         ModelsView: {
@@ -570,6 +629,40 @@ export interface components {
             version: number;
             warnings: string[];
         };
+        ModelUsesPatch: {
+            goal?: components["schemas"]["ModelChoice"];
+            subagent?: {
+                L?: components["schemas"]["ModelChoice"];
+                M?: components["schemas"]["ModelChoice"];
+                S?: components["schemas"]["ModelChoice"];
+            };
+        };
+        ModelUsesView: {
+            at: number;
+            uses: {
+                readonly embedding: {
+                    model: string;
+                };
+                goal: components["schemas"]["ModelChoice"];
+                subagent: components["schemas"]["SubagentModels"];
+            };
+            version: number;
+            writable: boolean;
+        };
+        NodeChange: {
+            /** @enum {string} */
+            action: "removed";
+            recovered_runs: number;
+        } | {
+            /** @enum {string} */
+            action: "renewed";
+            invite: components["schemas"]["NodeInvite"];
+            recovered_runs: number;
+        };
+        NodeDetails: {
+            keeper: string;
+            name: string;
+        };
         NodeInvite: {
             code: string;
             expires_in: number;
@@ -581,13 +674,19 @@ export interface components {
             /** @enum {integer} */
             version: 1;
         };
+        NodeUpdate: {
+            keeper?: string;
+            name: string;
+        } | {
+            keeper: string;
+        };
         PathError: {
             message: string;
             path: string;
         };
         PurposeUsage: components["schemas"]["UsageSums"] & {
             /** @enum {string} */
-            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison" | "index" | "search" | "probe";
+            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison" | "index" | "search" | "probe" | "worker" | "judge";
         };
         PushKey: {
             enabled: boolean;
@@ -727,6 +826,11 @@ export interface components {
                     [key: string]: components["schemas"]["Device"];
                 };
             };
+            /** @description Saved overrides. Use PATCH /settings/models/uses to change these entries. */
+            model_uses?: {
+                goal?: components["schemas"]["ModelChoice"];
+                subagent?: components["schemas"]["SubagentModels"];
+            };
             todos?: {
                 ceiling?: number;
                 times?: string[];
@@ -819,6 +923,11 @@ export interface components {
             core_version: string;
             /** @enum {integer} */
             version: 1;
+        };
+        SubagentModels: {
+            L?: components["schemas"]["ModelChoice"];
+            M?: components["schemas"]["ModelChoice"];
+            S?: components["schemas"]["ModelChoice"];
         };
         SubscriptionRequest: {
             endpoint: string;
@@ -1140,6 +1249,70 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    updateNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeDetails"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    removeNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @default false */
+                    renew?: boolean;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeChange"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };
@@ -1538,6 +1711,61 @@ export interface operations {
             };
             401: components["responses"]["NotOwnerDevice"];
             500: components["responses"]["NotOwnerDevice"];
+        };
+    };
+    getModelUses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelUsesView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    patchModelUses: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "goal": {
+                 *         "model": "model-b",
+                 *         "reasoning_effort": "high"
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["ModelUsesPatch"];
+            };
+        };
+        responses: {
+            200: components["responses"]["Written"];
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            412: components["responses"]["Stale"];
+            422: components["responses"]["InvalidSettings"];
+            428: components["responses"]["PreconditionRequired"];
+            500: components["responses"]["StoreError"];
         };
     };
     rollbackWorkSettings: {

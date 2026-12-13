@@ -1,10 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
-import { type RawSettings, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgThemeDark } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { cfgRetryFallbackChains } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { cfgTaskDisabledAgents } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { acquireFileLock } from "@oh-my-pi/pi-utils";
+import { type RawSettings, Settings } from "@lina-engine/coding-agent/config/settings";
+import { cfgThemeDark } from "@lina-engine/coding-agent/session/settings";
+import { cfgRetryFallbackChains } from "@lina-engine/coding-agent/session/settings";
+import { cfgTaskDisabledAgents } from "@lina-engine/coding-agent/task/settings";
+import { acquireFileLock } from "@lina-engine/utils";
 import { readYaml, useSettingsSandbox, writeYaml } from "../helpers/tcodingagen35-settings";
 
 const chains = (fallbackChains: Record<string, string[]>) => ({ retry: { fallbackChains } });

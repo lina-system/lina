@@ -1,6 +1,6 @@
 /** Truncates long tool results from ended turns deterministically to preserve prompt prefix cache. */
-import type { ToolResultMessage } from "@oh-my-pi/pi-ai";
-import { prompt } from "@oh-my-pi/pi-utils";
+import type { ToolResultMessage } from "@lina-engine/ai";
+import { prompt } from "@lina-engine/utils";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
 import { parseSessionEntries } from "../packages/coding-agent/src/session/session-loader";
 import endedResult from "./ended-result.md" with { type: "text" };

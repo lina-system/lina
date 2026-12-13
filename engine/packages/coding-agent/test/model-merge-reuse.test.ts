@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, spyOn, test, vi } from "bun:test";
-import { setRuntimeProviderRule } from "@oh-my-pi/pi-catalog/compat/cascade";
-import { readModelCache, writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
-import { fingerprintStaticModels } from "@oh-my-pi/pi-catalog/model-manager";
-import * as catalogModels from "@oh-my-pi/pi-catalog/models";
-import { EARLIEST_EFFECTIVE_FROM, NO_RECURRING_TARIFF } from "@oh-my-pi/pi-catalog/pricing";
-import type { Api } from "@oh-my-pi/pi-catalog/types";
-import { mergeDiscoveredModel } from "@oh-my-pi/pi-coding-agent/config/model-patch";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { setRuntimeProviderRule } from "@lina-engine/catalog/compat/cascade";
+import { readModelCache, writeModelCache } from "@lina-engine/catalog/model-cache";
+import { fingerprintStaticModels } from "@lina-engine/catalog/model-manager";
+import * as catalogModels from "@lina-engine/catalog/models";
+import { EARLIEST_EFFECTIVE_FROM, NO_RECURRING_TARIFF } from "@lina-engine/catalog/pricing";
+import type { Api } from "@lina-engine/catalog/types";
+import { mergeDiscoveredModel } from "@lina-engine/coding-agent/config/model-patch";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
 import { testModel, useRegistryFixture } from "./helpers/t-model-3";
 
 const OPENAI_URL = "https://api.openai.com/v1";

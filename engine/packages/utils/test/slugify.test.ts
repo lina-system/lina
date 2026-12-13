@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { slugify } from "@oh-my-pi/pi-utils";
+import { slugify } from "@lina-engine/utils";
 
 it.each([
 	["Review_42 / API! v2", undefined, "review-42-api-v2"],

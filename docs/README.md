@@ -8,11 +8,11 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 - **Primary:** [docs/core/goals.md](core/goals.md), [docs/core/pages.md](core/pages.md), [docs/core/storage.md](core/storage.md), [docs/core/views.md](core/views.md)
 - **Supplementary:** [docs/core/channels.md](core/channels.md), [docs/api/goals.yaml](api/goals.yaml), [docs/api/platform.yaml](api/platform.yaml)
-- Product loop across goals, Desk, Brain, Forge, automations, external channel ingestion, and proactive notices.
+- Product loop across goals, Desk, Brain, Forge, automations, external channel ingestion, proactive notices, feed, and world timeline.
 
 ## Client-core UX contract
 
-- **Primary:** [docs/design/cards.md](design/cards.md), [docs/design/chat.md](design/chat.md)
+- **Primary:** [docs/design/cards.md](design/cards.md), [docs/design/chat.md](design/chat.md), [docs/design/web-app.md](design/web-app.md)
 - **Supplementary:** [docs/core/goals.md#questions-nobody-answers](core/goals.md#questions-nobody-answers), [docs/core/talk.md](core/talk.md), [docs/core/README.md#telegram-bridge-lina-telegram](core/README.md#telegram-bridge-lina-telegram), [docs/api/talk.yaml](api/talk.yaml), [docs/api/goals.yaml](api/goals.yaml), [docs/api/world.yaml](api/world.yaml), [docs/api/permissions.yaml](api/permissions.yaml), [docs/api/platform.yaml](api/platform.yaml)
 - Visual card and chat layout rules in `docs/design/`; core-side completion, unanswered-question, kind-label, and input-normalization contracts in `docs/core/` and `docs/api/`.
 
@@ -29,9 +29,9 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 ## Device and execution boundaries
 
-- **Primary:** [helper/macos/README.md](../helper/macos/README.md)
+- **Primary:** [helper/macos/README.md](../helper/macos/README.md), [docs/core/machines.md](core/machines.md)
 - **Supplementary:** [docs/core/README.md#owner-client-gate](core/README.md#owner-client-gate), [docs/core/nodes.md](core/nodes.md), [app/README.md](../app/README.md)
-- Owner-device screen control (`lina-helper`), owner-client authentication gate, and client/helper/node role separation.
+- Owner-device screen control (`lina-helper`), owner-client authentication gate, client/helper/node role separation, and upkeep of the person's machines from one roster (`machines.md`).
 
 ## Concurrency and failure recovery
 
@@ -41,13 +41,13 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 ## Core domains
 
-- **Primary:** [docs/core/talk.md](core/talk.md), [docs/core/goals.md](core/goals.md), [docs/core/pages.md](core/pages.md), [docs/core/channels.md](core/channels.md), [docs/core/world.md](core/world.md), [docs/core/permissions.md](core/permissions.md)
+- **Primary:** [docs/core/talk.md](core/talk.md), [docs/core/goals.md](core/goals.md), [docs/core/model-uses.md](core/model-uses.md), [docs/core/pages.md](core/pages.md), [docs/core/channels.md](core/channels.md), [docs/core/world.md](core/world.md), [docs/core/permissions.md](core/permissions.md)
 - **Supplementary:** [docs/store.md#schemas](store.md#schemas), [docs/core/voice.md](core/voice.md), [docs/api/talk.yaml](api/talk.yaml), [docs/api/goals.yaml](api/goals.yaml), [docs/api/world.yaml](api/world.yaml), [docs/api/permissions.yaml](api/permissions.yaml)
 - Logical module and schema contracts for `talk`, `goals`, `memory` (`pages.md`, `channels.md`), `world`, and `permissions`.
 
 ## Core domain rules
 
-- **Primary:** [docs/core/permissions.md](core/permissions.md), [docs/core/secrets.md](core/secrets.md), [docs/core/channels.md](core/channels.md)
+- **Primary:** [docs/core/permissions.md](core/permissions.md), [docs/core/spend.md](core/spend.md), [docs/core/secrets.md](core/secrets.md), [docs/core/channels.md](core/channels.md)
 - **Supplementary:** [docs/core/README.md#shared-core-platform](core/README.md#shared-core-platform), [docs/core/pages.md](core/pages.md), [docs/design/cards.md#questions-and-approvals](design/cards.md#questions-and-approvals), [docs/api/platform.yaml](api/platform.yaml), [docs/api/permissions.yaml](api/permissions.yaml)
 - Shared core platform separation, approval-floor and snapshot/undo rules, secret isolation and redaction, memory trust grades, lineage cascade, and `leave-out`/`roster` rules.
 
@@ -59,15 +59,15 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 ## Nodes and workers
 
-- **Primary:** [docs/core/nodes.md](core/nodes.md)
+- **Primary:** [docs/core/nodes.md](core/nodes.md), [docs/core/preview.md](core/preview.md)
 - **Supplementary:** [docs/api/platform-node.yaml](api/platform-node.yaml), [docs/core/secrets.md#worker-runs-and-current-limits](core/secrets.md#worker-runs-and-current-limits)
 - `lina-node` join/poll protocol, placement, worker runs, confinement, leases, and pre-egress secret scanning.
 
 ## Built-in library
 
 - **Primary:** [library/README.md](../library/README.md)
-- **Supplementary:** [library/base/how-lina-works.md](../library/base/how-lina-works.md), [library/base/talking-to-the-person.md](../library/base/talking-to-the-person.md), [library/base/cards-and-questions.md](../library/base/cards-and-questions.md)
-- Certified built-in assets: base rules, composable playbooks, and work kits.
+- **Supplementary:** [library/base/how-lina-works.md](../library/base/how-lina-works.md), [library/base/talking-to-the-person.md](../library/base/talking-to-the-person.md), [library/base/cards-and-questions.md](../library/base/cards-and-questions.md), [Two-axis routing](core/talk.md#two-axis-request-routing-and-kind-labels), [permissions](core/permissions.md)
+- Certified built-in assets across four layers: base rules, composable playbooks, work kits, and official scenarios ([scenario review](../library/README.md#scenario-review)).
 
 ## Optional extensions (connectors, plugins, and custom skills)
 
@@ -78,6 +78,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 - [docs/core/mock.md](core/mock.md): `lina-mock-magpie` scripted gateway and `scripts/mock-core.sh`
 - [docs/core/voice.md](core/voice.md): `lina-core voice check` offline persona evaluation harness
+- [docs/core/grade.md](core/grade.md): `lina-core goals grade` real checks and blind review of hard goals
 
 ## Operations and delivery
 

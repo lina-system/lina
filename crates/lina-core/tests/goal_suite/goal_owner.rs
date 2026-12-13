@@ -101,7 +101,7 @@ async fn a_person_s_entry_cites_their_message_and_opens_no_to_do() {
     ];
     assert_eq!(decisions(&o.store, o.goal).await, exp);
     let tsql = "SELECT what FROM goals.todos ORDER BY created_at";
-    assert_eq!(col1::<String>(&o.store, tsql, &[]).await, [LACQUER]);
+    assert!(col1::<String>(&o.store, tsql, &[]).await.is_empty());
 }
 
 #[tokio::test]

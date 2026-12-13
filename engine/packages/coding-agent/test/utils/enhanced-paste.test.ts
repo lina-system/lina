@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import type { ImageContent } from "@oh-my-pi/pi-ai";
-import { EnhancedPasteController } from "@oh-my-pi/pi-coding-agent/utils/enhanced-paste";
+import type { ImageContent } from "@lina-engine/ai";
+import { EnhancedPasteController } from "@lina-engine/coding-agent/utils/enhanced-paste";
 
 const OSC = "\x1b]5522;";
 const BEL = "\x07";

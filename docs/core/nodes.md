@@ -54,9 +54,12 @@ The core filters by tool proof, needs and allowed mode. The work kit declares wh
 
 ### Long runs and stops
 
-Poll every third of the lease even when full. A six-hour run renews every 30 seconds with the default 90-second lease. Lease expiry starts the [storage](storage.md) hold (#126). With the default settings, the hold equals the time from claim to lease expiry, with a 30-minute floor and a 12-hour ceiling. If the lease expires four hours into a run, the claim stays valid for four more hours.
+Poll every third of the lease even when full. With the default 90-second lease, renew each claim every 30 seconds. The [hold](storage.md#run-ownership-and-cleanup) depends on whether the node still polls.
 
-While disconnected, finish only the work already held and keep its result locally. Reconnect within the hold to renew or submit under the same claim. After the hold, the core marks the run lost once, invalidates the claim and queues a replacement on an eligible node (#580). It rejects late results with `409 stale_claim` and tells the returning node to stop.
+- If the node stops polling, the core recovers the run once more than `--hold` seconds have passed since both the last poll and lease expiry. The default is 1,800 seconds, regardless of how long the run lasted.
+- If the node keeps polling but omits a claim, another eligible node can take over after a wait measured from lease expiry. The wait is the longer of `--hold` and the time from claim to lease expiry, capped at 12 hours.
+
+While disconnected, finish only the work already held and keep the result locally. Reconnect within the hold to renew the claim or submit the result. In either case, once the core reassigns the work, it marks the old run `lost` and invalidates its claim. It rejects late results and uploads with `409 stale_claim` and sends `stop` on the next poll that includes the old claim.
 
 An explicit stop cancels the queued work or revokes the active claim immediately, without a retry. On the next successful poll the node stops the worker and its child processes, discards pending output and releases the allocation after exit. A disconnected node can keep computing until it hears the stop, but its result cannot count.
 
@@ -100,7 +103,7 @@ Today `lina-node` runs external tools directly on the host. The node initiates e
      ```sh
      lina-core node invite <name> --keeper <agent> --core <url>
      ```
-   Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name that has joined is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
+   Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name in use by a joined node is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
 2. On the work machine, join and start the daemon:
    ```sh
    lina-node join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
@@ -115,16 +118,61 @@ Every `POST /api/lina/node/poll` reports:
 - `free_gpus`: GPU indexes with no active batch run or lingering process group.
 - `failing`: installed tools failing self-proof (`kind`, `exit_code`, `tail`, `since`). Missing binaries or exit `126`/`127` are omitted from both `tools` and `failing`.
 
+## Changing a node's name or keeper
+
+Run `lina-core node set <name> [--name <new-name>] [--keeper <agent>]` on the server. From the owner's device, send `PATCH /api/lina/nodes/{name}` with `{"name":"desk","keeper":"alpha"}`. Supply either field or both. Both interfaces return the final `name` and `keeper`. In the app, the node's page (`#/settings/device/<name>`, opened from the nodes screen) edits both and moves to the new name's address. The node keeps its ID, token and running work. Past runs refer to that same ID and show the new name.
+
+The core trims the new name and accepts 1 to 64 characters. The keeper must be an existing agent. The route returns `400 invalid_keeper` for an unknown agent, `403 not_owner_device` for other devices, `404 node_not_found` for an unknown or removed node and `409 node_exists` for a name another active node uses. A pending invite also reserves its name.
+
+## Removing a node or replacing its token
+
+Run `lina-core node remove <name>` on the server or send `POST /api/lina/nodes/{name}/remove` with `{}` from the owner's device. This clears the token and any unused join code. The node leaves `GET /nodes`. Its name stays on past runs. Both the command and the route return JSON with `action` set to `removed` and `recovered_runs` set to the number of active runs the core marked as lost.
+
+After removal, invite the same name again with `lina-core node invite <name> --keeper <agent> --core <url>` or `POST /api/lina/nodes/invites`. The new node gets a fresh `node_id`. Past runs and write grants stay with the removed node and its original name. The migration strips temporary `~removed-` suffixes from removed names with a nonempty prefix.
+
+To replace an exposed token, run `lina-core node renew <name>` or send `{"renew":true}` to the same route. The response has `action` set to `renewed`, `recovered_runs`, and an `invite` with `name`, `code`, and `expires_in` in seconds. The code works once for ten minutes. Run `lina-node join <url> <code>` on the work machine. Until then, `GET /nodes` shows `joined: false`. Rejoining sets `joined: true` on the same node and keeps its keeper, last poll time and run history.
+
+Both actions reject the old token on its next request with `401`. The core cancels each running claim with cause `lost` and queues one replacement under the same rules as for a silent node, without waiting for the lease to expire. It records a `node_revoked` decision for each replacement and publishes the `goals` change event of kind `machine`. The route returns `403 not_owner_device` for other devices and `404 node_not_found` for an unknown or removed node.
+
+In the app, the node's page offers both actions. Each asks for the node's name before it sends. A renewal shows the new join command in the join sheet.
+
+## Sending run activity
+
+The [node API](../api/platform-node.yaml) accepts `POST /api/lina/node/runs/{run}/activity` with the node token, the run's `claim` and an array of `lines`. Start at `activity_after + 1` in the poll response. A new run starts at 1. On resume, start each model's count at its last `activity_usage` total. Count each token once, including any cached tokens already in the input total. Keep the same sequence numbers when resending a batch. The core accepts a repeated prefix and appends the rest in order.
+
+| Response | Node action |
+| --- | --- |
+| 204 | Remove the sent rows from the queue. |
+| 400 `invalid_activity` | Check the row shape and the sequence numbers. The batch added no rows. |
+| 409 `stale_claim` | Stop sending rows for this claim. |
+
+Mask sensitive values before sending rows. Omit raw frames. Send `null` for the pull request in an `end` row. The core discards any address the sender supplies and looks up its own record. The [app reads the stored activity](goals.md#run-activity) with its own token.
+
 ## A tool that breaks after an update
 
 A tool that fails its proof (after a vendor update or any other change) moves from `tools` to `failing` on the poll that reports it. The node takes no new run on that tool, and the tool stays out of `tools` until a later proof passes. Runs already going on the tool end as they would, and runs that need other tools go on. The failure shows in `GET /nodes` under the node's `runners` (`state: failing`, with `kind`, `exitCode`, `tail` and `since`), which is what the nodes screen shows. It opens no to-do and no card, and the core asks the person nothing; the only word to the person is one line in the notices when a tool that worked stops working. The core does not roll the tool back: the vendor's updater owns the version.
+
+## Worker package
+
+For a `lina-engine` run, the poll reply includes `worker`. The core selects one version of the kit by task kind. The brief gives the purpose, completion conditions, evidence, permitted outward steps, repository and base. The worker chooses its method. The prompt asks it to name every check it skipped.
+
+For a non-code task the core adds `technical-writing` and `principle-prove-it-works` when installed. An explicitly requested skill must be present.
+
+The node places the kit next to `work/` under `skills-<version>/`. It keeps sibling links valid and refuses a skill that would conflict with `skills/<name>` in the checkout. The prompt lists full paths to `SKILL.md` and includes the working folder, UTC date and the checkout's root `AGENTS.md` when present. The machine user's home supplies no instructions or tools.
+
+`POST /runs/{run}/read` takes the claim, tool name and arguments. `lina_recall` searches records available to the goal's agent. `lina_open` reads a hit by reference. The lead and its subagents get these tools and the same skill list. The core checks the node and claim before and after each read. The node must stop the run on `409 stale_claim`.
 
 ## Placement, skills, and secrets
 
 - **Placement.** `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task needs (`goals.node_has`) and `free_gpus` (smallest fitting GPU for `gpu_memory` runs, requiring at least one free slot and deducting `gpu_slots`).
 - **Work-kit skills.** Missing skills or a changed `LINA_HOME/skills` digest re-sync on poll. Skills render into `.lina-node`-marked `lina-<name>` folders inside the tool's skills directory; conflicts with tracked directories abort setup.
+- **The code kit.** `goals::kit::code` gives a `code` run every skill in `LINA_HOME/skills` except the lists in `library/kits/code/manifest.yaml` and the entry skills of the other kits in `library/kits`, whatever the goal agent's role and whether or not a skill carries `disable-model-invocation`. `arena`, `swarm` and `interrogate` come only when the task names them; a skill meant for a machine's human user is refused even when named. The worker prompt carries `follow-playbook` and then the kit's adapter page (`library/kits/code/adapter.md`), which wins where they differ: a question ends the run as `blocked`, an outward step runs only when the brief allows it, and the run ends with the `RESULT.md` memo.
 - **Upstream artifacts.** `after` task files mount read-only under `work/after/<task>/<name>`.
 - **Secrets and pre-egress scan.** Task `secrets` resolve at claim (20s timeout outside DB lock), write `permissions.secret_uses`, arrive base64-encoded in `Given.secrets`, and inject as env vars only: a task that asks for a value as a file does not start, and no value is written to a file ([secrets.md](secrets.md#worker-runs-and-current-limits)). `tasks/<id>/secrets/` folders left by older nodes are removed on startup. `lina-node` masks `log.txt` as `[secret <ENV>]` and scans outgoing `git rev-list` commits/trees/blobs (`core.hooksPath=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged uploads before transfer. Any match aborts the run as `unverified` (`cause: secrets: ...`) with zero data sent ([secrets.md](secrets.md#worker-runs-and-current-limits)).
+
+## Decision points of a run
+
+The decision points of a worker run are rows of the judge's switch table ([goals.md](goals.md#the-judge-and-its-switch-table)). `routing` and `escalation` are off: the lead names the kind of worker in the part's brief and reads the result itself, and that pick is what stands whenever the judge is off, late or answers a kind the case does not list. `stall`, `retry`, `injection` and `refusal` are on. A `refusal` is reported: the work is not run again on another model to get round it, and only a model that cannot be reached is replaced. A ruling is a record of its own and adds no retry or subagent event to a run's activity.
 
 ## Current worker tools, confinement, leases, and files
 
@@ -134,7 +182,27 @@ A tool that fails its proof (after a vendor update or any other change) moves fr
   - `cursor` (binary `cursor-agent`)
   - `antigravity` (binary `agy`)
   - `transcribe` (binary `transcribe`, requires `gpu_memory: 8000` and `steady`)
+- **Installing `transcribe`.** The transcription kit holds the tool's contract and its checker ([tool.md](../../library/skills/transcribe/references/tool.md)). A node's keeper puts a program that keeps the contract on the node's `PATH` as `transcribe`, then runs `node library/skills/transcribe/scripts/check.mjs --cases <folder> --gpu <index> transcribe` from a checkout of this repository on the node, with recordings whose words are known. The node offers the tool once its own proof passes on a free GPU. The version the node records is the line `transcribe --version` prints, which names the program, the engine it wraps and the model it loads. When the node sees the line change, it offers the tool again only after the new version's proof passes.
 - **Confinement (`--unconfined`).** By default, coding tools run under their own built-in sandbox. On nodes started with `--unconfined`, when a tool's own sandbox cannot start (such as `cursor` or `antigravity`), `lina-node` runs the tool without its internal sandbox and instead confines its writes via Linux Landlock or macOS `sandbox-exec` to the run folders, the temp folders (`$TMPDIR` and `/tmp`) and the tool's own state folders under the home (such as `~/.cursor`).
-- **Leases and holds.** `--lease` defaults to 90 seconds and `--hold` to 1,800 seconds. After lease expiry, another eligible node can take the run once `min(max(--hold, lease_until - state_at), 12h)` has elapsed. The 12-hour cap applies even when `--hold` is longer. A late upload from a superseded claim gets `409 stale_claim`.
-- **Run end and quota backoff.** `POST /api/lina/node/runs/{run}/end` submits `RESULT.md` (`<= 64 KiB`), `line`, or a subscription usage-limit `limit_until` timestamp (which re-queues the same run with `not_before` instead of failing).
-- **Large files and disk cap.** Files above 8 MiB (up to 5 GiB) upload via `POST /api/lina/node/runs/{run}/large-artifacts/{name}` (`202` signed `PUT` -> `204`) and download via `GET /api/lina/node/large-files/{sha256}` (`503 large_files_off` when no large-file store is configured). `lina-node fetch` caches files under `files/<sha256>` (`0444`, symlinked into `work/large/`), bounding `tasks/` and `files/` to `--disk` (default `50 GiB`, 30-day TTL).
+- **A write the person allowed (lina#403).** `Given.write` names one absolute path outside those folders that the person allowed on a card for the next run of the task on this node ([permissions.md](permissions.md#a-write-outside-a-task-folder)). The node adds that path, and nothing above it, to the folders it holds the run to. It makes nothing for it: the path must be there, and a path a link leads elsewhere is refused, which fails the set-up. A tool that runs under its own sandbox writes only where that sandbox lets it, and the log says so.
+- **Leases and holds.** After startup the core allows one lease for nodes to reconnect. The goal driver checks for [silent nodes](#long-runs-and-stops) every 10 seconds. Once both the last poll and lease expiry are older than `--hold`, the core cancels the run as `lost` and queues one replacement, even if no node has requested work. The lost run does not count toward the task's attempt limit. One `node_quiet` decision records the node, task, both run IDs, and seconds since the last poll. The move opens no to-do. If the node keeps polling but drops a claim, the takeover delay after lease expiry remains `min(max(--hold, lease_until - state_at), 12h)`.
+- **Outward acts.** When a run leaves `running`, the core marks its unreported [outward acts](goals.md#outward-acts-goalsacts) as `outcome_unknown`. A replacement run cannot repeat them while the outcome is unknown. The host tool `lina_act` is tracked in #165.
+- **Pushes.** A code task's run works on the branch the core names in `branch` (`lina/<task id>`, or `lina/<task id>-<n>` after the person took the task over), a plain branch. `lina-node` pushes it every `--push-every` (default `600s`) and at the end, and pushes exactly the commit it asked for: before each push it asks `POST /api/lina/node/runs/{run}/push` with its claim, the commit origin's branch is at (`head`) and the commit it pushes (`pushing`), and after it tells the new `head`. The core keeps them as the run's `head` and `pushing` and answers `204`; it answers `409` once the claim no longer holds the running run or the person holds the branch, and while it cannot be asked the node does not push. A folder that holds another branch of the task starts from a new clone. With `branch_pushed` the run starts only from its branch on origin, and its set-up fails when the branch is not there. With `branch_at`, the run of a hand-back always clones anew and starts only when origin's branch is at exactly that commit; it then asks `/push` with that `head`, which gives the branch back to runs, and starts its tool only after the `204`, asking again every second while no answer comes; otherwise it ends with `cause: not_handed` ([goals.md](goals.md#a-runs-branch-on-the-persons-mac)).
+- **Run end and quota backoff.** `POST /api/lina/node/runs/{run}/end` submits `RESULT.md` (`<= 64 KiB`), `line`, or a subscription usage-limit `limit_until` timestamp (which re-queues the same run with `not_before` instead of failing; see [Runs at a usage limit](goals.md#runs-at-a-usage-limit)).
+- **Large files and disk cap.** Files above 8 MiB (up to 5 GiB) upload via `POST /api/lina/node/runs/{run}/large-artifacts/{name}` (`202` signed `PUT` -> `204`) and download via `GET /api/lina/node/large-files/{sha256}`. With the built-in store the signed address is a path on the core, and `lina-node` sends the bytes to the core it polls ([storage.md](storage.md#built-in-transfers)). `lina-node fetch` caches files under `files/<sha256>` (`0444`, symlinked into `work/large/`), bounding `tasks/` and `files/` to `--disk` (default `50 GiB`, 30-day TTL).
+
+## Worker engine protocol
+
+The session API below is available for integration tests. A node still needs a worker package and a model connection scoped to the claim before it can offer this tool.
+
+The worker engine opens in the task's `work` folder. A run gets its own home and temporary folder beside the checkout. The process starts with a fixed search path. A new run sends the brief once. A resumed run sends the stored lines before `open`, then sends `retry` without the original brief. A completed session cannot reopen. The node must check the current claim and permissions before it resumes work.
+
+The run journal records session lines and replacements, with the same lifetime as the task folder. A line that contains a known secret fails before the write. The journal also keeps the request ID of each unacknowledged usage report. Delivery retries keep the same ID, even after a restart. Two separate calls with the same time and token counts get different IDs.
+
+When the node receives a stop, it sends a `stop` frame. It waits for the engine to settle or reach its deadline and reaps the process group before it reports the end.
+
+## Parts of a worker run, by kind of work
+
+A lead can assign a part to a worker by naming its kind in a task item. The code kit supplies the `code` agent. `goals::assign::agents` supplies `research` and `browser` from `library/workers/`. Given a set of routes, `assign::bind` adds each kind's model and optional fallback and appends the shared result format once. `assign::models` lists the model IDs the session must offer.
+
+The lead checks the result and proof against the task's acceptance criteria. A failed check or low confidence allows one more attempt on the lead's model. See [Parts](engine.md#parts) for the separate rule for an unavailable model. Connecting the model selection table, receiving activity in the core (#111), and adding code cell guidance (#163) remain part of #166.

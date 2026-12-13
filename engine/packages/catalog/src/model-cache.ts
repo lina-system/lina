@@ -4,7 +4,7 @@
  */
 import type { Database } from "bun:sqlite";
 import * as path from "node:path";
-import { type } from "@oh-my-pi/omptype";
+import { type } from "@lina-engine/schema";
 import {
 	cloneJsonTree,
 	getDbBusyTimeoutMs,
@@ -14,8 +14,8 @@ import {
 	logger,
 	openSqliteDatabaseSync,
 	VERSION,
-} from "@oh-my-pi/pi-utils";
-import { LRUCache } from "@oh-my-pi/pi-utils/lru";
+} from "@lina-engine/utils";
+import { LRUCache } from "@lina-engine/utils/lru";
 import rules from "./compat/rules.json" with { type: "json" };
 import type { Api, Model } from "./types";
 

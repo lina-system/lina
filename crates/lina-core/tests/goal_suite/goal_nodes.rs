@@ -27,7 +27,7 @@ fn digest_of(m: &Magpie, n: usize) -> String {
     content(&messages(&asked_goal(m)[n])[0])
 }
 fn add(tool: &str) -> Value {
-    json!({"title": "Collect vendors", "purpose": "Find the vendors", "done_when": "RESULT.md names vendors.md", "kind": "other", "brief": "Collect five vendors.", "tool": tool})
+    json!({"title": "Collect vendors", "purpose": "Find the vendors", "done_when": "RESULT.md names vendors.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Collect five vendors.", "tool": tool})
 }
 
 #[tokio::test]

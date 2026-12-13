@@ -1,16 +1,16 @@
 import { isReadableUrlPath, type ReadToolDetails } from "./details/read";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { notebookToEditableText } from "@oh-my-pi/pi-natives";
-import { type } from "@oh-my-pi/omptype";
+import { notebookToEditableText } from "@lina-engine/natives";
+import { type } from "@lina-engine/schema";
 import type {
 	AgentTool,
 	AgentToolContext,
 	AgentToolResult,
 	AgentToolUpdateCallback,
 	ToolTier,
-} from "@oh-my-pi/pi-agent-core";
-import { completeSimple, type ImageContent, type TextContent } from "@oh-my-pi/pi-ai";
+} from "@lina-engine/agent-core";
+import { completeSimple, type ImageContent, type TextContent } from "@lina-engine/ai";
 import {
 	BINARY_SNIFF_BYTES,
 	type ImageMetadata,
@@ -25,8 +25,8 @@ import {
 	parseSpillUrl,
 	prompt,
 	readImageMetadata,
-} from "@oh-my-pi/pi-utils";
-import { peekFile } from "@oh-my-pi/pi-utils/peek-file";
+} from "@lina-engine/utils";
+import { peekFile } from "@lina-engine/utils/peek-file";
 import { normalizeToLF } from "../edit/normalize";
 import { isRemoteTextWritable, writeRemoteMirror } from "../edit/remote-mirror";
 import { writeResourceBackingFile } from "../internal-urls/filesystem-resource";
@@ -178,7 +178,7 @@ import {
 	trySummarize,
 } from "./read-summary";
 import { isSqliteFile, parseSqlitePathCandidates } from "./sqlite-reader";
-import { formatBytes } from "@oh-my-pi/pi-utils";
+import { formatBytes } from "@lina-engine/utils";
 import { shortenPath } from "../utils/render-utils";
 import { ToolAbortError, throwIfAborted } from "./tool-errors";
 import { getToolConversationState } from "./tool-state";

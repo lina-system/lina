@@ -35,8 +35,23 @@ paths:
   /nodes/invites:
     post:
       operationId: inviteNode
+      description: Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists.
       requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 64}}}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}:
+    patch:
+      operationId: updateNode
+      description: Only the owner's device can change a node's name or keeper. The node keeps its ID, token and runs. An unknown keeper returns 400 invalid_keeper, a missing or removed node returns 404 node_not_found, and a name in use returns 409 node_exists.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NodeUpdate'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeDetails'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/remove:
+    post:
+      operationId: removeNode
+      description: Only the owner's device can revoke a node token. Set renew to true to issue a new single-use join code for the same node. Other devices receive 403 not_owner_device. An unknown or removed node returns 404 node_not_found.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, properties: {renew: {type: boolean, default: false}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeChange'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /nodes/{name}/restart:
     post:
       operationId: restartDeviceService
@@ -92,6 +107,33 @@ paths:
       operationId: getWorkSettingsModels
       parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/ModelsView'}}}}, '304': {}, '401': {$ref: '#/components/responses/NotOwnerDevice'}, '500': {$ref: '#/components/responses/NotOwnerDevice'}}
+  /settings/models/uses:
+    get:
+      operationId: getModelUses
+      description: Read goal and subagent choices and the current embedding model. The ETag identifies the settings revision for writes.
+      responses:
+        '200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/ModelUsesView'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+    patch:
+      operationId: patchModelUses
+      description: An owner device can edit goal and subagent choices together. Send null for a choice to restore inheritance. An invalid entry rejects the whole edit.
+      parameters: [{$ref: '#/components/parameters/IfMatch'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ModelUsesPatch'}
+            example: {goal: {model: model-b, reasoning_effort: high}}
+      responses:
+        '200': {$ref: '#/components/responses/Written'}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '412': {$ref: '#/components/responses/Stale'}
+        '422': {$ref: '#/components/responses/InvalidSettings'}
+        '428': {$ref: '#/components/responses/PreconditionRequired'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /settings/route:
     post:
       operationId: routeWorkSettings
@@ -167,6 +209,41 @@ components:
         userSetup: {type: array, items: {type: string}}
         gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, busy: {type: boolean}}}}
     NodeInvite: {type: object, additionalProperties: false, required: [name, code, expires_in], properties: {name: {type: string}, code: {type: string}, expires_in: {type: integer, minimum: 1}}}
+    NodeUpdate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [name]
+          properties:
+            name: {type: string, minLength: 1, maxLength: 64}
+            keeper: {type: string, minLength: 1}
+        - type: object
+          additionalProperties: false
+          required: [keeper]
+          properties:
+            keeper: {type: string, minLength: 1}
+    NodeDetails:
+      type: object
+      additionalProperties: false
+      required: [name, keeper]
+      properties:
+        name: {type: string}
+        keeper: {type: string}
+    NodeChange:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [action, recovered_runs]
+          properties:
+            action: {type: string, enum: [removed]}
+            recovered_runs: {type: integer, minimum: 0}
+        - type: object
+          additionalProperties: false
+          required: [action, recovered_runs, invite]
+          properties:
+            action: {type: string, enum: [renewed]}
+            recovered_runs: {type: integer, minimum: 0}
+            invite: {$ref: '#/components/schemas/NodeInvite'}
     DeviceAsk: {type: object, additionalProperties: false, required: [ok, device, action, state], properties: {ok: {type: boolean}, device: {type: string}, action: {type: string, enum: [restart, sign-in]}, state: {type: string, enum: [started]}}}
     QuotaWindow: {type: object, required: [key, percent, left, resetAt, ratePerHour, warn], properties: {key: {type: string}, percent: {type: number}, left: {type: number}, resetAt: {type: number, nullable: true}, ratePerHour: {type: number, nullable: true}, warn: {type: boolean}}}
     QuotaAccount:
@@ -248,7 +325,7 @@ components:
         noAgent: {allOf: [{$ref: '#/components/schemas/UsageSums'}]}
         total: {$ref: '#/components/schemas/UsageSums'}
     AgentUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [agent], properties: {agent: {type: string}}}]}
-    PurposeUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [purpose], properties: {purpose: {type: string, enum: [turn, goal_turn, summary, extraction, promotion, consolidation, person, sentence, subagent, comparison, index, search, probe]}}}]}
+    PurposeUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [purpose], properties: {purpose: {type: string, enum: [turn, goal_turn, summary, extraction, promotion, consolidation, person, sentence, subagent, comparison, index, search, probe, worker, judge]}}}]}
     UsageSums:
       description: Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls those tokens leave out. `unmeasured` calls answered with no token count; `failed` calls did not answer. The tokens are the whole spend only when both are zero.
       type: object
@@ -262,10 +339,69 @@ components:
     Change: {type: object, additionalProperties: false, required: [path, from, to], properties: {path: {type: string}, from: {nullable: true}, to: {nullable: true}}}
     Revision: {type: object, additionalProperties: false, required: [id, at, by, base], properties: {id: {type: string}, at: {type: number, nullable: true}, by: {$ref: '#/components/schemas/By'}, base: {type: string, nullable: true}}}
     AuditLine: {type: object, additionalProperties: false, required: [rev, at, by, base, changes], properties: {rev: {type: string}, at: {type: number}, by: {$ref: '#/components/schemas/By'}, base: {type: string}, changes: {type: array, items: {$ref: '#/components/schemas/Change'}}, rollback_of: {type: string}}}
+    ModelChoice:
+      type: object
+      nullable: true
+      description: A null goal follows the agent defaults. A null subagent size follows the active session.
+      additionalProperties: false
+      required: [model, reasoning_effort]
+      properties:
+        model: {type: string, minLength: 1, pattern: '\S'}
+        reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}
+    SubagentModels:
+      type: object
+      additionalProperties: false
+      properties:
+        S: {$ref: '#/components/schemas/ModelChoice'}
+        M: {$ref: '#/components/schemas/ModelChoice'}
+        L: {$ref: '#/components/schemas/ModelChoice'}
+    ModelUsesPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        goal: {$ref: '#/components/schemas/ModelChoice'}
+        subagent:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            S: {$ref: '#/components/schemas/ModelChoice'}
+            M: {$ref: '#/components/schemas/ModelChoice'}
+            L: {$ref: '#/components/schemas/ModelChoice'}
+    ModelUsesView:
+      type: object
+      additionalProperties: false
+      required: [version, at, writable, uses]
+      properties:
+        version: {type: integer}
+        at: {type: number}
+        writable: {type: boolean}
+        uses:
+          type: object
+          additionalProperties: false
+          required: [goal, subagent, embedding]
+          properties:
+            goal: {$ref: '#/components/schemas/ModelChoice'}
+            subagent: {$ref: '#/components/schemas/SubagentModels'}
+            embedding:
+              type: object
+              readOnly: true
+              additionalProperties: false
+              required: [model]
+              properties:
+                model: {type: string}
     Settings:
       type: object
       additionalProperties: false
       properties:
+        model_uses:
+          type: object
+          description: Saved overrides. Use PATCH /settings/models/uses to change these entries.
+          additionalProperties: false
+          properties:
+            goal: {$ref: '#/components/schemas/ModelChoice'}
+            subagent: {$ref: '#/components/schemas/SubagentModels'}
         channels: {type: object, additionalProperties: {type: boolean}}
         devices: {type: object, additionalProperties: false, properties: {nodes: {type: object, additionalProperties: {$ref: '#/components/schemas/Device'}}}}
         todos: {type: object, additionalProperties: false, properties: {ceiling: {type: integer, minimum: 1}, times: {type: array, minItems: 1, maxItems: 24, items: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}}}}

@@ -6,17 +6,38 @@ use uuid::Uuid;
 
 use super::{
     Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
-    refuse,
+    refuse, refuse_unserved,
 };
+use crate::events;
 use crate::goals::run_skills;
 use crate::goals::session;
-use crate::goals::{self, Content, NewTask, Origin, TaskKind};
+use crate::goals::{self, Content, Decision, GoalId, NewTask, Origin, Outward, Proof, TaskKind};
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::skills;
 use crate::store::{self, AgentId, Transaction};
+use crate::talk::attempts;
 use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
+// A control character can take six characters in the JSON result.
+const PAGE_CHARS: usize = (BUDGET - 100) / 6;
+const MAX_HANDOFFS: usize = 3;
+const ABOVE: &str = "WITH RECURSIVE up AS (
+        SELECT goal_id, agent, task_id, 0 AS depth FROM goals.goals WHERE goal_id = $1
+        UNION ALL
+        SELECT p.goal_id, p.agent, p.task_id, up.depth + 1
+        FROM up JOIN goals.tasks t ON t.task_id = up.task_id JOIN goals.goals p ON p.goal_id = t.goal_id)
+    SELECT agent FROM up WHERE depth > 0 ORDER BY depth";
+const DUPLICATE_TITLE: &str = "SELECT lower(btrim(title)) FROM unnest($1::text[]) AS title
+    GROUP BY 1 HAVING count(*) > 1
+    UNION ALL
+    SELECT lower(btrim(title)) FROM goals.tasks
+    WHERE goal_id = $2 AND state = 'planned' AND task_id <> ALL($3::uuid[])
+      AND lower(btrim(title)) IN (SELECT lower(btrim(name)) FROM unnest($4::text[]) AS name)
+      AND (added_turn = $5 OR $6 OR NOT EXISTS (
+          SELECT FROM talk.messages WHERE role = 'user' AND speaker = 'owner'
+              AND (turn_id = $5 OR native ->> 'told' = $5::text)))
+    LIMIT 1";
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
@@ -29,10 +50,18 @@ const CITED: &str = "SELECT message_id FROM talk.messages
       AND CASE WHEN $2::bigint IS NULL THEN turn_id = $3
           ELSE message_id = $2 AND (conversation_id = $4 OR native #>> '{ref,id}' = $5 OR native -> 'opened' ? $5) END
     ORDER BY message_id DESC LIMIT 1";
+/// A task an earlier attempt at this turn's instruction saved under the same title, whatever became of it since: a
+/// retry keeps the one it has (lina#827). `$4` holds the numbers already matched in this call.
+const KEPT: &str = "SELECT n, title, state FROM goals.tasks
+    WHERE goal_id = $1 AND added_turn = ANY($2) AND lower(btrim(title)) = lower(btrim($3)) AND n <> ALL($4)
+    ORDER BY n LIMIT 1";
+const KEPT_DECISION: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $1 AND turn_id = ANY($2) AND sentence = $3)";
 const UNCITED: &str = "a decided entry by the person needs the message they said it in: give its id from the digest, or leave message out when it is their message of this turn; a choice they did not say is yours";
 
 #[derive(Deserialize)]
 struct Arguments {
+    read: Option<i32>,
+    at: Option<usize>,
     #[serde(default)]
     add: Vec<Add>,
     #[serde(default)]
@@ -62,6 +91,10 @@ struct Add {
     needs: Value,
     #[serde(default)]
     secrets: Vec<secrets::Entry>,
+    #[serde(default)]
+    proof: Vec<Proof>,
+    #[serde(default)]
+    outward: Vec<Outward>,
 }
 
 #[derive(Deserialize)]
@@ -104,7 +137,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.add(
         "plan",
-        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected or line.",
+        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected or line. To read a task and its results instead, give only read and optionally at.",
         obj!({
             "add": {
                 "type": "array",
@@ -112,14 +145,24 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 "items": obj!({
                     "title": {"type": "string", "description": "A short title of the task"},
                     "purpose": {"type": "string", "description": "What the task is for, in the person's words, apart from the check in done_when"},
-                    "done_when": {"type": "string", "description": "What a check can decide the task by, e.g. 'the tests in the pull request pass' or 'RESULT.md names report.md, which lists five vendors'"},
+                    "done_when": {"type": "string", "description": "A condition for review or one JSON check as text: nonempty_files or forge_checks (names), command (argv, timeout_secs, optional stdout pattern), file (path, optional sha256 and json with field and value), or url (url, status, optional body pattern)."},
+                    "proof": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "What the result must bring, numbered in this order; the worker answers each number in its result, and accept is refused without it",
+                        "items": obj!({
+                            "kind": {"type": "string", "enum": ["test", "source", "picture", "file"], "description": "test: use a command check in done_when. Report passed N, failed 0, by COMMAND with N > 0. The core must observe that exact command pass on this run. source: where and when the values were read. picture: an uploaded image. file: another uploaded file."},
+                            "what": {"type": "string", "description": "Which one, in a sentence, e.g. 'the date tests of the parser pass' or 'each price with the page it was read on'"}
+                        }, "kind", "what")
+                    },
+                    "outward": {"type": "array", "items": {"type": "string", "enum": ["push", "pull_request", "comment"]}, "description": "The outward steps the task allows; none when left out. It allows and approves nothing by itself: the rules of the run and the person's approval still decide each step. Not on a part handed to an agent"},
                     "kind": {"type": "string", "enum": ["code", "other"], "description": "'code' for commits on a branch of a repository, checked by its forge; 'other' for anything else, proven by the RESULT.md of its run and the files it names"},
                     "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                     "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
                     "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from the [LINA skills] note. A name that is not in that note is refused, and no run is made"},
                     "tool": {"type": "string", "description": "The tool that must run it, one a joined machine offers as proven, e.g. 'claude'; left out, the machine that takes it chooses"},
-                    "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after"},
+                    "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
                     "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
                     "needs": {
                         "type": "object",
@@ -130,7 +173,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "gpu_memory": {"type": "integer", "description": "The least memory of the one GPU the run holds, in MiB"},
                             "permissions": {"type": "array", "items": {"type": "string", "enum": ["screen_recording", "accessibility"]}},
                             "steady": {"type": "boolean", "description": "true for a run of hours: a machine that does not go away or restart without warning"},
-                            "fast_link": {"type": "boolean", "description": "true for work that moves large files"}
+                            "fast_link": {"type": "boolean", "description": "true for work that moves large files"},
+                            "preview": {"type": "boolean", "description": "Set to true only if the person asked to preview this task's web result during the run. Otherwise omit it."}
                         },
                         "additionalProperties": false
                     },
@@ -144,7 +188,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "file": {"type": "boolean", "description": "Not supported: a run is given values only in variables, so a part that asks for a file does not start"}
                         }, "item", "field", "env")
                     }
-                }, "title", "purpose", "done_when", "kind", "brief")
+                }, "title", "purpose", "done_when", "proof", "kind", "brief")
             },
             "drop": {
                 "type": "array",
@@ -162,6 +206,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "message": {"type": "integer", "description": "With by person, the id of the person's message it was said in, as the digest gives it; left out, their message of this turn"}
                 }, "said", "tier")
             },
+            "read": {"type": "integer", "minimum": 1, "description": "Task number in this goal. Read the next page by passing next as at."},
+            "at": {"type": "integer", "minimum": 0, "description": "Character offset for read, starting at zero."},
             "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"},
             "expected": {"type": "string", "description": "The goal's expected line, replaced: only when the person corrected what done looks like. One concrete example, with their figures or names"}
         }),
@@ -171,11 +217,26 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         ctx,
         |(ctx, home, role, vault), args, _| async move {
             let arguments = parse_args::<Arguments>("plan", args)?;
-            let mut add = tasks(&arguments.add)?;
             let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.line.is_some();
+            if let Some(n) = arguments.read {
+                ensure!(!has_op, "read a task separately from changing the plan");
+                let at = arguments.at.unwrap_or(0);
+                return Ok(ctx.tx(async |tx| {
+                    let goal = conv_goal(tx, ctx.conv).await?;
+                    let Some(text) = session::read_task(tx, goal.id, n).await? else {
+                        return refuse(format!("the goal has no task {n}"));
+                    };
+                    let mut chars = text.chars().skip(at);
+                    let page: String = chars.by_ref().take(PAGE_CHARS).collect();
+                    let next = chars.next().map(|_| at + PAGE_CHARS);
+                    Ok(json!({"task": n, "text": page, "next": next}))
+                }).await);
+            }
+            ensure!(arguments.at.is_none(), "at needs a task number in read");
             ensure!(has_op, "plan needs at least one of add, drop, decided, expected or line");
             let blank = arguments.expected.as_deref().is_some_and(|e| e.trim().is_empty());
             ensure!(!blank, "plan's expected is one concrete example of what done looks like; leave it out to keep the current line");
+            let mut add = tasks(&arguments.add)?;
             let dec_ok = arguments.decided.iter().all(|d| !d.said.trim().is_empty() && (1..=3).contains(&d.tier));
             ensure!(dec_ok, "every decided entry needs said and a tier of 1, 2 or 3");
             let miss_why = arguments.decided.iter().any(|d| d.by == By::Agent && d.tier == 3 && d.why.as_deref().is_none_or(|w| w.trim().is_empty()));
@@ -237,7 +298,47 @@ async fn change(
             ));
         }
     }
-    let takers = takers(tx, &goal.agent, add).await?;
+    // A turn that retries an instruction an earlier turn already read keeps what that turn saved (lina#827).
+    let tried = attempts::earlier(tx, &goal.agent, ctx.turn, ctx.conv).await?;
+    let mut kept = Vec::new();
+    let mut fresh = Vec::with_capacity(add.len());
+    for task in add {
+        let matched: Vec<i32> = kept
+            .iter()
+            .map(|k: &Value| k["n"].as_i64().unwrap_or_default() as i32)
+            .collect();
+        let row = if tried.is_empty() {
+            None
+        } else {
+            tx.query_opt(KEPT, &[&goal.id.0, &tried, &task.title, &matched])
+                .await?
+        };
+        match row {
+            Some(r) => kept.push(json!({"n": r.get::<_, i32>(0), "title": r.get::<_, &str>(1), "state": r.get::<_, &str>(2)})),
+            None => fresh.push(task.clone()),
+        }
+    }
+    let add = fresh.as_slice();
+    let takers = takers(tx, goal.id, &goal.agent, add).await?;
+    if !args.add.is_empty() {
+        tx.execute(events::LOCK, &[]).await?;
+        let requested: Vec<_> = args.add.iter().map(|t| t.title.as_str()).collect();
+        let removed: Vec<_> = dropped.iter().map(|(id, _)| id.0).collect();
+        let titles: Vec<_> = add.iter().map(|t| t.title.as_str()).collect();
+        let retry = !tried.is_empty();
+        if let Some(row) = tx
+            .query_opt(
+                DUPLICATE_TITLE,
+                &[&requested, &goal.id.0, &removed, &titles, &ctx.turn, &retry],
+            )
+            .await?
+        {
+            let title: &str = row.get(0);
+            return refuse(format!(
+                "duplicate open task title '{title}': keep only one task with this title in the goal"
+            ));
+        }
+    }
     let (conv_s, goal_s) = (ctx.conv.to_string(), goal.id.0.to_string());
     let mut cited = Vec::new();
     for d in &args.decided {
@@ -251,7 +352,7 @@ async fn change(
             .await?;
         cited.push(Some(row.ok_or_else(|| err(UNCITED))?.get::<_, i64>(0)));
     }
-    let added = goals::plan_change(tx, goal.id, add, &dropped).await?;
+    let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn)).await?;
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some((agent, row, chat)) = taker {
             store::scope(tx, agent).await?;
@@ -265,11 +366,30 @@ async fn change(
                 None,
             );
             goals::decision_add(tx, linked, dec).await?;
+            let proof = task
+                .proof
+                .iter()
+                .map(Proof::line)
+                .collect::<Vec<_>>()
+                .join("; ");
+            let bring = format!("The result brings as proof: {proof}");
+            let dec = decision(Content::Sentence(&bring), Origin::Agent, None, None, None);
+            goals::decision_add(tx, linked, dec).await?;
             store::scope(tx, &goal.agent).await?;
             point::card(tx, *chat, linked.0).await?;
         }
     }
+    let mut kept_decided = Vec::new();
     for (d, msg) in args.decided.iter().zip(cited) {
+        let held = !tried.is_empty()
+            && tx
+                .query_one(KEPT_DECISION, &[&goal.id.0, &tried, &d.said])
+                .await?
+                .get::<_, bool>(0);
+        if held {
+            kept_decided.push(d.said.as_str());
+            continue;
+        }
         let origin = if msg.is_some() {
             Origin::Person
         } else {
@@ -282,7 +402,15 @@ async fn change(
             .then_some(d.why.as_deref())
             .flatten();
         let dec = decision(Content::Sentence(&d.said), origin, Some(d.tier), msg, why);
-        goals::decision_add(tx, goal.id, dec).await?;
+        goals::decision_add(
+            tx,
+            goal.id,
+            Decision {
+                turn: Some(ctx.turn),
+                ..dec
+            },
+        )
+        .await?;
     }
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;
@@ -300,14 +428,32 @@ async fn change(
         }
         tasks.push(t);
     }
-    Ok(json!({"tasks": tasks}))
+    let mut out = json!({"tasks": tasks});
+    if !kept.is_empty() || !kept_decided.is_empty() {
+        out["kept"] = json!({
+            "why": "an earlier attempt at this instruction saved these; they were not added again",
+            "tasks": kept,
+            "decided": kept_decided,
+        });
+    }
+    Ok(out)
 }
 
 async fn takers(
     tx: &Transaction<'_>,
+    goal: GoalId,
     own: &AgentId,
     add: &[NewTask],
 ) -> Result<Vec<Option<(AgentId, tokio_postgres::Row, Uuid)>>, ToolErr> {
+    let handed = add
+        .iter()
+        .any(|t| matches!(t.kind, TaskKind::Other { doer: Some(_) }));
+    let above: Vec<String> = if handed {
+        let rows = tx.query(ABOVE, &[&goal.0]).await?;
+        rows.iter().map(|r| r.get(0)).collect()
+    } else {
+        Vec::new()
+    };
     let mut takers = Vec::new();
     for task in add {
         let TaskKind::Other { doer: Some(agent) } = &task.kind else {
@@ -318,20 +464,25 @@ async fn takers(
             agent != own,
             "you cannot hand a part to yourself: plan it with no agent"
         );
+        ensure!(
+            !above.iter().any(|a| a == agent.as_str()),
+            format!(
+                "'{}' handed this goal's work down to you, directly or through others, so a part cannot go back to it: plan the part with no agent, or hand it to an agent outside this chain",
+                agent.as_str()
+            )
+        );
+        ensure!(
+            above.len() < MAX_HANDOFFS,
+            format!(
+                "this goal is already {} hand-offs down from the first goal, and a chain goes at most {MAX_HANDOFFS}: plan the part with no agent",
+                above.len()
+            )
+        );
         store::scope(tx, agent).await?;
         let row = talk::agent(tx, agent).await?;
         store::scope(tx, own).await?;
         let Some(row) = row else {
-            let all = goals::agents(tx).await?;
-            let list = all
-                .into_iter()
-                .filter_map(|a| a.model.map(|_| a.id))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return refuse(format!(
-                "the core serves no agent '{}'; it serves: {list}",
-                agent.as_str()
-            ));
+            return refuse_unserved(tx, agent).await;
         };
         takers.push(Some((agent.clone(), row, goal_chat(tx, own).await?)));
     }
@@ -344,6 +495,11 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
     add.iter().map(|task| {
         let has_req = !task.title.trim().is_empty() && !task.purpose.trim().is_empty() && !task.done_when.trim().is_empty();
         ensure!(has_req, "every task needs a title, a purpose and a done_when");
+        ensure!(!hollow(&task.done_when), format!("the done_when of '{}' holds nothing a check can decide", task.title));
+        goals::check::parse_condition(&task.done_when)
+            .map_err(|why| err(format!("invalid done_when for '{}': {why}", task.title)))?;
+        ensure!(!task.proof.is_empty(), format!("the task '{}' names no proof: say in proof what its result must bring, as a test, a source, a picture or a file", task.title));
+        ensure!(task.proof.iter().all(|p| !p.what.trim().is_empty()), format!("every proof of '{}' needs a what: which test, source, picture or file", task.title));
         ensure!(task.tool.as_deref() != Some("subagent"), format!("the task '{}' names the tool subagent, which no longer exists: for a short look-up, call the task tool in this goal session; for longer work, plan a run on a machine, leaving tool out or naming one of the proven tools", task.title));
         let bad_n = |m: String| err(format!("the needs of '{}': {m}", task.title));
         let needs = match &task.needs {
@@ -356,6 +512,7 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             ensure!(needs.is_empty(), format!("the part '{}' is handed to an agent and takes no needs", task.title));
         }
         ensure!(task.secrets.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no secrets", task.title));
+        ensure!(task.outward.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no outward: the agent plans its own tasks", task.title));
         if let Some(e) = task.secrets.iter().find(|e| bad_env(e)) {
             return Err(err(format!("a secret's env is a variable name of capital letters, digits and _, and '{}' is not", e.env)));
         }
@@ -369,6 +526,92 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             title: task.title.clone(), purpose: task.purpose.clone(), done_when: task.done_when.clone(),
             kind, brief: task.brief.clone(), skills: task.skills.clone(), tool: task.tool.clone(),
             after: task.after.clone(), needs, secrets: task.secrets.clone(),
+            proof: task.proof.clone(), outward: task.outward.clone(),
         })
     }).collect()
+}
+
+fn hollow(done_when: &str) -> bool {
+    fn empty(value: &Value) -> bool {
+        match value {
+            Value::Null => true,
+            Value::String(text) => text.trim().is_empty(),
+            Value::Array(items) => items.iter().all(empty),
+            Value::Object(fields) => fields.values().all(empty),
+            Value::Bool(_) | Value::Number(_) => false,
+        }
+    }
+    serde_json::from_str::<Value>(done_when).is_ok_and(|value| empty(&value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refusal(task: Value) -> String {
+        let add: Vec<Add> = serde_json::from_value(json!([task])).unwrap();
+        tasks(&add).unwrap_err()["error"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_task_that_reaches_the_core_with_no_proof_or_a_hollow_done_when_is_refused() {
+        let task = |done_when: &str, proof: Value| json!({"title": "Collect vendors", "purpose": "Vendors to choose from", "done_when": done_when, "kind": "other", "brief": "Collect them.", "proof": proof});
+        let file = json!([{"kind": "file", "what": "the vendor list"}]);
+        let mut unnamed = task("vendors.md lists five vendors", json!([]));
+        assert!(refusal(unnamed.clone()).contains("names no proof"));
+        unnamed.as_object_mut().unwrap().remove("proof");
+        assert!(refusal(unnamed).contains("names no proof"));
+        for hollow in ["{}", "[]", "\"\"", "null", r#"{"nonempty_files": []}"#] {
+            let why = refusal(task(hollow, file.clone()));
+            assert!(
+                why.contains("holds nothing a check can decide"),
+                "{hollow}: {why}"
+            );
+        }
+        let add: Vec<Add> = serde_json::from_value(json!([task(
+            r#"{"nonempty_files": ["vendors.csv"]}"#,
+            file
+        )]))
+        .unwrap();
+        assert_eq!(tasks(&add).unwrap()[0].proof.len(), 1);
+    }
+
+    #[test]
+    fn a_bad_check_refuses_the_entire_plan_before_writing() {
+        let task = |condition: &str| {
+            json!({
+                "title": "Check report", "purpose": "Check totals", "kind": "other", "brief": "Check totals",
+                "proof": [{"kind":"file", "what":"report"}], "done_when": condition
+            })
+        };
+        for invalid in [
+            json!({"unknown":["x"]}),
+            json!({"file":{"path":"a"},"nonempty_files":["a"]}),
+            json!({"file":{"path":"a","other":true}}),
+            json!({"file":{"path":"../a"}}),
+            json!({"file":{"path":"/a"}}),
+            json!({"file":{"path":"a","sha256":"0123"}}),
+            json!({"file":{"path":"a","json":{"field":"x"}}}),
+            json!({"command":{"argv":[],"timeout_secs":1}}),
+            json!({"command":{"argv":["true"],"timeout_secs":1}}),
+            json!({"command":{"argv":["/bin/true"],"timeout_secs":1}}),
+            json!({"command":{"argv":"make test","timeout_secs":1}}),
+            json!({"command":{"argv":["/bin/sh","-c","make test"],"timeout_secs":1}}),
+            json!({"command":{"argv":["make"],"timeout_secs":0}}),
+            json!({"command":{"argv":["make"],"timeout_secs":1,"stdout":".*"}}),
+            json!({"url":{"url":"https://example.org"}}),
+            json!({"url":{"url":"https://example.org","status":200,"body":"["}}),
+            json!({"url":{"url":"https://example.org","status":200,"body":"a*"}}),
+        ] {
+            let tasks_in: Vec<Add> = serde_json::from_value(json!([
+                task("Review the report"),
+                task(&invalid.to_string())
+            ]))
+            .unwrap();
+            assert!(tasks(&tasks_in).is_err(), "{invalid}");
+        }
+    }
 }

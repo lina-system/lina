@@ -1,13 +1,15 @@
 //! `lina-node`: polls the core, drives runs in task folders, renews leases, and reports outcomes.
 
+mod check;
 mod disk;
 mod drive;
 mod fetch;
 mod folder;
-mod protocol;
+mod preview;
+pub mod protocol;
 mod seal;
 mod secrets;
-mod skills;
+pub mod skills;
 mod upkeep;
 
 use std::collections::HashMap;
@@ -339,6 +341,7 @@ impl Runner {
             }
             let ties = drive::Ties {
                 led: &led,
+                reported: &reported,
                 notes: noted,
             };
             let Some(report) =
@@ -351,8 +354,8 @@ impl Runner {
                 loop {
                     tokio::select! {
                         _ = &mut stopped => return,
-                        res = core.end(held, &report) => match res {
-                            Ok(()) => break,
+                        res = core.end(held, &report, false) => match res {
+                            Ok(_) => break,
                             Err(e) => eprintln!("lina-node: run {}: {e}", held.run),
                         },
                     }

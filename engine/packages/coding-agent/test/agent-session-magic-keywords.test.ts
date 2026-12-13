@@ -1,14 +1,14 @@
 import { beforeAll, describe, expect, it, vi } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import { Effort } from "@oh-my-pi/pi-ai";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import * as autoThinkingClassifier from "@oh-my-pi/pi-coding-agent/auto-thinking/classifier";
-import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgMagicKeyword, cfgMagicKeywordsEnabled } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { cfgTaskDisabledAgents } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { AUTO_THINKING } from "@oh-my-pi/pi-coding-agent/thinking/levels";
+import { type } from "@lina-engine/schema";
+import type { AgentMessage } from "@lina-engine/agent-core";
+import { Effort } from "@lina-engine/ai";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import * as autoThinkingClassifier from "@lina-engine/coding-agent/auto-thinking/classifier";
+import type { Settings } from "@lina-engine/coding-agent/config/settings";
+import { cfgMagicKeyword, cfgMagicKeywordsEnabled } from "@lina-engine/coding-agent/session/settings";
+import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
+import { cfgTaskDisabledAgents } from "@lina-engine/coding-agent/task/settings";
+import { AUTO_THINKING } from "@lina-engine/coding-agent/thinking/levels";
 import { useSessionHarness } from "./helpers/agent-session-8";
 
 describe("AgentSession magic keyword settings", () => {

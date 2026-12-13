@@ -64,6 +64,13 @@ def test_the_new_names_pass(tmp_path: Path):
     ("settings.devices?.workers ?? {}", "settings key"),
     ("use crate::work::RunId;", "module"),
     ("The memory engine keeps the pages.", "engine"),
+    ('import { Agent } from "@oh-my-pi/pi-agent-core";', "engine package"),
+    ('import "@oh-my-pi/omptype";', "engine package"),
+    ('"name": "omp"', "engine package"),
+    ("process.env.PI_NATIVES_DIR", "engine variable"),
+    ("OMP_NATIVE_CARGO_PROFILE: ci", "engine variable"),
+    ("$LINA_ENGINE_HOME/state/omp", "engine state"),
+    ('path.join(state, "omp")', "engine state"),
     ("Copy ${HERMES_SKILL_DIR}/templates/notes.md.", "placeholder"),
     ("echo X=1 > $HERMES_HOME/.env", "home"),
     ("cat ~/.hermes/config.yaml", "home"),
@@ -78,6 +85,19 @@ def test_an_old_name_fails_and_the_message_names_the_line(tmp_path: Path, line: 
     proc = _check(tmp_path, {"src/back.txt": f"fine\n{line}\n"})
     assert proc.returncode == 1, proc.stderr
     assert f"src/back.txt:2: old {kind} name" in proc.stderr
+
+
+def test_engine_lockfile_is_checked_and_notices_are_preserved(tmp_path: Path):
+    old = '"@oh-my-pi/pi-ai": "catalog:"'
+    proc = _check(tmp_path, {
+        "engine/bun.lock": old,
+        "engine/packages/natives/THIRD-PARTY-NOTICES.txt": old,
+        "engine/package.json": '{"name":"lina-engine"}',
+        "engine/src/run.ts": 'import "@lina-engine/ai";',
+    })
+    assert proc.returncode == 1
+    assert "engine/bun.lock:1: old engine package name" in proc.stderr
+    assert "1 old name(s)" in proc.stderr
 
 
 def test_an_index_name_of_the_map_is_not_an_old_store_name(tmp_path: Path):

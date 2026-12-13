@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { SessionHeader } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import { findMostRecentSession, resolveResumableSession } from "@oh-my-pi/pi-coding-agent/session/session-listing";
-import { loadEntriesFromFile } from "@oh-my-pi/pi-coding-agent/session/session-loader";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { getSessionsDir, removeSyncWithRetries } from "@oh-my-pi/pi-utils";
+import type { SessionHeader } from "@lina-engine/coding-agent/session/session-entries";
+import { findMostRecentSession, resolveResumableSession } from "@lina-engine/coding-agent/session/session-listing";
+import { loadEntriesFromFile } from "@lina-engine/coding-agent/session/session-loader";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { getSessionsDir, removeSyncWithRetries } from "@lina-engine/utils";
 import { useTempAgentDir } from "../helpers/session-dirs-3";
 import { makeAssistantMessage } from "./helpers";
 

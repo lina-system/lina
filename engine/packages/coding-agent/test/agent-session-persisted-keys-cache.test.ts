@@ -1,6 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import type { AgentMessage } from "@lina-engine/agent-core";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 import { useSessionHarness } from "./helpers/agent-session-9";
 

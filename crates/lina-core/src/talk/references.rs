@@ -22,7 +22,7 @@ use crate::quoted::{self, Quoted};
 static REFERENCE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"@(file|url):(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)"#).unwrap());
 const TRAILING: &[char] = &[',', '.', ';', '!', '?'];
-const MOST: usize = 16;
+pub(crate) const MAX_REFERENCES: usize = 16;
 const TOKEN_BYTES: usize = 4;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// The most redirects an `@url:` fetch follows.
@@ -169,8 +169,10 @@ pub async fn expand(
         attached.push((*name, Kind::File, (*text).to_owned()));
     }
     for (i, r) in refs.iter().enumerate() {
-        let read = if i >= MOST {
-            refused(format!("a message expands at most {MOST} references"))
+        let read = if i >= MAX_REFERENCES {
+            refused(format!(
+                "a message expands at most {MAX_REFERENCES} references"
+            ))
         } else {
             match r.kind {
                 Kind::File => file(&r.target, scope, most),
@@ -304,11 +306,16 @@ fn refused<T>(msg: impl Into<String>) -> Result<T, Missed> {
 
 /// The one rule for what `@file:` reads and what the listing offers: the read policy, and a place inside the working
 /// folder, whose resolved path is `folder`.
-fn granted(target: &str, workdir: &Path, folder: &Path, home: &Path) -> Result<Grant, Missed> {
+pub(crate) fn granted(
+    target: &str,
+    workdir: &Path,
+    folder: &Path,
+    home: &Path,
+) -> Result<Grant, String> {
     let grant = read::authorize(target, Some(workdir), home)
-        .map_err(|r| Missed::Refused(r["error"].as_str().unwrap_or_default().to_owned()))?;
+        .map_err(|r| r["error"].as_str().unwrap_or_default().to_owned())?;
     if !grant.resolved.starts_with(folder) {
-        return refused("the file is outside the agent's working folder");
+        return Err("the file is outside the agent's working folder".into());
     }
     Ok(grant)
 }
@@ -319,7 +326,7 @@ fn file(target: &str, scope: &Scope<'_>, most: usize) -> Result<String, Missed> 
     })?;
     let folder = fs::canonicalize(workdir)
         .map_err(|e| Missed::Refused(format!("the working folder cannot be resolved: {e}")))?;
-    let grant = granted(target, workdir, &folder, scope.home)?;
+    let grant = granted(target, workdir, &folder, scope.home).map_err(Missed::Refused)?;
     if grant.identity.size > most as u64 {
         return Err(Missed::TooLarge);
     }

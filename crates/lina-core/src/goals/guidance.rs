@@ -45,6 +45,14 @@ const ROWS: &[(Option<Task>, &str)] = &[
     ),
     (
         None,
+        "For each numbered item under `Proof to bring`, add one line `proof <number>: <evidence>` above the blank line \
+         of RESULT.md, once each. For a test: `passed <count>, failed <count>, by <the command you ran>`. For a source: \
+         `read <YYYY-MM-DD>, at <address>`, a web address or the path of a file in this folder. For a picture or a \
+         file: its path in this folder. An `artifacts: <path>, <path>` line also lists each such file so that it is \
+         uploaded. A result without one of them is not accepted.",
+    ),
+    (
+        None,
         "A step outside the folder you start in, one that sends, pays, signs up or deletes for good, and a skill's own \
          stop for approval are each a stop for approval, not a choice to make and pass. End the run there with \
          `result: blocked` and the proposal as the free text. Only the person's answer under `The person's answers:` \

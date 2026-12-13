@@ -139,6 +139,9 @@ jobs:
       - name: Only a release changes CHANGELOG.md
         run: python3 scripts/ci/check_changelog.py
 
+      - name: The core's own model calls are one-shot and tool-free
+        run: python3 scripts/ci/check_core_calls.py
+
       - name: Blob size check
         # Rejects a change that adds or modifies a binary or new file over 500 KiB.
         # Exceptions: .github/blob-size-allowlist.txt.

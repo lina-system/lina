@@ -18,7 +18,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use tokio_postgres::Row;
 
-use crate::model::{Magpie, Message, ModelError, Purpose, Request};
+use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::quoted::{self, Quoted};
 use crate::services::Services;
 use crate::store::{self, AgentId, StoreError, Transaction};
@@ -136,9 +136,7 @@ async fn pass(services: &Services) {
         drain(services, agent, &person::Person::LOOP).await;
         drain(services, agent, &extract::Extract).await;
         // Vectors run last so newly refined rows are embedded in the same pass.
-        if services.embed.asking() {
-            drain(services, agent, &embed::Vectors(&services.embed)).await;
-        }
+        drain(services, agent, &embed::Vectors(&services.embed)).await;
     }
 }
 
@@ -157,10 +155,8 @@ async fn batch(services: &Services) {
     for agent in &agents {
         drain(services, agent, &consolidate).await;
     }
-    if services.embed.asking() {
-        for agent in &agents {
-            drain(services, agent, &embed::Vectors(&services.embed)).await;
-        }
+    for agent in &agents {
+        drain(services, agent, &embed::Vectors(&services.embed)).await;
     }
     eprintln!(
         "lina-core: the nightly batch ended: promote {}; consolidate {}",
@@ -243,17 +239,13 @@ pub async fn ask(
     system: &str,
     input: &str,
 ) -> Result<String, ModelError> {
-    let messages = [Message::User {
-        content: input.to_owned(),
-        parts: Vec::new(),
-    }];
     let request = Request {
         purpose,
         model: name,
         effort,
         conversation,
         system,
-        messages: &messages,
+        input,
     };
     model.complete(request).await.map(|done| done.text)
 }
