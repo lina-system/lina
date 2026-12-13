@@ -321,9 +321,24 @@ pub struct Unasked {
     pub id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenField {
+    Input,
+    Output,
+    CacheRead,
+    CacheWrite,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub model: String,
+    #[serde(default)]
+    pub measured: bool,
+    #[serde(default)]
+    pub provided: Vec<TokenField>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
@@ -333,7 +348,9 @@ pub struct Usage {
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
     pub failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<String>,
     #[serde(default)]
     pub subagent: bool,

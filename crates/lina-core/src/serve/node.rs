@@ -1,6 +1,8 @@
 //! The node protocol (docs/api/platform-node.yaml): a node joins with its join code, polls for a run (renewing
 //! its leases), and reports each run's end under its claim. A silent node's run is held for it.
 
+mod usage;
+
 use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -501,6 +503,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/join", post(join))
         .route("/poll", post(poll))
         .route("/runs/{run}/end", post(end))
+        .route("/runs/{run}/usage", post(usage::record))
         .route("/runs/{run}/push", post(push))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
 }

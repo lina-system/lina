@@ -292,6 +292,29 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
+    pub async fn usage(
+        &self,
+        held: Held,
+        request: &lina_core::wire::worker::Request,
+    ) -> Result<(), CallError> {
+        #[derive(Serialize)]
+        struct Delivery<'a> {
+            claim: Uuid,
+            #[serde(flatten)]
+            request: &'a lina_core::wire::worker::Request,
+        }
+        let url = Url::parse(&format!("{}/runs/{}/usage", self.base, held.run))?;
+        let body = Delivery {
+            claim: held.claim,
+            request,
+        };
+        let response = check_status(self.req(Method::POST, url).json(&body), false).await?;
+        match response.status() {
+            StatusCode::NO_CONTENT => Ok(()),
+            status => Err(CallError::Status(status)),
+        }
+    }
+
     /// Delivers the end report; 4xx (stale claim) is treated as finished so the node moves on.
     pub async fn end(&self, held: Held, report: &Report) -> Result<(), CallError> {
         #[derive(Serialize)]

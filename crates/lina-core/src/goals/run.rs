@@ -169,6 +169,15 @@ fn tool_rows() -> Vec<(&'static str, String)> {
         .collect()
 }
 
+const RECOVERED: &str = "SELECT successor.run_id
+    FROM goals.runs prior JOIN goals.tasks t USING (task_id)
+    JOIN goals.runs successor ON successor.task_id = prior.task_id AND successor.attempt = prior.attempt + 1
+    WHERE prior.run_id = $1 AND prior.state = 'cancelled' AND prior.cause = 'lost'
+      AND prior.claim IS NULL AND prior.lease_until IS NULL AND prior.node_id IS NOT NULL
+      AND successor.state IN ('queued', 'running') AND successor.started_by = 'rule'
+      AND EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = t.goal_id AND d.origin = 'default' AND d.todo_id IS NULL
+          AND d.data @> jsonb_build_object('kind', 'node_quiet', 'choice', 'requeue',
+              'node_id', prior.node_id, 'task_id', prior.task_id, 'run_id', prior.run_id, 'next_run_id', successor.run_id))";
 const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         floor(extract(epoch FROM $1::timestamptz - n.seen_at))::bigint AS quiet_seconds
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
@@ -830,6 +839,16 @@ pub async fn run_refused(
         .cause(Some(cause))
         .claim(claim);
     move_locked(tx, run, m).await
+}
+
+pub async fn run_cancel(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let (target, leaves): (_, &[State]) = match query_opt_col(tx, RECOVERED, &[&run.0]).await? {
+        Some(next) => (RunId(next), &[State::Queued, State::Running]),
+        None => (run, &[State::Running]),
+    };
+    let stopped = Move::to(leaves, State::Cancelled).cause(Some("stopped by the person"));
+    Ok(move_run(tx, target, stopped).await?.is_some())
 }
 
 pub async fn runs_recover_quiet(

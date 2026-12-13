@@ -2,6 +2,8 @@
 
 #[allow(dead_code)]
 mod lina_node;
+#[path = "../src/bin/lina-node/protocol.rs"]
+pub mod protocol;
 use lina_mock_magpie as magpie;
 #[allow(dead_code)]
 mod server;
@@ -28,6 +30,8 @@ mod skills;
 mod staging;
 #[path = "node_suite/upkeep.rs"]
 mod upkeep;
+#[path = "node_suite/usage.rs"]
+mod usage;
 #[path = "node_suite/verify_code.rs"]
 mod verify_code;
 

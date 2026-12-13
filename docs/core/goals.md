@@ -172,3 +172,9 @@ An owner device can send `goal_source` with a message to the selected open goal.
 The goal receives a note that the source is attached. For tasks with that message's `added_turn`, the core checks Desk read access for both the goal's agent and the claiming node's keeper. It reads the pinned revision and quotes the masked text only in the outgoing brief. `sent_sources` on the message maps each run to a random receipt. A worker can cite a file with a line `source <receipt> <artifact name>` in the body of `RESULT.md`. A citation records what the worker reported. Check the result content to confirm how it used the source.
 
 `GET /goals/items/{id}/sources` checks the owner device and current source access. It returns committed files of verified or accepted runs. Match a `/desk/lookup` entry by goal, task, run, repository, path and commit. Each version is the blob at that commit. Request one `instruction` to read the masked source. If access was withdrawn or the file was replaced, the instruction and result can remain visible without the source path, text or evidence.
+
+## Stopping a run
+
+`POST /api/lina/runs/{run}/cancel` cancels a running attempt and clears its claim. The node sees the stop on its next poll. A late result cannot change the cancelled attempt. The task stays planned, and the goal stays open. The next goal turn sees `stopped by the person` in its digest. The usual wake rules still apply.
+
+A stop never asks for a replacement. To recover a silent node, use `retry_silent=true` on the same route. Recovery requires the lease and hold period to have expired. If recovery wins a race with a stop, the core can stop the replacement only when the recovery decision links both run IDs to the same task. It never follows a later attempt by its number alone.
