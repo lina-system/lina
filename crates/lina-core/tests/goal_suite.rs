@@ -59,6 +59,8 @@ mod handoff;
 mod handoff_contract;
 #[path = "goal_suite/outward.rs"]
 mod outward;
+#[path = "goal_suite/run_answers.rs"]
+mod run_answers;
 #[path = "goal_suite/run_brief.rs"]
 mod run_brief;
 #[path = "goal_suite/tick.rs"]

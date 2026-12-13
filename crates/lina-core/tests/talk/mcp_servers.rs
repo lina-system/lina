@@ -72,7 +72,7 @@ fn setup_mcp(
     if named {
         db.lina_core(&["agent", "set", "alpha", "--mcp-servers", "fixture"]);
     }
-    let (m, h) = (Magpie::start(rs), mcp_home(db_name, servers));
+    let (m, h) = (scripted_turns(rs), mcp_home(db_name, servers));
     let core = core_at(&db, &m, &h);
     (db, m, core, h)
 }
