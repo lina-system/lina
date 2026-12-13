@@ -8,6 +8,8 @@ Goals and tasks live in the `goals` schema (`crates/lina-core/src/goals.rs`, sha
 
 A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}.rs`) that plans tasks, reviews outcomes, and writes reports without executing work directly. Each goal wake opens an empty `lina-engine` session with a fresh `[LINA goal]` status digest (`goal_stand`, decisions, tasks/runs, proven node tools, open/answered to-dos, recent owner chat context, and `Why you are woken`).
 
+A goal carries its expected line (lina#107): one concrete example of what done looks like, with real figures or names from the request. `goal_open` refuses a goal without it. The line is `goals.goals.expected` and appears in the item's `goal.expected` and in every digest of the goal session, as `Expected: <line>` under the direction. `plan` takes an `expected` to replace it when the person corrects what done looks like, and the line it replaces stays as a row of `goals.goal_expected`. A goal opened before the line existed and a part handed to another agent have none.
+
 `drive::pass` runs at startup, on commit events, and on a 10s tick (`--goal-driver off` disables it in tests):
 1. Verify `checking` runs, end each question whose wait is over with its recommendation (see [Questions nobody answers](#questions-nobody-answers)), and release due held judgements.
 2. For each `open` or `stopped` goal:

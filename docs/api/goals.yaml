@@ -370,11 +370,12 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [purpose, area, direction, decided, decisions, tasks_verified, tasks_planned, waits]
+          required: [purpose, area, direction, expected, decided, decisions, tasks_verified, tasks_planned, waits]
           properties:
             purpose: { type: string, nullable: true }
             area: { type: string, nullable: true }
             direction: { type: string }
+            expected: { type: string, nullable: true }
             decided: { type: array, items: { type: string } }
             decisions:
               type: array

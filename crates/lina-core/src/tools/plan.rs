@@ -40,6 +40,7 @@ struct Arguments {
     #[serde(default)]
     decided: Vec<Decided>,
     line: Option<String>,
+    expected: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -103,7 +104,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.add(
         "plan",
-        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided or line.",
+        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected or line.",
         obj!({
             "add": {
                 "type": "array",
@@ -161,7 +162,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "message": {"type": "integer", "description": "With by person, the id of the person's message it was said in, as the digest gives it; left out, their message of this turn"}
                 }, "said", "tier")
             },
-            "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"}
+            "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"},
+            "expected": {"type": "string", "description": "The goal's expected line, replaced: only when the person corrected what done looks like. One concrete example, with their figures or names"}
         }),
         Step::Goal,
         Some(BUDGET),
@@ -170,8 +172,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         |(ctx, home, role, vault), args, _| async move {
             let arguments = parse_args::<Arguments>("plan", args)?;
             let mut add = tasks(&arguments.add)?;
-            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.line.is_some();
-            ensure!(has_op, "plan needs at least one of add, drop, decided or line");
+            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.line.is_some();
+            ensure!(has_op, "plan needs at least one of add, drop, decided, expected or line");
+            let blank = arguments.expected.as_deref().is_some_and(|e| e.trim().is_empty());
+            ensure!(!blank, "plan's expected is one concrete example of what done looks like; leave it out to keep the current line");
             let dec_ok = arguments.decided.iter().all(|d| !d.said.trim().is_empty() && (1..=3).contains(&d.tier));
             ensure!(dec_ok, "every decided entry needs said and a tier of 1, 2 or 3");
             let miss_why = arguments.decided.iter().any(|d| d.by == By::Agent && d.tier == 3 && d.why.as_deref().is_none_or(|w| w.trim().is_empty()));
@@ -282,6 +286,9 @@ async fn change(
     }
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;
+    }
+    if let Some(expected) = &args.expected {
+        goals::goal_expect(tx, goal.id, expected.trim()).await?;
     }
     let ids: Vec<Uuid> = added.iter().map(|t| t.0).collect();
     let rows = tx.query(ADDED, &[&ids]).await?;

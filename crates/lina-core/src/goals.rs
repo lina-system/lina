@@ -30,7 +30,7 @@ pub(crate) mod session;
 mod todo;
 pub mod verify;
 
-pub(crate) use goal::goal_link;
+pub(crate) use goal::{goal_expect_at_open, goal_link};
 pub(crate) use read::no_node;
 
 use tokio_postgres::Row;
@@ -49,8 +49,9 @@ pub use drive::{go_ahead, show_held};
 pub use end::admit as ends;
 pub use goal::{
     AreaSet, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add, goal_area,
-    goal_area_by_person, goal_area_kept, goal_done, goal_done_by_person, goal_folders, goal_open,
-    goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
+    goal_area_by_person, goal_area_kept, goal_done, goal_done_by_person, goal_expect, goal_folders,
+    goal_open, goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set,
+    valid_area,
 };
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
 pub use read::{

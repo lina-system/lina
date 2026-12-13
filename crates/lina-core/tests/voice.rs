@@ -187,7 +187,7 @@ fn paired3(xs: &[&str]) -> Vec<Reply> {
     xs.iter().flat_map(|s| [said(s), said(COMPARED3)]).collect()
 }
 fn open_goal(title: &str) -> Reply {
-    let args = json!({"title": title, "purpose": "The tower stays sound", "direction": "Scrape, paint and log each frame"});
+    let args = json!({"title": title, "purpose": "The tower stays sound", "direction": "Scrape, paint and log each frame", "expected": "Every frame painted and logged."});
     call("call_goal", "goal_open", args)
 }
 /// The behaviour situations at the end of the set: the long work is handed to a goal in one line.
@@ -397,7 +397,7 @@ fn fixed_check_failures_lower_score_and_record_positions() {
 #[test]
 fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
     let ta = json!({"what": "Pick the lamp oil", "why": "The tank runs low", "recommend": "Colza"});
-    let ga = json!({"title": "Restock the lighthouse", "purpose": "The light stays lit", "direction": "Oil and wicks for the winter"});
+    let ga = json!({"title": "Restock the lighthouse", "purpose": "The light stays lit", "direction": "Oil and wicks for the winter", "expected": "Forty litres of oil and sixty wicks in the store."});
     let c0 = ("todo_open", "todo", "Pick the lamp oil", ta, (2, 6));
     let c1 = ("goal_open", "goal", "Restock the lighthouse", ga, (4, 4));
     for (tool, kind, title, args, want_wt) in [c0, c1] {
@@ -521,7 +521,7 @@ fn a_situation_that_names_no_records_sends_what_it_sent_before_they_existed() {
 #[test]
 fn the_behaviour_checks_judge_cards_messages_questions_and_the_first_message() {
     let goal = |id: &str| {
-        let args = json!({"title": format!("Paint frame {id}"), "purpose": "Sound frames", "direction": "Paint it"});
+        let args = json!({"title": format!("Paint frame {id}"), "purpose": "Sound frames", "direction": "Paint it", "expected": "Frame painted and logged."});
         (id.to_owned(), "goal_open".to_owned(), args)
     };
     let three = "Aye, Keeper.\n\nThe frames are in hand.\n\nEach shows in the log.";
