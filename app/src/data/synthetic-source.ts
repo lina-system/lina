@@ -317,7 +317,7 @@ export class SyntheticSource implements Source {
         const file = DESK_TEXTS[`${repo}/${path}`];
         if (!file?.[0].startsWith("text/")) continue;
         file[1].split("\n").forEach((text, index) => {
-          if (text.toLowerCase().includes(query)) hits.push({ repo, path, line: index + 1, text });
+          if (text.toLowerCase().includes(query)) hits.push({ repo, path, line: index + 1, text: Array.from(text).slice(0, 200).join("") });
         });
       }
     }

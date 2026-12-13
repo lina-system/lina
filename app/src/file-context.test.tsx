@@ -108,6 +108,64 @@ test("a Brain filename or a longer reference is not a citation", async () => {
   expect(context.getAllByText(/\.md$/).map((node) => node.textContent)).toEqual(["exact.md"]);
 });
 
+const reference = "inbox/G3/contract.pdf";
+const atEdge = "x".repeat(199 - reference.length) + " " + reference;
+
+function citationSource(lines: string[], status = 200) {
+  const source = new SyntheticSource(), read = source.deskFile.bind(source), search = source.deskSearch.bind(source);
+  const reads: string[] = [];
+  source.deskSearch = async (query) => query !== reference ? search(query) : ({ kind: "data", at: 1, data: { hits: [
+    ...lines.map((line, i) => ({ repo: "brain", path: "long.md", line: i + 1, text: Array.from(line).slice(0, 200).join("") })),
+    { repo: "brain", path: "short.md", line: 1, text: `See (${reference})` },
+    { repo: "home", path: "long.md", line: 1, text: atEdge },
+  ] } });
+  source.deskFile = async (repo, path) => {
+    if (repo !== "brain") return read(repo, path);
+    reads.push(path);
+    if (status !== 200) return { ok: false, status };
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown" });
+    return { ok: true, kind: "bytes", size: blob.size, blob };
+  };
+  return { source, reads };
+}
+
+test("a Brain citation after 200 characters is found with one read per page", async () => {
+  const prefix = "\u{10400}".repeat(200);
+  const { source, reads } = citationSource([`${prefix} other/${reference}`, `${prefix} (${reference})`]);
+  const app = await openApp(file, { source });
+  const context = within(await app.findByTestId("file-context"));
+  await context.findByText("short.md");
+  expect(context.getAllByText(/\.md$/).map((node) => node.textContent).sort()).toEqual(["long.md", "short.md"]);
+  expect(reads).toEqual(["long.md"]);
+});
+
+test("a Brain citation cannot end at a clipped prefix of a longer path", async () => {
+  const { source } = citationSource([`${atEdge}.bak`, `${atEdge.slice(1)}.bak`, `${"x".repeat(210)} other/${reference}`]);
+  const app = await openApp(file, { source });
+  const context = within(await app.findByTestId("file-context"));
+  await context.findByText("short.md");
+  expect(context.queryByText("long.md")).toBeNull();
+});
+
+test("a missing Brain page cannot confirm a clipped citation", async () => {
+  const { source } = citationSource([atEdge], 404);
+  const app = await openApp(file, { source });
+  const context = within(await app.findByTestId("file-context"));
+  await context.findByText("short.md");
+  expect(context.queryByText("long.md")).toBeNull();
+});
+
+test.each([401, 403])("a refused Brain page clears the file context on %i", async (status) => {
+  const { source } = citationSource([atEdge], status);
+  const app = await openApp("#/desk", { source });
+  const search = within(await app.findByTestId("desk-search"));
+  fireEvent.input(search.getByRole("textbox"), { target: { value: "contract" } });
+  fireEvent.click(search.getByRole("button", { name: "검색" }));
+  fireEvent.click(await search.findByText(reference));
+  await waitFor(() => expect(app.store.denied).toBe(true));
+  expect(app.queryByTestId("file-context")).toBeNull();
+});
+
 test("editing a search and then losing access leaves no old matches", async () => {
   const source = new SyntheticSource();
   const app = await openApp("#/desk", { source });

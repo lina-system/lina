@@ -93,14 +93,30 @@ function Citations({ repo, path, brain }: Address & { brain: string }) {
   const reference = `${repo}/${path}`;
   useEffect(() => {
     const abort = new AbortController();
-    void store.source.deskSearch(reference, abort.signal).then((result) => {
+    void store.source.deskSearch(reference, abort.signal).then(async (result) => {
       if (abort.signal.aborted) return;
       if (result.kind === "failed" && result.denied) store.credentialRefused();
       if (result.kind !== "data") return setPages(null);
       const literal = reference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const cite = new RegExp(`(?:^|[\\s\u0060'"(<\\[])${literal}(?=$|[\\s\u0060'")>\\],;]|\\.(?:\\s|$))`);
-      const matches = result.data.hits.filter((hit) => hit.repo === brain && hit.text && cite.test(hit.text));
-      setPages([...new Set(matches.map((hit) => hit.path))]);
+      const cite = new RegExp(`(?:^|[\\s\u0060'"(<\\[])${literal}(?=$|[\\s\u0060'")>\\],;]|\\.(?:\\s|$))`, "m");
+      const matches = new Set<string>(), clipped = new Set<string>();
+      for (const hit of result.data.hits) {
+        if (hit.repo !== brain || !hit.text) continue;
+        if (Array.from(hit.text).length === 200) clipped.add(hit.path);
+        else if (cite.test(hit.text)) matches.add(hit.path);
+      }
+      for (const page of clipped) {
+        if (abort.signal.aborted) return;
+        if (matches.has(page)) continue;
+        const file = await store.source.deskFile(brain, page);
+        if (abort.signal.aborted) return;
+        if (!file.ok) {
+          if (file.status === 401 || file.status === 403) return store.credentialRefused();
+          continue;
+        }
+        if (file.kind === "bytes" && cite.test(await file.blob.text())) matches.add(page);
+      }
+      if (!abort.signal.aborted) setPages([...matches]);
     });
     return () => abort.abort();
   }, [store, reference, brain]);
