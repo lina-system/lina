@@ -59,8 +59,9 @@ const KEPT: &str = "SELECT n, title, state FROM goals.tasks
     WHERE goal_id = $1 AND added_turn = ANY($2) AND lower(btrim(title)) = lower(btrim($3)) AND n <> ALL($4)
     ORDER BY n LIMIT 1";
 const KEPT_DECISION: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $1 AND turn_id = ANY($2) AND sentence = $3)";
-/// The open to-dos earlier attempts opened for a kept decision on the person's ground (lina#572).
-const KEPT_GROUND: &str = "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND state = 'open' AND what = $3
+/// The to-dos earlier attempts opened for a kept decision on the person's ground, answered or not: crate::goals::drive::
+/// task_held says how long they hold the call's tasks (lina#572).
+const KEPT_GROUND: &str = "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND what = $3
     AND split_part(once_key, ':', 1) = 'ground' AND split_part(once_key, ':', 2) = ANY($2::uuid[]::text[])";
 const UNCITED: &str = "a decided entry by the person needs the message they said it in: give its id from the digest, or leave message out when it is their message of this turn; a choice they did not say is yours";
 

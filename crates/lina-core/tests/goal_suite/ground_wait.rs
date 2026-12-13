@@ -43,6 +43,16 @@ fn by_words(req: &Request) -> &'static str {
     }
 }
 
+/// As by_words, with the core's turn that handles an answer read "answer".
+fn by_words_or_answer(req: &Request) -> &'static str {
+    match session(req) {
+        "goal" if opened(req).contains("Why you are woken: a to-do of this goal was answered") => {
+            "answer"
+        }
+        _ => by_words(req),
+    }
+}
+
 /// The goal session's requests keyed by why the core woke it: the turn that handles an answer reads "answer", and
 /// the goal handed to beta "beta".
 fn by_wake(req: &Request) -> &'static str {
@@ -250,6 +260,91 @@ async fn a_retry_that_repeats_a_saved_entry_holds_its_new_task_on_the_entry_s_op
     answer_item(&core, todos[0], "Yes.").await;
     wait_runs(&s, ship, 1).await;
     wait_runs(&s, order, 1).await;
+}
+
+// The person answers an earlier attempt's to-do while the retry runs, before it repeats the entry: the retry's new task
+// still waits on that to-do, through the turn that handles the answer, which drops it.
+#[tokio::test]
+async fn a_retry_that_repeats_an_entry_answered_during_it_holds_its_new_task_until_the_answer_is_handled()
+ {
+    let (db, s) = store("ground_wait_retry_answered").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let first = json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER)]});
+    let again = json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER), task(SHIP)]});
+    let (repeating, retry_gate) = held("plan", again);
+    let drop = json!({"drop": [{"task": 1, "why": REFUSED}, {"task": 2, "why": REFUSED}]});
+    let (dropping, answer_gate) = held("plan", drop);
+    // The asking turn has no reply after its plan call, so it fails past the change.
+    let mut replies = vec![
+        ("ask", call("plan", first)),
+        ("again", repeating),
+        ("again", text("The person decides the deposit.")),
+        ("answer", dropping),
+    ];
+    replies.extend((0..3).map(|_| ("answer", text("Both tasks are dropped."))));
+    replies.extend(texts(8, "The person decides the deposit."));
+    let m = Magpie::keyed(by_words_or_answer, replies);
+    let core = driver(&db, &m);
+    wait_asked(&m, "goal", 1).await;
+    wait_settled(&s, conv).await;
+    let asked = Uuid::new_v4();
+    say(&core, goal, ASK, asked, None).await;
+    wait_settled(&s, conv).await;
+    let open =
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND what = $2 AND state = 'open'";
+    let todo: Uuid = q1(&s, open, &[&goal.0, &PAY]).await;
+
+    // The retry runs, held before its plan call, while the person answers.
+    let url = format!("{}/goals/items/{}/talk", api(&core), goal.0);
+    let body = json!({"parts": [{"type": "text", "text": AGAIN}], "id": Uuid::new_v4(), "retry_of": asked});
+    let retry = tokio::spawn(async move {
+        let r = http()
+            .post(url)
+            .header("x-lina-token", TOKEN)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
+    });
+    until("the retry did not start", async || {
+        m.requests().iter().any(|r| by_words(r) == "again")
+    })
+    .await;
+    answer_item(&core, todo, "No, drop it.").await;
+    retry_gate.send(()).unwrap();
+    let (status, stream) = retry.await.unwrap();
+    assert_eq!(status, 200, "{stream}");
+    wait_settled(&s, conv).await;
+
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
+    let ship = TaskId(q1(&s, sql, &[&goal.0, &SHIP]).await);
+    let holds = "SELECT $2 = ANY(held_by) FROM goals.tasks WHERE task_id = $1";
+    assert!(
+        q1::<bool>(&s, holds, &[&ship.0, &todo]).await,
+        "the retry's new task waits on the answered to-do"
+    );
+    until("the answer woke no turn", async || {
+        m.requests()
+            .iter()
+            .any(|r| by_words_or_answer(r) == "answer")
+    })
+    .await;
+    passes().await;
+    assert!(runs(&s, order).await.is_empty());
+    assert!(
+        runs(&s, ship).await.is_empty(),
+        "the answer turn has not ended"
+    );
+
+    answer_gate.send(()).unwrap();
+    wait_settled(&s, conv).await;
+    passes().await;
+    assert!(runs(&s, order).await.is_empty() && runs(&s, ship).await.is_empty());
+    let state = "SELECT state FROM goals.tasks WHERE task_id = $1";
+    assert_eq!(q1::<String>(&s, state, &[&ship.0]).await, "dropped");
+    assert_eq!(q1::<String>(&s, state, &[&order.0]).await, "dropped");
 }
 
 /// A goal whose task waits on one tier 3 to-do: the person answered it, the run that started is out on a node, and they
