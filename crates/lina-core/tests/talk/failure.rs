@@ -201,6 +201,11 @@ async fn ended_results_cut_shutdown_and_model_calls() {
             "Read long.txt.",
         ).await;
         let _ = wd;
+        until("first file extracted before the next turn", || async {
+            let jobs = "memory.extraction_jobs WHERE kind = 'source' AND outcome = 'done'";
+            (db_cnt(&db, jobs).await == 1).then_some(())
+        })
+        .await;
         say(&core, "Now other.txt.").await;
         say(&core, "And then?").await;
         let sent = requests(&m);

@@ -1,8 +1,11 @@
-//! The extract refiner (lina#1221, lina#1468): external kept and channel messages to external page lines.
+//! One budget and one durable queue for turn sources, kept messages and channel messages.
 
 use chrono::{Datelike as _, NaiveDate};
-use serde_json::Value;
+use tokio_postgres::Row;
 use unicode_normalization::UnicodeNormalization as _;
+use uuid::Uuid;
+
+use super::reads;
 
 use crate::memory::refine::{self, ModelSpec, Refiner};
 use crate::model::{MAX_TEXT, Magpie, ModelError, Purpose};
@@ -12,7 +15,6 @@ use crate::store::{AgentId, StoreError, Transaction};
 const WHO_CHARS: usize = 80;
 const WHAT_CHARS: usize = 240;
 const VERBATIM_RUN: usize = 40;
-const ATTEMPTS: usize = 3;
 const KEYS: [&str; 4] = ["who", "when", "what", "source_id"];
 const TOO_LONG: &str = "too long for the model";
 const UNREADABLE: &str = "the answer could not be read";
@@ -49,24 +51,27 @@ characters>\", \"when\": \"<YYYY-MM-DD the message says it happened, else the me
 statement of the fact in your own words, at most 240 characters; never copy the message>\", \"source_id\": \"<the \
 source of item 1, exactly>\"}";
 
-pub struct Extract;
+pub enum Extract {
+    Cited,
+    Remaining,
+}
 
-#[derive(Clone, Copy)]
 enum Source {
     Kept,
     Channel,
+    Original {
+        cited: Vec<i64>,
+        kept: Vec<String>,
+        prior: Option<i64>,
+    },
 }
 
 impl Source {
-    const ALL: [Self; 2] = [Self::Kept, Self::Channel];
-    const fn spec(self) -> (&'static str, &'static str, &'static str) {
+    fn key(&self) -> &'static str {
         match self {
-            Self::Kept => (NEXT, line!("memory.add_line", "ARRAY[$4::bigint]"), "*"),
-            Self::Channel => (
-                CHANNEL_NEXT,
-                line!("memory.add_channel_line", "$4::bigint"),
-                "channel",
-            ),
+            Self::Kept => "kept",
+            Self::Channel => "channel",
+            Self::Original { .. } => "source",
         }
     }
 }
@@ -79,20 +84,71 @@ pub struct Batch {
     date: String,
     origin: String,
     model: ModelSpec,
+    claim: Uuid,
+    shortened: bool,
+    invalid: i32,
 }
+
 pub struct Item {
     who: String,
     when: NaiveDate,
     what: String,
 }
+
 pub enum Outcome {
     Line(Item),
-    Cut(Item),
+    Facts(Vec<reads::Line>),
+    Reuse(i64),
     Passed(&'static str),
+    Shorten,
+    Invalid,
+    Retry,
 }
-enum Attempt {
-    Done(Option<Outcome>),
-    Again,
+
+const CLAIM: &str = "UPDATE memory.extraction_jobs SET claim = $3, due_at = now() + interval '10 minutes'
+    WHERE kind = $1 AND item = $2 AND outcome IS NULL AND due_at <= now() RETURNING shortened, invalid";
+const TAKE: &str = "INSERT INTO memory.extraction_calls (day, calls) VALUES ((now() AT TIME ZONE $1::text)::date, 1)
+    ON CONFLICT (day) DO UPDATE SET calls = memory.extraction_calls.calls + 1
+    WHERE memory.extraction_calls.calls < 2000 RETURNING calls";
+const HOLD: &str =
+    "SELECT FROM memory.extraction_jobs WHERE kind = $1 AND item = $2 AND claim = $3 FOR UPDATE";
+const DONE: &str =
+    "UPDATE memory.extraction_jobs SET claim = NULL, outcome = $3 WHERE kind = $1 AND item = $2";
+const RETRY: &str = "UPDATE memory.extraction_jobs SET claim = NULL,
+    shortened = shortened OR $3, invalid = invalid + $4, failures = failures + $5,
+    due_at = now() + CASE WHEN $5 = 0 THEN interval '0' ELSE interval '1 minute' * power(5, failures) END,
+    outcome = CASE WHEN failures + $5 >= 5 THEN 'failed' END WHERE kind = $1 AND item = $2 RETURNING outcome IS NOT NULL";
+
+async fn candidate(
+    tx: &Transaction<'_>,
+    zone: &str,
+    cited: bool,
+) -> Result<Option<(Source, Row)>, StoreError> {
+    tx.execute("SELECT memory.expand_turns()", &[]).await?;
+    if !cited {
+        for (source, sql) in [(Source::Kept, NEXT), (Source::Channel, CHANNEL_NEXT)] {
+            if let Some(row) = tx.query_opt(sql, &[&zone]).await? {
+                let id: i64 = row.get(0);
+                tx.execute("INSERT INTO memory.extraction_jobs (kind, item, agent_id) VALUES ($1, $2, '*') ON CONFLICT DO NOTHING", &[&source.key(), &id]).await?;
+                if tx.query_opt("SELECT 1 FROM memory.extraction_jobs WHERE kind = $1 AND item = $2 AND outcome IS NULL AND due_at <= now() FOR UPDATE SKIP LOCKED", &[&source.key(), &id]).await?.is_some() {
+                    return Ok(Some((source, row)));
+                }
+            }
+        }
+    }
+    Ok(tx
+        .query_opt(reads::NEXT, &[&zone, &cited])
+        .await?
+        .map(|row| {
+            (
+                Source::Original {
+                    cited: row.get(5),
+                    kept: row.get(6),
+                    prior: row.get(7),
+                },
+                row,
+            )
+        }))
 }
 
 impl Refiner for Extract {
@@ -104,20 +160,34 @@ impl Refiner for Extract {
         let Some((_, model)) = refine::current_agent(tx).await? else {
             return Ok(None);
         };
-        for source in Source::ALL {
-            if let Some(row) = tx.query_opt(source.spec().0, &[&model.timezone]).await? {
-                return Ok(Some(Batch {
-                    source,
-                    id: row.get(0),
-                    reference: row.get(1),
-                    text: row.get(2),
-                    date: row.get(3),
-                    origin: row.get(4),
-                    model,
-                }));
-            }
+        let Some((source, row)) =
+            candidate(tx, &model.timezone, matches!(self, Self::Cited)).await?
+        else {
+            return Ok(None);
+        };
+        let id: i64 = row.get(0);
+        let claim = Uuid::new_v4();
+        let Some(job) = tx.query_opt(CLAIM, &[&source.key(), &id, &claim]).await? else {
+            return Ok(None);
+        };
+        if !matches!(source, Source::Original { prior: Some(_), .. })
+            && tx.query_opt(TAKE, &[&model.timezone]).await?.is_none()
+        {
+            tx.execute("UPDATE memory.extraction_jobs SET claim = NULL, due_at = now() WHERE kind = $1 AND item = $2", &[&source.key(), &id]).await?;
+            return Ok(None);
         }
-        Ok(None)
+        Ok(Some(Batch {
+            source,
+            id,
+            reference: row.get(1),
+            text: row.get(2),
+            date: row.get(3),
+            origin: row.get(4),
+            model,
+            claim,
+            shortened: job.get(0),
+            invalid: job.get(1),
+        }))
     }
 
     fn passed(&self, output: &Outcome) -> u32 {
@@ -125,16 +195,70 @@ impl Refiner for Extract {
     }
 
     async fn refine(&self, model: &Magpie, agent: &AgentId, batch: &Batch) -> Option<Outcome> {
-        match attempts(model, agent, batch, &batch.text, false).await {
-            Attempt::Done(outcome) => outcome,
-            Attempt::Again => {
-                let cut: String = batch.text.chars().take(MAX_TEXT).collect();
-                match attempts(model, agent, batch, &cut, true).await {
-                    Attempt::Done(outcome) => outcome,
-                    Attempt::Again => Some(Outcome::Passed(TOO_LONG)),
-                }
+        let cut;
+        let text = if batch.shortened {
+            cut = batch.text.chars().take(MAX_TEXT).collect::<String>();
+            cut.as_str()
+        } else {
+            &batch.text
+        };
+        let mut items = vec![Quoted {
+            source: &batch.reference,
+            date: &batch.date,
+            origin: &batch.origin,
+            text,
+        }];
+        let system = match &batch.source {
+            Source::Original {
+                prior: Some(id), ..
+            } => return Some(Outcome::Reuse(*id)),
+            Source::Original { kept, .. } => {
+                items.extend(kept.iter().map(|line| Quoted {
+                    source: "kept",
+                    date: &batch.date,
+                    origin: "agent",
+                    text: line,
+                }));
+                reads::RULES.to_owned()
             }
-        }
+            _ => format!("{RULES}\n\n{SHAPE}"),
+        };
+        let input = quoted::block(&items);
+        Some(
+            match refine::ask(
+                model,
+                Purpose::Extraction { agent },
+                &batch.model.name,
+                &batch.model.effort,
+                &batch.reference,
+                &system,
+                &input,
+            )
+            .await
+            {
+                Ok(answer) => match &batch.source {
+                    Source::Original { kept, .. } => {
+                        reads::parse(&answer, text, kept).map(Outcome::Facts)
+                    }
+                    _ => read(batch, &answer).map(Outcome::Line),
+                }
+                .unwrap_or(if batch.invalid >= 2 {
+                    Outcome::Passed(UNREADABLE)
+                } else {
+                    Outcome::Invalid
+                }),
+                Err(ModelError::TooLong { .. })
+                    if !batch.shortened && batch.text.chars().count() > MAX_TEXT =>
+                {
+                    Outcome::Shorten
+                }
+                Err(ModelError::TooLong { .. }) => Outcome::Passed(TOO_LONG),
+                Err(_) => {
+                    eprintln!("lina-core: the extract refiner leaves a job for a later pass");
+                    Outcome::Retry
+                }
+            },
+        )
     }
 
     async fn store(
@@ -143,81 +267,103 @@ impl Refiner for Extract {
         batch: Batch,
         outcome: Outcome,
     ) -> Result<(), StoreError> {
-        let (item, reason) = match outcome {
-            Outcome::Line(item) => (Some(item), None),
-            Outcome::Cut(item) => (
-                Some(item),
-                Some(format!("read from the first {MAX_TEXT} characters")),
-            ),
-            Outcome::Passed(reason) => (None, Some(reason.to_owned())),
+        let key = batch.source.key();
+        if tx
+            .query_opt(HOLD, &[&key, &batch.id, &batch.claim])
+            .await?
+            .is_none()
+        {
+            return Ok(());
+        }
+        let live = match &batch.source {
+            Source::Original { .. } => tx.query_opt("SELECT FROM memory.sources WHERE source_id = $1 AND body = $2 AND memory.source_is_live($1)", &[&batch.id, &batch.text]).await?.is_some(),
+            Source::Kept | Source::Channel => {
+                let sql = if matches!(batch.source, Source::Kept) { NEXT } else { CHANNEL_NEXT };
+                tx.query_opt(sql, &[&batch.model.timezone]).await?.is_some_and(|row| row.get::<_, i64>(0) == batch.id && row.get::<_, String>(2) == batch.text)
+            }
         };
-        let (_, line_sql, subject) = batch.source.spec();
-        if let Some(item) = item {
-            tx.execute(
-                line_sql,
-                &[&item.who, &item.when.to_string(), &item.what, &batch.id],
+        if !live {
+            if matches!(batch.source, Source::Original { .. }) {
+                tx.execute(DONE, &[&key, &batch.id, &"withdrawn"]).await?;
+            } else {
+                tx.execute("UPDATE memory.extraction_jobs SET claim = NULL, due_at = now() WHERE kind = $1 AND item = $2", &[&key, &batch.id]).await?;
+            }
+            return Ok(());
+        }
+        let mut status = "done";
+        match outcome {
+            Outcome::Shorten | Outcome::Invalid | Outcome::Retry => {
+                let exhausted: bool = tx
+                    .query_one(
+                        RETRY,
+                        &[
+                            &key,
+                            &batch.id,
+                            &matches!(outcome, Outcome::Shorten),
+                            &i32::from(matches!(outcome, Outcome::Invalid)),
+                            &i32::from(matches!(outcome, Outcome::Retry)),
+                        ],
+                    )
+                    .await?
+                    .get(0);
+                if !exhausted {
+                    return Ok(());
+                }
+                refine::note(
+                    tx,
+                    Self::NAME,
+                    &batch.reference,
+                    "extraction failed five times",
+                )
+                .await?;
+                status = "failed";
+            }
+            Outcome::Passed(reason) => {
+                refine::note(tx, Self::NAME, &batch.reference, reason).await?;
+                status = "passed";
+            }
+            Outcome::Line(item) => {
+                let sql = match batch.source {
+                    Source::Kept => line!("memory.add_line", "ARRAY[$4::bigint]"),
+                    Source::Channel => line!("memory.add_channel_line", "$4::bigint"),
+                    Source::Original { .. } => unreachable!(),
+                };
+                tx.execute(
+                    sql,
+                    &[&item.who, &item.when.to_string(), &item.what, &batch.id],
+                )
+                .await?;
+            }
+            Outcome::Facts(lines) => {
+                if let Source::Original { cited, .. } = &batch.source {
+                    reads::store(tx, batch.id, cited, lines).await?;
+                }
+            }
+            Outcome::Reuse(old) => {
+                status = "reused";
+                if let Source::Original { cited, .. } = &batch.source {
+                    reads::reuse(tx, old, batch.id, cited).await?;
+                }
+            }
+        }
+        if batch.shortened && status == "done" {
+            refine::note(
+                tx,
+                Self::NAME,
+                &batch.reference,
+                &format!("read from the first {MAX_TEXT} characters"),
             )
             .await?;
         }
-        if let Some(reason) = &reason {
-            refine::note(tx, Self::NAME, &batch.reference, reason).await?;
-        }
-        refine::set_mark(tx, Self::NAME, subject, &batch.id.to_string()).await
-    }
-}
-
-async fn attempts(
-    model: &Magpie,
-    agent: &AgentId,
-    batch: &Batch,
-    text: &str,
-    cut: bool,
-) -> Attempt {
-    let system = format!("{RULES}\n\n{SHAPE}");
-    let input = quoted::block(&[Quoted {
-        source: &batch.reference,
-        date: &batch.date,
-        origin: &batch.origin,
-        text,
-    }]);
-    for _ in 0..ATTEMPTS {
-        match refine::ask(
-            model,
-            Purpose::Extraction { agent },
-            &batch.model.name,
-            &batch.model.effort,
-            &batch.reference,
-            &system,
-            &input,
-        )
-        .await
-        {
-            Ok(answer) => {
-                if let Some(item) = read(batch, &answer) {
-                    return Attempt::Done(Some(if cut {
-                        Outcome::Cut(item)
-                    } else {
-                        Outcome::Line(item)
-                    }));
-                }
+        tx.execute(DONE, &[&key, &batch.id, &status]).await?;
+        match batch.source {
+            Source::Kept => refine::set_mark(tx, Self::NAME, "*", &batch.id.to_string()).await,
+            Source::Channel => {
+                refine::set_mark(tx, Self::NAME, "channel", &batch.id.to_string()).await
             }
-            Err(ModelError::TooLong { .. }) if !cut && batch.text.chars().count() > MAX_TEXT => {
-                return Attempt::Again;
-            }
-            Err(ModelError::TooLong { .. }) => {
-                return Attempt::Done(Some(Outcome::Passed(TOO_LONG)));
-            }
-            Err(error) => {
-                eprintln!(
-                    "lina-core: the extract refiner leaves {} for a later pass: {}",
-                    batch.reference,
-                    error.into_message()
-                );
-                return Attempt::Done(None);
-            }
+            Source::Original { .. } => Ok(()),
         }
     }
-    Attempt::Done(Some(Outcome::Passed(UNREADABLE)))
 }
 
 fn read(batch: &Batch, answer: &str) -> Option<Item> {
@@ -229,8 +375,8 @@ fn read(batch: &Batch, answer: &str) -> Option<Item> {
         return None;
     }
     let (who, what, when) = (
-        field(&value["who"], WHO_CHARS)?,
-        field(&value["what"], WHAT_CHARS)?,
+        field(value["who"].as_str()?, WHO_CHARS)?,
+        field(value["what"].as_str()?, WHAT_CHARS)?,
         value["when"].as_str()?,
     );
     // chrono alone accepts `2026-3-5` or signed years; Postgres refuses year 0.
@@ -251,8 +397,7 @@ fn read(batch: &Batch, answer: &str) -> Option<Item> {
     (!copies(&who, &batch.text) && !copies(&what, &batch.text)).then_some(Item { who, when, what })
 }
 
-fn field(value: &Value, most: usize) -> Option<String> {
-    let found = value.as_str()?;
+pub(super) fn field(found: &str, most: usize) -> Option<String> {
     let trimmed = found.trim();
     if trimmed.is_empty() || trimmed.chars().count() > most {
         return None;
