@@ -183,12 +183,12 @@ async fn container_slot_enforces_labels_limits_and_reclaims_after_normal_exit_an
             "Container normal exit",
             TaskOpts {
                 kind: TaskKind::Other { doer: None },
-                brief: "printf 'result: done\\nstands: ok\\nnext: none\\n\\nDone.\\n' > RESULT.md",
+                brief: "echo ok > notes.md\nprintf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md",
                 ..Default::default()
             },
         )
         .await;
-    let (cause, exit_code, result, _) = h.reaches(run1, "done").await;
+    let (cause, exit_code, result, _) = h.reaches(run1, "proven").await;
     assert_eq!(cause, "exit");
     assert_eq!(exit_code, Some(0));
     assert!(result.as_deref().unwrap_or_default().contains("Done."));
@@ -466,7 +466,7 @@ mod real_linux_container {
 
         // (a) Normal exit
         let normal_brief = format!(
-            "{spawn_helpers}\nsleep 0.5\nprintf 'result: done\\nstands: ok\\nnext: none\\n\\nDone.\\n' > RESULT.md\n"
+            "{spawn_helpers}\nsleep 0.5\necho ok > notes.md\nprintf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md\n"
         );
         let (_, _, run_a) = h
             .queue_one(
@@ -478,7 +478,7 @@ mod real_linux_container {
                 },
             )
             .await;
-        let (cause, exit_code, _, _) = h.reaches(run_a, "done").await;
+        let (cause, exit_code, _, _) = h.reaches(run_a, "proven").await;
         assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
         let ca = container_name(run_a.0);
         eventually("container A removed after normal exit", async || {
