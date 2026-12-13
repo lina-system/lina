@@ -70,6 +70,7 @@ test("by touch on the phone: every control is a full touch target, and a tap mov
   await gotoSynthetic(page, COMPARE);
   const chips = part(page, "pick").getByRole("button");
   await expect(chips).toHaveCount(3);
+  await settledAnimations(page.getByTestId("detail-frame"));
   for (const box of await Promise.all((await chips.all()).map((c) => c.boundingBox()))) expect(box!.height).toBeGreaterThanOrEqual(44);
   await chips.nth(0).tap();
   await expect(chips.nth(0)).toHaveAttribute("aria-pressed", "true");
