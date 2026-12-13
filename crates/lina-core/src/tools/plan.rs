@@ -150,7 +150,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         "minItems": 1,
                         "description": "What the result must bring, numbered in this order; the worker answers each number in its result, and accept is refused without it",
                         "items": obj!({
-                            "kind": {"type": "string", "enum": ["test", "source", "picture", "file"], "description": "test: the core must observe the same command pass. The worker's counts alone are insufficient. source: where and when the values were read. picture: an uploaded image. file: another uploaded file."},
+                            "kind": {"type": "string", "enum": ["test", "source", "picture", "file"], "description": "test: use a command check in done_when. Report passed N, failed 0, by COMMAND with N > 0. The core must observe that exact command pass on this run. source: where and when the values were read. picture: an uploaded image. file: another uploaded file."},
                             "what": {"type": "string", "description": "Which one, in a sentence, e.g. 'the date tests of the parser pass' or 'each price with the page it was read on'"}
                         }, "kind", "what")
                     },
