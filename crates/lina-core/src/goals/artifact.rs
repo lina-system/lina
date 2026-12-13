@@ -7,6 +7,14 @@ use super::{Claim, GoalId, RunId, TaskId, exec, exec_hit, exists, lock, query_ma
 use crate::forge;
 use crate::store::{AgentId, StoreError, Transaction};
 
+macro_rules! output_names {
+    () => {
+        "ARRAY(SELECT a.name FROM goals.artifacts a
+               WHERE a.run_id = r.run_id AND a.name <> 'RESULT.md' ORDER BY a.name)"
+    };
+}
+pub(super) use output_names;
+
 const ADD: &str = "INSERT INTO goals.artifacts (run_id, name, sha256, bytes, large)
     SELECT run_id, $3, $4, $5, $6 FROM goals.runs
     WHERE run_id = $1 AND state = 'running' AND ($2::uuid IS NULL OR claim = $2)
