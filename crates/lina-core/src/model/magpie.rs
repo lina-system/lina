@@ -11,7 +11,9 @@ use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{Completion, Embed, EmbedFor, MAX_TEXT, ModelError, Purpose, Request, WIDTH, stream};
+use super::{
+    Completion, Embed, EmbedFor, MAX_TEXT, ModelError, Purpose, Request, RunKey, WIDTH, stream,
+};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::failure::Cause;
 use crate::wire::frame::{TokenField, Usage};
@@ -86,7 +88,7 @@ struct Row<'a> {
     agent: Option<&'a AgentId>,
     purpose: &'static str,
     turn: Option<Uuid>,
-    key: Option<(Uuid, Uuid)>,
+    key: Option<RunKey>,
     model: &'a str,
     choice: Option<(&'a str, &'a str)>,
 }
@@ -125,7 +127,7 @@ struct Unended {
     agent: Option<AgentId>,
     purpose: &'static str,
     turn: Option<Uuid>,
-    key: Option<(Uuid, Uuid)>,
+    key: Option<RunKey>,
     model: String,
     started: SystemTime,
     began: Instant,
@@ -517,7 +519,8 @@ async fn insert(
     row: &Row<'_>,
     course: &Course,
 ) -> Result<Recorded, StoreError> {
-    let (run, request) = row.key.unzip();
+    let run = row.key.map(|key| key.run);
+    let request = row.key.and_then(|key| key.request);
     let (effort, selection) = row.choice.unzip();
     let params: [&(dyn tokio_postgres::types::ToSql + Sync); 14] = [
         &row.agent.map(AgentId::as_str),

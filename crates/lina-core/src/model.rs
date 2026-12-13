@@ -137,10 +137,9 @@ pub enum Purpose<'a> {
     Index {
         agent: &'a AgentId,
     },
-    /// An embedding request for a search's query, made for the turn that searched.
     Search {
         agent: &'a AgentId,
-        turn: Uuid,
+        source: SearchSource,
     },
     /// The embedding request that checks the model at startup, which belongs to no agent.
     Probe,
@@ -152,6 +151,18 @@ pub enum Purpose<'a> {
         request: Uuid,
         call: WorkerCall,
     },
+}
+
+#[derive(Clone, Copy)]
+pub enum SearchSource {
+    Turn(Uuid),
+    Run(Uuid),
+}
+
+#[derive(Clone, Copy)]
+struct RunKey {
+    run: Uuid,
+    request: Option<Uuid>,
 }
 
 /// Who in a worker run made a request: the run itself, one of its subagents, or its compaction.
@@ -227,19 +238,28 @@ impl<'a> Purpose<'a> {
 
     pub fn turn(&self) -> Option<Uuid> {
         match self {
-            Self::Turn { turn, .. } | Self::GoalTurn { turn, .. } | Self::Search { turn, .. } => {
-                Some(*turn)
-            }
+            Self::Turn { turn, .. }
+            | Self::GoalTurn { turn, .. }
+            | Self::Search {
+                source: SearchSource::Turn(turn),
+                ..
+            } => Some(*turn),
             Self::Summary { goal_turn, .. } => *goal_turn,
             Self::Judge { turn, .. } => *turn,
             _ => None,
         }
     }
 
-    /// The worker run and the node's id of the request.
-    pub fn key(&self) -> Option<(Uuid, Uuid)> {
+    fn key(&self) -> Option<RunKey> {
         match *self {
-            Self::Worker { run, request, .. } => Some((run, request)),
+            Self::Worker { run, request, .. } => Some(RunKey {
+                run,
+                request: Some(request),
+            }),
+            Self::Search {
+                source: SearchSource::Run(run),
+                ..
+            } => Some(RunKey { run, request: None }),
             _ => None,
         }
     }
@@ -305,15 +325,23 @@ pub const MAX_TEXT: usize = 24_000;
 /// ids, as the request outlives a caller that stops waiting for it.
 #[derive(Clone)]
 pub enum EmbedFor {
-    Index { agent: AgentId },
-    Search { agent: AgentId, turn: Uuid },
+    Index {
+        agent: AgentId,
+    },
+    Search {
+        agent: AgentId,
+        source: SearchSource,
+    },
 }
 
 impl EmbedFor {
     pub fn purpose(&self) -> Purpose<'_> {
         match self {
             Self::Index { agent } => Purpose::Index { agent },
-            Self::Search { agent, turn } => Purpose::Search { agent, turn: *turn },
+            Self::Search { agent, source } => Purpose::Search {
+                agent,
+                source: *source,
+            },
         }
     }
 }

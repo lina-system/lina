@@ -159,6 +159,82 @@ async fn each_distinct_request_counts_once_under_the_goals_agent_and_a_repeat_ad
 }
 
 #[tokio::test]
+async fn worker_searches_count_once_each_in_the_receipt_and_final_report() {
+    use lina_core::{goals, model, serve, store::AgentId};
+
+    let h = Harness::start("worker_search_usage", |db, magpie| {
+        magpie.embeddings(|_| Some(vec![1.0; model::WIDTH]));
+        magpie.embedding_usage(json!({"total_tokens": 9, "cost": 0.125}));
+        super::server::Core::start(db, magpie)
+    })
+    .await;
+    let (_, token) = h.join("box").await;
+    let (goal, _, run) = h.queue_one("Count fruit", TaskOpts::default()).await;
+    let node = h.scripted(&token);
+    let taken = take(&node, json!([])).await;
+    let claim = taken["run"]["claim"].as_str().unwrap();
+    let client = super::protocol::Core::new(super::lina_node::base(&h.core), token).unwrap();
+    let held = super::protocol::Held {
+        run: run.0,
+        claim: claim.parse().unwrap(),
+    };
+    for query in ["pears", "apples"] {
+        let answer = client
+            .worker_read(held, "lina_recall", &json!({"query": query}))
+            .await
+            .unwrap();
+        assert!(answer["hits"].is_array() && answer.get("vector_leg").is_none());
+    }
+    let request =
+        serde_json::from_value(with(call(claim, Uuid::new_v4()), json!({"cost": 0.5}))).unwrap();
+    client.usage(held, &request).await.unwrap();
+    client.usage(held, &request).await.unwrap();
+    let agent = AgentId::new("alpha");
+    let (searches, models) = h
+        .store
+        .scoped(&agent, async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT count(*) FROM public.model_calls
+                     WHERE run_id = $1 AND purpose = 'search' AND turn_id IS NULL
+                       AND request_id IS NULL AND texts = 1 AND NOT failed",
+                    &[&run.0],
+                )
+                .await?;
+            Ok((row.get::<_, i64>(0), model::run_models(tx, &[run.0]).await?))
+        })
+        .await
+        .unwrap();
+    assert_eq!(searches, 2);
+    assert_eq!(models[&run.0], "scripted");
+    let receipt = serve::goal_receipt(&h.store, goal).await.unwrap().unwrap();
+    assert_eq!(receipt["tokens"], 618);
+    assert_eq!(receipt["cost"], 0.75);
+
+    assert!(
+        h.shared(async |tx| goals::goal_stop(tx, goal, "runs").await)
+            .await
+    );
+    let (owner, connection) = tokio_postgres::connect(&h.db.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner.execute(r#"WITH last_turn AS (
+        INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, usage)
+        SELECT gen_random_uuid(), agent, conversation_id, 'complete', 'test-model', 'medium',
+               '{"total_tokens":11,"cost":0.125}' FROM goals.goals WHERE goal_id = $1 RETURNING turn_id)
+        UPDATE goals.goals SET limit_reason = 'runs', final_turn = last_turn.turn_id
+        FROM last_turn WHERE goal_id = $1"#, &[&goal.0]).await.unwrap();
+    let turns = goals::ends(&h.store, false).await;
+    assert_eq!(turns.len(), 1);
+    assert!(
+        turns[0]
+            .content
+            .contains("Tokens: 629. Cost in USD: 0.875.")
+    );
+}
+
+#[tokio::test]
 async fn subagent_choice_is_part_of_the_request_but_not_the_usage_counts() {
     let h = held("usage_choice").await;
     let id = Uuid::new_v4();

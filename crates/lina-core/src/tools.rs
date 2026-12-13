@@ -260,7 +260,14 @@ pub(crate) async fn worker_read(
             {
                 return None;
             }
-            search::search(&services.store, &services.embed, agent, run, args).await
+            search::search(
+                &services.store,
+                &services.embed,
+                agent,
+                crate::model::SearchSource::Run(run),
+                args,
+            )
+            .await
         }
         "lina_open" if fields.keys().all(|k| matches!(k.as_str(), "ref" | "at")) => {
             let reference = args["ref"].as_str()?.trim();
