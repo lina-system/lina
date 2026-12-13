@@ -436,7 +436,7 @@ export class SyntheticSource implements Source {
     const checked = checkTalkBody(body);
     if (result.ok && row.kind === "goal" && checked.ok) {
       const at = nowSeconds(), userId = body.id === undefined ? `user-${agent}-${at}-${id}` : sentMessageId(agent, body.id);
-      this.agentHistory(agent).push({ ...sentMsg(userId, checked.message, at, keptParts(checked.parts)), ref: { kind: "item", id } });
+      this.agentHistory(agent).push({ ...sentMsg(userId, checked.message, at, keptParts(checked.parts)), ref: { kind: "item", id }, to_goal: true });
       this.talked(agent);
     }
     return result;

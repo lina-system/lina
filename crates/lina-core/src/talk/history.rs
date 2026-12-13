@@ -258,6 +258,10 @@ pub(crate) struct Entry {
     /// On an assistant message only: the tool calls its turn made before it, which the history shows as steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<Used>>,
+    /// On the person's message to one of the agent's goals only (lina#793): it is stored in that goal's conversation,
+    /// so it opens no turn of the chat and ends no reply of one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    to_goal: bool,
     /// On the owner's message a goal's turn read: what came of it in that goal (crate::talk::attempts::outcome).
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome: Option<Value>,
@@ -481,6 +485,7 @@ fn entry(row: &Row) -> Entry {
         text: sent.as_ref().map(|sent| sent.text.clone()),
         parts: sent.map(|sent| sent.parts),
         tools: None,
+        to_goal: false,
         outcome: None,
     }
 }
@@ -492,7 +497,10 @@ async fn with_goal_lines(
     messages: &mut Vec<Entry>,
 ) -> Result<(), StoreError> {
     for row in transaction.query(GOAL_LINES, &[&agent.as_str()]).await? {
-        let line = entry(&row);
+        let line = Entry {
+            to_goal: true,
+            ..entry(&row)
+        };
         let at = messages
             .iter()
             .rposition(|shown| shown.timestamp <= line.timestamp)

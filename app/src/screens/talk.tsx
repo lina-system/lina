@@ -97,6 +97,8 @@ export interface ThreadLine {
   readonly agent?: string; readonly id?: string; readonly ref?: MessageRef; readonly draft?: DraftReport;
   readonly asked?: Asked; readonly pace?: { readonly key: string; readonly ready: boolean }; readonly arrived?: boolean;
   readonly steps?: readonly StepView[]; readonly label?: string; readonly attached?: readonly Shown[];
+  /** The person's message to one of the agent's goals (lina#793): no turn of the chat. */
+  readonly toGoal?: true;
 }
 type MessageRef = NonNullable<AgentTalkHistory["messages"][number]["ref"]>;
 export type ThreadPart =
@@ -448,7 +450,7 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
     const steps = m.role === "assistant" && m.tools?.length ? { steps: m.tools.map(keptStep) } : {};
     const label = m.role !== "user" && m.kind_label ? { label: m.kind_label } : {};
     const shown = m.role === "user" ? shownOfHistory(m) : [], attached = shown.length ? { attached: shown } : {};
-    return { key: `h${index}`, mine: m.role === "user", text: m.role === "user" ? userText(m) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(asked ? { asked } : {}), ...steps, ...label, ...attached };
+    return { key: `h${index}`, mine: m.role === "user", text: m.role === "user" ? userText(m) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(m.to_goal ? { toGoal: true as const } : {}), ...(asked ? { asked } : {}), ...steps, ...label, ...attached };
   });
   const carded = new Set(lines.flatMap((line, i) => (!history.messages[i].answers && drawnAsCard(line) && line.ref.kind === "item" ? [line.ref.id] : [])));
   const kept = lines.map((line, i) => {
@@ -541,7 +543,7 @@ function sentLines(turn: Sent): ThreadLine[] {
 
 // The person's message to a goal (lina#793) is stored by its time, so it can fall between a chat message and that
 // message's reply. It is no turn of the chat: it never ends a reply or stands for a chat message.
-const toGoal = (line: ThreadLine) => line.mine && line.ref?.kind === "item";
+const toGoal = (line: ThreadLine) => line.toGoal === true;
 
 function assistantRun(kept: readonly ThreadLine[], from: number, used: ReadonlySet<number>, opened: ReadonlySet<string>): number[] {
   const indexes: number[] = [];
@@ -752,14 +754,31 @@ export function TalkPanelButton({ agent }: { agent: string }) {
   return <button type="button" class="tool panel-button" aria-label={W.panel} aria-pressed={open} onClick={() => (open ? side.close(agent) : side.open(agent, { kind: "agent" }, "chat"))} data-testid="talk-panel"><PanelIcon /></button>;
 }
 
-interface GoalSend {
+export interface GoalSend {
   readonly key: string; readonly goal: string; readonly message: string; readonly attached: Attached; request: TalkRequest;
   state: "sending" | "sent" | "unsent"; readonly at: number;
+  /** The id of the last line of the history read when it was sent: it is drawn right after that line. */
+  readonly after: string | null;
 }
 
 function goalLine(sent: GoalSend): ThreadLine {
   const shown = shownOfSent(sent.attached);
-  return { key: sent.key, mine: true, text: sent.message, at: sent.at, state: sent.state === "sent" ? "done" : sent.state, ref: { kind: "item", id: sent.goal }, ...(shown.length ? { attached: shown } : {}) };
+  return { key: sent.key, mine: true, text: sent.message, at: sent.at, state: sent.state === "sent" ? "done" : sent.state, ref: { kind: "item", id: sent.goal }, toGoal: true, ...(shown.length ? { attached: shown } : {}) };
+}
+
+/**
+ * Draws each goal send the history does not hold yet where it was sent: after the history line it was sent after, and
+ * after what this app sent before it, not after messages and replies that came later.
+ */
+export function withGoalSends(lines: readonly ThreadLine[], sends: readonly GoalSend[]): ThreadLine[] {
+  const out = [...lines];
+  for (const sent of sends) {
+    let at = sent.after === null ? 0 : out.findIndex((line) => line.id === sent.after) + 1;
+    if (at === 0 && sent.after !== null) at = out.length;
+    for (let next = out.at(at); next && next.id === undefined && next.at !== null && next.at <= sent.at; next = out.at(at)) at += 1;
+    out.splice(at, 0, goalLine(sent));
+  }
+  return out;
 }
 
 function goalName(item: Item | undefined): string {
@@ -887,7 +906,7 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
     const message = text.trim(), sentAttached = attached;
     if ((!message && !hasAttached(sentAttached)) || goalBox.goalSends.some((each) => each.state === "sending")) return;
     showComplete(); setError(null); setText(""); setAttached(NO_ATTACHED); setAfterThis(false); setTalkTarget(store, agent, null);
-    const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId() }, state: "sending", at: Date.now() / 1000 };
+    const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId() }, state: "sending", at: Date.now() / 1000, after: goalBox.last };
     goalBox.goalSends = [...goalBox.goalSends, sent];
     redraw((c) => c + 1);
     return deliverToGoal(sent);
@@ -920,7 +939,7 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   pacing.current = { ...pacing.current, paced: step.paced, queue };
   // Only the id the send carries confirms it: two sends of the same words are two messages.
   goalBox.goalSends = goalBox.goalSends.filter((each) => !kept.some((line) => line.mine && line.ref?.kind === "item" && line.ref.id === each.goal && line.id === sentMessageId(agent, each.request.id ?? "")));
-  const shown = [...pacedLines(all, queue, step.paced.shown, pacing.current.atOpen), ...goalBox.goalSends.map(goalLine)], newest = shown.filter((l) => l.text && !l.asked).at(-1);
+  const shown = withGoalSends(pacedLines(all, queue, step.paced.shown, pacing.current.atOpen), goalBox.goalSends), newest = shown.filter((l) => l.text && !l.asked).at(-1);
   const newestLine = newest ? (newest.mine ? firstLine(newest.text) : plainLine(referencesAsSummaries(newest.text))) : "";
   useLayoutEffect(() => { if (newestLine || loaded) keepLastLine(store.source, agent, newestLine, true); }, [agent, loaded, newestLine]);
   useEffect(() => { if (step.wake === null) return; const t = window.setTimeout(() => redraw((c) => c + 1), step.wake - Date.now()); return () => window.clearTimeout(t); }, [step.wake]);

@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { SyntheticSource } from "./data/synthetic-source";
-import { type Sent, type ThreadLine, withTurns } from "./screens/talk";
+import { type GoalSend, type Sent, type ThreadLine, withGoalSends, withTurns } from "./screens/talk";
+import { NO_ATTACHED } from "./screens/talk-attach";
 import { navigate } from "./router";
 import type { AgentTalkResult } from "./data/source";
 import { openApp, openGate, typeText } from "./test/helpers";
@@ -275,7 +276,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
 });
 
 describe("an ordinary chat turn around a message to a goal", () => {
-  const line = (key: string, mine: boolean, text: string, id: string, goal?: string): ThreadLine => ({ key, mine, text, at: null, state: "kept", id, ...(goal ? { ref: { kind: "item" as const, id: goal } } : {}) });
+  const line = (key: string, mine: boolean, text: string, id: string, goal?: string): ThreadLine => ({ key, mine, text, at: null, state: "kept", id, ...(goal ? { ref: { kind: "item" as const, id: goal }, toGoal: true as const } : {}) });
 
   test("a goal message stored between a chat message and its reply leaves that reply to the chat's turn, drawn once", () => {
     const answer = "금요일 오후예요.";
@@ -285,5 +286,36 @@ describe("an ordinary chat turn around a message to a goal", () => {
     expect(merged.confirmed).toEqual([turn]);
     expect(merged.lines.map((each: ThreadLine) => each.key)).toEqual(["a", "g", "b"]);
     expect(merged.lines.filter((each: ThreadLine) => each.text === answer)).toHaveLength(1);
+  });
+
+  test("a goal send not in the history yet is drawn where it was sent, before a chat message and reply that came after it", () => {
+    const sent: GoalSend = { key: "g1", goal: "G1", message: "깨지는 변경은 맨 위에 올려 주세요", attached: NO_ATTACHED, request: { parts: [{ type: "text", text: "깨지는 변경은 맨 위에 올려 주세요" }], after_this: false, id: "00000000-0000-4000-8000-000000000001" }, state: "unsent", at: 150, after: "m_a0" };
+    const earlier = [line("a", true, "어디까지 왔어요?", "m_u0"), line("b", false, "정리하는 중이에요.", "m_a0")];
+    const local: ThreadLine[] = [{ key: "t1-mine", mine: true, text: "오늘 점심은 뭐예요?", at: 200, state: "done" }, { key: "t1", mine: false, text: "김밥이에요.", at: 201, state: "done" }];
+    expect(withGoalSends([...earlier, ...local], [sent]).map((each: ThreadLine) => each.key)).toEqual(["a", "b", "g1", "t1-mine", "t1"]);
+    const read = [...earlier, line("c", true, "오늘 점심은 뭐예요?", "m_u1"), line("d", false, "김밥이에요.", "m_a1")];
+    expect(withGoalSends(read, [sent]).map((each: ThreadLine) => each.key)).toEqual(["a", "b", "g1", "c", "d"]);
+    const before: ThreadLine = { key: "t0-mine", mine: true, text: "먼저 보낸 말", at: 100, state: "sending" };
+    expect(withGoalSends([...earlier, before, ...local], [sent]).map((each: ThreadLine) => each.key)).toEqual(["a", "b", "t0-mine", "g1", "t1-mine", "t1"]);
+  });
+});
+
+describe("a goal send that did not reach the core, then a chat message", () => {
+  test("the goal send stays where it was sent, the chat message and its reply come after it, and the chat's newest line is the reply's", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
+    const { talk } = await chat(source);
+    const toGoal = "표지 색은 파랑으로 해 주세요", toAgent = "오늘 점심은 뭐예요?";
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, toGoal);
+    await talk.findByTestId("talk-unsent");
+    send(talk, toAgent);
+    await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(talk.getAllByTestId("talk-reply").length).toBeGreaterThan(0));
+    const order = () => talk.getAllByTestId("talk-mine").map((each: HTMLElement) => (each.textContent?.includes(toGoal) ? "goal" : each.textContent?.includes(toAgent) ? "agent" : "other")).filter((each: string) => each !== "other");
+    await waitFor(() => expect(order()).toEqual(["goal", "agent"]));
+    expect(item).toHaveBeenCalledTimes(1);
+    const previews = () => Array.from(document.querySelectorAll("[data-testid^=nav-talk-] [data-testid=talk-preview]"), (each: Element) => each.textContent ?? "");
+    await waitFor(() => expect(previews().some((each: string) => each.includes(toGoal))).toBe(false));
   });
 });
