@@ -5,6 +5,7 @@ pub mod embed;
 pub mod extract;
 pub mod person;
 pub mod promote;
+mod reads;
 pub mod summary;
 
 use std::collections::HashSet;
@@ -131,10 +132,14 @@ async fn served(services: &Services) -> Vec<AgentId> {
 }
 
 async fn pass(services: &Services) {
-    for agent in &served(services).await {
+    let agents = served(services).await;
+    for agent in &agents {
+        drain(services, agent, &extract::Extract::Cited).await;
+    }
+    for agent in &agents {
         drain(services, agent, &summary::Summary::LOOP).await;
         drain(services, agent, &person::Person::LOOP).await;
-        drain(services, agent, &extract::Extract).await;
+        drain(services, agent, &extract::Extract::Remaining).await;
         // Vectors run last so newly refined rows are embedded in the same pass.
         drain(services, agent, &embed::Vectors(&services.embed)).await;
     }
@@ -143,9 +148,12 @@ async fn pass(services: &Services) {
 async fn batch(services: &Services) {
     let agents = served(services).await;
     for agent in &agents {
+        drain(services, agent, &extract::Extract::Cited).await;
+    }
+    for agent in &agents {
         drain(services, agent, &summary::Summary::NIGHT).await;
         drain(services, agent, &person::Person::NIGHT).await;
-        drain(services, agent, &extract::Extract).await;
+        drain(services, agent, &extract::Extract::Remaining).await;
     }
     let promote = promote::Promote::default();
     for agent in &agents {

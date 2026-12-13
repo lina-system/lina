@@ -9,7 +9,7 @@ use std::future;
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
@@ -25,12 +25,13 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
+use uuid::Uuid;
 
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
 use crate::owner::{LedgerServer, Owner, RunTemp, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
-    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Report,
+    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Report,
 };
 use crate::secrets::{self, Search};
 use crate::{PAUSE, check};
@@ -222,12 +223,15 @@ async fn say_note(inp: &mut ChildStdin, words: &str) -> io::Result<()> {
     inp.write_all(format!("{msg}\n").as_bytes()).await
 }
 
+/// Writes the brief, then each note, into the tool's input until its result. The answer a note carries counts as read
+/// once the note is written, and only then.
 async fn hand_notes(
     mut input: ChildStdin,
     brief: String,
-    mut notes: mpsc::UnboundedReceiver<String>,
+    mut notes: mpsc::UnboundedReceiver<Noted>,
     mut result: oneshot::Receiver<()>,
     log: File,
+    read: Arc<Mutex<Vec<Uuid>>>,
 ) {
     if say_note(&mut input, &brief).await.is_err() {
         return;
@@ -237,8 +241,11 @@ async fn hand_notes(
             // Check result first so no note is written after a result event already arrived.
             biased;
             _ = &mut result => break,
-            Some(words) = notes.recv() => {
-                if say_note(&mut input, &words).await.is_err() { return; }
+            Some(noted) = notes.recv() => {
+                if say_note(&mut input, &noted.words).await.is_err() { return; }
+                if let Some(answer) = noted.answer {
+                    read.lock().unwrap_or_else(PoisonError::into_inner).push(answer);
+                }
                 note(&log, "a note reached the tool");
             }
         }
@@ -294,6 +301,8 @@ struct Process {
     log_from: u64,
     copy: Option<JoinHandle<()>>,
     events: bool,
+    /// The receipts of the answer notes in the tool's input.
+    read: Arc<Mutex<Vec<Uuid>>>,
 }
 
 impl Process {
@@ -592,6 +601,7 @@ fn failed(cause: Cause) -> Report {
         limit_until: None,
         leak: None,
         line: None,
+        read: Vec::new(),
     }
 }
 
@@ -736,6 +746,7 @@ async fn start(
         )?;
         (child, Some(copy))
     };
+    let read = Arc::default();
     if let Some(input) = child.stdin.take() {
         tokio::spawn(hand_notes(
             input,
@@ -743,6 +754,7 @@ async fn start(
             ties.notes,
             resulted,
             writer_log,
+            Arc::clone(&read),
         ));
     }
     let group = child_group(&child);
@@ -757,6 +769,7 @@ async fn start(
             log_from,
             copy,
             events,
+            read,
         },
         prepared.checkout,
     ))
@@ -770,6 +783,7 @@ async fn ended(
 ) -> Option<Report> {
     tool.stop().await;
     let mut report = failed(Cause::Exit);
+    report.read = std::mem::take(&mut *tool.read.lock().unwrap_or_else(PoisonError::into_inner));
     let output = || appended(folder, tool.log_from, tool.events, secrets).unwrap_or_default();
     match ending {
         Ending::Stop => return None,
@@ -837,8 +851,8 @@ async fn watch(
 
 pub struct Ties<'a> {
     pub led: &'a OnceLock<Pid>,
-    pub reported: &'a mpsc::UnboundedSender<uuid::Uuid>,
-    pub notes: mpsc::UnboundedReceiver<String>,
+    pub reported: &'a mpsc::UnboundedSender<Uuid>,
+    pub notes: mpsc::UnboundedReceiver<Noted>,
 }
 
 pub async fn drive(
@@ -1098,6 +1112,7 @@ mod tests {
                 log_from: 0,
                 copy: None,
                 events: true,
+                read: Arc::default(),
             };
             let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
             assert_eq!(

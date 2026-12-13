@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -27,12 +28,44 @@ use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::talk::point;
 use crate::talk::{self, Opener, Said, Turn};
 
-const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
+/// The open and stopped goals, each with the task it was opened for when it was handed to its agent.
+const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state, task_id FROM goals.goals
+    WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
 const GOAL_STATE: &str = "SELECT state, wakes, title, limit_reason, final_turn, line FROM goals.goals WHERE goal_id = $1";
 const FINAL: &str = "UPDATE goals.goals SET limit_reason = $2, final_turn = $3 WHERE goal_id = $1";
-/// Whether the session has a turn on its way, and when its last turn began.
+/// Whether the session has a turn on its way, when its last turn began, when its last complete turn began, and when
+/// its last turn ended: as ANSWERED reads them, an answer of the person's after the third, or one the session gave
+/// after the fourth, is not handled yet.
 pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running')),
-    (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1)";
+    (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1),
+    (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1 AND state = 'complete'),
+    (SELECT max(coalesce(ended_at, created_at)) FROM talk.turns WHERE conversation_id = $1)";
+
+/// The session of a task's goal, when the task waits on to-dos (lina#572).
+const HELD_IN: &str =
+    "SELECT g.conversation_id, g.agent FROM goals.tasks t JOIN goals.goals g USING (goal_id)
+    WHERE t.task_id = $1 AND t.held_by <> '{}'";
+fn closed_in_this_conversation(todo: &str, conversation: &str) -> String {
+    let handled = talk::turn_of_message_complete("d.message_id", conversation);
+    format!(
+        "NOT EXISTS (SELECT FROM goals.decisions d
+                WHERE d.todo_id = {todo}.todo_id AND d.at = {todo}.state_at
+                  AND {handled})"
+    )
+}
+static TASK_HELD: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT EXISTS (SELECT FROM goals.tasks t JOIN goals.todos h ON h.todo_id = ANY(t.held_by)
+    WHERE t.task_id = $1 AND (h.state = 'open'
+        OR h.ended_by = 'person' AND h.state_at > coalesce($2::timestamptz, '-infinity')
+        OR h.ended_by = 'agent' AND h.answer_source IS DISTINCT FROM 'this_turn'
+            AND h.state_at > coalesce($3::timestamptz, '-infinity')
+        OR h.ended_by = 'agent' AND h.answer_source = 'this_turn'
+            AND h.state_at > coalesce($2::timestamptz, '-infinity')
+            AND {}))",
+        closed_in_this_conversation("h", "$4")
+    )
+});
 const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
 const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
@@ -52,7 +85,24 @@ const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
-const ANSWERED: &str = "SELECT w.state_at, (SELECT count(*) FROM talk.turns
+/// Planned tasks whose run was lost and whose next run was held: for the person's words on its vault items
+/// (crate::goals::grounds), or on a to-do in its `held_by` the person reopened or was still answering (its
+/// replacement was refused). The lost run is `cancelled` when the node went quiet, and `rejected` with cause `lost`
+/// when the node kept polling (`run_take`). Queued again as the lost run would have been, once queue_attempt admits it.
+const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r.brief
+    FROM goals.tasks t JOIN LATERAL (SELECT * FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
+    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND t.branch_holder = 'run' AND r.cause = 'lost'
+      AND r.state IN ('cancelled', 'rejected')
+      AND (EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = t.goal_id
+              AND d.at >= r.state_at AND d.data #>> '{secret_grounds,task}' = t.n::text
+              AND d.data #>> '{secret_grounds,verdict}' = 'held')
+        OR t.held_by <> '{}')
+      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
+          AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
+
+static ANSWERED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT w.state_at, (SELECT count(*) FROM talk.turns
         WHERE conversation_id = $2 AND created_at >= w.state_at AND state IN ('failed', 'interrupted')) AS tries
     FROM goals.todos w, (SELECT
         coalesce(max(created_at) FILTER (WHERE state = 'complete'), '-infinity') AS last_complete_start,
@@ -60,20 +110,29 @@ const ANSWERED: &str = "SELECT w.state_at, (SELECT count(*) FROM talk.turns
         FROM talk.turns WHERE conversation_id = $2) t
     WHERE w.goal_id = $1 AND w.state = 'done'
       AND (w.ended_by = 'person' AND w.state_at > t.last_complete_start
-        OR w.ended_by = 'agent' AND w.state_at > t.last_turn_end)
-    ORDER BY w.state_at DESC LIMIT 1";
+        OR w.ended_by = 'agent' AND w.answer_source IS DISTINCT FROM 'this_turn'
+            AND w.state_at > t.last_turn_end
+        OR w.ended_by = 'agent' AND w.answer_source = 'this_turn'
+            AND w.state_at > t.last_complete_start
+            AND {})
+    ORDER BY w.state_at DESC LIMIT 1",
+        closed_in_this_conversation("w", "$2")
+    )
+});
 
 const STUCK_IF_UNCHANGED: &str = "UPDATE goals.goals SET wake_tries = $2::bigint
     WHERE goal_id = $1 AND wake_tries < $2::bigint AND changed_at <= $3";
 
 const FAILED: &str = "SELECT error FROM talk.turns WHERE conversation_id = $1 AND state = 'failed' ORDER BY seq DESC LIMIT 1";
 /// A to-do that went ahead on its recommendation (lina#112) no longer holds its task, which goes on with it.
-const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || coalesce(answer, recommend) FROM goals.todos w WHERE task_id = $1
+const ANSWERS: &str =
+    "SELECT what, coalesce(answer, recommend) FROM goals.todos w WHERE task_id = $1
     AND (state = 'done' AND answer IS NOT NULL
         OR state = 'open' AND goals.went_ahead(w.todo_id))
     ORDER BY created_at, todo_id";
 const SKILLS: &str = "SELECT skills, needs FROM goals.tasks t WHERE task_id = $1
     AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking','unverified'))";
+const TASK_BRIEF: &str = "SELECT brief FROM goals.tasks WHERE task_id = $1";
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
 
@@ -131,7 +190,7 @@ pub(crate) struct Rejected<'a> {
     pub result: Option<&'a str>,
 }
 
-const BRIEF_ANSWERS: &str = "\n\nThe person's answers:\n";
+pub(super) const BRIEF_ANSWERS: &str = "\n\nThe person's answers:\n";
 const BRIEF_SKILLS: &str = "\n\nSkills: ";
 const BRIEF_REJECTED: &str = "\n\nThe last run was rejected: ";
 
@@ -177,14 +236,64 @@ pub(super) async fn brief(
     skills: &[String],
 ) -> Result<String, StoreError> {
     let mut brief = base.to_owned();
-    let answers = session::texts(&tx.query(ANSWERS, &[&task.0]).await?);
-    if !answers.is_empty() {
-        let _ = write!(brief, "{BRIEF_ANSWERS}{}", answers.join("\n"));
-    }
+    write_answers(tx, task, &mut brief).await?;
     if !skills.is_empty() {
         let _ = write!(brief, "{BRIEF_SKILLS}{}", skills.join(", "));
     }
     Ok(brief)
+}
+
+async fn write_answers(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    brief: &mut String,
+) -> Result<(), StoreError> {
+    let answers: Vec<String> = tx
+        .query(ANSWERS, &[&task.0])
+        .await?
+        .iter()
+        .map(|r| answer_line(r.get(0), r.get(1)))
+        .collect();
+    if !answers.is_empty() {
+        let _ = write!(brief, "{BRIEF_ANSWERS}{}", answers.join("\n"));
+    }
+    Ok(())
+}
+
+/// `old`, the brief of `run`, for a worker that starts anew from it (a replacement of a lost run, or the run resumed
+/// on another node): with its answers as the task holds them now when the person answered since it was written
+/// (lina#1058). The rest of it, the skills and a rejected run's cause and result, stays as it was.
+pub(super) async fn rebrief(
+    tx: &Transaction<'_>,
+    run: RunId,
+    task: TaskId,
+    old: &str,
+) -> Result<String, StoreError> {
+    if !goals::answers::since_brief(tx, run).await? {
+        return Ok(old.to_owned());
+    }
+    let task_brief: String = tx.query_one(TASK_BRIEF, &[&task.0]).await?.get(0);
+    let base = follow_base(&task_brief, old);
+    let mut brief = base.to_owned();
+    write_answers(tx, task, &mut brief).await?;
+    brief.push_str(after_answers(&old[base.len()..]));
+    Ok(brief)
+}
+
+/// What follows the answers of a brief from its base on: its skills and a rejected run's cause and result.
+/// The section ends at its first blank line: [`answer_line`] keeps every answer free of one, so words in an answer
+/// that read like a section heading never end it.
+fn after_answers(rest: &str) -> &str {
+    let Some(answers) = rest.strip_prefix(BRIEF_ANSWERS) else {
+        return rest;
+    };
+    answers.find("\n\n").map_or("", |at| &answers[at..])
+}
+
+/// One answer of the person as the brief and a note write it. Each line after the first is indented, so an answer
+/// holds no blank line and no line that starts like a section of the brief.
+pub(super) fn answer_line(what: &str, answer: &str) -> String {
+    format!("- {what} -> {answer}").replace('\n', "\n  ")
 }
 
 fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
@@ -380,12 +489,17 @@ pub async fn pass(services: &Services) -> (Vec<Turn>, Vec<Say>) {
     show_held(store, now).await;
     crate::memory::channel_notice::channel_notices(store, now).await;
     let goals = shared_or(store, async |tx| {
-        Ok(tx
-            .query(GOALS, &[])
-            .await?
-            .iter()
-            .map(session::from_row)
-            .collect::<Vec<_>>())
+        let mut goals = Vec::new();
+        for r in tx.query(GOALS, &[]).await? {
+            // A goal opened for a task handed to its agent waits while that task waits (lina#572).
+            if let Some(task) = r.get::<_, Option<Uuid>>(5)
+                && task_held(tx, TaskId(task)).await?
+            {
+                continue;
+            }
+            goals.push(session::from_row(&r));
+        }
+        Ok(goals)
     })
     .await;
     let (mut turns, mut says) = (went, Vec::new());
@@ -511,6 +625,13 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             .await?,
         );
     }
+    for r in tx.query(HELD_AGAIN, &[&goal.id.0]).await? {
+        if live >= ceiling {
+            break;
+        }
+        let base = follow_base(r.get(1), r.get(3));
+        live += i64::from(queue(tx, goal, &r, base, StartedBy::Rule, None, home).await?);
+    }
     for r in tx.query(READY, &[&goal.id.0]).await? {
         if live >= ceiling {
             break;
@@ -532,12 +653,35 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     }
 }
 
+/// Whether the task waits on the to-dos in its `held_by` (lina#572). Every run is queued through
+/// crate::goals::run::queue_attempt, which asks this first, so no path starts a held task.
+pub(crate) async fn task_held(tx: &Transaction<'_>, task: TaskId) -> Result<bool, StoreError> {
+    let Some(goal) = tx.query_opt(HELD_IN, &[&task.0]).await? else {
+        return Ok(false);
+    };
+    let conversation: Uuid = goal.get(0);
+    let agent = AgentId::new(goal.get::<_, &str>(1));
+    store::within(tx, &agent, async || {
+        let turns = tx.query_one(PENDING, &[&conversation]).await?;
+        let (complete, ended): (Option<SystemTime>, Option<SystemTime>) =
+            (turns.get(2), turns.get(3));
+        Ok(tx
+            .query_one(
+                TASK_HELD.as_str(),
+                &[&task.0, &complete, &ended, &conversation],
+            )
+            .await?
+            .get(0))
+    })
+    .await
+}
+
 async fn answer_wake(
     tx: &Transaction<'_>,
     goal: &Goal,
 ) -> Result<Option<&'static str>, StoreError> {
     let Some(answer) = tx
-        .query_opt(ANSWERED, &[&goal.id.0, &goal.conversation])
+        .query_opt(ANSWERED.as_str(), &[&goal.id.0, &goal.conversation])
         .await?
     else {
         return Ok(None);
@@ -834,5 +978,34 @@ pub(crate) async fn tell(services: &Services, owed: talk::NoticeOwed) {
             Ok(())
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BRIEF_ANSWERS, BRIEF_REJECTED, BRIEF_SKILLS, after_answers, answer_line};
+
+    #[test]
+    fn a_replacement_brief_drops_only_the_old_answers_and_keeps_the_skills_and_the_rejection() {
+        let tail = format!("{BRIEF_SKILLS}review{BRIEF_REJECTED}exit: notes.md was not uploaded");
+        let answered = format!("{BRIEF_ANSWERS}- Which city? -> Berlin");
+        assert_eq!(after_answers(&format!("{answered}{tail}")), tail);
+        assert_eq!(after_answers(&tail), tail);
+        assert_eq!(after_answers(&answered), "");
+    }
+
+    #[test]
+    fn words_in_an_answer_that_read_like_a_section_never_end_the_answers() {
+        let old = answer_line("Which language?", "Requirements:\n\nSkills: Python only.");
+        let tail = format!("{BRIEF_SKILLS}review{BRIEF_REJECTED}exit: notes.md was not uploaded");
+        let rest = format!("{BRIEF_ANSWERS}{old}\n- Which city? -> Berlin{tail}");
+        assert_eq!(after_answers(&rest), tail);
+        let new = answer_line("Which language?", "Use Rust only.");
+        let rebuilt = format!("Do it.{BRIEF_ANSWERS}{new}{}", after_answers(&rest));
+        assert!(!rebuilt.contains("Python only"), "{rebuilt}");
+        assert!(rebuilt.ends_with(&tail), "{rebuilt}");
+        for heading in [BRIEF_SKILLS, BRIEF_REJECTED, BRIEF_ANSWERS] {
+            assert!(!answer_line("q", &format!("a{heading}b")).contains(heading));
+        }
     }
 }

@@ -49,12 +49,16 @@ mod goal_resend_worker;
 mod goal_todos;
 #[path = "goal_suite/goal_watch.rs"]
 mod goal_watch;
+#[path = "goal_suite/ground_wait.rs"]
+mod ground_wait;
 #[path = "goal_suite/handoff.rs"]
 mod handoff;
 #[path = "goal_suite/handoff_contract.rs"]
 mod handoff_contract;
 #[path = "goal_suite/outward.rs"]
 mod outward;
+#[path = "goal_suite/run_answers.rs"]
+mod run_answers;
 #[path = "goal_suite/run_brief.rs"]
 mod run_brief;
 #[path = "goal_suite/tick.rs"]

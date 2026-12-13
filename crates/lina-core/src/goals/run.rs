@@ -63,6 +63,7 @@ fn claim_sql() -> &'static str {
             "t.needs->'joined'",
         );
         let pin = pin_allows_claim("q", "$1");
+        let where_queued = queued_match(&fit, &pin);
         format!(
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
@@ -72,21 +73,40 @@ fn claim_sql() -> &'static str {
     FROM goals.tasks task, public.nodes m
     WHERE r.run_id = (
         SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), public.nodes f
-        WHERE f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+        WHERE {where_queued}
+        ORDER BY q.state_at FOR UPDATE OF q SKIP LOCKED LIMIT 1)
+      AND task.task_id = r.task_id AND m.node_id = $1
+    RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
+        task.skills, task.secrets, r.gpu, r.branch_n,
+        CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
+        r.pin IS NOT NULL AND r.tool IS DISTINCT FROM 'lina-engine'"
+        )
+    });
+    SQL.as_str()
+}
+
+/// Queued runs, oldest first. The claim statement checks the machine; `task_held` decides which one starts, so a
+/// held task does not hide a later run.
+fn claim_candidates_sql() -> &'static str {
+    "SELECT q.run_id, t.task_id
+        FROM goals.runs q JOIN goals.tasks t USING (task_id)
+        WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+          AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
+          AND ($1::uuid IS NULL OR q.run_id = $1)
+          AND ($2 OR cardinality(t.skills) = 0)
+        ORDER BY q.state_at"
+}
+
+fn queued_match(fit: &str, pin: &str) -> String {
+    format!(
+        "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
           AND {fit}
           AND {pin}
           AND ($4::uuid IS NULL OR q.run_id = $4)
           AND ($5 OR cardinality(t.skills) = 0)
-          AND (t.needs->'joined'->>'gpu_memory' IS NULL OR goals.gpu_for(f.facts, t.needs->'joined', $6) IS NOT NULL)
-        ORDER BY q.state_at FOR UPDATE OF q SKIP LOCKED LIMIT 1)
-      AND task.task_id = r.task_id AND m.node_id = $1
-    RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
-        task.skills, task.secrets, r.gpu, r.branch_n,
-        CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END"
-        )
-    });
-    SQL.as_str()
+          AND (t.needs->'joined'->>'gpu_memory' IS NULL OR goals.gpu_for(f.facts, t.needs->'joined', $6) IS NOT NULL)"
+    )
 }
 
 pub(crate) fn pin_allows_claim(run: &str, node: &str) -> String {
@@ -338,6 +358,15 @@ pub enum Noted {
     NoNotes(String),
 }
 
+/// A note a poll hands to a running run: the goal session's words, or one answer of the person the run's brief did not
+/// hold, with the receipt of that version of the answer in `answer` (lina#1058).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunNote {
+    pub run: Uuid,
+    pub words: String,
+    pub answer: Option<Uuid>,
+}
+
 struct Move<'a> {
     leaves: &'a [State],
     enters: State,
@@ -381,13 +410,29 @@ const HELD_BACK: &str = "SELECT FROM goals.runs r JOIN goals.tasks t USING (task
 const NOT_HANDED: &str =
     "the core did not record the person's branch on origin at the commit they handed it back at";
 
-/// Every move of a run goes through here. A run of a hand-back the person still holds never reaches a check or a
-/// verdict, whichever way it ends (lina#600): it is cancelled, the branch stays theirs, and they hand it back again.
+/// Every move of a run goes through here. A run that ends with an answer of the person it has not read is not
+/// accepted (lina#1058): the core rejects it, and its follow-up's brief holds the answer. A run of a hand-back the
+/// person still holds never reaches a check or a verdict, whichever way it ends (lina#600): it is cancelled, the branch
+/// stays theirs, and they hand it back again.
 async fn move_run(
     tx: &Transaction<'_>,
     run: RunId,
-    mut m: Move<'_>,
-) -> Result<Option<TaskId>, StoreError> {
+    m: Move<'_>,
+) -> Result<Option<Entered>, StoreError> {
+    let unread = if matches!(m.enters, State::Proven | State::Accepted) {
+        unread_cause(tx, run).await?
+    } else {
+        None
+    };
+    let mut m = match &unread {
+        Some(cause) => Move {
+            enters: State::Rejected,
+            cause: Some(cause.as_str()),
+            verified_by: Some(CORE),
+            ..m
+        },
+        None => m,
+    };
     if matches!(
         m.enters,
         State::Checking | State::Unverified | State::Rejected
@@ -437,11 +482,34 @@ async fn move_run(
     emit(tx, Kind::Run, run.0, Some(row.get(1))).await?;
     if let Some(cause) = failure
         && cause != Cause::Lost
+        && unread.is_none()
         && (m.verified_by.is_none() || m.verified_by == Some(CORE))
     {
         goals::line_set(tx, row.get(1), cause.line()).await?;
     }
-    Ok(Some(TaskId(row.get(0))))
+    Ok(Some(Entered {
+        task: TaskId(row.get(0)),
+        state: m.enters,
+    }))
+}
+
+/// Where a move took a run, which may differ from where it was asked to go.
+struct Entered {
+    task: TaskId,
+    state: State,
+}
+
+/// The cause of rejecting a run that would be accepted with answers of the person it has not read. It names each
+/// question and leaves the answer to the follow-up's brief, so the answer reaches that run once.
+async fn unread_cause(tx: &Transaction<'_>, run: RunId) -> Result<Option<String>, StoreError> {
+    let questions = super::answers::unread(tx, run).await?;
+    Ok((!questions.is_empty()).then(|| {
+        let named: Vec<String> = questions.iter().map(|q| format!("\"{q}\"")).collect();
+        format!(
+            "the person answered {} after the run started, and the run did not read the answer",
+            named.join(", ")
+        )
+    }))
 }
 
 async fn move_locked(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<bool, StoreError> {
@@ -449,17 +517,15 @@ async fn move_locked(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<bo
     Ok(move_run(tx, run, m).await?.is_some())
 }
 
-async fn finish_run(
-    tx: &Transaction<'_>,
-    run: RunId,
-    m: Move<'_>,
-    done: bool,
-) -> Result<bool, StoreError> {
+async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<bool, StoreError> {
     lock(tx).await?;
-    let Some(task) = move_run(tx, run, m).await? else {
+    let Some(entered) = move_run(tx, run, m).await? else {
         return Ok(false);
     };
-    if done && let Some(goal) = query_opt_col(tx, TASK_DONE, &[&task.0]).await? {
+    let task = entered.task;
+    if matches!(entered.state, State::Proven | State::Accepted)
+        && let Some(goal) = query_opt_col(tx, TASK_DONE, &[&task.0]).await?
+    {
         emit(tx, Kind::Task, task.0, Some(goal)).await?;
     }
     Ok(true)
@@ -493,7 +559,8 @@ pub(super) async fn cancel_taken(tx: &Transaction<'_>, run: RunId) -> Result<(),
 }
 
 /// Queues a run of a planned task. `None` when the task is not planned, has a run on its way, is handed to an agent,
-/// or waits for the person's words on the vault items it names (crate::goals::grounds).
+/// waits for the person's answer on a to-do opened with it, or waits for the person's words on the vault items it
+/// names (crate::goals::grounds).
 pub async fn run_queue(
     tx: &Transaction<'_>,
     task: TaskId,
@@ -503,6 +570,7 @@ pub async fn run_queue(
         Admission::Queued(run) => Some(run),
         Admission::Unchanged(_)
         | Admission::SkillsUnavailable
+        | Admission::Awaiting
         | Admission::Held
         | Admission::Unavailable => None,
     })
@@ -512,6 +580,9 @@ pub(crate) enum Admission {
     Queued(RunId),
     Unchanged(Option<TodoId>),
     SkillsUnavailable,
+    /// Waits for the person's answer on a to-do opened in the plan call that added it, and for the goal session's
+    /// turn that handles the answer (crate::goals::drive::task_held).
+    Awaiting,
     /// Waits for the person's words on a vault item it names (crate::goals::grounds).
     Held,
     Unavailable,
@@ -524,6 +595,9 @@ pub(crate) async fn queue_attempt(
     instruction: &str,
 ) -> Result<Admission, StoreError> {
     lock(tx).await?;
+    if super::drive::task_held(tx, task).await? {
+        return Ok(Admission::Awaiting);
+    }
     // A task that names vault items is queued only on the person's own words for them (lina#572).
     if !super::grounds::clear(tx, task).await? {
         return Ok(Admission::Held);
@@ -569,6 +643,7 @@ pub(crate) async fn queue_attempt(
     else {
         return Ok(Admission::Unavailable);
     };
+    super::answers::queued(tx, run, task).await?;
     if previous.is_some() && let Some(todo) = query_opt_col(tx,
         "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND state = 'open' AND task_id = $2", &[&key, &task.0]).await? {
         goals::todo_close(tx, TodoId(todo), None, EndedBy::Core, None).await?;
@@ -681,21 +756,26 @@ async fn claim_queued(
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let (only, free) = (only.map(|r| r.0), indexes(free_gpus));
-    let row = tx
-        .query_opt(
-            claim_sql(),
-            &[
-                &machine.0,
-                &tools,
-                &lease.as_secs_f64(),
-                &only,
-                &skills,
-                &free,
-                &plain(tools),
-            ],
-        )
-        .await?;
-    granted(tx, row, machine).await
+    let tool = plain(tools);
+    let secs = lease.as_secs_f64();
+    let candidates = tx.query(claim_candidates_sql(), &[&only, &skills]).await?;
+    for candidate in candidates {
+        let run: Uuid = candidate.get(0);
+        let task = TaskId(candidate.get(1));
+        if super::drive::task_held(tx, task).await? {
+            continue;
+        }
+        let row = tx
+            .query_opt(
+                claim_sql(),
+                &[&machine.0, &tools, &secs, &Some(run), &skills, &free, &tool],
+            )
+            .await?;
+        if row.is_some() {
+            return granted(tx, row, machine).await;
+        }
+    }
+    Ok(None)
 }
 
 fn indexes(gpus: &[u32]) -> Vec<i64> {
@@ -710,12 +790,19 @@ async fn granted(
     let Some(row) = row else { return Ok(None) };
     let (run, task, goal) = (RunId(row.get(0)), TaskId(row.get(2)), GoalId(row.get(5)));
     let write = write_grant::take(tx, task.0, run.0, machine.0).await?;
+    // A run that waited for its usage limit is given its brief again, on whichever node (lina#1058).
+    let brief = if row.get::<_, bool>(13) {
+        super::answers::resumed(tx, run, task, row.get(3)).await?
+    } else {
+        row.get(3)
+    };
+    super::answers::claimed(tx, run).await?;
     let mut claimed = Claimed {
         run,
         claim: Claim(row.get(1)),
         task,
         goal,
-        brief: row.get(3),
+        brief,
         tool: row.get(4),
         repo: row.get(6),
         base: row.get(7),
@@ -758,12 +845,15 @@ fn lapsed(row: &Row) -> Lapsed {
     }
 }
 
+/// The run that replaces a lost one starts from its brief, with every answer the person gave since that brief was
+/// written: the lost run may have read some, but the new run never saw them (lina#1058).
 async fn queue_again(tx: &Transaction<'_>, lost: &Lapsed) -> Result<Option<RunId>, StoreError> {
+    let brief = super::drive::rebrief(tx, lost.run, lost.task, &lost.brief).await?;
     run_queue(
         tx,
         lost.task,
         NewRun {
-            brief: &lost.brief,
+            brief: &brief,
             started_by: StartedBy::Rule,
             tool: lost.tool.as_deref(),
         },
@@ -793,7 +883,7 @@ pub(crate) async fn run_round_limit(
     let stopped = Move::to(&[State::Running], State::Cancelled)
         .cause(Some("round_limit"))
         .claim(claim);
-    let Some(task) = move_run(tx, run, stopped).await? else {
+    let Some(Entered { task, .. }) = move_run(tx, run, stopped).await? else {
         return Ok(false);
     };
     let sql = "UPDATE goals.goals g SET limit_reason = 'rounds' FROM goals.tasks t
@@ -1074,7 +1164,6 @@ pub async fn run_check(
         Move::to(&[State::Checking], enters)
             .cause(cause)
             .verified_by(by),
-        enters == State::Proven,
     )
     .await
 }
@@ -1093,7 +1182,7 @@ pub async fn run_verdict(
     let m = Move::to(&[State::Unverified], enters)
         .cause(Some(note))
         .verified_by(Some(by.as_str()));
-    finish_run(tx, run, m, verdict == Verdict::Accepted).await
+    finish_run(tx, run, m).await
 }
 
 /// Leaves `words` for a running run (no event, as lease renewals emit none).
@@ -1110,12 +1199,41 @@ pub async fn run_note(tx: &Transaction<'_>, run: RunId, words: &str) -> Result<N
     Ok(Noted::Left)
 }
 
+/// The notes due to `runs`, which the poll holds under their claims: the goal session's notes, then each answer of the
+/// person the run has not got (lina#1058).
 pub async fn run_notes_hand(
     tx: &Transaction<'_>,
     runs: &[Uuid],
-) -> Result<Vec<(Uuid, String)>, StoreError> {
+) -> Result<Vec<RunNote>, StoreError> {
     lock(tx).await?;
-    query_map(tx, NOTE_HAND, &[&runs], |row| (row.get(0), row.get(1))).await
+    let mut notes = query_map(tx, NOTE_HAND, &[&runs], |row| RunNote {
+        run: row.get(0),
+        words: row.get(1),
+        answer: None,
+    })
+    .await?;
+    notes.extend(
+        super::answers::hand(tx, runs)
+            .await?
+            .into_iter()
+            .map(|a| RunNote {
+                run: a.run.0,
+                words: a.words,
+                answer: Some(a.receipt),
+            }),
+    );
+    Ok(notes)
+}
+
+/// The node reports that the run took in the notes with these receipts, under the claim it holds (lina#1058).
+pub async fn run_read(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    answers: &[Uuid],
+) -> Result<(), StoreError> {
+    lock(tx).await?;
+    super::answers::read(tx, run, claim, answers).await
 }
 
 const RUNS_RUNNING: &str =
