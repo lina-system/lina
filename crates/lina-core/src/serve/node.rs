@@ -109,6 +109,9 @@ struct Given {
     /// Only a task that asked for a preview carries it, so every other run's answer stays as it was.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     preview: bool,
+    /// Left out when nothing was allowed, so a node that does not read it holds the run to its folders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    write: Option<String>,
 }
 
 /// `file` stays on the wire for nodes that read it, always `false`: [`give`] refuses a task that asks for a file.
@@ -253,6 +256,7 @@ async fn give(
         branch_pushed: claimed.branch_pushed,
         branch_at: claimed.branch_at,
         preview,
+        write: claimed.write,
     };
     Ok(Some((given, entries)))
 }

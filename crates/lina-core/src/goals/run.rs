@@ -15,7 +15,7 @@ use super::{
 use crate::goals::recovery::Cause;
 use crate::goals::{self, EndedBy, NewTodo, OpenedBy, TodoId, node_tools};
 use crate::nodes::{self, MachineId};
-use crate::permissions::secrets;
+use crate::permissions::{secrets, write_grant};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::world::agent::requested_model;
 
@@ -246,6 +246,8 @@ pub struct Claimed {
     pub branch_pushed: bool,
     /// The commit the person handed their branch back at: the run starts only when origin's branch is there.
     pub branch_at: Option<String>,
+    /// The one path outside its folder the person allowed this run to write on this node (lina#403).
+    pub write: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -648,19 +650,25 @@ async fn claim_queued(
             ],
         )
         .await?;
-    granted(tx, row).await
+    granted(tx, row, machine).await
 }
 
 fn indexes(gpus: &[u32]) -> Vec<i64> {
     gpus.iter().map(|&g| i64::from(g)).collect()
 }
 
-async fn granted(tx: &Transaction<'_>, row: Option<Row>) -> Result<Option<Claimed>, StoreError> {
+async fn granted(
+    tx: &Transaction<'_>,
+    row: Option<Row>,
+    machine: MachineId,
+) -> Result<Option<Claimed>, StoreError> {
     let Some(row) = row else { return Ok(None) };
+    let (run, task) = (RunId(row.get(0)), TaskId(row.get(2)));
+    let write = write_grant::take(tx, task.0, run.0, machine.0).await?;
     let mut claimed = Claimed {
-        run: RunId(row.get(0)),
+        run,
         claim: Claim(row.get(1)),
-        task: TaskId(row.get(2)),
+        task,
         brief: row.get(3),
         tool: row.get(4),
         repo: row.get(6),
@@ -673,6 +681,7 @@ async fn granted(tx: &Transaction<'_>, row: Option<Row>) -> Result<Option<Claime
         branch: None,
         branch_pushed: false,
         branch_at: row.get(12),
+        write,
     };
     let n: i32 = row.get(11);
     if claimed.repo.is_some() {

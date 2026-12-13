@@ -68,6 +68,8 @@ const FAILING: &str = "WITH next AS (
 const REMOVE: &str = "UPDATE public.nodes
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
     WHERE node_id = $1 AND removed_at IS NULL";
+const JOINED: &str = "SELECT node_id FROM public.nodes
+    WHERE name = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL";
 const OWN: &str = "SELECT name, coalesce(facts->>'hostname', '') FROM public.nodes
     WHERE token_sha256 IS NOT NULL AND removed_at IS NULL";
 const BY_TOKEN: &str = "SELECT node_id FROM public.nodes
@@ -262,6 +264,12 @@ pub async fn machine_join(
     let id = row.get(0);
     event(tx, id).await?;
     Ok(Some(MachineId(id)))
+}
+
+/// The node of this name, when it has joined and was not removed.
+pub async fn joined(tx: &Transaction<'_>, name: &str) -> Result<Option<MachineId>, StoreError> {
+    let row = tx.query_opt(JOINED, &[&name.trim()]).await?;
+    Ok(row.map(|r| MachineId(r.get(0))))
 }
 
 /// The names an `ssh` target may give one of the person's own machines (lina#614): each joined node's name and the
