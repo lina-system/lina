@@ -7,9 +7,11 @@
 
 #![allow(dead_code)]
 
+use std::env;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -25,8 +27,10 @@ pub const LEDGER_FILE: &str = "ledger.jsonl";
 pub const RUNS_DIR: &str = "runs";
 pub const OWNER_FILE: &str = "owner.json";
 pub const TEMP_SUBDIR: &str = "tmp";
+pub const BIN_SUBDIR: &str = "bin";
 
 const RESERVED_LABELS: [&str; 3] = [RUN_LABEL, GOAL_LABEL, EXPIRES_LABEL];
+const OCI_BINARIES: [&str; 2] = ["docker", "podman"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum OwnerError {
@@ -225,12 +229,40 @@ pub struct RunTemp {
     pub root: PathBuf,
     pub owner_file: PathBuf,
     pub tmp: PathBuf,
+    pub bin: PathBuf,
 }
 
 impl RunTemp {
     pub fn read_owner(run_root: &Path) -> io::Result<Owner> {
         let bytes = fs::read(run_root.join(OWNER_FILE))?;
         serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
+    /// Installs per-run `docker`/`podman` shims under `runs/<run_id>/bin` that route creation
+    /// commands through `lina-node oci-wrap` for write-ahead ledger recording and owner labelling.
+    pub fn install_oci_shims(&self, node_folder: &Path) -> io::Result<bool> {
+        let abs_node = fs::canonicalize(node_folder)?;
+        let exe = fs::canonicalize(env::current_exe()?)?;
+        let path_var = env::var_os("PATH").unwrap_or_default();
+        let mut installed = false;
+        for name in OCI_BINARIES {
+            let Some(real_bin) = find_on_path(&path_var, name, &self.bin) else {
+                continue;
+            };
+            fs::create_dir_all(&self.bin)?;
+            let shim = self.bin.join(name);
+            let script = format!(
+                "#!/bin/sh\nexec {} oci-wrap {} {} {} \"$@\"\n",
+                shell_quote(&exe.to_string_lossy()),
+                shell_quote(&abs_node.to_string_lossy()),
+                shell_quote(&self.root.to_string_lossy()),
+                shell_quote(&real_bin.to_string_lossy()),
+            );
+            fs::write(&shim, script)?;
+            fs::set_permissions(&shim, fs::Permissions::from_mode(0o755))?;
+            installed = true;
+        }
+        Ok(installed)
     }
 }
 
@@ -243,13 +275,16 @@ pub fn prepare_run_temp_with_hook(
     owner: &Owner,
     after_ledger: impl FnOnce(&LedgerEntry) -> Result<(), OwnerError>,
 ) -> Result<RunTemp, OwnerError> {
-    let runs_dir = node_folder.join(RUNS_DIR);
+    fs::create_dir_all(node_folder).map_err(OwnerError::Ledger)?;
+    let abs_node = fs::canonicalize(node_folder).map_err(OwnerError::Ledger)?;
+    let runs_dir = abs_node.join(RUNS_DIR);
     let root = runs_dir.join(owner.run.to_string());
     let owner_file = root.join(OWNER_FILE);
     let tmp = root.join(TEMP_SUBDIR);
+    let bin = root.join(BIN_SUBDIR);
     let id = root.to_string_lossy().into_owned();
 
-    let ledger = Ledger::in_folder(node_folder);
+    let ledger = Ledger::in_folder(&abs_node);
     let entry = ledger.record(ObjectKind::TempDir, id.clone(), owner)?;
     crash_seam(ObjectKind::TempDir.crash_stage());
     after_ledger(&entry)?;
@@ -286,6 +321,7 @@ pub fn prepare_run_temp_with_hook(
         root,
         owner_file,
         tmp,
+        bin,
     })
 }
 
@@ -587,3 +623,229 @@ fn crash_seam(stage: &str) {
 
 #[cfg(not(feature = "test-tools"))]
 fn crash_seam(_stage: &str) {}
+
+struct ParsedOci {
+    prefix_args: Vec<String>,
+    spec: ObjectSpec,
+}
+
+/// Intercepts OCI object-creation CLI invocations from a run's child process, enforcing
+/// label capability checks, write-ahead ledger recording, and owner label injection.
+pub fn exec_oci_wrap(
+    node_folder: &Path,
+    run_root: &Path,
+    real_bin: &Path,
+    args: &[String],
+) -> Result<u8, OwnerError> {
+    let owner = RunTemp::read_owner(run_root).map_err(|e| OwnerError::Unlabelled {
+        reason: format!("could not read owner file: {e}"),
+    })?;
+    let Some(parsed) = parse_oci_create(args, &owner) else {
+        let status = Command::new(real_bin)
+            .args(args)
+            .status()
+            .map_err(|source| OwnerError::Create {
+                kind: ObjectKind::Container,
+                id: real_bin.to_string_lossy().into_owned(),
+                source,
+            })?;
+        return Ok(status_code(status));
+    };
+
+    let (kind, id, argv) = parsed.spec.build_args(&owner)?;
+    let runtime = Runtime::new(real_bin);
+    runtime.supports_labels(kind, parsed.spec.container_op())?;
+
+    let ledger = Ledger::in_folder(node_folder);
+    ledger.record(kind, id.clone(), &owner)?;
+    crash_seam(kind.crash_stage());
+
+    let mut full_argv = parsed.prefix_args;
+    full_argv.extend(argv);
+    let status = Command::new(real_bin)
+        .args(&full_argv)
+        .status()
+        .map_err(|source| OwnerError::Create { kind, id, source })?;
+    Ok(status_code(status))
+}
+
+fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
+    let mut idx = 0;
+    while idx < args.len() && args[idx].starts_with('-') {
+        let flag = args[idx].as_str();
+        if matches!(flag, "-h" | "--help" | "-v" | "--version") {
+            return None;
+        }
+        idx += 1;
+        if !flag.contains('=')
+            && matches!(
+                flag,
+                "-H" | "--host"
+                    | "-c"
+                    | "--context"
+                    | "--config"
+                    | "-l"
+                    | "--log-level"
+                    | "--tlscacert"
+                    | "--tlscert"
+                    | "--tlskey"
+            )
+            && idx < args.len()
+        {
+            idx += 1;
+        }
+    }
+    let prefix = args[..idx].to_vec();
+    let rest = &args[idx..];
+    let first = rest.first()?.as_str();
+    let second = rest.get(1).map(String::as_str);
+
+    let (cmd, tail) = match (first, second) {
+        ("create", _) => ("create", &rest[1..]),
+        ("run", _) => ("run", &rest[1..]),
+        ("container", Some("create")) => ("create", &rest[2..]),
+        ("container", Some("run")) => ("run", &rest[2..]),
+        ("volume", Some("create")) => ("volume_create", &rest[2..]),
+        ("network", Some("create")) => ("network_create", &rest[2..]),
+        ("build", _) => ("build", &rest[1..]),
+        ("image", Some("build")) => ("build", &rest[2..]),
+        ("buildx", Some("build")) => ("buildx_build", &rest[2..]),
+        _ => return None,
+    };
+    if tail.iter().any(|a| a == "--help" || a == "-h") {
+        return None;
+    }
+
+    match cmd {
+        "create" | "run" => {
+            let op = if cmd == "create" {
+                ContainerOp::Create
+            } else {
+                ContainerOp::Run
+            };
+            let (name, cleaned) = extract_flag_value(tail, &["--name"]);
+            let name =
+                name.unwrap_or_else(|| format!("lina-{}-{}", owner.run, Uuid::new_v4().simple()));
+            Some(ParsedOci {
+                prefix_args: prefix,
+                spec: ObjectSpec::Container {
+                    name,
+                    op,
+                    args: cleaned,
+                },
+            })
+        }
+        "volume_create" => {
+            let (name, cleaned) = extract_last_positional(tail);
+            let name = name
+                .unwrap_or_else(|| format!("lina-vol-{}-{}", owner.run, Uuid::new_v4().simple()));
+            Some(ParsedOci {
+                prefix_args: prefix,
+                spec: ObjectSpec::Volume {
+                    name,
+                    args: cleaned,
+                },
+            })
+        }
+        "network_create" => {
+            let (name, cleaned) = extract_last_positional(tail);
+            let name = name
+                .unwrap_or_else(|| format!("lina-net-{}-{}", owner.run, Uuid::new_v4().simple()));
+            Some(ParsedOci {
+                prefix_args: prefix,
+                spec: ObjectSpec::Network {
+                    name,
+                    args: cleaned,
+                },
+            })
+        }
+        "build" | "buildx_build" => {
+            let (tag, without_tag) = extract_flag_value(tail, &["-t", "--tag"]);
+            let tag = tag
+                .unwrap_or_else(|| format!("lina-img-{}:{}", owner.run, Uuid::new_v4().simple()));
+            let (context, cleaned) = extract_last_positional(&without_tag);
+            let context = PathBuf::from(context.unwrap_or_else(|| ".".to_owned()));
+            let mut prefix_args = prefix;
+            if cmd == "buildx_build" {
+                prefix_args.push("buildx".to_owned());
+            }
+            Some(ParsedOci {
+                prefix_args,
+                spec: ObjectSpec::Image {
+                    tag,
+                    context,
+                    args: cleaned,
+                },
+            })
+        }
+        _ => None,
+    }
+}
+
+fn extract_flag_value(args: &[String], names: &[&str]) -> (Option<String>, Vec<String>) {
+    let mut found = None;
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            out.extend_from_slice(&args[i..]);
+            break;
+        }
+        if found.is_none() && names.contains(&arg.as_str()) && i + 1 < args.len() {
+            found = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if found.is_none()
+            && let Some(val) = names
+                .iter()
+                .find_map(|n| arg.strip_prefix(&format!("{n}=")))
+        {
+            found = Some(val.to_owned());
+            i += 1;
+            continue;
+        }
+        out.push(arg.clone());
+        i += 1;
+    }
+    (found, out)
+}
+
+fn extract_last_positional(args: &[String]) -> (Option<String>, Vec<String>) {
+    if let Some(last) = args.last()
+        && !last.starts_with('-')
+    {
+        return (Some(last.clone()), args[..args.len() - 1].to_vec());
+    }
+    (None, args.to_vec())
+}
+
+fn status_code(status: std::process::ExitStatus) -> u8 {
+    status
+        .code()
+        .and_then(|c| u8::try_from(c).ok())
+        .unwrap_or(1)
+}
+
+fn find_on_path(path_var: &std::ffi::OsStr, name: &str, skip_dir: &Path) -> Option<PathBuf> {
+    let skip = fs::canonicalize(skip_dir).unwrap_or_else(|_| skip_dir.to_path_buf());
+    for dir in env::split_paths(path_var) {
+        let resolved_dir = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if resolved_dir == skip {
+            continue;
+        }
+        let candidate = dir.join(name);
+        if let Ok(meta) = fs::metadata(&candidate)
+            && meta.is_file()
+            && (meta.permissions().mode() & 0o111) != 0
+        {
+            return Some(fs::canonicalize(&candidate).unwrap_or(candidate));
+        }
+    }
+    None
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}

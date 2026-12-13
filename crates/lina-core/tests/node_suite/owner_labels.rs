@@ -190,7 +190,10 @@ printf 'result: done\nstands: checked temp folder.\nnext: none.\nartifacts: note
     let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
     assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
 
-    let run_root = node_folder.join("runs").join(run.0.to_string());
+    let run_root = fs::canonicalize(&node_folder)
+        .unwrap()
+        .join("runs")
+        .join(run.0.to_string());
     let expected_tmp = run_root.join("tmp");
     assert_eq!(
         PathBuf::from(fs::read_to_string(&seen_tmp).unwrap().trim()),
@@ -250,7 +253,10 @@ async fn kill_between_ledger_sync_and_object_creation_leaves_ledger_and_no_orpha
         "expected SIGKILL at ledger seam, got {status:?}"
     );
 
-    let run_root = node_folder.join("runs").join(run.0.to_string());
+    let run_root = fs::canonicalize(&node_folder)
+        .unwrap()
+        .join("runs")
+        .join(run.0.to_string());
     assert!(
         !run_root.exists(),
         "per-run temp folder must not exist when killed before creation"
@@ -540,4 +546,227 @@ async fn unlabellable_object_is_not_created_and_run_fails_with_reason() {
             .is_empty(),
         "unlabellable run must not write a ledger entry"
     );
+}
+
+#[tokio::test]
+async fn live_node_run_enforces_oci_owner_labels_and_ledger_via_shims() {
+    let h = Harness::with_args("owner_live_oci", &["--lease", LEASE]).await;
+    let (_, token) = h.join("box").await;
+    let scratch = Scratch::new("owner_live_oci");
+    let bin = lina_node::stand_in(&scratch.0);
+    let node_folder = scratch.0.join("node");
+    let log_file = scratch.0.join("live-docker.log");
+    let created_dir = scratch.0.join("live-docker-created");
+    fs::create_dir_all(&created_dir).unwrap();
+    let docker_script = format!(
+        r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+  if [ "$arg" = "--help" ]; then
+    echo "Usage: docker [OPTIONS]"
+    echo "  --label list   Set metadata labels"
+    exit 0
+  fi
+done
+printf '%s\n' "$*" >> "{log}"
+count=$(wc -l < "{log}" | tr -d ' ')
+touch "{created}/obj-$count"
+"#,
+        log = log_file.display(),
+        created = created_dir.display(),
+    );
+    write_executable(&bin.join("docker"), &docker_script);
+
+    let _runner = Runner::start(&node_folder, &h.core, &token, 1, &bin, &[]);
+    let brief = r#"docker create --name live-c alpine:3.20 true
+docker volume create live-v
+docker network create live-n
+docker build -t live-img:1 .
+printf 'checked\n' > notes.md
+printf 'result: done\nstands: created labelled OCI objects.\nnext: none.\nartifacts: notes.md\n\nDone.\n' > RESULT.md
+"#;
+    let (goal, _, run) = h
+        .queue_one(
+            "Live OCI owner labels",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+                brief,
+                ..Default::default()
+            },
+        )
+        .await;
+
+    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+
+    let run_root = node_folder.join("runs").join(run.0.to_string());
+    let owner = RunTemp::read_owner(&run_root).unwrap();
+    assert_eq!((owner.run, owner.goal), (run.0, goal.0));
+
+    let log = fs::read_to_string(&log_file).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 4, "expected 4 docker invocations, got:\n{log}");
+    let expected_run = format!("--label {RUN_LABEL}={}", run.0);
+    let expected_goal = format!("--label {GOAL_LABEL}={}", goal.0);
+    let expected_expires = format!("--label {EXPIRES_LABEL}={}", owner.expires);
+    for line in lines {
+        assert!(line.contains(&expected_run), "missing run label in: {line}");
+        assert!(
+            line.contains(&expected_goal),
+            "missing goal label in: {line}"
+        );
+        assert!(
+            line.contains(&expected_expires),
+            "missing expires label in: {line}"
+        );
+    }
+
+    let entries = Ledger::in_folder(&node_folder).read_all().unwrap();
+    for (kind, id) in [
+        (ObjectKind::Container, "live-c"),
+        (ObjectKind::Volume, "live-v"),
+        (ObjectKind::Network, "live-n"),
+        (ObjectKind::Image, "live-img:1"),
+    ] {
+        let found = entries
+            .iter()
+            .find(|e| e.kind == kind && e.id == id && e.owner == owner);
+        assert!(
+            found.is_some(),
+            "missing ledger entry for {kind} {id} in {entries:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_node_run_rejects_unlabellable_oci_runtime_without_creating_object() {
+    let h = Harness::with_args("owner_live_bad_oci", &["--lease", LEASE]).await;
+    let (_, token) = h.join("box").await;
+    let scratch = Scratch::new("owner_live_bad_oci");
+    let bin = lina_node::stand_in(&scratch.0);
+    let node_folder = scratch.0.join("node");
+    let log_file = scratch.0.join("bad-docker.log");
+    let docker_script = format!(
+        r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+  if [ "$arg" = "--help" ]; then
+    echo "Usage: docker [OPTIONS]"
+    echo "  --name string   Assign a name"
+    exit 0
+  fi
+done
+printf '%s\n' "$*" >> "{log}"
+"#,
+        log = log_file.display(),
+    );
+    write_executable(&bin.join("docker"), &docker_script);
+
+    let _runner = Runner::start(&node_folder, &h.core, &token, 1, &bin, &[]);
+    let (_, task, run) = h
+        .queue_one(
+            "Reject unlabellable OCI runtime",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                brief: "docker create --name refused-live alpine:3.20 true",
+                ..Default::default()
+            },
+        )
+        .await;
+
+    let (_, exit_code, _, _) = h.reaches(run, "rejected").await;
+    assert_eq!(exit_code, Some(1));
+    assert!(
+        !log_file.exists(),
+        "unlabellable runtime must never be invoked to create an object"
+    );
+
+    let log_text = fs::read_to_string(
+        node_folder
+            .join("tasks")
+            .join(task.0.to_string())
+            .join("log.txt"),
+    )
+    .unwrap();
+    assert!(
+        log_text.contains("--label"),
+        "expected refusal reason in task log, got:\n{log_text}"
+    );
+    let entries = Ledger::in_folder(&node_folder).read_all().unwrap();
+    assert!(
+        entries.iter().all(|e| e.kind == ObjectKind::TempDir),
+        "refused OCI object must not write a container ledger entry: {entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn relative_node_folder_resolves_absolute_temp_dir_for_child() {
+    let h = Harness::with_args("owner_rel_folder", &["--lease", LEASE]).await;
+    let (_, token) = h.join("box").await;
+    let scratch = Scratch::new("owner_rel_folder");
+    let bin = lina_node::stand_in(&scratch.0);
+    let rel_dir = scratch.0.join("rel-node");
+    let home_dir = scratch.0.join("rel-home");
+    fs::create_dir_all(&rel_dir).unwrap();
+    fs::create_dir_all(&home_dir).unwrap();
+    fs::write(
+        rel_dir.join("state.json"),
+        json!({"core": lina_node::base(&h.core), "token": token, "room": 1}).to_string(),
+    )
+    .unwrap();
+    let path_env =
+        std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+        .current_dir(&scratch.0)
+        .args(["run", "rel-node"])
+        .env("PATH", path_env)
+        .env("HOME", &home_dir)
+        .spawn()
+        .unwrap();
+
+    let seen_tmp = scratch.0.join("rel-seen-tmp.txt");
+    let brief = format!(
+        r#"case "$TMPDIR" in /*) ;; *) echo "relative TMPDIR: $TMPDIR" >&2; exit 1 ;; esac
+printf '%s\n' "$TMPDIR" > "{seen}"
+test -f "$TMPDIR/../owner.json"
+printf 'ok\n' > "$TMPDIR/rel-check.txt"
+printf 'checked\n' > notes.md
+printf 'result: done\nstands: relative node folder resolved.\nnext: none.\nartifacts: notes.md\n\nDone.\n' > RESULT.md
+"#,
+        seen = seen_tmp.display(),
+    );
+    let (goal, _, run) = h
+        .queue_one(
+            "Relative node folder temp dir",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+                brief: &brief,
+                ..Default::default()
+            },
+        )
+        .await;
+
+    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+
+    let canonical_node = fs::canonicalize(&rel_dir).unwrap();
+    let expected_root = canonical_node.join("runs").join(run.0.to_string());
+    let expected_tmp = expected_root.join("tmp");
+    let observed_tmp = PathBuf::from(fs::read_to_string(&seen_tmp).unwrap().trim());
+    assert!(observed_tmp.is_absolute());
+    assert_eq!(observed_tmp, expected_tmp);
+    assert!(expected_tmp.join("rel-check.txt").is_file());
+
+    let owner = RunTemp::read_owner(&expected_root).unwrap();
+    assert_eq!((owner.run, owner.goal), (run.0, goal.0));
+    let entries = Ledger::in_folder(&canonical_node).read_all().unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.kind == ObjectKind::TempDir && e.owner.run == run.0)
+        .expect("missing temp dir ledger entry");
+    assert_eq!(PathBuf::from(&entry.id), expected_root);
 }

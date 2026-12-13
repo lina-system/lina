@@ -642,6 +642,7 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
 }
 
 struct RunDirs<'a> {
+    node_root: &'a Path,
     folder: &'a Folder,
     temp: &'a RunTemp,
 }
@@ -692,6 +693,13 @@ async fn start(
         &[&folder.work, &tasks, &files, &run_temp.tmp],
         allowed,
     )?;
+    if run_temp.install_oci_shims(dirs.node_root)? {
+        let mut paths = vec![run_temp.bin.clone()];
+        paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+        if let Ok(joined) = env::join_paths(paths) {
+            command.env("PATH", joined);
+        }
+    }
     command
         .args(tool.args(mode, &prepared.brief, prepared.continued))
         .args(tool.notes.unwrap_or_default())
@@ -866,8 +874,11 @@ pub async fn drive(
             });
         }
     };
+    let node_root_for_temp = node_root.clone();
     let run_temp =
-        match tokio::task::spawn_blocking(move || prepare_run_temp(&node_root, &owner)).await {
+        match tokio::task::spawn_blocking(move || prepare_run_temp(&node_root_for_temp, &owner))
+            .await
+        {
             Ok(Ok(temp)) => temp,
             Ok(Err(error)) => {
                 let line = error.to_string();
@@ -918,6 +929,7 @@ pub async fn drive(
         res = start(
             core,
             RunDirs {
+                node_root: &node_root,
                 folder: &folder,
                 temp: &run_temp,
             },

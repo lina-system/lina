@@ -621,7 +621,10 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert_eq!(names_in(&home), [".lina-node"]);
-    assert_eq!(names_in(&folder), ["state.json", "tasks"]);
+    assert_eq!(
+        names_in(&folder),
+        ["ledger.jsonl", "runs", "state.json", "tasks"]
+    );
 
     let (box_id, facts, tools, seen): (Uuid, Value, Value, bool) = h.shared(async |tx| {
         let r = tx.query_one("SELECT node_id, facts, tools, seen_at IS NOT NULL FROM public.nodes WHERE name = 'box'", &[]).await?;

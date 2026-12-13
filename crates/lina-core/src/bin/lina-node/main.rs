@@ -628,6 +628,22 @@ async fn main() -> ExitCode {
         println!("lina-node {}", lina_core::VERSION);
         return ExitCode::SUCCESS;
     }
+    if let Some([cmd, node_folder, run_root, real_bin, rest @ ..]) = args.as_deref()
+        && cmd == "oci-wrap"
+    {
+        return match owner::exec_oci_wrap(
+            Path::new(node_folder),
+            Path::new(run_root),
+            Path::new(real_bin),
+            rest,
+        ) {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                eprintln!("lina-node: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let result = match args.as_deref() {
         Some(args) => dispatch(args).await,
         None => Err(Error::Usage),
