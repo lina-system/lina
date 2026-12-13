@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::LazyLock;
+use std::time::SystemTime;
 
 use serde_json::{Map, Value, json};
 use tokio_postgres::Row;
@@ -27,6 +28,9 @@ const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, st
 const OF_GOAL: &str =
     "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
 const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $2";
+/// The person's decisions on the goal said in a message.
+const DECIDED_IN_WORDS: &str = "SELECT decision_id, message_id FROM goals.decisions
+    WHERE goal_id = $1 AND origin = 'person' AND message_id IS NOT NULL";
 
 /// Goal reading, decisions (data fallback for own writes), open to-dos, run/wake counts, and opening message id.
 const RECORD: &str = concat!("SELECT g.direction, s.reading, s.detail,
@@ -575,6 +579,36 @@ async fn said(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Vec<Strin
                 None => own,
             }
         })
+        .collect())
+}
+
+/// The person's decisions on the goal said in a message that holds `title`, newest message first: their id, the
+/// message's text and when it was said. A decision recorded later on an older message is not the newer words.
+/// Read in the scope of the goal's agent, whose messages they are.
+pub(crate) async fn words_holding(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    title: &str,
+) -> Result<Vec<(i64, String, SystemTime)>, StoreError> {
+    let decisions = tx.query(DECIDED_IN_WORDS, &[&goal.0]).await?;
+    let messages: Vec<i64> = decisions.iter().map(|d| d.get(1)).collect();
+    let said: HashMap<i64, (String, SystemTime)> = talk::owner_words(tx, &messages, title)
+        .await?
+        .into_iter()
+        .map(|(id, text, at)| (id, (text, at)))
+        .collect();
+    let mut words: Vec<(SystemTime, i64, i64, String)> = decisions
+        .iter()
+        .filter_map(|d| {
+            let message: i64 = d.get(1);
+            let (text, at) = said.get(&message)?;
+            Some((*at, message, d.get(0), text.clone()))
+        })
+        .collect();
+    words.sort_unstable_by_key(|a| std::cmp::Reverse((a.0, a.1, a.2)));
+    Ok(words
+        .into_iter()
+        .map(|(at, _, decision, text)| (decision, text, at))
         .collect())
 }
 

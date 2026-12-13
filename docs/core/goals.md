@@ -28,7 +28,7 @@ A plan change names the goal turn that saved it, in its own transaction: `goals.
    - **Owner input:** wake (uncounted) on untold owner messages (unless the last `tries = 3` wakes failed) or newly answered goal to-dos.
    - **Limits:** hitting `runs = 40` or `wakes = 60` stops the goal and opens a `limit:<goal>` to-do (`continue`/`stop`, `continue` recommended).
    - **Auto-retry:** a core-rejected non-`lost` run with no open to-do queues one automatic retry up to `attempts = 3`.
-   - **Start tasks:** queue ready `planned` tasks (dependencies done, no open to-do) while active runs `< live = 3`.
+   - **Start tasks:** queue ready `planned` tasks (dependencies done, no open to-do) while active runs `< live = 3`. A task that names vault items waits without a run until the person's words on the goal name them ([secrets.md](secrets.md#worker-runs-and-current-limits)); the goal session is woken once when one is held.
    - **Wake:** wake the goal session when `reading == running`.
    - **Stuck:** `3` consecutive wakes with no record change mark the goal `stuck` and open a `stuck:<goal>` to-do (`change`/`stop`, `change` recommended).
 
@@ -178,7 +178,9 @@ The person works on the same code from their own Mac (lina#600). LINA runs nothi
 - **An unknown outcome off the floor** asks nobody. What the core settled or left unknown without asking is one `permissions.decisions` row of the kind `act` ([permissions.md](permissions.md#decision-rows)).
 - **Events.** Every write of a row appends one `goals` event of the kind `act` with the act's id.
 
-No route calls `act_begin` yet. The host tool `lina_act`, the draft on the approval card and the progress file are tracked in #165 with #163, #111 and #572.
+- **An outward act on the approval floor** (`goals/outward.rs`, lina#572) is declared with `goals::outward_begin`, which calls `act_begin` with Permissions' answer in the same transaction. Its kind is one of the kinds Permissions lists ([permissions.md](permissions.md#outward-acts-of-a-run)), so a kind off the list cannot be declared this way. A new act, or one that `failed`, opens its own approval card: a to-do of the goal with `once_key` `outward:<run>:<claim>:<key>` that shows the act's content with its secrets masked. Nothing is recorded while the card waits, and asking again opens no second card. Once the person approves, the next `outward_begin` of the same act under the same claim spends the approval and writes `started` in one transaction; an error rolls back both. Another content is another key with its own card, a new claim asks again, and an act that `failed` needs a new approval. A refusal cancels the run while it still holds that claim, so no automatic retry follows, and records nothing.
+
+The host tool that lets a run declare an act, and the progress file, are tracked in #165 with #163 and #111.
 
 ## Run verification (`RESULT.md`)
 

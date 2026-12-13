@@ -158,6 +158,11 @@ async fn retry(
                 "task {n} cannot use its current skills. Check the files and the agent's role before retrying."
             ));
         }
+        goals::Admission::Held => {
+            return super::refuse(format!(
+                "task {n} waits for the person's words on a vault item it uses"
+            ));
+        }
         goals::Admission::Unavailable => {
             return super::refuse(format!(
                 "task {n} has a run on its way, is handed to an agent, is held by the person on their own Mac or is no longer planned"

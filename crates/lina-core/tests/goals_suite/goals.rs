@@ -449,6 +449,13 @@ async fn retry_conditions_follow_the_requested_model_kit_repository_and_access()
     reject().await;
     r.db.lina_core(&["agent", "set", "alpha", "--model", "revised-model"]);
     reject().await;
+    // The vault item set below is queued only on the person's words on the goal that name it (lina#572).
+    let words = "Use example for the review.";
+    let said = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256)
+        VALUES (gen_random_uuid()::text, 'agent', 'alpha', 'agent', 'user', 'owner', $1, 'synthetic') RETURNING message_id";
+    let message: i64 = sc! { &r.s, "alpha", |tx| Ok(tx.query_one(said, &[&words]).await?.get(0)) };
+    let decided = "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, message_id) VALUES ($1, 'alpha', $2, 'person', $3)";
+    ex! { &r.s, decided, goal.0, words, message };
     for assignment in [
         "skills = ARRAY['review']",
         "needs = jsonb_set(needs, '{skills}', '\"v2\"')",

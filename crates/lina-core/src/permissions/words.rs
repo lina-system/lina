@@ -4,10 +4,12 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::permissions::outward::shown;
+
 const SEP: &str = " · ";
 
 /// Every rule code an approval names (`docs/api/talk.yaml`), in words.
-const RULES: [(&str, &str); 52] = [
+const RULES: [(&str, &str); 58] = [
     ("delete_in_root", "루트 경로 삭제"),
     ("recursive_delete", "폴더째 삭제"),
     ("world_writable", "모두에게 쓰기 권한"),
@@ -60,6 +62,23 @@ const RULES: [(&str, &str); 52] = [
     ("mail_send", "메일 보내기"),
     ("secret_delete", "비밀 정보 삭제"),
     ("secret_share", "비밀 정보 공유"),
+    ("message_send", "메시지 보내기"),
+    ("post_publish", "글 게시"),
+    ("comment_post", "댓글 달기"),
+    ("order_place", "주문하기"),
+    ("payment", "결제"),
+    ("delete_for_good", "되돌릴 수 없게 삭제"),
+];
+
+/// The fields of an outward act's draft that say where it goes, of which the first one the draft has is its `about`.
+const TO: [&str; 7] = [
+    "to",
+    "recipient",
+    "target",
+    "channel",
+    "repo",
+    "branch",
+    "url",
 ];
 
 /// An approval in the owner's words.
@@ -92,9 +111,24 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
     let text = |key: &str| data[key].as_str().filter(|s| !s.is_empty());
     let rule = code.and_then(rule);
     let title = text("title");
-    let about = rule.map(|_| title.unwrap_or(target).to_owned());
-    let command = about.is_some() && title.is_none();
+    // An outward act's card (crate::permissions::outward) shows the masked draft it would send: where it goes, then
+    // the rest of its fields.
+    let draft = data.get("draft").filter(|d| d.is_object()).map(shown);
+    let to = draft.as_ref().and_then(|fields| {
+        fields
+            .iter()
+            .position(|(name, _)| TO.contains(&name.as_str()))
+    });
+    let about = match &draft {
+        Some(fields) => to.map(|at| fields[at].1.clone()),
+        None => rule.map(|_| title.unwrap_or(target).to_owned()),
+    };
+    let command = draft.is_none() && about.is_some() && title.is_none();
     let mut beside: Vec<String> = text("vault").map(str::to_owned).into_iter().collect();
+    if let Some(fields) = &draft {
+        let rest = fields.iter().enumerate().filter(|(at, _)| Some(*at) != to);
+        beside.extend(rest.map(|(_, (_, value))| value.clone()));
+    }
     let addresses: Vec<&str> = data["addresses"]
         .as_array()
         .into_iter()
@@ -144,7 +178,10 @@ fn span(seconds: f64) -> String {
 mod tests {
     use serde_json::json;
 
+    use uuid::Uuid;
+
     use super::{RULES, of_approval, rule};
+    use crate::permissions::outward::{Card, KINDS};
 
     #[test]
     fn a_secret_share_names_the_action_the_secret_and_what_the_owner_judges_by() {
@@ -181,6 +218,67 @@ mod tests {
         let w = of_approval(&json!({"target": "Send the draft", "code": "not_a_rule"})).unwrap();
         assert_eq!((w.text.as_str(), w.about), ("Send the draft", None));
         assert!(of_approval(&json!({"code": "secret_delete"})).is_none());
+    }
+
+    #[test]
+    fn an_outward_act_reads_as_words_with_where_it_goes_and_what_it_sends_and_no_secret() {
+        let content = json!({"to": "sales@example.com", "body": {"text": "We take the blue chairs.", "password": "hunter2"}});
+        for kind in KINDS {
+            let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
+            let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
+            assert_ne!(w.action, kind.as_str(), "{}", kind.as_str());
+            assert_eq!(
+                (w.about.as_deref(), w.command),
+                (Some("sales@example.com"), false)
+            );
+            assert!(
+                w.text.contains("sales@example.com") && w.text.contains("We take the blue chairs."),
+                "{}",
+                w.text
+            );
+            assert!(!w.text.contains("hunter2"), "{}", w.text);
+            assert!(
+                !card.material().contains("hunter2")
+                    && card
+                        .material()
+                        .contains("body.text: We take the blue chairs.")
+            );
+        }
+    }
+
+    #[test]
+    fn an_order_shows_every_line_and_quantity_with_its_secrets_masked() {
+        let content = json!({"to": "vendor", "tags": ["office", "urgent"], "items": [
+            {"product": "blue chair", "quantity": 20},
+            {"product": "desk", "quantity": 3, "options": [true, 2]},
+        ], "payment": [{"card": "visa", "password": "hunter2"}]});
+        let kind = KINDS.iter().find(|k| k.as_str() == "order_place").unwrap();
+        let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
+        let material = card.material();
+        let lines = [
+            "to: vendor",
+            "tags: office, urgent",
+            "items[0].product: blue chair",
+            "items[0].quantity: 20",
+            "items[1].product: desk",
+            "items[1].quantity: 3",
+            "items[1].options[0]: true",
+            "items[1].options[1]: 2",
+            "payment[0].card: visa",
+        ];
+        for line in lines {
+            assert!(material.lines().any(|l| l == line), "{line} in {material}");
+        }
+        let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
+        assert_eq!(w.about.as_deref(), Some("vendor"));
+        for value in ["blue chair", "20", "desk", "3", "office, urgent", "visa"] {
+            assert!(
+                w.beside.iter().any(|b| b.contains(value)),
+                "{value} in {:?}",
+                w.beside
+            );
+        }
+        assert!(!material.contains("hunter2") && !w.text.contains("hunter2"));
     }
 
     #[test]

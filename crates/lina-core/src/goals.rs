@@ -21,10 +21,12 @@ pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
 mod goal;
+mod grounds;
 pub(crate) mod guidance;
 mod handoff;
 pub mod kit;
 pub mod node_tools;
+mod outward;
 mod plan;
 mod pull_request;
 mod read;
@@ -68,6 +70,7 @@ pub use goal::{
     goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
+pub use outward::{OutwardAct, outward_begin};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in};
 pub use pull_request::{
     Checked, CodeRun, Opened, PullRequest, Review, Reviewer, RunCheck, RunHead, code_checking,
@@ -81,9 +84,9 @@ pub use read::{
 pub use run::{
     Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel,
     run_cancel_silent, run_check, run_claim, run_claim_without_skills, run_end, run_lost,
-    run_not_handed, run_note, run_notes_hand, run_queue, run_renew, run_take, run_unjoined,
-    run_unstarted, run_verdict, run_waits, runs_recover_quiet, runs_running, runs_with_skills,
-    task_needs_set,
+    run_not_handed, run_note, run_notes_hand, run_queue, run_refused, run_renew, run_take,
+    run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet, runs_running,
+    runs_with_skills, task_needs_set,
 };
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,

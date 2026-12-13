@@ -447,6 +447,8 @@ pub(super) async fn cancel_taken(tx: &Transaction<'_>, run: RunId) -> Result<(),
     Ok(())
 }
 
+/// Queues a run of a planned task. `None` when the task is not planned, has a run on its way, is handed to an agent,
+/// or waits for the person's words on the vault items it names (crate::goals::grounds).
 pub async fn run_queue(
     tx: &Transaction<'_>,
     task: TaskId,
@@ -454,7 +456,10 @@ pub async fn run_queue(
 ) -> Result<Option<RunId>, StoreError> {
     Ok(match queue_attempt(tx, task, new, new.brief).await? {
         Admission::Queued(run) => Some(run),
-        Admission::Unchanged(_) | Admission::SkillsUnavailable | Admission::Unavailable => None,
+        Admission::Unchanged(_)
+        | Admission::SkillsUnavailable
+        | Admission::Held
+        | Admission::Unavailable => None,
     })
 }
 
@@ -462,6 +467,8 @@ pub(crate) enum Admission {
     Queued(RunId),
     Unchanged(Option<TodoId>),
     SkillsUnavailable,
+    /// Waits for the person's words on a vault item it names (crate::goals::grounds).
+    Held,
     Unavailable,
 }
 
@@ -472,6 +479,10 @@ pub(crate) async fn queue_attempt(
     instruction: &str,
 ) -> Result<Admission, StoreError> {
     lock(tx).await?;
+    // A task that names vault items is queued only on the person's own words for them (lina#572).
+    if !super::grounds::clear(tx, task).await? {
+        return Ok(Admission::Held);
+    }
     let Some(row) = tx
         .query_opt(
             CONDITIONS,
@@ -813,6 +824,20 @@ pub async fn run_lost(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreErr
         .cause(Some("lost"))
         .verified_by(Some(CORE));
     m.lapsed = true;
+    move_locked(tx, run, m).await
+}
+
+/// Ends a run whose act the person refused on its card (lina#572), while it still holds the claim the act was asked
+/// under. It is cancelled, so no automatic retry follows, and its cause reaches the goal session's next digest.
+pub async fn run_refused(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    cause: &str,
+) -> Result<bool, StoreError> {
+    let m = Move::to(&[State::Running], State::Cancelled)
+        .cause(Some(cause))
+        .claim(claim);
     move_locked(tx, run, m).await
 }
 
