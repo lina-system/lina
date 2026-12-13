@@ -600,6 +600,52 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
 }
 
 #[tokio::test]
+async fn a_worker_round_limit_ends_the_goal_once_only_for_the_current_claim() {
+    let replies = vec![
+        ("app", text("The chairs are still missing.")),
+        ("app", text("The office is incomplete.")),
+    ];
+    let (_db, s, goal, _, _, m, _core, r) = open_office("worker_round_limit", true, replies).await;
+    let mut run = r.take().await;
+    let claim = run.claim;
+    let report = json!({"cause":"round_limit", "exit_code":null, "result":null, "head":null});
+    run.claim = Uuid::new_v4();
+    assert_eq!(r.end(&run, report.clone()).await, StatusCode::CONFLICT);
+    assert_eq!(
+        q1::<String>(
+            &s,
+            "SELECT state FROM goals.goals WHERE goal_id = $1",
+            &[&goal.0]
+        )
+        .await,
+        "open"
+    );
+    run.claim = claim;
+    assert_eq!(r.end(&run, report.clone()).await, StatusCode::NO_CONTENT);
+    assert_eq!(r.end(&run, report).await, StatusCode::CONFLICT);
+    wait_app_complete(&s).await;
+    let reqs = m.requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(joined(&reqs[0]).contains("reached its rounds limit"));
+    assert!(joined(&reqs[1]).contains("The chairs are still missing."));
+    assert!(
+        goal_runs(&s, goal)
+            .await
+            .iter()
+            .all(|r| r.state == "cancelled")
+    );
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM goals.todos WHERE goal_id = $1",
+            &[&goal.0]
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
 async fn a_usage_limit_leaves_the_goal_waiting_until_the_reset() {
     let (_db, s, goal, _, _, m, _core, r) = open_office("goal_limit", true, Vec::new()).await;
     assert_eq!(goal_runs(&s, goal).await.len(), 3);

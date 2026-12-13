@@ -26,7 +26,7 @@ A plan change names the goal turn that saved it, in its own transaction: `goals.
 1. Verify `checking` runs, end each question whose wait is over with its recommendation (see [Questions nobody answers](#questions-nobody-answers)), and release due held judgements.
 2. For each `open` or `stopped` goal:
    - **Owner input:** wake (uncounted) on untold owner messages (unless the last `tries = 3` wakes failed) or newly answered goal to-dos.
-   - **Limits:** hitting `runs = 40` or `wakes = 60` stops the goal and opens a `limit:<goal>` to-do (`continue`/`stop`, `continue` recommended).
+   - **Limits.** At 40 runs, 60 wakes or 30 model requests in a goal turn or worker session, the core gives the agent one final turn to report what it finished and what remains. The agent reads the goal digest and writes the record in its answer. The core refuses tool calls and allows at most three model requests for the report. It stops the goal and passes the record, token count and known costs to the agent that reports back to the person. A missing price stays unknown. No question opens. The person can ask to resume the goal.
    - **Auto-retry:** a core-rejected non-`lost` run with no open to-do queues one automatic retry up to `attempts = 3`.
    - **Start tasks:** queue ready `planned` tasks (dependencies done, no open to-do) while active runs `< live = 3`. A task that names vault items waits without a run until the person's words on the goal name them ([secrets.md](secrets.md#worker-runs-and-current-limits)); the goal session is woken once when one is held.
    - **Wake:** wake the goal session when `reading == running`.
@@ -120,7 +120,7 @@ Every question an agent asks outside the gate carries a recommendation (lina#112
 - **What waits on the person.** A goal's question that went ahead holds nothing, so it is not among what waits on the person (lina#787): its item reads `on_person: false` while `goals.went_ahead` holds for it, a judgement included. It is not in `GET /goals/items?on_person=true`, it is not counted or pushed, and a push already shown for it is closed once. In the whole list it is read with its agent's other open items, and `?agent=<its agent>` holds it; no other row moves. It is still open: its card, the history and the answer route are unchanged, and an answer that replaces the default ends it. An approval card and a matching of accounts never go ahead, so they wait as before.
 - **A later answer** that differs from the default ends or reopens the question with the person's answer and reaches the session that went ahead as a new turn. On a goal the decision row of that answer says `corrects the default: <recommendation>` in `why`; without a goal the to-do's `note` says it.
 - **Restarts.** A due question is ended once: the core ends only open to-dos, so a pass after a restart finds it done.
-- Judgements go ahead like other questions; their other rules stay (held until shown, left out of "all the rest as recommended"). Core-opened to-dos (`limit:`, `stuck:`) carry no wait.
+- Judgements go ahead like other questions; their other rules stay (held until shown, left out of "all the rest as recommended"). Core-opened to-dos (`stuck:`) carry no wait.
 
 ## Questions already answered
 
@@ -146,7 +146,7 @@ A to-do has two fields besides its keeper, the agent that asked (lina#60). Both 
 
 - **Held judgements.** Non-urgent goal `judgement` to-dos stay held (`shown_at IS NULL`, dependent tasks parked) while the goal still has active work, releasing up to the daily ceiling (`todos.ceiling`) at configured times (`todos.times`) or immediately once no other work remains.
 - **No judgement at a goal's end.** Setting a goal `done` opens no to-do (lina#615). Its decisions, tier 3 included, stay in `goals.decisions`, the goal's record. A goal with no task and no wake stays `not_started` while the open judgement to-dos reach `todos.ceiling` (`goals.goal_stand`). A to-do a goal's end opened before this change (`once_key` `decision:<id>`) carries no wait, stays answerable, and is not counted.
-- **Linked goals (agent delegation).** Planning a non-`code` task with `agent` atomically opens a linked `goals.goals` row (`task_id`) owned by that agent, posts its card in the taking agent's conversation, sets the parent goal `waiting`, propagates `done`/`stopped` back on commit, and stops linked goals when the parent stops.
+- **Linked goals (agent delegation).** A chain can contain up to three hand-offs. No agent in the chain can take another part of that same chain. Planning a non-`code` task with `agent` atomically opens a linked `goals.goals` row (`task_id`) owned by that agent, posts its card in the taking agent's conversation, sets the parent goal `waiting`, propagates `done`/`stopped` back on commit, and stops linked goals when the parent stops.
 - **Completion notice.** When a non-linked goal reaches `done` (or non-owner `stopped` within 24h), the core queues one conversation summary turn linking verified Desk files and reports. A core with a Forge queues it only once every proven or accepted run of the goal has its files committed to the Desk, so the turn never points at a file the Desk lacks; while a commit keeps failing the end is held and the `desk_failing` notice ([storage.md](storage.md)) says the files are not saved yet. An end held past the 24h is told within 24h of the commit that saved its last file (`goals.artifacts.committed_at`), whether a commit failed first or the core was stopped. A core without a Forge has no Desk to wait for and queues the turn at once.
 
 ## The judge and its switch table
@@ -241,6 +241,11 @@ The host tool that lets a run declare an act, and the progress file, are tracked
 - **Goal completion.** `goal_set` can end a goal only when every task is done or dropped and every run has a verdict. At least one completed task must have a `proven` or `accepted` run. A delegated task counts through its completed linked goal. The person can still end a goal without a verified result.
 - **Forge commit.** `crates/lina-core/src/forge.rs` commits `proven`/`accepted` non-code artifacts to `<goal id>/<name>` on the goal's `area` repo (or `inbox`), storing files above 8 MiB as `lina-large-file 1` pointers ([storage.md](storage.md)). `goals::goal_area` moves files byte-for-byte when a goal changes area.
 
+## Routine limits
+
+Each agent can keep up to 20 routines, including paused ones. Removing a routine frees a place. Scheduled and manual runs of the same routine share a 15-minute minimum interval. A repeated manual request inside that interval returns the current history. After downtime, the interval starts when the routine runs, even if the scheduled time was earlier.
+
+`routine_set` records the schedule, time zone and prompt in a decision when it creates a routine. Undoing that decision pauses the original routine by ID. Creation opens no card. An action that needs approval still asks when the routine attempts it.
 
 ## Sources on a goal instruction
 

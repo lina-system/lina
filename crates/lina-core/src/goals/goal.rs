@@ -31,7 +31,8 @@ const PARTS: &str = "SELECT g.goal_id FROM goals.goals g JOIN goals.tasks t USIN
     WHERE t.goal_id = $1 AND t.state = 'planned' AND g.state = 'open' ORDER BY t.n";
 const LIVE_RUNS: &str = "SELECT r.run_id FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state IN ('queued','running') ORDER BY t.n";
-const RESUME: &str = "UPDATE goals.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(), wake_tries = 0, wakes = 0
+const RESUME: &str = "UPDATE goals.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(), wake_tries = 0, wakes = 0,
+        limit_reason = NULL, final_turn = NULL
     WHERE goal_id = $1 AND state = 'stopped'";
 const DONE: &str = "UPDATE goals.goals g SET state = 'done', state_why = $3, line = coalesce($2, g.line),
         state_at = now(), changed_at = now(), wake_tries = 0

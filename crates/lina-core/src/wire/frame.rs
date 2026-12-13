@@ -177,6 +177,8 @@ pub struct Open {
     pub mcp_servers: Vec<McpServer>,
     /// Command timeout in seconds (`--tool-limit`); 0 sets none.
     pub tool_limit: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round_limit: Option<std::num::NonZeroU32>,
     /// The most UTF-8 bytes one tool result may take; the engine turns a larger one into the core's block of a preview and a path.
     pub result_max: usize,
     /// Skill variables passed on top of the cleared command environment.
@@ -392,6 +394,7 @@ pub struct Failed {
 #[rustfmt::skip]
 pub enum Outcome {
     Completed,
+    RoundLimit,
     Stopped,
     Failed(Failed),
     RateLimited { message: String, retry_after: Option<Duration>, model_call: bool },
@@ -400,7 +403,7 @@ pub enum Outcome {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[rustfmt::skip]
-enum Kind { Completed, Stopped, Failed }
+enum Kind { Completed, Stopped, Failed, RoundLimit }
 
 #[derive(Deserialize)]
 struct Cause {
@@ -431,6 +434,7 @@ impl TryFrom<RawSettled> for Settled {
     fn try_from(s: RawSettled) -> Result<Self, Self::Error> {
         let outcome = match (s.outcome, s.error) {
             (Kind::Completed, _) => Outcome::Completed,
+            (Kind::RoundLimit, _) => Outcome::RoundLimit,
             (Kind::Stopped, _) => Outcome::Stopped,
             (Kind::Failed, None) => return Err("a failed outcome has no error"),
             (Kind::Failed, Some(c)) => {

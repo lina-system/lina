@@ -230,6 +230,22 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
     Ok(())
 }
 
+pub(crate) async fn final_record(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
+    let sql =
+        "SELECT EXISTS(SELECT FROM goals.goals WHERE conversation_id = $1 AND final_turn = $2)";
+    Ok(tx
+        .query_one(sql, &[&turn.conversation, &turn.id])
+        .await?
+        .get(0))
+}
+
+pub(crate) async fn rounds_spent(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    let sql = "UPDATE goals.goals SET limit_reason = 'rounds'
+        WHERE conversation_id = $1 AND state = 'open' AND limit_reason IS NULL";
+    tx.execute(sql, &[&turn.conversation]).await?;
+    Ok(())
+}
+
 pub async fn of_conversation(tx: &Transaction<'_>, conv: Uuid) -> Result<Option<Goal>, StoreError> {
     Ok(tx
         .query_opt(OF_CONVERSATION, &[&conv])

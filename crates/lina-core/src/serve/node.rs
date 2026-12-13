@@ -657,6 +657,9 @@ async fn end(
                 );
                 return goals::run_unstarted(tx, run, claim, &cause).await;
             }
+            if matches!(report.cause, Cause::RoundLimit) {
+                return goals::run_round_limit(tx, run, claim).await;
+            }
             if matches!(report.cause, Cause::NotHanded) {
                 return goals::run_not_handed(tx, run, claim).await;
             }
@@ -682,7 +685,10 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    if limit.is_some() || report.leak.is_some() || matches!(report.cause, Cause::NotHanded) {
+    if limit.is_some()
+        || report.leak.is_some()
+        || matches!(report.cause, Cause::NotHanded | Cause::RoundLimit)
+    {
         return Ok(StatusCode::NO_CONTENT);
     }
     let store = app.services.store.clone();
