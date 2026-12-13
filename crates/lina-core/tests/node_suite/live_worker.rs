@@ -550,8 +550,10 @@ async fn a_live_worker_reads_what_was_written_after_it_started_and_reports_usage
     assert_eq!(h.run_state(run).await, "running");
 
     open_second.send(()).unwrap();
+    // Replies 3 and 4 are not held, so the fourth request can follow the third within one poll: wait for at least
+    // three. The ledger check below still requires exactly four.
     wait("the third request did not come", async || {
-        (asks(&h).len() == 3).then_some(())
+        (asks(&h).len() >= 3).then_some(())
     })
     .await;
     assert!(asks(&h)[2].body.to_string().contains("liveproof lemons"));
