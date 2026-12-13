@@ -23,6 +23,7 @@ pub(crate) mod end;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;
+mod handoff;
 pub mod kit;
 pub mod node_tools;
 mod outward;
@@ -68,6 +69,7 @@ pub use goal::{
     goal_area_by_person, goal_area_kept, goal_done, goal_done_by_person, goal_folders, goal_open,
     goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
+pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use outward::{OutwardAct, outward_begin};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in};
 pub use pull_request::{

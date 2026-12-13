@@ -38,7 +38,7 @@ enum Verdict {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "verify",
-        "Verify a task's run that the core could not prove (its result says blocked, or it left no readable RESULT.md), or retry a task. accept makes the task done; reject leaves it planned for you to plan anew; retry rejects the run that waits, if any, and queues the task again with a better brief. Read the run's result in the digest before you verify.",
+        "Verify a task's run that the core could not prove (its result says blocked, or it left no readable RESULT.md), or retry a task. accept makes the task done, and is refused while the run's result does not hold the proof the task named; reject leaves it planned for you to plan anew; retry rejects the run that waits, if any, and queues the task again with a better brief. Read the run's result in the digest before you verify.",
         obj!({
             "task": {"type": "integer", "description": "The task's number"},
             "verdict": {"type": "string", "enum": ["accept", "reject", "retry"], "description": "accept when the run did what the task's done condition asks, reject when it did not, retry to run the task again"},
@@ -71,7 +71,19 @@ async fn verify(
         .await?
         .map(|r| RunId(r.get(0)));
     let verdict = match args.verdict {
-        Verdict::Accept => goals::Verdict::Accepted,
+        Verdict::Accept => {
+            if let Some(run) = unverified {
+                let missing = goals::proof_missing(tx, run).await?;
+                ensure!(
+                    missing.is_empty(),
+                    format!(
+                        "task {n} is not accepted: its run's result does not hold the proof the task named: {}. Retry the task with a brief that says what was missing, or reject it",
+                        missing.join("; ")
+                    )
+                );
+            }
+            goals::Verdict::Accepted
+        }
         Verdict::Reject => goals::Verdict::Rejected,
         Verdict::Retry => return retry(tx, ctx, &goal, task, unverified, args, home).await,
     };

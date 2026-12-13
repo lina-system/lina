@@ -338,7 +338,7 @@ async fn setup_goal(db_name: &str, title: &str) -> (Database, Store, Magpie, Cor
     (db, s, m, c, g, conv)
 }
 fn task(title: &str, doer: Option<&str>) -> NewTask {
-    seq! { NewTask { title: title.into(), purpose: title.into(), done_when: format!("{title} is done"), kind: TaskKind::Other { doer: doer.map(AgentId::new) }, brief: format!("do {title}"), skills: vec![], tool: None, after: vec![], needs: Default::default(), secrets: vec![] } }
+    seq! { NewTask { title: title.into(), purpose: title.into(), done_when: format!("{title} is done"), kind: TaskKind::Other { doer: doer.map(AgentId::new) }, brief: format!("do {title}"), skills: vec![], tool: None, after: vec![], needs: Default::default(), secrets: vec![], proof: vec![], outward: vec![] } }
 }
 async fn plan(s: &Store, g: GoalId, tasks: &[NewTask]) -> Vec<TaskId> {
     sh! { s, |tx| goals::plan_change(tx, g, tasks, &[]).await }

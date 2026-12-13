@@ -675,6 +675,33 @@ const drivers = {
       await waitHash(page, "#/items/k-105", "the link opened " + page.url());
       return title + " → " + hashOf(page);
     });
+    await step("a running run's preview (lina#601): offered runs draw 미리보기 among the run's actions, after 브랜치; its button opens the address in a new tab that cannot reach back; a queued or stopped run draws none and no empty box", async () => {
+      await openApp(page, "#/items/k-102");
+      const box = page.getByTestId("run-preview");
+      await box.waitFor();
+      const run = await page.evaluate(() => window.__linaScene.rows.find((r) => r.id === "k-102").task.runs[0].run);
+      const order = await page.getByTestId("screen-item").evaluate((card) => [...card.querySelectorAll("[data-testid=item-history], [data-testid=run-branch], [data-testid=run-preview]")].map((el) => el.dataset.testid));
+      check(JSON.stringify(order) === JSON.stringify(["item-history", "run-branch", "run-preview"]), "the card's boxes read " + JSON.stringify(order));
+      const fits = await box.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= document.documentElement.clientWidth + 1);
+      check(fits, "미리보기 spills past the card");
+      const button = box.getByRole("button", { name: "미리보기 열기" });
+      check((await button.count()) === 1 && (await box.innerText()).trim().split("\n").filter(Boolean).length === 2, "미리보기 reads " + JSON.stringify(await box.innerText()));
+      await box.screenshot({ path: path.join(evidenceRoot, "item-detail", `run-preview-${page.viewportSize().width}.png`) });
+      const [tab] = await Promise.all([page.waitForEvent("popup"), button.click()]);
+      await waitCheck(tab.waitForURL((url) => url.pathname === `/preview/${run}/`, { timeout: 5_000 }), "the tab never went to the run's address: " + tab.url());
+      const opener = await tab.evaluate(() => window.opener === null);
+      await tab.close();
+      check(opener, "the preview tab can reach back to the app");
+      await openApp(page, "#/items/k-101");
+      await page.getByTestId("run-preview").waitFor();
+      check((await page.getByTestId("run-branch").count()) === 0, "a task with no branch draws 브랜치 beside 미리보기");
+      for (const id of ["k-107", "k-103"]) {
+        await openApp(page, `#/items/${id}`);
+        await page.waitForFunction(() => document.querySelector("[data-testid=screen-item]") && !document.querySelector("[data-testid=detail-loading]"));
+        check((await page.getByTestId("run-preview").count()) === 0 && (await page.getByTestId("screen-item").locator(".box:empty").count()) === 0, id + " draws 미리보기 or an empty box");
+      }
+      return `k-102 ${order.join(" → ")} → /preview/${run}/`;
+    });
     await step("a code task's branch (lina#600): its commit and open command, a take-over to the person's own branch and start command, and a hand-back at their pushed commit that keeps the branch theirs until the run found it; a task with no repository draws no box", async () => {
       await openApp(page, "#/items/k-102");
       const box = page.getByTestId("run-branch");

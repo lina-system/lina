@@ -110,3 +110,49 @@ test("a 64 digit commit id handed back with Enter goes to the core whole, and En
   fireEvent.keyDown(field, { key: "Enter" });
   await waitFor(() => expect(handBack.mock.calls).toEqual([["k-102", long]]));
 });
+
+describe("a running run's preview on its card (lina#601)", () => {
+  const follows = (first: HTMLElement, then: HTMLElement) => Boolean(first.compareDocumentPosition(then) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  function stubTab() {
+    const tab = { opener: {} as unknown, location: { replace: vi.fn() }, close: vi.fn() };
+    vi.stubGlobal("open", vi.fn((url?: string) => (url === "about:blank" ? tab : null)));
+    return tab;
+  }
+
+  test("an offered run's card shows the preview after its branch and opens the address in a tab that cannot reach back", async () => {
+    const tab = stubTab();
+    const source = new SyntheticSource({});
+    const run = task(source, "k-102").task.runs[0];
+    const view = await openApp("#/items/k-102", { source });
+    const preview = await waitFor(() => view.getByTestId("run-preview"));
+    expect([follows(view.getByTestId("item-history"), view.getByTestId("run-branch")), follows(view.getByTestId("run-branch"), preview)]).toEqual([true, true]);
+    fireEvent.click(view.getByTestId("preview-open"));
+    await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith(`/preview/${run.run}/`));
+    expect([tab.opener, view.queryByTestId("write-error")]).toEqual([null, null]);
+  });
+
+  test("a running task with no branch shows the preview alone, and a queued or stopped run shows none and no empty box", async () => {
+    const running = await openApp("#/items/k-101", { source: new SyntheticSource({}) });
+    await waitFor(() => running.getByTestId("run-preview"));
+    expect(running.queryByTestId("run-branch")).toBeNull();
+    running.unmount();
+
+    for (const id of ["k-107", "k-103"]) {
+      const view = await openApp(`#/items/${id}`, { source: new SyntheticSource({}) });
+      // The list of offered previews has loaded, so an absent box is the card's choice, not a read still on its way.
+      await waitFor(() => expect(view.store.get("previews")?.previews.length).toBeGreaterThan(0));
+      expect([view.queryByTestId("run-preview"), view.getByTestId("screen-item").querySelector(".box:empty")]).toEqual([null, null]);
+      view.unmount();
+    }
+  });
+
+  test("taking the branch over ends the run, and its preview goes while the branch stays", async () => {
+    const source = new SyntheticSource({});
+    const view = await openApp("#/items/k-102", { source });
+    await waitFor(() => view.getByTestId("run-preview"));
+    fireEvent.click(view.getByTestId("branch-move"));
+    await waitFor(() => expect(view.queryByTestId("run-preview")).toBeNull());
+    expect([task(source, "k-102").task.runs[0].state, view.getByTestId("branch-yours").textContent]).toEqual(["cancelled", W.branchYours]);
+  });
+});

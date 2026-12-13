@@ -1,13 +1,13 @@
-import type { Run, TaskItem } from "../api/client";
 import { useActions } from "../ui/actions";
 import { Box, ErrorLine, useApp } from "../ui/parts";
 import { W } from "../words";
+import type { RunAction, RunActionProps } from "./run-actions";
 
 /**
  * A running run's web result (lina#601): while a node offers it, one button asks the core for the short-lived
  * address and opens it in a new tab. Nothing is drawn while the run is not running or no node offers it.
  */
-export function PreviewAction({ run }: { readonly item: TaskItem; readonly run: Run }) {
+export function PreviewAction({ run }: RunActionProps) {
   const { store } = useApp(), actions = useActions(), key = `preview:${run.run}`;
   const offered = run.state === "running" && Boolean(store.get("previews")?.previews.some((p) => p.run === run.run));
   if (!offered) return null;
@@ -28,5 +28,4 @@ export function PreviewAction({ run }: { readonly item: TaskItem; readonly run: 
   );
 }
 
-/** The run action #600's list takes: `{ key, View }`. */
-export const PREVIEW_ACTION = { key: "preview", View: PreviewAction } as const;
+export const PREVIEW_ACTION: RunAction = { key: "preview", View: PreviewAction };

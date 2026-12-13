@@ -149,6 +149,8 @@ async fn queue_one(store: &Store, goal_title: &str, o: TaskOpts<'_>) -> (GoalId,
             after: o.after,
             needs: TaskNeeds::own(o.needs),
             secrets: o.secrets,
+            proof: Vec::new(),
+            outward: Vec::new(),
         };
         let items: Vec<String> = nt.secrets.iter().map(|e| e.item.clone()).collect();
         if !items.is_empty() {
@@ -576,6 +578,8 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
                     after: vec![],
                     needs: Default::default(),
                     secrets: vec![],
+                    proof: Vec::new(),
+                    outward: Vec::new(),
                 })
                 .collect();
             let mut runs = Vec::new();
@@ -735,6 +739,8 @@ async fn researched(name: &str) -> Researched {
                 after,
                 needs: Default::default(),
                 secrets: vec![],
+                proof: Vec::new(),
+                outward: Vec::new(),
             };
             goals::plan_change(
                 tx,
