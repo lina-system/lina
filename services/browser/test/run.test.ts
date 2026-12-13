@@ -55,6 +55,27 @@ describe("a run", () => {
     await run.release();
   });
 
+  it("never recovers a ref that a scoped snapshot printed, when its name repeats outside the scope", async () => {
+    run = await Run.create("scoped-only", start(), browser);
+    await run.call({ action: "open", url: `${base}/rows` });
+    const ref = refOf((await run.call({ action: "snapshot", scope: "#a" })).text, /button "Archive"/);
+    await run.call({ action: "click", role: "button", name: "Remove first" });
+    await assert.rejects(run.call({ action: "click", ref }), /no longer resolves/);
+    assert.doesNotMatch((await run.call({ action: "tabs" })).text, /"title":"second"/);
+    await run.release();
+  });
+
+  it("keeps a ref not recoverable when a scoped snapshot prints it again after a full one saw its namesake", async () => {
+    run = await Run.create("scoped-after-full", start(), browser);
+    await run.call({ action: "open", url: `${base}/rows` });
+    await run.call({ action: "snapshot" });
+    const ref = refOf((await run.call({ action: "snapshot", scope: "#a" })).text, /button "Archive"/);
+    await run.call({ action: "click", role: "button", name: "Remove first" });
+    await assert.rejects(run.call({ action: "click", ref }), /no longer resolves/);
+    assert.doesNotMatch((await run.call({ action: "tabs" })).text, /"title":"second"/);
+    await run.release();
+  });
+
   it("refuses a ref minted before a navigation, and a role and name that match twice", async () => {
     run = await Run.create("refuse", start(), browser);
     await run.call({ action: "open", url: `${base}/twin` });

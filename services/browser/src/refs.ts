@@ -10,7 +10,8 @@ export interface MintedRef {
   raw: string;
   role: string;
   name: string;
-  /** The role and name named exactly one element in the snapshot that minted the ref. */
+  /** The role and name named exactly one element of the whole page in every snapshot that printed the ref. A scoped
+   * snapshot cannot see the rest of the page, so a ref it prints first is never unique. */
   unique: boolean;
 }
 
@@ -37,9 +38,10 @@ export class Refs {
     this.#generations.delete(tab);
   }
 
-  /** The snapshot lines with every raw ref replaced by its host ref. Each is remembered with its role and name,
-   * and whether that pair was unique among the lines. */
-  mint(tab: string, lines: string[]): string[] {
+  /** The snapshot lines with every raw ref replaced by its host ref. Each is remembered with its role and name, and
+   * whether that pair was unique on the page: only a snapshot of the `wholePage` can say so, and a ref once seen
+   * beside a namesake stays not unique. */
+  mint(tab: string, lines: string[], wholePage: boolean): string[] {
     const generation = this.generation(tab);
     const seen = new Map<string, number>();
     for (const line of lines) {
@@ -58,7 +60,8 @@ export class Refs {
       const m = NAMED.exec(line);
       const role = m?.[1] ?? "";
       const name = unescape(m?.[2] ?? "");
-      this.#minted.set(ref, { tab, generation, raw, role, name, unique: seen.get(`${role}|${m?.[2] ?? ""}`) === 1 });
+      const unique = wholePage && seen.get(`${role}|${m?.[2] ?? ""}`) === 1 && (this.#minted.get(ref)?.unique ?? true);
+      this.#minted.set(ref, { tab, generation, raw, role, name, unique });
       return line.replace(REF, `[ref=${ref}]`);
     });
   }

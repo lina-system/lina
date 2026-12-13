@@ -361,7 +361,7 @@ export class Run {
     let scoped: Locator | Page = tab.page;
     if (call.scope) scoped = isRef(call.scope) ? (await this.#locate(tab, { ref: call.scope }, "", false)).locator : tab.page.locator(call.scope);
     const raw = (await scoped.ariaSnapshot({ mode: "ai" })).split("\n");
-    let lines = cutLongText(this.#refs.mint(tab.id, raw));
+    let lines = cutLongText(this.#refs.mint(tab.id, raw, !call.scope));
     if (call.interactive) lines = interactiveOnly(lines);
     const key = `${tab.id}|${call.scope ?? ""}|${call.interactive ? "i" : ""}`;
     const previous = this.#snapshots.get(key);
@@ -381,7 +381,7 @@ export class Run {
       save: call.save,
       runDir: this.start.runDir,
       browser: this.#browser,
-      onSnapshot: (lines) => this.#refs.mint(tab.id, lines),
+      onSnapshot: (lines) => this.#refs.mint(tab.id, lines, true),
     });
     const value = { width: shot.width, height: shot.height, legend: shot.legend, ...(shot.saved ? { saved: shot.saved } : {}) };
     return {

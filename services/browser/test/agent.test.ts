@@ -87,6 +87,21 @@ test("an engine that cannot be started is the run's error, not a crash of the ho
   assert.deepEqual(events, ["create act/z", "end act/z"]);
 });
 
+test("a task cancelled while its run was being created starts no engine, and the run still ends", async () => {
+  const { config, host, start, events, root } = await setup();
+  const abort = new AbortController();
+  const create = host.create;
+  host.create = async (id, s) => {
+    await create(id, s);
+    abort.abort();
+  };
+  const run = await runTask(config, host, { id: "act/cancelled", group: "act", prompt: "x", start }, abort.signal);
+  assert.equal(run.error, "the task was cancelled before the agent started");
+  assert.equal(run.modelTokens, null);
+  assert.deepEqual(events, ["create act/cancelled", "end act/cancelled"]);
+  assert.deepEqual(await fs.readdir(root), [], "the engine must not have started");
+});
+
 test("a turn that does not complete is reported as the run's error, and the run still ends", async () => {
   const { config, host, start, events } = await setup("partial", "round_limit");
   const run = await runTask(config, host, { id: "act/x", group: "act", prompt: "Do it.", start }, new AbortController().signal);

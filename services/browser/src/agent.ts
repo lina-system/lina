@@ -55,7 +55,8 @@ const sessionOf = (id: string) => `task-${id.replace(/[^A-Za-z0-9]+/g, "-").repl
 
 export async function runTask(config: AgentConfig, host: RunHost, task: TaskRequest, signal: AbortSignal): Promise<TaskRun> {
   await host.create(task.id, task.start);
-  const outcome = await converse(config, host, task, signal).catch((error: unknown) => ({
+  // Cancelled while the run was being created: no engine starts, and the run still ends below.
+  const outcome = await (signal.aborted ? Promise.reject(new Error("the task was cancelled before the agent started")) : converse(config, host, task, signal)).catch((error: unknown) => ({
     answer: null,
     tokens: null,
     error: error instanceof Error ? error.message : String(error),
@@ -79,6 +80,10 @@ interface Outcome {
 async function converse(config: AgentConfig, host: RunHost, task: TaskRequest, signal: AbortSignal): Promise<Outcome> {
   // The engine's scratch lives outside the task's runDir, which holds only what the task suite looks at.
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "browser-task-"));
+  if (signal.aborted) {
+    await fs.rm(scratch, { recursive: true, force: true });
+    throw new Error("the task was cancelled before the agent started");
+  }
   const [command, ...args] = config.engine;
   const child = spawn(command!, [...args, "lina"], {
     cwd: scratch,
