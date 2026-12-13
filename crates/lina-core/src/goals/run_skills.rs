@@ -82,6 +82,19 @@ impl Folder {
         self.all.keys().map(String::as_str)
     }
 
+    pub(crate) fn requirements(
+        &self,
+        names: &[String],
+        role: &str,
+        own: &Needs,
+        tool: Option<&str>,
+    ) -> Result<TaskNeeds, String> {
+        let selected = self
+            .gather(names, |_, text| crate::skills::role_may_start(text, role))
+            .map_err(|error| error.to_string())?;
+        join(own, tool, &selected)
+    }
+
     /// Breadth-first closure of `names` and their `related_skills`, checking `may_start` on every skill.
     pub fn gather(
         &self,
@@ -268,6 +281,34 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert_eq!(names, ["plan", "review"]);
+    }
+
+    #[test]
+    fn only_the_task_s_own_needs_ask_for_a_preview() {
+        let skill = |front: &str| Skills {
+            version: "v1".into(),
+            skills: vec![Skill {
+                name: "web".into(),
+                files: vec![SkillFile {
+                    path: "SKILL.md".into(),
+                    executable: false,
+                    content: format!("---\n{front}---\n# Web\n").into_bytes(),
+                }],
+            }],
+        };
+        let asked = Needs {
+            preview: true,
+            ..Needs::NONE
+        };
+        let by_skill = skill("needs:\n  preview: true\n  steady: true\n");
+        let unasked = join(&Needs::NONE, Some("claude"), &by_skill).unwrap();
+        assert!(unasked.joined.steady, "a skill's other needs still join");
+        assert!(!unasked.own.preview && !unasked.joined.preview);
+        let kept = join(&asked, Some("claude"), &skill("name: web\n")).unwrap();
+        assert!(
+            kept.own.preview && kept.joined.preview,
+            "a rejoin keeps the task's own ask"
+        );
     }
 
     #[test]

@@ -1,7 +1,10 @@
 //! Read-only views of the goals record; take no lock and emit no event.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
+
+use chrono::NaiveDate;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -37,7 +40,7 @@ pub(crate) fn no_node() -> &'static str {
 }
 
 macro_rules! item_select {
-    ($hold:literal) => {
+    ($hold:literal, $desk:literal) => {
         concat!(
             "SELECT json_build_object(
             'id', i.item_id, 'kind', i.kind, 'title', i.title, 'state', i.state, 'detail', i.detail,
@@ -47,15 +50,29 @@ macro_rules! item_select {
             i.kind, CASE i.kind
                 WHEN 'goal' THEN (SELECT json_build_object(
                         'purpose', g.purpose, 'area', g.area, 'direction', g.direction,
-                        'decided', ARRAY(SELECT d.sentence FROM goals.decisions d
-                            WHERE d.goal_id = g.goal_id AND d.sentence IS NOT NULL ORDER BY d.decision_id),
-                        'decisions', coalesce((SELECT json_agg(json_build_object(
-                                    'sentence', d.sentence, 'data', d.data, 'origin', d.origin, 'tier', d.tier)
+                        'decided', ARRAY(SELECT d.choice FROM ", super::drift::current!(), " d
+                            WHERE d.goal_id = g.goal_id AND d.choice IS NOT NULL ORDER BY d.decision_id),
+                        'decisions', coalesce((SELECT json_agg(jsonb_build_object(
+                                    'sentence', ", super::drift::history_sentence!(), ", 'data', CASE WHEN d.data -> 'area_correction' IS NULL THEN d.data END, 'origin', d.origin, 'tier', d.tier)
+                                || CASE WHEN held.todo_id IS NULL THEN '{}'::jsonb
+                                        ELSE jsonb_build_object('held_todo', held.todo_id) END
                                 ORDER BY d.decision_id)
-                            FROM goals.decisions d WHERE d.goal_id = g.goal_id), '[]'),
+                            FROM goals.decisions d
+                            LEFT JOIN goals.decisions original ON original.goal_id = d.goal_id
+                                AND original.decision_id = (d.data #>> '{area_correction,undo}')::bigint
+                            LEFT JOIN goals.todos held ON held.goal_id = d.goal_id AND held.shown_at IS NULL
+                                AND held.todo_id = coalesce(d.todo_id, original.todo_id)
+                            WHERE d.goal_id = g.goal_id), '[]'),
+                        'spend', (SELECT json_build_object(
+                            'budget', trim_scale(budget / 1000000)::text,
+                            'used', trim_scale(used / 1000000)::text,
+                            'reserved', trim_scale(reserved / 1000000)::text,
+                            'left', trim_scale((budget - used - reserved) / 1000000)::text,
+                            'results', results) FROM goals.goal_spend WHERE goal_id = g.goal_id),
                         'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
                         'tasks_planned', CASE WHEN n.planned = 0 THEN NULL ELSE n.planned END,
-                        'waits', i.waits)
+                        'waits', i.waits,
+                        GOAL_PROGRESS)
                     FROM goals.goals g
                     CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE state = 'done') AS verified,
                             count(*) FILTER (WHERE state <> 'dropped') AS planned
@@ -72,16 +89,28 @@ macro_rules! item_select {
                                     THEN floor(extract(epoch FROM m.seen_at))::bigint END,
                                 'at', floor(extract(epoch FROM r.state_at))::bigint,
                                 'pull_request', r.pull_request,
-                                'artifacts', ARRAY(SELECT a.name FROM goals.artifacts a
-                                                   WHERE a.run_id = r.run_id ORDER BY a.name))
-                            ORDER BY r.attempt)
+                                'artifacts', ",
+            super::artifact::output_names!($desk),
+            ") ORDER BY r.attempt)
                         FROM goals.runs r LEFT JOIN public.nodes m USING (node_id)
                         WHERE r.task_id = t.task_id), '[]'))
                     FROM goals.tasks t WHERE t.task_id = i.item_id)
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
                           'material', w.material, 'answer', w.answer, 'note', w.note,
                           'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by,
-                          'judgement', w.judgement,
+                          'judgement', w.judgement, 'shown', w.shown_at IS NOT NULL,
+                          'assignedAgent', w.assigned_agent,
+                          'prepared', CASE WHEN w.prepared IS NOT NULL THEN jsonb_build_object(
+                              'line', w.prepared -> 'line', 'needs', w.prepared -> 'needs',
+                              'by', w.prepared -> 'by', 'at', w.prepared -> 'at',
+                              'results', CASE WHEN jsonb_typeof(w.prepared -> 'file') = 'object' THEN coalesce(
+                                  (SELECT jsonb_build_object('kind', 'desk', 'repo', a.repo,
+                                          'path', t.goal_id::text || '/' || a.name)
+                                   FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
+                                   WHERE a.run_id = (w.prepared #>> '{file,run}')::uuid
+                                       AND a.name = w.prepared #>> '{file,name}' AND a.commit IS NOT NULL),
+                                  jsonb_build_object('kind', 'artifact', 'run', w.prepared #> '{file,run}',
+                                                     'name', w.prepared #> '{file,name}')) END) END,
                           -- It went ahead on its recommendation and no answer of the person's replaced that yet: in its
                           -- goal's session (open), or ended by the core in a conversation (lina#709). The gate (an
                           -- approval, a matching of accounts) never goes ahead: todos_gated_wait's own terms.
@@ -119,27 +148,81 @@ macro_rules! item_filter {
     };
 }
 
-fn with_no_node(sql: &str) -> String {
+/// What the history behind a goal's card reads (lina#59): when the goal was made, the workers of its runs, the line
+/// its agent wrote while the goal is under way, and a mark only when something is wrong. Time without news never
+/// sets the mark. Whether a due day passed is for the person's own calendar to say, which the transaction does not
+/// know: the read keeps the earliest due day of the goal and its open to-dos for [`Item::set_today`]. A worker's
+/// `run` and `node_id` are read here only to name it ([`Item::read`]); the kit is not in the record yet, so it reads
+/// null, and the model is the caller's to fill ([`Item::set_models`]).
+fn goal_progress() -> String {
+    // A task's latest run that the drive takes up again by itself is not stopped: the drive's own query says which.
+    let retried = super::drive::FOLLOW_UPS
+        .replace("$1", "g.goal_id")
+        .replace("$2", &super::drive::LIMITS.follow_ups.to_string())
+        .replace("$3", &super::drive::LIMITS.attempts.to_string());
+    format!(
+        "'since', floor(extract(epoch FROM g.created_at))::bigint,
+        'nowLine', CASE WHEN i.state IN ('running', 'waiting', 'stuck') THEN NULLIF(g.line, '') END,
+        'workers', (SELECT coalesce(json_agg(json_build_object('kit', NULL::text, 'model', NULL::text,
+                                                               'node_id', w.node_id, 'run', w.run_id)
+                                             ORDER BY w.n, w.attempt), '[]')
+            FROM (SELECT t.n, r.attempt, r.node_id, r.run_id
+                  FROM goals.runs r JOIN goals.tasks t USING (task_id)
+                  WHERE t.goal_id = g.goal_id AND r.state = 'running'
+                  UNION ALL
+                  (SELECT t.n, r.attempt, r.node_id, r.run_id
+                   FROM goals.runs r JOIN goals.tasks t USING (task_id)
+                   WHERE t.goal_id = g.goal_id
+                     AND NOT EXISTS (SELECT FROM goals.runs q JOIN goals.tasks u USING (task_id)
+                                     WHERE u.goal_id = g.goal_id AND q.state = 'running')
+                   ORDER BY r.state_at DESC, r.attempt DESC LIMIT 1)) w),
+        'flag', CASE
+            WHEN g.state = 'done' THEN NULL
+            WHEN EXISTS (SELECT FROM goals.todos w WHERE w.goal_id = g.goal_id AND w.state = 'open'
+                                                      AND w.once_key = 'limit:' || g.goal_id) THEN 'limit'
+            WHEN g.state = 'stopped' OR EXISTS (
+                SELECT FROM goals.tasks t
+                JOIN LATERAL (SELECT r.state FROM goals.runs r WHERE r.task_id = t.task_id
+                              ORDER BY r.attempt DESC LIMIT 1) last ON true
+                WHERE t.goal_id = g.goal_id AND t.state = 'planned' AND last.state IN ('rejected', 'cancelled')
+                  AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
+                                  AND NOT goals.went_ahead(w.todo_id))
+                  AND t.task_id NOT IN (SELECT f.task_id FROM ({retried}) f)) THEN 'stopped'
+            WHEN i.state = 'stuck' THEN 'stuck'
+            WHEN EXISTS (
+                SELECT FROM goals.tasks t
+                JOIN LATERAL (SELECT r.state FROM goals.runs r WHERE r.task_id = t.task_id
+                              ORDER BY r.attempt DESC LIMIT 1) last ON true
+                WHERE t.goal_id = g.goal_id AND t.state = 'planned' AND last.state = 'unverified') THEN 'check_left'
+        END,
+        'due_by', CASE WHEN g.state <> 'done' THEN least(g.due, (
+            SELECT min(w.due) FROM goals.todos w WHERE w.goal_id = g.goal_id AND w.state = 'open'
+                                                 AND NOT goals.went_ahead(w.todo_id))) END"
+    )
+}
+
+fn filled(sql: &str) -> String {
     sql.replace("NO_NODE_PREDICATE", no_node())
+        .replace("GOAL_PROGRESS", &goal_progress())
 }
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {
-    with_no_node(concat!(
-        item_select!("$4"),
+    filled(concat!(
+        item_select!("$4", "$5"),
         item_filter!(),
         " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
     ))
 });
 static FINISHED: LazyLock<String> = LazyLock::new(|| {
-    with_no_node(concat!(
-        item_select!("$5"),
+    filled(concat!(
+        item_select!("$5", "$6"),
         item_filter!(),
         " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $4"
     ))
 });
 static ITEM: LazyLock<String> =
-    LazyLock::new(|| with_no_node(concat!(item_select!("$2"), " WHERE i.item_id = $1")));
+    LazyLock::new(|| filled(concat!(item_select!("$2", "$3"), " WHERE i.item_id = $1")));
 const AGENT_SERVED: &str =
     "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color FROM world.agent_list ORDER BY id";
@@ -152,17 +235,105 @@ const OPEN_RAISED: &str = "SELECT todo_id FROM goals.todos WHERE state = 'open' 
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
-pub struct Item(serde_json::Value);
+pub struct Item {
+    row: serde_json::Value,
+    /// The run of each of `goal.workers`, in its order; the run id is not shown.
+    #[serde(skip)]
+    worker_runs: Vec<Uuid>,
+    /// The earliest due day of an open goal and of its open to-dos; it is not shown.
+    #[serde(skip)]
+    due_by: Option<NaiveDate>,
+}
 
 impl Item {
+    pub(crate) fn goal_mut(&mut self) -> Option<(String, Uuid, &mut Value)> {
+        if self.row["kind"] != "goal" {
+            return None;
+        }
+        let agent = self.row["agent"].as_str().expect("goal agent").to_owned();
+        let id = self.row["id"]
+            .as_str()
+            .expect("goal id")
+            .parse()
+            .expect("goal UUID");
+        Some((agent, id, &mut self.row["goal"]))
+    }
+
     fn endable(&self) -> bool {
-        self.0
+        self.row
             .pointer("/todo/endable")
             .and_then(Value::as_bool)
             .unwrap_or(false)
     }
 
-    fn read(mut row: Value) -> Self {
+    /// The agent whose goal, task or to-do this is.
+    pub fn agent(&self) -> Option<AgentId> {
+        self.row
+            .get("agent")
+            .and_then(Value::as_str)
+            .map(AgentId::new)
+    }
+
+    /// The runs of the goal's workers, none for a task or a to-do.
+    pub fn worker_runs(&self) -> &[Uuid] {
+        &self.worker_runs
+    }
+
+    /// Gives each worker the model the caller found for its run; a run it found none for keeps null.
+    pub fn set_models(&mut self, models: &HashMap<Uuid, String>) {
+        let Some(workers) = self
+            .row
+            .pointer_mut("/goal/workers")
+            .and_then(Value::as_array_mut)
+        else {
+            return;
+        };
+        for (worker, run) in workers.iter_mut().zip(&self.worker_runs) {
+            if let Some(model) = models.get(run) {
+                worker["model"] = model.as_str().into();
+            }
+        }
+    }
+
+    /// Marks the goal `overdue` when its earliest due day is before `today`, the person's local date. A mark that
+    /// outranks it (a limit, a stop, no change after wakes) stays; one it outranks (a check left) gives way.
+    pub fn set_today(&mut self, today: NaiveDate) {
+        if self.due_by.is_some_and(|due| due < today)
+            && let Some(flag) = self.row.pointer_mut("/goal/flag")
+            && (flag.is_null() || *flag == "check_left")
+        {
+            *flag = "overdue".into();
+        }
+    }
+
+    /// Whether [`Item::set_today`] needs the person's date for this item.
+    pub fn has_due(&self) -> bool {
+        self.due_by.is_some()
+    }
+
+    fn read(mut row: Value, names: &HashMap<Uuid, String>) -> Self {
+        let due_by = row
+            .get_mut("goal")
+            .and_then(Value::as_object_mut)
+            .and_then(|goal| goal.remove("due_by"))
+            .and_then(|d| d.as_str().and_then(|d| d.parse().ok()));
+        let mut worker_runs = Vec::new();
+        for worker in row
+            .pointer_mut("/goal/workers")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(worker) = worker.as_object_mut() else {
+                continue;
+            };
+            worker_runs.extend(worker.remove("run").as_ref().and_then(uuid_of));
+            let node = worker.remove("node_id").as_ref().and_then(uuid_of);
+            worker.insert(
+                "node".into(),
+                node.and_then(|n| names.get(&n)).cloned().into(),
+            );
+        }
         for run in row
             .pointer_mut("/task/runs")
             .and_then(Value::as_array_mut)
@@ -188,13 +359,44 @@ impl Item {
         {
             approval["words"] = serde_json::json!(words);
         }
-        Self(row)
+        Self {
+            row,
+            worker_runs,
+            due_by,
+        }
     }
+
+    fn node_ids(row: &Value) -> impl Iterator<Item = Uuid> + '_ {
+        row.pointer("/goal/workers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|w| w.get("node_id").and_then(uuid_of))
+    }
+}
+
+fn uuid_of(v: &Value) -> Option<Uuid> {
+    v.as_str().and_then(|s| Uuid::parse_str(s).ok())
+}
+
+/// Reads rows as items, naming each worker's node through the node registry's own code.
+async fn read_rows(tx: &Transaction<'_>, rows: Vec<Value>) -> Result<Vec<Item>, StoreError> {
+    let nodes: Vec<Uuid> = rows.iter().flat_map(Item::node_ids).collect();
+    let names = if nodes.is_empty() {
+        HashMap::new()
+    } else {
+        crate::nodes::names(tx, &nodes).await?
+    };
+    Ok(rows
+        .into_iter()
+        .map(|row| Item::read(row, &names))
+        .collect())
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Filter<'a> {
     pub on_person: bool,
+    pub desk: bool,
     pub agent: Option<&'a AgentId>,
     pub conversation: Option<Uuid>,
     pub finished: Option<i64>,
@@ -278,6 +480,7 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
                     &filter.conversation,
                     &limit,
                     &hold,
+                    &filter.desk,
                 ],
             )
             .await?
@@ -285,12 +488,18 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
         None => {
             tx.query(
                 ITEMS.as_str(),
-                &[&filter.on_person, &agent, &filter.conversation, &hold],
+                &[
+                    &filter.on_person,
+                    &agent,
+                    &filter.conversation,
+                    &hold,
+                    &filter.desk,
+                ],
             )
             .await?
         }
     };
-    Ok(rows.iter().map(|row| Item::read(row.get(0))).collect())
+    read_rows(tx, rows.iter().map(|row| row.get(0)).collect()).await
 }
 
 pub(super) async fn todo_endable(tx: &Transaction<'_>, todo: TodoId) -> Result<bool, StoreError> {
@@ -304,11 +513,20 @@ pub async fn item(
     id: Uuid,
     hold: Duration,
 ) -> Result<Option<Item>, StoreError> {
-    Ok(
-        query_opt_col(tx, ITEM.as_str(), &[&id, &hold.as_secs_f64()])
-            .await?
-            .map(Item::read),
-    )
+    item_for_board(tx, id, hold, false).await
+}
+
+pub(crate) async fn item_for_board(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hold: Duration,
+    desk: bool,
+) -> Result<Option<Item>, StoreError> {
+    let Some(row) = query_opt_col(tx, ITEM.as_str(), &[&id, &hold.as_secs_f64(), &desk]).await?
+    else {
+        return Ok(None);
+    };
+    Ok(read_rows(tx, vec![row]).await?.pop())
 }
 
 pub async fn agent_served(tx: &Transaction<'_>, agent: &AgentId) -> Result<bool, StoreError> {

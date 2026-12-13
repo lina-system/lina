@@ -1,4 +1,4 @@
-import type { DeskRepo } from "../api/client";
+import type { DeskRepo, DeskTree } from "../api/client";
 
 export type DeskNode = { readonly name: string; readonly path: string; readonly kind: "folder" | "file"; readonly children: readonly DeskNode[] };
 
@@ -12,6 +12,20 @@ export function deskNodes(repo: DeskRepo): DeskNode[] {
   }
   for (const list of children.values()) list.sort((a, b) => Number(a.kind === "file") - Number(b.kind === "file") || a.name.localeCompare(b.name));
   return children.get("")!;
+}
+
+export const folderKey = (repo: string, path: string) => `${repo}/${path}`;
+export const areaKey = (area: string) => `area:${area}`;
+export const repoKey = (repo: string) => `repo:${repo}`;
+
+export function deskAncestors(tree: DeskTree, repo: string, path: string): string[] | null {
+  const parts = path.split("/"), folders = parts.slice(0, -1).map((_, i) => folderKey(repo, parts.slice(0, i + 1).join("/")));
+  const holds = (r: DeskRepo) => r.repo === repo && r.entries.some((e) => e.kind === "file" && e.path === path);
+  if (holds(tree.inbox)) return folders;
+  const area = tree.areas.find((a) => a.repos.some(holds));
+  if (!area) return null;
+  const own = area.repos.length === 1 && area.repos[0].repo === area.area;
+  return [areaKey(area.area), ...(own ? [] : [repoKey(repo)]), ...folders];
 }
 
 const POINTER = /^lina-large-file 1\nsha256 [0-9a-f]{64}\nsize (\d+)\n$/;
