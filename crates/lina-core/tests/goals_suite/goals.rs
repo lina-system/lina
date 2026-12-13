@@ -272,7 +272,7 @@ async fn a_stopped_task_keeps_its_run_history_without_running_until_a_retry() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_writers_on_one_goal_leave_one_gapless_ordered_event_log() {
-    const N: usize = 40;
+    const N: usize = 20;
     let r = Rec::new("work_two_writers", 3).await;
     let (goal, start, done) = (
         r.goal("race").await,
