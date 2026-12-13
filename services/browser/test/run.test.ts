@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { type Browser, chromium } from "playwright-core";
-import { Run } from "../src/run.ts";
+import { Run, Runs } from "../src/run.ts";
 
 const PAGES: Record<string, string> = {
   "/list": `<ul id="l"></ul><button id="shuffle">Shuffle</button><script>
@@ -119,7 +119,32 @@ describe("a run", () => {
     assert.equal(end.steps, 5);
     assert.equal(end.observations.length, 5);
     assert.match(end.observations[3]!.text, /^error: click needs/);
-    assert.deepEqual((await run.call({ action: "tabs" }).then((r) => JSON.parse(r.text) as Array<{ id: string }>)).map((t) => t.id), [home]);
+    await assert.rejects(run.call({ action: "tabs" }), /the run has ended/);
+    assert.deepEqual(browser.contexts().flatMap((c) => c.pages()).map((p) => p.url()), [`${base}/other`]);
     await run.release();
+  });
+
+  it("serves the calls it accepted before it ends, then refuses new ones without counting them", async () => {
+    run = await Run.create("drain", start(), browser);
+    const opened = run.call({ action: "open", url: `${base}/other` });
+    const ended = run.end();
+    await assert.rejects(run.call({ action: "tabs" }), /the run has ended/);
+    assert.equal((await opened).text, "t1");
+    const end = await ended;
+    assert.equal(end.steps, 1);
+    assert.deepEqual(browser.contexts().flatMap((c) => c.pages()), []);
+    await run.release();
+  });
+
+  it("lets only one of two concurrent creates of an id succeed, and keeps a run registered until its release finishes", async () => {
+    const runs = new Runs(browser);
+    const created = await Promise.allSettled([runs.create("dup", start()), runs.create("dup", start())]);
+    assert.deepEqual(created.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+    const first = runs.release("dup");
+    assert.ok(runs.get("dup"), "the run was dropped before its contexts closed");
+    await Promise.all([first, runs.release("dup")]);
+    assert.equal(runs.get("dup"), undefined);
+    await runs.create("dup", start());
+    await runs.releaseAll();
   });
 });

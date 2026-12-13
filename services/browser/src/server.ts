@@ -2,7 +2,7 @@
 import * as http from "node:http";
 import { type AgentConfig, runTask } from "./agent.ts";
 import { ToolError, parseStart } from "./protocol.ts";
-import type { Runs } from "./run.ts";
+import { RunExists, type Runs } from "./run.ts";
 
 /** The host's own agent for `POST /v1/tasks`, and the URL its engine reaches this host by. */
 export interface TaskAgent {
@@ -68,7 +68,12 @@ async function handle(runs: Runs, agent: TaskAgent | undefined, req: http.Incomi
         throw new BadRequest((error as Error).message);
       }
       if (runs.get(parsed.id)) return send(res, 409, { error: `run ${parsed.id} exists` });
-      await runs.create(parsed.id, parsed.start);
+      try {
+        await runs.create(parsed.id, parsed.start);
+      } catch (error) {
+        if (error instanceof RunExists) return send(res, 409, { error: error.message });
+        throw error;
+      }
       return send(res, 201, { id: parsed.id });
     }
     case "/v1/release": {

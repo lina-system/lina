@@ -59,6 +59,8 @@ export class Run {
   #nextTab = 1;
   #active: string | null = null;
   #tail: Promise<unknown> = Promise.resolve();
+  #ending = false;
+  #released: Promise<void> | null = null;
 
   private constructor(id: string, start: Start, browser: Browser, context: BrowserContext) {
     this.id = id;
@@ -80,11 +82,17 @@ export class Run {
     return new Run(id, start, browser, await Run.#newContext(browser));
   }
 
-  /** Runs one call: counts it as a step and records what the model reads of it, error or not. */
-  call(raw: unknown): Promise<Result> {
-    const done = this.#tail.then(() => this.#step(raw));
+  #enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const done = this.#tail.then(work);
     this.#tail = done.catch(() => {});
     return done;
+  }
+
+  /** Runs one call: counts it as a step and records what the model reads of it, error or not. Once the run is
+   * ending, a call is refused and counts for nothing. */
+  call(raw: unknown): Promise<Result> {
+    if (this.#ending) return Promise.reject(new ToolError("the run has ended; no call is accepted"));
+    return this.#enqueue(() => this.#step(raw));
   }
 
   async #step(raw: unknown): Promise<Result> {
@@ -121,15 +129,23 @@ export class Run {
     return { ...result, text: this.#maskText(result.text), ...("value" in result ? { value: this.#maskDeep(result.value) } : {}) };
   }
 
-  /** The run ended: closes every tab that is neither kept nor borrowed. */
-  async end(): Promise<{ steps: number; observations: Observation[] }> {
-    for (const tab of [...this.#tabs.values()]) if (!tab.keep && tab.origin !== "borrowed") await tab.page.close();
-    return { steps: this.steps, observations: [...this.observations] };
+  /** The run ended: serves the calls already accepted, then closes every tab that is neither kept nor borrowed. */
+  end(): Promise<{ steps: number; observations: Observation[] }> {
+    this.#ending = true;
+    return this.#enqueue(async () => {
+      for (const tab of [...this.#tabs.values()]) if (!tab.keep && tab.origin !== "borrowed") await tab.page.close();
+      return { steps: this.steps, observations: [...this.observations] };
+    });
   }
 
-  /** Drops everything the run left, kept tabs included. */
-  async release(): Promise<void> {
-    await Promise.all([...this.#profiles.values()].map((context) => context.close()));
+  /** Drops everything the run left, kept tabs included, after the calls already accepted. Concurrent releases
+   * wait for the same close. */
+  release(): Promise<void> {
+    this.#ending = true;
+    this.#released ??= this.#enqueue(async () => {
+      await Promise.all([...this.#profiles.values()].map((context) => context.close()));
+    });
+    return this.#released;
   }
 
   #tab(id?: string): Tab {
@@ -366,8 +382,16 @@ export class Run {
   }
 }
 
+export class RunExists extends Error {
+  constructor(id: string) {
+    super(`run ${id} exists`);
+  }
+}
+
 export class Runs {
   readonly #runs = new Map<string, Run>();
+  /** Ids whose run is being created: taken before the first await, so two creates of one id cannot both start. */
+  readonly #creating = new Set<string>();
   readonly #browser: Browser;
 
   constructor(browser: Browser) {
@@ -379,17 +403,26 @@ export class Runs {
   }
 
   async create(id: string, start: Start): Promise<Run> {
-    if (this.#runs.has(id)) throw new Error(`run ${id} exists`);
-    const run = await Run.create(id, start, this.#browser);
-    this.#runs.set(id, run);
-    return run;
+    if (this.#runs.has(id) || this.#creating.has(id)) throw new RunExists(id);
+    this.#creating.add(id);
+    try {
+      const run = await Run.create(id, start, this.#browser);
+      this.#runs.set(id, run);
+      return run;
+    } finally {
+      this.#creating.delete(id);
+    }
   }
 
-  /** Idempotent: an unknown id is already released. */
+  /** Idempotent: an unknown id is already released. The run stays registered until its contexts are closed. */
   async release(id: string): Promise<void> {
     const run = this.#runs.get(id);
-    this.#runs.delete(id);
-    await run?.release();
+    if (!run) return;
+    try {
+      await run.release();
+    } finally {
+      if (this.#runs.get(id) === run) this.#runs.delete(id);
+    }
   }
 
   async releaseAll(): Promise<void> {
