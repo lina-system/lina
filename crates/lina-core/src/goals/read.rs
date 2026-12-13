@@ -105,7 +105,9 @@ macro_rules! item_select {
                                 FROM goals.decisions d WHERE d.goal_id = g.goal_id AND d.origin <> 'person'), '[]')) END,
                         'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
                         'tasks_planned', CASE WHEN n.planned = 0 THEN NULL ELSE n.planned END,
-                        'waits', i.waits,
+                        'waits', i.waits, 'follows', g.follows,
+                        'followed_by', ARRAY(SELECT f.goal_id FROM goals.goals f
+                            WHERE f.follows = g.goal_id ORDER BY f.created_at, f.goal_id),
                         GOAL_PROGRESS)
                     FROM goals.goals g
                     CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE state = 'done') AS verified,
