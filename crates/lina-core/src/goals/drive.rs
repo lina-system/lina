@@ -197,16 +197,16 @@ async fn write_answers(
     Ok(())
 }
 
-/// The brief of the run that replaces `lost`: the lost run's own, with its answers as the task holds them now when
-/// the person answered since it was written (lina#1058). The rest of it, the skills and a rejected run's cause and
-/// result, stays as it was.
+/// `old`, the brief of `run`, for a worker that starts anew from it (a replacement of a lost run, or the run resumed
+/// on another node): with its answers as the task holds them now when the person answered since it was written
+/// (lina#1058). The rest of it, the skills and a rejected run's cause and result, stays as it was.
 pub(super) async fn rebrief(
     tx: &Transaction<'_>,
-    lost: RunId,
+    run: RunId,
     task: TaskId,
     old: &str,
 ) -> Result<String, StoreError> {
-    if !goals::answers::since_brief(tx, lost).await? {
+    if !goals::answers::since_brief(tx, run).await? {
         return Ok(old.to_owned());
     }
     let task_brief: String = tx.query_one(TASK_BRIEF, &[&task.0]).await?.get(0);

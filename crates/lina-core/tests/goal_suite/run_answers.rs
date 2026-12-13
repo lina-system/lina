@@ -2,7 +2,7 @@
 //! read is not accepted, and the run that follows it gets that answer once. An answer left unread by a run that ends
 //! or crashes reaches the next run of the task once, never also as a note.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::StatusCode;
 
@@ -263,4 +263,52 @@ async fn reading_an_answer_the_person_since_replaced_does_not_read_the_new_answe
     assert_eq!(next.brief.matches(NEW_ANSWER).count(), 1, "{}", next.brief);
     assert!(!next.brief.contains(ANSWER), "{}", next.brief);
     assert_eq!(g.runner.notes(&next).await, Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn a_run_resumed_on_another_node_after_its_usage_limit_gets_the_answer_its_first_worker_read()
+{
+    let g = goal_box("answers_resumed_elsewhere", Vec::new()).await;
+    let first = g.runner.take().await;
+    person_answers(&g).await;
+    let handed = g.runner.notes(&first).await;
+    assert_eq!(handed.len(), 1);
+
+    // The worker reads the note, then stops at its usage limit: the same run waits, pinned to this node.
+    let until = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 1;
+    let read = [receipt(&handed[0])];
+    let limit = json!({"cause": "exit", "exit_code": 1, "result": null, "head": null, "limit_until": until, "read": read});
+    assert_eq!(g.runner.end(&first, limit).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        record(&g.store, first.run).await,
+        [("note".to_owned(), true, true)]
+    );
+
+    // The pin has run out, so another node takes the run with a new worker that never saw the note.
+    let aged = "UPDATE goals.runs SET state_at = now() - interval '10 minutes',
+        limit_until = now() - interval '10 minutes', not_before = now() WHERE run_id = $1";
+    exec(&g.store, aged, &[&first.run.0]).await;
+    let (_, token) = invite_join(&g.store, "box2").await;
+    let other = Runner::new(&g.core, &token);
+    let resumed = other.take().await;
+    assert_eq!(resumed.run, first.run);
+    assert_contains_all(&resumed.brief, &[&answer_line()]);
+    assert_eq!(
+        resumed.brief.matches(ANSWER).count(),
+        1,
+        "{}",
+        resumed.brief
+    );
+    assert_eq!(
+        record(&g.store, first.run).await,
+        [("brief".to_owned(), true, true)]
+    );
+    assert_eq!(other.notes(&resumed).await, Vec::<Value>::new());
+
+    ends_done(&other, &resumed, &[]).await;
+    reaches(&g.store, g.task, first.run, "proven").await;
 }

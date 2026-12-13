@@ -46,6 +46,15 @@ const BRIEF: &str = concat!(
     SELECT $1, w.todo_id, w.state_at, 'brief' FROM goals.todos w WHERE w.task_id = $2 AND ",
     person_answer!()
 );
+/// The answers written again into the brief of a run taken by another node, before its claim marks them reached.
+const BRIEF_AGAIN: &str = concat!(
+    "INSERT INTO goals.run_answers (run_id, todo_id, answered_at, via)
+    SELECT $1, w.todo_id, w.state_at, 'brief' FROM goals.todos w WHERE w.task_id = $2 AND ",
+    person_answer!(),
+    " ON CONFLICT (run_id, todo_id) DO UPDATE SET answered_at = EXCLUDED.answered_at, via = 'brief',
+        reached_at = NULL, read_at = NULL"
+);
+const RUN_BRIEF: &str = "UPDATE goals.runs SET brief = $2 WHERE run_id = $1";
 const CLAIMED: &str = "UPDATE goals.run_answers SET reached_at = now(), read_at = now()
     WHERE run_id = $1 AND via = 'brief' AND reached_at IS NULL";
 const TOOLS: &str = "SELECT run_id, coalesce(tool, '') FROM goals.runs WHERE run_id = ANY ($1) AND state = 'running'";
@@ -106,6 +115,23 @@ pub(super) async fn queued(
     task: TaskId,
 ) -> Result<(), StoreError> {
     exec(tx, BRIEF, &[&run.0, &task.0]).await
+}
+
+/// The brief of a run that waited for its usage limit and is now taken by another node. That node starts a new worker
+/// with none of the notes the earlier one read, so the brief is written again with the task's answers as they are now,
+/// and those count as in the brief: each answer reaches the new worker once, whatever its tool.
+pub(super) async fn elsewhere(
+    tx: &Transaction<'_>,
+    run: RunId,
+    task: TaskId,
+    brief: String,
+) -> Result<String, StoreError> {
+    let again = super::drive::rebrief(tx, run, task, &brief).await?;
+    if again != brief {
+        exec(tx, RUN_BRIEF, &[&run.0, &again]).await?;
+        exec(tx, BRIEF_AGAIN, &[&run.0, &task.0]).await?;
+    }
+    Ok(again)
 }
 
 /// The brief reached the run's node with the claim, and the run starts from it.
