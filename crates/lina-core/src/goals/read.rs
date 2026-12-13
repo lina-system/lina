@@ -22,6 +22,7 @@ pub(crate) fn no_node() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         let fit =
             super::run::machine_can_take("able.tools", "able.facts", "r.tool", "t.needs->'joined'");
+        let pin = super::run::pin_allows_claim("r", "able.node_id");
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (
@@ -32,8 +33,7 @@ pub(crate) fn no_node() -> &'static str {
                       SELECT count(*) FROM goals.runs taken
                       WHERE taken.node_id = able.node_id AND taken.state = 'running')
                   AND {fit}
-                  AND (r.pin IS NULL OR r.pin = able.node_id
-                       OR r.state_at < now() - interval '5 minutes'))"
+                  AND {pin})"
         )
     });
     SQL.as_str()
@@ -90,6 +90,8 @@ macro_rules! item_select {
             ")
                                     THEN floor(extract(epoch FROM m.seen_at))::bigint END,
                                 'at', floor(extract(epoch FROM r.state_at))::bigint,
+                                'limit_until', CASE WHEN r.limit_spent OR (r.state = 'queued' AND r.limit_until > now())
+                                    THEN floor(extract(epoch FROM r.limit_until))::bigint END,
                                 'pull_request', r.pull_request, 'branch_n', r.branch_n, 'head', r.head,
                                 'artifacts', ",
             super::artifact::output_names!($desk),
