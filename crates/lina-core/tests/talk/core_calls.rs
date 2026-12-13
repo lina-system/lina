@@ -196,7 +196,10 @@ fn asking(base: String, store: Store) -> tokio::task::JoinHandle<bool> {
             .unwrap()
             .recording(store);
         let request = lina_core::model::Request {
-            purpose: lina_core::model::Purpose::Summary { agent: &alpha },
+            purpose: lina_core::model::Purpose::Summary {
+                agent: &alpha,
+                goal_turn: None,
+            },
             model: "test-model",
             effort: "low",
             conversation: "core-calls",

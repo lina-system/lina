@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -29,6 +29,25 @@ const SAME: &str = "SELECT agent_id IS NOT DISTINCT FROM $1 AND purpose = $2 AND
         AND usage IS NOT DISTINCT FROM $5 AND started_at = $6 AND duration_ms = $7
         AND first_token_ms IS NOT DISTINCT FROM $8 AND failed = $9 AND texts IS NOT DISTINCT FROM $10
     FROM public.model_calls WHERE run_id = $11 AND request_id = $12";
+
+/// The one model a run's chat calls name, summaries left out; a run whose calls name several, or summaries only, has none
+/// here, since the record does not say which model did the work. A run's calls are rows of its goal's agent, so a
+/// transaction in another agent's scope, or in none, finds none of them.
+const RUN_MODELS: &str = "SELECT run_id, min(model) FROM public.model_calls
+    WHERE run_id = ANY($1) AND purpose <> 'summary' AND texts IS NULL
+    GROUP BY run_id HAVING count(DISTINCT model) = 1";
+
+pub async fn run_models(
+    tx: &Transaction<'_>,
+    runs: &[Uuid],
+) -> Result<HashMap<Uuid, String>, StoreError> {
+    Ok(tx
+        .query(RUN_MODELS, &[&runs])
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_CHARS: usize = 512;

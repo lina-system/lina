@@ -1,10 +1,11 @@
-import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 
 import type { AccessCan, AccessRead, AccessWrite } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../views/view-model";
 
+export type GoalSources = components["schemas"]["GoalSources"];
 export type DeskSearch = components["schemas"]["DeskSearch"];
 
 export type ReadResult<T> =
@@ -35,6 +36,7 @@ export interface Source {
   rename(id: string, body: NewTitle): Promise<WriteResult<Item>>;
   markNoticeRead(id: string): Promise<WriteResult<Notice>>;
   markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>>;
+  openPreview(run: string): Promise<WriteResult<PreviewAddress>>;
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
   itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>>;
@@ -47,6 +49,8 @@ export interface Source {
   pushKey(): Promise<ReadResult<PushKey>>;
   savePushSubscription(body: PushSubscriptionRequest): Promise<WriteResult<PushSubscriptionResult>>;
   removePushSubscription(body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>>;
+  agentSettings(agent: string): Promise<ReadResult<AgentSettings>>;
+  patchAgent(agent: string, patch: AgentChange): Promise<WriteResult<AgentCard>>;
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;
   signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>>;
@@ -54,6 +58,7 @@ export interface Source {
   reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   readonly deskVersions?: import("./desk-versions").VersionSource;
+  goalSources(goal: string, instruction?: string, signal?: AbortSignal): Promise<ReadResult<GoalSources>>;
   deskLookup(repo: string, path: string, signal?: AbortSignal): Promise<ReadResult<Lookup>>;
   deskSearch(q: string, signal?: AbortSignal): Promise<ReadResult<DeskSearch>>;
   deskFile(repo: string, path: string): Promise<DeskFile>;

@@ -213,6 +213,8 @@ export interface components {
                 /** @description On the owner's message only: what the person typed, masked, without the first line and without anything the core added to it. Absent on a message stored before the core kept it. */
                 text?: string;
                 timestamp: number | null;
+                /** @description On the person's message to one of the agent's goals only (lina#793): it is stored in that goal's conversation, so it opens no turn of the chat and ends no reply of one. */
+                to_goal?: boolean;
                 tools?: components["schemas"]["UsedTool"][];
                 words?: components["schemas"]["ApprovalWords"];
             }[];
@@ -317,6 +319,19 @@ export interface components {
             };
             /** @description Some call of an attempt may or may not have run: neither saved nor not saved can be said of it. */
             uncertain: boolean;
+        };
+        /** @description Only on a new, explicitly addressed goal message with id from an owner device. The file is saved UTF-8 text up to 16 KiB. The core verifies its current Desk access identity and blob, and pins the commit. Reuse the same id on transport retry. */
+        GoalSourceSelection: {
+            file: {
+                path: string;
+                repo: string;
+            };
+            /** Format: uuid */
+            goal: string;
+            /** @description file from the Desk access read */
+            identity: string;
+            /** @description Desk file ETag without quotes */
+            version: string;
         };
         KindLabel: string;
         MessageFile: {
@@ -510,6 +525,7 @@ export interface components {
         TalkRequest: {
             /** @default false */
             after_this: boolean;
+            goal_source?: components["schemas"]["GoalSourceSelection"];
             /**
              * Format: uuid
              * @description A UUID the client makes for this message, once, and sends again unchanged when it retries after no answer. A request whose id the core already took for this agent posts nothing: it answers 200 with talk.started carrying the first request's message_id and delivery duplicate, then done, and the client reads the outcome from the history. The message id of a message sent with an id is agent:<agent>:<the id as 32 lowercase hex digits, no hyphens>, also for a message steered into a running turn. A request with no id is a new message each time. An id that is not a UUID is refused with 400 invalid_talk_body. An id that already names a turn or a message of something else is refused with 409 id_in_use, and nothing is stored.

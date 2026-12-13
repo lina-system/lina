@@ -29,6 +29,7 @@ COMPONENT_DOCS = frozenset({
 })
 
 NON_ARCH_DOCS = frozenset({
+    "docs/core/grade.md",
     "docs/core/mock.md",
     "docs/core/voice.md",
 })

@@ -102,6 +102,9 @@ struct Given {
     after_rows: Vec<AfterRow>,
     secrets: Vec<Handed>,
     gpu: Option<u32>,
+    /// Only a task that asked for a preview carries it, so every other run's answer stays as it was.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    preview: bool,
 }
 
 /// `file` stays on the wire for nodes that read it, always `false`: [`give`] refuses a task that asks for a file.
@@ -250,6 +253,7 @@ async fn give(
         guidance::Task::Other
     };
     let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    let preview = super::preview::asked(tx, claimed.task.0).await?;
     let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
@@ -263,6 +267,7 @@ async fn give(
         after: Vec::new(),
         after_rows,
         gpu: claimed.gpu,
+        preview,
     };
     Ok(Some((given, entries)))
 }
@@ -627,6 +632,10 @@ async fn poll(
         },
         None => None,
     };
+    let mut run = run;
+    if let Some(given) = &mut run {
+        super::goal_sources::handoff(&app, given.run, given.claim, &mut given.brief).await?;
+    }
     Ok(Json(Answer {
         run,
         stop,

@@ -56,10 +56,14 @@ mod images;
 mod input;
 #[path = "talk/kept.rs"]
 mod kept;
+#[path = "talk/marked_file.rs"]
+mod marked_file;
 #[path = "talk/mcp_servers.rs"]
 mod mcp_servers;
 #[path = "talk/memory.rs"]
 mod memory;
+#[path = "talk/model_uses.rs"]
+mod model_uses;
 #[path = "talk/nightly.rs"]
 mod nightly;
 #[path = "talk/pages.rs"]

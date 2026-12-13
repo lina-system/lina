@@ -1,5 +1,7 @@
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
+import type { ChangeEvent } from "./api/client";
+import { routesFor } from "./data/live";
 import { SyntheticSource } from "./data/synthetic-source";
 import { openApp } from "./test/helpers";
 
@@ -9,8 +11,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+class ResultSource extends SyntheticSource {
+  committed(id: string) {
+    const event: ChangeEvent = { source: "goals", kind: "run", id, at: 2 };
+    this.changed(event);
+    return event;
+  }
+}
+
 function fileScene() {
-  const source = new SyntheticSource({ manyFinished: true });
+  const source = new ResultSource({ manyFinished: true });
   const task = source.scene.rows.find((row) => row.id === "k-105");
   const sibling = source.scene.rows.find((row) => row.id === "k-106");
   const todo = source.scene.rows.find((row) => row.id === "G3-ask");
@@ -25,6 +35,26 @@ function fileScene() {
   sibling.task.runs = [{ ...first, run: "other", artifacts: ["other.md"] }];
   return source;
 }
+
+test("an open goal shows the source revision when a Desk commit retry succeeds", async () => {
+  const source = fileScene();
+  const task = source.scene.rows.find((row) => row.id === "k-105");
+  if (task?.kind !== "task") throw new Error("missing task");
+  const run = task.task.runs[1];
+  task.task.runs = [{ ...run, artifacts: [] }];
+  const origin = { file: { repo: "inbox", path: "news.txt" }, version: "original", commit: "first" };
+  const file = { task: task.id, run: run.run, repo: "inbox", path: "G3/summary.txt", commit: "saved123", version: "version1" };
+  source.goalSources = async (goal) => ({ kind: "data", at: 1, data: { goal, sources: [
+    { instruction: "instruction", origin, files: task.task.runs[0].artifacts.length ? [file] : [] },
+  ] } });
+  const view = await openApp("#/talk/ag-3/items/G3", { source });
+  await view.findByRole("button", { name: /original/ });
+  expect(view.queryByRole("link", { name: /saved123/ })).toBeNull();
+  task.task.runs = [{ ...run, artifacts: ["summary.txt"] }];
+  await view.store.invalidate(routesFor([source.committed(run.run)], view.store));
+  const link = await view.findByRole("link", { name: /summary.txt.*saved123.*version1/ });
+  expect(link.getAttribute("href")).toBe("#/runs/later/summary.txt");
+});
 
 for (const id of ["G3", "G3-ask"]) {
   test.each([true, false])("%s selects the exact run and nested file once in the detail panel", async (wide) => {

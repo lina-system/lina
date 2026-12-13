@@ -117,8 +117,17 @@ pub struct Forwarded {
     pub text: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct DeskSource {
+    pub file: views::FileRef,
+    pub born: String,
+    pub commit: String,
+    pub version: String,
+}
+
 #[derive(Clone)]
 pub struct Input {
+    pub(crate) source: Option<DeskSource>,
     client: Client,
     words: String,
     images: Vec<String>,
@@ -176,6 +185,7 @@ impl Input {
             images: Vec::new(),
             forwarded: Vec::new(),
             stored: false,
+            source: None,
         }
     }
 
@@ -238,6 +248,7 @@ impl Input {
             forwarded: taken.forwarded,
             parts: taken.parts,
             stored: pin.is_some(),
+            source: None,
         };
         Ok((input, pin))
     }

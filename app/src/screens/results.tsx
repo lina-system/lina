@@ -4,6 +4,7 @@ import { href } from "../router";
 import { Box, Link, useApp } from "../ui/parts";
 import { RUN_STATE_WORD, SEP, W } from "../words";
 import { DeskFileScreen } from "./desk-file";
+import { GoalSourceLinks } from "./goal-sources";
 
 export function CardResults({ item }: { item: GoalItem | TodoItem }) {
   const { store } = useApp();
@@ -19,11 +20,13 @@ export function CardResults({ item }: { item: GoalItem | TodoItem }) {
     if (task?.kind !== "task" || task.id !== item.task_id) return null;
     rows.set(task.id, task);
   }
-  const groups = resultTasks(item, [...rows.values()]).flatMap(({ title, task }) => task.runs
+  const tasks = resultTasks(item, [...rows.values()]);
+  const sources = item.kind === "goal" && <GoalSourceLinks key={item.id} goal={item.id}
+    results={JSON.stringify(tasks.flatMap(({ task }) => task.runs.map(({ run, state, artifacts }) => [run, state, artifacts])))} />;
+  const groups = tasks.flatMap(({ title, task }) => task.runs
     .filter((run) => run.artifacts.length)
     .map((run) => ({ run, label: [title, RUN_STATE_WORD[run.state]].filter(Boolean).join(SEP) })));
-  if (!groups.length) return null;
-  return <Box title={W.results} testid="item-results">{groups.map(({ run, label }) => {
+  return <>{sources}{groups.length > 0 && <Box title={W.results} testid="item-results">{groups.map(({ run, label }) => {
     const files = <ul class="rows" key={run.run}>{run.artifacts.map((path) => (
       <li key={path} class="row"><Link href={href({ name: "result", run: run.run, path })}><span class="wrap-line">{path}</span></Link></li>
     ))}</ul>;
@@ -35,7 +38,7 @@ export function CardResults({ item }: { item: GoalItem | TodoItem }) {
       <h3 class="box-head wrap-line" id={`results-${run.run}`}>{heading}</h3>
       {files}
     </div>;
-  })}</Box>;
+  })}</Box>}</>;
 }
 
 export function ResultScreen({ run, path }: { run: string; path: string }) {
