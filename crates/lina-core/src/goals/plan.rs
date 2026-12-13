@@ -53,6 +53,9 @@ pub struct Needs {
     pub steady: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub fast_link: bool,
+    /// The person asked to look at this task's web result while its run runs (docs/core/preview.md).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub preview: bool,
 }
 
 impl Needs {
@@ -63,6 +66,7 @@ impl Needs {
         permissions: Vec::new(),
         steady: false,
         fast_link: false,
+        preview: false,
     };
 
     pub fn is_empty(&self) -> bool {
@@ -87,6 +91,8 @@ impl Needs {
             permissions,
             steady: self.steady || other.steady,
             fast_link: self.fast_link || other.fast_link,
+            // Only the task's own needs ask for a preview: a tool or a skill never turns it on.
+            preview: self.preview,
         })
     }
 

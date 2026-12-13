@@ -12,7 +12,7 @@ const side = (page: Page) => byId(page, "side-panel");
 const chat = (page: Page) => byId(page, "agent-talk");
 const goalCard = (page: Page, id: string) => page.locator(`[data-testid=item-card][data-item="${id}"]`);
 const navLink = (page: Page, index: number) => byId(page, `nav-talk-${index}`).getByRole("link");
-const openG7 = (page: Page) => goalCard(page, "G7").getByRole("button", { name: "가족 사진첩 정리" }).click();
+const openG7 = (page: Page) => goalCard(page, "G7").getByRole("button", { name: "가족 사진첩 정리", exact: true }).click();
 const scrollerSel = (phone: boolean) => (phone ? ".phone-main" : ".agent-talk-turns");
 const sideId = (page: Page, id: string) => side(page).getByTestId(id);
 const openList = (page: Page) => page.goto(`${LIST}#/talk`);

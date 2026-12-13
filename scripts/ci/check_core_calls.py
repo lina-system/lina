@@ -35,6 +35,8 @@ ALLOWED = {
         "the comparing model gets the same request once more when its reply is not the JSON object asked for",
     ("crates/lina-core/src/memory/refine/extract.rs", "attempts"):
         "the extract refiner sends the same request again when the reply is not the line it asked for",
+    ("crates/lina-core/src/grade.rs", "review"):
+        "the blind reviewer gets the same request once more when its reply is not the JSON object asked for",
 }
 
 
