@@ -2019,3 +2019,178 @@ async fn confirming_a_pre_upgrade_external_fact_publishes_and_reverts_only_that_
         assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&redo));
     }
 }
+
+#[tokio::test]
+async fn losing_confirmation_blocks_restoring_a_contested_snapshot_and_summary() {
+    let db = db_init("brain_contested_lost_confirm", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    batch!(c, "SELECT memory.person_page('owner', false);
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+            ('a:ext', 'messages', 'a', 'user', 'outside', 'agent', 'External rumor', 'e', now()),
+            ('a:rival', 'agent', 'a', 'user', 'owner', 'agent', 'Owner rival', 'r', now()),
+            ('a:confirm', 'agent', 'a', 'user', 'owner', 'agent', 'Owner confirms rumor', 'c', now());");
+    let ext_id: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (page_slug, at, grade, text)
+            VALUES ('person:owner', current_date, 'external', 'Confirmed external rumor')
+            RETURNING line_id"
+    );
+    let rival_id: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (page_slug, at, grade, text)
+            VALUES ('person:owner', current_date, 'agent', 'Rival agent claim')
+            RETURNING line_id"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id)
+            SELECT $1, message_id FROM talk.messages WHERE uid = 'a:ext'",
+        ext_id
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id)
+            SELECT $1, message_id FROM talk.messages WHERE uid = 'a:rival'",
+        rival_id
+    );
+    ex!(
+        c,
+        "UPDATE memory.lines SET state = 'contested',
+            contested_with = CASE WHEN line_id = $1 THEN $2 ELSE $1 END
+            WHERE line_id IN ($1, $2)",
+        ext_id,
+        rival_id
+    );
+    let confirm_msg: i64 = q1!(
+        c,
+        "SELECT message_id FROM talk.messages WHERE uid = 'a:confirm'"
+    );
+    let root = tmp_dir("brain-contested-lost-confirm");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.confirm_line($1, $2)", &[&ext_id, &confirm_msg]).await?;
+        tx.execute("SELECT memory.set_compiled('person:owner', 'Summary citing confirmed rumor')", &[]).await?;
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let first_pub = forge.head(BRAIN).await.unwrap().unwrap();
+
+    ex!(
+        c,
+        "DELETE FROM talk.messages WHERE message_id = $1",
+        confirm_msg
+    );
+    pages::sync(&s, &forge).await.unwrap();
+    let cleared_pub = forge.head(BRAIN).await.unwrap().unwrap();
+    assert_ne!(cleared_pub, first_pub);
+    let summary: String = q1!(
+        c,
+        "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+    );
+    assert!(summary.is_empty());
+
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    pages::sync(&s, &forge).await.unwrap();
+    let summary: String = q1!(
+        c,
+        "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+    );
+    assert!(summary.is_empty());
+}
+
+#[tokio::test]
+async fn clearing_a_pre_upgrade_summary_after_publishing_a_new_fact_is_independently_revertable() {
+    let (db, c) = crate::migrate::store_below("0274").await;
+    batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
+        SELECT memory.person_page('owner', false);
+        UPDATE memory.pages SET compiled_truth = 'Existing pre-upgrade summary'
+            WHERE slug = 'person:owner';
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+            ('a:new', 'agent', 'a', 'user', 'owner', 'agent', 'New post-upgrade fact', 'n', now());");
+    db.migrate("lina");
+    let s = Store::connect(&db.app_dsn("lina"), 1).await.unwrap();
+    let root = tmp_dir("brain-upgrade-clear-summary-after-fact");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(forge.head(BRAIN).await.unwrap(), None);
+
+    let new_fact: i64 = sc! { &s, "a", |tx| {
+        let id: i64 = tx
+            .query_one(
+                "SELECT memory.add_line('person:owner', NULL, current_date, 'New fact after upgrade', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:new'))",
+                &[],
+            )
+            .await?
+            .get(0);
+        Ok(id)
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let first_pub = forge.head(BRAIN).await.unwrap().unwrap();
+    let files = forge.files(BRAIN, &first_pub, ".md").await.unwrap();
+    let body = String::from_utf8_lossy(&files[0].1);
+    assert!(body.contains("New fact after upgrade"));
+    assert!(!body.contains("Existing pre-upgrade summary"));
+
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.set_compiled('person:owner', '')", &[]).await?;
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let second_pub = forge.head(BRAIN).await.unwrap().unwrap();
+    assert_ne!(second_pub, first_pub);
+    let summary: String = q1!(
+        c,
+        "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+    );
+    assert!(summary.is_empty());
+
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let undo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        let summary: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert_eq!(summary, "Existing pre-upgrade summary");
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current'",
+                new_fact
+            ),
+            1
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let redo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        let summary: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert!(summary.is_empty());
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current'",
+                new_fact
+            ),
+            1
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&redo));
+    }
+}

@@ -345,6 +345,8 @@ BEGIN
                                     AND NOT tail.line_id = ANY(target.lines || target.contested_left || target.contested_right))))))
                 AND (NOT (a.in_file OR a.grade = 'owner') OR a.state IN ('current', 'contested'))
                 AND (NOT (b.in_file OR b.grade = 'owner') OR b.state IN ('current', 'contested'))
+                AND (a.grade <> 'external' OR a.confirmed)
+                AND (b.grade <> 'external' OR b.confirmed)
                 AND NOT memory.shared_line_forgotten(a.line_id) AND NOT memory.shared_line_forgotten(b.line_id)
                 AND (a.in_file OR EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = a.line_id)
                     OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = a.line_id))

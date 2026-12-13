@@ -164,6 +164,9 @@ pub(super) async fn publish(
         if !hidden.is_empty() {
             writeln!(body, "<!-- withdrawn: {} -->", hidden.join(", ")).unwrap();
         }
+        if summary_cleared {
+            writeln!(body, "<!-- summary: cleared -->").unwrap();
+        }
         let version = digest(body.as_bytes());
         // A restart between the Git write and its acknowledgement must recognize the file.
         let ready = store
