@@ -67,7 +67,7 @@ export const agentFinalItems = (agent: string) => AGENT_FINAL + agent;
 export const agentFinalOf = (id: string) => id.startsWith(AGENT_FINAL) ? id.slice(AGENT_FINAL.length) : null;
 export const automationPath = (agent: string, id: string, action: AutomationAction) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/automations/${encodeURIComponent(id)}/${action}`;
 export const noticeReadPath = (id: string) => `${BOARD_BASE}/notices/${encodeURIComponent(id)}/read`, noticesBefore = (id: string) => `before:${id}`;
-export const answerPath = (id: string) => itemAction(id, "answer"), reopenPath = (id: string) => itemAction(id, "reopen"), titlePath = (id: string) => itemAction(id, "title");
+export const answerPath = (id: string) => itemAction(id, "answer"), reopenPath = (id: string) => itemAction(id, "reopen"), takeOverPath = (id: string) => itemAction(id, "take-over"), handBackPath = (id: string) => itemAction(id, "hand-back"), titlePath = (id: string) => itemAction(id, "title");
 export type EventsTicket = { ticket: string; expires_in: number };
 export type TalkRequest = JsonBody<TalkPaths["/goals/items/{item_id}/talk"]["post"]>;
 export type ClientName = Talk["parameters"]["Client"];

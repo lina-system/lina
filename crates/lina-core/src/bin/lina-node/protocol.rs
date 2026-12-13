@@ -72,6 +72,15 @@ pub struct Given {
     pub secrets: Vec<Handed>,
     #[serde(default)]
     pub gpu: Option<u32>,
+    /// The branch the run works on, `lina/<task id>` when the core names none (lina#600).
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// The branch was the person's: the run starts only from it on origin, as the person pushed it.
+    #[serde(default)]
+    pub branch_pushed: bool,
+    /// The commit the person handed their branch back at: the run starts only when origin's branch is there.
+    #[serde(default)]
+    pub branch_at: Option<String>,
     /// The task asked for a preview of its web result (docs/core/preview.md).
     #[serde(default)]
     pub preview: bool,
@@ -298,6 +307,21 @@ impl Core {
         });
         check_status(req, true).await?;
         Ok(())
+    }
+
+    /// Whether the run may push `pushing` to its branch now; `head` is the commit origin's branch was at last
+    /// (lina#600).
+    pub async fn may_push(
+        &self,
+        held: Held,
+        head: Option<&str>,
+        pushing: Option<&str>,
+    ) -> Result<bool, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/push", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim": held.claim, "head": head, "pushing": pushing}));
+        Ok(check_status(req, true).await?.status().is_success())
     }
 
     pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {

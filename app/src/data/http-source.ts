@@ -1,6 +1,6 @@
 import {
   agentPath, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
-  noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, reportImagePath,
+  noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, takeOverPath, handBackPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, titlePath,
   type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
   type Items, type NewItem, type NewTitle, type NodeInvite, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest,
@@ -182,6 +182,8 @@ export class HttpSource implements Source {
   addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body, { client: true });
   answer = (id: string, body: Answer) => this.post<Items>(answerPath(id), body, { client: true });
   reopen = (id: string) => this.post<Item>(reopenPath(id), {});
+  takeOver = (id: string) => this.post<Item>(takeOverPath(id), {});
+  handBack = (id: string, head: string) => this.post<Item>(handBackPath(id), { head });
   changeAutomation = (agent: string, id: string, action: AutomationAction) => this.post<Automation>(automationPath(agent, id, action), undefined);
   rename = (id: string, body: NewTitle) => this.post<Item>(titlePath(id), body, { client: true });
   markNoticeRead = (id: string) => this.post<Notice>(noticeReadPath(id), undefined);

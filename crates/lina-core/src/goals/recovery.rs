@@ -86,6 +86,8 @@ pub enum ReportCause {
     Authentication,
     Permission,
     MissingBinary,
+    /// The run of a hand-back did not find the person's branch on origin at the commit they handed it back at (lina#600).
+    NotHanded,
 }
 
 impl ReportCause {
@@ -97,6 +99,7 @@ impl ReportCause {
             Self::Authentication => "authentication",
             Self::Permission => "permission denied",
             Self::MissingBinary => "executable not found",
+            Self::NotHanded => "not_handed",
         }
     }
 }
