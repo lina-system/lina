@@ -68,8 +68,12 @@ fn by_wake(req: &Request) -> &'static str {
 }
 
 /// The person's words on the goal, with the client's id and the id of the message they try again.
+/// `after_this` waits for a goal wake that is already running. Steering the words into that wake
+/// can drain the engine's queue while its prompt is still starting, and the prompt then fails
+/// because the agent is busy.
 async fn say(core: &Core, goal: GoalId, words: &str, id: Uuid, retry_of: Option<Uuid>) {
-    let mut body = json!({"parts": [{"type": "text", "text": words}], "id": id});
+    let mut body =
+        json!({"parts": [{"type": "text", "text": words}], "id": id, "after_this": true});
     if let Some(earlier) = retry_of {
         body["retry_of"] = json!(earlier);
     }
@@ -283,7 +287,6 @@ async fn a_retry_that_repeats_an_entry_answered_during_it_holds_its_new_task_unt
     );
     let drop = json!({"drop": [{"task": 1, "why": REFUSED}, {"task": 2, "why": REFUSED}]});
     let (dropping, answer_gate) = held("plan", drop);
-    // The asking turn ends on its own words after the plan, so its engine is idle before the retry prompts.
     let mut replies = vec![
         ("ask", call("plan", first)),
         ("ask", text("The person decides the deposit.")),
@@ -325,7 +328,12 @@ async fn a_retry_that_repeats_an_entry_answered_during_it_holds_its_new_task_unt
     retry_gate.send(()).unwrap();
     let (status, stream) = retry.await.unwrap();
     assert_eq!(status, 200, "{stream}");
-    wait_settled(&s, conv).await;
+    // The answer turn is still held, so the conversation is not settled. Wait for the retry's task only.
+    let saved = "SELECT count(*) FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    until("the retry saved no task", async || {
+        q1::<i64>(&s, saved, &[&goal.0, &SHIP]).await == 1
+    })
+    .await;
 
     let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
     let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
