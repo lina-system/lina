@@ -202,6 +202,15 @@ test('the page is the text a browser shows: quoted attributes, comments and CDAT
   assert.equal(await found('<p>&Delta; and &delta;</p>', '\u03b4 and \u03b4', '\u03b4'), false);
 });
 
+test('one letter written two ways matches, but a superscript or subscript digit is not a plain digit', async () => {
+  const page = (body) => async () => ({ outcome: 'read', type: 'text/plain', body });
+  const claim = (quote, value) => ({ sources: [source('report', '/notes.txt')], claims: [{ id: 'c', evidence: [{ source: 'report', quote, value }] }] });
+  assert.equal((await run(claim('Population was 106 people.', '106'), page('Population was 10\u2076 people.'))).code, 1);
+  assert.equal((await run(claim('Water use was H2O 3 units.', 'H2O'), page('Water use was H\u2082O 3 units.'))).code, 1);
+  assert.equal((await run(claim('Caf\u00e9 sales were 40 units.', '40 units'), page('Cafe\u0301 sales were 40 units.'))).code, 0);
+  assert.equal((await run(claim('Cafe\u0301 sales were 40 units.', '40 units'), page('Caf\u00e9 sales were 40 units.'))).code, 0);
+});
+
 test('a source that does not open fails the claims resting on it', async () => {
   PAGES[`${SITE}/down`] = { status: 'down' };
   const { code, out } = await run({

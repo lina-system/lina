@@ -46,7 +46,8 @@ const ENTITIES = new Map([
   return [name, String.fromCodePoint(parseInt(hex, 16))];
 }));
 
-const normalize = (text) => text.normalize('NFKC').replace(/\s+/g, ' ').trim();
+// NFC, not NFKC: one letter written two ways matches, but a superscript 6 is never the digit 6.
+const normalize = (text) => text.normalize('NFC').replace(/\s+/g, ' ').trim();
 
 function validDate(text) {
   if (typeof text !== 'string') return false;
