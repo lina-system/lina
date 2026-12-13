@@ -138,6 +138,40 @@ async fn reverting_two_replacements_in_one_commit_restores_the_first_fact() {
 }
 
 #[tokio::test]
+async fn a_forgotten_source_leaves_its_line_out_and_later_facts_still_publish() {
+    let db = db_init("brain_forgotten", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let forge = repository(&tmp_dir("brain-forgotten"));
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+        ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Initial choice', 'x', now()),
+        ('a:fresh', 'agent', 'a', 'user', 'owner', 'agent', 'Later choice', 'y', now())");
+    refine(&s, "Apricots in May", "Spring").await;
+    pages::sync(&s, &forge).await.unwrap();
+    ex!(
+        c,
+        "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'a:source'"
+    );
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.add_line(memory.person_page('owner', false), NULL, current_date, 'Blueberries in June', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:fresh'))", &[]).await?;
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let head = forge.head(BRAIN).await.unwrap().unwrap();
+    let files = forge.files(BRAIN, &head, ".md").await.unwrap();
+    assert_eq!(files.len(), 1);
+    let body = std::str::from_utf8(&files[0].1).unwrap();
+    assert!(body.contains("Blueberries in June"));
+    assert!(!body.contains("Apricots"));
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(forge.head(BRAIN).await.unwrap(), Some(head));
+    assert_eq!(
+        cnt!(c, "memory.refinement_heads WHERE saved = generation"),
+        1
+    );
+}
+
+#[tokio::test]
 async fn reverting_a_refinement_restores_search_and_compiled_truth_without_touching_owner_text() {
     let db = db_init("brain_history", &["a"]);
     let c = owner(&db).await;

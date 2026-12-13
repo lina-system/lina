@@ -20,6 +20,8 @@ const PENDING: &str = "SELECT h.page_id, h.generation, h.digest, p.title,
     LEFT JOIN memory.lines l ON l.page_slug = p.slug AND l.line_id = ANY(h.tracked)
         AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner' AND l.state = 'current'
         AND (l.grade <> 'external' OR l.confirmed)
+        AND NOT EXISTS (SELECT FROM memory.line_sources s JOIN talk.messages m USING (message_id)
+                        WHERE s.line_id = l.line_id AND m.forgotten_at IS NOT NULL)
     WHERE h.saved <> h.generation AND p.agent_id = '*'
     GROUP BY h.page_id, p.slug";
 const ACCEPT: &str = "SELECT memory.accept_refinement($1, $2)";
