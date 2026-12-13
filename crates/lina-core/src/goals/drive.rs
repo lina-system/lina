@@ -595,10 +595,6 @@ impl Sentence<'_> {
             ),
             None => self.instruction.to_owned(),
         };
-        let messages = [model::Message::User {
-            content: self.content,
-            parts: Vec::new(),
-        }];
         let conv = self.id.to_string();
         let req = model::Request {
             purpose: model::Purpose::Sentence { agent: self.agent },
@@ -606,7 +602,7 @@ impl Sentence<'_> {
             effort: &effort,
             conversation: &conv,
             system: &system,
-            messages: &messages,
+            input: &self.content,
         };
         let text = services
             .model
