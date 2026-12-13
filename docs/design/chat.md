@@ -69,7 +69,7 @@ All spacing is on an 8 px scale.
 - A goal's card in the agent's chat has `인용`. Pressed, the next message from the same composer goes to that goal
   (`POST /goals/items/{id}/talk`), once; pressed again, it no longer does. Only an open goal's card in the thread has
   it: not a question or approval card, not the docked card, not a card in a list, the feed or a detail, and the goal's
-  detail has no button for it. A message not answered is sent again under the same id, so the goal takes it once: a row right above the text field says `보낼 곳` and the goal's name, with a
+  detail has no button for it. A message not answered is sent again under the same id, so the goal takes it once, and it keeps its line and its resend when the chat is left for another agent and opened again; the same words sent twice are two messages. A row right above the text field says `보낼 곳` and the goal's name, with a
   mark that takes it back. While it is set it takes the progress row's place, so the composer names one goal only;
   the progress row comes back once it is sent or taken back, and the panel button still opens the activity. Nothing else points the composer at a goal: not the progress row, not a new question, not
   the goal open in the panel, not a source quoted into the composer (that quote stays apart from the target). Sent, cleared, or on leaving the agent's chat, the composer writes to the agent again; a

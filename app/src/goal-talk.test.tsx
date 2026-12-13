@@ -126,6 +126,56 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(talk.queryByTestId("talk-target")).toBeNull();
   });
 
+  test("the same words sent to a goal twice are two messages: the second, not delivered, keeps its line and its resend", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk");
+    const { talk } = await chat(source);
+    const words = "릴리스 날짜도 적어 주세요";
+    const mine = () => talk.getAllByTestId("talk-mine").filter((each) => each.textContent?.includes(words));
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, words);
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mine()).toHaveLength(1));
+    await act(async () => {});
+
+    item.mockResolvedValueOnce({ ok: false, status: 0, code: null });
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, words);
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(2));
+    await talk.findByTestId("talk-unsent");
+    await waitFor(() => expect(mine()).toHaveLength(2));
+    expect(item.mock.calls[1][1].id).not.toBe(item.mock.calls[0][1].id);
+
+    fireEvent.click(await talk.findByTestId("talk-resend"));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(3));
+    expect(item.mock.calls.map(([goal]) => goal)).toEqual(["G1", "G1", "G1"]);
+    expect(item.mock.calls[2][1].id).toBe(item.mock.calls[1][1].id);
+    await waitFor(() => expect(talk.queryByTestId("talk-unsent")).toBeNull());
+    expect(mine()).toHaveLength(2);
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  test("a goal send that did not reach the core keeps its line and its resend when the chat is left for another agent and opened again", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
+    const { talk } = await chat(source);
+    const words = "표지 사진은 나중에 바꿀게요";
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, words);
+    await talk.findByTestId("talk-resend");
+
+    await act(async () => navigate({ name: "talk", id: "ag-2" }));
+    await act(async () => navigate({ name: "talk", id: "ag-1" }));
+    const back = within(await waitFor(() => screen.getByTestId("agent-talk")));
+    fireEvent.click(await back.findByTestId("talk-resend"));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(2));
+    expect(item.mock.calls.map(([goal]) => goal)).toEqual(["G1", "G1"]);
+    expect(item.mock.calls[1][1].id).toBe(item.mock.calls[0][1].id);
+    await waitFor(() => expect(back.queryByTestId("talk-unsent")).toBeNull());
+    expect(back.getAllByTestId("talk-mine").filter((each) => each.textContent?.includes(words))).toHaveLength(1);
+    expect(agent).not.toHaveBeenCalled();
+  });
+
   test("the message stays in the chat as the person's line with the goal's name, which opens the goal; the goal's reply stays there", async () => {
     const source = new SyntheticSource({ todoList: true });
     const { view, talk } = await chat(source);

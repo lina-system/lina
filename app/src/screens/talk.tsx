@@ -496,7 +496,7 @@ export interface Sent {
   request?: TalkRequest;
 }
 interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(error: string, message: string, attached: Attached): void; }
-interface Outbox { readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: { readonly line: string; readonly message: string; readonly attached: Attached } | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; }
+interface Outbox { readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: { readonly line: string; readonly message: string; readonly attached: Attached } | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
@@ -522,7 +522,7 @@ function outbox(source: Source, agent: string): Outbox {
   let box = agents.get(agent);
   if (!box) {
     const turns = keptSteers(agent).map((s): Sent => ({ key: `t${++sentKeys}`, message: s.message, bubbles: [], state: "done", id: s.id, after: null, prior: null, base: null, from: null, at: s.at, replyAt: s.at, told: true, restored: true }));
-    agents.set(agent, (box = { turns, window: null, known: null, last: null, started: 0, applied: 0, refusal: null, hasHeld: false, historyGoing: false, revision: 0 }));
+    agents.set(agent, (box = { turns, window: null, known: null, last: null, started: 0, applied: 0, refusal: null, hasHeld: false, historyGoing: false, revision: 0, goalSends: [] }));
   }
   return box;
 }
@@ -785,8 +785,10 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null), [flight, setFlight] = useState(NO_FLIGHT);
   const [historyError, setHistoryError] = useState(false), [loaded, setLoaded] = useState(false);
   const [text, setText] = useState(""), [attached, setAttached] = useState<Attached>(NO_ATTACHED), [afterThis, setAfterThis] = useState(false), [error, setError] = useState<string | null>(null), [, redraw] = useState(0);
-  // A message to one goal (lina#793): drawn here until the history holds it, its reply kept in the goal.
-  const target = useTalkTarget(store, agent), goalSends = useRef<readonly GoalSend[]>([]);
+  // A message to one goal (lina#793): kept in the agent's outbox until the history holds it, so a send that did not
+  // reach the core keeps its line and its resend when the chat is left and opened again. Its reply stays in the goal.
+  const target = useTalkTarget(store, agent), goalBox = outbox(store.source, agent);
+  const redrawGoals = () => { redraw((c) => c + 1); outbox(store.source, agent).window?.redraw(); };
   useEffect(() => () => setTalkTarget(store, agent, null), [agent, store]);
   // Quoting a goal's card is the one way to point the next message at it (lina#800); quoting it again takes it back.
   const quoteGoal = (goal: string) => {
@@ -861,24 +863,24 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
     let result = await store.source.talk(sent.goal, sent.request);
     if (!result.ok && result.code === "id_in_use") result = await store.source.talk(sent.goal, (sent.request = { ...sent.request, id: newMessageId() }));
     if (!result.ok) {
-      if (result.status === 0) { sent.state = "unsent"; redraw((c) => c + 1); return; }
+      if (result.status === 0) { sent.state = "unsent"; redrawGoals(); return; }
       // Refused, nothing reached the goal: the words and their target come back to an empty field, never to the agent.
-      goalSends.current = goalSends.current.filter((each) => each !== sent);
+      goalBox.goalSends = goalBox.goalSends.filter((each) => each !== sent);
       setError(talkError(result));
       if (!typed.current.trim() && !hasAttached(held.current)) { setText(sent.message); setAttached(sent.attached); setTalkTarget(store, agent, { kind: "goal", id: sent.goal }); }
-      redraw((c) => c + 1); return;
+      redrawGoals(); return;
     }
-    sent.state = "sent"; redraw((c) => c + 1);
+    sent.state = "sent"; redrawGoals();
     try { for await (const _event of result.events) { /* The goal's session answers in the goal, not here. */ } }
     catch (reason) { console.warn("goal talk stream ended early", reason); }
     void read(false);
   };
   const sendToGoal = (to: TalkTarget) => {
     const message = text.trim(), sentAttached = attached;
-    if ((!message && !hasAttached(sentAttached)) || goalSends.current.some((each) => each.state === "sending")) return;
+    if ((!message && !hasAttached(sentAttached)) || goalBox.goalSends.some((each) => each.state === "sending")) return;
     showComplete(); setError(null); setText(""); setAttached(NO_ATTACHED); setAfterThis(false); setTalkTarget(store, agent, null);
     const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId() }, state: "sending", at: Date.now() / 1000 };
-    goalSends.current = [...goalSends.current, sent];
+    goalBox.goalSends = [...goalBox.goalSends, sent];
     redraw((c) => c + 1);
     return deliverToGoal(sent);
   };
@@ -893,7 +895,7 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
     return deliver(store.source, agent, boxNow, turn, request);
   };
   const resend = (key: string) => {
-    const toGoal = goalSends.current.find((each) => each.key === key && each.state === "unsent");
+    const toGoal = goalBox.goalSends.find((each) => each.key === key && each.state === "unsent");
     if (toGoal) { toGoal.state = "sending"; setError(null); redraw((c) => c + 1); void deliverToGoal(toGoal); return; }
     const turn = box.turns.find((t) => t.state === "unsent" && mineKey(t) === key);
     if (!turn?.request || posting) return;
@@ -908,8 +910,9 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   if (pacing.current?.agent !== agent) { const openedPace = flush(queue, { shown: new Set(), at: now }, now); pacing.current = { agent, atOpen: openedPace.shown, paced: openedPace, queue }; }
   const step = pace(queue, pacing.current.paced, now);
   pacing.current = { ...pacing.current, paced: step.paced, queue };
-  goalSends.current = goalSends.current.filter((each) => !kept.some((line) => line.mine && line.ref?.kind === "item" && line.ref.id === each.goal && (line.id === sentMessageId(agent, each.request.id ?? "") || line.text === each.message)));
-  const shown = [...pacedLines(all, queue, step.paced.shown, pacing.current.atOpen), ...goalSends.current.map(goalLine)], newest = shown.filter((l) => l.text && !l.asked).at(-1);
+  // Only the id the send carries confirms it: two sends of the same words are two messages.
+  goalBox.goalSends = goalBox.goalSends.filter((each) => !kept.some((line) => line.mine && line.ref?.kind === "item" && line.ref.id === each.goal && line.id === sentMessageId(agent, each.request.id ?? "")));
+  const shown = [...pacedLines(all, queue, step.paced.shown, pacing.current.atOpen), ...goalBox.goalSends.map(goalLine)], newest = shown.filter((l) => l.text && !l.asked).at(-1);
   const newestLine = newest ? (newest.mine ? firstLine(newest.text) : plainLine(referencesAsSummaries(newest.text))) : "";
   useLayoutEffect(() => { if (newestLine || loaded) keepLastLine(store.source, agent, newestLine, true); }, [agent, loaded, newestLine]);
   useEffect(() => { if (step.wake === null) return; const t = window.setTimeout(() => redraw((c) => c + 1), step.wake - Date.now()); return () => window.clearTimeout(t); }, [step.wake]);
