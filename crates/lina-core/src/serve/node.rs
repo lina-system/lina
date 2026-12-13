@@ -18,9 +18,10 @@ use uuid::Uuid;
 use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
 use super::{App, AppState, JsonRes, Refusal, Res, hex, mint};
 use crate::artifacts::{self, KeepError};
+use crate::goals::recovery::ReportCause as Cause;
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
-use crate::goals::run_skills::{self, Folder, Skills};
+use crate::goals::run_skills::{Folder, Skills};
 use crate::goals::{self, AfterRow, Claim, Claimed, End, RunId, guidance, verify};
 use crate::large_files::Pointer;
 use crate::nodes::{self, MachineId};
@@ -117,27 +118,6 @@ struct Handed {
     value: String,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Cause {
-    Exit,
-    Timeout,
-    Stopped,
-    /// The person's branch was not on origin at the commit they handed it back at (lina#600).
-    NotHanded,
-}
-
-impl Cause {
-    fn as_str(self) -> &'static str {
-        match self {
-            Cause::Exit => "exit",
-            Cause::Timeout => "timeout",
-            Cause::Stopped => "stopped",
-            Cause::NotHanded => "not_handed",
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct Report {
     claim: Uuid,
@@ -179,13 +159,7 @@ async fn agent_role(tx: &Transaction<'_>, run: Uuid) -> Result<String, StoreErro
     let agent: String = tx.query_one(AGENT, &[&run]).await?.get(0);
     tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
         .await?;
-    let role: String = tx
-        .query_one(
-            "SELECT role FROM world.agents WHERE agent_id = $1",
-            &[&agent],
-        )
-        .await?
-        .get(0);
+    let role = crate::world::agent::current_role(tx).await?;
     tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
         .await?;
     Ok(role)
@@ -205,10 +179,7 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
         .filter(|run| run.needs.skills.as_deref() != Some(folder.version.as_str()))
     {
         let role = agent_role(tx, run.run.0).await?;
-        let joined = folder
-            .gather(&run.skills, |_, text| skills::role_may_start(text, &role))
-            .map_err(|error| error.to_string())
-            .and_then(|given| run_skills::join(&run.needs.own, run.tool.as_deref(), &given));
+        let joined = folder.requirements(&run.skills, &role, &run.needs.own, run.tool.as_deref());
         match joined {
             Ok(needs) => goals::task_needs_set(tx, run.task, &needs).await?,
             Err(refusal) => {
@@ -477,6 +448,12 @@ async fn read_after(
 }
 
 fn recorded_cause(kind: &str, report: &Report) -> String {
+    if matches!(
+        report.cause,
+        Cause::Authentication | Cause::Permission | Cause::MissingBinary
+    ) {
+        return report.cause.as_str().to_owned();
+    }
     let readable = report
         .result
         .as_deref()
@@ -657,6 +634,7 @@ async fn end(
     Path(run): Path<Uuid>,
     Json(report): Json<Report>,
 ) -> Res<StatusCode> {
+    let limit = report.limit_until.filter(|_| report.cause == Cause::Exit);
     let ended = app
         .shared(async |tx| {
             let (run, claim) = (RunId(run), Claim(report.claim));
@@ -670,7 +648,7 @@ async fn end(
             if matches!(report.cause, Cause::NotHanded) {
                 return goals::run_not_handed(tx, run, claim).await;
             }
-            if let Some(until) = report.limit_until {
+            if let Some(until) = limit {
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
                 return goals::run_waits(tx, run, claim, until, "usage limit").await;
             }
@@ -692,10 +670,7 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    if report.limit_until.is_some()
-        || report.leak.is_some()
-        || matches!(report.cause, Cause::NotHanded)
-    {
+    if limit.is_some() || report.leak.is_some() || matches!(report.cause, Cause::NotHanded) {
         return Ok(StatusCode::NO_CONTENT);
     }
     let store = app.services.store.clone();

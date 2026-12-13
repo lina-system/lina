@@ -108,14 +108,7 @@ pub struct Leak {
     pub file: String,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Cause {
-    Exit,
-    Timeout,
-    /// The person's branch was not on origin at the commit they handed it back at (lina#600).
-    NotHanded,
-}
+pub use lina_core::goals::recovery::ReportCause as Cause;
 
 #[derive(Serialize)]
 pub struct Report {

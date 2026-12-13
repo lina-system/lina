@@ -26,6 +26,7 @@ pub mod node_tools;
 mod plan;
 mod pull_request;
 mod read;
+pub mod recovery;
 mod run;
 pub mod run_after;
 pub mod run_result;
@@ -37,6 +38,7 @@ pub mod verify;
 
 pub(crate) use goal::goal_link;
 pub(crate) use read::no_node;
+pub(crate) use run::Admission;
 
 use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, ToSql};

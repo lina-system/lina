@@ -236,10 +236,21 @@ impl Ctx {
 
     /// Queues one run of the task and ends it on `head`, so it waits for its check.
     async fn run_ended(&self, task: TaskId, head: &str, result: Option<&str>) -> RunId {
+        self.run_ended_with_brief(task, head, result, "change")
+            .await
+    }
+
+    async fn run_ended_with_brief(
+        &self,
+        task: TaskId,
+        head: &str,
+        result: Option<&str>,
+        brief: &str,
+    ) -> RunId {
         let machine = self.machine;
         self.shared(async |tx| {
             let new = NewRun {
-                brief: "change",
+                brief,
                 started_by: StartedBy::Plan,
                 tool: None,
             };
@@ -429,7 +440,9 @@ async fn a_conflicting_branch_is_rejected_and_its_fixed_retry_keeps_the_old_resu
 
     let fixed_on = c.main_tip();
     let head_two = c.push_branch(&fixed_on, &branch, "b.txt", "fixed\n");
-    let second = c.run_ended(task, &head_two, Some(RESULT)).await;
+    let second = c
+        .run_ended_with_brief(task, &head_two, Some(RESULT), "Fix the conflict with main.")
+        .await;
     c.drive().await;
 
     let seen = c.seen(second).await;
@@ -506,7 +519,14 @@ async fn two_runs_that_end_on_one_commit_keep_their_results_apart() {
             &format!("{start}:refs/heads/main"),
         ],
     );
-    let second = c.run_ended(task, &head, Some(RESULT)).await;
+    let second = c
+        .run_ended_with_brief(
+            task,
+            &head,
+            Some(RESULT),
+            "Recheck the same commit against the updated main branch.",
+        )
+        .await;
     c.drive().await;
 
     let (one, two) = (c.seen(first).await, c.seen(second).await);
@@ -802,7 +822,14 @@ async fn a_second_branch_of_one_task_opens_a_second_pull_request_and_leaves_the_
     let before = c.pull_request(&link).await;
 
     let other_head = c.push_branch("origin/main", "lina/later", "c.txt", "three\n");
-    let second = c.run_ended(task, &other_head, Some(RESULT)).await;
+    let second = c
+        .run_ended_with_brief(
+            task,
+            &other_head,
+            Some(RESULT),
+            "Push the change on a new branch.",
+        )
+        .await;
     let opened = Opened {
         repo: "album",
         branch: "lina/later",

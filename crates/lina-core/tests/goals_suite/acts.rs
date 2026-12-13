@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::support::Database;
-use crate::{db_init, new_task, new_todo, open_goal, open_todo, plan, queue, store};
+use crate::{db_init, new_task, new_todo, open_goal, open_todo, plan, queue_with_brief, store};
 
 const LEASE: Duration = Duration::from_secs(600);
 const HOLD: Duration = Duration::from_secs(1800);
@@ -60,9 +60,13 @@ impl Ledger {
     }
 
     async fn run(&self, task: TaskId) -> Claimed {
+        self.run_with_brief(task, "go").await
+    }
+
+    async fn run_with_brief(&self, task: TaskId, brief: &str) -> Claimed {
         let tool: String =
             q1! { &self.s, "SELECT tool FROM goals.tasks WHERE task_id = $1", task.0 };
-        queue(&self.s, task, Some(&tool))
+        queue_with_brief(&self.s, task, Some(&tool), brief)
             .await
             .expect("the task takes a run");
         let run = sh! { &self.s, |tx| goals::run_claim(tx, self.node, &[tool], &[], LEASE).await };
@@ -178,7 +182,9 @@ async fn a_later_run_does_not_do_again_what_an_earlier_run_reported_done() {
     l.finish(&first).await;
 
     let again = json!({"body": {"text": "What does one chair cost?", "subject": "Prices"}, "to": "vendors@example.com"});
-    let second = l.run(task).await;
+    let second = l
+        .run_with_brief(task, "Check the sent mail for a message ID.")
+        .await;
     let done = Begun::Done {
         result: Some("sent, message id 81".to_owned()),
     };
