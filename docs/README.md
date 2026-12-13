@@ -8,13 +8,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 - **Primary:** [docs/core/goals.md](core/goals.md), [docs/core/pages.md](core/pages.md), [docs/core/storage.md](core/storage.md), [docs/core/views.md](core/views.md)
 - **Supplementary:** [docs/core/channels.md](core/channels.md), [docs/api/goals.yaml](api/goals.yaml), [docs/api/platform.yaml](api/platform.yaml)
-- Product loop across goals, Desk, Brain, Forge, automations, external channel ingestion, and proactive notices.
-
-## Scenarios
-
-- **Primary:** [library/README.md](../library/README.md#scenario-review)
-- **Supplementary:** [Two-axis routing](core/talk.md#two-axis-request-routing-and-kind-labels), [permissions](core/permissions.md)
-- Official definitions, personal combinations, and service evidence for each supported step.
+- Product loop across goals, Desk, Brain, Forge, automations, external channel ingestion, proactive notices, feed, and world timeline.
 
 ## Client-core UX contract
 
@@ -72,8 +66,8 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 ## Built-in library
 
 - **Primary:** [library/README.md](../library/README.md)
-- **Supplementary:** [library/base/how-lina-works.md](../library/base/how-lina-works.md), [library/base/talking-to-the-person.md](../library/base/talking-to-the-person.md), [library/base/cards-and-questions.md](../library/base/cards-and-questions.md)
-- Certified built-in assets across four layers: base rules, composable playbooks, work kits, and official scenarios.
+- **Supplementary:** [library/base/how-lina-works.md](../library/base/how-lina-works.md), [library/base/talking-to-the-person.md](../library/base/talking-to-the-person.md), [library/base/cards-and-questions.md](../library/base/cards-and-questions.md), [Two-axis routing](core/talk.md#two-axis-request-routing-and-kind-labels), [permissions](core/permissions.md)
+- Certified built-in assets across four layers: base rules, composable playbooks, work kits, and official scenarios ([scenario review](../library/README.md#scenario-review)).
 
 ## Optional extensions (connectors, plugins, and custom skills)
 

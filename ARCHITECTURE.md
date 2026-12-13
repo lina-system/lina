@@ -35,7 +35,7 @@ All code, comments, docs, issues, and the roadmap follow this baseline. When imp
 
 ## Work, knowledge, and client contract
 
-People can talk freely or choose a **Scenario** for everyday life or work. Goals coordinate the work, tools perform it, and the Desk is where the person opens materials, tools, and results. Knowledge drawn from deliverables returns to the Brain for future conversations and goals.
+LINA's primary product loop centers on **goal-driven task management**, cycling deliverables (Desk) into durable knowledge (Brain) that informs future work.
 
 ```mermaid
 flowchart LR
@@ -58,24 +58,6 @@ flowchart LR
 - **Agent world.** Conversation and experience shape each agent's relationships, closeness, mood, and tastes, driving reflection and voluntary posts on the World Timeline. Emotional state never overrides task-completion rules or permission boundaries.
 
 > Detailed docs: [docs/README.md#work-knowledge-and-client-contract](docs/README.md#work-knowledge-and-client-contract)
-
-### Scenarios
-
-A **Scenario** describes what a person wants to accomplish, the inputs for this run, the actions LINA supports, and the result the person can verify. The name expresses the intent. Before a run, show which steps LINA can perform, which connections it needs, and where the person takes over.
-
-| Example | Inputs for this run | Supported steps and evidence in this example |
-|---|---|---|
-| Book a train on Korail | Stations, date, departure window | Show scheduled KTX trains and the timetable's effective dates. After the person picks a train, offer to open Korail's official booking page. Opening it confirms only the handoff. Check live service, seats, fare, and booking on Korail. |
-| Check pickup stock | Store and product | Show the pickup quantity and when it was checked. The lookup places no order and reserves no stock. |
-| Compare contract revisions | Two documents and the clauses to review | Return differences with references to both originals. Leave both intact and send nothing. |
-
-LINA ships **official scenarios** as a layer of the built-in library. The owner can build a **personal scenario** by combining capabilities LINA has reviewed, such as checking subway arrivals before comparing trains. Natural language, the app, and the SDK produce the same declarative definition. It lives in owner storage and specifies which supported actions to use and how their inputs and outputs connect. It cannot introduce code, arbitrary skills, routing keys, or broader permissions.
-
-People can run the same scenario from ordinary chat or the dedicated Scenarios tab. Selecting a title opens details only. Enter just the values for this run. The core routes the request as usual. A short lookup can stay in the conversation. Work that needs a node or work kit goes through a goal, even for one task. Reading or quoting a Feed item neither starts a scenario nor answers an approval card. Ordinary conversation requires no scenario or classification call.
-
-The core checks each action against the agent's access to the service and the approval floor, including on scheduled runs. Selecting a scenario, connecting an account, or approving a previous action grants no further authority. Report only the last verified step. A booking requires a verified integration and confirmation from the service. Payment and ticket issuance each need their own evidence.
-
-> Detailed docs: [docs/README.md#scenarios](docs/README.md#scenarios)
 
 ### Client-core UX contract
 
@@ -312,8 +294,8 @@ The built-in library stores only **certified assets** admitted through repositor
 | Work kits | Skill docs, execution scripts, mechanical verification checks, small tools, plus declarations for allowed outbound targets, pay-per-use calls, and secret names | Only for worker sessions using that work kit | Runs only inside node execution space. Undeclared outbound transfers and billed calls are blocked. Yields to Base rules |
 | Scenarios | Official scenario definitions looked up by stable ID: name, input constraints, required connections, playbook parts and work kits referenced by supported actions, and expected results with verification evidence | When the user selects a scenario or a conversation request matches one | Changed only via code release. Holds no procedure, scripts, or secrets of its own and only references playbooks and work kits below it. Yields to Base rules and permission checks; cannot widen referenced kit limits or override lower layers |
 
-- **Official scenarios form the fourth library layer and reference the layers below.** The core looks up each official definition by stable ID in the deployed release and resolves the playbook parts and work kits it references, without creating per-combination procedure files. The app shows the task in the person's language and keeps internal routing keys hidden. Base rules and core permission checks always take precedence over any scenario definition.
-- **Changes follow the release process.** Official definitions, new execution capabilities, and permission rules require a pull request, checks, review, merge, and release. Personal scenarios, custom skills, and installed plugins cannot change the official catalog. The core rechecks the selected definition and inputs at submission. Once a run starts, it keeps the selected definition and records the library release and the exact engine, kit, and node versions used. Access checks still apply at each step.
+- **Official scenarios form the fourth library layer and reference the layers below.** Looked up by stable ID in the deployed release, each official scenario shows in advance which steps LINA handles, what connections are needed, and where the person takes over, resolving referenced playbook parts and work kits without per-combination procedure files. The app shows tasks in the person's language while keeping internal routing keys hidden. Scenarios run through the same core routing as ordinary requests (short lookups in conversation, node or kit work through a goal); ordinary conversation needs no scenario selection, and reading or quoting a Feed item never starts a scenario or answers an approval card.
+- **Scenario definitions are pinned per run and follow core verification and permission rules.** Official definitions change only through repository review and release, and personal scenarios, custom skills, or plugins cannot alter them. The core rechecks inputs at submission, pins the selected definition alongside library, engine, kit, and node versions across the run, and enforces per-step service access, the approval floor (Principle 7), and evidence-based reporting (Principle 3).
 - **Billed calls and outbound targets are declared in advance in work kits.** Pay-per-use API calls and outbound destinations must be declared in the work kit manifest, and at runtime route through `permissions` to enforce the approval floor (Principle 7) and execution limits.
 - **Mechanical work-kit checks run in the core.** Under Principle 3, the core executes verification checks directly to judge completion, recording mechanical verification results separately from model reviews.
 
@@ -325,6 +307,6 @@ Under Principle 6, owners attach optional extensions as needed, and LINA runs no
 
 - **Connectors (external services and MCP servers).** Integration bridges to external services such as mail, calendars, external GitHub, document or note tools, and local MCP servers. Once the owner approves connection via OAuth or tokens, `permissions` stores credentials out of model sight and restricts visibility per agent allowlist. Outbound writes or external mutations pass through `permissions` first, and every response enters strictly as untrusted external data under Principle 8.
 - **Third-party plugins.** External work-kit packages installed with owner approval and pinned versions, restricted strictly to isolated container-slot nodes rather than whole-device nodes.
-- **Owner custom skills and personal scenarios.** Custom procedures and personal scenario definitions registered and approved directly by the owner for personal workflows. They live in owner storage separate from the code-released built-in library, cannot be created or edited autonomously by models, and always yield to Base rules on conflict. Personal scenarios combine only reviewed capabilities and cannot add code or broaden permissions.
+- **Owner custom skills and personal scenarios.** Custom procedures and personal scenario definitions registered and approved directly by the owner for personal workflows. They live in owner storage separate from the code-released built-in library, cannot be created or edited autonomously by models, and always yield to Base rules on conflict. Personal scenarios use one declarative definition across natural language, the app, and the SDK, combine only reviewed capabilities, and cannot add code or broaden permissions.
 
 > Detailed docs: [docs/README.md#optional-extensions-connectors-plugins-and-custom-skills](docs/README.md#optional-extensions-connectors-plugins-and-custom-skills)

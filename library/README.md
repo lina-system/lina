@@ -1,6 +1,6 @@
 # Built-in library
 
-> Architecture: [Built-in library](../ARCHITECTURE.md#built-in-library), [Scenarios](../ARCHITECTURE.md#scenarios)
+> Architecture: [Built-in library](../ARCHITECTURE.md#built-in-library)
 
 `library/` holds LINA's four layers of certified built-in assets admitted through repository review and checks: base rules, playbooks, work kits, and official scenarios ([ARCHITECTURE.md](../ARCHITECTURE.md#built-in-library)). Nothing in `library/` is created or modified at runtime; owner settings, personal scenarios, and custom skills live in core storage.
 
@@ -17,7 +17,13 @@ Official scenarios are the fourth layer of the built-in library: certified stati
 
 A scenario names an outcome and refers to capabilities the core can resolve. Keep the definition separate from run inputs, credentials, schedules, approvals, and results. Personal combinations belong in owner storage. Natural language, the app, and the SDK use the same definition. Validate each step against the available actions and their input and output constraints. Reject unknown actions, incompatible inputs, and attempts to supply executable instructions. If access is revoked, stop the affected step even on a pinned run.
 
-An official entry needs a stable ID, a name in the person's language, input constraints, required connections, supported effects, and a result example. Resolve the target and method through [the existing router](../docs/core/talk.md#two-axis-request-routing-and-kind-labels). The target supplies completion criteria and the method supplies the procedure. A method can stand alone when no target applies. Only a goal can dispatch a worker with a kit. Reuse the same parts across scenarios.
+An official entry needs a stable ID, a name in the person's language, input constraints, required connections, supported effects, and a result example. Before a run, show which steps LINA can perform, which connections it needs, and where the person takes over; selecting a title opens details only, and the person enters only the values for this run. Resolve the target and method through [the existing router](../docs/core/talk.md#two-axis-request-routing-and-kind-labels). The target supplies completion criteria and the method supplies the procedure. A method can stand alone when no target applies. Only a goal can dispatch a worker with a kit. Reuse the same parts across scenarios.
+
+| Example | Inputs for this run | Supported steps and evidence in this example |
+|---|---|---|
+| Book a train on Korail | Stations, date, departure window | Show scheduled KTX trains and the timetable's effective dates. After the person picks a train, offer to open Korail's official booking page. Opening it confirms only the handoff. Check live service, seats, fare, and booking on Korail. |
+| Check pickup stock | Store and product | Show the pickup quantity and when it was checked. The lookup places no order and reserves no stock. |
+| Compare contract revisions | Two documents and the clauses to review | Return differences with references to both originals. Leave both intact and send nothing. |
 
 ### Evidence for each service
 
