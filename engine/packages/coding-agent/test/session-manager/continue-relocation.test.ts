@@ -3,12 +3,12 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { loadEntriesFromFile } from "@oh-my-pi/pi-coding-agent/session/session-loader";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { writeTerminalBreadcrumb } from "@oh-my-pi/pi-coding-agent/session/session-paths";
-import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
-import { getTerminalId } from "@oh-my-pi/pi-coding-agent/utils/ttyid";
-import { getConfigRootDir, getTerminalSessionsDir, setAgentDir } from "@oh-my-pi/pi-utils";
+import { loadEntriesFromFile } from "@lina-engine/coding-agent/session/session-loader";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { writeTerminalBreadcrumb } from "@lina-engine/coding-agent/session/session-paths";
+import { FileSessionStorage } from "@lina-engine/coding-agent/session/session-storage";
+import { getTerminalId } from "@lina-engine/coding-agent/utils/ttyid";
+import { getConfigRootDir, getTerminalSessionsDir, setAgentDir } from "@lina-engine/utils";
 
 import { makeAssistantMessage } from "./helpers";
 

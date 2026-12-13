@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type } from "@oh-my-pi/omptype/ark";
+import { scope, type } from "@lina-engine/schema/ark";
 
 it("Pick parsed and chained", () => {
 	const types = scope({

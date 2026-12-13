@@ -37,7 +37,7 @@ button:disabled { cursor: default; }
 .detail-pane { padding: 0 0 32px; }
 .talk-panes:has(> .detail-pane) { grid-template-columns: minmax(0, 1fr) minmax(0, var(--list-width)); }
 .history-rows { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.history-row { color: var(--label); font-size: var(--text-small); }
+.history-row { min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--label); font-size: var(--text-small); }
 .send-why { flex-basis: 100%; color: var(--label-2); font-size: var(--text-small); }
 .nav-group { display: grid; gap: 1px; margin-bottom: 14px; }
 .nav-head { padding: 0 10px 4px; font-size: var(--text-small); font-weight: 600; color: var(--label-2); }
@@ -303,6 +303,11 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .settings-sheet-button.is-red { color: var(--red); }
 .node-command, .node-command code { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .node-command { margin: 0; }
+.branch-name, .branch-line { overflow-wrap: anywhere; }
+.branch-line { display: block; }
+.branch-command .command-word { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+.branch-commit { display: block; margin-top: 8px; }
+.branch-commit textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 6px 10px; border: var(--line) solid var(--separator); border-radius: var(--r-ctl); background: var(--bg); color: var(--label); resize: none; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: var(--text-small); line-height: 1.35; overflow-wrap: anywhere; word-break: break-all; }
 .stack ~ .settings-sheet { left: 0; right: 0; top: auto; bottom: 0; width: auto; padding: 16px calc(var(--inset) + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(var(--inset) + var(--safe-left)); transform: none; border-radius: var(--r-box) var(--r-box) 0 0; animation: sheet-up var(--stack-motion); }
 .stack .settings-switch:active, .stack .stepper button:active:not(:disabled), .stack .settings-remove:active, .stack .settings-move:active:not(:disabled), .stack ~ .settings-sheet .settings-sheet-button:active { opacity: 0.4; transition: none; }
 .stack .settings-choice:active:not(:disabled), .stack .settings-danger:active:not(:disabled) { background: var(--fill); transition: none; }
@@ -361,6 +366,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-box); outli
 .item-card-ring { flex: none; width: 28px; height: 28px; }
 .item-card-ring circle { fill: none; stroke-width: 4; }
 .item-card-ring-track { stroke: var(--fill); }
+.item-card-ring-dash { stroke: var(--label-3); stroke-width: 3; stroke-linecap: round; }
 .item-card-ring-fill { stroke: var(--dot, var(--label-3)); }
 .item-card-tiles { display: grid; gap: 10px; padding: 0 14px 14px; }
 .item-card-tiles.is-pictures { grid-template-columns: 1fr 1fr; }
@@ -370,6 +376,8 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-box); outli
 .item-card-tile.is-recommended { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
 .item-card-tile:disabled, .item-card-rest:disabled { opacity: 0.6; cursor: default; }
 .item-card-rest { display: block; margin: 0 14px 14px; color: var(--accent); font-size: 15px; font-weight: 600; }
+.item-card-spend { position: relative; overflow-wrap: anywhere; padding: 11px 14px; border-top: 1px solid var(--separator); color: var(--label-2); font-size: 14px; }
+.item-card-spend a { color: var(--accent); font-weight: 600; }
 .item-card-file { display: block; width: 100%; padding: 11px 14px; border-top: 1px solid var(--separator); color: var(--accent); font-size: 15px; font-weight: 600; text-align: left; }
 .item-card > .write-error { margin: 0 14px 12px; }
 .report { --report-text: 16px; container-type: inline-size; padding: 0 var(--inset) 40px; font-size: var(--report-text); line-height: 1.7; color: var(--label); }
@@ -492,6 +500,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-box); outli
 .todo-panel-head { display: flex; flex: none; align-items: center; gap: 4px; padding: 6px 8px 6px var(--inset); border-bottom: var(--line) solid var(--separator); }
 .nav-label, .navbar.is-talk > :is(.talk-head, .talk-head-open), .todo-panel-head > .talk-head { flex: 1; }
 .todo-panel-head h2 { min-width: 0; font-size: var(--text-body); font-weight: 600; }
+.detail-sheet-bar > .todo-panel-head { flex: 1; min-width: 0; padding-inline: 8px 0; border: 0; }
 .todo-panel-body { flex: 1; min-height: 0; overflow-y: auto; }
 .desk-row { width: 100%; padding: 6px var(--inset) 6px calc(var(--inset) + var(--depth) * 28px); text-align: left; }
 .desk-row .icon { flex: none; color: var(--label-2); }

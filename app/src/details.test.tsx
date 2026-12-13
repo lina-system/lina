@@ -6,8 +6,9 @@ import { HttpSource } from "./data/http-source";
 import { SyntheticSource } from "./data/synthetic-source";
 import { REPORT_IDS } from "./fixtures/reports";
 import { CARD_IDS, generateScene, MANY_FINISHED } from "./fixtures/synthetic";
+import { buildRecordLists } from "./model/items";
 import { story } from "./model/story";
-import { navigate } from "./router";
+import { isFrame, navigate, parse } from "./router";
 import { openApp, typeText } from "./test/helpers";
 import { stateLabel, W } from "./words";
 
@@ -41,17 +42,17 @@ describe("item and goal details, runs, purpose and rename", () => {
     const k103 = scene.rows.find((r): r is TaskItem => r.kind === "task" && r.id === "k-103")!;
     const base103 = k103.task.runs[0];
     k103.task.runs = [{ ...base103, attempt: 1, state: "rejected", line: "초안을 남김", at: base103.at }, { ...base103, attempt: 2, state: "unverified", line: null, at: base103.at + 1200 }];
-    expect(story(k103, scene.rows).history.filter((l) => l.kind === "run").map((l) => l.text)).toEqual(["검증 실패 · 초안을 남김", "검증 중"]);
+    expect(story(k103, scene.rows).history.filter((l) => l.kind === "run").map((l) => l.text)).toEqual(["검증 실패 · 초안을 남김", "검증 안 됨"]);
 
     const runSrc = new SyntheticSource({ now });
     const k104 = runSrc.scene.rows.find((r): r is TaskItem => r.kind === "task" && r.id === "k-104")!;
     const b104 = k104.task.runs[0];
     k104.task.runs = [1, 2, 3, 4].map((n, i) => ({ ...b104, attempt: n, state: (["unverified", "proven", "accepted", "rejected"] as const)[i], line: null, artifacts: [], at: b104.at + n }));
-    expect(story(k104, runSrc.scene.rows).history.filter((l) => l.kind === "run").map((l) => l.text)).toEqual(["검증 중", "검증 통과", "검증 통과", "검증 실패"]);
+    expect(story(k104, runSrc.scene.rows).history.filter((l) => l.kind === "run").map((l) => l.text)).toEqual(["검증 안 됨", "검증 통과", "검증 통과", "검증 실패"]);
     const vRun = await openApp("#/items/k-104", { source: runSrc });
     const itemRows = [...(await waitFor(() => vRun.getByTestId("item-history"))).querySelectorAll("[data-testid=history-row]")].map((r) => r.textContent ?? "");
-    expect(itemRows.filter((r) => r.includes("검증"))).toEqual([expect.stringContaining("검증 중"), expect.stringContaining("검증 통과"), expect.stringContaining("검증 통과"), expect.stringContaining("검증 실패")]);
-    expect(itemRows.find((r) => r.includes("검증 중"))).not.toContain("완료");
+    expect(itemRows.filter((r) => r.includes("검증"))).toEqual([expect.stringContaining("검증 안 됨"), expect.stringContaining("검증 통과"), expect.stringContaining("검증 통과"), expect.stringContaining("검증 실패")]);
+    expect(itemRows.find((r) => r.includes("검증 안 됨"))).not.toContain("완료");
     vRun.unmount();
 
     const metaSrc = new SyntheticSource({ now });
@@ -65,6 +66,82 @@ describe("item and goal details, runs, purpose and rename", () => {
     expect(rMeta[1]).toMatch(/^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · 검증 통과$/);
     expect(rMeta[2]).toMatch(/^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · 중단됨$/);
     for (const row of rMeta) for (const word of ["codex", "timeout", ...machines]) expect(row).not.toContain(word);
+  });
+
+  test.each(["G1", "k-101"])("%s history keeps shown and defaulted questions but omits held judgements", async (id) => {
+    const source = new SyntheticSource(), question = source.scene.rows.find((r) => r.id === "T2");
+    if (question?.kind !== "todo") throw new Error("Missing question");
+    question.task_id = "k-101";
+    question.todo.judgement = true;
+    const pending = { ...question, on_person: false, todo: { ...question.todo, went_ahead: true } };
+    const legacy = { ...pending, id: "legacy", title: "이전 응답", todo: { ...pending.todo } };
+    Reflect.deleteProperty(legacy.todo, "shown");
+    source.scene.rows.push(
+      { ...pending, id: "held", title: "보류 질문", todo: { ...pending.todo, shown: false } },
+      { ...pending, id: "defaulted", title: "추천대로 진행" },
+      legacy,
+    );
+    const view = await openApp(`#/items/${id}`, { source });
+    const history = await waitFor(() => view.getByTestId("item-history"));
+    expect(history.textContent).toContain(question.title);
+    expect(history.textContent).toContain("추천대로 진행");
+    expect(history.textContent).not.toContain("보류 질문");
+    expect(history.textContent).not.toContain("이전 응답");
+  });
+
+  test("goal history orders a merge decision, a question and the close without rewriting the person's answer", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 10, 4, 14, 7));
+    const now = Date.now() / 1000, source = new SyntheticSource({ now });
+    const goal = source.scene.rows.find((r) => r.id === "G1");
+    const question = source.scene.rows.find((r) => r.id === "T2");
+    if (goal?.kind !== "goal" || question?.kind !== "todo") throw new Error("Missing goal or question");
+    goal.state = "done";
+    goal.since = now;
+    goal.line = "변경 사항 반영";
+    question.since = now - 60;
+    source.scene.rows.push({ ...question, id: "merge", title: "병합 승인", since: now - 120, state: "done", on_person: false,
+      todo: { ...question.todo, answer: "검사 통과 후 병합했어요.", answered_by: "person" } });
+    const view = await openApp("#/goals/G1", { source });
+    const rows = within(await waitFor(() => view.getByTestId("item-history"))).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "14:05 · 병합 승인 · 검사 통과 후 병합했어요.",
+      "14:06 · 배포를 금요일 오후에 할지 결정 필요",
+      "14:07 · 완료 · 변경 사항 반영",
+    ]);
+  });
+
+  test("held questions stay out of lists and history until the owner opens the decision and corrects it", async () => {
+    const source = new SyntheticSource({ cards: true });
+    const goal = source.scene.rows.find((row) => row.id === "G7");
+    const question = source.scene.rows.find((row) => row.id === "c-ask-1");
+    if (goal?.kind !== "goal" || question?.kind !== "todo") throw new Error("Missing goal or question");
+    question.title = "Which wood?";
+    question.todo.shown = false;
+    expect(buildRecordLists([question], []).todos).toEqual([]);
+    question.on_person = false;
+    Object.assign(question.todo, { went_ahead: true, judgement: true, recommend: "Oak", options: ["Oak", "Pine"] });
+    const ordinary = { origin: "default", sentence: "Keep the shelf", data: null, tier: null } as const;
+    goal.goal.decisions = [ordinary, ...["Which wood?", "Change the wood", "Restore the wood"].map((sentence) => ({ ...ordinary, sentence, held_todo: question.id }))];
+    const view = await openApp("#/goals/G7", { source });
+    const decisions = await waitFor(() => view.getByTestId("item-decided"));
+    expect(decisions.textContent).toContain(ordinary.sentence);
+    expect(view.container.textContent).not.toContain("wood");
+    fireEvent.click(within(decisions).getByTestId("open-decision"));
+    for (const row of goal.goal.decisions) expect(decisions.textContent).toContain(row.sentence);
+    expect(decisions.querySelector(".item-card-status")?.textContent).toContain("Oak");
+    fireEvent.click(within(decisions).getByRole("button", { name: "Pine" }));
+    await waitFor(() => expect(decisions.querySelector(".item-card-answer")?.textContent).toContain("Pine"));
+    expect(buildRecordLists([question], []).finished).toEqual([]);
+    expect(story(goal, [question]).history).toEqual([]);
+    question.todo.shown = true;
+    expect(story(goal, [question]).history[0].text).toContain("Pine");
+  });
+
+  test("desk views, list details and device settings keep their detail frame", () => {
+    for (const hash of ["#/views/view_3f9a1c20b7de", "#/todos?detail=G7", "#/settings/device/node"]) {
+      expect(isFrame(parse(hash, false))).toBe(true);
+    }
   });
 
   test("goal and task render purpose under 왜 (not direction or done_when) and format bullet lists", async () => {

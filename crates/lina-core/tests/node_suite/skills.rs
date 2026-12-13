@@ -144,7 +144,10 @@ async fn a_run_finds_the_skills_its_task_names_in_its_tool_s_folder() {
     assert_eq!(files_in(&runner_home), Vec::<PathBuf>::new());
     let _runner = c.start_saves_prompt(&token);
 
-    assert_eq!(c.reaches(run, "checking").await.0, "exit");
+    assert_eq!(
+        c.reaches(run, "rejected").await.0,
+        "exit: no branch head was pushed"
+    );
     let tf = c.folder.join("tasks").join(task.0.to_string());
     let work = tf.join("work");
     let rendered = work.join(".claude/skills");

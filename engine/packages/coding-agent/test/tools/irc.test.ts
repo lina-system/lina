@@ -1,20 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { Agent, type AgentMessage } from "@oh-my-pi/pi-agent-core";
-import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { IrcBus, type IrcBusApi } from "@oh-my-pi/pi-coding-agent/irc/bus";
-import { executeSend } from "@oh-my-pi/pi-coding-agent/irc/messaging";
-import { type IrcMessage } from "@oh-my-pi/pi-coding-agent/irc/irc-types";
-import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
-import { AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { AgentSession, type AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { AsyncNotifyEntry } from "@oh-my-pi/pi-coding-agent/session/async-notify";
-import { IrcBridge, type IrcBridgeHost } from "@oh-my-pi/pi-coding-agent/session/irc-bridge";
-import type { CustomMessage } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { ASYNC_NOTIFY_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/transcript/messages";
-import { attachIrcWakeTurnMonitor } from "@oh-my-pi/pi-coding-agent/task/executor";
-import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
+import { Agent, type AgentMessage } from "@lina-engine/agent-core";
+import { AsyncJobManager } from "@lina-engine/coding-agent/async/job-manager";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { IrcBus, type IrcBusApi } from "@lina-engine/coding-agent/irc/bus";
+import { executeSend } from "@lina-engine/coding-agent/irc/messaging";
+import { type IrcMessage } from "@lina-engine/coding-agent/irc/irc-types";
+import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry, type AgentRegistryApi } from "@lina-engine/coding-agent/registry/agent-registry";
+import { AgentSession, type AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
+import type { AsyncNotifyEntry } from "@lina-engine/coding-agent/session/async-notify";
+import { IrcBridge, type IrcBridgeHost } from "@lina-engine/coding-agent/session/irc-bridge";
+import type { CustomMessage } from "@lina-engine/coding-agent/session/messages";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { ASYNC_NOTIFY_MESSAGE_TYPE } from "@lina-engine/coding-agent/session/transcript/messages";
+import { attachIrcWakeTurnMonitor } from "@lina-engine/coding-agent/task/executor";
+import type { AgentDefinition } from "@lina-engine/coding-agent/task/types";
 import { createSessionDefaults } from "../helpers/session-defaults";
 
 /** Poll until `predicate` holds; frames ride real WebCrypto, which no fake clock drives. */

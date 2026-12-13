@@ -1,9 +1,9 @@
-import { Agent } from "@oh-my-pi/pi-agent-core";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { MCPTool } from "@oh-my-pi/pi-coding-agent/mcp/tool-bridge";
-import type { MCPServerConnection, MCPToolDefinition } from "@oh-my-pi/pi-coding-agent/mcp/types";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { SessionTools, type SessionToolsHost } from "@oh-my-pi/pi-coding-agent/session/session-tools";
+import { Agent } from "@lina-engine/agent-core";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { MCPTool } from "@lina-engine/coding-agent/mcp/tool-bridge";
+import type { MCPServerConnection, MCPToolDefinition } from "@lina-engine/coding-agent/mcp/types";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { SessionTools, type SessionToolsHost } from "@lina-engine/coding-agent/session/session-tools";
 
 interface V8HeapSnapshot {
 	snapshot: {

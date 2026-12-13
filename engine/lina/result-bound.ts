@@ -6,8 +6,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { prompt } from "@oh-my-pi/pi-utils";
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
+import { prompt } from "@lina-engine/utils";
+import type { AgentToolResult } from "@lina-engine/agent-core";
 import resultBlock from "./result-block.md" with { type: "text" };
 
 const PREVIEW_CHARS = 1_500;

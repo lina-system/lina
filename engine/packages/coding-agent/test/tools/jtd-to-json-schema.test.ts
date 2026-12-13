@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { isJTDSchema, jtdToJsonSchema } from "@oh-my-pi/pi-coding-agent/tools/jtd-to-json-schema";
+import { isJTDSchema, jtdToJsonSchema } from "@lina-engine/coding-agent/tools/jtd-to-json-schema";
 
 const string = { type: "string" };
 const array = { elements: string };

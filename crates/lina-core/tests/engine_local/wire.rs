@@ -90,6 +90,7 @@ fn core_frame(kind: &str) -> ToEngine {
                 )])),
                 ended_lines: 12,
                 subagents: Subagents {
+                    models: BTreeMap::new(),
                     depth: 1,
                     at_once: 4,
                     answers: 30,
@@ -157,6 +158,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Unasked(_) => "unasked",
         FromEngine::Mask { .. } => "mask",
         FromEngine::Piece { .. } => "piece",
+        FromEngine::ReportCard(_) => "report_card",
         FromEngine::Usage(_) => "usage",
         FromEngine::Read(_) => "read",
         FromEngine::Settled(_) => "settled",
@@ -168,7 +170,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 12);
+    assert_eq!(engine.len(), 13);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()
@@ -413,7 +415,7 @@ async fn the_engine_sees_only_the_inherited_six_and_its_home() {
             "LC_ALL",
             "TMPDIR",
             "LINA_ENGINE_HOME",
-            "PI_NATIVES_DIR",
+            "LINA_ENGINE_NATIVES_DIR",
         ]
         .into();
         assert!(
@@ -430,7 +432,7 @@ async fn the_engine_sees_only_the_inherited_six_and_its_home() {
         assert!(names.is_subset(&allowed), "{names:?}");
         assert!(seen.contains(&format!("LINA_ENGINE_HOME={}", dir.join("home").display())));
         assert!(seen.contains(&format!(
-            "PI_NATIVES_DIR={}",
+            "LINA_ENGINE_NATIVES_DIR={}",
             dir.join("home/natives").display()
         )));
     })

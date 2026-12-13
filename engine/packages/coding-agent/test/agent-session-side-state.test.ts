@@ -1,9 +1,9 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
-import type { FetchImpl, Message, Model, ProviderSessionState } from "@oh-my-pi/pi-ai";
-import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { type } from "@lina-engine/schema";
+import { ThinkingLevel } from "@lina-engine/agent-core";
+import type { FetchImpl, Message, Model, ProviderSessionState } from "@lina-engine/ai";
+import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { userMessage, useSessionHarness } from "./helpers/agent-session-8";
 
 /** A completed Responses stream that answers "Answer". */

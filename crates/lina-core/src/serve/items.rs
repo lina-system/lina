@@ -1,6 +1,11 @@
 //! Goals board view, reports and notices: `/agents`, `/goals/items*`, `/runs/{run}/cancel`, `/reports*`, and `/notices*`.
 
-use std::{num::NonZeroU32, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    num::NonZeroU32,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -21,8 +26,8 @@ use super::{
 };
 use crate::{
     goals::{
-        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed,
-        Reopened, RunId, TodoId,
+        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, Moved, NewTodo, OpenedBy,
+        Renamed, Reopened, RunId, TaskId, TodoId, drive,
     },
     permissions::ask::{
         grant,
@@ -37,6 +42,8 @@ use crate::{
 
 const FINISHED: i64 = 50;
 const NEWEST_NOTICES: i64 = 100;
+/// The person's date now, in their time zone.
+const LOCAL_DAY: &str = "SELECT to_char(now() AT TIME ZONE $1::text, 'YYYY-MM-DD')";
 
 macro_rules! report_summary {
     () => {
@@ -88,11 +95,14 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/agents", get(agents))
         .route("/goals/items", get(list).post(add))
         .route("/goals/items/{id}", get(one))
+        .route("/goals/items/{id}/budget", post(budget))
         .route("/goals/items/{id}/answer", post(answer))
         .route("/goals/items/{id}/done", post(done))
         .route("/goals/items/{id}/title", post(title))
         .route("/goals/items/{id}/area", post(area))
         .route("/goals/items/{id}/reopen", post(reopen))
+        .route("/goals/items/{id}/take-over", post(take_over))
+        .route("/goals/items/{id}/hand-back", post(hand_back))
         .route("/runs/{run}/cancel", post(cancel))
         .route("/reports", get(reports))
         .route("/reports/{id}", get(report))
@@ -154,6 +164,54 @@ async fn load_items(
     Ok(items)
 }
 
+/// Completes goal items with what only the person's side knows (lina#59): each worker's model from the usage ledger,
+/// and whether a due day passed on the person's calendar.
+///
+/// A run's calls are rows of its goal's agent, so each agent's runs are read in that agent's own scope, as the usage
+/// read does (`/usage/agents`): no transaction reads one agent's rows in another's scope, and a goal item's model never
+/// comes from another agent's calls. The person's date is read in their time zone ([`drive::person_zone`], UTC when
+/// none is set), as the to-do hold rule and the usage read do, never as the database session's date.
+async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
+    let mut by_agent: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+    for item in items.iter() {
+        if let Some(agent) = item.agent().filter(|_| !item.worker_runs().is_empty()) {
+            by_agent
+                .entry(agent.as_str().to_owned())
+                .or_default()
+                .extend(item.worker_runs());
+        }
+    }
+    let mut models = HashMap::new();
+    for (agent, runs) in &by_agent {
+        let agent = AgentId::new(agent.clone());
+        models.extend(
+            app.scoped(&agent, async |tx| crate::model::run_models(tx, runs).await)
+                .await?,
+        );
+    }
+    let today = if items.iter().any(Item::has_due) {
+        let zone = drive::person_zone(&app.services.store)
+            .await
+            .map_err(Refusal::store)?;
+        let day: String = app
+            .shared(async |tx| Ok(tx.query_one(LOCAL_DAY, &[&zone]).await?.get(0)))
+            .await?;
+        Some(
+            day.parse::<NaiveDate>()
+                .expect("to_char gives the date as YYYY-MM-DD"),
+        )
+    } else {
+        None
+    };
+    for item in items {
+        item.set_models(&models);
+        if let Some(today) = today {
+            item.set_today(today);
+        }
+    }
+    Ok(())
+}
+
 async fn unread_notices(tx: &Transaction<'_>) -> Result<i64, StoreError> {
     Ok(tx.query_one(NOTICES_UNREAD, &[]).await?.get(0))
 }
@@ -181,19 +239,30 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         conversation,
         finished: (query(&uri, "final").as_deref() == Some("true")).then_some(limit),
         hold: app.hold,
+        desk: app.services.forge.is_some(),
     };
-    let items = app
+    let mut items = app
         .shared(async |tx| goals::items(tx, &filter).await)
         .await?;
+    for_the_person(&app, &mut items).await?;
+    super::receipt::attach(&app.services.store, &mut items)
+        .await
+        .map_err(Refusal::store)?;
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
-    let item = app
-        .shared(async |tx| goals::item(tx, id, app.hold).await)
+    let mut item = app
+        .shared(async |tx| {
+            goals::item_for_board(tx, id, app.hold, app.services.forge.is_some()).await
+        })
         .await?
         .ok_or_else(unknown_item)?;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    super::receipt::attach(&app.services.store, std::slice::from_mut(&mut item))
+        .await
+        .map_err(Refusal::store)?;
     Ok(tagged(&headers, &json!(item)))
 }
 
@@ -298,9 +367,37 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
     Ok((StatusCode::CREATED, Json(item)).into_response())
 }
 
+async fn budget(
+    State(app): AppState,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> JsonRes<Item> {
+    let goal = GoalId(parse_uuid(&id, unknown_item)?);
+    let proposal = serde_json::from_slice(&body).map_err(|_| {
+        Refusal::bad_request(
+            "invalid_budget",
+            "Supply a goal budget, a standing budget or spending limits.",
+        )
+    })?;
+    let card = app
+        .shared(async |tx| {
+            let Some(todo) = goals::spend::propose(tx, goal, proposal).await? else {
+                return Ok(Err(Refusal::conflict(
+                    "budget_unavailable",
+                    "The goal cannot accept this budget.",
+                )));
+            };
+            Ok(Ok(load_item(tx, todo.0, app.hold).await?))
+        })
+        .await??;
+    Ok(Json(card))
+}
+
 async fn answer(
     State(app): AppState,
     client: Client,
+    device: Option<Device>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> JsonRes {
@@ -336,10 +433,21 @@ async fn answer(
         },
     };
     let todo = TodoId(id);
-    if let Some(keeper) = app
-        .shared(async |tx| goals::todo_keeper(tx, todo).await)
-        .await?
-    {
+    let (keeper, spend) = app
+        .shared(async |tx| {
+            let keeper = goals::todo_keeper(tx, todo).await?;
+            let spend = goals::spend::is_card(tx, todo).await?;
+            Ok((keeper, spend))
+        })
+        .await?;
+    if spend && device.is_none() {
+        return Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "not_owner_device",
+            "Only an owner device can answer a spending request.",
+        ));
+    }
+    if let Some(keeper) = keeper.filter(|_| !spend) {
         return answer_todo(&app, todo, given, &keeper, client).await;
     }
     let items = app
@@ -348,6 +456,9 @@ async fn answer(
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
+            if spend && todos.contains(&todo) {
+                goals::spend::answered(tx, todo).await?;
+            }
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })
         .await??;
@@ -356,7 +467,7 @@ async fn answer(
 
 async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("to-do"))?;
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
                 Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
@@ -368,12 +479,64 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
             })
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
+}
+
+/// The person takes a code task's branch to work on it on their own Mac, or hands it back (lina#600).
+/// `handed` is the commit a hand-back says the person pushed their branch at; `None` takes the branch over.
+async fn branch_move(app: &App, id: &str, handed: Option<&str>) -> JsonRes<Item> {
+    let unknown_task = || unknown("task");
+    let id = parse_uuid(id, unknown_task)?;
+    let mut item = app
+        .shared(async |tx| {
+            let moved = match handed {
+                Some(head) => goals::branch_hand_back(tx, TaskId(id), head).await?,
+                None => goals::branch_take_over(tx, TaskId(id)).await?,
+            };
+            Ok(match moved {
+                Moved::Moved => Ok(load_item(tx, id, app.hold).await?),
+                Moved::Unknown => Err(unknown_task()),
+                Moved::Refused if handed.is_some() => Err(Refusal::conflict(
+                    "branch_not_held",
+                    "the person does not hold the branch, the task is no longer planned, its goal is not open, \
+                     a run of the task is still live, or the goal's agent has no model to run with",
+                )),
+                Moved::Refused => Err(Refusal::conflict(
+                    "branch_not_held",
+                    "the task has no repository, is no longer planned, or the person holds its branch already",
+                )),
+            })
+        })
+        .await??;
+    for_the_person(app, std::slice::from_mut(&mut item)).await?;
+    Ok(Json(item))
+}
+
+async fn take_over(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
+    branch_move(&app, &id, None).await
+}
+
+async fn hand_back(
+    State(app): AppState,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> JsonRes<Item> {
+    let head = json_trimmed(Ok(body), "head")
+        .filter(|h| goals::branch::commit(h))
+        .ok_or_else(|| {
+            Refusal::bad_request(
+                "invalid_head",
+                "head is the commit id the person pushed their branch at, 40 or 64 lowercase hex digits",
+            )
+        })?;
+    branch_move(&app, &id, Some(&head)).await
 }
 
 async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, unknown_item)?;
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(match goals::goal_done_by_person(tx, GoalId(id)).await? {
                 Marked::Done => Ok(load_item(tx, id, app.hold).await?),
@@ -385,6 +548,7 @@ async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> 
             })
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -399,7 +563,7 @@ async fn title(
     let title = json_trimmed(Ok(body), "title")
         .ok_or_else(|| Refusal::bad_request("empty_title", "the title is empty"))?;
     let title = Input::from_words(client, &title);
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(
                 match goals::goal_rename_by_person(tx, GoalId(id), title.words()).await? {
@@ -409,6 +573,7 @@ async fn title(
             )
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -434,7 +599,7 @@ async fn area(
     if !goals::valid_area(&area) {
         return Err(invalid());
     }
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(
                 match goals::goal_area_by_person(tx, GoalId(id), &area).await? {
@@ -446,17 +611,34 @@ async fn area(
             )
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
-async fn cancel(State(app): AppState, _device: Device, Path(run): Path<String>) -> Res<StatusCode> {
-    let not_silent = || Refusal::conflict("not_silent", "the run is not silent");
-    let run = RunId(parse_uuid(&run, not_silent)?);
-    if !app
-        .shared(async |tx| goals::run_cancel_silent(tx, run, app.hold).await)
-        .await?
-    {
-        return Err(not_silent());
+async fn cancel(
+    State(app): AppState,
+    _device: Device,
+    Path(run): Path<String>,
+    uri: Uri,
+) -> Res<StatusCode> {
+    let recover = query(&uri, "retry_silent").as_deref() == Some("true");
+    let refused: fn() -> Refusal = if recover {
+        || Refusal::conflict("not_silent", "the run is not silent")
+    } else {
+        || Refusal::conflict("not_running", "the run is not running")
+    };
+    let run = RunId(parse_uuid(&run, refused)?);
+    let cancelled = app
+        .shared(async |tx| {
+            if recover {
+                goals::run_cancel_silent(tx, run, app.hold).await
+            } else {
+                goals::run_cancel(tx, run).await
+            }
+        })
+        .await?;
+    if !cancelled {
+        return Err(refused());
     }
     Ok(StatusCode::NO_CONTENT)
 }

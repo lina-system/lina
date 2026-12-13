@@ -249,6 +249,27 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
     eq! { (worked, failed, redos), (Some(vec!["small tasks".into()]), Some(vec!["flaky tests".into()]), json!([{"task": "two", "what": "task dropped", "cause": "not needed"}])) };
 }
 
+#[tokio::test]
+async fn a_stopped_task_keeps_its_run_history_without_running_until_a_retry() {
+    let r = Rec::new("task_run_history", 2).await;
+    let goal = r.goal("Paint the shed").await;
+    let (task, run) = r.q1(goal, "Pick a colour").await;
+    let machine = r.m("box").await;
+    assert_eq!(r.c(machine, "codex").await.run, run);
+    assert_eq!(r.item(task.0, HOLD).await["state"], "running");
+
+    assert!(sh! { &r.s, |tx| goals::goal_stop(tx, goal, "pause").await });
+    let stopped = r.item(task.0, HOLD).await;
+    assert_eq!(stopped["task"]["runs"][0]["state"], "cancelled");
+    assert_eq!(stopped["state"], "stopped");
+
+    assert!(sh! { &r.s, |tx| goals::goal_resume(tx, goal).await });
+    assert_ne!(r.item(task.0, HOLD).await["state"], "running");
+    let retry = r.q0(task).await;
+    assert_eq!(r.c(machine, "codex").await.run, retry);
+    assert_eq!(r.item(task.0, HOLD).await["state"], "running");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_writers_on_one_goal_leave_one_gapless_ordered_event_log() {
     const N: usize = 40;
@@ -374,6 +395,81 @@ async fn reading_the_record_changes_no_row() {
     eq! { fp().await, before };
 }
 
+#[tokio::test]
+async fn unchanged_retry_asks_once_and_a_note_never_starts_an_attempt() {
+    let r = Rec::new("retry_conditions", 2).await;
+    let goal = r.goal("Review").await;
+    let task = r.t(goal, "Read the draft").await;
+    let machine = r.m("box").await;
+    let first = r.end_q(task, machine).await;
+    assert!(r.chk(first, Check::Rejected("missing evidence")).await);
+    let attempt = async |brief| {
+        let new = goals::NewRun {
+            brief,
+            started_by: goals::StartedBy::Agent,
+            tool: Some("claude"),
+        };
+        sh! { &r.s, |tx| goals::run_queue(tx, task, new).await }
+    };
+    assert_eq!(attempt("go").await, None);
+    assert_eq!(attempt("go").await, None);
+    let cards: i64 = q1! { &r.s, "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND state = 'open'", task.0 };
+    assert_eq!(cards, 1);
+    let second = attempt("Read the new draft").await.unwrap();
+    assert_eq!(r.c(machine, "claude").await.run, second);
+    eq! { sh! { &r.s, |tx| goals::run_note(tx, second, "Read the new draft").await }, goals::Noted::Left };
+    let runs: i64 = q1! { &r.s, "SELECT count(*) FROM goals.runs WHERE task_id = $1", task.0 };
+    assert_eq!(runs, 2);
+    let open: i64 = q1! { &r.s, "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND state = 'open'", task.0 };
+    assert_eq!(open, 0);
+}
+
+#[tokio::test]
+async fn retry_conditions_follow_the_requested_model_kit_repository_and_access() {
+    let r = Rec::new("retry_snapshot", 2).await;
+    let goal = r.goal("Draft").await;
+    let task = r
+        .add(
+            goal,
+            &[NewTask {
+                kind: TaskKind::Code {
+                    repo: "draft".into(),
+                    base: Some("v1".into()),
+                },
+                ..new_task("Review", &[])
+            }],
+        )
+        .await[0];
+    let machine = r.m("box").await;
+    let reject = async || {
+        let run = r.end_q(task, machine).await;
+        assert!(r.chk(run, Check::Rejected("missing proof")).await);
+        assert!(r.q(task, None).await.is_none());
+    };
+    reject().await;
+    r.db.lina_core(&["agent", "set", "alpha", "--model", "revised-model"]);
+    reject().await;
+    // The vault item set below is queued only on the person's words on the goal that name it (lina#572).
+    let words = "Use example for the review.";
+    let said = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256)
+        VALUES (gen_random_uuid()::text, 'agent', 'alpha', 'agent', 'user', 'owner', $1, 'synthetic') RETURNING message_id";
+    let message: i64 = sc! { &r.s, "alpha", |tx| Ok(tx.query_one(said, &[&words]).await?.get(0)) };
+    let decided = "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, message_id) VALUES ($1, 'alpha', $2, 'person', $3)";
+    ex! { &r.s, decided, goal.0, words, message };
+    for assignment in [
+        "skills = ARRAY['review']",
+        "needs = jsonb_set(needs, '{skills}', '\"v2\"')",
+        "base = 'v2'",
+        "repo = 'revised'",
+        "secrets = '[{\"item\":\"example\",\"field\":\"value\",\"env\":\"EXAMPLE\"}]'::jsonb",
+    ] {
+        ex! { &r.s, &format!("UPDATE goals.tasks SET {assignment} WHERE task_id = $1"), task.0 };
+        reject().await;
+    }
+    let snapshots: i64 = q1! { &r.s, "SELECT count(DISTINCT fingerprint) FROM goals.runs WHERE task_id = $1", task.0 };
+    assert_eq!(snapshots, 7);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Case {
     Queued,
@@ -398,7 +494,14 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
     for (case, state, frees) in cases {
         let tool = format!("{case:?}");
         let goal = r.goal(&tool).await;
-        let task = r.t(goal, "one").await;
+        let mut spec = new_task("one", &[]);
+        if matches!(case, Checking) {
+            spec.kind = TaskKind::Code {
+                repo: "example/chairs".into(),
+                base: None,
+            };
+        }
+        let task = r.add(goal, &[spec]).await[0];
         let run = r.q(task, Some(&tool)).await.unwrap();
         if !matches!(case, Queued | Cancelled) {
             let cl = r
@@ -435,7 +538,29 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
             };
             ok! { r.verd(run, v, "seen").await, "{case:?}" };
         }
-        eq! { (r.rst(run).await, r.q(task, Some(&tool)).await.is_some()), (state.into(), frees), "{case:?}" };
+        let revised = goals::NewRun {
+            brief: "use the revised plan",
+            started_by: goals::StartedBy::Agent,
+            tool: Some(&tool),
+        };
+        let next = sh! { &r.s, |tx| goals::run_queue(tx, task, revised).await };
+        eq! { (r.rst(run).await, next.is_some()), (state.into(), frees), "{case:?}" };
+        match case {
+            Queued => assert_eq!(r.c(m, &tool).await.run, run),
+            Running => {
+                sh! { &r.s, |tx| goals::goal_stop(tx, goal, "stop").await };
+                assert_eq!(r.rst(run).await, "cancelled");
+            }
+            Checking => {
+                goals::verify::one(&r.s, run, None).await.unwrap();
+                assert_eq!(r.rst(run).await, "rejected");
+            }
+            Unverified => assert!(r.verd(run, Verdict::Accepted, "seen").await),
+            Proven | Accepted => assert_eq!(r.tst(task).await, "done"),
+            RejectedByCheck | RejectedByVerdict | Lost | Cancelled => {
+                assert_eq!(r.rst(next.unwrap()).await, "queued");
+            }
+        }
     }
 }
 
@@ -579,6 +704,18 @@ async fn a_silent_machine_s_run_is_held_until_its_hold_is_over() {
     eq! { r.one("SELECT state || ' ' || cause FROM goals.runs WHERE run_id = $1", run.0).await, "rejected lost" };
     eq! { r.one("SELECT state || ' ' || node_id FROM goals.runs WHERE run_id = $1", taken.run.0).await, format!("running {}", second.0) };
     ok! { !r.end(run, cl.claim).await };
+
+    let (_, orphan) = r.q1(r.goal("abandoned claim").await, "orphan").await;
+    let polling = r.see("online", Os::Linux, "fixture", vec![]).await;
+    eq! { r.c(polling, "fixture").await.run, orphan };
+    r.age(orphan, "30 hours", "13 hours").await;
+    let long_hold = Duration::from_secs(24 * 3600);
+    let take = async || sh! { &r.s, |tx| goals::run_take(tx, second, &["fixture".into()], &[], long_hold, LEASE).await };
+    ex! { &r.s, "UPDATE public.nodes SET seen_at = now() - interval '14 hours' WHERE node_id = $1", polling.0 };
+    eq! { take().await, None, "the disconnected node retains its configured hold" };
+    sh! { &r.s, |tx| nodes::machine_seen(tx, polling, &["fixture".into()], &facts(Os::Linux, vec![], 1, 32, 128_000)).await };
+    ok! { take().await.is_some(), "the polling node abandoned a claim beyond the 12 hour cap" };
+    eq! { r.rst(orphan).await, "rejected" };
 }
 
 #[tokio::test]
@@ -602,6 +739,72 @@ async fn a_silent_run_is_taken_only_by_a_machine_that_has_the_task_s_needs() {
     let taken = r.take(second, "codex").await.expect("machine with needs");
     eq! { (taken.task, r.rst(run).await), (task, "rejected".into()) };
     ne! { taken.run, run };
+}
+
+#[tokio::test]
+async fn a_quiet_node_moves_only_live_work_once_even_when_stop_races_recovery() {
+    let r = Rec::new("work_quiet_node", 2).await;
+    let node = r.see("laptop", Os::Macos, "fixture", vec![]).await;
+    let other = r.see("linux", Os::Linux, "fixture", vec![]).await;
+    let spare = r.see("spare", Os::Macos, "fixture", vec![]).await;
+    let goal = r.goal("move").await;
+    let mut task = new_task("on mac", &[]);
+    task.needs = goals::TaskNeeds::own(goals::Needs {
+        os: Some(Os::Macos),
+        ..Default::default()
+    });
+    let task = r.add(goal, &[task]).await[0];
+    let run = r.q0(task).await;
+    let claim = r.claim(node, "fixture", Duration::ZERO).await;
+    let expiry: SystemTime =
+        q1! { &r.s, "SELECT lease_until FROM goals.runs WHERE run_id = $1", run.0 };
+    let sweep = async |at| sh! { &r.s, |tx| goals::runs_recover_quiet(tx, at, HOLD).await };
+    sweep(expiry + HOLD).await;
+    eq! { r.rst(run).await, "running" };
+    ok! { sh! { &r.s, |tx| goals::run_renew(tx, run, claim.claim, LEASE).await } };
+    sweep(expiry + HOLD + Duration::from_secs(1)).await;
+    eq! { r.rst(run).await, "running" };
+    let seen: SystemTime =
+        q1! { &r.s, "SELECT seen_at FROM public.nodes WHERE node_id = $1", node.0 };
+    let due = seen + HOLD + LEASE * 2;
+    tokio::join!(sweep(due), sweep(due));
+    ok! { !r.end(run, claim.claim).await };
+    eq! { r.c_opt(other, "fixture", &[], LEASE).await, None };
+    let next = r.c(spare, "fixture").await;
+    eq! { next.task, task };
+    ne! { next.run, run };
+    ok! { r.end(next.run, next.claim).await };
+    eq! { r.one("SELECT count(*)::text FROM goals.runs WHERE task_id = $1", task.0).await, "2" };
+    let decisions = r.item(goal.0, HOLD).await;
+    let rows = decisions["goal"]["decisions"].as_array().unwrap();
+    eq! { rows.len(), 1 };
+    eq! { rows[0]["data"]["quiet_seconds"], (HOLD + LEASE * 2).as_secs() };
+
+    for order in ["stop first", "recover first", "race"] {
+        let g = r.goal("stop").await;
+        let (t, old) = r.q1(g, "stop").await;
+        r.c(node, "fixture").await;
+        let stop =
+            async || sh! { &r.s, |tx| goals::goal_stop(tx, g, "stopped by the person").await };
+        match order {
+            "stop first" => {
+                ok! { stop().await };
+                sweep(due).await;
+                eq! { r.one("SELECT count(*)::text FROM goals.runs WHERE task_id = $1", t.0).await, "1" };
+            }
+            "recover first" => {
+                sweep(due).await;
+                ok! { !sh! { &r.s, |tx| goals::run_cancel_silent(tx, old, HOLD).await } };
+                eq! { r.one("SELECT state FROM goals.runs WHERE task_id = $1 AND attempt = 2", t.0).await, "queued" };
+                ok! { stop().await };
+            }
+            _ => {
+                let (stopped, ()) = tokio::join!(stop(), sweep(due));
+                ok! { stopped };
+            }
+        }
+        eq! { r.one("SELECT count(*)::text FROM goals.runs WHERE task_id = $1 AND state <> 'cancelled'", t.0).await, "0" };
+    }
 }
 
 #[tokio::test]
@@ -713,4 +916,46 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
         .await
         .expect("one reclaims explicit");
     eq! { (res.run, res.tool.as_deref()), (er, Some("claude")) };
+}
+
+#[tokio::test]
+async fn a_late_stop_reaches_only_the_replacement_named_in_the_recovery_decision() {
+    let r = Rec::new("work_late_stop", 2).await;
+    let node = r.see("box", Os::Linux, "lina-engine", vec![]).await;
+    for running in [false, true] {
+        let goal = r.goal(if running { "claimed" } else { "waiting" }).await;
+        let (task, run) = r.q1(goal, "Check the result").await;
+        let first = r.claim(node, "lina-engine", Duration::ZERO).await;
+        assert_eq!(first.run, run);
+        assert!(sh! { &r.s, |tx| goals::run_cancel_silent(tx, run, Duration::ZERO).await });
+        let next = RunId(
+            sh! { &r.s, |tx| Ok(tx.query_one("SELECT run_id FROM goals.runs WHERE task_id = $1 AND attempt = 2", &[&task.0]).await?.get(0)) },
+        );
+        let stop = async || sh! { &r.s, |tx| goals::run_cancel(tx, run).await };
+        assert!(!stop().await);
+        let data = json!({"kind":"node_quiet", "choice":"requeue", "node_id":node.0, "task_id":task.0, "run_id":run.0, "next_run_id":next.0, "quiet_seconds":90});
+        sh! { &r.s, |tx| goals::decision_add(tx, goal, goals::Decision {
+            origin: goals::Origin::Default, content: goals::Content::Data(&data),
+            tier: None, todo: None, message: None, why: None, turn: None,
+        }).await };
+        if running {
+            assert_eq!(r.c(node, "lina-engine").await.run, next);
+        }
+        assert!(stop().await);
+        assert_eq!(
+            r.one(
+                "SELECT state || ' ' || cause FROM goals.runs WHERE run_id = $1",
+                next.0
+            )
+            .await,
+            "cancelled stopped by the person"
+        );
+        let unrelated = r.q0(task).await;
+        assert!(!stop().await);
+        assert_eq!(r.rst(unrelated).await, "queued");
+        assert_eq!(r.c(node, "lina-engine").await.run, unrelated);
+        assert!(!stop().await);
+        assert_eq!(r.rst(unrelated).await, "running");
+        assert!(sh! { &r.s, |tx| goals::run_cancel(tx, unrelated).await });
+    }
 }

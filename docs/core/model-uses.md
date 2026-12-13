@@ -1,0 +1,83 @@
+# Model choices for goals and direct subagents
+
+> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains)
+
+An agent can use a different model and reasoning effort for goals. The goal override applies to all agents. Each agent keeps its own defaults for ordinary conversations and for notices that a goal has ended.
+
+## Read the choices
+
+`GET /api/lina/settings/models/uses` returns the current choices and the settings `ETag`. The [platform API](../api/platform.yaml) defines the response. In this example the owner device can change the goal entry.
+
+```json
+{
+  "version": 1,
+  "at": 1800000000,
+  "writable": true,
+  "uses": {
+    "goal": {"model": "model-b", "reasoning_effort": "high"},
+    "subagent": {"S": {"model": "model-a", "reasoning_effort": "low"}},
+    "embedding": {"model": "model-a"}
+  }
+}
+```
+
+A `null` goal means that each goal follows its agent. The embedding model comes from the running core and is read-only.
+
+## Change the goal entry
+
+`PATCH /api/lina/settings/models/uses` requires an owner device and the settings `ETag` in `If-Match`. The request body contains the entry to replace.
+
+```json
+{"goal": {"model": "model-b", "reasoning_effort": "high"}}
+```
+
+Send `{"goal": null}` to restore both agent defaults. Each successful change uses the existing settings revision history, survives a restart and leaves unrelated entries intact. A successful response includes the revision, the changes and the current `ETag`. Repeating the same choice creates no revision. The general `PATCH /settings` endpoint rejects edits to `model_uses`.
+
+The model must be nonblank. Reasoning effort accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. The core uses the agent settings checks for the gateway's model list and the levels each model supports. If the list is unavailable, only the local checks apply.
+
+| Status | Reason |
+| --- | --- |
+| 400 | Missing fields, a malformed entry, an unknown field or a write to `embedding` |
+| 403 | The device cannot change settings |
+| 412 | The settings have changed since the last read |
+| 422 | The model or reasoning effort fails validation |
+| 428 | The request lacks `If-Match` |
+
+A rejected edit changes no entry, even when the request also contains a valid choice.
+
+## Choose a model for a direct subagent
+
+Use the same endpoint and settings ETag to set one or more sizes. Omitted keys keep their current choices. A patch can also include a goal choice.
+
+```json
+{
+  "subagent": {
+    "S": {"model": "model-a", "reasoning_effort": "low"},
+    "L": {"model": "model-b", "reasoning_effort": "medium"}
+  }
+}
+```
+
+Send `{"subagent":{"S":null}}` to clear only S. The read response returns an empty object for `subagent` when no sizes are set.
+
+Each item in a `task` call accepts an optional `size`. The only values are `S`, `M` and `L`, in uppercase. For example, this call starts two subagents.
+
+```json
+{
+  "context": "Check the samples.",
+  "tasks": [
+    {"task": "Check the labels.", "solutionSpace": "one check", "size": "S"},
+    {"task": "Check the dates.", "solutionSpace": "one check"}
+  ]
+}
+```
+
+The core reads the size rules when the parent turn starts. The engine selects each model locally. With the choices above, the first item uses `model-a` at `low`. The second inherits the model and effort of the active turn, as would an item marked `M`. In a goal using `model-b` at `high`, both inherited settings come from that goal. A choice leaves the parent model, permissions, holds, concurrency and request limits unchanged.
+
+Each request writes one row in `public.model_calls`. The row keeps the parent `turn_id` and purpose (`turn` or `goal_turn`). The `model` and `reasoning_effort` fields identify what the subagent used. The `selection` field names the rule (for example, `subagent.S`) or the reason for inheritance (`inherit:omitted` or `inherit:unmapped:M`). Older rows and ordinary requests leave both new fields null. The `usage` object contains gateway token counts and optional cost. It stays null when the gateway reports no usage. Subagent requests leave the parent's last usage and compaction threshold alone.
+
+## When the goal choice takes effect
+
+`goals/session.rs` reads the latest saved choice in `wake_turn` for both a person's message and an automatic wake. `talk.rs` saves the model and effort together on the new turn. The engine opens that turn with the saved pair. Changing the setting leaves queued and running turns alone.
+
+For example, an agent using `model-a` at `medium` continues to chat with those settings while its next goal turn uses `model-b` at `high`. Clearing the override makes the next turn of the same goal use `model-a` at `medium` again.

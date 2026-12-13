@@ -3,10 +3,10 @@
  * produce a trailing empty `stop`; otherwise the yielded child resumes into post-yield retries or tool calls.
  */
 import { describe, expect, it } from "bun:test";
-import type { MockModel, MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
-import type { IrcMessage } from "@oh-my-pi/pi-coding-agent/irc/irc-types";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
+import type { MockModel, MockResponse } from "@lina-engine/ai/providers/mock";
+import type { IrcMessage } from "@lina-engine/coding-agent/irc/irc-types";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
 import { stubTool, toolCallResponse, useSessionHarness } from "./helpers/agent-session-8";
 import { mockSchedulerWaitWithClock } from "./helpers/mock-scheduler-clock";
 
