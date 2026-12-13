@@ -12,7 +12,7 @@ mod grounds;
 mod op;
 
 pub(crate) use grounds::clear;
-pub use grounds::{ALLOWED, NO_WORDS, WITHDRAWN};
+pub use grounds::{ALLOWED, NO_WORDS, REFUSED, WITHDRAWN};
 
 pub use op::Op;
 

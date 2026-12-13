@@ -3118,6 +3118,23 @@ async fn mail_and_plain(s: &Store, title: &str) -> (GoalId, Uuid, TaskId, TaskId
     let (goal, conv, ids) = open_goal(s, title, "do it", &tasks).await;
     (goal, conv, ids[0], ids[1])
 }
+/// A goal with two tasks that sign in with "mail" and a task that needs no vault item.
+async fn two_mail_and_plain(s: &Store, title: &str) -> (GoalId, [TaskId; 3]) {
+    let tasks = [
+        new_task("Sign in", None, vec![mail_pw()]),
+        new_task("Read the inbox", None, vec![mail_pw()]),
+        new_task("List the vendors", None, vec![]),
+    ];
+    let (goal, _, ids) = open_goal(s, title, "do it", &tasks).await;
+    (goal, [ids[0], ids[1], ids[2]])
+}
+fn verdict(task: i32, verdict: &str, why: &str, words: Option<i64>) -> Value {
+    let mut v = json!({"task": task, "item": "mail", "verdict": verdict, "why": why});
+    if let Some(words) = words {
+        v["words"] = json!(words);
+    }
+    v
+}
 /// The "mail" item archived through the secrets tool in the goal's conversation, as its row records it.
 async fn archived_in_lina(s: &Store, conv: Uuid) {
     let turn = "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
@@ -3317,4 +3334,84 @@ async fn a_held_task_wakes_its_goal_once_while_the_others_run() {
     )
     .await;
     assert_eq!(state, "open");
+}
+
+#[tokio::test]
+async fn words_that_hold_the_item_only_inside_another_word_are_no_ground() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_inside", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (goal, [sign_in, inbox, plain]) = two_mail_and_plain(s, "Order chairs").await;
+    person_said(s, goal, "Check my email, the mailchimp list and mail-2.").await;
+
+    assert!(queued_now(s, sign_in).await.is_none());
+    let other = queued_now(s, plain)
+        .await
+        .expect("the task with no vault item goes on");
+    assert_eq!(
+        grounds(s, goal).await,
+        [verdict(1, "held", secrets::NO_WORDS, None)]
+    );
+    assert_eq!(env.poll().await["run"], json!(other.0));
+    assert_eq!(env.poll().await, Value::Null);
+    let nothing_read = (
+        count(s, USED).await,
+        read_at(s).await,
+        count(s, CARDS).await,
+    );
+    assert_eq!(nothing_read, (0, None, 0));
+
+    let words = person_said(s, goal, "Sign in with mail.").await;
+    assert!(queued_now(s, sign_in).await.is_some());
+    // Newer words that hold the title only inside another word leave the ground as it was.
+    person_said(s, goal, "Forward the receipt to my gmail.").await;
+    assert!(queued_now(s, inbox).await.is_some());
+    let allowed = |task| verdict(task, "allowed", secrets::ALLOWED, Some(words));
+    let held = verdict(1, "held", secrets::NO_WORDS, None);
+    assert_eq!(grounds(s, goal).await, [held, allowed(1), allowed(2)]);
+    assert_eq!(count(s, CARDS).await, 0);
+}
+
+#[tokio::test]
+async fn the_persons_latest_words_that_say_not_to_use_the_item_hold_it_even_after_it_was_allowed() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_refused", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (goal, [sign_in, inbox, plain]) = two_mail_and_plain(s, "Order chairs").await;
+    let no = person_said(s, goal, "Don't use mail for this.").await;
+
+    assert!(queued_now(s, sign_in).await.is_none());
+    let other = queued_now(s, plain)
+        .await
+        .expect("the task with no vault item goes on");
+    assert_eq!(env.poll().await["run"], json!(other.0));
+    assert_eq!(env.poll().await, Value::Null);
+    let nothing_read = (
+        count(s, USED).await,
+        read_at(s).await,
+        count(s, CARDS).await,
+    );
+    assert_eq!(nothing_read, (0, None, 0));
+
+    let yes = person_said(s, goal, "mail로 로그인해").await;
+    assert!(queued_now(s, sign_in).await.is_some());
+    let no_again = person_said(s, goal, "이제 mail 쓰지 마").await;
+    assert!(
+        queued_now(s, inbox).await.is_none(),
+        "the latest words refuse the item"
+    );
+    assert!(queued_now(s, inbox).await.is_none());
+    let want = [
+        verdict(1, "held", secrets::REFUSED, Some(no)),
+        verdict(1, "allowed", secrets::ALLOWED, Some(yes)),
+        verdict(2, "held", secrets::REFUSED, Some(no_again)),
+    ];
+    assert_eq!(grounds(s, goal).await, want);
+    assert_eq!(runs(s, inbox).await, 0);
+    assert_eq!(count(s, CARDS).await, 0);
+    assert_eq!(
+        read_at(s).await,
+        None,
+        "the vault is not read for the held task"
+    );
 }
