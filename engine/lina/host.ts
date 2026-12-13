@@ -95,7 +95,6 @@ export class Engine {
 			"images.describeForTextModels": false, "magicKeywords.enabled": false, "todo.reminders": false,
 			// A spilled view (10 KB of head and of tail) and a read page, which stops at the threshold, stay under the result bound.
 			"tools.artifactSpillThreshold": 24, "tools.artifactHeadBytes": 10, "tools.artifactTailBytes": 10,
-			// Keep subagents on the main thread for the ask hook and on the turn's model, with no auto-tier extra model requests.
 			"task.agentModelOverrides": Object.fromEntries(
 				[...loadBundledAgents(), ...open.agents].map(agent => [agent.name, `lina-${index}/${open.model}:${THINKING[open.effort]}`]),
 			),
@@ -147,6 +146,12 @@ export class Engine {
 		let session: AgentSession;
 		const subagentEvents = new EventBus(), gate = new SubagentGate(open.subagents), boundToolResult = resultBound(open.result_max);
 		const hostedSubagents: HostedSubagents = {
+			modelForSize(size) {
+				const choice = size && open.subagents.models?.[size];
+				const id = choice?.model ?? open.model;
+				const provider = open.models.findIndex(spec => spec.id === id);
+				return `lina-${provider}/${id}:${THINKING[choice?.reasoning_effort ?? open.effort]}`;
+			},
 			agents: open.agents.map(agent => ({ name: agent.name, description: agent.description, systemPrompt: agent.prompt, source: "bundled" })),
 			systemPrompt: (role, context) => [open.system_prompt, prompt.render(subagentBlock, { role: role.trim(), context }).trim()],
 			customTools: createHostTools(open.tools, results, true), toolCatalog,
@@ -313,9 +318,12 @@ export class Engine {
 
 	// A subagent's request is spent on the turn that started it, but it is not this session's last answer and not its stream.
 	// What it reads is kept under the `task` call that started it, which is the call with a row in the conversation.
-	#subagentEvent({ id, event }: SubagentEventPayload): void {
+	#subagentEvent({ id, event, size, reasoningEffort }: SubagentEventPayload): void {
 		if (event.type === "message_end" && event.message.role === "assistant") {
-			if (!this.#subagents.stopped(id, event.message.stopReason)) this.#sendUsage(event.message, undefined, true);
+			if (this.#subagents.stopped(id, event.message.stopReason)) return;
+			const selection = size === undefined ? "inherit:omitted"
+				: this.#subagents.limits.models?.[size] ? `subagent.${size}` : `inherit:unmapped:${size}`;
+			this.#sendUsage(event.message, undefined, { selection, reasoning_effort: reasoningEffort });
 		}
 		else if (event.type === "tool_execution_end" && !event.isError) {
 			const call = this.#subagentCalls.get(id);
@@ -323,14 +331,14 @@ export class Engine {
 		}
 	}
 
-	#sendUsage(message: AssistantMessage, firstTokenMs?: number, subagent?: true): void {
+	#sendUsage(message: AssistantMessage, firstTokenMs?: number, choice?: { selection: string; reasoning_effort?: string }): void {
 		const { usage } = message;
 		this.#send({
 			type: "usage", model: message.model, input: usage.input, output: usage.output, cache_read: usage.cacheRead, cache_write: usage.cacheWrite,
 			provided: usage.provided ?? [], measured: usage.measured === true,
 			...(usage.promptTokens !== undefined && { prompt_tokens: usage.promptTokens }),
 			...(usage.cost.total > 0 && { cost: usage.cost.total }), started_at: message.timestamp, duration_ms: nonNegativeMs(Date.now() - message.timestamp),
-			...(firstTokenMs !== undefined && { first_token_ms: firstTokenMs }), failed: message.stopReason === "error", ...(subagent && { subagent }),
+			...(firstTokenMs !== undefined && { first_token_ms: firstTokenMs }), failed: message.stopReason === "error", ...(choice && { subagent: true, ...choice }),
 		});
 	}
 

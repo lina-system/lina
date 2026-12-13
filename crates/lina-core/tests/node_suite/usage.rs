@@ -159,6 +159,37 @@ async fn each_distinct_request_counts_once_under_the_goals_agent_and_a_repeat_ad
 }
 
 #[tokio::test]
+async fn subagent_choice_is_part_of_the_request_but_not_the_usage_counts() {
+    let h = held("usage_choice").await;
+    let id = Uuid::new_v4();
+    let body = with(
+        call(&h.claim, id),
+        json!({"subagent": true, "reasoning_effort": "none", "selection": "subagent.S"}),
+    );
+    for _ in 0..2 {
+        assert_eq!(post(&h, &body).await.0, StatusCode::NO_CONTENT);
+    }
+    for patch in [
+        json!({"reasoning_effort": "high"}),
+        json!({"selection": "inherit:omitted"}),
+    ] {
+        let changed = with(body.clone(), patch);
+        assert_eq!(
+            code(&post(&h, &changed).await),
+            (StatusCode::CONFLICT, "usage_conflict")
+        );
+    }
+    let row = h.owner.query_one(
+        "SELECT reasoning_effort, selection, usage FROM public.model_calls WHERE run_id = $1 AND request_id = $2",
+        &[&h.run.parse::<Uuid>().unwrap(), &id],
+    ).await.unwrap();
+    assert_eq!(row.get::<_, &str>(0), "none");
+    assert_eq!(row.get::<_, &str>(1), "subagent.S");
+    let usage: Value = row.get(2);
+    assert!(usage.get("reasoning_effort").is_none() && usage.get("selection").is_none());
+}
+
+#[tokio::test]
 async fn one_request_id_in_two_runs_is_two_calls() {
     let h = Harness::with_args("usage_two_runs", &["--lease", LEASE]).await;
     let (_, token) = h.join("box").await;

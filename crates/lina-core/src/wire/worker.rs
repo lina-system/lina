@@ -240,7 +240,7 @@ impl Journal {
     fn apply(&mut self, change: &Change) -> io::Result<()> {
         let (lines, expected) = match change {
             Change::Usage(request) => {
-                if !self.safe(&Value::String(request.usage.model.clone())) {
+                if !self.safe(&serde_json::to_value(&request.usage)?) {
                     return Err(invalid());
                 }
                 self.pending.push_back(request.clone());

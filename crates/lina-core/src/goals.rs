@@ -25,6 +25,7 @@ pub mod node_tools;
 mod plan;
 mod pull_request;
 mod read;
+pub mod recovery;
 mod run;
 pub mod run_after;
 pub mod run_result;
@@ -36,6 +37,7 @@ pub mod verify;
 
 pub(crate) use goal::goal_link;
 pub(crate) use read::no_node;
+pub(crate) use run::Admission;
 
 use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, ToSql};
@@ -78,11 +80,12 @@ pub use run::{
     run_waits, runs_recover_quiet, runs_running, runs_with_skills, task_needs_set,
 };
 pub use todo::{
-    Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Reopened, Revision, Same,
-    Source, goal_busy, question_answered_before, question_wait, todo_answer, todo_answered_before,
-    todo_approval, todo_ask_again, todo_asked_in, todo_close, todo_default, todo_held, todo_line,
-    todo_open, todo_release, todo_reopen, todo_revise, todo_same, todo_show, todo_wait,
-    todos_default_due, todos_due, todos_idle, went_ahead,
+    Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
+    Revision, Same, Source, goal_busy, question_answered_before, question_wait, todo_answer,
+    todo_answered_before, todo_approval, todo_ask_again, todo_asked_in, todo_assign, todo_close,
+    todo_default, todo_held, todo_line, todo_open, todo_prepare, todo_release, todo_reopen,
+    todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
+    went_ahead,
 };
 
 macro_rules! id_types {

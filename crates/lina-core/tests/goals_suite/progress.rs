@@ -16,7 +16,8 @@ use tokio_postgres::Client;
 use crate::magpie::Magpie;
 use crate::server::{Core, TOKEN};
 use crate::{
-    api_req, db_init, facts, new_task, new_todo, open_goal, open_todo, owner, plan, queue, store,
+    api_req, db_init, facts, new_task, new_todo, open_goal, open_todo, owner, plan,
+    queue_with_brief, store,
 };
 
 const LEASE: Duration = Duration::from_secs(600);
@@ -37,7 +38,16 @@ async fn node(s: &Store, name: &str) -> MachineId {
 }
 
 async fn started(s: &Store, task: TaskId, m: MachineId) -> (RunId, Claimed) {
-    let run = queue(s, task, None).await.unwrap();
+    started_with_brief(s, task, m, "go").await
+}
+
+async fn started_with_brief(
+    s: &Store,
+    task: TaskId,
+    m: MachineId,
+    brief: &str,
+) -> (RunId, Claimed) {
+    let run = queue_with_brief(s, task, None, brief).await.unwrap();
     let claimed =
         sh! { s, |tx| goals::run_claim(tx, m, &["codex".to_owned()], &[], LEASE).await }.unwrap();
     assert_eq!(claimed.run, run);
@@ -113,7 +123,7 @@ async fn a_goal_is_marked_only_while_something_is_wrong_and_never_for_time_witho
     eq! { flag(&s, goal).await, json!("stopped") };
 
     // A later attempt that passes ends the mark: a rejected run in the past is not a stopped task.
-    let (again, claimed) = started(&s, sort, m).await;
+    let (again, claimed) = started_with_brief(&s, sort, m, "Sort the tools by size.").await;
     eq! { flag(&s, goal).await, Value::Null };
     checked(&s, again, claimed, Check::Proven).await;
     eq! { flag(&s, goal).await, Value::Null };

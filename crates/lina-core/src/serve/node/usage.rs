@@ -36,6 +36,8 @@ pub(super) struct Payload {
     failed: bool,
     #[serde(default)]
     subagent: bool,
+    reasoning_effort: Option<String>,
+    selection: Option<String>,
     #[serde(default)]
     compaction: bool,
     measured: bool,
@@ -48,6 +50,29 @@ fn invalid() -> Refusal {
 }
 
 impl Payload {
+    fn choice(&self) -> Result<Option<(&str, &str)>, Refusal> {
+        match (self.reasoning_effort.as_deref(), self.selection.as_deref()) {
+            (None, None) => Ok(None),
+            (Some(effort), Some(rule))
+                if self.subagent
+                    && crate::world::agent::EFFORTS.contains(&effort)
+                    && matches!(
+                        rule,
+                        "subagent.S"
+                            | "subagent.M"
+                            | "subagent.L"
+                            | "inherit:omitted"
+                            | "inherit:unmapped:S"
+                            | "inherit:unmapped:M"
+                            | "inherit:unmapped:L"
+                    ) =>
+            {
+                Ok(Some((effort, rule)))
+            }
+            _ => Err(invalid()),
+        }
+    }
+
     fn check(&self) -> Result<Course, Refusal> {
         if !(1..=128).contains(&self.model.len())
             || !self
@@ -98,6 +123,8 @@ impl Payload {
             first_token_ms: self.first_token_ms,
             failed: self.failed,
             subagent: self.subagent,
+            reasoning_effort: self.reasoning_effort.clone(),
+            selection: self.selection.clone(),
             cost: self.cost,
         };
         Ok(Course {
@@ -129,6 +156,7 @@ pub(super) async fn record(
             ));
         }
     };
+    let choice = call.choice()?;
     let course = call.check()?;
     let owner = app
         .shared(async |tx| {
@@ -155,7 +183,7 @@ pub(super) async fn record(
                 request: call.request_id,
                 call: kind,
             };
-            model::record(tx, purpose, &call.model, &course)
+            model::record(tx, purpose, &call.model, &course, choice)
                 .await
                 .map(Some)
         })

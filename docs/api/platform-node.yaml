@@ -152,6 +152,8 @@ components:
         duration_ms: {type: integer, minimum: 0, maximum: 2147483647}
         first_token_ms: {type: integer, nullable: true, minimum: 0, maximum: 2147483647}
         subagent: {type: boolean, default: false}
+        reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max], description: Only for a subagent. Send together with selection.}
+        selection: {type: string, enum: [subagent.S, subagent.M, subagent.L, 'inherit:omitted', 'inherit:unmapped:S', 'inherit:unmapped:M', 'inherit:unmapped:L'], description: The rule that selected the subagent model and reasoning effort.}
         compaction: {type: boolean, default: false, description: A summary cannot also be a subagent call.}
         failed: {type: boolean}
     EndReport:
@@ -159,7 +161,7 @@ components:
       required: [claim, cause, exit_code, result, head]
       properties:
         claim: {type: string, format: uuid}
-        cause: {type: string, enum: [exit, timeout, stopped]}
+        cause: {type: string, enum: [exit, timeout, stopped, authentication, permission, missing_binary]}
         exit_code: {type: integer, nullable: true}
         result: {type: string, nullable: true}
         head: {type: string, nullable: true}

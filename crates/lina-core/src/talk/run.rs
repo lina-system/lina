@@ -253,6 +253,7 @@ struct Setup {
     said: Words,
     model: String,
     effort: String,
+    subagent_models: BTreeMap<String, crate::settings::ModelChoice>,
     /// The folder the terminal starts in ([`folder`]).
     folder: PathBuf,
     window: i32,
@@ -732,11 +733,17 @@ async fn launch(
         .parse()
         .map_err(|e: UnknownEffort| fail(Cause::Store, format!("the turn's stored effort: {e}")))?;
     let window = u64::try_from(setup.window).unwrap_or(0);
+    let mut models = vec![services.model.engine_model(&setup.model, window, true)];
+    for choice in setup.subagent_models.values() {
+        if !models.iter().any(|m| m.id == choice.model) {
+            models.push(services.model.engine_model(&choice.model, window, true));
+        }
+    }
     let open = Open {
         worker_activity: false,
         system_prompt: setup.prompt.clone(),
         tools: tools.engine_tools(setup.kind),
-        models: vec![services.model.engine_model(&setup.model, window, true)],
+        models,
         model: setup.model.clone(),
         effort,
         session: turn.conversation.to_string(),
@@ -745,7 +752,10 @@ async fn launch(
         result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
         ended_lines: base,
-        subagents: subagent::LIMITS,
+        subagents: frame::Subagents {
+            models: setup.subagent_models.clone(),
+            ..subagent::LIMITS
+        },
         agents: Vec::new(),
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
@@ -860,6 +870,7 @@ async fn setup(
         },
         model,
         effort,
+        subagent_models: crate::settings::subagent_models(tx).await?,
         folder: folder(services, turn, row.get(2)),
         window: row.get(3),
         role,
@@ -1349,7 +1360,12 @@ impl<'a> Conversing<'a, '_> {
         let res = self
             .turn
             .scoped(&self.services.store, async |tx| {
-                model::record(tx, purpose, &usage.model, &course).await
+                let choice = usage
+                    .reasoning_effort
+                    .as_deref()
+                    .zip(usage.selection.as_deref())
+                    .filter(|_| usage.subagent);
+                model::record(tx, purpose, &usage.model, &course, choice).await
             })
             .await;
         if let Err(error) = res {

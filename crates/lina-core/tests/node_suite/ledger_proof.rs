@@ -1,5 +1,5 @@
 use super::{api, gated};
-use crate::{TaskOpts, lina_node, support};
+use crate::{TaskOpts, lina_node, protocol, support};
 use lina_core::wire::frame::{CommandEnv, Effort, Open, Outcome};
 use lina_core::wire::pump::Report;
 use lina_core::wire::session::{End, Event};
@@ -10,10 +10,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio_postgres::NoTls;
 use uuid::Uuid;
-
-#[allow(dead_code)]
-#[path = "../../src/bin/lina-node/protocol.rs"]
-mod protocol;
 
 #[tokio::test]
 async fn verify_actual_database() {

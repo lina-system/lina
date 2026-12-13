@@ -194,8 +194,10 @@ pub struct Open {
 }
 
 /// The engine holds each as a hard stop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Subagents {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, crate::settings::ModelChoice>,
     /// How deep subagents nest: a subagent at this depth starts no subagent.
     pub depth: u32,
     /// How many subagents of a turn run at the same time; more wait their turn.
@@ -348,6 +350,10 @@ pub struct Usage {
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
     pub failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
     #[serde(default)]
     pub subagent: bool,
 }

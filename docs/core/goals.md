@@ -34,13 +34,35 @@ A plan change names the goal turn that saved it, in its own transaction: `goals.
 
 A goal session does a short look-up itself with a `task` call, which starts a subagent held to reads like the session. Longer work is a task planned as a run on a machine. `plan` refuses a task with the tool `subagent`. Migration `0217` ended the runs and dropped the unstarted tasks of that tool that an older core left.
 
+## Run recovery
+
+The node classifies a failed worker before it chooses a reset time. The goal line names the cause. An authentication refusal takes precedence even when the same response mentions `429`.
+
+| Cause or state | Recovery rule |
+| --- | --- |
+| Authentication | Check the sign-in or credential reference. A quota reset cannot fix a refusal. |
+| Usage limit | Wait for the reset and resume the same run. This consumes no new attempt. |
+| Permission denied | Check the required access or narrow the work. A retry grants no permission. |
+| Stalled progress | Check what completed and revise the brief before retrying. |
+| Missing program | Restore the required program or revise the work to avoid it. |
+| Lost node | Follow the lease and reassignment rules. Losing a node does not count as a failed attempt. |
+| Other failure | Review the result. A failed core check can supply a new instruction for the automatic follow-up. |
+| Waiting for input | This is not a failure. Keep the question open and use the answer when it arrives. |
+| Stopped by the person | Leave the work stopped. |
+
+Each new run records the requested model and effort, task kind, skills and kit version, repository and base, and hashes of the instructions and access requirements. The model is the request known at queue time. The fingerprint contains no tool name or credential value. Earlier runs without a snapshot keep a null fingerprint.
+
+Before a retry, the core reads the installed skills and their dependencies again. It checks the agent's role and combines their requirements with the task's own requirements. An unreadable or disallowed skill prevents the retry. The previous run keeps its snapshot.
+
+The core compares the new attempt with the last failed attempt of that task in the same transaction that queues it. A person's answer and new core check evidence change the brief. Rewording the agent's verdict alone changes nothing. A match leaves one open card asking what should change. A note sent to the running worker stays on its run and skips this check.
+
 ## What a goal's card reads behind its face
 
 A goal item (`GET /goals/items`, `crates/lina-core/src/goals/read.rs`) keeps its own `since`, the time of the record's last change, and carries in `goal` what the history behind the card shows. None of it is on the card's face.
 
 - **`since`.** When the goal was made.
 - **`workers`.** The run of each task that is running, else the goal's last run, as `{kit, model, node}`. Every worker is a `lina-engine` run, so a worker is told apart by these three, not by a tool. `node` is the node's name. `model` is the one model the run's chat calls in `public.model_calls` name, summaries left out; calls of several models, or summaries only, leave it null rather than a guess. The calls are rows of the goal's agent: the goals record's own read never names the ledger, and the owner's item routes read each agent's runs in that agent's own scope, as `/usage/agents` does, so no other agent's calls and no call of no agent count. `kit` is null while the record keeps no kit per run.
-- **`nowLine`.** The goal's `line` as its agent wrote it, while the goal reads `running`, `waiting` or `stuck`; otherwise null. The core writes no words of its own, adds no task number or round count, and filters nothing.
+- **`nowLine`.** The goal's stored `line` while the goal reads `running`, `waiting` or `stuck`. Otherwise it is null. The agent can write this line, and the core can record a worker failure or a request to change the retry conditions. The card shows the stored text unchanged.
 - **`flag`.** Null unless something is wrong; the first that holds of `limit` (an open `limit:<goal>` to-do), `stopped` (the goal stopped, or a planned task's last run was rejected or cancelled while no to-do of it is open and the drive does not take it up again), `stuck`, `overdue` (the goal's due day, or that of an open to-do of it, is before the person's own date: the date in the time zone of their LINA agent, UTC when none is set, as the to-do hold rule reads it; the owner's item routes set it, since the store's session date is not the person's) and `check_left` (a planned task's last run is `unverified`). A done goal has none. Time without news never sets it: a run that goes on for hours without a change leaves it null.
 
 ## How the watcher checks area decisions
@@ -80,6 +102,17 @@ A question the person already answered is not asked again (lina#766). The core c
 - `todo_open`: the same decision with options that the same agent asked on the same goal, or, outside goals, in the same conversation, and the person answered. A to-do outside goals records the conversation it was asked in (`goals.todos.asked_in`); a to-do asked again from another conversation, a to-do the person opened, and a row from before the column have none, and their answers are never given back. The result is the earlier to-do's id with `answered`; no to-do opens.
 
 Never answered from the record: a `todo_open` the agent marks as another decision (`different: true`), a judgement, a question about an act (its yes grants the act only from the card, lina#610), a secret's question, an approval card and a matching of people's accounts. These ask each time. An answer by default (`ended_by = 'core'`) is not the person's answer and does not count; the person's later answer on that card corrects it (lina#112) and counts. When the same question was answered more than once, the latest answer counts. A reworded question is not caught here; the agent's briefing and memory are meant to avoid it.
+
+## An agent that prepares a to-do
+
+A to-do has two fields besides its keeper, the agent that asked (lina#60). Both read on the item as `todo.assignedAgent` and `todo.prepared`, and both are null until written.
+
+- **`assignedAgent`** is the agent that prepares the to-do before the person acts. The asking agent writes it with the `assigned_agent` argument of `todo_open`, on a new to-do, on one asked again and on one merged by `same_as`. The core refuses an id that is not a served agent, and writes nothing when it does. A call that leaves the argument out keeps the stored value; a call that names another agent replaces it. The keeper does not change.
+- **`prepared`** is one record of what the assigned agent has done: `line` (one sentence), `results` (the file, or null), `needs` (what still needs the person, or null), `by` (the agent that wrote it) and `at` (seconds since the epoch, from the store's clock). Only the assigned agent writes it, with `todo_prepare`, and only while the to-do is open. The line is one sentence, and it names no task or run by its number and counts no runs or attempts: that is the plan's own bookkeeping, and a sum, a date, a time, a size or an outside reference is not. The core refuses a line that breaks either rule and keeps the earlier record. A new record replaces the earlier one. A reassignment keeps the record, and its `by` says who wrote it.
+- **Nothing else moves.** `todo_prepare` raises no message, notice or push, does not mark the goal changed or wake its session, and leaves `shown_at`, `state`, `line` and `auto_at` as they were, so a held to-do stays held and a question that went ahead stays so. It appends one `todo` event, which is how a reader learns of the record.
+- **The file.** `file` is `<run id>/<name>`, as after `file:` in `open`. It must be a file of a proven or accepted run of a goal the calling agent keeps, so an agent links only what it can open itself, and it must not be the run's own `RESULT.md`. The item reads it as `{"kind": "desk", "repo", "path"}` once the file is committed to the Desk, and as `{"kind": "artifact", "run", "name"}` before that.
+- **An act the person owns.** An act that spends money, reaches people or services outside the person's machines, or cannot be undone is not done for the person: the record names it in `needs`.
+- **Lists.** `work_list` also returns the open to-dos assigned to the calling agent that another agent keeps, marked `Kept by <agent>, assigned to you.`. A to-do the agent keeps and assigned to another ends with `Assigned to <agent>.` and, when a record exists, `Prepared: <line>`. The to-do's own text is cut at 180 characters as before; the assignment and the prepared line follow it in up to 180 characters of their own, so a long title, choice list or goal never removes them.
 
 ## Held judgements and linked goals
 
