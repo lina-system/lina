@@ -222,6 +222,29 @@ async fn a_real_worker_runs_the_review_with_the_vendor_left_out_once_after_a_fai
         "Alpha\nGamma\n",
         "the second review leaves Beta out"
     );
+    // The worker's replies are scripted, so the file alone cannot show which brief reached it: each run's first
+    // model request must carry the brief of that run, and the second must not carry the first run's.
+    let openings: Vec<String> = m
+        .requests()
+        .iter()
+        .filter(|r| key(r) == "worker" && messages(r).iter().all(|msg| msg["role"] != "tool"))
+        .map(joined)
+        .collect();
+    let (whole, without) = (
+        "grep -vx -e '' > review.md",
+        "grep -vx -e 'Beta' > review.md",
+    );
+    assert_eq!(openings.len(), 2, "{openings:?}");
+    assert!(
+        openings[0].contains(whole) && !openings[0].contains(without),
+        "{}",
+        openings[0]
+    );
+    assert!(
+        openings[1].contains(without) && !openings[1].contains(whole),
+        "{}",
+        openings[1]
+    );
     assert_eq!(
         calls.load(Ordering::SeqCst),
         2,
