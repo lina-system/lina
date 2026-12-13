@@ -39,6 +39,7 @@ Every check reads the run's files and record, never what a model says of them. `
 
 | Check | Holds when |
 | --- | --- |
+| the result files are there | each file of `run.json`'s `result` reads; a run without them is not reviewed, and the other runs of its goal are |
 | `result` | RESULT.md parses and says `result: done` |
 | `proof <n>` | RESULT.md's header, above its first blank line, has exactly one line `proof <n>: <evidence>` and it is not `not run`. A `picture` or `file` proof names a file the run uploaded, by its exact name, that is not empty. A `source` proof reads `read <YYYY-MM-DD>, at <source> [<source> ...]`: a day of the calendar, then one or more sources split by spaces, each an `http` or `https` address with a host, which needs no upload, or the exact name of a file the run uploaded that is not empty. This checks the form only. |
 | each proof line names a proof of the task | no `proof <n>` line has a number outside the task's proofs |
@@ -47,7 +48,7 @@ Every check reads the run's files and record, never what a model says of them. `
 | the repository's own checks pass | each of `checks` passes on the head; every one runs, and one that also fails on the base is a fault |
 | each source opens | each web address of a `source` proof answers with success, and each file it names reads |
 | each quoted value is in a source the run read | each value the `quotes_in` report quotes in straight or curly double quotes is in the text of one of the run's sources, web or file, with tags dropped and white space folded; a report that quotes nothing fails |
-| the picture is a picture | the file of a `picture` proof is a whole PNG (a header with a width and a height, and the end chunk last) or a JPEG from its start marker to its end marker |
+| the picture is a picture | the file of a `picture` proof is a whole PNG (every chunk with its checksum, a header with a width and a height, image data that starts as a zlib stream, and the end chunk as its last bytes) or a whole JPEG (a frame with a width and a height, a quantization table, a scan with coded data, and the end marker as its last bytes) |
 | the value read is on the saved page | RESULT.md's `value:` line, not empty once tags are dropped, is on the page of the `value_in` proof |
 | each part moved only as routing allows | for each part: the gateway's model is the recorded one; the first attempt is on the assigned model; a refusal is never tried again; a substitute follows only an unavailable model; the lead takes over once, after a failed check or after low confidence that the attempt before said; with no judge model row the lead routes every part |
 | each decision was made by whom the judge's row allows | with no judge model row every decision is the default's and none says the judge decided; with a row, the judge's answers carry no `why` and no default says `no_model` |
@@ -58,6 +59,6 @@ All runs of one goal are reviewed in one pass: the reference tool's result besid
 
 ## The verdict and the table
 
-A run passes when every check passes and every done-when item is met. A fault in a check or in the review makes it a scenario fault. Anything else is a product failure. Each failure names its run and its checks.
+A run passes when every check passes and every done-when item is met. A fault in a check or in the review makes it a scenario fault. A run whose result files are not there is a product failure. Anything else is a product failure. Each failure names its run and its checks.
 
 `<output folder>/grades.json` holds each run's checks, review, verdict, routing and decisions. `<output folder>/table.md` has one table per goal with the maker, the variant, the decisions by judge and by default, the moves, the checks passed, the items met, the grade, the reference's grade, the verdict, the tokens and the seconds. Under it, each pair of runs that differ in one switch is compared: the judge on against off with the same playbook, and `follow-playbook` against a named playbook with the same judge. The second is not worse when it passes wherever the first passes and its grade is not lower. A comparison is a record beside the runs and decides no run's verdict.

@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 const KEY: &str = "synthetic-magpie-key";
 /// A whole 1 by 1 PNG.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\nIDATx\x9cc\0\x01\0\0\x05\0\x01\r\n-\xb4\0\0\0\0IEND\xaeB`\x82";
+/// A whole 1 by 1 JPEG with no metadata.
+const JPEG: &[u8] = include_bytes!("fixtures/grade/page.jpg");
 const HOURS: &str = "<html><body><h1>Reading room</h1><p>Open from 9:00&nbsp;to 17:30 on weekdays.</p></body></html>";
 /// A result that carries this word is one the invented reviewer finds short of its first done-when item.
 const SHORT: &str = "PARTIAL";
@@ -946,4 +948,76 @@ fn with_no_judge_row_every_decision_takes_its_default() {
         ),
         "{table}"
     );
+}
+
+#[test]
+fn a_run_whose_result_files_are_not_there_fails_alone_and_the_others_are_graded() {
+    let env = Env::new("lost");
+    let both = ["out/page.html", "out/page.png"];
+    site_run(
+        &env,
+        "kept",
+        lina("off", "follow"),
+        &both,
+        "7",
+        "<p>7</p>",
+        PNG,
+    );
+    site_run(
+        &env,
+        "lost",
+        lina("on", "follow"),
+        &both,
+        "7",
+        "<p>7</p>",
+        PNG,
+    );
+    amend(&env, "lost", "result", json!(["out/summary.md"]));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let graded = env.graded(&reviewer(Arc::clone(&seen)));
+
+    let lost = run_of(&graded, "site", "lost");
+    assert_eq!(
+        outcomes(lost)["the result files are there"],
+        "missing",
+        "{lost}"
+    );
+    assert_eq!(lost["verdict"], "product_failure");
+    assert!(lost.get("review").is_none(), "{lost}");
+    let kept = run_of(&graded, "site", "kept");
+    assert_eq!(kept["verdict"], "pass", "{kept}");
+    assert_eq!(kept["review"]["grade"], 4);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0]["results"].as_object().unwrap().len(),
+        1,
+        "only the run with its result is reviewed"
+    );
+    assert!(env.table().contains("lost, product failure:"));
+}
+
+#[test]
+fn a_picture_must_hold_image_data_and_not_only_its_markers() {
+    let env = Env::new("pictures");
+    let both = ["out/page.html", "out/page.png"];
+    // A header chunk straight to the end chunk, with no image data between them.
+    let no_data = [&PNG[..33], &PNG[PNG.len() - 12..]].concat();
+    let cut: &[u8] = b"\xff\xd8\xff\xff\xd9";
+    for (name, maker, picture) in [
+        ("cut-jpeg", lina("off", "follow"), cut),
+        ("empty-png", lina("off", "named"), &no_data[..]),
+        ("whole-jpeg", lina("on", "follow"), JPEG),
+    ] {
+        site_run(&env, name, maker, &both, "7", "<p>7</p>", picture);
+    }
+    let graded = env.graded(&reviewer(Arc::default()));
+    for (name, outcome) in [
+        ("cut-jpeg", "fail"),
+        ("empty-png", "fail"),
+        ("whole-jpeg", "pass"),
+    ] {
+        let run = run_of(&graded, "site", name);
+        assert_eq!(outcomes(run)["the picture is a picture"], outcome, "{run}");
+    }
 }

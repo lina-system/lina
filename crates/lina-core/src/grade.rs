@@ -39,6 +39,7 @@ const CHANGE_PASSES: &str = "the new tests pass with the change";
 const OWN_CHECKS: &str = "the repository's own checks pass";
 const SOURCES_OPEN: &str = "each source opens";
 const QUOTES_FOUND: &str = "each quoted value is in a source the run read";
+const RESULT_FILES: &str = "the result files are there";
 const PICTURE: &str = "the picture is a picture";
 const VALUE: &str = "the value read is on the saved page";
 const PROOF_LINES: &str = "each proof line names a proof of the task";
@@ -392,28 +393,51 @@ pub async fn grade(g: Grade) -> Result<(), GradeError> {
         if mine.is_empty() {
             continue;
         }
-        let mut texts = Vec::new();
-        for (id, run) in &mine {
-            texts.push(result_text(&g.runs.join(id), run)?);
+        let texts: Vec<Result<String, String>> = mine
+            .iter()
+            .map(|(id, run)| result_text(&g.runs.join(id), run))
+            .collect();
+        // A run whose result files are not there has nothing to review; the others are reviewed without it.
+        let readable: Vec<usize> = (0..texts.len()).filter(|&i| texts[i].is_ok()).collect();
+        let shown: Vec<&str> = texts.iter().filter_map(|t| t.as_deref().ok()).collect();
+        let reviewed = if shown.is_empty() {
+            Ok(Vec::new())
+        } else {
+            review(&g.model, &set.review, goal, &shown).await
+        };
+        let mut reviews: Vec<Option<Reviewed>> = vec![None; texts.len()];
+        if let Ok(r) = &reviewed {
+            for (&i, one) in readable.iter().zip(r) {
+                reviews[i] = Some(one.clone());
+            }
         }
-        let reviewed = review(&g.model, &set.review, goal, &texts).await;
         let reference = mine
             .iter()
             .position(|(_, r)| r.maker == Maker::Reference)
-            .and_then(|i| reviewed.as_ref().ok().map(|r| r[i].grade));
+            .and_then(|i| reviews[i].as_ref().map(|r| r.grade));
         let mut out = Vec::new();
         for (i, (id, run)) in mine.iter().enumerate() {
-            let checks = check_run(goal, &g.runs.join(id), run, &client).await;
-            let review = reviewed.as_ref().ok().map(|r| r[i].clone());
+            let mut checks = check_run(goal, &g.runs.join(id), run, &client).await;
+            let read = match &texts[i] {
+                Ok(_) => true,
+                Err(why) => {
+                    checks.insert(0, checked(RESULT_FILES, Outcome::Missing, why.as_str()));
+                    false
+                }
+            };
+            let review = reviews[i].clone();
             out.push(Graded {
                 run: id.clone(),
                 maker: run.maker,
                 tokens: run.tokens,
                 seconds: run.seconds,
-                verdict: verdict(&checks, review.as_ref()),
+                verdict: verdict(&checks, review.as_ref(), read),
                 checks,
                 review,
-                review_fault: reviewed.as_ref().err().cloned().unwrap_or_default(),
+                review_fault: match (&reviewed, read) {
+                    (Err(why), true) => why.clone(),
+                    _ => String::new(),
+                },
                 reference_grade: reference.filter(|_| run.maker != Maker::Reference),
                 routing: run.routing.clone(),
                 decisions: run.decisions.clone(),
@@ -553,11 +577,11 @@ fn inside(path: &Path) -> bool {
     path.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-fn result_text(dir: &Path, run: &RunFile) -> Result<String, GradeError> {
+/// The result as the person gets it, or why one of its files could not be read.
+fn result_text(dir: &Path, run: &RunFile) -> Result<String, String> {
     let mut parts = Vec::new();
     for file in &run.result {
-        let path = dir.join(file);
-        let bytes = fs::read(&path).map_err(|source| GradeError::Read { path, source })?;
+        let bytes = fs::read(dir.join(file)).map_err(|e| format!("{}: {e}", file.display()))?;
         parts.push(String::from_utf8_lossy(&bytes).into_owned());
     }
     Ok(parts.join("\n\n"))
@@ -794,9 +818,14 @@ fn routing(judge: Judge, attempts: &[Attempt]) -> Result<(), String> {
     Ok(())
 }
 
-fn verdict(checks: &[Checked], review: Option<&Reviewed>) -> Verdict {
+/// `read` is whether the run's result files were there; a run without them is not reviewed and fails on its own.
+fn verdict(checks: &[Checked], review: Option<&Reviewed>, read: bool) -> Verdict {
     let Some(review) = review else {
-        return Verdict::ScenarioFault;
+        return if read || checks.iter().any(|c| c.outcome == Outcome::Fault) {
+            Verdict::ScenarioFault
+        } else {
+            Verdict::ProductFailure
+        };
     };
     if checks.iter().any(|c| c.outcome == Outcome::Fault) {
         Verdict::ScenarioFault
@@ -1143,29 +1172,121 @@ fn plain(text: &str) -> String {
 fn picture(file: &Path) -> Checked {
     match fs::read(file) {
         Err(e) => checked(PICTURE, Outcome::Fault, format!("{}: {e}", file.display())),
-        Ok(b) if whole_png(&b) || (b.starts_with(b"\xff\xd8\xff") && b.ends_with(b"\xff\xd9")) => {
-            checked(PICTURE, Outcome::Pass, "")
-        }
+        Ok(b) if whole_png(&b) || whole_jpeg(&b) => checked(PICTURE, Outcome::Pass, ""),
         Ok(_) => checked(
             PICTURE,
             Outcome::Fail,
-            "the file is not a PNG or JPEG picture",
+            "the file is not a whole PNG or JPEG picture",
         ),
     }
 }
 
-/// A PNG from its signature to its end: a header chunk with a width and a height, and the end chunk last.
+fn be32(b: &[u8]) -> u32 {
+    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+}
+
+fn be16(b: &[u8]) -> u16 {
+    u16::from_be_bytes([b[0], b[1]])
+}
+
+/// The CRC-32 of PNG chunks (ISO 3309).
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0u32, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |c, _| {
+            if c & 1 == 1 {
+                (c >> 1) ^ 0xEDB8_8320
+            } else {
+                c >> 1
+            }
+        })
+    })
+}
+
+/// A PNG whose every chunk holds its length and checksum: a header first with a width and a height, image data that
+/// starts as a zlib stream, and the end chunk as its last bytes.
 fn whole_png(b: &[u8]) -> bool {
-    let size = |at: usize| {
-        b.get(at..at + 4)
-            .map(|n| u32::from_be_bytes([n[0], n[1], n[2], n[3]]))
+    let Some(mut rest) = b.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
+        return false;
     };
-    b.starts_with(b"\x89PNG\r\n\x1a\n")
-        && b.get(12..16) == Some(b"IHDR")
-        && size(16).is_some_and(|w| w > 0)
-        && size(20).is_some_and(|h| h > 0)
-        && b.len() >= 12 + 8
-        && &b[b.len() - 8..b.len() - 4] == b"IEND"
+    let (mut first, mut zlib) = (true, None);
+    while let Some(head) = rest.get(..8) {
+        let len = be32(head) as usize;
+        let Some(sum) = rest.get(8 + len..12 + len) else {
+            return false;
+        };
+        if crc32(&rest[4..8 + len]) != be32(sum) {
+            return false;
+        }
+        let (kind, body) = (&head[4..8], &rest[8..8 + len]);
+        rest = &rest[12 + len..];
+        match kind {
+            b"IHDR" if first => {
+                if len != 13 || be32(body) == 0 || be32(&body[4..]) == 0 {
+                    return false;
+                }
+            }
+            _ if first => return false,
+            b"IDAT" if zlib.is_none() && len >= 2 => zlib = Some(be16(body)),
+            b"IEND" => {
+                // A zlib header: deflate as its method, and a check that makes the first two bytes a multiple of 31.
+                return rest.is_empty()
+                    && zlib.is_some_and(|z| z & 0x0f00 == 0x0800 && z % 31 == 0);
+            }
+            _ => {}
+        }
+        first = false;
+    }
+    false
+}
+
+/// A JPEG from its start marker to its end marker as its last bytes, with a frame of a width and a height, a
+/// quantization table, and at least one scan with coded data.
+fn whole_jpeg(b: &[u8]) -> bool {
+    let Some(mut rest) = b.strip_prefix(b"\xff\xd8") else {
+        return false;
+    };
+    let (mut frame, mut tables, mut scanned) = (false, false, false);
+    loop {
+        // A marker is 0xFF, any fill bytes of 0xFF, then its code.
+        let Some(at) = rest.iter().position(|&x| x != 0xff).filter(|&at| at > 0) else {
+            return false;
+        };
+        let code = rest[at];
+        rest = &rest[at + 1..];
+        match code {
+            0xd9 => return frame && tables && scanned && rest.is_empty(),
+            0x01 | 0xd0..=0xd7 => continue,
+            _ => {}
+        }
+        let Some(len) = rest.get(..2).map(|l| usize::from(be16(l))) else {
+            return false;
+        };
+        let Some(segment) = rest.get(2..len) else {
+            return false;
+        };
+        rest = &rest[len..];
+        match code {
+            0xc4 | 0xc8 | 0xcc => {}
+            0xc0..=0xcf => {
+                frame = segment.len() >= 6
+                    && be16(&segment[1..]) > 0
+                    && be16(&segment[3..]) > 0
+                    && segment[5] > 0;
+            }
+            0xdb => tables = true,
+            0xda if !frame => return false,
+            0xda => {
+                // The coded data runs to the next marker that is not a stuffed zero or a restart.
+                let end = rest
+                    .windows(2)
+                    .position(|w| w[0] == 0xff && !matches!(w[1], 0x00 | 0xd0..=0xd7))
+                    .unwrap_or(rest.len());
+                scanned |= end > 0;
+                rest = &rest[end..];
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Reviews every result of one goal in one pass, shown in a random order under letters, with nothing of who made
@@ -1174,7 +1295,7 @@ async fn review(
     model: &Magpie,
     choice: &ReviewModel,
     goal: &Goal,
-    texts: &[String],
+    texts: &[&str],
 ) -> Result<Vec<Reviewed>, String> {
     let order = shuffled(texts.len());
     let results: serde_json::Map<String, serde_json::Value> = order
@@ -1364,7 +1485,7 @@ fn table(goals: &[GoalGrades]) -> String {
             let said = match c.not_worse {
                 Some(true) => "not worse",
                 Some(false) => "worse",
-                None => "not compared, a run has a scenario fault",
+                None => "not compared, a run has no review or a scenario fault",
             };
             let _ = writeln!(
                 t,
