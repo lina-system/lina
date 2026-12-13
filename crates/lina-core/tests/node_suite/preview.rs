@@ -1,9 +1,13 @@
 //! A run's web result at one short-lived address (lina#601, docs/core/preview.md), over a real `lina-node` and a
 //! stand-in tool that serves a page on the port the node gives it.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 
 use lina_core::goals::{self, Needs, RunId, TaskId, TaskKind};
 use lina_core::permissions;
@@ -19,6 +23,58 @@ use super::{Harness, LEASE, TaskOpts, eventually};
 /// server to, and ends the run when
 /// `../stop` appears. It never stops the server itself: ending the run must.
 const SERVES: &str = "echo $LINA_PREVIEW_PORT > ../preview.port\necho $LINA_PREVIEW_BASE > ../preview.base\nmkdir -p \"site$LINA_PREVIEW_BASE\"; echo '<p>hello preview</p>' > \"site${LINA_PREVIEW_BASE}index.html\"\npython3 -m http.server \"$LINA_PREVIEW_PORT\" --bind 127.0.0.1 --directory site >/dev/null 2>&1 &\nuntil [ -e ../stop ]; do sleep 0.2; done\nprintf 'result: done\\nstands: It was served.\\nnext: Nothing.\\n\\nDone.\\n' > RESULT.md\n";
+/// The representative multi-file app of lina#601, served under `LINA_PREVIEW_BASE` like `SERVES`: a page wired by
+/// relative paths and one by paths under the base, each with an entry module, a nested import and shared state.
+const MODULES: &str = r#"echo $LINA_PREVIEW_PORT > ../preview.port
+S="site${LINA_PREVIEW_BASE}"; mkdir -p "$S/app" "$S/abs"
+cat > "$S/index.html" <<'EOF'
+<!doctype html><title>relative app</title>
+<p id="status">modules not loaded</p>
+<input id="name" value="">
+<button id="greet">greet</button>
+<p id="out">no greeting yet</p>
+<script type="module" src="./app/main.js"></script>
+EOF
+cat > "$S/app/main.js" <<'EOF'
+import { greet } from './greet.js';
+import { state } from './state.js';
+document.getElementById('status').textContent = 'relative modules loaded';
+document.getElementById('greet').addEventListener('click', () => {
+  state.count += 1;
+  document.getElementById('out').textContent = greet(document.getElementById('name').value) + ' #' + state.count;
+});
+EOF
+cat > "$S/app/greet.js" <<'EOF'
+import { state } from './state.js';
+export function greet(name) { return 'hello ' + (name || 'nobody') + (state.count > 1 ? ' again' : ''); }
+EOF
+echo "export const state = { count: 0 };" > "$S/app/state.js"
+cat > "$S/abs.html" <<EOF
+<!doctype html><title>absolute app</title>
+<p id="status">modules not loaded</p>
+<input id="name" value="">
+<button id="greet">greet</button>
+<p id="out">no greeting yet</p>
+<script type="module" src="${LINA_PREVIEW_BASE}abs/main.js"></script>
+EOF
+cat > "$S/abs/main.js" <<EOF
+import { greet } from '${LINA_PREVIEW_BASE}abs/greet.js';
+import { state } from '${LINA_PREVIEW_BASE}abs/state.js';
+document.getElementById('status').textContent = 'absolute modules loaded';
+document.getElementById('greet').addEventListener('click', () => {
+  state.count += 1;
+  document.getElementById('out').textContent = greet(document.getElementById('name').value) + ' #' + state.count;
+});
+EOF
+cat > "$S/abs/greet.js" <<EOF
+import { state } from '${LINA_PREVIEW_BASE}abs/state.js';
+export function greet(name) { return 'hello ' + (name || 'nobody') + (state.count > 1 ? ' again' : ''); }
+EOF
+echo "export const state = { count: 0 };" > "$S/abs/state.js"
+python3 -m http.server "$LINA_PREVIEW_PORT" --bind 127.0.0.1 --directory site >/dev/null 2>&1 &
+until [ -e ../stop ]; do sleep 0.2; done
+printf 'result: done\nstands: It was served.\nnext: Nothing.\n\nDone.\n' > RESULT.md
+"#;
 /// Serves nothing: the port is left to whoever takes it.
 const IDLES: &str = "echo $LINA_PREVIEW_PORT > ../preview.port\nuntil [ -e ../stop ]; do sleep 0.2; done\nprintf 'result: done\\nstands: Nothing was served.\\nnext: Nothing.\\n\\nDone.\\n' > RESULT.md\n";
 
@@ -233,6 +289,91 @@ async fn a_run_s_web_result_answers_only_its_signed_in_owner_and_closes_when_the
         !h.core.stderr().iter().any(|l| l.contains(secret)),
         "the core logged a preview's cookie"
     );
+}
+
+/// The modules a page carries, by key, decoded; each is a JavaScript `data:` URL.
+fn carried_modules(html: &str) -> HashMap<String, String> {
+    let open = "<script type=\"importmap\">";
+    let start = html
+        .find(open)
+        .unwrap_or_else(|| panic!("no import map in {html}"))
+        + open.len();
+    let end = start + html[start..].find("</script>").unwrap();
+    let map: Value = serde_json::from_str(&html[start..end]).unwrap();
+    map["imports"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, data)| {
+            let b64 = data
+                .as_str()
+                .unwrap()
+                .strip_prefix("data:text/javascript;charset=utf-8;base64,")
+                .unwrap_or_else(|| panic!("{key} is not a JavaScript data URL"));
+            (
+                key.clone(),
+                String::from_utf8(STANDARD.decode(b64).unwrap()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_page_s_modules_come_inside_it_so_the_browser_asks_the_core_for_none() {
+    let h = Harness::with_args("preview_modules", &["--lease", LEASE]).await;
+    let owner = Owner::of(&h.core);
+    let (task, run, _runner) = serving(&h, MODULES).await;
+    offered(&owner, run).await;
+    let (address, cookie) = owner.open(run, server::TOKEN).await;
+    for (page, dir) in [("", "app"), ("abs.html", "abs")] {
+        let resp = owner.page(&format!("{address}{page}"), Some(&cookie)).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{page}");
+        let html = resp.text().await.unwrap();
+        assert!(
+            !html.contains(" src="),
+            "{page} still loads a module from the core: {html}"
+        );
+        for kept in [
+            "<p id=\"status\">modules not loaded</p>",
+            "<button id=\"greet\">greet</button>",
+        ] {
+            assert!(html.contains(kept), "{page}: {kept}");
+        }
+        let key = |m: &str| format!("@lina-preview{address}{dir}/{m}.js");
+        let named = |m: &str| serde_json::to_string(&key(m)).unwrap();
+        assert!(
+            html.contains(&format!("import {};", named("main"))),
+            "{html}"
+        );
+        let modules = carried_modules(&html);
+        let mut keys: Vec<&String> = modules.keys().collect();
+        keys.sort();
+        let mut want = [key("greet"), key("main"), key("state")];
+        want.sort();
+        assert_eq!(keys, want.iter().collect::<Vec<_>>(), "{page}");
+        let (main, greet) = (&modules[&key("main")], &modules[&key("greet")]);
+        assert!(
+            main.contains(&named("greet")) && main.contains(&named("state")),
+            "{main}"
+        );
+        assert!(
+            greet.contains(&named("state")),
+            "one state for both importers: {greet}"
+        );
+        for text in modules.values() {
+            assert!(
+                !text.contains("from '"),
+                "an import still names a path: {text}"
+            );
+        }
+    }
+    // A file of the run that is not a page goes as it is.
+    let file = owner
+        .page(&format!("{address}app/main.js"), Some(&cookie))
+        .await;
+    assert_eq!(file.status(), StatusCode::OK);
+    assert!(file.text().await.unwrap().contains("from './greet.js'"));
+    stop(&h, task, run).await;
 }
 
 #[tokio::test]

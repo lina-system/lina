@@ -18,6 +18,8 @@ use crate::PAUSE;
 use crate::protocol::{Core, Handed, Held, Next, PreviewAnswer, PreviewAsk};
 use crate::secrets::Search;
 
+mod modules;
+
 pub const PORT_ENV: &str = "LINA_PREVIEW_PORT";
 /// The path the owner opens the preview at, for a server that takes a base path.
 pub const BASE_ENV: &str = "LINA_PREVIEW_BASE";
@@ -148,7 +150,8 @@ async fn answer(
 ) {
     let id = ask.ask;
     let answer = if owned(port, group).await {
-        relay(client, port, ask, secrets).await
+        let base = format!("/preview/{}/", held.run);
+        relay(client, port, &base, ask, secrets).await
     } else {
         None
     };
@@ -161,22 +164,25 @@ async fn answer(
 }
 
 /// The run's server's answer to `ask`, or `None` when it did not answer in time, answered above the limit, or its
-/// answer holds a value of the run's secrets.
+/// answer holds a value of the run's secrets. A page with module scripts comes with its modules in it.
 async fn relay(
     client: &reqwest::Client,
     port: u16,
+    base: &str,
     ask: PreviewAsk,
     secrets: &[Handed],
 ) -> Option<PreviewAnswer> {
+    let started = tokio::time::Instant::now();
     let url = address(port, &ask.path)?;
     let method = Method::from_bytes(ask.method.as_bytes()).ok()?;
-    let mut req = client.request(method, url).body(ask.body);
+    let get = method == Method::GET;
+    let mut req = client.request(method, url.clone()).body(ask.body);
     for (name, value) in &ask.headers {
         req = req.header(name, value);
     }
     let mut resp = req.send().await.ok()?;
     let status = resp.status().as_u16();
-    let headers: Vec<(String, String)> = resp
+    let mut headers: Vec<(String, String)> = resp
         .headers()
         .iter()
         .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
@@ -188,6 +194,31 @@ async fn relay(
             return None;
         }
     }
+    let html = headers
+        .iter()
+        .any(|(k, v)| k == "content-type" && v.to_ascii_lowercase().starts_with("text/html"));
+    if get && status == 200 && html {
+        let page = std::str::from_utf8(&body).ok();
+        let read = async |file: Url| self::file(client, file).await;
+        let carried = match page {
+            Some(page) => tokio::time::timeout_at(
+                started + RUN_ANSWER,
+                modules::carried(&url, base, page, ANSWER_LIMIT, read),
+            )
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        };
+        if let Some(carried) = carried {
+            body = carried.into_bytes();
+            // Validators and the length were the page's alone, not of the page with its modules.
+            headers.retain(|(k, _)| {
+                !matches!(k.as_str(), "content-length" | "etag" | "last-modified")
+            });
+        }
+    }
+    // Checked after the modules are in: a secret in a module never leaves either.
     let leaks = |bytes: &[u8]| Search::new(secrets).feed(bytes).is_some();
     if leaks(&body) || headers.iter().any(|(_, v)| leaks(v.as_bytes())) {
         return None;
@@ -197,6 +228,28 @@ async fn relay(
         headers,
         body,
     })
+}
+
+/// One file the page imports, read from the run's server; `None` for anything but a whole `200` under the limit.
+async fn file(client: &reqwest::Client, url: Url) -> Option<modules::Fetched> {
+    let mut resp = client.get(url).send().await.ok()?;
+    if resp.status() != reqwest::StatusCode::OK {
+        return None;
+    }
+    let kind = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        body.extend_from_slice(&chunk);
+        if body.len() > ANSWER_LIMIT {
+            return None;
+        }
+    }
+    Some(modules::Fetched { kind, body })
 }
 
 /// The run's server at `path`; `None` for a path that would name another host or port.
