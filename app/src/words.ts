@@ -35,11 +35,14 @@ export const W = {
   due: "마감일", done: "완료", notDone: "완료 안 됨", agents: "에이전트", goals: "목표", sidebar: "메뉴", wordmark: "LINA",
   activity: "활동", search: "검색", searchNone: "결과 없음", panel: "패널", resize: "폭 조절", back: "뒤로", ask: "질문",
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
+  results: "결과",
   byDefault: "기본값", ownerWords: "내 말", todos: "할 일", cards: "작업", runs: "실행", todo: "할 일",
   preview: "미리보기", previewOpen: "미리보기 열기", previewClosed: "미리보기가 닫혀 있음",
   stoppedCount: (n: number) => `중단됨 ${n}`,
   fresh: (seconds: number) => `갱신 ${seconds < 5 ? JUST_NOW : `${seconds}초 전`}`,
   connecting: "연결 중", stale: "갱신 지연", offline: "연결 끊김",
+  unsupportedPreview: "미리보기를 지원하지 않는 형식", missingFileUrl: "파일 주소 없음",
+  fileExpired: "파일 주소 만료", fileRefused: "파일 접근 거절",
   readFailed: (source?: string) => (source ? `읽기 실패: ${source}` : "읽기 실패"),
   loading: "불러오는 중", notFound: "찾을 수 없음", empty: "없음", send: "보내기", sendWhyBusy: "보내는 중",
   justNow: JUST_NOW, writeFailed: "보내지 못함", answerField: "답 달기", answered: "답함", undo: "되돌리기", cancel: "취소", retry: "다시 시도",
@@ -123,6 +126,18 @@ export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
   queued: READING_WORD.queued, running: STATE_WORD.in_progress, checking: READING_WORD.verifying,
   unverified: "검증 중", proven: "검증 통과", accepted: "검증 통과", rejected: "검증 실패", cancelled: STATE_WORD.stopped,
 };
+
+export const FILE_WORDS = {
+  search: "파일 검색", brain: "기억", source: "원본 파일", run: (n: number) => `실행 ${n}`,
+} as const;
+
+export const FILE_VERSION_WORD = {
+  label: "파일 버전", draft: "초안", final: "최종본", accept: "최종 승인", upload: "새 버전 올리기",
+  person: "사람", latest: "최신", compare: "최신과 비교", same: "차이 없음", restore: "복원하기", restoreAsNew: "새 버전으로 복원",
+  mine: "내 초안", changed: "새 버전이 있어요", current: "최신 버전", readAgain: "최신 버전 다시 읽기", download: "최신 파일 받기",
+  restoreFailed: "새 버전이 있어 복원하지 못했어요.",
+  saveOver: "최신 버전 위에 저장", reopen: "새 버전이 있어요. 다시 열어 주세요.", denied: "이 기기에 변경 권한이 없어요",
+} as const;
 
 export const REPORT_WORD = {
   report: "보고서", updated: "업데이트", updatedNow: "업데이트됨",

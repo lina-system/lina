@@ -1,4 +1,4 @@
-import type { GoalItem, Item, Run } from "../api/client";
+import type { GoalItem, Item, Run, TaskItem } from "../api/client";
 import { imagesOnly } from "../markdown";
 import { dayLabel } from "../time";
 import { READING_WORD, SEP, W } from "../words";
@@ -16,12 +16,15 @@ export function optionOf(option: string): { label: string; picture: string | nul
 
 export interface ResultFile { readonly run: string; readonly name: string; }
 
+export function resultTasks(item: Item, rows: readonly Item[]): TaskItem[] {
+  if (item.kind === "task") return [item];
+  return rows.filter((row): row is TaskItem => row.kind === "task" && (item.kind === "goal" ? row.goal_id === item.id : row.id === item.task_id));
+}
+
 export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null {
-  const tasks = item.kind === "task" ? [item] : item.kind === "goal" ? rows.filter((row) => row.kind === "task" && row.goal_id === item.id) : [];
   let newest: Run | null = null;
-  for (const task of tasks) {
-    const runs = task.kind === "task" ? task.task.runs : [];
-    const last = runs.reduce<Run | null>((later, run) => (!later || run.attempt > later.attempt ? run : later), null);
+  for (const { task } of resultTasks(item, rows)) {
+    const last = task.runs.reduce<Run | null>((later, run) => (!later || run.attempt > later.attempt ? run : later), null);
     if (last?.artifacts.length && (!newest || last.at > newest.at)) newest = last;
   }
   return newest ? { run: newest.run, name: newest.artifacts[0] } : null;

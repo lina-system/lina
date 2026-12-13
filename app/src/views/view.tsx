@@ -246,7 +246,7 @@ function FileShown({ file, name, io }: { file: DeskRef; name: string; io: ViewHo
   const [got, setGot] = useState<DeskFile | null>(null), kind = previewOf(file.path.slice(file.path.lastIndexOf("/") + 1));
   useEffect(() => { let live = true; void io.file(file).then((f) => live && setGot(f), () => live && setGot({ ok: false, status: 0 })); return () => { live = false; }; }, [file.repo, file.path]);
   const content = got?.ok ? (got.kind === "bytes" ? got.blob : got.url) : null;
-  return <>{!got || !got.ok ? <PreviewStatus state={!got ? "loading" : "failed"} /> : null}{kind && content !== null ? <Contents preview={kind} name={name} content={content} /> : null}</>;
+  return <>{!got || !got.ok ? <PreviewStatus state={!got ? "loading" : "failed"} /> : null}{got?.ok && kind && content !== null ? <Contents preview={kind} name={name} content={content} size={got.size} /> : null}</>;
 }
 
 /** The Desk files a view reads, to open as they are. Files whose names the view hides are left out, or this would name them. */

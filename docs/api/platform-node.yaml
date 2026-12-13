@@ -38,7 +38,6 @@ paths:
         '422': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/StoreError'}
         '502': {$ref: '#/components/responses/LargeFilesError'}
-        '503': {$ref: '#/components/responses/LargeFilesOff'}
   /runs/{run}/preview/next:
     post:
       operationId: nodePreviewNext
@@ -56,13 +55,12 @@ paths:
     get:
       operationId: nodeLargeFile
       parameters: [{name: sha256, in: path, required: true, schema: {type: string}}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '503': {$ref: '#/components/responses/LargeFilesOff'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}}
 components:
   responses:
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     LargeFilesError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    LargeFilesOff: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
     JoinRequest: {type: object, required: [code], properties: {code: {type: string}}}
     JoinAnswer: {type: object, required: [node, token], properties: {node: {type: string, format: uuid}, token: {type: string}}}
@@ -135,6 +133,6 @@ components:
     PreviewAnswer: {type: object, required: [status, headers, body], properties: {status: {type: integer, minimum: 200, maximum: 599}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
     PreviewHeaders: {type: array, items: {type: array, minItems: 2, maxItems: 2, items: {type: string}}}
     LargeFile: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
-    Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
-    Download: {type: object, required: [url, expires_at], properties: {url: {type: string}, expires_at: {type: integer}}}
+    Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. Send no node token to either.'}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Download: {type: object, required: [url, expires_at], properties: {url: {type: string, description: 'GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file. Send no node token to either.'}, expires_at: {type: integer}}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

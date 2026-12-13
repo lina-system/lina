@@ -81,7 +81,7 @@ pub struct Core {
     pub goal_driver: bool,
     pub hold: Duration,
     pub home: PathBuf,
-    pub large_files: Option<LargeFiles>,
+    pub large_files: LargeFiles,
     pub lease: Duration,
     pub model: Magpie,
     pub owner: Owner,
@@ -99,7 +99,7 @@ pub struct Core {
 struct App {
     engine: Engine,
     hold: Duration,
-    large_files: Option<LargeFiles>,
+    large_files: LargeFiles,
     lease: Duration,
     night: Notify,
     owner: Owner,
@@ -208,7 +208,7 @@ impl IntoResponse for Refusal {
     }
 }
 
-pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
+pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     for agent in crate::world::folders::adopt(&core.home)? {
         eprintln!(
             "lina-core: moved {0}/profiles/{1} to {0}/agents/{1}",
@@ -222,6 +222,9 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         && error.kind() != io::ErrorKind::NotFound
     {
         eprintln!("lina-core: emptying {}: {error}", forge.scratch.display());
+    }
+    if let Err(error) = core.large_files.clear_unfinished().await {
+        eprintln!("lina-core: emptying the unfinished uploads: {error}");
     }
     let (cors, goal_driver) = (core.cors, core.goal_driver);
     let app_folder = core.app;
@@ -267,7 +270,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
         .merge(decisions::routes())
-        .merge(desk::routes(large_files::file_limit(&app)))
+        .merge(desk::routes())
         .merge(views::routes())
         .merge(access::routes())
         .merge(devices::routes())
@@ -293,11 +296,12 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         // Beside `/api/lina`: nodes use a node token, and `/pair` trades a pairing code before having one.
         .nest(
             "/api/lina/node",
-            node::routes(large_files::file_limit(&app))
+            node::routes()
                 .merge(large_files::routes())
                 .merge(preview::node_routes()),
         )
         .route("/api/lina/pair", post(devices::pair))
+        .merge(large_files::signed_routes())
         .merge(preview::page_routes())
         .with_state(Arc::clone(&app));
     if let Some(folder) = app_folder {
@@ -321,13 +325,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let removing = Arc::clone(&app);
     tokio::spawn(async move {
         let s = &removing.services;
-        removal::daily(
-            &s.store,
-            &s.home,
-            s.forge.as_deref(),
-            removing.large_files.as_ref(),
-        )
-        .await;
+        removal::daily(&s.store, &s.home, s.forge.as_deref(), &removing.large_files).await;
     });
     tokio::spawn(talk::routines(app));
     // The gate checks the direct peer, so each request carries the address it came from.
