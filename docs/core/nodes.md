@@ -130,6 +130,10 @@ A tool that fails its proof (after a vendor update or any other change) moves fr
 - **Upstream artifacts.** `after` task files mount read-only under `work/after/<task>/<name>`.
 - **Secrets and pre-egress scan.** Task `secrets` resolve at claim (20s timeout outside DB lock), write `permissions.secret_uses`, arrive base64-encoded in `Given.secrets`, and inject as env vars only: a task that asks for a value as a file does not start, and no value is written to a file ([secrets.md](secrets.md#worker-runs-and-current-limits)). `tasks/<id>/secrets/` folders left by older nodes are removed on startup. `lina-node` masks `log.txt` as `[secret <ENV>]` and scans outgoing `git rev-list` commits/trees/blobs (`core.hooksPath=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged uploads before transfer. Any match aborts the run as `unverified` (`cause: secrets: ...`) with zero data sent ([secrets.md](secrets.md#worker-runs-and-current-limits)).
 
+## Decision points of a run
+
+The decision points of a worker run are rows of the judge's switch table ([goals.md](goals.md#the-judge-and-its-switch-table)). `routing` and `escalation` are off: the lead names the kind of worker in the part's brief and reads the result itself, and that pick is what stands whenever the judge is off, late or answers a kind the case does not list. `stall`, `retry`, `injection` and `refusal` are on. A `refusal` is reported: the work is not run again on another model to get round it, and only a model that cannot be reached is replaced. A ruling is a record of its own and adds no retry or subagent event to a run's activity.
+
 ## Current worker tools, confinement, leases, and files
 
 - **Supported tools** (`crates/lina-core/src/goals/node_tools.rs`):

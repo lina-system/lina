@@ -149,6 +149,54 @@ A to-do has two fields besides its keeper, the agent that asked (lina#60). Both 
 - **Linked goals (agent delegation).** Planning a non-`code` task with `agent` atomically opens a linked `goals.goals` row (`task_id`) owned by that agent, posts its card in the taking agent's conversation, sets the parent goal `waiting`, propagates `done`/`stopped` back on commit, and stops linked goals when the parent stops.
 - **Completion notice.** When a non-linked goal reaches `done` (or non-owner `stopped` within 24h), the core queues one conversation summary turn linking verified Desk files and reports. A core with a Forge queues it only once every proven or accepted run of the goal has its files committed to the Desk, so the turn never points at a file the Desk lacks; while a commit keeps failing the end is held and the `desk_failing` notice ([storage.md](storage.md)) says the files are not saved yet. An end held past the 24h is told within 24h of the commit that saved its last file (`goals.artifacts.committed_at`), whether a commit failed first or the core was stopped. A core without a Forge has no Desk to wait for and queues the turn at once.
 
+## The judge and its switch table
+
+The core, a goal session and a run make many small decisions while work goes on. `crates/lina-core/src/judge.rs` is the one interface for them (lina#176). A caller names a decision point, gives the facts of the case as data and the answer its own default reached, and gets one ruling back: one of the point's answers, one line of reason, who decided and the time it took.
+
+- **The points are a closed list** (`judge/point.rs`). Each has its answers, its default and its bound. At most points the answers are the same words in every case. At `playbook` and `owner` a case lists the names open to it, and at `routing` it lists which of the kinds of worker are open. The default is the caller's own decision for the case, except at four points where the list fixes it (`may_delay`, `request_done`, `bond_reply`, `quarrel_leak`), so that no caller can start from another one.
+- **The switch table is one place in the code** (`judge/table.rs`): one row for each point, with its switch and the judge's time limit. No setting, flag or variable moves a switch.
+- **The default stands, and the ruling says why**, when the point is off (`off`), no judge model is set (`no_model`), the request fails (`unreachable`), no answer comes within the point's time limit (`late`), the reply is not one JSON object with one of the case's answers and a reason (`not_an_answer`), or the judge's answer is less careful than the default at a point that is bound (`bound`).
+- **Deadline.** A decision sends at most one request. When the point's deadline expires, the core stops reading the response, even if the gateway keeps sending data. The default stands. `judge check` records `late` and continues to the next case without waiting for the stream to close.
+- **Bounds.** At `outward_act`, `injection`, `refusal`, `ask_or_proceed`, `outward_content`, `brief_complete` and `evidence` the more careful of the judge's answer and the default stands. The judge never lets an act go out, a question be skipped, a flagged text be acted on, a refusal be worked around or a result pass that the default held back. `outward_act` only flags an act for the Permissions check; what asks the person is the approval floor ([permissions.md](permissions.md)), which no ruling is part of. At `may_delay` and `request_done` a request waits, or counts as done, only on the judge's own answer in time. At `bond_reply` and `quarrel_leak` the judge can only hold a reply back, and any doubt lets it through.
+- **The record.** `Ruling::line` is the decision's one line: `{"point", "answer", "reason", "by": "judge", "ms"}`, or `"by": "default"` with `"why"`. Each request the core sends leaves one `judge` row in `public.model_calls`. A completed response keeps the gateway's `usage` object or NULL if the gateway sent none. Cancelling a sent request before its response finishes records `failed = true` and `usage = NULL`. The row can identify the agent and turn. It leaves `run_id`, `request_id`, `texts`, `reasoning_effort` and `selection` NULL. A default that asked nothing leaves no row. `/usage/agents` counts `judge` and `worker` separately. The node uses the pair `(run_id, request_id)` to report a worker request once across retries.
+- **The model.** The judge's model is one row of the models-by-use table. With no row, every point uses its default and no request is sent.
+
+| Point | Switch | Answers | Default | Bound |
+| --- | --- | --- | --- | --- |
+| `playbook` | on | the playbooks the case lists | the run's own pick | |
+| `outward_act` | on | `inward`, `outward` | the Permissions reading of the act | careful |
+| `stall` | on | `moving`, `stalled` | the driver's count of wakes that changed nothing | |
+| `standing_rule` | on | `one_off`, `standing` | the standing-rule reading | |
+| `correction` | on | `no_correction`, `correction` | the learning review's reading | |
+| `extraction_gate` | on | `noise`, `page` | the extraction rule | |
+| `retry` | on | `lasting`, `passing` | the failure's class | |
+| `injection` | on | `clean`, `flagged` | the result bound's own flag | careful |
+| `refusal` | on | `no_refusal`, `refusal` | the failure's class | careful |
+| `conflict_pick` | on | `first`, `second`, `neither` | the conflict rule | |
+| `source_trust` | on | `untrusted`, `trusted` | the source rule | |
+| `notify_or_wait` | on | `wait`, `notify` | the quiet-hours rule | |
+| `routing` | off | of `code`, `research`, `browser`, the kinds the case lists | the lead's pick in the part's brief | |
+| `escalation` | off | `use`, `again` | the lead's check of the result | |
+| `ask_or_proceed` | off | `proceed`, `ask` | the session's own reading | careful |
+| `mid_run_message` | off | `steer`, `stop`, `other` | the lead's own reading | |
+| `owner` | off | the agents and goals the case lists | the conversation the message came in | |
+| `number_match` | off | `differs`, `matches` | the number check | |
+| `outward_content` | off | `pass`, `hold` | the check of the text before it leaves | careful |
+| `brief_complete` | off | `complete`, `incomplete` | the plan's own check of the handoff | careful |
+| `evidence` | off | `enough`, `missing` | the check of the result against the proof the task named | careful |
+| `may_delay` | on, not measured | `now`, `wait` | `now`, fixed | |
+| `request_done` | on, not measured | `not_done`, `done` | `not_done`, fixed | |
+| `bond_reply` | on, not measured | `ok`, `cruel`, `unheld` | `ok`, fixed | |
+| `quarrel_leak` | on, not measured | `ok`, `leak` | `ok`, fixed | |
+
+A row moves only in a pull request that carries the evidence: the point's labelled set and a real task run with the judge and with the default, judged on the quality and the completion of the work. Tokens and time are recorded and decide nothing. The four points that are on and not measured are each measured the same way before the issue that uses them merges.
+
+### Labelled sets and `lina-core judge check`
+
+Each point has a prompt (`crates/lina-core/src/judge/prompts/<point>.md`) and a labelled set (`crates/lina-core/tests/fixtures/judge/<point>.json`): invented cases, each with its facts, the answer the default reaches and the right answer. No real message is in a set. A test runs every set through its point against the mock gateway and fails when a set and its point no longer fit together, such as an answer the point does not have or an answer the prompt does not explain.
+
+`lina-core judge check --model <name> [--reasoning-effort <effort>] <set folder> <output folder>` asks the judge model about every case of every point, whatever the point's switch says, through `MAGPIE_BASE_URL` with `MAGPIE_API_KEY`. Each request leaves its row in the `LINA_STORE_DSN` store's `public.model_calls`, of no agent. It writes `table.md` (for each point: its switch, the cases, how many the judge got right, how many the default got right, how many the judge gave no answer to, and the median and the longest time of a request) and `cases.jsonl` (one line for each case, with the judge's answer or why it gave none, and its time). The default's answer comes from the set and takes no request. The run is by hand; it is not a required check.
+
 ## A run's branch on the person's Mac
 
 The person works on the same code from their own Mac (lina#600). LINA runs nothing there: the client shows a command and the person runs it with their own Git access.

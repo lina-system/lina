@@ -14,6 +14,7 @@ use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
 use lina_core::forge::sync::OutsideSync;
 use lina_core::grade::{self, GradeError};
+use lina_core::judge;
 use lina_core::large_files::{self, Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
@@ -44,6 +45,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core data read-back --engine <lina-engine>
        lina-core data report <file> [--before <report>]
        lina-core goals grade <set folder> <runs folder> <output folder>
+       lina-core judge check --model <name> [--reasoning-effort <effort>] <set folder> <output folder>
        lina-core keep <spool file>
        lina-core keep channels <export file>
        lina-core keep channels leave-out <channel> <account> <room>
@@ -125,6 +127,8 @@ enum Error {
     Grade(#[from] GradeError),
     #[error(transparent)]
     Voice(#[from] VoiceError),
+    #[error(transparent)]
+    Judge(#[from] judge::CheckError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -467,6 +471,32 @@ async fn serve_until_stop(
     }
 }
 
+async fn judge_check(args: &[&str]) -> Result<(), Error> {
+    let (mut model, mut effort) = (None, "low");
+    let mut folders = Vec::new();
+    let mut it = args.iter().copied();
+    while let Some(arg) = it.next() {
+        match arg {
+            "--model" => model = Some(it.next().ok_or(Error::Usage)?),
+            "--reasoning-effort" => effort = it.next().ok_or(Error::Usage)?,
+            other => folders.push(other),
+        }
+    }
+    let ([sets, output], Some(model)) = (folders.as_slice(), model) else {
+        return Err(Error::Usage);
+    };
+    let run = judge::Run {
+        sets: PathBuf::from(sets),
+        output: PathBuf::from(output),
+        gateway: magpie()?.recording(Store::connect(&required("LINA_STORE_DSN")?, 1).await?),
+        model: judge::Model {
+            id: model.to_owned(),
+            effort: effort.to_owned(),
+        },
+    };
+    Ok(judge::check(run).await?)
+}
+
 async fn voice_check(args: &[&str]) -> Result<(), Error> {
     let (mut engine, mut vault_name, mut transcripts, mut all_tools) = (None, None, false, false);
     let mut folders = Vec::new();
@@ -763,6 +793,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             keep::channels::keep(&mut owner, export).await?;
             Ok(people::propose(&mut owner).await?)
         }
+        ["judge", "check", args @ ..] => judge_check(args).await,
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
