@@ -1,5 +1,5 @@
-import { editInspect } from "@oh-my-pi/pi-natives";
-import { isRecord, stringProperty } from "@oh-my-pi/pi-utils";
+import { editInspect } from "@lina-engine/natives";
+import { isRecord, stringProperty } from "@lina-engine/utils";
 import { resolveToCwd } from "../tools/path-utils";
 import type { ClientBridgePermissionOption } from "./client-bridge";
 

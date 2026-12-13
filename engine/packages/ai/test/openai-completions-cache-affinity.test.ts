@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import type { AssistantMessage, Context, Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai/types";
-import { resolveModelPolicy } from "@oh-my-pi/pi-catalog/compat/resolve";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import { streamSimple } from "@lina-engine/ai/stream";
+import type { AssistantMessage, Context, Model, SimpleStreamOptions } from "@lina-engine/ai/types";
+import { resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { assistantMessage, deltaStream, recordingFetch, toolResult, userContext } from "./helpers/tai8";
 
 const responsesModel = getBundledModel<"openai-responses">("openai", "gpt-5.6");

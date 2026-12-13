@@ -1,7 +1,7 @@
 /** E2E: AgentSession tree navigation with branch summarization (needs ANTHROPIC_API_KEY). */
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
+import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions";
+import type { SessionEntry } from "@lina-engine/coding-agent/session/session-entries";
 import { createTestSession, e2eApiKey, type TestSessionContext } from "./utilities";
 
 describe.skipIf(!e2eApiKey("ANTHROPIC_API_KEY"))("AgentSession tree navigation e2e", () => {

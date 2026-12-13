@@ -115,7 +115,7 @@ async fn prepare(s: &Store) -> Vec<(GoalId, usize)> {
                 cancel_runs(s, tasks[0]).await;
                 scoped(s, "alpha", async |tx| {
                     tx.execute("INSERT INTO public.model_calls (agent_id, purpose, run_id, model, usage, started_at, duration_ms, failed)
-                        SELECT 'alpha', 'goal_turn', run_id, 'test-model', '{\"total_tokens\":457,\"cost\":0.25}', now(), 1, false
+                        SELECT 'alpha', 'worker', run_id, 'test-model', '{\"total_tokens\":457,\"cost\":0.25}', now(), 1, false
                         FROM goals.runs WHERE task_id = $1 AND attempt = 1", &[&tasks[0].0]).await?;
                     Ok(())
                 }).await;

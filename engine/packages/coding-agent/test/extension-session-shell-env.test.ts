@@ -1,14 +1,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { executeBash } from "@oh-my-pi/pi-coding-agent/exec/bash-executor";
-import { loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
-import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
-import type { ExtensionAgentIdentity } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { TempDir } from "@oh-my-pi/pi-utils";
-import { __resetShellConfigCacheForTests, getShellConfig } from "@oh-my-pi/pi-utils/procmgr";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
+import { executeBash } from "@lina-engine/coding-agent/exec/bash-executor";
+import { loadExtensions } from "@lina-engine/coding-agent/extensibility/extensions/loader";
+import { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
+import type { ExtensionAgentIdentity } from "@lina-engine/coding-agent/extensibility/extensions/types";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { TempDir } from "@lina-engine/utils";
+import { __resetShellConfigCacheForTests, getShellConfig } from "@lina-engine/utils/procmgr";
 
 const SUBAGENT: ExtensionAgentIdentity = { kind: "sub", id: "0-Task", name: "task", depth: 1, parentId: "Main" };
 

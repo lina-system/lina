@@ -7,9 +7,9 @@
 import { expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { FileSessionStorage, SessionLockError } from "@oh-my-pi/pi-coding-agent/session/session-storage";
-import { FileLock as NativeFileLock } from "@oh-my-pi/pi-natives";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { FileSessionStorage, SessionLockError } from "@lina-engine/coding-agent/session/session-storage";
+import { FileLock as NativeFileLock } from "@lina-engine/natives";
+import { TempDir } from "@lina-engine/utils";
 
 function setup(dir: TempDir) {
 	const storage = new FileSessionStorage();

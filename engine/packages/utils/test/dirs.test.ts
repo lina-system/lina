@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, spyOn, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as nativePath from "@oh-my-pi/pi-natives/path";
+import * as nativePath from "@lina-engine/natives/path";
 import {
 	__resetProjectDirCacheForTests,
 	directoryExists,
@@ -13,7 +13,7 @@ import {
 	relativePathWithinRoot,
 	resolveEquivalentPath,
 	setProjectDir,
-} from "@oh-my-pi/pi-utils/dirs";
+} from "@lina-engine/utils/dirs";
 
 const originalProjectDir = fs.realpathSync(process.cwd()).replace(/^\/private(?=\/)/, "");
 

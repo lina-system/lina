@@ -2,18 +2,40 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { call, coreLines, type EngineProcess, type Frame, HOST_SEARCH, type Layout, makeLayout, say, textOf, toolResult, useHarness } from "./engine-process";
+import {
+	call,
+	coreLines,
+	type EngineProcess,
+	type Frame,
+	HOST_SEARCH,
+	type Layout,
+	makeLayout,
+	say,
+	textOf,
+	toolResult,
+	useHarness,
+} from "./engine-process";
 import type { ChatBody } from "./recorder";
 
 const h = useHarness();
 const search = call("search", { query: "build" });
-const open = (layout: Layout, lines: readonly string[] = [], extra: Record<string, unknown> = {}) => h.open(layout, { tools: [HOST_SEARCH], ...extra }, lines);
+const open = (layout: Layout, lines: readonly string[] = [], extra: Record<string, unknown> = {}) =>
+	h.open(layout, { tools: [HOST_SEARCH], ...extra }, lines);
 const ROOT = "You are the build helper.";
-const isLead = (body: ChatBody) => body.messages.filter(m => m.role === "system" || m.role === "developer").map(m => textOf(m.content)).join("\n\n") === ROOT;
+const isLead = (body: ChatBody) =>
+	body.messages
+		.filter(m => m.role === "system" || m.role === "developer")
+		.map(m => textOf(m.content))
+		.join("\n\n") === ROOT;
 
 function messagesBefore(engine: EngineProcess, frame: Frame) {
-	return coreLines(engine.seen.slice(0, engine.seen.indexOf(frame))).map(l => JSON.parse(l)).filter(e => e.type === "message")
-		.map(({ message: m }) => ({ role: m.role as string, text: (m.content as Array<{ text?: string }>).map(p => p.text ?? "").join("") }));
+	return coreLines(engine.seen.slice(0, engine.seen.indexOf(frame)))
+		.map(l => JSON.parse(l))
+		.filter(e => e.type === "message")
+		.map(({ message: m }) => ({
+			role: m.role as string,
+			text: (m.content as Array<{ text?: string }>).map(p => p.text ?? "").join(""),
+		}));
 }
 
 async function heldAfterOneRound(layout: Layout): Promise<{ engine: EngineProcess; held: Frame }> {
@@ -40,8 +62,10 @@ describe("hold", () => {
 	test("says held once the round and the steer are lines, sends no request, and exits at once", async () => {
 		const { engine, held } = await heldAfterOneRound(await makeLayout());
 		expect(messagesBefore(engine, held)).toEqual([
-			{ role: "user", text: "is the build green?" }, { role: "assistant", text: "" },
-			{ role: "toolResult", text: "The last build passed." }, { role: "user", text: "look at main only" },
+			{ role: "user", text: "is the build green?" },
+			{ role: "assistant", text: "" },
+			{ role: "toolResult", text: "The last build passed." },
+			{ role: "user", text: "look at main only" },
 		]);
 		await Bun.sleep(500);
 		expect(h.recorder.chatBodies).toHaveLength(1);
@@ -84,7 +108,10 @@ describe("hold", () => {
 	test("does not hold while a process a command left behind still runs, and holds once it has ended", async () => {
 		const layout = await makeLayout();
 		const engine = await open(layout);
-		h.recorder.script(call("bash", { command: "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &" }), search);
+		h.recorder.script(
+			call("bash", { command: "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &" }),
+			search,
+		);
 		engine.send(say("run it"));
 		const ask = await engine.nextOfType("ask");
 		engine.send({ type: "hold" });
@@ -207,10 +234,17 @@ describe("round_limit", () => {
 		const layout = await makeLayout();
 		await Bun.write(path.join(layout.project, "notes.txt"), "The notes.\n");
 		const engine = await open(layout, [], { round_limit: 2 });
-		const task = call("task", { context: "Check the build.", tasks: [{ task: "Look A.", solutionSpace: "one look", name: "A" }] });
+		const task = call("task", {
+			context: "Check the build.",
+			tasks: [{ task: "Look A.", solutionSpace: "one look", name: "A" }],
+		});
 		h.recorder.scriptOnlyFor(ROOT);
 		h.recorder.script(task, { text: "Done." });
-		h.recorder.otherwise(body => (body.messages.filter(m => m.role === "tool").length < 3 ? call("read", { path: "notes.txt" }) : { text: "Looked." }));
+		h.recorder.otherwise(body =>
+			body.messages.filter(m => m.role === "tool").length < 3
+				? call("read", { path: "notes.txt" })
+				: { text: "Looked." },
+		);
 		engine.send(say("Check the build."));
 		const { settled } = await engine.driveTurn({ onCall: f => toolResult(f.id, "Found.") });
 		expect(settled).toEqual({ type: "settled", says: 1, outcome: "completed" });

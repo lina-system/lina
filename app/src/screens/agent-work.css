@@ -1,0 +1,8 @@
+.agent-work .section-head { margin: 0; }
+.agent-work .rows + .section-head, .agent-work p + .section-head { margin-top: var(--gap); }
+.agent-work .rows { margin: 0 var(--inset); padding: 0; list-style: none; background: var(--bg); border-radius: var(--r-box); }
+.agent-work .row-button, .agent-work .row-body { padding-inline: var(--gap); }
+.agent-work > p, .automation-summary { margin: 0; padding: var(--gap) var(--inset); }
+.automation-actions { display: flex; flex-wrap: wrap; gap: var(--gap); margin-top: var(--gap); }
+.automation-actions .text-button { min-height: var(--hit, var(--row-dense)); padding-inline: var(--gap); background: var(--bg); color: var(--accent-fill); }
+.automation-actions .text-button:disabled { color: var(--label-2); }

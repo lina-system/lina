@@ -48,6 +48,9 @@ const KEPT: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id
 const REFUSED: &str =
     "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice)
     VALUES ($1, $2, 'refused', $3, $4)";
+const ACT: &str =
+    "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+    VALUES ($1, NULL, 'act', $2, $3, $4)";
 const SETTLE: &str = "UPDATE permissions.decisions SET undo = jsonb_set(undo, '{after}', $2)
     WHERE decision_id = $1 AND NOT undo ? 'after'";
 const ROW: &str = "SELECT agent_id, what, undo, spent_by, CASE WHEN kind = 'routine' THEN (undo->>'routine')::uuid END FROM permissions.decisions WHERE decision_id = $1 FOR UPDATE";
@@ -99,6 +102,19 @@ pub async fn refused(
     reason: &str,
 ) -> Result<(), StoreError> {
     tx.execute(REFUSED, &[&agent.as_str(), &conversation, &what, &reason])
+        .await?;
+    Ok(())
+}
+
+/// Writes the row of an outward act whose outcome nobody reported and the core settled without asking (lina#165).
+pub async fn act(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    what: &str,
+    choice: &str,
+    evidence: &Value,
+) -> Result<(), StoreError> {
+    tx.execute(ACT, &[&agent.as_str(), &what, &choice, &Json(evidence)])
         .await?;
     Ok(())
 }

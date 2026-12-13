@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { applyProviderReportedCost } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import type { Usage } from "@oh-my-pi/pi-ai/types";
+import { applyProviderReportedCost } from "@lina-engine/ai/providers/openai-shared";
+import type { Usage } from "@lina-engine/ai/types";
 
 function usageEstimate(total = 0.125): Usage {
 	return {
