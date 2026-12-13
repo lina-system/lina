@@ -85,6 +85,8 @@ mod storage_check;
 mod store;
 #[path = "memory_suite/summaries.rs"]
 mod summaries;
+#[path = "memory_suite/extraction.rs"]
+mod turn_extraction;
 
 #[allow(dead_code)]
 mod helpers {
