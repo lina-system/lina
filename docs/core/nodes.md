@@ -120,7 +120,7 @@ Every `POST /api/lina/node/poll` reports:
 
 ## Changing a node's name or keeper
 
-Run `lina-core node set <name> [--name <new-name>] [--keeper <agent>]` on the server. From the owner's device, send `PATCH /api/lina/nodes/{name}` with `{"name":"desk","keeper":"alpha"}`. Supply either field or both. Both interfaces return the final `name` and `keeper`. The node keeps its ID, token and running work. Past runs refer to that same ID and show the new name.
+Run `lina-core node set <name> [--name <new-name>] [--keeper <agent>]` on the server. From the owner's device, send `PATCH /api/lina/nodes/{name}` with `{"name":"desk","keeper":"alpha"}`. Supply either field or both. Both interfaces return the final `name` and `keeper`. In the app, the node's page (`#/settings/device/<name>`, opened from the nodes screen) edits both and moves to the new name's address. The node keeps its ID, token and running work. Past runs refer to that same ID and show the new name.
 
 The core trims the new name and accepts 1 to 64 characters. The keeper must be an existing agent. The route returns `400 invalid_keeper` for an unknown agent, `403 not_owner_device` for other devices, `404 node_not_found` for an unknown or removed node and `409 node_exists` for a name another active node uses. A pending invite also reserves its name.
 
@@ -133,6 +133,8 @@ After removal, invite the same name again with `lina-core node invite <name> --k
 To replace an exposed token, run `lina-core node renew <name>` or send `{"renew":true}` to the same route. The response has `action` set to `renewed`, `recovered_runs`, and an `invite` with `name`, `code`, and `expires_in` in seconds. The code works once for ten minutes. Run `lina-node join <url> <code>` on the work machine. Until then, `GET /nodes` shows `joined: false`. Rejoining sets `joined: true` on the same node and keeps its keeper, last poll time and run history.
 
 Both actions reject the old token on its next request with `401`. The core cancels each running claim with cause `lost` and queues one replacement under the same rules as for a silent node, without waiting for the lease to expire. It records a `node_revoked` decision for each replacement and publishes the `goals` change event of kind `machine`. The route returns `403 not_owner_device` for other devices and `404 node_not_found` for an unknown or removed node.
+
+In the app, the node's page offers both actions. Each asks for the node's name before it sends. A renewal shows the new join command in the join sheet.
 
 ## Proving a node
 

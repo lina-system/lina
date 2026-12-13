@@ -46,7 +46,7 @@ test("work-only to-do's recommended choice is first and filled, with no word", a
   await expect(choices).toHaveText(["금요일 오후", "월요일 오전"]);
   await expect(choices.nth(0)).toHaveClass(/is-filled/);
   const fill = (index: number) => choices.nth(index).evaluate((node) => [getComputedStyle(node).backgroundColor, getComputedStyle(node).color].join(" "));
-  expect(await fill(0)).toBe("rgb(0, 113, 227) rgb(255, 255, 255)");
+  expect(await fill(0)).toBe("rgb(37, 89, 182) rgb(255, 255, 255)");
   expect(await fill(1)).not.toBe(await fill(0));
   await expect(page.getByTestId("screen-item")).not.toContainText("추천");
 });
