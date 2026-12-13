@@ -199,7 +199,15 @@ mod helpers {
         sh! { s, |tx| cg::plan_change(tx, goal, tasks, &[]).await }
     }
     pub async fn queue(s: &Store, task: TaskId, tool: Option<&str>) -> Option<RunId> {
-        sh! { s, |tx| cg::run_queue(tx, task, NewRun { brief: "go", started_by: StartedBy::Plan, tool }).await }
+        queue_with_brief(s, task, tool, "go").await
+    }
+    pub async fn queue_with_brief(
+        s: &Store,
+        task: TaskId,
+        tool: Option<&str>,
+        brief: &str,
+    ) -> Option<RunId> {
+        sh! { s, |tx| cg::run_queue(tx, task, NewRun { brief, started_by: StartedBy::Plan, tool }).await }
     }
     pub async fn open_todo(s: &Store, agent: &str, new: NewTodo<'_>) -> Option<TodoId> {
         sh! { s, |tx| cg::todo_open(tx, &AgentId::new(agent), new).await }
