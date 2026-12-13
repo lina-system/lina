@@ -21,6 +21,18 @@ The core reads explicit ISO dates from the masked text it keeps. It recognizes p
 
 Read these fields under the same agent scope as the source. For a passage, join `memory.spans` to `memory.sources` on `source_id` and check the passage with `memory.read_span` before citing it.
 
+## What `remember` accepts
+
+The tool checks the size, secret mask, arguments and source message first. It reports the first matching reason before it writes a line.
+
+1. Refuse a command to a future agent (`instruction`).
+2. Hold an unresolved date (`relative_time`). Give the event an absolute date and try again.
+3. Hold an existing current or contested line on the same page (`duplicate`). The `kept` reference names the original. The attempt adds no source or event.
+4. Hold a calculated result (`derived`).
+5. Apply the store's existing checks for similar lines, replacements and protected lines.
+
+The local checks recognize common English and Korean command and date forms. They catch arithmetic equations and a new total that sums the whole numbers in the source message. They cannot establish the meaning of every paraphrase or trace calculations across earlier messages.
+
 ## Frozen session briefing
 
 Every conversation and goal session keeps a fixed leading prompt for prompt-cache hit rates:
@@ -52,5 +64,11 @@ Each chat call of a refiner is one request through `Magpie::complete` (`crates/l
 Each request that goes out leaves one row in `public.model_calls` with its purpose. A request goes out when the HTTP client first reads its body to write it to an open connection, which it does only once the connection is made; one refused, or stopped before that, leaves no row. Going out is not the gateway receiving it: when the connection ends after the body was read and before a reply, the gateway may or may not have the request, and the row records a failed attempt with no usage, not a receipt or a charge. A request the caller stops waiting for after it went out, such as the summary of a turn the person stops during compaction, leaves the same failed row. `Magpie::complete` does not send it again, and its HTTP client is set up with automatic retries off. The row is written on a task of its own that the call waits for, so it is there when the call returns; a caller that stops during that write does not stop it, and an answered request keeps its usage. A row the store refuses is logged as not written, and a process that ends before the write leaves none. A refiner never holds a turn: a turn whose conversation is due for compaction sends its own summary requests. With the gateway slow on a background summary, the turn still answers, and the same range can be asked twice: two requests and two rows, and one stored summary.
 
 ## Search
+
+`search` returns up to six matching memory records per call. A message, page or line can take up to 2,400 characters and a summary up to 500. The complete JSON result, including quotes, references and any partial search notice, fits in 9,000 characters and stays below the tool output limit of 32,000 UTF-8 bytes. Records that do not fit are skipped.
+
+A memory needs a matching term or positive cosine similarity with the query. No match gives an empty list. The tool considers up to 50 ranked candidates from `memory.search`. It skips memories already shown and records that do not fit before counting results against `limit` (default 10). Quoted items, goals, to-dos and decisions count toward that limit.
+
+An app conversation tracks returned memory references until the core restarts. Each goal wake starts with fresh context and tracks only the references returned during that wake. A memory appears at most once in that context, even across different queries. `open` can still read a known reference. Goals, to-dos and decisions can appear again.
 
 `memory.search` fuses a term leg and a vector leg over messages, summaries, lines, pages and the work record. Both legs return only `current` and `contested` lines. A line is left out when any of its source messages is forgotten (`forgotten_at`), as it is removed when any of them is deleted. The `search` tool marks each line hit with its `state`. A contested hit names the other line as `contested_with`, and a hit that cites passages lists them as `spans` (`span:<span_id>`). An `external` line is a quoted item, so its origin carries the same state and passages.

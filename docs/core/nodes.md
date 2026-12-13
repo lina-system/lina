@@ -103,7 +103,7 @@ Today `lina-node` runs external tools directly on the host. The node initiates e
      ```sh
      lina-core node invite <name> --keeper <agent> --core <url>
      ```
-   Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name that has joined is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
+   Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name in use by a joined node is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
 2. On the work machine, join and start the daemon:
    ```sh
    lina-node join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
@@ -117,6 +117,22 @@ Every `POST /api/lina/node/poll` reports:
 - `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` probed on macOS), `gpus` (`nvidia-smi` or Apple silicon index 0), `gpu_slots`, `unconfined`, `user_setup`, `hostname` (the name the machine gives itself). Changes update `public.nodes.facts` and emit a `machine` event.
 - `free_gpus`: GPU indexes with no active batch run or lingering process group.
 - `failing`: installed tools failing self-proof (`kind`, `exit_code`, `tail`, `since`). Missing binaries or exit `126`/`127` are omitted from both `tools` and `failing`.
+
+## Changing a node's name or keeper
+
+Run `lina-core node set <name> [--name <new-name>] [--keeper <agent>]` on the server. From the owner's device, send `PATCH /api/lina/nodes/{name}` with `{"name":"desk","keeper":"alpha"}`. Supply either field or both. Both interfaces return the final `name` and `keeper`. The node keeps its ID, token and running work. Past runs refer to that same ID and show the new name.
+
+The core trims the new name and accepts 1 to 64 characters. The keeper must be an existing agent. The route returns `400 invalid_keeper` for an unknown agent, `403 not_owner_device` for other devices, `404 node_not_found` for an unknown or removed node and `409 node_exists` for a name another active node uses. A pending invite also reserves its name.
+
+## Removing a node or replacing its token
+
+Run `lina-core node remove <name>` on the server or send `POST /api/lina/nodes/{name}/remove` with `{}` from the owner's device. This clears the token and any unused join code. The node leaves `GET /nodes`. Its name stays on past runs. Both the command and the route return JSON with `action` set to `removed` and `recovered_runs` set to the number of active runs the core marked as lost.
+
+After removal, invite the same name again with `lina-core node invite <name> --keeper <agent> --core <url>` or `POST /api/lina/nodes/invites`. The new node gets a fresh `node_id`. Past runs and write grants stay with the removed node and its original name. The migration strips temporary `~removed-` suffixes from removed names with a nonempty prefix.
+
+To replace an exposed token, run `lina-core node renew <name>` or send `{"renew":true}` to the same route. The response has `action` set to `renewed`, `recovered_runs`, and an `invite` with `name`, `code`, and `expires_in` in seconds. The code works once for ten minutes. Run `lina-node join <url> <code>` on the work machine. Until then, `GET /nodes` shows `joined: false`. Rejoining sets `joined: true` on the same node and keeps its keeper, last poll time and run history.
+
+Both actions reject the old token on its next request with `401`. The core cancels each running claim with cause `lost` and queues one replacement under the same rules as for a silent node, without waiting for the lease to expire. It records a `node_revoked` decision for each replacement and publishes the `goals` change event of kind `machine`. The route returns `403 not_owner_device` for other devices and `404 node_not_found` for an unknown or removed node.
 
 ## Sending run activity
 
@@ -182,3 +198,9 @@ The worker engine opens in the task's `work` folder. A run gets its own home and
 The run journal records session lines and replacements, with the same lifetime as the task folder. A line that contains a known secret fails before the write. The journal also keeps the request ID of each unacknowledged usage report. Delivery retries keep the same ID, even after a restart. Two separate calls with the same time and token counts get different IDs.
 
 When the node receives a stop, it sends a `stop` frame. It waits for the engine to settle or reach its deadline and reaps the process group before it reports the end.
+
+## Parts of a worker run, by kind of work
+
+A lead can assign a part to a worker by naming its kind in a task item. The code kit supplies the `code` agent. `goals::assign::agents` supplies `research` and `browser` from `library/workers/`. Given a set of routes, `assign::bind` adds each kind's model and optional fallback and appends the shared result format once. `assign::models` lists the model IDs the session must offer.
+
+The lead checks the result and proof against the task's acceptance criteria. A failed check or low confidence allows one more attempt on the lead's model. See [Parts](engine.md#parts) for the separate rule for an unavailable model. Connecting the model selection table, receiving activity in the core (#111), and adding code cell guidance (#163) remain part of #166.
