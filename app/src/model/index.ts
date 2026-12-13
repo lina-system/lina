@@ -10,7 +10,7 @@ import { choices, goalAsk, todoTitle } from "./todos";
 
 export interface ModelInput { readonly items?: readonly Item[]; readonly agents?: readonly AgentCard[]; readonly cardsAt?: number; readonly finalMore?: boolean; readonly failed: readonly string[]; readonly pending?: Pending; readonly seen?: ReadonlyMap<string, number>; }
 export interface Pending { readonly hidden: ReadonlySet<string>; }
-export interface Agent { readonly id: string; readonly name: string; readonly letter: string; readonly avatar: boolean; readonly index: number; readonly href: string; readonly lastMessageAt: number | null; }
+export interface Agent { readonly id: string; readonly name: string; readonly letter: string; readonly color: string | null; readonly index: number; readonly href: string; readonly lastMessageAt: number | null; }
 export interface StopReasonText { readonly lead: string; readonly text: string; readonly folded: boolean; }
 export interface CardRow {
   readonly key: string; readonly kind: "card"; readonly work: CardKind; readonly id: string; readonly href: string;
@@ -135,7 +135,7 @@ export function buildModel(input: ModelInput, now: number): Model {
   const today = localDay(now), rawAgents = input.agents ?? [];
   const agents: Agent[] = rawAgents.map((p, index) => ({
     id: p.id, name: p.name, letter: Array.from(p.name)[0]?.toUpperCase() ?? "",
-    avatar: "avatar" in p ? (p as { avatar?: unknown }).avatar === true : false, index, href: href({ name: "talk", id: p.id }), lastMessageAt: p.last_message_at ?? null,
+    color: p.color, index, href: href({ name: "talk", id: p.id }), lastMessageAt: p.last_message_at ?? null,
   }));
   const names = new Map(agents.map((a) => [a.id, a.name])), lists = buildRecordLists(input.items ?? [], rawAgents), waitingSince = new Map<string, number>();
   for (const todo of lists.todos) waitingSince.set(todo.agent, Math.min(todo.since, waitingSince.get(todo.agent) ?? todo.since));

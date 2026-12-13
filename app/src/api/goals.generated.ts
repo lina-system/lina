@@ -148,6 +148,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/desk/view": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The newest definition of a view, each source as the caller may read it now, and what the caller may do now. The id stays when the folder of the view moves between repositories. */
+        get: operations["getDeskView"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/desk/view/edit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description One change to one records source of a view, written only while the source is still at `base`. `400 invalid_edit` is a value its field does not take or a record the source does not hold. `403` is `not_owner_device`, or `not_allowed` when the caller may not edit that source now. `409` is `conflict` (the source changed: `current` holds it as it is now and `attempted` the change, both untouched) or `source_missing` (the file of the source is gone, and nothing is written until the owning agent binds it again). `422 unsupported` is a source or an action the definition does not offer. The same `request_id` sent again returns the first answer and writes nothing more. */
+        post: operations["editDeskView"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/desk/views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Every view the Desk holds (lina#26). A view is a definition file an agent made from the toolkit; what is entered lives in its sources. */
+        get: operations["listDeskViews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/forge/pulls/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A pull request the core opened for a code run's pushed branch, with the core's checks of each run's head and the verdicts on them. The id is the one at the end of a run's pull_request path; anything that is not the id of a pull request is 404 unknown_pull_request. */
+        get: operations["getPullRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/forge/repos/{repo}/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The branches of a Desk repository on the forge (the inbox, an area or the brain) and the commit at the tip of each. */
+        get: operations["getForgeBranches"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items": {
         parameters: {
             query?: never;
@@ -189,6 +274,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. */
         post: operations["answerItem"];
         delete?: never;
         options?: never;
@@ -206,6 +292,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["setGoalArea"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/items/{id}/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description An owner device can request one spending card. Only an explicit answer on that card grants a budget. Amounts use millionths of the owner's currency. */
+        post: operations["proposeBudget"];
         delete?: never;
         options?: never;
         head?: never;
@@ -244,6 +347,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/items/{id}/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Owner device only. Look up an instruction from the goal, or match a Desk lookup by goal, run, repo, path and commit. A missing revision never resolves to a different file. Only a read of one instruction includes the masked text. A withdrawn source has no origin, text or evidence. */
+        get: operations["getGoalSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items/{id}/title": {
         parameters: {
             query?: never;
@@ -254,6 +374,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["renameGoal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The runs whose web result a node offers now (lina#601). */
+        get: operations["listPreviews"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -324,6 +461,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/{run}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Gives the one short-lived address of the run's preview. An earlier address of the run closes. `404` when no node offers the run's preview. */
+        post: operations["openRunPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -364,6 +518,8 @@ export interface components {
             runs: string[];
             tasks: string[];
         };
+        /** @description A full commit id, never an abbreviation. */
+        CommitId: string;
         CoreReport: {
             agent: string;
             body: string;
@@ -420,6 +576,10 @@ export interface components {
             path: string;
             size?: number;
         };
+        DeskFileRef: {
+            path: string;
+            repo: string;
+        };
         DeskGoal: {
             /** Format: uuid */
             id: string;
@@ -460,11 +620,74 @@ export interface components {
             commit: string;
             message: string;
         };
+        DeskView: {
+            at: components["schemas"]["DeskFileRef"];
+            /** @description What this caller may do now, as Permissions answers at the time of the call. A source the caller may not read is absent. A device that is not the owner's is offered `read` alone, since `POST /desk/view/edit` refuses it. */
+            can: {
+                revise: boolean;
+                sources: {
+                    [key: string]: ("read" | "add" | "set" | "remove")[];
+                };
+            };
+            definition: components["schemas"]["ViewDefinition"];
+            sources: {
+                [key: string]: components["schemas"]["ViewShown"];
+            };
+            /** @description The version of the definition. */
+            version: string;
+        };
+        DeskViewConflict: {
+            attempted?: components["schemas"]["ViewChange"];
+            current?: {
+                records: components["schemas"]["ViewRecord"][];
+                version: string;
+            };
+            error: {
+                /** @enum {string} */
+                code: "conflict" | "source_missing";
+                message: string;
+            };
+            source: string;
+        };
+        DeskViewEdit: {
+            /** @description The version of the source the screen was showing. It names the file as well as its content, so an edit from a screen that showed another file is a conflict and never reaches this one: after a rebinding of the source, or after the file was removed and made again at its path, also with the same bytes. */
+            base: string;
+            change: components["schemas"]["ViewChange"];
+            id: string;
+            /** @description Made once for the edit by the client. */
+            request_id: string;
+            source: string;
+        };
+        DeskViews: {
+            views: {
+                /** Format: uuid */
+                goal: string | null;
+                id: string;
+                owner: string;
+                path: string;
+                repo: string;
+                title: string;
+                version: string;
+            }[];
+        };
+        DeskViewSaved: {
+            /** @description The record as saved; null after a removal. */
+            record: components["schemas"]["ViewRecord"] | null;
+            version: string;
+        };
         Error: {
             error: {
                 code: string;
                 message: string;
             };
+        };
+        ForgeBranch: {
+            head: components["schemas"]["CommitId"];
+            name: string;
+        };
+        ForgeBranches: {
+            branches: components["schemas"]["ForgeBranch"][];
+            default: string | null;
         };
         GoalItem: {
             agent: string;
@@ -486,6 +709,11 @@ export interface components {
                         title: string;
                         vault: string;
                     } | null;
+                    /**
+                     * Format: uuid
+                     * @description The original question has not been shown. Reveal this entry only when the person opens it.
+                     */
+                    held_todo?: string;
                     /** @enum {string} */
                     origin: "person" | "agent" | "default";
                     sentence: string | null;
@@ -493,7 +721,42 @@ export interface components {
                     tier: 1 | 2 | 3 | null;
                 }[];
                 direction: string;
+                /**
+                 * @description Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task's last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person's own date, in the time zone of their LINA agent or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.
+                 * @enum {string|null}
+                 */
+                flag: "limit" | "stopped" | "stuck" | "overdue" | "check_left" | null;
+                /** @description The line the goal's agent wrote, while the goal is running, waiting or stuck; null when it wrote none or the goal is not under way. The core writes no words of its own. */
+                nowLine: string | null;
                 purpose: string | null;
+                /** @description Model calls on goal reads. Missing entries name a run ID or a goal turn ID. A null total means no call reported that measure. */
+                receipt?: {
+                    /** @description The reported cost is a lower bound because a price or session is missing. */
+                    at_least: boolean;
+                    cost: number | null;
+                    /** Format: int64 */
+                    failed_calls: number;
+                    missing_price: string[];
+                    missing_sessions: string[];
+                    /** @description Runs or turns with incomplete token counts on a successful request. */
+                    missing_tokens: string[];
+                    /** Format: int64 */
+                    tokens: number | null;
+                };
+                /** @description When the goal was made, in seconds since the epoch. */
+                since: number;
+                /** @description The goal's approved budget, present once one exists. Amounts are decimal strings in display units; reserved counts unsettled calls and left is what remains after the reservation. */
+                spend?: {
+                    budget: string;
+                    left: string;
+                    reserved: string;
+                    results: {
+                        label: string;
+                        /** Format: uri */
+                        url: string;
+                    }[];
+                    used: string;
+                } | null;
                 tasks_planned: number | null;
                 tasks_verified: number | null;
                 waits: {
@@ -503,6 +766,12 @@ export interface components {
                     node?: string;
                     task?: string;
                     todo?: string;
+                }[];
+                /** @description The run of each task that is running, or else the goal's last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run's chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is null while the record keeps no kit per run. */
+                workers: {
+                    kit: string | null;
+                    model: string | null;
+                    node: string | null;
                 }[];
             };
             /** Format: uuid */
@@ -523,6 +792,39 @@ export interface components {
             task_id: string | null;
             title: string;
         };
+        GoalSources: {
+            /** Format: uuid */
+            goal: string;
+            sources: {
+                files: {
+                    commit: string;
+                    /**
+                     * @description Attached to the instruction, sent in the worker brief, or cited by that worker for this file. A citation is a claim to check against the saved file.
+                     * @enum {string}
+                     */
+                    evidence?: "attached" | "sent" | "cited";
+                    path: string;
+                    repo: string;
+                    /** Format: uuid */
+                    run: string;
+                    /** Format: uuid */
+                    task: string;
+                    /** @description Git blob at this exact commit. */
+                    version: string;
+                }[];
+                /**
+                 * Format: uuid
+                 * @description The client id of the accepted goal message.
+                 */
+                instruction: string;
+                origin?: {
+                    commit: string;
+                    file: components["schemas"]["DeskFileRef"];
+                    version: string;
+                };
+                text?: string;
+            }[];
+        };
         Item: components["schemas"]["GoalItem"] | components["schemas"]["TaskItem"] | components["schemas"]["TodoItem"];
         Items: {
             items: components["schemas"]["Item"][];
@@ -531,6 +833,7 @@ export interface components {
             expires_at: number;
             sha256: string;
             size: number;
+            /** @description GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file. */
             url: string;
         };
         LargeFileAsk: {
@@ -549,6 +852,86 @@ export interface components {
         NewTitle: {
             title: string;
         };
+        Prepared: {
+            at: number;
+            by: string;
+            line: string;
+            needs: string | null;
+            results: (components["schemas"]["PreparedArtifact"] | components["schemas"]["PreparedDesk"] | null) | null;
+        };
+        PreparedArtifact: {
+            /** @enum {string} */
+            kind: "artifact";
+            name: string;
+            /** Format: uuid */
+            run: string;
+        };
+        PreparedDesk: {
+            /** @enum {string} */
+            kind: "desk";
+            path: string;
+            repo: string;
+        };
+        Preview: {
+            /** Format: uuid */
+            run: string;
+        };
+        PreviewAddress: {
+            address: string;
+            expires_in: number;
+        };
+        Previews: {
+            previews: components["schemas"]["Preview"][];
+        };
+        /** @description The head is the newest head the pull request has had. Judge one run only by the checks and reviews whose run is that run: they name the head the run pushed. */
+        PullRequest: {
+            base: string;
+            branch: string;
+            checks: components["schemas"]["PullRequestCheck"][];
+            head: components["schemas"]["CommitId"];
+            /** Format: uuid */
+            id: string;
+            opened_at: number;
+            repo: string;
+            reviews: components["schemas"]["PullRequestReview"][];
+            runs: components["schemas"]["PullRequestRun"][];
+        };
+        /** @description One check of one run, as it ran on the head that run pushed; a result is never read for another run or another head. The detail is in the core's own words and is null for a check that passed. */
+        PullRequestCheck: {
+            at: number;
+            detail: string | null;
+            head: components["schemas"]["CommitId"];
+            /** @enum {string} */
+            name: "pushed" | "changes" | "merges";
+            passed: boolean;
+            /** Format: uuid */
+            run: string;
+        };
+        /** @description The verdict on one run, which names the head that run pushed. */
+        PullRequestReview: {
+            at: number;
+            by: components["schemas"]["PullRequestReviewer"];
+            head: components["schemas"]["CommitId"];
+            note: string;
+            /** Format: uuid */
+            run: string;
+            /** @enum {string} */
+            verdict: "approved" | "rejected";
+        };
+        PullRequestReviewer: {
+            /** @enum {string} */
+            kind: "core";
+        } | {
+            /** @enum {string} */
+            kind: "agent";
+            name: string;
+        };
+        /** @description A run checked on this pull request and the commit it reported as the end of its branch, in the order the runs were recorded; a run that waits for a verdict is here and has no review yet. */
+        PullRequestRun: {
+            head: components["schemas"]["CommitId"];
+            /** Format: uuid */
+            run: string;
+        };
         ReportVersion: {
             at: number;
             summary: string;
@@ -562,6 +945,7 @@ export interface components {
             line: string | null;
             no_node: boolean;
             node: string | null;
+            /** @description A path under /api/lina to the run's pull request on the forge; null when the run has none. */
             pull_request: string | null;
             /** Format: uuid */
             run: string;
@@ -641,6 +1025,7 @@ export interface components {
                     target: string;
                     words: components["schemas"]["ApprovalWords"];
                 };
+                assignedAgent: string | null;
                 /** Format: int64 */
                 decision?: number;
                 endable: boolean;
@@ -650,8 +1035,11 @@ export interface components {
                 /** @enum {string} */
                 opened_by: "person" | "agent";
                 options: string[];
+                prepared: (components["schemas"]["Prepared"] | null) | null;
                 reason: string;
                 recommend?: string;
+                /** @description The core has shown this to-do to the person. A recommendation can take effect before this happens. */
+                shown: boolean;
                 /** @description It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal's session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts. */
                 went_ahead: boolean;
             };
@@ -661,7 +1049,181 @@ export interface components {
             headers: {
                 [key: string]: string;
             };
+            /** @description PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. */
             url: string;
+        };
+        /** @description Exactly one of add, set and remove. */
+        ViewChange: {
+            add?: {
+                values: {
+                    [key: string]: unknown;
+                };
+            };
+            remove?: {
+                record: string;
+            };
+            set?: {
+                record: string;
+                values: {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        /** @description Picks among the items of the files source `of` and keeps the pick in the field `key` of the single source `source`: an `item` field when `one` is true, an `items` field otherwise. */
+        ViewChoice: {
+            id: string;
+            key: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "choice";
+            label?: string;
+            of: string;
+            one: boolean;
+            source: string;
+        };
+        ViewCollection: {
+            fields: components["schemas"]["ViewLabel"][];
+            hide: string[];
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "collection";
+            label?: string;
+            source: string;
+        };
+        /** @description A component of the toolkit. Its id stays when components are moved. The optional label is the name a person tells it by when two would look alike, such as a preview and a choice over the same files. */
+        ViewComponent: components["schemas"]["ViewCollection"] | components["schemas"]["ViewInput"] | components["schemas"]["ViewChoice"] | components["schemas"]["ViewPreview"] | components["schemas"]["ViewMemo"] | components["schemas"]["ViewStatus"];
+        /** @description A view (lina#26), version 1. It names components, sources and actions of the toolkit alone, and holds no access rule: access is asked from Permissions on every open and write. */
+        ViewDefinition: {
+            /** @description For each records source, the changes the view offers. A single source takes set alone. */
+            actions: {
+                [key: string]: ("add" | "set" | "remove")[];
+            };
+            /** Format: uuid */
+            goal: string | null;
+            id: string;
+            layout: components["schemas"]["ViewComponent"][];
+            /** @enum {integer} */
+            lina_view: 1;
+            /** @description The agent that made the view. It alone revises the definition. */
+            owner: string;
+            sources: {
+                [key: string]: components["schemas"]["ViewSource"];
+            };
+            title: string;
+        };
+        /** @description The one declaration of a field, which every write is checked against. `choice` stores the value of an option and shows its label. `item` is the id of one item of the files source `of`, `items` a list of such ids. A label of the field itself belongs to the layout. */
+        ViewField: {
+            of?: string;
+            options?: {
+                label: string;
+                value: string;
+            }[];
+            /** @enum {string} */
+            type: "text" | "number" | "date" | "bool" | "choice" | "item" | "items";
+        };
+        /** @description Files the Desk already holds, read only. An item keeps its id when its file is bound again. */
+        ViewFiles: {
+            files: {
+                id: string;
+                path: string;
+                repo: string;
+            }[];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "files";
+        };
+        ViewInput: {
+            fields: components["schemas"]["ViewLabel"][];
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "input";
+            label?: string;
+            source: string;
+        };
+        ViewLabel: {
+            key: string;
+            label: string;
+        };
+        /** @description Notes on the items of the files source `of`, kept as records of `source` that name the item by its id. */
+        ViewMemo: {
+            fields: components["schemas"]["ViewLabel"][];
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "memo";
+            label?: string;
+            of: string;
+            source: string;
+        };
+        ViewPreview: {
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "preview";
+            label?: string;
+            /** @enum {string} */
+            labels: "shown" | "hidden";
+            of: string;
+        };
+        ViewRecord: {
+            id: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description One Desk file that holds a JSON list of records, each with an id. With `single`, exactly the one record `one`: a choice is kept there as one value, so it is replaced in one write. */
+        ViewRecords: {
+            fields: {
+                [key: string]: components["schemas"]["ViewField"];
+            };
+            file: components["schemas"]["DeskFileRef"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "records";
+            single?: boolean;
+        };
+        /** @description A source as the caller may read it now. `denied` and `missing` carry no data. A records source has `version` and `records`; a files source has `files`, where `version` is null for a file that is gone or that the caller may not read. */
+        ViewShown: {
+            files?: {
+                id: string;
+                path: string;
+                repo: string;
+                version: string | null;
+            }[];
+            records?: components["schemas"]["ViewRecord"][];
+            /** @enum {string} */
+            state: "ok" | "denied" | "missing";
+            version?: string;
+        };
+        ViewSource: components["schemas"]["ViewRecords"] | components["schemas"]["ViewFiles"];
+        /** @description Shows and sets the choice field `key` of `source`; with `filter` it narrows the collection whose id is `of`. */
+        ViewStatus: {
+            filter: boolean;
+            id: string;
+            key: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "status";
+            label?: string;
+            of: string;
+            source: string;
         };
     };
     responses: {
@@ -735,6 +1297,14 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        UnknownPullRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
         UnknownRepo: {
             headers: {
                 [name: string]: unknown;
@@ -744,6 +1314,24 @@ export interface components {
             };
         };
         UnknownRepoOrFile: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description No view has this id, or the caller may not know of it: the two are not told apart. */
+        UnknownView: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description The definition offers no such source or action. */
+        UnsupportedInView: {
             headers: {
                 [name: string]: unknown;
             };
@@ -1069,6 +1657,140 @@ export interface operations {
             502: components["responses"]["ForgeError"];
         };
     };
+    getDeskView: {
+        parameters: {
+            query: {
+                id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["UnknownView"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+        };
+    };
+    editDeskView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeskViewEdit"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskViewSaved"];
+                };
+            };
+            400: components["responses"]["ForgeError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["UnknownView"];
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskViewConflict"];
+                };
+            };
+            422: components["responses"]["UnsupportedInView"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+        };
+    };
+    listDeskViews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskViews"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+        };
+    };
+    getPullRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullRequest"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["UnknownPullRequest"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getForgeBranches: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgeBranches"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["UnknownRepo"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+        };
+    };
     listItems: {
         parameters: {
             query?: {
@@ -1197,6 +1919,7 @@ export interface operations {
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
@@ -1214,6 +1937,62 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["NewArea"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    proposeBudget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: int64
+                     * @default 50000000
+                     */
+                    budget?: number;
+                    /** Format: int64 */
+                    estimate: number;
+                    /** @enum {string} */
+                    kind: "goal";
+                } | {
+                    /** @enum {string} */
+                    kind: "standing";
+                    /** Format: int64 */
+                    monthly: number;
+                    service: string;
+                } | {
+                    /** Format: int64 */
+                    day: number;
+                    /** @enum {string} */
+                    kind: "caps";
+                    /** Format: int32 */
+                    margin_percent: number;
+                    /** Format: int64 */
+                    month: number;
+                };
             };
         };
         responses: {
@@ -1284,6 +2063,33 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    getGoalSources: {
+        parameters: {
+            query?: {
+                instruction?: string;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalSources"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     renameGoal: {
         parameters: {
             query?: never;
@@ -1314,6 +2120,27 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    listPreviews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Previews"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };
@@ -1415,6 +2242,30 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    openRunPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewAddress"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

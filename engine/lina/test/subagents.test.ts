@@ -105,6 +105,18 @@ describe("every call of a subagent is asked of the core, marked as its own", () 
 	}, 120_000);
 });
 
+test("an invalid size rejects the batch before any subagent request", async () => {
+	const engine = await h.open(await makeLayout());
+	play([call("task", { context: "Check the build.", tasks: [
+		{ name: "First", task: "Look A.", solutionSpace: "one look", size: "S" },
+		{ name: "Second", task: "Look B.", solutionSpace: "one look", size: "m" },
+	] }), { text: "Done." }], 0);
+	await turn(engine);
+	expect(subagentBodies()).toHaveLength(0);
+	expect(h.recorder.chatBodies).toHaveLength(2);
+	expect(lastTool(h.recorder.chatBodies[1]!)).toContain("size");
+}, 120_000);
+
 describe("the core's limits hold exactly", () => {
 	test("at_once: one subagent at a time runs, and the next starts when it ends", async () => {
 		const engine = await h.open(await layoutWithNotes(), { subagents: { ...SUBAGENT_LIMITS, at_once: 1 } });

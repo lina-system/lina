@@ -8,6 +8,7 @@ use lina_core::goals::{Answer, Check};
 use lina_core::store::OwnerStore;
 use reqwest::StatusCode;
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_postgres::{Client, NoTls};
 
@@ -362,6 +363,38 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
         (&json!("done"), &json!(stands))
     );
     assert_eq!(asked(&g.magpie, "goal").len(), 3);
+}
+
+#[tokio::test]
+async fn a_new_verdict_note_alone_cannot_retry_a_failed_run_but_an_answer_can() {
+    let g = goal_box(
+        "goal_retry_same",
+        vec![
+            ("goal", ver(1, "retry", "Try the same list again.")),
+            ("goal", text("I need a different list.")),
+            ("goal", ver(1, "retry", "The person supplied another list.")),
+            ("goal", text("Reading the new list.")),
+        ],
+    )
+    .await;
+    let first = g.runner.take().await;
+    let report = json!({"cause": "authentication", "exit_code": 1, "result": null,
+        "head": null, "limit_until": 4102444800_i64, "line": "synthetic refusal 429"});
+    assert_eq!(g.runner.end(&first, report).await, StatusCode::NO_CONTENT);
+    let sql = "SELECT todo_id FROM goals.todos WHERE task_id = $1 AND state = 'open'";
+    let card = wait_id(&g.store, "missing retry question", sql, g.task.0).await;
+    wait_settled(&g.store, g.conv).await;
+    assert_eq!(pointing(&g.store, card).await, 1);
+    assert_eq!(runs(&g.store, g.task).await.len(), 1);
+    let goal = item(&g.core, g.goal.0).await;
+    let line = goal["line"].as_str().unwrap();
+    assert!(line.contains("authentication") && !line.contains("synthetic refusal"));
+    let answer = "Read the local list instead.";
+    answer_item(&g.core, card, answer).await;
+    wait_runs(&g.store, g.task, 2).await;
+    let next = g.runner.take().await;
+    assert_ne!(next.run, first.run);
+    assert!(next.brief.contains(answer));
 }
 
 #[tokio::test]
@@ -857,6 +890,53 @@ async fn a_failed_wake_keeps_the_persons_words_for_the_next() {
     check_single_tell(&m, &s, conv, 4, &["failed", "complete"]).await;
 }
 
+/// A goal's turn fails as a chat turn does: a refusal that repeats the request keeps its status and its cause, and
+/// the repeated text reaches no stored error, not the reason of the question a stuck goal opens, and no later request.
+#[tokio::test]
+async fn a_refused_goal_turn_keeps_its_status_and_not_the_providers_text() {
+    const SAID: &str = "MADE-UP-REPEATED-VALUE";
+    let statuses = [401u16, 404, 422];
+    let (db, s) = store("goal_wake_refused").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
+    let mut wakes = statuses.into_iter();
+    let m = Magpie::answering(move |req| match (session(req), wakes.next()) {
+        ("goal", Some(status)) => {
+            let body = json!({"error": {"message": format!("Refused the value {SAID}")}});
+            Reply::Status(status, body.to_string())
+        }
+        _ => text("The search for chair vendors made no progress."),
+    });
+    let _core = driver(&db, &m);
+    // Three wakes that changed nothing leave the goal stuck, and its question gives the last failure as the reason.
+    let q = "SELECT what, why FROM goals.todos WHERE goal_id = $1 AND what = 'stuck'";
+    until("the stuck goal asked nothing", async || {
+        !srows2::<String, String>(&s, "alpha", q, &[&goal.0])
+            .await
+            .is_empty()
+    })
+    .await;
+    let asked_of_the_person: Vec<(String, String)> = srows2(&s, "alpha", q, &[&goal.0]).await;
+    let (_, why) = &asked_of_the_person[0];
+    assert!(why.contains("HTTP 422") && !why.contains(SAID), "{why}");
+    let q = "SELECT error, cause FROM talk.turns WHERE conversation_id = $1 ORDER BY seq";
+    let kept: Vec<(String, String)> = srows2(&s, "alpha", q, &[&conv]).await;
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    for ((error, cause), status) in kept.iter().zip(statuses) {
+        assert!(
+            cause == "refused"
+                && error.contains(&format!("HTTP {status}"))
+                && !error.contains(SAID),
+            "{cause} {error}"
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        m.requests()
+            .iter()
+            .all(|r| !r.body.to_string().contains(SAID))
+    );
+}
+
 #[tokio::test]
 async fn words_wake_a_failing_goal_three_times_then_wait_for_the_next() {
     let (_db, s, _g, conv, m, core) = tell_init("goal_tell_tries", |g| {
@@ -1051,10 +1131,17 @@ async fn a_goal_opened_at_the_ceiling_is_not_woken_until_a_judgement_is_answered
     );
 }
 
-async fn start_driver(
+async fn prepare_driver(
     name: &str,
     replies: Vec<(&'static str, Reply)>,
-) -> (Database, Store, Magpie, Client, JoinHandle<()>, Store) {
+) -> (
+    Database,
+    Store,
+    Magpie,
+    Client,
+    JoinHandle<()>,
+    oneshot::Sender<()>,
+) {
     let (db, s) = store(name).await;
     let m = keyed(replies);
     let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
@@ -1064,7 +1151,6 @@ async fn start_driver(
     let rsql = "UPDATE public.routines SET next_due = now() + interval '1 hour' WHERE state = 'on'";
     owner.execute(rsql, &[]).await.unwrap();
     let cs = Store::connect(&db.app_dsn(), 8).await.unwrap();
-    let notify = cs.clone();
     let model = lina_core::model::Magpie::new(&m.base_url(), "synthetic-magpie-key").unwrap();
     let home = temp_dir(name);
     let engine = std::env::var_os("LINA_ENGINE")
@@ -1080,10 +1166,11 @@ async fn start_driver(
         cors: None,
         engine,
         forge: None,
+        forge_sync: None,
         goal_driver: true,
         hold: Duration::from_secs(1800),
+        large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),
         home,
-        large_files: None,
         lease: Duration::from_secs(90),
         model,
         owner: owner_cfg,
@@ -1091,32 +1178,41 @@ async fn start_driver(
         secrets: None,
         spool: None,
         store: cs,
+        preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),
     };
-    let handle =
-        tokio::spawn(async move { lina_core::serve::serve(listener, core).await.unwrap() });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    (db, s, m, owner, handle, notify)
+    let (start, ready) = oneshot::channel();
+    let handle = tokio::spawn(async move {
+        ready.await.unwrap();
+        lina_core::serve::serve(listener, core).await.unwrap();
+    });
+    (db, s, m, owner, handle, start)
 }
 
-async fn release_lock_update(owner: &Client, cs: &Store, sql: &str, goal: GoalId) {
+async fn release_lock_update(owner: &Client, start: oneshot::Sender<()>, sql: &str, goal: GoalId) {
     let lk = "SELECT pg_advisory_lock(hashtextextended('public.events', 0))";
     let un = "SELECT pg_advisory_unlock(hashtextextended('public.events', 0))";
     owner.execute(lk, &[]).await.unwrap();
-    cs.notify();
-    let q = "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE d.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted)";
+    start.send(()).unwrap();
+    let q = "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
     let blocked = async || owner.query_one(q, &[]).await.unwrap().get::<_, bool>(0);
     until("driver did not block on events::LOCK", blocked).await;
     owner.execute(sql, &[&goal.0]).await.unwrap();
     owner.execute(un, &[]).await.unwrap();
 }
 
-async fn open_sentinel_and_lock(s: &Store, owner: &Client, cs: &Store, sql: &str, goal: GoalId) {
+async fn open_sentinel_and_lock(
+    s: &Store,
+    owner: &Client,
+    start: oneshot::Sender<()>,
+    sql: &str,
+    goal: GoalId,
+) {
     let task = [new_task("Collect vendors", other())];
     let (sentinel, _, _) = open_goal(s, "alpha", "Sentinel goal", "do it well", &task).await;
-    release_lock_update(owner, cs, sql, goal).await;
+    release_lock_update(owner, start, sql, goal).await;
     let msg = "sentinel goal did not queue its run";
     until(msg, async || !goal_runs(s, sentinel).await.is_empty()).await;
 }
@@ -1125,7 +1221,7 @@ const REOPEN_SQL: &str = "UPDATE goals.goals SET state = 'open', state_why = '',
 
 #[tokio::test]
 async fn a_goal_that_becomes_done_before_drive_locks_it_is_not_woken() {
-    let (_db, s, _m, owner, server, cs) = start_driver("goal_stale_done", Vec::new()).await;
+    let (_db, s, _m, owner, server, start) = prepare_driver("goal_stale_done", Vec::new()).await;
     let (goal_a, conv_a, _) = open_goal(&s, "alpha", "Target goal", "do it well", &[]).await;
     shared(&s, async |tx| {
         let nt = NewTodo {
@@ -1137,14 +1233,14 @@ async fn a_goal_that_becomes_done_before_drive_locks_it_is_not_woken() {
     })
     .await;
     let sql = "UPDATE goals.goals SET state = 'done', state_why = 'person', state_at = now(), changed_at = now() WHERE goal_id = $1";
-    open_sentinel_and_lock(&s, &owner, &cs, sql, goal_a).await;
+    open_sentinel_and_lock(&s, &owner, start, sql, goal_a).await;
     assert!(turns(&s, conv_a).await.is_empty() && goal_state(&s, goal_a).await == "done");
     server.abort();
 }
 
 #[tokio::test]
 async fn a_resumed_goal_uses_fresh_wakes_inside_drive_lock() {
-    let (_db, s, _m, owner, server, cs) = start_driver("goal_stale_wakes", Vec::new()).await;
+    let (_db, s, _m, owner, server, start) = prepare_driver("goal_stale_wakes", Vec::new()).await;
     let (goal_a, _, task_a) = one_task(&s).await;
     let nr = NewRun {
         brief: "waiting",
@@ -1161,22 +1257,22 @@ async fn a_resumed_goal_uses_fresh_wakes_inside_drive_lock() {
         )
         .await
         .unwrap();
-    open_sentinel_and_lock(&s, &owner, &cs, REOPEN_SQL, goal_a).await;
+    open_sentinel_and_lock(&s, &owner, start, REOPEN_SQL, goal_a).await;
     assert_eq!(goal_state(&s, goal_a).await, "open");
     server.abort();
 }
 
 #[tokio::test]
 async fn goal_end_skips_goal_no_longer_done_or_stopped() {
-    let (_db, s, _m, owner, server, cs) =
-        start_driver("goal_end_stale_state", vec![("app", text("Noted."))]).await;
+    let (_db, s, _m, owner, server, start) =
+        prepare_driver("goal_end_stale_state", vec![("app", text("Noted."))]).await;
     let (goal_a, _, _) = open_goal(&s, "alpha", "Resumed goal", "do it well", &[]).await;
     let (sentinel, _, _) = open_goal(&s, "alpha", "Ended sentinel", "do it well", &[]).await;
     let d1 = "UPDATE goals.goals SET state = 'done', state_why = '', state_at = now() WHERE goal_id = $1";
     let d2 = "UPDATE goals.goals SET state = 'done', state_why = '', state_at = now() + interval '1 second' WHERE goal_id = $1";
     owner.execute(d1, &[&goal_a.0]).await.unwrap();
     owner.execute(d2, &[&sentinel.0]).await.unwrap();
-    release_lock_update(&owner, &cs, REOPEN_SQL, goal_a).await;
+    release_lock_update(&owner, start, REOPEN_SQL, goal_a).await;
     let eq = "SELECT EXISTS (SELECT FROM talk.messages WHERE native #>> '{ended,goal}' = $1)";
     let gid = sentinel.0.to_string();
     until("sentinel goal end was not admitted", async || {

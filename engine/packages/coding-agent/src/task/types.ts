@@ -1,10 +1,11 @@
-import type { AgentSource } from "./task-details";
+import type { AgentSource, TaskSize } from "./task-details";
 export { TASK_SUBAGENT_PROGRESS_CHANNEL, TASK_SUBAGENT_LIFECYCLE_CHANNEL } from "./session-observer-registry";
 export type { SubagentProgressPayload, SubagentLifecyclePayload, SubagentRunEnd } from "./session-observer-registry";
 import { type BaseType, type FluentType, type } from "@oh-my-pi/omptype";
 import { $env, isRecord } from "@oh-my-pi/pi-utils";
 
 import type { Agent, AgentPreModelCallStop, AgentToolResult } from "@oh-my-pi/pi-agent-core";
+import type { Tool } from "@oh-my-pi/pi-ai";
 import type { ServiceTierInheritSettingValue } from "../config/service-tier";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { AgentSessionEvent } from "../session/agent-session";
@@ -35,6 +36,8 @@ export const TASK_SUBAGENT_EVENT_CHANNEL = "task:subagent:event";
 export interface SubagentEventPayload {
 	id: string;
 	event: AgentSessionEvent;
+	size?: TaskSize;
+	reasoningEffort?: string;
 }
 
 // Keep this explicit: ArkType serializes `unknown` as a boolean subschema, which llama.cpp grammars reject.
@@ -151,6 +154,7 @@ function createTaskSchema(options: {
 	batchEnabled: boolean;
 	defaultAgent: string;
 	effortEnabled: boolean;
+	sizeEnabled?: boolean;
 	evalToolsEnabled: boolean;
 	structured: boolean;
 	steps: boolean;
@@ -167,7 +171,10 @@ function createTaskSchema(options: {
 	// while `task.perCallModel` allows task calls. An
 	// undeclared `model` still reaches preflight (root keys survive lenient
 	// validation; batch items keep it via keepItemModelKey) and is refused there.
-	const gatedFields = options.perCallModel ? { "model?": "string" } : {};
+	const gatedFields = {
+		...(options.perCallModel && { "model?": "string" }),
+		...(options.sizeEnabled && { "size?": '"S" | "M" | "L"' }),
+	};
 	if (options.batchEnabled) {
 		if (options.isolationEnabled) {
 			const item = type.raw({
@@ -241,6 +248,7 @@ export function getTaskSchema(options: {
 	isolationEnabled: boolean;
 	batchEnabled: boolean;
 	effortEnabled?: boolean;
+	sizeEnabled?: boolean;
 	/** Advertise the `tools` field for eval-defined tools (`eval.tools.enabled`, default on). */
 	evalToolsEnabled?: boolean;
 	/** Advertise `outputSchema`/`schemaMode` (`task.structured`); default on. */
@@ -257,11 +265,19 @@ export function getTaskSchema(options: {
 	const structured = options.structured ?? true;
 	const steps = options.steps ?? false;
 	const perCallModel = options.perCallModel ?? false;
-	if (defaultAgent === "task" && !effortEnabled && evalToolsEnabled && structured && !steps && !perCallModel) {
+	if (
+		!options.sizeEnabled &&
+		defaultAgent === "task" &&
+		!effortEnabled &&
+		evalToolsEnabled &&
+		structured &&
+		!steps &&
+		!perCallModel
+	) {
 		if (options.batchEnabled) return options.isolationEnabled ? taskSchemaBatch : taskSchemaBatchNoIsolation;
 		return options.isolationEnabled ? taskSchema : taskSchemaNoIsolation;
 	}
-	const key = `${options.isolationEnabled ? "iso" : "flat"}:${options.batchEnabled ? "batch" : "single"}:${effortEnabled ? "effort" : "default"}:${evalToolsEnabled ? "tools" : "notools"}:${structured ? "structured" : "prose"}:${steps ? "steps" : "task"}:${perCallModel ? "model" : "nomodel"}:${defaultAgent}`;
+	const key = `${options.sizeEnabled ? "size" : "plain"}:${options.isolationEnabled ? "iso" : "flat"}:${options.batchEnabled ? "batch" : "single"}:${effortEnabled ? "effort" : "default"}:${evalToolsEnabled ? "tools" : "notools"}:${structured ? "structured" : "prose"}:${steps ? "steps" : "task"}:${perCallModel ? "model" : "nomodel"}:${defaultAgent}`;
 	const cached = taskSchemaCache.get(key);
 	if (cached) return cached;
 	const schema = createTaskSchema({
@@ -291,6 +307,7 @@ export function canSpawnAtDepth(maxRecursionDepth: number, taskDepth: number): b
  * system prompt followed by one subagent block, the same tools, and the host's limits.
  */
 export interface HostedSubagents {
+	modelForSize?(size?: TaskSize): string;
 	/** The host's agents, offered beside the bundled ones; one of a bundled agent's name replaces it. */
 	readonly agents: readonly AgentDefinition[];
 	/** The system prompt of a subagent whose agent's text is `role`, given the `task` call's shared `context`. */
@@ -303,6 +320,13 @@ export interface HostedSubagents {
 		agent: Agent,
 		signal?: AbortSignal,
 	): Promise<AgentPreModelCallStop | undefined> | AgentPreModelCallStop | undefined;
+	/** Each session builds its own catalog from the tools it received. */
+	toolCatalog?(tools: readonly Pick<CustomTool, "name" | "loadMode">[]):
+		| {
+				search: CustomTool;
+				toolsForRequest(tools: Tool[]): Tool[];
+		  }
+		| undefined;
 	/** The session's last word on each tool result, a subagent's too (`CreateAgentSessionOptions.boundToolResult`). */
 	boundToolResult?(result: AgentToolResult<unknown>): AgentToolResult<unknown>;
 }

@@ -33,7 +33,7 @@ Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Each 
 | `unasked` | `call`, `tool`, `arguments`, `subagent?` (`true`), `id?` | A call that failed before any `ask` or `tool_call` (an unknown tool, arguments its schema refused). A subagent's carries `id`, which the core answers with `counted` once it counted the call; the session's has none and gets no response. |
 | `mask` | `id`, `texts`, optional `quote` (`source`, `count`), `files?` | Redact engine tool output texts before model sees them (`masked`). With `quote`, the first `count` texts are outside text (a web page, a search result, an MCP tool's answer) and come back inside the core's quoted `<external-data>` block, every line marked (lina#575). `files` are the absolute paths the texts came from (a read's file, the files a search shows); the core reads each itself and masks the lines of its private key blocks (lina#297). |
 | `piece` | `answer` (assistant timestamp ms), `text` | Streaming text delta (`"\n"` between text blocks). |
-| `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed`, `subagent?` (`true`) | Model call usage/timing for every completed, stopped, or failed assistant call, including each request of a subagent the `task` tool starts (`subagent: true`, no `first_token_ms`). |
+| `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed`, `subagent?` (`true`), `selection?`, `reasoning_effort?` | Model call usage/timing for every completed, stopped, or failed assistant call, including each request of a subagent the `task` tool starts (`subagent: true`, no `first_token_ms`). |
 | `read` | `tool`, `call`, `kind` (`file\|web_page\|tool_result`), `source`, (`text` or `sha256`+`bytes`) | File/page/MCP/web_search ground record (`<= 8 MiB` inline text, larger digested). The first one that is not a `file` marks the turn: `talk.turns.outside_tool` and `outside_call` (lina#575). A subagent's reads arrive under the `call` of the `task` call that started it. |
 | `settled` | `says`, `outcome` (`completed\|stopped\|failed`), `error?` (`message`, `status?`, `retry_after_ms?`, `model_call?`, `images?`) | Turn finished; reconciles counted `say`/`retry` frames. |
 | `held` | none | Paused cleanly after `hold`: no model request of the session or of any of its subagents will go out. Sent once. |
@@ -56,7 +56,7 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
 ```
 
-A subagent's requests are recorded like the session's own: one `public.model_calls` row per `usage` frame, with the turn's model, tied to the turn that started the subagent. A subagent runs at the turn's model and effort, so the row needs no effort of its own. A `usage` frame with `subagent: true` writes that row and nothing else: it does not change the usage stored with the turn, which the next turn's compaction trigger reads, it does not feed the retry state, and it does not count toward the conversation's length.
+Each subagent request writes one `public.model_calls` row on the parent turn. Its `usage` frame carries `subagent: true`, the actual model and reasoning effort, and the [selection rule or inheritance reason](model-uses.md#choose-a-model-for-a-direct-subagent). It leaves the parent's last usage, retry state and compaction count unchanged.
 
 A file or page that a tool of the session reads is kept as a row of `memory.sources` when the tool row of its `call` is written, with the bytes read at the call and the same masking as the rest of the turn. A subagent's reads become sources of the turn that started it, linked to the tool row of the `task` call, so one `task` call with several subagents holds the sources of all of them.
 
@@ -65,7 +65,7 @@ A file or page that a tool of the session reads is kept as a row of `memory.sour
 | Type | Fields | Meaning |
 | --- | --- | --- |
 | `line` | `line` | Replay stored session line after `hello` and before `open`. |
-| `open` | `version`, `system_prompt`, `tools`, `models`, `model`, `effort` (`none..max`), `session` (letters, digits and hyphens, starting with a letter or digit: it names a folder), `mcp_servers`, `tool_limit?`, `result_max`, `env?`, `ended_lines?`, `subagents` (`depth`, `at_once`, `answers`, `turn_requests`), `agents` (`name`, `description`, `prompt`) | Open session with fixed system prompt, host tool schemas, gateway models, MCP servers ([mcp.md](mcp.md)), the result bound ([Result bound](#result-bound)), turn env, the limits on its subagents, and the agents `task` offers beside the engine's own ([Subagents](#subagents)). |
+| `open` | `version`, `system_prompt`, `tools`, `models`, `model`, `effort` (`none..max`), `session` (letters, digits and hyphens, starting with a letter or digit: it names a folder), `mcp_servers`, `tool_limit?`, `result_max`, `env?`, `ended_lines?`, `subagents` (`depth`, `at_once`, `answers`, `turn_requests`, `models?`), `agents` (`name`, `description`, `prompt`) | Open session with fixed system prompt, host tool schemas and load modes, gateway models, MCP servers ([mcp.md](mcp.md)), the result bound ([Result bound](#result-bound)), turn env, the limits on its subagents, and the agents `task` offers beside the engine's own ([Subagents](#subagents)). |
 | `say` | `text`, `images?`, `when` (`now\|after`), `notes?`, `may_end_empty?` | User input (with `notes` on turn opening only). Images normalize to `200..1568` px / `<= 500 KiB` when supported. `may_end_empty` lets the turn end on one empty model stop; without it the engine asks the model again for a final answer. |
 | `stop` | none | Abort active turn and queued unstarted `say` frames; settles as `stopped`. The core sends no more of the answer from the moment it stops, and ends an engine that has not settled 1 s later, so a stop ends the turn within 5 s whatever the size of the answer. The stored reply keeps only the text the stream sent: the core marks the stop's place among what the engine reported, sends nothing after it, and cuts each answer line after it to the text sent before the line is stored, so no store, however slow, holds text the person was not shown. |
 | `hold` | none | Pause before the next model request of the session once background commands finish, and before the next one of each running subagent; responds `held`. |
@@ -79,7 +79,7 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 
 ```json
 {"type":"line","line":"{\"type\":\"message\"}"}
-{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true,"images":true}],"model":"example-large","effort":"medium","session":"0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d","mcp_servers":[{"name":"notes","command":"notes-mcp","args":["--read-only"],"env":{"NOTES_DIR":"/srv/notes"},"timeout_ms":10000},{"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"Bearer invented-key"}}],"tool_limit":60,"result_max":32000,"env":{"DEPLOY_TOKEN":"invented-token"},"ended_lines":12,"subagents":{"depth":1,"at_once":4,"answers":30,"turn_requests":120},"agents":[{"name":"checker","description":"Checks one claim against the notes.","prompt":"You check one claim."}]}
+{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","load_mode":"essential","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true,"images":true}],"model":"example-large","effort":"medium","session":"0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d","mcp_servers":[{"name":"notes","load_mode":"discoverable","tool_modes":{"find":"essential"},"command":"notes-mcp","args":["--read-only"],"env":{"NOTES_DIR":"/srv/notes"},"timeout_ms":10000},{"name":"tracker","load_mode":"discoverable","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"Bearer invented-key"}}],"tool_limit":60,"result_max":32000,"env":{"DEPLOY_TOKEN":"invented-token"},"ended_lines":12,"subagents":{"depth":1,"at_once":4,"answers":30,"turn_requests":120},"agents":[{"name":"checker","description":"Checks one claim against the notes.","prompt":"You check one claim."}]}
 {"type":"say","text":"Is the build green?","images":["data:image/png;base64,aGVsbG8="],"when":"now","notes":"Today: Thu 2026-01-01."}
 {"type":"stop"}
 {"type":"hold"}
@@ -89,10 +89,27 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"masked","id":"m1","texts":["1:db postgres://reader:***@db.example/app"]}
 ```
 
+### Tool discovery
+
+Each host tool in `open.tools` has a `load_mode`. Each MCP server supplies a `load_mode` for tools it reports at startup. Its optional `tool_modes` map overrides that default by original tool name, before the engine adds the server prefix.
+
+The core chooses which host tools need a schema on every request. It only marks tools the session already has.
+
+| Package | Essential host tools | Purpose |
+| --- | --- | --- |
+| Conversation | `clarify`, `goal_open`, `open`, `remember`, `search`, `todo_open` | The tools in the basic conversation set |
+| Goal | `goal_set`, `open`, `plan`, `search`, `todo_open`, `verify` | Read evidence, plan the work, ask a question, and check the result |
+| Worker | `lina_recall`, `lina_open` | The two reads in the worker contract (#163). See [current worker execution](nodes.md). |
+
+An `essential` tool carries its schema on every request. The `tool_search` description lists the `discoverable` names in order. A query that matches several tools returns their names. A single match returns the tool's schema in the search result. The model calls that tool by its original name on the same execution path, with the same checks and approvals.
+
+Each subagent builds its own catalog from the same tools as the parent. The list stays fixed for the session. A lookup adds a result after the prompt and earlier messages. Changes to an MCP server's list take effect on the next `open`.
+
 ### Subagents
 
 A subagent that the `task` tool starts is its session narrowed (lina#582):
 
+- **Model.** Each task item can give a `size` of `S`, `M` or `L`. The engine looks up that key in `open.subagents.models`. Each entry supplies a model from `open.models` and its reasoning effort. An absent or unmapped size inherits `open.model` and `open.effort`.
 - **Prompt.** Its system prompt is the session's `system_prompt` byte for byte, then one block (`engine/lina/subagent-block.md`): it is a subagent of that session for one piece of work, it answers with the result, which goes back to the session and not to the person, it asks the person nothing and starts no subagent, its agent's text as its role, and the `context` of the `task` call. The engine's own prompt is not used. The gateway models the core gives (`openai-completions`) take the two as one system message joined by a blank line, or as two system messages where the model takes several, so either way the session's prompt is the prefix of the subagent's.
 - **Tools.** Its requests carry the session's tools: the same names, schemas and descriptions in the same order, host tools included. Every call it makes is an `ask` marked `subagent`, a host tool's too, and a host tool's `tool_call` that follows is marked as well.
 - **Rights.** The core refuses `task` (with depth 1 a subagent starts no subagent) and every host tool except the ones that only read: `open`, `search`, `skill_view`, `skills_list` and `work_list` (`crates/lina-core/src/talk/subagent.rs`), also when a marked `tool_call` comes without an `ask`. A host tool call that would ask the person is refused. Any other call meets the rules of its turn: in a conversation its policy, grants and cards, as a call of the session would; in a goal turn only reads pass. The refusal is the tool's result, and the subagent goes on in the next round.

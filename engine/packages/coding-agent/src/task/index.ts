@@ -251,6 +251,9 @@ function validateShapeParams(batchEnabled: boolean, params: TaskParams): string 
 	if (batchEnabled && params.tasks !== undefined && Object.hasOwn(params, "agent")) {
 		return "Top-level `agent` is not part of the batch shape. Set `tasks[].agent` instead.";
 	}
+	if (batchEnabled && params.tasks !== undefined && params.size !== undefined) {
+		return "Set the size on each item in tasks[].";
+	}
 	if (batchEnabled && params.tasks !== undefined && params.model !== undefined) {
 		return "Top-level `model` is not part of the batch shape. Set `tasks[].model` instead.";
 	}
@@ -286,6 +289,9 @@ function validateEffort(effort: TaskEffort | undefined, label: string): string |
  * internal callers and stale transcripts may send either.
  */
 function validateTaskInput(item: TaskItem | undefined, label: string, stepsEnabled: boolean): string | undefined {
+	if (item?.size !== undefined && item.size !== "S" && item.size !== "M" && item.size !== "L") {
+		return `${label} needs a size of S, M, or L.`;
+	}
 	if (item?.task !== undefined && item.steps !== undefined) {
 		return `${label} takes \`task\` or \`steps\`, not both.`;
 	}
@@ -389,6 +395,7 @@ function resolveSpawnItems(params: TaskParams): TaskItem[] {
 	if ("schemaMode" in params) item.schemaMode = params.schemaMode;
 	if ("tools" in params) item.tools = params.tools;
 	if ("effort" in params) item.effort = params.effort;
+	if ("size" in params) item.size = params.size;
 	if ("isolated" in params) item.isolated = params.isolated;
 	if ("model" in params) item.model = params.model;
 	return [item];
@@ -414,6 +421,7 @@ function spawnParamsFor(params: TaskParams, item: TaskItem, defaultAgent: string
 	if ("schemaMode" in item) spawn.schemaMode = item.schemaMode;
 	if ("tools" in item) spawn.tools = item.tools;
 	if ("effort" in item) spawn.effort = item.effort;
+	if ("size" in item) spawn.size = item.size;
 	if ("model" in item) spawn.model = item.model;
 	if (item.isolated !== undefined) {
 		spawn.isolated = item.isolated;
@@ -871,6 +879,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			evalToolsEnabled: false,
 			structured: this.#isStructured(),
 			steps: cfgTaskSteps.get(this.session.settings),
+			sizeEnabled: this.session.hostedSubagents?.modelForSize !== undefined,
 			perCallModel: perCallModelEnabled(this.session.settings, "task"),
 			defaultAgent: this.#defaultAgent(),
 		});
@@ -1077,6 +1086,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			assignment: spawnAssignment(params),
 			context: this.#isBatchEnabled() ? params.context?.trim() || undefined : undefined,
 			agent: params.agent,
+			size: params.size,
 			...spawnModelFields(params),
 			...this.#resultParams(params),
 			...this.#effortParams(params),
@@ -1929,6 +1939,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				assignment,
 				context,
 				steps: params.steps,
+				size: params.size,
 				agent: params.agent,
 				...spawnModelFields(params),
 				...this.#resultParams(params),

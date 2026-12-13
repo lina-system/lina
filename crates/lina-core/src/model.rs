@@ -5,14 +5,14 @@ mod stream;
 use std::time::Duration;
 
 pub(crate) use magpie::{Course, TOO_LONG, record};
-pub use magpie::{Embedding, Magpie};
+pub use magpie::{Embedding, Magpie, run_models};
 pub use parts::{Image, Part, summary, text, with_images};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::store::AgentId;
+use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::failure::{Cause, Failure};
 
 /// One tool call of an assistant message, as the model sent it.
@@ -108,6 +108,7 @@ pub enum Purpose<'a> {
     },
     Summary {
         agent: &'a AgentId,
+        goal_turn: Option<Uuid>,
     },
     Extraction {
         agent: &'a AgentId,
@@ -124,7 +125,7 @@ pub enum Purpose<'a> {
     Sentence {
         agent: &'a AgentId,
     },
-    /// The voice check's comparing model, which belongs to no agent.
+    /// The comparing model of an offline check (the voice check, the goals' grade), which belongs to no agent.
     Comparison,
     /// An embedding request for a batch of an agent's memory rows, made for no turn.
     Index {
@@ -139,7 +140,28 @@ pub enum Purpose<'a> {
     Probe,
 }
 
-impl Purpose<'_> {
+impl<'a> Purpose<'a> {
+    pub(crate) async fn summary_goal_turn(
+        tx: &Transaction<'_>,
+        conversation: Uuid,
+        to_turn: i64,
+    ) -> Result<Option<Uuid>, StoreError> {
+        let rows = tx
+            .query(
+                "SELECT t.turn_id FROM talk.turns t
+             JOIN talk.conversations c USING (conversation_id, agent_id)
+             JOIN goals.goals g ON g.conversation_id = t.conversation_id AND g.agent = t.agent_id
+             WHERE c.kind = 'goal' AND t.agent_id = public.lina_current_agent()
+               AND t.conversation_id = $1 AND t.seq = $2 LIMIT 2",
+                &[&conversation, &to_turn],
+            )
+            .await?;
+        Ok(match rows.as_slice() {
+            [turn] => Some(turn.get(0)),
+            _ => None,
+        })
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Turn { .. } => "turn",
@@ -157,11 +179,11 @@ impl Purpose<'_> {
         }
     }
 
-    pub fn agent(&self) -> Option<&AgentId> {
-        match self {
+    pub fn agent(&self) -> Option<&'a AgentId> {
+        match *self {
             Self::Turn { agent, .. }
             | Self::GoalTurn { agent, .. }
-            | Self::Summary { agent }
+            | Self::Summary { agent, .. }
             | Self::Extraction { agent }
             | Self::Promotion { agent }
             | Self::Consolidation { agent }
@@ -178,11 +200,14 @@ impl Purpose<'_> {
             Self::Turn { turn, .. } | Self::GoalTurn { turn, .. } | Self::Search { turn, .. } => {
                 Some(*turn)
             }
+            Self::Summary { goal_turn, .. } => *goal_turn,
             _ => None,
         }
     }
 }
 
+/// One request of the core's own: a system text and one user text, with no tools and no earlier answer, so the
+/// gateway answers it in one reply. Work that needs tools or several turns runs on the engine (docs/core/engine.md).
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub purpose: Purpose<'a>,
@@ -192,7 +217,7 @@ pub struct Request<'a> {
     /// Sent as the `session-id` header.
     pub conversation: &'a str,
     pub system: &'a str,
-    pub messages: &'a [Message],
+    pub input: &'a str,
 }
 
 pub struct Completion {
