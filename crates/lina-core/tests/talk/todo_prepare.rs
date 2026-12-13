@@ -50,6 +50,8 @@ async fn handed_in(
         title: "Write the files".into(),
         purpose: "Write the files".into(),
         done_when: "The files are written".into(),
+        proof: Vec::new(),
+        outward: Vec::new(),
         kind: TaskKind::Other { doer: None },
         brief: "write them".into(),
         skills: vec![],

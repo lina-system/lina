@@ -231,6 +231,8 @@ fn new_task(title: &str, tool: Option<&str>, secrets: Vec<secrets::Entry>) -> Ne
         after: vec![],
         needs: TaskNeeds::default(),
         secrets,
+        proof: Vec::new(),
+        outward: Vec::new(),
     }
 }
 fn new_todo<'a>(
@@ -690,7 +692,7 @@ fn task_fields(req: &Request) -> Value {
 #[tokio::test]
 async fn a_planned_task_keeps_what_it_is_for_apart_from_its_check() {
     let (db, s) = store("purpose_kept").await;
-    let t = json!({"title": "Pick a shop", "purpose": PURPOSE, "done_when": CHECK, "kind": "other", "brief": "Name one shop."});
+    let t = json!({"title": "Pick a shop", "purpose": PURPOSE, "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one shop."});
     let plan_r = call("call_plan", "plan", json!({"add": [t]}));
     let (po, pl) = (purpose_open(), text("The goal is open."));
     let rep = vec![
@@ -721,8 +723,8 @@ async fn a_planned_task_keeps_what_it_is_for_apart_from_its_check() {
 #[tokio::test]
 async fn plan_refuses_a_task_with_no_purpose() {
     let (db, s) = store("purpose_refused").await;
-    let omit = json!({"add": [{"title": "Pick a shop", "done_when": CHECK, "kind": "other", "brief": "Name one shop."}]});
-    let blank = json!({"add": [{"title": "Pick a shop", "purpose": "   ", "done_when": CHECK, "kind": "other", "brief": "Name one shop."}]});
+    let omit = json!({"add": [{"title": "Pick a shop", "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one shop."}]});
+    let blank = json!({"add": [{"title": "Pick a shop", "purpose": "   ", "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one shop."}]});
     let (c1, c2) = (
         call("call_omit", "plan", omit),
         call("call_blank", "plan", blank),
@@ -755,7 +757,7 @@ async fn plan_refuses_a_task_with_no_purpose() {
 #[tokio::test]
 async fn plan_refuses_the_tool_subagent_whole_and_names_the_two_ways_left() {
     let (db, s) = store("subagent_refused").await;
-    let task = |title: &str| json!({"title": title, "purpose": PURPOSE, "done_when": CHECK, "kind": "other", "brief": "Name one vendor."});
+    let task = |title: &str| json!({"title": title, "purpose": PURPOSE, "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one vendor."});
     let mut look = task("Look up one vendor");
     look["tool"] = json!("subagent");
     let args = json!({"add": [task("Pick a shop"), look], "line": "I look the vendors up."});
@@ -831,7 +833,7 @@ async fn a_planned_task_carries_the_needs_of_its_tool_s_row() {
     fs::write(skill.join("SKILL.md"), md).unwrap();
     let tk = |title: &str, skills: &[&str], needs: Value| {
         json!({
-            "title": title, "purpose": "A clip to show", "done_when": "RESULT.md names clip.md",
+            "title": title, "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "proof": [{"kind": "file", "what": "the file the result names"}],
             "kind": "other", "brief": "Render one.", "tool": GPU_TOOL, "skills": skills, "needs": needs,
         })
     };
@@ -1045,7 +1047,7 @@ fn secret_plan(task: Value) -> (&'static str, Reply) {
 fn secret_task(tool: Option<&str>, secrets: Value) -> Value {
     let mut t = json!({
         "title": "Sign in", "purpose": "Sign in to the service.",
-        "done_when": "RESULT.md says signed in", "kind": "other",
+        "done_when": "RESULT.md says signed in", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other",
         "brief": "Sign in to the service.", "secrets": secrets,
     });
     if let Some(tool) = tool {
@@ -1415,7 +1417,7 @@ fn says(words: &str) -> (&'static str, Reply) {
 }
 fn plans() -> (&'static str, Reply) {
     let task = json!({"title": "Sand the legs", "purpose": "Sand the legs", "kind": "other",
-        "done_when": "RESULT.md names notes.md", "brief": "Sand the legs, and upload notes.md."});
+        "done_when": "RESULT.md names notes.md", "proof": [{"kind": "file", "what": "the file the result names"}], "brief": "Sand the legs, and upload notes.md."});
     ("goal", call("call-plan", "plan", json!({"add": [task]})))
 }
 fn asks_on(task: i32, what: &str) -> (&'static str, Reply) {

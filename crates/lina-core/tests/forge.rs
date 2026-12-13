@@ -236,6 +236,8 @@ impl Ctx {
                     after: vec![],
                     needs: Default::default(),
                     secrets: vec![],
+                    proof: Vec::new(),
+                    outward: Vec::new(),
                 };
                 let task = goals::plan_change(tx, goal, &[t], &[]).await?[0];
                 let nr = NewRun {

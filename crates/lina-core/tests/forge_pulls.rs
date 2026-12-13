@@ -218,6 +218,8 @@ impl Ctx {
             title: "Change it".into(),
             purpose: "Change it".into(),
             done_when: "it is changed".into(),
+            proof: Vec::new(),
+            outward: Vec::new(),
             kind: TaskKind::Code {
                 repo: repo.to_owned(),
                 base: base.map(str::to_owned),

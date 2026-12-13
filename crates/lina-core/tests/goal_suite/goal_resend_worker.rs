@@ -23,13 +23,13 @@ fn brief(out: &str, port: u16) -> String {
     format!(
         "printf 'Alpha\\nBeta\\nGamma\\n' | grep -vx -e '{out}' > review.md\n\
          curl -fsS -X POST http://127.0.0.1:{port}/sent > /dev/null\n\
-         printf 'result: done\\nstands: The review is written.\\nnext: Read the review.\\nartifacts: review.md\\n\\nSee the review.\\n' > RESULT.md\n"
+         printf 'result: done\\nstands: The review is written.\\nnext: Read the review.\\nartifacts: review.md\\nproof 1: review.md\\n\\nSee the review.\\n' > RESULT.md\n"
     )
 }
 /// The run is proven when it uploads review.md and the file is not empty.
 const DONE_WHEN: &str = r#"{"nonempty_files":["review.md"]}"#;
 fn review(title: &str, brief: String) -> Value {
-    json!({"title": title, "purpose": "A review of the vendors", "done_when": DONE_WHEN, "kind": "other", "brief": brief})
+    json!({"title": title, "purpose": "A review of the vendors", "done_when": DONE_WHEN, "proof": [{"kind": "file", "what": "review.md"}], "kind": "other", "brief": brief})
 }
 /// The last message a request reads that is not a tool's result: the person's words for a turn they opened, the
 /// core's digest for a wake.

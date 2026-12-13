@@ -47,7 +47,10 @@ case " $* " in
     fi
     ;;
 esac
-script=${brief%%Rules of this run:*}
+nl='
+'
+script=${brief#*"$nl$nl"}
+script=${script%%Rules of this run:*}
 if [ -n "$events" ]; then
   exec 3<&0
   perl -MJSON::PP -e '

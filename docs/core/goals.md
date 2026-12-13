@@ -34,6 +34,34 @@ A plan change names the goal turn that saved it, in its own transaction: `goals.
 
 A goal session does a short look-up itself with a `task` call, which starts a subagent held to reads like the session. Longer work is a task planned as a run on a machine. `plan` refuses a task with the tool `subagent`. Migration `0217` ended the runs and dropped the unstarted tasks of that tool that an older core left.
 
+## Task handoff and proof
+
+A task goes to its run by one handoff contract (lina#167, `crates/lina-core/src/goals/handoff.rs`). `plan` takes it for each task and `goals.tasks` keeps it apart from the free-text `brief`:
+
+| Field | Meaning | Rule in `plan` |
+| --- | --- | --- |
+| `kind` | The kind of work: `code` or `other`. | Required. |
+| `purpose` | What to reach, in the person's words. | Required, not blank. |
+| `done_when` | The condition a check can decide. | Required. Refused when blank or when it is an empty structure such as `{}`, `[""]` or `{"files": []}`. Its wording is not judged. |
+| `proof` | What the result must bring, as a numbered list of `{kind, what}` with kind `test`, `source`, `picture` or `file`. | Required, at least one item, each with a `what`. |
+| `outward` | The outward steps the task allows: `push`, `pull_request`, `comment`. | Optional, none when left out. Refused on a part handed to an agent. |
+| `repo`, `base` | The repository and the branch a code task starts from. | `repo` required for `code`. |
+
+`outward` is a ceiling that the brief states. It approves nothing: the rules of the run and the approval floor still decide each step.
+
+When a node claims a run, the core builds the run's brief in one place: the handoff head (`Handoff::brief`: kind, what to reach, done-when, numbered proof, outward steps, then repository and base), a blank line, the stored brief, the rules of the run, and the note on files of earlier tasks. The head names no playbook. A part handed to another agent records its proof as a decision of the linked goal.
+
+The worker answers each numbered proof with one `proof <number>: <evidence>` header line in `RESULT.md`:
+
+| Kind | Evidence | What the core checks |
+| --- | --- | --- |
+| `test` | `passed <count>, failed <count>, by <command>` | The shape, at least one passed, none failed, and a command that is not the unfilled `<...>` of the template. |
+| `source` | `read <YYYY-MM-DD>, at <address> [<address> ...]` | A real date, and each address is an `http` or `https` address or a file the run uploaded. |
+| `picture` | The path of an uploaded file | The file was uploaded, is not empty, and ends in `png`, `jpg`, `jpeg`, `gif` or `webp`. |
+| `file` | The path of an uploaded file | The file was uploaded and is not empty. |
+
+`verify` with `accept` is refused while the run's result does not hold the proof its task named, and the refusal lists what is missing: a proof with no line, a proof given more than once, a line whose number the task does not name, and evidence that fails the check above. The check reads the stored result and the uploaded files and runs nothing. `reject` and `retry` are unchanged, and so is the core's own check of a `checking` run below. A task planned before the contract names no proof, and its runs are accepted as before.
+
 ## Run recovery
 
 The node classifies a failed worker before it chooses a reset time. The goal line names the cause. An authentication refusal takes precedence even when the same response mentions `429`.
@@ -155,7 +183,7 @@ No route calls `act_begin` yet. The host tool `lina_act`, the draft on the appro
 
 `verify::drive` (`crates/lina-core/src/goals/verify.rs`) verifies `checking` runs at startup, on `POST /api/lina/node/runs/{run}/end`, and every 10s via guarded `run_check` transitions:
 
-- **`RESULT.md` format.** Required header lines `result` (`done|blocked`), `stands`, and `next`; optional `title`, `artifacts`, and `needs`; followed by a blank line and notes.
+- **`RESULT.md` format.** Required header lines `result` (`done|blocked`), `stands`, and `next`; optional `title`, `artifacts`, `needs`, and one `proof <number>` line for each proof the task named ([Task handoff and proof](#task-handoff-and-proof)); followed by a blank line and notes.
 - **`result: blocked`** marks the run `unverified` (`cause: <end>: the run says it is blocked[, needs <needs>]`).
 - **`TaskKind::Code`.** After five minutes in `checking`, the core rejects the run and records the actual wait in seconds. A stopped or timed-out worker and a missing or nonzero exit code cause rejection even if the report says `blocked`. The existing recovery rules handle authentication, permission and missing program errors. After a clean exit, a blocked run waits for the goal session. Other runs need a full lowercase SHA-1 or SHA-256 commit ID. The core rejects a missing or invalid ID. For a [Forge area repository](storage.md#current-storage-layout), the Forge records the pull request and checks for that run and commit before the decision. A run outside those repositories with a reported commit goes to the goal session as `unverified`. Core rejections use the existing follow-up limits.
 - **`TaskKind::Other`.** The core requires a clean exit with code zero and a readable `RESULT.md` that says `done`. A file named in `artifacts` but missing from the uploads makes the run `rejected`. For automatic verification, store a JSON object such as `{"nonempty_files":["vendors.csv"]}` in the task's `done_when` string. The list must contain at least one file. The report must name each required file, and each must have an upload of more than zero bytes for this run. A pass marks the run `proven` and the task `done` together. Other conditions, including free text and additional JSON fields, require the goal session to review the `unverified` run. A report with no files also requires review.

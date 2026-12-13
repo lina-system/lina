@@ -36,7 +36,7 @@ fn home_with_skill() -> PathBuf {
     home
 }
 fn plan_with(t: &str, p: &str, d: &str, b: &str, sk: &[&str]) -> Value {
-    let e = json!({"title": t, "purpose": p, "done_when": d, "kind": "other", "brief": b, "skills": sk});
+    let e = json!({"title": t, "purpose": p, "done_when": d, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": b, "skills": sk});
     json!({"add": [e]})
 }
 
@@ -176,7 +176,7 @@ async fn a_plan_refuses_duplicate_open_titles_without_changing_the_goal() {
     let (goal, _, _) = open_goal(&s, "alpha", "Find vendors", "Compare offers.", &[]).await;
     let task = |title: &str| {
         json!({"title": title, "purpose": "Compare offers", "done_when": "Report saved",
-            "kind": "other", "brief": "Write a report."})
+            "proof": [{"kind": "file", "what": "the saved report"}], "kind": "other", "brief": "Write a report."})
     };
     let first = json!({"add": [task("Find vendors"), task("Check rates")], "line": "Started"});
     let batch = json!({
@@ -299,7 +299,7 @@ async fn a_wake_without_a_new_instruction_cannot_repeat_an_open_task() {
 #[tokio::test]
 async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
     let (_db, s, m, _core) = {
-        let task = |who: (&str, &str), needs: Value| json!({"add": [{"title": "Render the clip", "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "kind": "other", "brief": "Render one.", who.0: who.1, "needs": needs}]});
+        let task = |who: (&str, &str), needs: Value| json!({"add": [{"title": "Render the clip", "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Render one.", who.0: who.1, "needs": needs}]});
         let open = json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it."});
         let r = vec![
             ("app", call_id("call_open_goal", "goal_open", open)),
