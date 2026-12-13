@@ -32,6 +32,11 @@ const port = Number(values.port ?? process.env.BROWSER_HOST_PORT ?? "7300");
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("the port is a number from 0 to 65535");
 
 const browser = await chromium.launch({ chromiumSandbox: true });
+// Without its browser the daemon serves nothing; exit so the container's supervisor starts a fresh one.
+browser.on("disconnected", () => {
+  console.error("the browser disconnected");
+  process.exit(1);
+});
 const runs = new Runs(browser);
 const agent = taskAgent();
 const server = createServer(runs, agent);
