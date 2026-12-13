@@ -170,7 +170,8 @@ async fn live_node_run_creates_per_run_temp_dir_with_owner_file_and_ledger() {
         r#"printf '%s\n' "$TMPDIR" > "{seen}"
 test -f "$TMPDIR/../owner.json"
 printf 'ok\n' > "$TMPDIR/scratch.txt"
-printf 'result: done\nstands: checked temp folder.\nnext: none.\n' > RESULT.md
+printf 'checked\n' > notes.md
+printf 'result: done\nstands: checked temp folder.\nnext: none.\nartifacts: notes.md\n\nChecked.\n' > RESULT.md
 "#,
         seen = seen_tmp.display(),
     );
@@ -179,13 +180,14 @@ printf 'result: done\nstands: checked temp folder.\nnext: none.\n' > RESULT.md
             "Check per-run temp dir",
             TaskOpts {
                 kind: TaskKind::Other { doer: None },
+                done_when: r#"{"nonempty_files": ["notes.md"]}"#,
                 brief: &brief,
                 ..Default::default()
             },
         )
         .await;
 
-    let (cause, exit_code, _, _) = h.reaches(run, "unverified").await;
+    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
     assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
 
     let run_root = node_folder.join("runs").join(run.0.to_string());
