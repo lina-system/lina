@@ -158,6 +158,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Unasked(_) => "unasked",
         FromEngine::Mask { .. } => "mask",
         FromEngine::Piece { .. } => "piece",
+        FromEngine::ReportCard(_) => "report_card",
         FromEngine::Usage(_) => "usage",
         FromEngine::Read(_) => "read",
         FromEngine::Settled(_) => "settled",
@@ -169,7 +170,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 12);
+    assert_eq!(engine.len(), 13);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()

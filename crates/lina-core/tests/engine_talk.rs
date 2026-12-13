@@ -82,6 +82,8 @@ mod refine;
 mod remember;
 #[path = "talk/repeat.rs"]
 mod repeat;
+#[path = "talk/report_stream.rs"]
+mod report_stream;
 #[path = "talk/result_bound.rs"]
 mod result_bound;
 #[path = "talk/round.rs"]
