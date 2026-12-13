@@ -1071,8 +1071,10 @@ const drivers = {
       const grab = page.getByTestId("side-grab");
       await dragBy(page, grab, 0, -300);
       await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "full");
+      await finishAnimations(side());
       await dragBy(page, grab, 0, 200);
       await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "half");
+      await finishAnimations(side());
       await dragBy(page, grab, 0, 300);
       await side().waitFor({ state: "detached", timeout: 5_000 });
       return "half, full, half, closed";
