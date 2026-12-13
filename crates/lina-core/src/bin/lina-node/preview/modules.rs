@@ -24,12 +24,12 @@ pub struct Fetched {
 /// `html`, served at `page` under `base`, with the module graph of its module scripts carried in it. `None` when the
 /// page has no module script of the run's server, or when a module of it cannot be read, is not text, or takes the
 /// page above `most` bytes: the page then goes as it is.
-pub async fn carried(
+pub async fn carried<F: Future<Output = Option<Fetched>>>(
     page: &Url,
     base: &str,
     html: &str,
     most: usize,
-    mut fetch: impl AsyncFnMut(Url) -> Option<Fetched>,
+    mut fetch: impl FnMut(Url) -> F,
 ) -> Option<String> {
     let tags = tags(html);
     let doc = tags
@@ -803,26 +803,24 @@ mod tests {
             .collect()
     }
 
+    fn served(site: &HashMap<String, (&'static str, String)>, url: &Url) -> Option<Fetched> {
+        let (kind, body) = site.get(url.path())?;
+        Some(Fetched {
+            kind: (*kind).to_owned(),
+            body: body.clone().into_bytes(),
+        })
+    }
+
     async fn carry(
         path: &str,
         site: &HashMap<String, (&'static str, String)>,
     ) -> (Option<String>, Vec<String>) {
         let mut asked = Vec::new();
         let html = &site[&format!("{BASE}{path}")].1;
-        let out = carried(
-            &page(path),
-            BASE,
-            html,
-            8 << 20,
-            async |url: Url| -> Option<Fetched> {
-                asked.push(url.path().to_owned());
-                let (kind, body) = site.get(url.path())?;
-                Some(Fetched {
-                    kind: (*kind).to_owned(),
-                    body: body.clone().into_bytes(),
-                })
-            },
-        )
+        let out = carried(&page(path), BASE, html, 8 << 20, |url: Url| {
+            asked.push(url.path().to_owned());
+            std::future::ready(served(site, &url))
+        })
         .await;
         (out, asked)
     }
@@ -974,19 +972,9 @@ mod tests {
     async fn a_page_above_the_limit_is_left_as_it_is() {
         let site = site();
         let html = &site[BASE].1;
-        let out = carried(
-            &page(""),
-            BASE,
-            html,
-            html.len() + 10,
-            async |url: Url| -> Option<Fetched> {
-                let (kind, body) = site.get(url.path())?;
-                Some(Fetched {
-                    kind: (*kind).to_owned(),
-                    body: body.clone().into_bytes(),
-                })
-            },
-        )
+        let out = carried(&page(""), BASE, html, html.len() + 10, |url: Url| {
+            std::future::ready(served(&site, &url))
+        })
         .await;
         assert_eq!(out, None);
     }

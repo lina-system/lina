@@ -199,7 +199,7 @@ async fn relay(
         .any(|(k, v)| k == "content-type" && v.to_ascii_lowercase().starts_with("text/html"));
     if get && status == 200 && html {
         let page = std::str::from_utf8(&body).ok();
-        let read = async |file: Url| self::file(client, file).await;
+        let read = |file: Url| self::file(client, file);
         let carried = match page {
             Some(page) => tokio::time::timeout_at(
                 started + RUN_ANSWER,
